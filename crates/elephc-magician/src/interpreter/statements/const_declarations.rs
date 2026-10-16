@@ -12,9 +12,6 @@
 
 use super::*;
 
-/// First PHP profile whose redefinition warning announces the PHP 9 error.
-const PHP_9_ERROR_SUFFIX_VERSION_ID: u32 = 80500;
-
 /// Evaluates the value and registers it under `name` unless the name is already defined.
 pub(super) fn eval_const_decl_stmt(
     name: &str,
@@ -25,7 +22,7 @@ pub(super) fn eval_const_decl_stmt(
 ) -> Result<(), EvalStatus> {
     let value = eval_owned_expr(value, context, scope, values)?;
     if eval_constant_already_defined(name, context) {
-        let warned = values.warning(&const_redefinition_warning(name));
+        let warned = values.warning(&define_already_defined_warning(name));
         eval_release_value(context, values, value)?;
         return warned;
     }
@@ -33,21 +30,4 @@ pub(super) fn eval_const_decl_stmt(
         eval_release_value(context, values, value)?;
     }
     Ok(())
-}
-
-/// Formats PHP's warning for a constant declared twice under the active profile.
-///
-/// PHP names the constant by its lookup key: namespace segments lowercased, the constant's own
-/// name kept as written.
-fn const_redefinition_warning(name: &str) -> String {
-    let name = name.trim_start_matches('\\');
-    let name = match name.rsplit_once('\\') {
-        Some((namespace, constant)) => format!("{}\\{constant}", namespace.to_ascii_lowercase()),
-        None => name.to_owned(),
-    };
-    if crate::eval_php_profile::eval_php_version_id() >= PHP_9_ERROR_SUFFIX_VERSION_ID {
-        format!("Warning: Constant {name} already defined, this will be an error in PHP 9\n")
-    } else {
-        format!("Warning: Constant {name} already defined\n")
-    }
 }

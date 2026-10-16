@@ -74,7 +74,7 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
         // until the lookup runs.
         return Ok(PhpType::Mixed);
     };
-    let name = elephc_builtin_contract::canonical_constant_name(&name);
+    let name = elephc_builtin_contract::constant_lookup_key(&name);
     if let Some(message) = crate::types::checker::deprecated_constant_message(&name) {
         cx.checker.warnings.push(crate::errors::CompileWarning::deprecation(cx.span, message));
     }
@@ -84,7 +84,7 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
             "constant() class constants are not supported; reference the constant directly",
         ));
     }
-    match cx.checker.constants.get(name) {
+    match cx.checker.constants.get(&name) {
         Some(ty) => Ok(ty.clone()),
         None => Err(CompileError::new(
             cx.span,

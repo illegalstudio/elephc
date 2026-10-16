@@ -1258,6 +1258,16 @@ pub enum Op {
     MarkGlobalWritten,
     /// Clears a program global's written marker after `unset` removes the binding.
     ClearGlobalWritten,
+    /// Answers whether a compiled `define()` for the named constant has run: `I64` 1 once
+    /// the runtime define() guard set the per-name flag, 0 before. Emitted for `defined()`
+    /// probes of constants whose only compiled define sits in a position that may not run,
+    /// where a compile-time answer would be a phantom. Immediate: global name.
+    ConstantDefined,
+    /// Reads the raw runtime `define()` flag word of the named constant as an `I64`: zero
+    /// when no compiled define ran, otherwise the type tag the winning declaration stored
+    /// (see `codegen_support::define_flag`). Fetches of constants with several
+    /// differently-typed declarations dispatch on this tag. Immediate: global name.
+    ConstantDefineTag,
     LoadStaticLocal,
     StoreStaticLocal,
     InitStaticLocal,
@@ -1911,7 +1921,7 @@ impl Op {
             PushCallOperandOwner | PopCallOperandOwner => {
                 E::READS_LOCAL | E::READS_GLOBAL | E::WRITES_GLOBAL
             }
-            LoadGlobal | LoadGlobalRefCell | GlobalWritten
+            LoadGlobal | LoadGlobalRefCell | GlobalWritten | ConstantDefined | ConstantDefineTag
             | LoadStaticProperty
             | StaticPropInitialized
             | StaticLocalUninitialized
@@ -2317,6 +2327,8 @@ impl Op {
             GlobalWritten => "global_written",
             MarkGlobalWritten => "mark_global_written",
             ClearGlobalWritten => "clear_global_written",
+            ConstantDefined => "constant_defined",
+            ConstantDefineTag => "constant_define_tag",
             LoadStaticLocal => "load_static_local",
             StoreStaticLocal => "store_static_local",
             InitStaticLocal => "init_static_local",

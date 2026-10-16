@@ -38,6 +38,19 @@ pub(crate) fn is_registered_constant(name: &str) -> bool {
     lookup_constant(name).is_some_and(|constant| is_registered_route(constant.route))
 }
 
+/// Returns whether `name` is a `Predefined` catalog constant that exists under the compile
+/// profile `profile`, so redefining it can be rejected at compile time.
+///
+/// `Dynamic` names (`SID`, defined by `session_start()`) and names gated behind a newer PHP
+/// profile (`LIBXML_NO_XXE` under 8.3) stay runtime-guarded: PHP accepts the first user
+/// definition of them, so only the runtime guard may warn.
+pub(crate) fn is_predefined_under_profile(name: &str, profile: elephc_builtin_contract::PhpVersion) -> bool {
+    lookup_constant(name).is_some_and(|constant| {
+        constant.route == ConstantRoute::Predefined
+            && constant.since.is_none_or(|since| since <= profile)
+    })
+}
+
 /// Returns the fixed integer value of a predefined constant, if `name` is one.
 pub(crate) fn int_constant_value(name: &str) -> Option<i64> {
     match lookup_constant(name)?.value {

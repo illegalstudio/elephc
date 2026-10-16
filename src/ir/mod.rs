@@ -49,8 +49,8 @@ pub use instr::{
     PropertyFetchMode, RuntimeId, RETURN_INT_RELEASE_ON_REFUSAL, scalar_param_guard_reads_receiver,
 };
 pub use module::{
-    ClassTable, CloneOverrideApplicator, ClosureScopeVariant, DataId, DataPool, EnumTable, ExternDecl, ExternParamDecl,
-    InterfaceTable, Module, PackedLayoutTable, TraitMethodInfo,
+    lookup_global_constant, ClassTable, CloneOverrideApplicator, ClosureScopeVariant, DataId, DataPool, EnumTable,
+    ExternDecl, ExternParamDecl, InterfaceTable, Module, PackedLayoutTable, TraitMethodInfo,
 };
 pub use pcntl_runtime::{PcntlRuntime, PcntlTargetSupport};
 pub use print::{print_function, print_module};

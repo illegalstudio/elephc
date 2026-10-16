@@ -257,6 +257,8 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::GlobalWritten => lower_global_written(ctx, &inst),
         Op::MarkGlobalWritten => lower_mark_global_written(ctx, &inst),
         Op::ClearGlobalWritten => lower_clear_global_written(ctx, &inst),
+        Op::ConstantDefined => lower_constant_defined(ctx, &inst),
+        Op::ConstantDefineTag => lower_constant_define_tag(ctx, &inst),
         Op::ExternGlobalLoad => lower_extern_global_load(ctx, &inst),
         Op::ExternGlobalStore => lower_extern_global_store(ctx, &inst),
         Op::IAdd => arithmetic::lower_int_binop(ctx, &inst, "add", "add"),

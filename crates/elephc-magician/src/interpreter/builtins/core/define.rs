@@ -70,7 +70,7 @@ fn eval_define_name(
         return Err(EvalStatus::RuntimeFatal);
     }
     if eval_constant_already_defined(&name, context) {
-        values.warning(DEFINE_ALREADY_DEFINED_WARNING)?;
+        values.warning(&define_already_defined_warning(&name))?;
         return Ok(false);
     }
     let value = values.retain(value)?;
@@ -89,10 +89,28 @@ pub(in crate::interpreter) fn eval_constant_already_defined(
     name: &str,
     context: &ElephcEvalContext,
 ) -> bool {
-    context.has_native_global_constant(name)
-        || context.has_native_user_constant(name)
-        || eval_predefined_constant_value(name).is_some()
-        || context.has_constant(name)
+    // Registration identity keeps literal leading separators (zend_register_constant);
+    // a separator-prefixed name is therefore distinct from the predefined constant.
+    context.has_constant_definition(name) || eval_predefined_under_profile(name)
+}
+
+/// Returns whether `name` is a `Predefined` catalog constant that exists under the active
+/// eval PHP profile, so redefining it warns. `Dynamic` names (`SID`, defined by
+/// `session_start()`) and names gated behind a newer profile (`LIBXML_NO_XXE` under 8.3)
+/// stay runtime-guarded: PHP accepts the first user definition of them.
+fn eval_predefined_under_profile(name: &str) -> bool {
+    // A separator-prefixed name is a distinct registration (zend_register_constant keeps
+    // literal separators), so it bypasses the predefined-name lookup entirely.
+    if name.starts_with('\\') {
+        return false;
+    }
+    let key = elephc_builtin_contract::constant_lookup_key(name);
+    elephc_builtin_contract::lookup_constant(&key).is_some_and(|constant| {
+        constant.route == elephc_builtin_contract::ConstantRoute::Predefined
+            && constant.since.is_none_or(|since| {
+                since.version_id() <= crate::eval_php_profile::eval_php_version_id()
+            })
+    })
 }
 
 /// Reads a PHP constant name from a runtime cell without changing case.

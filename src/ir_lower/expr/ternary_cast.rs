@@ -59,7 +59,16 @@ pub(super) fn lower_ternary_with_destination(
     ctx.builder.position_at_end(then_block);
     ctx.restore_initialized_slots(split_initialized.clone());
     join.enter_arm(ctx);
-    store_branch_into_temp(ctx, &temp_name, result_type.clone(), then_expr, expr.span, destination);
+    // An arm runs only when the condition selects it; under a known constant condition the
+    // selected arm always runs and its defines may join the read map.
+    let then_always_runs = crate::codegen_support::const_truthiness(&condition.kind) == Some(true);
+    if then_always_runs {
+        store_branch_into_temp(ctx, &temp_name, result_type.clone(), then_expr, expr.span, destination);
+    } else {
+        ctx.lower_conditional(|ctx| {
+            store_branch_into_temp(ctx, &temp_name, result_type.clone(), then_expr, expr.span, destination)
+        });
+    }
     let then_reachable = !ctx.builder.insertion_block_is_terminated();
     let then_initialized = ctx.initialized_slots_snapshot();
     join.leave_arm(ctx);
@@ -67,7 +76,14 @@ pub(super) fn lower_ternary_with_destination(
     ctx.builder.position_at_end(else_block);
     ctx.restore_initialized_slots(split_initialized.clone());
     join.enter_arm(ctx);
-    store_branch_into_temp(ctx, &temp_name, result_type, else_expr, expr.span, destination);
+    let else_always_runs = crate::codegen_support::const_truthiness(&condition.kind) == Some(false);
+    if else_always_runs {
+        store_branch_into_temp(ctx, &temp_name, result_type, else_expr, expr.span, destination);
+    } else {
+        ctx.lower_conditional(|ctx| {
+            store_branch_into_temp(ctx, &temp_name, result_type, else_expr, expr.span, destination)
+        });
+    }
     let else_reachable = !ctx.builder.insertion_block_is_terminated();
     let else_initialized = ctx.initialized_slots_snapshot();
     join.leave_arm(ctx);

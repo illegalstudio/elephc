@@ -776,7 +776,7 @@ impl Checker {
             return PhpType::Mixed;
         }
         if let ExprKind::ConstRef(name) = &expression.kind {
-            if let Some(ty) = self.constants.get(name.as_str()) {
+            if let Some(ty) = self.constants.get(&elephc_builtin_contract::constant_definition_key(name.as_str())) {
                 return ty.clone();
             }
         }

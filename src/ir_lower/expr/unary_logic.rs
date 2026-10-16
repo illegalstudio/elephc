@@ -229,7 +229,18 @@ pub(super) fn lower_logical_binary(
 
     ctx.builder.position_at_end(rhs_block);
     join.enter_arm(ctx);
-    let rhs = lower_expr(ctx, right);
+    // The right operand runs only when the left side decides it; under a known constant
+    // left side it always runs (And: truthy, Or: falsy) and may join the read map.
+    let rhs_always_runs = match op {
+        BinOp::And => crate::codegen_support::const_truthiness(&left.kind) == Some(true),
+        BinOp::Or => crate::codegen_support::const_truthiness(&left.kind) == Some(false),
+        _ => false,
+    };
+    let rhs = if rhs_always_runs {
+        lower_expr(ctx, right)
+    } else {
+        ctx.lower_conditional(|ctx| lower_expr(ctx, right))
+    };
     let rhs = ctx.truthy_consuming(rhs, Some(right.span));
     store_value_into_temp(ctx, &temp_name, PhpType::Bool, rhs, expr.span);
     join.leave_arm(ctx);

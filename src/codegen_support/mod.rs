@@ -18,6 +18,7 @@ pub(crate) mod cdylib;
 mod compilation_context;
 pub(crate) mod data_section;
 mod declaration_order;
+pub(crate) mod define_flag;
 mod driver_support;
 pub(crate) mod dynamic_new;
 mod emitted_classes;
@@ -76,7 +77,7 @@ pub use driver_support::{
     generate_runtime_with_features_pic,
 };
 use emitted_classes::collect_emitted_class_names;
-pub(crate) use prescan::{collect_constants, stmt_declares_scanned_constant};
+pub(crate) use prescan::{collect_constants, const_is_null, const_truthiness, stmt_declares_scanned_constant};
 pub use runtime_features::{LinkRequirement, RuntimeFeatures};
 pub(crate) use runtime_features::is_phar_bridge_backed_class_name;
 pub use runtime_features::{
