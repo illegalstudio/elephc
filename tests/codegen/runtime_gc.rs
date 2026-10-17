@@ -54,6 +54,9 @@ mod eval_persistent_owners;
 #[path = "runtime_gc/static_eval_arrays.rs"]
 mod static_eval_arrays;
 mod scalar_widening_owners;
+======
+#[path = "runtime_gc/hash_destruction_order.rs"]
+mod hash_destruction_order;
 #[path = "runtime_gc/json_decode_owners.rs"]
 mod json_decode_owners;
 #[path = "runtime_gc/string_append.rs"]
