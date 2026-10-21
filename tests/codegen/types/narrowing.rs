@@ -922,3 +922,57 @@ echo f(false), " ", f(true), "\n";
     );
     assert_eq!(out, "7 7\n");
 }
+
+/// Verifies an `is_array()` guard narrows a `mixed` value, in the guarded branch and after an
+/// early exit, so it can be returned as `array` there.
+#[test]
+fn test_is_array_narrows_a_mixed_value() {
+    let out = compile_and_run(
+        r#"<?php
+function asList(mixed $v): array
+{
+    if (is_array($v)) {
+        return $v;
+    }
+    return [];
+}
+function orFail(mixed $v): array
+{
+    if (!is_array($v)) {
+        throw new Exception("not a list");
+    }
+    return $v;
+}
+$data = json_decode('[1,2,3]', true);
+echo count(asList($data)), "|", count(asList("x")), "|", count(orFail($data)), "\n";
+"#,
+    );
+    assert_eq!(out, "3|0|3\n");
+}
+
+/// Verifies an early exit inside an `if` narrows only the paths through it: after the enclosing
+/// `if`, which either returned or never ran the inner guard, `$value` is `mixed` again.
+#[test]
+fn test_early_exit_narrowing_stays_inside_its_enclosing_if() {
+    let out = compile_and_run(
+        r#"<?php
+final class H { public int $h = 7; }
+function f(int $kind, mixed $value): int {
+    if ($kind === 3) {
+        if (!is_array($value)) { throw new Exception("x"); }
+        return count($value);
+    }
+    return $value->h;
+}
+function g(int $kind, mixed $value): string {
+    if ($kind === 3) {
+        if (!is_array($value)) { return "scalar"; }
+        echo count($value), ":";
+    }
+    return is_object($value) ? "object" : "array";
+}
+echo f(1, new H()), "|", f(3, [1, 2]), "|", g(1, new H()), "|", g(3, [1]), "\n";
+"#,
+    );
+    assert_eq!(out, "7|2|object|1:array\n");
+}
