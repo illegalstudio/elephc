@@ -398,6 +398,8 @@ fn validate_instruction_effects(
 
 /// Validates one instruction's effects against its canonical contract and an optional
 /// operand PHP type used for type-proven refinements.
+/// A Mixed `+`, `-` or `*` additionally admits exactly `MAY_THROW`, attached when an operand may
+/// hold an array, which the operator runtime entry unites or refuses with a `TypeError`.
 fn validate_instruction_effects_with_operand(
     inst_id: InstId,
     inst: &Instruction,
@@ -443,9 +445,18 @@ fn validate_instruction_effects_with_operand(
     let packed_field_store_refinement = inst.op == Op::PropSet
         && matches!(inst.immediate, Some(Immediate::Data(_)))
         && inst.effects == Op::PropSet.packed_field_access_effects();
+    let array_operator_refinement = inst.op == Op::MixedNumericBinop
+        && matches!(
+            inst.immediate,
+            Some(Immediate::MixedNumericOp(
+                crate::ir::MixedNumericOp::Add | crate::ir::MixedNumericOp::Sub | crate::ir::MixedNumericOp::Mul
+            ))
+        )
+        && inst.effects == expected | Effects::MAY_THROW;
     if !inst.op.allows_effect_refinement()
         && !immutable_local_refinement
         && !packed_field_store_refinement
+        && !array_operator_refinement
         && inst.effects != expected
     {
         return Err(ValidationError::EffectMismatch {
