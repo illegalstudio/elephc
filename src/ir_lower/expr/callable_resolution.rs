@@ -272,7 +272,7 @@ pub(super) fn lower_static_callable_call(
         } => {
             // `$f = $o->m(...); $f($v)`: no recorded argument sites, as for a static method.
             ctx.scalar_guards_unrecorded = true;
-            let call = lower_method_call(ctx, &object, &method, callback_args, Op::MethodCall, expr);
+            let call = lower_method_call(ctx, &object, &method, callback_args, Op::MethodCall, expr, false);
             ctx.scalar_guards_unrecorded = false;
             Some(call)
         }

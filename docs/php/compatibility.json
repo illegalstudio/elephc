@@ -187,7 +187,7 @@
   ],
   "coverage": {
     "classes": {
-      "have": 210,
+      "have": 215,
       "total": 329
     },
     "constants": {
@@ -771,8 +771,8 @@
     },
     {
       "classes": {
-        "eval": 0,
-        "have": 0,
+        "eval": 5,
+        "have": 5,
         "total": 5
       },
       "constants": null,

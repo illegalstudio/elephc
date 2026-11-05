@@ -108,6 +108,22 @@ fn select_named_operation(
         return lower_method_call_with_receiver(ctx, object, method, &[name], Op::MethodCall, expr);
     }
     let ty = ctx.builder.value_php_type(object.value);
+    // php-src reads a C global in write context as a CData view over its storage, which is
+    // how `$ffi->global->cdata = $x` reaches the C variable. Read context keeps `__get`'s
+    // scalar projection through `lower_property_get_from_value`.
+    if matches!(
+        operation,
+        elephc_builtin_contract::ObjectProperty::WriteSelect
+            | elephc_builtin_contract::ObjectProperty::ReferenceSelect
+    ) && matches!(
+        ty.codegen_repr(),
+        PhpType::Object(class) if class.trim_start_matches('\\').eq_ignore_ascii_case("FFI")
+    ) {
+        let name = Expr::new(ExprKind::StringLiteral(property.into()), expr.span);
+        return lower_method_call_with_receiver(
+            ctx, object, "__elephc_global_write_target", &[name], Op::MethodCall, expr,
+        );
+    }
     if !property.starts_with("__elephc_") && ctx.classes.contains_key("SimpleXMLElement")
         && matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
     {
