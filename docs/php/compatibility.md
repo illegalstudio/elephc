@@ -29,7 +29,7 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | [`dom`](./dom-html.md#functions) | 0 / 2 · 0% | 10 / 50 · 20% | 0 / 61 · 0% |
 | `enchant` | 0 / 25 · 0% | 0 / 2 · 0% | 0 / 3 · 0% |
 | [`exif`](./image.md#functions) | 4 / 4 · 100% | - | 1 / 1 · 100% |
-| `ffi` | - | 0 / 5 · 0% | - |
+| `ffi` | - | 5 / 5 · 100% | - |
 | [`fileinfo`](./fileinfo.md#functions) | 6 / 6 · 100% | 1 / 1 · 100% | 11 / 11 · 100% |
 | [`filter`](./filter.md#functions) | 7 / 7 · 100% | 2 / 2 · 100% | 56 / 56 · 100% |
 | [`ftp`](./ftp.md#functions) | 36 / 36 · 100% | 1 / 1 · 100% | 11 / 11 · 100% |

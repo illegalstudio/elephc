@@ -56,6 +56,7 @@ pub(crate) use integer_destinations::{
     narrow_checked_integer_for_int_local, narrow_checked_integer_for_int_property,
     narrow_to_typed_local_int,
 };
+pub(crate) use merge_temps::fallback_expr_type;
 use integer_destinations::lower_expr_for_parameter;
 pub(crate) mod object_operators;
 mod string_concat;
@@ -543,7 +544,7 @@ fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredVa
             object,
             method,
             args,
-        } => lower_method_call(ctx, object, method, args, Op::MethodCall, expr),
+        } => lower_method_call(ctx, object, method, args, Op::MethodCall, expr, false),
         ExprKind::NullsafeMethodCall {
             object,
             method,
@@ -1092,6 +1093,25 @@ fn lower_array_internal_pointer(
         || args.iter().any(is_spread_arg)
     {
         return None;
+    }
+    // php-src accepts any object for these helpers, emits the deprecation, and returns
+    // false without moving a cursor. The checker admits the FFI classes; their lowering
+    // must not treat the receiver as an array container.
+    let object_receiver = match &args[0].kind {
+        ExprKind::Variable(variable) => matches!(ctx.local_type(variable), PhpType::Object(_)),
+        _ => false,
+    };
+    if object_receiver {
+        let value = lower_expr(ctx, &args[0]);
+        crate::ir_lower::ownership::release_if_owned(ctx, value, Some(args[0].span));
+        return Some(ctx.emit_value(
+            Op::ConstBool,
+            Vec::new(),
+            Some(Immediate::Bool(false)),
+            PhpType::Bool,
+            Op::ConstBool.default_effects(),
+            Some(expr.span),
+        ));
     }
     // A non-variable receiver (a call result such as `current($xml->xpath(...))`) has no
     // caller-visible cursor, so materialize its value once into a hidden array local. The
