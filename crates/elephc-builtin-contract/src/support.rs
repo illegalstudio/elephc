@@ -345,6 +345,12 @@ const EVAL_IMPLEMENTATION_PENDING: &[&str] = &[
     "decoct",
     "hexdec",
     "octdec",
+    // The proc_open() family is AOT-only for now (`.plans/proc-open.md`).
+    "proc_close",
+    "proc_get_status",
+    "proc_nice",
+    "proc_open",
+    "proc_terminate",
     "substr_count",
     "zval_free",
     "zval_pack",
