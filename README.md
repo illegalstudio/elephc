@@ -913,6 +913,7 @@ crates/
 ├── elephc-image/        # GD/Exif/Imagick/Gmagick/Cairo image bridge
 ├── elephc-instr/        # Exact profiling instrumentation runtime
 ├── elephc-magician/     # Embedded PHP interpreter for runtime eval and the REPL
+├── elephc-memoir/       # Shared memory-management assembly emitters and runtime owners
 ├── elephc-mbstring/     # Shared PHP 8.5.10 mbstring engine and native bridge
 ├── elephc-memory-contract/ # Charges bridge allocations against the program's memory_limit
 ├── elephc-monitoring-contract/ # Typed monitoring policy shared by the compiler and bridges
