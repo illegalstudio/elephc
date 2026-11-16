@@ -769,6 +769,7 @@ dependencies = [
  "elephc-intl",
  "elephc-magician",
  "elephc-mbstring",
+ "elephc-memoir",
  "elephc-monitoring-contract",
  "elephc-password",
  "elephc-pcntl",
@@ -975,7 +976,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "elephc-memory-contract"
+name = "elephc-memoir"
+version = "0.1.0"
+
+[[package]]
+name = "elephc-monitoring-contract"
 version = "0.1.0"
 
 [[package]]
