@@ -1,71 +1,16 @@
 //! Purpose:
-//! Tracks exception ownership and nested GC suppression throughout one deep heap release.
+//! Preserves compiler imports and tests for Memoir value storage.
 //!
 //! Called from:
-//! - Array, hash, Mixed, object, and callable cleanup, including coroutine storage branches.
+//! - Compiler memory emission and its integration tests.
 //!
 //! Key details:
-//! - All participating cleanup frames reserve 64 bytes including frame linkage.
-//! - Child cleanup returns normally; only the completed outer frame propagates its pending throw.
-//! - A frame announces itself in `_gc_release_suppressed` so releases beneath it may be parked
-//!   near the stack floor, and frees the parked containers before it returns
-//!   (see `deferred_free`).
+//! - Runs only in the compiler and preserves the generated target assembly.
 
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+pub use elephc_memoir::values::deep_cleanup::*;
 
-/// Locates the pending raw Throwable owner within the active target-specific cleanup frame.
-fn pending_offset(emitter: &Emitter) -> usize {
-    match emitter.target.arch { Arch::AArch64 => 16, Arch::X86_64 => 40 }
-}
-
-/// Locates the enclosing GC suppression value without disturbing existing object-loop slots.
-fn suppression_offset(emitter: &Emitter) -> usize {
-    match emitter.target.arch { Arch::AArch64 => 8, Arch::X86_64 => 48 }
-}
-
-/// Initializes pending ownership and suppresses collection without discarding an outer suppression.
-pub(in crate::codegen_support::runtime) fn begin(emitter: &mut Emitter) {
-    let result = abi::secondary_scratch_reg(emitter);
-    abi::emit_load_symbol_to_reg(emitter, result, "_gc_release_suppressed", 0);
-    abi::store_at_offset(emitter, result, suppression_offset(emitter));
-    // -- keep the enclosing bits and announce a frame that drains parked containers --
-    let frame_bits = super::deferred_free::DRAINER_FRAME_BITS;
-    match emitter.target.arch {
-        Arch::AArch64 => emitter.instruction(&format!("orr {result}, {result}, #{frame_bits}")), // suppress the collector and mark this stack as draining-capable
-        Arch::X86_64 => emitter.instruction(&format!("or {result}, {frame_bits}")), // suppress the collector and mark this stack as draining-capable
-    }
-    abi::emit_store_reg_to_symbol(emitter, result, "_gc_release_suppressed", 0);
-    abi::emit_load_int_immediate(emitter, result, 0);
-    abi::store_at_offset(emitter, result, pending_offset(emitter));
-}
-
-/// Invokes one potentially throwing unary cleanup while preserving this frame's pending owner.
-pub(in crate::codegen_support::runtime) fn invoke(emitter: &mut Emitter, entry: &str, payload: &str) {
-    super::super::exceptions::emit_guarded_cleanup_call(emitter, entry, payload, pending_offset(emitter));
-}
-
-/// Restores GC state and returns or propagates only after every child and the container are freed.
-pub(in crate::codegen_support::runtime) fn finish(emitter: &mut Emitter, return_label: &str) {
-    let result = abi::int_result_reg(emitter);
-    let older = match emitter.target.arch { Arch::AArch64 => "x1", Arch::X86_64 => "rdi" };
-    // -- free the containers parked beneath this frame while the collector is still held off --
-    let drained = format!("{return_label}_drained");
-    super::deferred_free::emit_drain_pending(emitter, pending_offset(emitter), &drained);
-    abi::load_at_offset(emitter, result, suppression_offset(emitter));
-    abi::emit_store_reg_to_symbol(emitter, result, "_gc_release_suppressed", 0);
-    abi::load_at_offset(emitter, result, pending_offset(emitter));
-    abi::emit_branch_if_int_result_zero(emitter, return_label);
-    abi::emit_load_symbol_to_reg(emitter, older, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
-    abi::load_at_offset(emitter, result, pending_offset(emitter));
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
-    abi::emit_frame_restore(emitter, 64);
-    abi::emit_jump(emitter, "__rt_throw_current");
-    emitter.label(return_label);
-    abi::emit_frame_restore(emitter, 64);
-    abi::emit_return(emitter);
-}
+#[cfg(test)]
+use crate::codegen_support::{emit::Emitter, platform::Arch, abi};
 
 #[cfg(test)]
 mod tests {
