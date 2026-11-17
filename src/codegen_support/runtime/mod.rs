@@ -136,3 +136,6 @@ mod memoir_mixed_storage_tests;
 
 #[cfg(test)]
 mod memoir_owner_records_tests;
+
+#[cfg(test)]
+mod memoir_storage_followup_tests;
