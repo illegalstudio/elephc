@@ -14,6 +14,16 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
     // An int-keyed hash read positionally (`...$a`, `vsprintf($f, $a)`) passes its values.
     let rewritten = super::int_keyed_hash_adapters::rewrite_function_call_args(ctx, name.as_str(), args);
     let args = rewritten.as_deref().unwrap_or(args);
+    if name.as_str() == crate::ir_lower::stmt::stored_numeric_map::STORED_NUMERIC_MAP {
+        if let Some(value) = lower_stored_numeric_map(ctx, name, args, expr) {
+            return value;
+        }
+        // The marker is only an optimization. If the flow-sensitive source proof fails at
+        // this call site, lower the ordinary `array_map()` shape instead of trusting the
+        // earlier AST scan.
+        let array_map = Name::unqualified("array_map");
+        return lower_function_call(ctx, &array_map, args, expr);
+    }
     let value = lower_function_call_unviewed(ctx, name, args, expr);
     // `assert_options()` and the ini wrappers can store an `assert.callback` callback, which
     // the code that stored it binds to a descriptor right away.
@@ -146,7 +156,13 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
     if let Some(value) = lower_reduce_sum(ctx, canonical, args, expr) {
         return value;
     }
+    if let Some(value) = lower_reduce_product(ctx, canonical, args, expr) {
+        return value;
+    }
     if let Some(value) = lower_count_explode(ctx, canonical, args, expr) {
+        return value;
+    }
+    if let Some(value) = lower_count_map(ctx, canonical, args, expr) {
         return value;
     }
     if let Some(value) = lower_map_sum_add_declared_int(ctx, canonical, args, expr) {

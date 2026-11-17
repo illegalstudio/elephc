@@ -288,15 +288,22 @@ pub(crate) fn check_array_callback_builtin_call(
 /// Validates a walk callback, exposing boxed declared-array values as writable Mixed storage.
 pub(crate) fn check_array_walk_callback_builtin_call(
     checker: &mut Checker,
+    array: &Expr,
     callback: &Expr,
     arr_ty: &PhpType,
     span: crate::span::Span,
     env: &TypeEnv,
     label: &str,
 ) -> Result<PhpType, CompileError> {
-    let callback_arg_types = array_walk_callback_arg_types(checker, arr_ty, callback, env);
-    let writable_mixed_value = arr_ty.is_php_array();
-    checker.with_internal_callback_binding(|checker| {
+    let needs_boxed = walk_callback_requires_boxed_storage(checker, callback);
+    let mut callback_arg_types = array_walk_callback_arg_types(checker, arr_ty, callback, env);
+    if needs_boxed {
+        if let Some(first) = callback_arg_types.first_mut() {
+            *first = PhpType::Mixed;
+        }
+    }
+    let writable_mixed_value = needs_boxed || arr_ty.is_php_array();
+    let result = checker.with_internal_callback_binding(|checker| {
         check_array_callback_builtin_call_in_engine_frame(
             checker,
             callback,
@@ -306,7 +313,68 @@ pub(crate) fn check_array_walk_callback_builtin_call(
             label,
             writable_mixed_value,
         )
-    })
+    })?;
+    // The unboxed eight-byte callback wrapper carries no writable value slot. A callback that
+    // declares the value by reference needs the boxed visit path. Recording the array argument as
+    // a boxed reference output makes lowering promote an eligible local to a rebindable Mixed
+    // cell, so element writes are observable.
+    if needs_boxed
+        && !arr_ty.is_php_array()
+        && arr_ty.codegen_repr() != PhpType::Mixed
+    {
+        checker.record_boxed_reference_output(
+            array,
+            &PhpType::Mixed,
+            arr_ty,
+            span,
+            env,
+            false,
+        )?;
+    }
+    Ok(result)
+}
+
+/// Reports whether an `array_walk()` callback needs the boxed `(value-ref, key)` visit path.
+///
+/// A resolved by-value callback leaves the array as it is: it cannot write an element, and
+/// promoting the local to boxed storage would make a later `asort()` or spread reject it. A
+/// by-reference value, a variadic tail, or a runtime-resolved callable shape uses the uniform
+/// boxed invoker so PHP's writable value is preserved.
+fn walk_callback_requires_boxed_storage(checker: &Checker, callback: &Expr) -> bool {
+    match &callback.kind {
+        ExprKind::Closure {
+            params,
+            variadic,
+            ..
+        } => {
+            variadic.is_some()
+                || params.first().is_some_and(|(_, _, _, by_ref)| *by_ref)
+        }
+        ExprKind::Variable(name) => checker
+            .callable_sigs
+            .get(name)
+            .is_some_and(callback_signature_needs_boxed_walk),
+        ExprKind::StringLiteral(name) => {
+            let canonical = checker
+                .canonical_function_name_folded(name.as_str())
+                .unwrap_or_else(|| name.trim_start_matches('\\').to_string());
+            match checker.functions.get(canonical.as_str()) {
+                Some(sig) => callback_signature_needs_boxed_walk(sig),
+                None => checker.fn_decls.get(canonical.as_str()).is_none_or(|decl| {
+                    decl.variadic.is_some() || decl.ref_params.first().copied().unwrap_or(false)
+                }),
+            }
+        }
+        ExprKind::Assignment { value, .. } => walk_callback_requires_boxed_storage(checker, value),
+        _ => true,
+    }
+}
+
+/// Reports whether a resolved callback signature binds the value by reference or accepts a
+/// variadic tail that the unboxed wrapper cannot supply.
+fn callback_signature_needs_boxed_walk(sig: &FunctionSig) -> bool {
+    sig.variadic.is_some()
+        || sig.ref_params.first().copied().unwrap_or(false)
 }
 
 /// Type-checks an array-callback builtin's callback after the caller's `strict_types` setting

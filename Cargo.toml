@@ -142,6 +142,10 @@ path = "tests/integration.rs"
 elephc-generics = { workspace = true }
 elephc-chopper = { workspace = true }
 elephc-builtin-contract = { workspace = true }
+# The shared mbstring engine's pure text routines are also used to fold constant
+# mb_* calls at compile time; emitted programs still link the staticlib only when
+# the program requires it.
+elephc-mbstring = { path = "crates/elephc-mbstring" }
 elephc-monitoring-contract = { workspace = true }
 # Shares the native validation ABI layout with its independently linked runtime bridge.
 elephc-reference = { workspace = true }
