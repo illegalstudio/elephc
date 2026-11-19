@@ -12,6 +12,7 @@
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::fd_tables::{self, FdTable};
+use elephc_memoir::interop::glob_storage;
 
 /// rewinddir: rewind a directory stream to its first entry.
 /// Input:  AArch64 x0 = directory descriptor / x86_64 rdi = directory descriptor
@@ -33,7 +34,7 @@ pub fn emit_rewinddir(emitter: &mut Emitter) {
     fd_tables::emit_fd_slot_address(emitter, FdTable::GlobHandles, "x0", "x9", "x10");
     emitter.instruction("ldr x10, [x9]");                                       // glob_state* = _glob_handles[fd] (NULL past the table)
     emitter.instruction("cbz x10, __rt_rewinddir_libc");                        // no glob handle: fall through to libc rewinddir
-    emitter.instruction("str xzr, [x10, #16]");                                 // reset the glob iteration index to 0
+    glob_storage::emit_rewind(emitter, "x10");
     emitter.instruction("b __rt_rewinddir_done");                               // skip the libc path
 
     emitter.label("__rt_rewinddir_libc");
@@ -64,7 +65,7 @@ fn emit_rewinddir_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [r9]");                             // glob_state* = _glob_handles[fd] (NULL past the table)
     emitter.instruction("test r10, r10");                                       // glob handle present?
     emitter.instruction("jz __rt_rewinddir_libc_x86");                          // no glob handle: fall through to libc rewinddir
-    emitter.instruction("mov QWORD PTR [r10 + 16], 0");                         // reset the glob iteration index to 0
+    glob_storage::emit_rewind(emitter, "r10");
     emitter.instruction("jmp __rt_rewinddir_done_x86");                         // skip the libc path
 
     emitter.label("__rt_rewinddir_libc_x86");
