@@ -17,6 +17,7 @@
 //!   `_php_wrapper_fds` stop after one read. The `fstat` runs only on short reads; it is not
 //!   cached per fd because a cache would need clearing on every close path, like the tag.
 
+use elephc_memoir::buffers::stream_scratch;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::abi;
 use crate::codegen_support::fd_tables::{self, FdTable};
@@ -72,7 +73,21 @@ pub fn emit_fread(emitter: &mut Emitter) {
     // -- reserve a destination sized for the whole requested read --
     emitter.instruction("cmp x1, #1");                                          // does the caller actually request at least one byte?
     emitter.instruction("b.lt __rt_fread_dest_scratch");                        // non-positive requests write nothing, so keep the current scratch tail
-    emitter.instruction("mov x0, x1");                                          // request storage for the full requested read length
+    emitter.instruction("cmp x0, #256");                                        // only registered descriptors can carry a read filter
+    emitter.instruction("b.hs __rt_fread_size_ready");                          // invalid or untracked descriptors use the raw read length
+    abi::emit_symbol_address(emitter, "x9", "_stream_read_filters");
+    emitter.instruction("ldrb w9, [x9, x0]");                                   // inspect the current read filter before reserving
+    emitter.instruction("cmp w9, #6");                                          // is this the Base64 expansion filter?
+    emitter.instruction("b.eq __rt_fread_expand_size");                         // reserve additional space for padded output
+    emitter.instruction("cmp w9, #8");                                          // is this the quoted-printable expansion filter?
+    emitter.instruction("b.ne __rt_fread_size_ready");                          // other builtins never grow the caller's read window
+    emitter.label("__rt_fread_expand_size");
+    emitter.instruction("mov x0, x1");                                          // pass the original read count to the capacity planner
+    stream_scratch::emit_growing_read_capacity(emitter, "__rt_fread_expand");
+    emitter.instruction("b __rt_fread_reserve");                                // use the larger of the read and transformed lengths
+    emitter.label("__rt_fread_size_ready");
+    emitter.instruction("mov x0, x1");                                          // reserve exactly the caller's requested read size
+    emitter.label("__rt_fread_reserve");
     emitter.instruction("bl __rt_concat_reserve");                              // reserve concat scratch or owned heap storage for the incoming bytes
     emitter.instruction("mov x12, x0");                                         // destination pointer for the read
     emitter.instruction("b __rt_fread_dest_ready");                             // the destination window is reserved
@@ -165,6 +180,10 @@ pub fn emit_fread(emitter: &mut Emitter) {
     emitter.instruction("b __rt_fread_ret");                                    // common epilogue
     emitter.label("__rt_fread_builtin_filter");
     emitter.instruction("bl __rt_apply_stream_filter");                         // transform the read bytes in place; x2 = (possibly compacted) length on return
+    emitter.instruction("ldr x9, [sp, #24]");                                   // recover the original number of bytes read
+    emitter.instruction("cmp x2, x9");                                          // did the filter extend the published range?
+    emitter.instruction("b.ls __rt_fread_ret");                                 // preserve historical cursor placement for shrinking results
+    emitter.instruction("bl __rt_concat_publish");                              // protect every byte of the length-growing result
 
     // -- restore frame and return --
     emitter.label("__rt_fread_ret");
@@ -199,7 +218,21 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // preserve the requested byte count across the concat-buffer address computation and libc read() call
     emitter.instruction("cmp rsi, 1");                                          // does the caller actually request at least one byte?
     emitter.instruction("jl __rt_fread_dest_scratch_x86");                      // non-positive requests write nothing, so keep the current scratch tail
-    emitter.instruction("mov rax, rsi");                                        // request storage for the full requested read length
+    emitter.instruction("cmp rdi, 256");                                        // only registered descriptors can carry a read filter
+    emitter.instruction("jae __rt_fread_size_ready_x86");                       // invalid or untracked descriptors use the raw read length
+    abi::emit_symbol_address(emitter, "r10", "_stream_read_filters");
+    emitter.instruction("movzx ecx, BYTE PTR [r10 + rdi]");                     // inspect the current read filter before reserving
+    emitter.instruction("cmp ecx, 6");                                          // is this the Base64 expansion filter?
+    emitter.instruction("je __rt_fread_expand_size_x86");                       // reserve additional space for padded output
+    emitter.instruction("cmp ecx, 8");                                          // is this the quoted-printable expansion filter?
+    emitter.instruction("jne __rt_fread_size_ready_x86");                       // other builtins never grow the caller's read window
+    emitter.label("__rt_fread_expand_size_x86");
+    emitter.instruction("mov rax, rsi");                                        // pass the original read count to the capacity planner
+    stream_scratch::emit_growing_read_capacity(emitter, "__rt_fread_expand_x86");
+    emitter.instruction("jmp __rt_fread_reserve_x86");                          // use the larger of the read and transformed lengths
+    emitter.label("__rt_fread_size_ready_x86");
+    emitter.instruction("mov rax, rsi");                                        // reserve exactly the caller's requested read size
+    emitter.label("__rt_fread_reserve_x86");
     emitter.instruction("call __rt_concat_reserve");                            // reserve concat scratch or owned heap storage for the incoming bytes
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve the reserved destination pointer for the final elephc string result
     emitter.instruction("jmp __rt_fread_dest_ready_x86");                       // the destination window is reserved
@@ -238,6 +271,7 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     emit_greedy_tail_x86_64(emitter);
 
     emitter.label("__rt_fread_read_ok_x86");
+    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the original read count across filtering
     emitter.instruction("mov rdx, rax");                                        // return the successful byte count in the x86_64 elephc string-length result register
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the reserved start pointer in the x86_64 elephc string-pointer result register
     emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed reads
@@ -256,6 +290,9 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_fread_ret_x86");                              // common epilogue
     emitter.label("__rt_fread_builtin_filter_x86");
     emitter.instruction("call __rt_apply_stream_filter");                       // transform the read bytes in place; rdx = (possibly compacted) length on return
+    emitter.instruction("cmp rdx, QWORD PTR [rbp - 32]");                       // did the filter extend the published range?
+    emitter.instruction("jbe __rt_fread_ret_x86");                              // preserve historical cursor placement for shrinking results
+    emitter.instruction("call __rt_concat_publish");                            // protect every byte of the length-growing result
     emitter.label("__rt_fread_ret_x86");
     emitter.instruction("add rsp, 32");                                         // release the fread() spill slots before returning the successful string slice
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer after the successful fread() path
@@ -442,4 +479,29 @@ fn emit_greedy_tail_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_fread_short_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // total bytes read (non-zero) for the common publish path
     emitter.instruction("jmp __rt_fread_read_ok_x86");                          // publish and filter the gathered bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codegen_support::platform::Target;
+
+    /// A growing filter has a checked destination before read and publishes the expanded output.
+    #[test]
+    fn fread_bounded_expansion_covers_every_target() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let mut emitter = Emitter::new(Target::parse(name).unwrap());
+            emit_fread(&mut emitter);
+            let asm = emitter.output();
+            let capacity = asm.find(if name == "linux-x86_64" {
+                "__rt_fread_expand_x86_bounded:"
+            } else {
+                "__rt_fread_expand_bounded:"
+            }).unwrap();
+            let reserve = asm.find("__rt_concat_reserve").unwrap();
+            let filtered = asm.find("__rt_apply_stream_filter").unwrap();
+            let publish = asm.rfind("__rt_concat_publish").unwrap();
+            assert!(capacity < reserve && reserve < filtered && filtered < publish, "{name}: {asm}");
+        }
+    }
 }
