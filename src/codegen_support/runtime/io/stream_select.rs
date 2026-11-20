@@ -17,6 +17,8 @@
 //!   reported (the count is the number of read array entries kept, as in PHP), and the
 //!   write and except arrays come back empty.
 
+use elephc_memoir::values::packed_slots;
+
 use crate::codegen_support::{emit::Emitter, platform::{Arch, Platform}};
 use crate::codegen_support::fd_tables::{self, FdTable};
 
@@ -125,7 +127,7 @@ fn emit_build_fdset_aarch64(emitter: &mut Emitter, arr_off: i64, fds_off: i64, s
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x4", "x9");
     emitter.instruction("lsr x4, x4, #8");                                      // shift the value_type tag into the low byte
     emitter.instruction("and x4, x4, #0x7f");                                   // isolate the value_type tag
-    emitter.instruction("add x12, x9, #24");                                    // skip the array header to the data region
+    packed_slots::emit_packed_payload_aarch64(emitter, "x12", "x9");
     emitter.instruction("mov x11, #0");                                         // descriptor index
     emitter.label(&loop_l);
     emitter.instruction("cmp x11, x10");                                        // have all descriptors been scanned?
@@ -204,7 +206,7 @@ fn emit_compact_aarch64(emitter: &mut Emitter, arr_off: i64, fds_off: i64, suffi
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x4", "x9");
     emitter.instruction("lsr x4, x4, #8");                                      // shift the value_type tag into the low byte
     emitter.instruction("and x4, x4, #0x7f");                                   // isolate the value_type tag
-    emitter.instruction("add x12, x9, #24");                                    // skip the array header to the data region
+    packed_slots::emit_packed_payload_aarch64(emitter, "x12", "x9");
     emitter.instruction("mov x11, #0");                                         // source descriptor index
     emitter.instruction("mov x13, #0");                                         // destination (kept) descriptor index
     emitter.label(&loop_l);
