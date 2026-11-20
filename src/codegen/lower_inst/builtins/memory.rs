@@ -181,54 +181,8 @@ pub(crate) fn lower_set_memory_limit(
     let publish = ctx.next_label("memory_limit_publish");
     let rejected = ctx.next_label("memory_limit_rejected");
     let done = ctx.next_label("memory_limit_done");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("cmn x0, #1");                              // is the request exactly -1 (PHP's unlimited spelling)?
-            ctx.emitter.instruction(&format!("b.eq {unlimited}"));              // -1 selects the reserved arena capacity
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_heap_max", 0);
-            ctx.emitter.instruction("cmp x0, x9");                              // compare the request against the reserved capacity
-            ctx.emitter.instruction(&format!("b.hi {rejected}"));               // a finite request above the arena cannot be honored
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_bridge_live", 0);
-            ctx.emitter.instruction("subs x0, x0, x9");                         // the live ceiling is the request minus the bytes bridges hold
-            ctx.emitter.instruction(&format!("b.lo {rejected}"));               // a request below the bridge charges cannot be honored
-            ctx.emitter.instruction(&format!("b {publish}"));                   // publish an in-arena ceiling
-            ctx.emitter.label(&unlimited);
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x0", "_heap_max", 0);   // unlimited is the whole reserved arena
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_bridge_live", 0);
-            ctx.emitter.instruction("subs x0, x0, x9");                         // bridge charges still come out of the arena-wide ceiling
-            ctx.emitter.instruction("csel x0, xzr, x0, lo");                    // charges beyond the arena leave no heap budget, never a wrapped one
-            ctx.emitter.label(&publish);
-            abi::emit_store_reg_to_symbol(ctx.emitter, "x0", "_heap_limit", 0);
-            ctx.emitter.instruction("mov x0, #0");                              // report a successful installation
-            ctx.emitter.instruction(&format!("b {done}"));                      // skip the rejection status
-            ctx.emitter.label(&rejected);
-            ctx.emitter.instruction("mov x0, #1");                              // report a request the arena cannot grow to
-            ctx.emitter.label(&done);
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, -1");                             // is the request exactly -1 (PHP's unlimited spelling)?
-            ctx.emitter.instruction(&format!("je {unlimited}"));                // -1 selects the reserved arena capacity
-            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_heap_max", 0);
-            ctx.emitter.instruction("cmp rax, r10");                            // compare the request against the reserved capacity
-            ctx.emitter.instruction(&format!("ja {rejected}"));                 // a finite request above the arena cannot be honored
-            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_bridge_live", 0);
-            ctx.emitter.instruction("sub rax, r10");                            // the live ceiling is the request minus the bytes bridges hold
-            ctx.emitter.instruction(&format!("jb {rejected}"));                 // a request below the bridge charges cannot be honored
-            ctx.emitter.instruction(&format!("jmp {publish}"));                 // publish an in-arena ceiling
-            ctx.emitter.label(&unlimited);
-            abi::emit_load_symbol_to_reg(ctx.emitter, "rax", "_heap_max", 0);  // unlimited is the whole reserved arena
-            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_bridge_live", 0);
-            ctx.emitter.instruction("xor r11d, r11d");                          // zero is the clamp value
-            ctx.emitter.instruction("sub rax, r10");                            // bridge charges still come out of the arena-wide ceiling
-            ctx.emitter.instruction("cmovb rax, r11");                          // charges beyond the arena leave no heap budget, never a wrapped one
-            ctx.emitter.label(&publish);
-            abi::emit_store_reg_to_symbol(ctx.emitter, "rax", "_heap_limit", 0);
-            ctx.emitter.instruction("xor eax, eax");                            // report a successful installation
-            ctx.emitter.instruction(&format!("jmp {done}"));                    // skip the rejection status
-            ctx.emitter.label(&rejected);
-            ctx.emitter.instruction("mov eax, 1");                              // report a request the arena cannot grow to
-            ctx.emitter.label(&done);
-        }
-    }
+    elephc_memoir::memory::emit_set_limit(
+        ctx.emitter, &unlimited, &publish, &rejected, &done,
+    );
     store_if_result(ctx, inst)
 }

@@ -161,7 +161,13 @@ impl Instruction {
                 | Op::FToStr
                 | Op::BoolToStr
                 | Op::ResourceToStr
-        )
+        ) || (self.op == Op::RuntimeCall && matches!(
+            self.immediate,
+            Some(Immediate::RuntimeCall(
+                RuntimeCallTarget::Function(target)
+                | RuntimeCallTarget::ProfiledFunction { target, .. }
+            )) if target.creates_transient_string()
+        ))
     }
 
     /// Returns whether this runtime call's result may be a view of one of its operands.
