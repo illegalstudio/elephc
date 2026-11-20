@@ -10,6 +10,8 @@
 //! - `__rt_array_walk_keyed` passes `(element, key)` and that environment as the third argument.
 //! - Array helpers operate on runtime array headers and element cells; mutations must respect capacity and COW contracts.
 
+use elephc_memoir::values::packed_slots;
+
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -62,7 +64,7 @@ fn emit_array_walk_aarch64(emitter: &mut Emitter, symbol: &str, keyed: bool) {
 
     // -- load element from source array --
     emitter.instruction("ldr x1, [sp, #0]");                                    // reload source array pointer
-    emitter.instruction("add x1, x1, #24");                                     // skip header to data region
+    packed_slots::emit_packed_payload_aarch64(emitter, "x1", "x1");
     emitter.instruction("ldr x0, [x1, x20, lsl #3]");                           // x0 = source[i]
     if keyed {
         emitter.instruction("mov x1, x20");                                     // x1 = integer key i
