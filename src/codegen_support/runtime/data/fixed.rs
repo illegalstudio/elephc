@@ -1092,7 +1092,6 @@ pub(crate) fn emit_runtime_data_fixed(
     elephc_memoir::data::append_memory_counters(&mut out, &target);
 
     elephc_memoir::interop::cstr_scratch::append_data(&mut out, &target);
-    out.push_str(&comm_directive("_eof_flags", 256, target));
     out.push_str(&comm_directive("_runtime_wrapper_class_buf", 1024, target));
     // Synthetic user-wrapper stream metadata: 256 handles, one kind byte, a
     // 256-byte URI buffer, and the exact fopen mode each. Kind 1 is a native
@@ -1113,12 +1112,7 @@ pub(crate) fn emit_runtime_data_fixed(
     // user-filter instances. Each symbol is a descriptor whose entry block grows
     // on demand, so any descriptor number the OS hands out has a slot.
     crate::codegen_support::fd_tables::emit_fd_table_data(&mut out, target);
-    out.push_str(&comm_directive("_stream_filter_buf", 65536, target));
-    // 64KB scratch used by length-growing stream filters (convert.base64-encode,
-    // convert.quoted-printable-encode). The filter encodes into the scratch and
-    // then memcpy()s back into the caller's buffer, capping input at 49152 bytes
-    // so the 4/3 base64 expansion still fits the scratch.
-    out.push_str(&comm_directive("_stream_grow_scratch", 65536, target));
+    elephc_memoir::buffers::stream_scratch::append_data(&mut out, &target);
     out.push_str(&comm_directive("_zlib_fwrite_fn", 8, target));
     out.push_str(&comm_directive("_zlib_close_fn", 8, target));
     out.push_str(&comm_directive("_phar_zlib_inflate_init2_fn", 8, target));
