@@ -23,25 +23,7 @@ use crate::codegen_support::runtime::{
 };
 use crate::ir::RuntimeFnId;
 
-/// Temporary stack: the first array cell at 0, the callback cell being normalized at 32
-/// (where `acquire_callback_descriptor` expects it), the second array cell at 64 and the
-/// acquired key comparator descriptor at `KEY_DESCRIPTOR`.
-const BORROWED_BYTES: usize = 112;
-const KEY_DESCRIPTOR: usize = 96;
-
-/// One comparator set operation: its PHP name, runtime mode and comparator operands.
-struct SetForm {
-    /// PHP function name, for diagnostics.
-    name: &'static str,
-    /// Combination of the runtime's `SET_*` mode bits.
-    mode: i64,
-    /// Operand index and invalid-callback message of the value comparator, if any.
-    value_comparator: Option<(usize, &'static str)>,
-    /// Operand index and invalid-callback message of the key comparator, if any.
-    key_comparator: Option<(usize, &'static str)>,
-    /// Whether a boxed non-array argument raises PHP's `TypeError` naming the type it holds.
-    names_given_type: bool,
-}
+const BORROWED_BYTES: usize = 3 * elephc_memoir::values::stack_cell::BORROWED_MIXED_ARG_CELL_BYTES;
 
 /// Selects first-array entries that compare unequal to every second-array value.
 pub(crate) fn lower_array_udiff(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
