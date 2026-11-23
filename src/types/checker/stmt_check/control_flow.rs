@@ -1447,7 +1447,13 @@ impl Checker {
     /// Saves the normal back edge separately from break and continue snapshots.
     fn check_loop_body(&mut self, body: &[Stmt], env: &mut TypeEnv) -> Vec<CompileError> {
         Self::purge_property_narrowings(env);
+        // Every loop body gets a proof scope, matching the fill or not: an inner consumer's
+        // read is re-executed by each enclosing iteration, so a removal after the inner loop
+        // must unmark it even when the outer loop does not consume the fact itself.
+        let fill_scope_depth = self.active_fill_read_scopes.len();
+        self.active_fill_read_scopes.push(HashSet::new());
         let mut errors = self.check_body(body, env);
+        self.active_fill_read_scopes.truncate(fill_scope_depth);
         // A `?int &$v` binding accepted inside this loop is refused when the variable is read
         // earlier in the same loop (condition included): that read is lowered with the
         // pre-call concrete type but executes again after the callee's write-back, so it would
