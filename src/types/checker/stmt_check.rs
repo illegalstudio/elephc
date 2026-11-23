@@ -93,6 +93,7 @@ impl Checker {
                 env.insert(capture, widened);
             }
         }
+        self.invalidate_filled_arrays(stmt);
         match &stmt.kind {
             StmtKind::Synthetic(stmts) => {
                 if self.check_empty_indexed_nested_append(stmts, env)? {
