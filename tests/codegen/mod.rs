@@ -203,6 +203,7 @@ mod local_definedness;
 mod diverging_operands;
 mod array_merge_single_operand;
 mod binding_rebind;
+mod typed_property_null_stores;
 mod stack_guard;
 mod zval;
 

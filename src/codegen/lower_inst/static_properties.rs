@@ -584,6 +584,11 @@ pub(super) fn lower_store_reflection_static_property(
 fn guard_static_object_store(
     ctx: &mut FunctionContext<'_>, value: ValueId, slot: &StaticPropertySlot,
 ) -> Result<()> {
+    if slot.is_declared {
+        property_values::emit_nonnull_scalar_store_guard(
+            ctx, value, &slot.php_type, &static_object_null_message(slot),
+        )?;
+    }
     if !slot.is_declared || !crate::types::builtin_classes::native_object_sink_needs_null_guard(
         &slot.php_type, &ctx.module.class_infos, &ctx.module.interface_infos,
     ) { return Ok(()); }

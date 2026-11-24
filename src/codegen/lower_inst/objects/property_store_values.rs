@@ -29,6 +29,7 @@ pub(super) fn load_property_store_value_to_result(
                 crate::types::diagnostic_names::php_type_name(slot_ty))
         };
         property_values::emit_nonnull_object_store_guard(ctx, value, slot_ty, &message)?;
+        property_values::emit_nonnull_scalar_store_guard(ctx, value, slot_ty, &message)?;
     }
     // A `false`-declared slot accepts ONLY the exact false bool: route a boxed mixed/union
     // source through the false-slot guard instead of the bool truthiness cast, which would

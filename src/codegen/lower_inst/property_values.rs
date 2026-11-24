@@ -33,6 +33,33 @@ pub(super) fn emit_nonnull_object_store_guard(
     Ok(())
 }
 
+/// Refuses null before a declared non-null scalar or array property takes a value that may be
+/// null: a boxed `mixed`, a union, or an `int|null` cell. php raises `Cannot assign null to
+/// property C::$p of type int` in weak and strict mode alike; the store cast read the null as 0.
+pub(super) fn emit_nonnull_scalar_store_guard(
+    ctx: &mut FunctionContext<'_>, value: crate::ir::ValueId,
+    slot_ty: &PhpType, message: &str,
+) -> crate::codegen::Result<()> {
+    let declared_non_null = matches!(
+        slot_ty,
+        PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str
+            | PhpType::Array(_) | PhpType::AssocArray { .. }
+    );
+    let may_be_null = matches!(
+        ctx.value_php_type(value)?.codegen_repr(),
+        PhpType::Mixed | PhpType::Union(_) | PhpType::TaggedScalar
+    );
+    if !declared_non_null || !may_be_null {
+        return Ok(());
+    }
+    super::predicates::emit_is_null_result(ctx, value)?;
+    let accepted = ctx.next_label("scalar_property_nonnull");
+    abi::emit_branch_if_int_result_zero(ctx.emitter, &accepted);
+    super::exceptions::emit_type_error(ctx, message);
+    ctx.emitter.label(&accepted);
+    Ok(())
+}
+
 /// Returns true when a boxed Mixed value can be unboxed into an object property slot.
 pub(super) fn can_unbox_mixed_to_object_property(
     value_ty: &PhpType,
