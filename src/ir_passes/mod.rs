@@ -78,6 +78,9 @@ mod count_hoist;
 mod cse;
 mod dead_inst;
 mod dead_store;
+#[cfg(test)]
+pub(crate) mod dominance;
+#[cfg(not(test))]
 mod dominance;
 mod driver;
 mod fresh_mixed_transfer;

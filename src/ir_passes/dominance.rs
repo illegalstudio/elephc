@@ -29,6 +29,12 @@ use crate::ir::{BlockId, Function};
 
 use super::cfg::{predecessors, reverse_postorder};
 
+#[cfg(test)]
+thread_local! {
+    /// Dominator analyses built on this thread, for the pass complexity test.
+    pub(crate) static DOMINANCE_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Dominator-tree result for one function: the immediate dominator of every
 /// block plus the children lists for top-down dominator-tree traversal.
 pub struct DominanceInfo {
@@ -133,6 +139,8 @@ impl DominanceInfo {
 /// Returns a [`DominanceInfo`] with the immediate dominator of every reachable
 /// block. Unreachable blocks are recorded as such and excluded from the tree.
 pub fn compute_dominance(func: &Function) -> DominanceInfo {
+    #[cfg(test)]
+    DOMINANCE_RUNS.with(|runs| runs.set(runs.get() + 1));
     let block_count = func.blocks.len();
     let entry = func.entry;
 

@@ -1533,6 +1533,48 @@ fn if_merges_examine_only_the_names_their_arms_changed() {
     assert!(many <= few * 2, "merges examined {few} names with 40 locals and {many} with 160");
 }
 
+/// `count` functions that each hold either a loop or a straight line of the same size.
+fn many_functions(count: usize, looping: bool) -> String {
+    let mut source = String::from("<?php\n");
+    for index in 0..count {
+        let body = if looping {
+            format!("$s = {index}; for ($i = 0; $i < $n; $i++) {{ $s += $i; }} return $s;")
+        } else {
+            format!("$s = $n + {index}; $s = $s * 2; return $s + $n;")
+        };
+        source.push_str(&format!("function f{index}(int $n) {{ {body} }}\n"));
+    }
+    source.push_str("$t = 0;\n");
+    for index in 0..count {
+        source.push_str(&format!("$t += f{index}($argc);\n"));
+    }
+    source.push_str("echo $t, \"\\n\";\n");
+    source
+}
+
+/// Dominator analyses the EIR optimizer built for `source`.
+fn dominance_runs_while_optimizing(source: &str) -> usize {
+    let mut module = lower_source(source);
+    crate::ir_passes::dominance::DOMINANCE_RUNS.with(|runs| runs.set(0));
+    crate::ir_passes::optimize_module(&mut module);
+    crate::ir_passes::dominance::DOMINANCE_RUNS.with(|runs| runs.get())
+}
+
+/// Every loop pass of the EIR optimizer built the dominator tree and the loop forest of every
+/// function before finding it had no loop (twelve passes, each over every function of the closed
+/// world: a fifth of the optimizer's time on the Symfony demo). A function without a cycle returns
+/// at once now, so straight-line functions cost the optimizer far fewer analyses than looping ones.
+#[test]
+fn loop_passes_skip_acyclic_functions() {
+    let straight = dominance_runs_while_optimizing(&many_functions(30, false));
+    let looping = dominance_runs_while_optimizing(&many_functions(30, true));
+    assert!(looping > 0, "the loop fixture no longer reaches a loop pass");
+    assert!(
+        straight * 2 < looping,
+        "acyclic functions built {straight} dominator trees against {looping} for looping ones"
+    );
+}
+
 /// `count` classes with public defaults and one `get_class_vars($name)` of a computed name, which
 /// lowers a case-insensitive name ladder with one rung per class.
 fn many_class_vars_rungs(count: usize) -> String {

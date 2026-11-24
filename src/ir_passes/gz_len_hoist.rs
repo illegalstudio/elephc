@@ -53,6 +53,10 @@ impl IrPass for GzLenHoist {
         {
             return false;
         }
+        // A function without a cycle has no loop: skip the dominance and loop analyses.
+        if !super::cfg::may_have_cycle(function) {
+            return false;
+        }
         let dominance = compute_dominance(function);
         let loops = compute_loops(function, &dominance);
         if loops.is_empty() {
