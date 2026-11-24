@@ -46,7 +46,7 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
 /// A by-reference output the call writes back: a variable, or a property, static property or
 /// array element (`@pfsockopen($host, -1, $this->errno, $this->errstr)` in Monolog's
 /// `SocketHandler`), which take the by-reference builtin write-back.
-pub(super) fn is_writable_place(arg: &crate::parser::ast::Expr) -> bool {
+pub(in crate::builtins) fn is_writable_place(arg: &crate::parser::ast::Expr) -> bool {
     matches!(
         arg.kind,
         ExprKind::Variable(_)

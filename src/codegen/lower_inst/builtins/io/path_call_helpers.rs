@@ -51,69 +51,6 @@ pub(super) fn lower_unary_stream_bool_runtime(
     store_if_result(ctx, inst)
 }
 
-/// Stores `__rt_flock`'s would-block output into a local slot while preserving the return value.
-///
-/// The runtime yields the output as a raw integer. A dynamic include can
-/// widen the destination local to `Mixed`, so the write-back must materialize a
-/// Mixed cell before writing the local; storing the raw `0` or `1` there would
-/// make a later truthiness read dereference it as a cell pointer.
-pub(super) fn store_flock_would_block(ctx: &mut FunctionContext<'_>, slot: LocalSlotId) -> Result<()> {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_push_reg(ctx.emitter, "x0");
-            ctx.emitter.instruction("mov x0, x1");                              // move would_block into the canonical integer register for local storage
-        }
-        Arch::X86_64 => {
-            abi::emit_push_reg(ctx.emitter, "rax");
-            ctx.emitter.instruction("mov rax, rdx");                            // move would_block into the canonical integer register for local storage
-        }
-    }
-    match ctx.local_php_type(slot)?.codegen_repr() {
-        PhpType::Mixed => {
-            let result_reg = abi::int_result_reg(ctx.emitter);
-            abi::emit_push_reg(ctx.emitter, result_reg);
-            ctx.release_local_before_refcounted_writeback(slot)?;
-            abi::emit_pop_reg(ctx.emitter, result_reg);
-            crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
-        }
-        PhpType::TaggedScalar => {
-            crate::codegen::sentinels::emit_tagged_scalar_from_int_result(ctx.emitter);
-        }
-        PhpType::Int | PhpType::Bool => {}
-        other => {
-            return Err(CodegenIrError::unsupported(format!(
-                "flock would_block output destination with PHP type {:?}",
-                other
-            )));
-        }
-    }
-    ctx.store_current_result_to_local(slot)?;
-    abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    Ok(())
-}
-
-/// Returns the local slot loaded by a stream builtin operand when it came from `load_local`.
-pub(super) fn source_load_local_slot(
-    ctx: &FunctionContext<'_>,
-    value: ValueId,
-) -> Result<Option<LocalSlotId>> {
-    let Some(value_ref) = ctx.function.value(value) else {
-        return Err(CodegenIrError::missing_entry("value", value.as_raw()));
-    };
-    let ValueDef::Instruction { inst, .. } = value_ref.def else {
-        return Ok(None);
-    };
-    let Some(inst_ref) = ctx.function.instruction(inst) else {
-        return Err(CodegenIrError::missing_entry("instruction", inst.as_raw()));
-    };
-    if inst_ref.op == Op::LoadLocal {
-        if let Some(Immediate::LocalSlot(slot)) = inst_ref.immediate {
-            return Ok(Some(slot));
-        }
-    }
-    Ok(None)
-}
-
 /// Loads two path strings into the runtime ABI, calls a helper, and stores its result.
 pub(super) fn lower_binary_path_call(
     ctx: &mut FunctionContext<'_>,

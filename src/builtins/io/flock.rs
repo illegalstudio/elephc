@@ -46,7 +46,7 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
         ));
     }
     if let Some(arg2) = cx.args.get(2) {
-        if !matches!(arg2.kind, ExprKind::Variable(_)) {
+        if !super::fsockopen::is_writable_place(arg2) {
             return Err(CompileError::new(
                 arg2.span,
                 "flock() parameter $would_block must be passed a variable",

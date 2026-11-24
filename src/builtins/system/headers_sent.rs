@@ -29,7 +29,7 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
             ExprKind::NamedArg { value, .. } => value.as_ref(),
             _ => argument,
         };
-        if !matches!(argument.kind, ExprKind::Variable(_)) {
+        if !super::super::io::fsockopen::is_writable_place(argument) {
             return Err(CompileError::new(
                 argument.span,
                 "headers_sent() output parameters must be passed as variables",

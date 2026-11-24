@@ -69,6 +69,7 @@ pub(crate) mod object_props;
 pub(crate) mod opcache_runtime;
 pub(crate) mod reflection_class_build;
 pub(crate) mod openssl;
+pub(crate) mod by_ref_outputs;
 pub(crate) mod output_buffering;
 pub(crate) mod pcntl;
 pub(crate) mod pcntl_exec;

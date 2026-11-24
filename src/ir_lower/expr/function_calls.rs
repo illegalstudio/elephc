@@ -9,41 +9,65 @@
 
 use super::*;
 
-/// Lowers a socket-connect builtin whose `$error_code`/`$error_message` outputs are places
-/// rather than variables (`@pfsockopen($host, -1, $this->errno, $this->errstr, $t)` in Monolog's
-/// `SocketHandler`): the builtin writes its outputs into local slots only, so each place gets a
-/// hidden local for the call and is assigned from it afterwards, as php's reference would leave
-/// it. Returns `None` for any other call.
-fn lower_socket_call_with_place_outputs(
+/// The by-reference scalar outputs of the builtins that write them into local slots only: each
+/// entry is an argument position and the type its hidden local holds.
+///
+/// php writes every one of these on every outcome, so the hidden local starts at the value php
+/// leaves when the call fails early (`0` or the empty string).
+fn place_output_params(name: &Name, arg_count: usize) -> Option<Vec<(usize, PhpType)>> {
+    let int = PhpType::Int;
+    let string = PhpType::Str;
+    Some(match php_symbol_key(name.as_str().trim_start_matches('\\')).as_str() {
+        // The scanned values take the type of their conversion, which only the scanner knows.
+        "sscanf" => (2..arg_count).map(|index| (index, PhpType::Mixed)).collect(),
+        "fsockopen" | "pfsockopen" => vec![(2, int), (3, string)],
+        "stream_socket_client" | "stream_socket_server" => vec![(1, int), (2, string)],
+        "flock" => vec![(2, int)],
+        "stream_socket_accept" => vec![(2, string)],
+        "stream_socket_recvfrom" => vec![(3, string)],
+        "headers_sent" => vec![(0, string), (1, int)],
+        _ => return None,
+    })
+}
+
+/// Lowers a builtin whose scalar by-reference outputs (`flock()`'s `$would_block`, a socket
+/// connect's `$error_code`/`$error_message`, `stream_socket_accept()`'s `$peer_name`, ...) are
+/// places rather than variables (`@pfsockopen($host, -1, $this->errno, $this->errstr, $t)` in
+/// Monolog's `SocketHandler`, `flock($h, LOCK_EX | LOCK_NB, $this->wouldBlock)`): the builtin
+/// writes its outputs into local slots only, so each place gets a hidden local for the call and
+/// is assigned from it afterwards, as php's reference would leave it. Returns `None` for any
+/// other call.
+fn lower_call_with_place_outputs(
     ctx: &mut LoweringContext<'_, '_>,
     name: &Name,
     args: &[Expr],
     expr: &Expr,
 ) -> Option<LoweredValue> {
-    let outputs: [usize; 2] = match php_symbol_key(name.as_str().trim_start_matches('\\')).as_str() {
-        "fsockopen" | "pfsockopen" => [2, 3],
-        "stream_socket_client" | "stream_socket_server" => [1, 2],
-        _ => return None,
-    };
+    let outputs = place_output_params(name, args.len())?;
+    if args.iter().any(super::is_spread_arg) {
+        return None;
+    }
     let is_place = |arg: &Expr| {
         matches!(
             arg.kind,
-            ExprKind::PropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. } | ExprKind::ArrayAccess { .. }
+            ExprKind::PropertyAccess { .. }
+                | ExprKind::StaticPropertyAccess { .. }
+                | ExprKind::ArrayAccess { .. }
         )
     };
-    if !outputs.iter().any(|&index| args.get(index).is_some_and(is_place)) {
+    if !outputs.iter().any(|(index, _)| args.get(*index).is_some_and(is_place)) {
         return None;
     }
     let mut call_args = args.to_vec();
     let mut write_backs = Vec::new();
-    for (position, &index) in outputs.iter().enumerate() {
+    for (index, ty) in outputs {
         let Some(place) = args.get(index).filter(|arg| is_place(arg)) else {
             continue;
         };
-        let (ty, initial) = if position == 0 {
-            (PhpType::Int, ExprKind::IntLiteral(0))
-        } else {
-            (PhpType::Str, ExprKind::StringLiteral(String::new()))
+        let initial = match ty {
+            PhpType::Int => ExprKind::IntLiteral(0),
+            PhpType::Mixed => ExprKind::Null,
+            _ => ExprKind::StringLiteral(String::new()),
         };
         let temp = ctx.declare_synthetic_php_local(ty);
         crate::ir_lower::stmt::lower_stmt(
@@ -56,6 +80,18 @@ fn lower_socket_call_with_place_outputs(
     }
     let value = lower_function_call(ctx, name, &call_args, expr);
     for (place, temp) in write_backs {
+        // php stores the output through the reference and the typed property then applies its
+        // weak-mode coercion; a `bool` place takes the int as the boolean it means.
+        let temp = if ref_place_args::static_place_type(ctx, &place)
+            .is_some_and(|ty| ty.codegen_repr() == PhpType::Bool)
+        {
+            Expr::new(
+                ExprKind::Cast { target: CastType::Bool, expr: Box::new(temp) },
+                place.span,
+            )
+        } else {
+            temp
+        };
         let store = match place.kind {
             ExprKind::PropertyAccess { object, property } => {
                 StmtKind::PropertyAssign { object, property, value: temp }
@@ -180,7 +216,7 @@ fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, 
     if let Some(value) = constants::lower_silenced_constant_deprecation_call(ctx, name, expr) {
         return value;
     }
-    if let Some(value) = lower_socket_call_with_place_outputs(ctx, name, args, expr) {
+    if let Some(value) = lower_call_with_place_outputs(ctx, name, args, expr) {
         return value;
     }
     if let Some(value) = lower_regex_call_into_non_local_matches(ctx, name, args, expr) {

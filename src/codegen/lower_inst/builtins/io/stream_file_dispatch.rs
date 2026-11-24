@@ -318,12 +318,17 @@ pub(crate) fn lower_flock(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
     abi::emit_call_label(ctx.emitter, "__rt_flock");
     if inst.operands.len() == 3 {
         let would_block = expect_operand(inst, 2)?;
-        let Some(slot) = source_load_local_slot(ctx, would_block)? else {
+        let Some(slot) = super::super::by_ref_outputs::output_local_slot(ctx, would_block)? else {
             return Err(CodegenIrError::unsupported(
                 "flock would_block output for non-local arguments",
             ));
         };
-        store_flock_would_block(ctx, slot)?;
+        // The runtime hands the would-block flag back beside the lock result.
+        let flag_reg = match ctx.emitter.target.arch {
+            Arch::AArch64 => "x1",
+            Arch::X86_64 => "rdx",
+        };
+        super::super::by_ref_outputs::store_int_output(ctx, slot, flag_reg, &[])?;
     }
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
