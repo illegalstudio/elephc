@@ -710,7 +710,7 @@ pub(super) fn decl_fn_mysqli_get_client_stats() -> Stmt {
             s_assign("_out", e_array(vec![])),
             s_foreach(e_static_call("mysqli", "__elephcStatKeys", vec![]), None, "_key", vec![
                 s_assign("_name", e_cast(CastType::String, e_var("_key"))),
-                s_array_assign("_out", e_var("_name"), e_null_coalesce(e_static_call("mysqli", "__elephcWireStat", vec![e_neg(e_int(1)), e_var("_name")]), e_static_call("mysqli", "__elephcStatString", vec![e_cast(CastType::Int, e_null_coalesce(e_index(e_var("_counters"), e_var("_name")), e_int(0)))]))),
+                s_array_assign("_out", e_var("_name"), e_cast(CastType::String, e_null_coalesce(e_static_call("mysqli", "__elephcWireStat", vec![e_neg(e_int(1)), e_var("_name")]), e_static_call("mysqli", "__elephcStatString", vec![e_cast(CastType::Int, e_null_coalesce(e_index(e_var("_counters"), e_var("_name")), e_int(0)))])))),
             ]),
             s_return(e_var("_out")),
         ])
