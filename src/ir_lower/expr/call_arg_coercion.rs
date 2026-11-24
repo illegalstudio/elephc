@@ -915,6 +915,24 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
         && matches!(&source_ty, PhpType::Object(_))
         && !source_ty.is_closure_object()
     {
+        // A receiver typed by an interface, an abstract class, `object` or any class that does
+        // not itself declare `__invoke` has no single `__invoke` to bind: the callable is
+        // whatever the runtime class provides (an invokable implementer, a Closure) or nothing,
+        // which is php's `TypeError`. Boxing it hands it to the run-time resolver that already
+        // answers that for every boxed value, with the declared parameter's diagnostic.
+        // Doctrine's `new $filterClass($this->em)` reaches this through a candidate constructor
+        // that takes a `callable`.
+        if let PhpType::Object(class_name) = &source_ty {
+            if !object_class_declares_invoke(ctx, class_name) {
+                let diagnostic = matches!(
+                    sig.param_type_exprs.get(index).and_then(Option::as_ref),
+                    Some(TypeExpr::Named(name)) if name.as_str().eq_ignore_ascii_case("callable")
+                )
+                .then(|| callable_param_type_error(ctx, sig, index, arg));
+                let boxed = ctx.box_value_as_mixed(value, source_ty.clone(), Some(arg.span));
+                return unbox_callable_param_storage_with(ctx, boxed, Some(arg.span), diagnostic);
+            }
+        }
         return ctx.emit_owned_value(
             Op::NormalizeCallable,
             vec![value.value],
@@ -1860,6 +1878,16 @@ fn iterable_param_type_error(
         source,
         arg.span.line
     )
+}
+
+/// Returns whether a class named by a value's static type declares (or inherits) `__invoke`.
+///
+/// Only then does the receiver have ONE invoke target the backend can bind at compile time. An
+/// interface has no class record at all, and an abstract base or `object` may hold any subclass.
+fn object_class_declares_invoke(ctx: &LoweringContext<'_, '_>, class_name: &str) -> bool {
+    ctx.classes
+        .get(class_name.trim_start_matches('\\'))
+        .is_some_and(|info| info.methods.contains_key("__invoke"))
 }
 
 /// Builds php's `TypeError` text for a value no `callable` parameter accepts, as
