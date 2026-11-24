@@ -15,6 +15,7 @@ eval_builtin! {
     values: Filesystem,
 }
 
+use crate::interpreter::builtins::collection_builder::{stage_collection_entry, with_collection_cells};
 use super::super::super::*;
 use super::*;
 
