@@ -631,7 +631,18 @@ pub(super) fn lower_backend_gap_builtin_shape(
         && !args.iter().any(|arg| matches!(arg.kind, ExprKind::NamedArg { .. }))
         && (crate::builtins::array_column_rows_need_generic_helper(
             &materialized_expr_type_for_merge(ctx, &args[0]),
-        ) || materialized_expr_type_for_merge(ctx, &args[1]).codegen_repr() != PhpType::Str
+        )
+            // The checker decided the rows are objects or lists and typed the call as the
+            // helper's hash result, whatever the operand's materialized type estimate says: an
+            // operand that arrives boxed (a method declared `: array` returns its list as a
+            // Mixed cell) hides its element type from the estimate, and the native reader would
+            // then be handed rows it cannot walk under a result type it cannot produce
+            // (`mysqli_result::fetch_fields()` objects in Doctrine's `Mysqli\Result`).
+            || matches!(
+                ctx.builtin_call_type_at(expr.span),
+                Some(PhpType::AssocArray { .. })
+            )
+            || materialized_expr_type_for_merge(ctx, &args[1]).codegen_repr() != PhpType::Str
             || !native_array_column_reads_rows(&materialized_expr_type_for_merge(ctx, &args[0])))
     {
         let mut with_index = args.to_vec();
