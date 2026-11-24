@@ -457,6 +457,16 @@ pub(super) fn property_isset_action(
     {
         return Some(IssetPropertyAction::Fallback);
     }
+    // A name the static class does not declare may still be a subclass's property: php answers
+    // from the RUNTIME class (`NodeDefinition`-typed `$this->prototype` holding an
+    // `ArrayNodeDefinition`, which declares `$prototype`). The probe's class ladder settles it;
+    // a constant `false` here answered for the static class only.
+    if class_info.visible_property(property).is_none()
+        && class_method_signature(ctx, &class_name, &php_symbol_key("__isset")).is_none()
+        && subclass_declares_property(ctx, &class_name, property)
+    {
+        return Some(IssetPropertyAction::Initialized);
+    }
     if property_is_accessible_for_ir(ctx, &class_name, class_info, property) {
         if let Some((index, (_, property_ty))) = class_info.visible_property(property) {
             if class_info.property_slot_is_declared(index, property)
@@ -473,6 +483,23 @@ pub(super) fn property_isset_action(
     } else {
         Some(IssetPropertyAction::AlwaysFalse)
     }
+}
+
+/// Returns whether a strict descendant of `class_name` has a property of that name.
+fn subclass_declares_property(ctx: &LoweringContext<'_, '_>, class_name: &str, property: &str) -> bool {
+    ctx.classes.iter().any(|(name, info)| {
+        if name.as_str() == class_name || info.visible_property(property).is_none() {
+            return false;
+        }
+        let mut parent = info.parent.as_deref();
+        while let Some(ancestor) = parent {
+            if ancestor.trim_start_matches('\\') == class_name {
+                return true;
+            }
+            parent = ctx.classes.get(ancestor.trim_start_matches('\\')).and_then(|class| class.parent.as_deref());
+        }
+        false
+    })
 }
 
 /// Returns the single receiver class and whether that receiver may be null.

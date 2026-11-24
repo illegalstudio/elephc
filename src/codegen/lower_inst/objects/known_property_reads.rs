@@ -867,9 +867,15 @@ pub(in crate::codegen::lower_inst) fn lower_prop_initialized(
         return store_if_result(ctx, inst);
     }
     if let Some((class_name, true)) = nullable_object_receiver_class(ctx, object)? {
+        if super::property_resolution::class_lacks_visible_property(ctx, &class_name, &property) {
+            return lower_mixed_prop_initialized(ctx, inst, object, &property, Some(&class_name), false);
+        }
         return lower_boxed_prop_initialized(ctx, inst, object, &class_name, &property);
     }
     if let Some(class_name) = union_object_member_class(ctx, object)? {
+        if super::property_resolution::class_lacks_visible_property(ctx, &class_name, &property) {
+            return lower_mixed_prop_initialized(ctx, inst, object, &property, None, false);
+        }
         return lower_boxed_prop_initialized(ctx, inst, object, &class_name, &property);
     }
     // An interface or a bare `object` has no slot layout: the runtime class decides in the read that follows, so the
@@ -904,7 +910,15 @@ pub(in crate::codegen::lower_inst) fn lower_prop_initialized(
         if super::outlined_dynamic_property::try_lower_outlined_named_mixed_prop_init(ctx, inst, object, &property)? {
             return Ok(());
         }
-        return lower_mixed_prop_initialized(ctx, inst, object, &property);
+        return lower_mixed_prop_initialized(ctx, inst, object, &property, None, false);
+    }
+    // A class-typed receiver whose static class does not declare the name: the object may be a
+    // subclass that does (`$this->prototype instanceof self && !isset($this->prototype->prototype)`
+    // on a `NodeDefinition` property), or a dynamic or magic property. The runtime class decides.
+    if let PhpType::Object(class_name) = ctx.value_php_type(object)?.codegen_repr() {
+        if super::property_resolution::class_lacks_visible_property(ctx, &class_name, &property) {
+            return lower_mixed_prop_initialized(ctx, inst, object, &property, Some(&class_name), true);
+        }
     }
     let slot = resolve_property_slot(ctx, object, &property, inst)?;
     if !slot.is_declared && !slot_supports_untyped_unset_marker(&slot) {

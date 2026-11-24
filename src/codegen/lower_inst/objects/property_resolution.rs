@@ -1467,6 +1467,35 @@ fn module_descendant_declares_property(
     })
 }
 
+/// Returns whether a module class is `base` itself or inherits from it.
+pub(super) fn class_is_same_or_descendant_of(
+    ctx: &FunctionContext<'_>,
+    class_name: &str,
+    base: &str,
+) -> bool {
+    let class_name = class_name.trim_start_matches('\\');
+    let base = base.trim_start_matches('\\');
+    class_name == base || class_descends_from_module_class(ctx, class_name, base)
+}
+
+/// Returns whether a KNOWN module class has no property of that name in its slot table.
+///
+/// An unknown class (an interface, an extension class) answers `false`: its layout is not a
+/// fact the backend holds, and the callers that ask only have a runtime ladder to offer for a
+/// class whose table is complete.
+pub(super) fn class_lacks_visible_property(
+    ctx: &FunctionContext<'_>,
+    class_name: &str,
+    property: &str,
+) -> bool {
+    let normalized = class_name.trim_start_matches('\\');
+    let property = reflection_backing(ctx, normalized, property).unwrap_or(property);
+    ctx.module
+        .class_infos
+        .get(normalized)
+        .is_some_and(|info| info.visible_property(property).is_none())
+}
+
 /// Walks a module class's parent chain looking for `ancestor`.
 fn class_descends_from_module_class(
     ctx: &FunctionContext<'_>,

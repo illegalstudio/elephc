@@ -1267,13 +1267,31 @@ pub(super) fn eval_owner_fallback_available(ctx: &FunctionContext<'_>) -> bool {
 /// caller to the ordinary read it has always taken — magic `__isset`, dynamic properties and the
 /// undefined-property warning all keep behaving exactly as before. A receiver that is not an
 /// object answers false, which is what PHP says for `isset($notAnObject->p)`.
+///
+/// `base_class` names the static class of a receiver typed by a class that does not declare the
+/// property itself: it is declared only by a subclass (`NodeDefinition::$prototype` read as
+/// `$this->prototype->prototype` after `instanceof self`), so the ladder only holds the
+/// subclasses. `raw_receiver` says the receiver is a RAW object pointer (a typed property or
+/// variable) rather than a boxed Mixed (a nullable or union one); a null sentinel then answers
+/// false like a non-object does.
 pub(super) fn lower_mixed_prop_initialized(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
     object: ValueId,
     property: &str,
+    base_class: Option<&str>,
+    raw_receiver: bool,
 ) -> Result<()> {
-    let candidates = declared_mixed_property_slot_candidates(ctx, property, inst)?;
+    let mut candidates = declared_mixed_property_slot_candidates(ctx, property, inst)?;
+    if let Some(base) = base_class {
+        candidates.retain(|candidate| {
+            super::property_resolution::class_is_same_or_descendant_of(
+                ctx,
+                &candidate.slot.class_name,
+                base,
+            )
+        });
+    }
     let not_object_label = ctx.next_label("mixed_prop_init_not_object");
     let fallthrough_label = ctx.next_label("mixed_prop_init_fallthrough");
     let stdclass_label = ctx.next_label("mixed_prop_init_stdclass");
@@ -1289,8 +1307,19 @@ pub(super) fn lower_mixed_prop_initialized(
         .collect::<Vec<_>>();
 
     ctx.load_value_to_reg(object, abi::int_result_reg(ctx.emitter))?;
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    emit_mixed_object_payload_or_null(ctx, &not_object_label);
+    if raw_receiver {
+        // A class-typed receiver can still be the null sentinel of a missed element read.
+        let scratch_reg = abi::secondary_scratch_reg(ctx.emitter);
+        crate::codegen::sentinels::emit_branch_if_null_container(
+            ctx.emitter,
+            abi::int_result_reg(ctx.emitter),
+            scratch_reg,
+            &not_object_label,
+        );
+    } else {
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+        emit_mixed_object_payload_or_null(ctx, &not_object_label);
+    }
     let class_ids = candidates.iter().map(|candidate| candidate.class_id).collect::<Vec<_>>();
     emit_mixed_property_class_dispatch(
         ctx,
@@ -1331,9 +1360,18 @@ pub(super) fn lower_mixed_prop_initialized(
         abi::emit_jump(ctx.emitter, &done_label);
     }
 
+    // An object no arm names answers "initialized" so the ordinary read settles magic and dynamic
+    // properties. For a receiver typed by a class none of whose descendants can hold either,
+    // that read would only warn about an undefined property from a quiet `isset()`/`??`: the
+    // answer is a plain false.
+    let quiet_miss = base_class.is_some_and(|base| !class_family_may_answer_unknown_names(ctx, base));
     ctx.emitter.label(&stdclass_label);
     ctx.emitter.label(&fallthrough_label);
-    abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
+    abi::emit_load_int_immediate(
+        ctx.emitter,
+        abi::int_result_reg(ctx.emitter),
+        if quiet_miss { 0 } else { 1 },
+    );
     abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&not_object_label);
@@ -1341,6 +1379,17 @@ pub(super) fn lower_mixed_prop_initialized(
 
     ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
+}
+
+/// Returns whether `base` or any class inheriting from it can answer a property name it does not
+/// declare: through dynamic properties, `__isset()` or `__get()`.
+fn class_family_may_answer_unknown_names(ctx: &FunctionContext<'_>, base: &str) -> bool {
+    ctx.module.class_infos.iter().any(|(name, info)| {
+        super::property_resolution::class_is_same_or_descendant_of(ctx, name, base)
+            && (info.dynamic_property_hash_is_name_addressable()
+                || info.methods.contains_key("__isset")
+                || info.methods.contains_key("__get"))
+    })
 }
 
 /// Lowers a `Mixed` receiver through the runtime stdClass-style property helper.
