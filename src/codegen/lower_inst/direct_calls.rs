@@ -545,7 +545,12 @@ pub(super) fn materialize_plain_call_arg(
     if param_ty.codegen_repr() == PhpType::Callable
         && matches!(ctx.raw_value_php_type(value)?.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
     {
-        emit_boxed_argument_as_callable(ctx, value)?;
+        emit_boxed_argument_as_callable(ctx, value, cleanup.is_some())?;
+        if let Some(cleanup) = cleanup {
+            // The descriptor is owned (retained, or built for an object or array callable):
+            // the caller releases it after the call, as for every other argument temporary.
+            save_call_arg_temp_cleanup(ctx, cleanup, arg_temp_bytes);
+        }
         return Ok(PhpType::Callable);
     }
     ctx.load_value_to_result(value)?;
@@ -688,7 +693,11 @@ pub(super) fn emit_literal_declared_parameter_guards(
 ///
 /// An existing descriptor is passed borrowed (the box keeps it alive for the call); php null stays
 /// the callable null sentinel, as a `?callable` parameter expects.
-fn emit_boxed_argument_as_callable(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
+fn emit_boxed_argument_as_callable(
+    ctx: &mut FunctionContext<'_>,
+    value: ValueId,
+    owned: bool,
+) -> Result<()> {
     let null_label = ctx.next_label("call_arg_callable_null");
     let done_label = ctx.next_label("call_arg_callable_done");
     ctx.load_value_to_result(value)?;
@@ -703,12 +712,11 @@ fn emit_boxed_argument_as_callable(ctx: &mut FunctionContext<'_>, value: ValueId
             ctx.emitter.instruction(&format!("je {}", null_label));
         }
     }
-    super::callables::emit_runtime_mixed_callable_descriptor_value(
+    super::callables::emit_runtime_callable_parameter_descriptor_value(
         ctx,
         value,
         "callable argument",
-        false,
-        crate::strict_php::is_enabled(),
+        owned,
     )?;
     abi::emit_jump(ctx.emitter, &done_label);
     ctx.emitter.label(&null_label);

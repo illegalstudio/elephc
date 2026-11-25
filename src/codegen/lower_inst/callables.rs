@@ -752,6 +752,33 @@ pub(super) fn emit_runtime_mixed_callable_descriptor_value(
     )
 }
 
+/// Resolves a boxed value bound to a `callable` PARAMETER of a callee the caller cannot name.
+///
+/// A value that names no callable (an object without `__invoke` handed to a constructor through
+/// `new $class(...)`, a string no function answers to) is php's catchable `TypeError`, never a
+/// process abort. `owned` retains an existing descriptor so every outcome is a descriptor the caller
+/// owns and releases after the call (an object or array callable is built fresh); without it
+/// the existing descriptor is passed borrowed. The text is the part of php's
+/// message this site knows: the callee and parameter names live in the callee's signature.
+pub(super) fn emit_runtime_callable_parameter_descriptor_value(
+    ctx: &mut FunctionContext<'_>,
+    callable: ValueId,
+    op_name: &str,
+    owned: bool,
+) -> Result<()> {
+    emit_runtime_mixed_callable_descriptor_value_impl(
+        ctx,
+        callable,
+        op_name,
+        owned,
+        crate::strict_php::is_enabled(),
+        Some("Argument must be of type callable"),
+        Some("Argument must be of type callable"),
+        None,
+        None,
+    )
+}
+
 /// Answers whether a boxed callable takes the argument at a position or name by reference.
 ///
 /// The callable is resolved to its descriptor exactly as the invocation that follows will resolve
@@ -1483,6 +1510,13 @@ fn emit_eval_closure_descriptor_or_branch(
 /// which one means disassembling the binary.
 fn emit_mixed_callable_not_callable_fatal(ctx: &mut FunctionContext<'_>, op_name: &str) {
     emit_invalid_callback_throw(ctx);
+    // A value bound to a `callable` parameter that names no callable is php's catchable
+    // `TypeError`, not a process abort (an object without `__invoke` handed to a constructor
+    // through `new $class(...)`).
+    if op_name == "__elephc_normalize_callable" {
+        super::exceptions::emit_type_error(ctx, "Argument must be of type callable");
+        return;
+    }
     let message = format!(
         "Fatal error: Unsupported EIR {} mixed value is not callable in {}\n",
         op_name, ctx.function.name,

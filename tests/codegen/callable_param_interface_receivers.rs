@@ -76,3 +76,54 @@ foreach ([
         "0: invoked a\n1: sub b\n2: invoked a\n3: sub b\n4: invoked a\n"
     );
 }
+
+/// An object with no `__invoke` bound to a `callable` constructor parameter is php's catchable
+/// `TypeError`, not an abort of the process (php -n: `TypeError` for every one of these).
+#[test]
+fn test_dynamic_new_of_callable_constructor_with_non_invokable_object_throws_type_error() {
+    let source = format!(
+        "{DECLARATIONS}{}",
+        r#"
+foreach ([
+  fn() => make("Cb", new RealEm)->r,
+  fn() => makeBase("Cb2", new class extends Base {})->r,
+  fn() => (new Holder(new RealEm))->build('Cb')->r,
+] as $i => $f) {
+  try { echo $i, ": ", $f(), "\n"; } catch (TypeError $e) { echo $i, ": TypeError\n"; }
+}
+echo "after\n";
+"#
+    );
+    assert_eq!(
+        compile_and_run(&source),
+        "0: 0: TypeError\n1: 1: TypeError\n2: 2: TypeError\nafter\n"
+    );
+}
+
+/// Every callable shape handed to a `callable` constructor parameter through `new $class(...)`
+/// or a wrapper function (an invokable object, a method array, a Closure, a function name) is
+/// bound for the call and released after it, and a value that names no callable is php's
+/// catchable `TypeError` (php -n printed every line below, `inv a` ... `TE`).
+#[test]
+fn test_dynamic_new_of_callable_constructor_releases_every_bound_descriptor() {
+    let source = r#"<?php
+class Inv { public function __invoke($x) { return "inv $x"; } }
+class Cb { public $r; public function __construct(callable $c) { $this->r = $c("a"); } }
+function mk(string $c, Inv $i) { return new $c($i); }
+$cls = $argc > 5 ? "Other" : "Cb";
+$o = new $cls(new Inv);
+echo $o->r, "\n";
+echo mk("Cb", new Inv)->r, "\n";
+$f = function($x) { return "cl $x"; };
+echo (new $cls($f))->r, "\n";
+echo (new $cls('strtoupper'))->r, "\n";
+echo (new $cls([new Inv, '__invoke']))->r, "\n";
+try { new $cls(new stdClass); } catch (TypeError $e) { echo "TE\n"; }
+try { new $cls("nofunc"); } catch (TypeError $e) { echo "TE\n"; }
+try { new $cls(5); } catch (TypeError $e) { echo "TE\n"; }
+"#;
+    let output = compile_and_run_with_heap_debug(source);
+    assert!(output.success, "{}\n{}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, "inv a\ninv a\ncl a\nA\ninv a\nTE\nTE\nTE\n", "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

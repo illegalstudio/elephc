@@ -207,6 +207,13 @@ pub(super) fn direct_call_arg_temp_cleanup_type(
     {
         return Some(PhpType::Str);
     }
+    // A boxed value handed to a `callable` parameter resolves to a descriptor the caller owns:
+    // built fresh for an invokable object or a method array, retained for an existing one.
+    if param_ty.codegen_repr() == PhpType::Callable
+        && matches!(source_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+    {
+        return Some(PhpType::Callable);
+    }
     if matches!(
         param_ty.codegen_repr(),
         PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed
