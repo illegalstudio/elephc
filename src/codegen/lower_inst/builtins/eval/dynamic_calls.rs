@@ -580,6 +580,16 @@ fn emit_eval_property_result_as_borrowed(
             abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Object(String::new()));
             abi::emit_pop_reg(ctx.emitter, result_reg);
         }
+        // An array or hash payload shares the property's storage exactly as an object does: the
+        // unboxing took a reference the property slot (or the interpreter's owning cell) keeps
+        // alive, so drop it. A container of objects is rebuilt as a fresh array instead and keeps
+        // its own reference.
+        repr @ (PhpType::Array(_) | PhpType::AssocArray { .. }) if !eval_result_is_rebuilt_object_container(&repr) => {
+            let result_reg = abi::int_result_reg(ctx.emitter);
+            abi::emit_push_reg(ctx.emitter, result_reg);
+            abi::emit_decref_if_refcounted(ctx.emitter, &repr);
+            abi::emit_pop_reg(ctx.emitter, result_reg);
+        }
         _ => {}
     }
     Ok(())
@@ -1277,4 +1287,14 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_native_frame_static_p
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
     abi::emit_jump(ctx.emitter, no_override_label);
     Ok(())
+}
+
+/// Whether an eval property result of this representation is a container of objects, which the
+/// conversion rebuilds as a fresh array instead of sharing the property's storage.
+fn eval_result_is_rebuilt_object_container(repr: &PhpType) -> bool {
+    match repr {
+        PhpType::Array(element) => matches!(element.codegen_repr(), PhpType::Object(_)),
+        PhpType::AssocArray { value, .. } => matches!(value.codegen_repr(), PhpType::Object(_)),
+        _ => false,
+    }
 }
