@@ -62,3 +62,59 @@ echo json_encode(nullable(new Leaf)), "\n";
     );
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// isset, empty and ?? on a property only a subclass declares, in a family holding a class with __isset/__get: quiet for a class without it, magic for the class that answers it, through the shared named read.
+#[test]
+fn test_coalesce_and_isset_on_a_subclass_only_property_ask_the_runtime_class() {
+    let source = r####"<?php
+abstract class Node {
+    protected ?Node $parent = null;
+    public function parentIsSet(): bool { return isset($this->parent->prototype); }
+    public function setParent(?Node $p): static { $this->parent = $p; return $this; }
+    public function chain(): string {
+        return ($this->parent instanceof self && !isset($this->parent->prototype)) ? "noproto" : "proto-or-none";
+    }
+}
+class ArrNode extends Node {
+    public ?Node $prototype = null;
+    protected $hidden = 1;
+    private $priv = 2;
+    public $plain = 0;
+    public function inside(): array { return [isset($this->hidden), isset($this->priv), isset($this->plain), empty($this->plain)]; }
+}
+class Other extends Node {}
+class MagicNode extends Node {
+    public function __isset($n) { return $n === 'prototype'; }
+    public function __get($n) { return "magic:$n"; }
+}
+function probe(Node $n): array {
+    return [isset($n->prototype), empty($n->prototype), $n->prototype ?? 'dflt', isset($n->hidden), isset($n->plain)];
+}
+function probeNullable(?Node $n): array { return [isset($n->prototype), $n->prototype ?? 'dflt']; }
+function probeUnion(ArrNode|Other $n): array { return [isset($n->prototype), $n->prototype ?? 'dflt']; }
+$a = new ArrNode;
+$b = new ArrNode; $b->prototype = new Other;
+echo json_encode(probe($a)), json_encode(probe($b)), json_encode(probe(new Other)), "\n";
+echo json_encode(probe(new MagicNode)), "\n";
+echo json_encode(probeNullable(null)), json_encode(probeNullable($a)), json_encode(probeNullable($b)), json_encode(probeNullable(new Other)), "\n";
+echo json_encode(probeUnion($a)), json_encode(probeUnion($b)), json_encode(probeUnion(new Other)), "\n";
+echo json_encode($a->inside()), "\n";
+var_dump((new Other)->setParent($a)->parentIsSet(), (new Other)->setParent($b)->parentIsSet(), (new Other)->setParent(new Other)->parentIsSet(), (new Other)->setParent(null)->parentIsSet());
+echo (new Other)->setParent($a)->chain(), (new Other)->setParent($b)->chain(), (new Other)->setParent(new Other)->chain(), (new Other)->chain(), "\n";
+"####;
+    let expected = r####"[false,true,"dflt",false,true][true,false,{},false,true][false,true,"dflt",false,false]
+[true,false,"magic:prototype",false,false]
+[false,"dflt"][false,"dflt"][true,{}][false,"dflt"]
+[false,"dflt"][true,{}][false,"dflt"]
+[true,true,true,true]
+bool(false)
+bool(true)
+bool(false)
+bool(false)
+noprotoproto-or-nonenoprotoproto-or-none
+"####;
+    let output = compile_and_run_with_heap_debug(source);
+    assert!(output.success, "{}\n{}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, expected, "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

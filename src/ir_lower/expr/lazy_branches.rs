@@ -342,8 +342,10 @@ pub(super) fn lower_initialized_property_null_coalesce_probe(
 
     ctx.builder.position_at_end(read_block);
     ctx.restore_initialized_slots(split_initialized.clone());
+    // The read behind the initialized guard is the `??` fetch: a declared slot is read typed, a
+    // name the static class does not declare is left to the runtime class, quietly.
     let property_value =
-        lower_property_get_from_value(ctx, object, property, Op::PropGet, value);
+        super::property_access::lower_guarded_coalesce_read(ctx, object, property, value);
     store_value_into_temp(
         ctx,
         &temp_name,

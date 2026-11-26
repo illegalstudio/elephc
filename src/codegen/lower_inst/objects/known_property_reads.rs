@@ -258,6 +258,22 @@ fn lower_native_prop_get_nonnull(
     if object_is_builtin_stdclass(ctx, object)? {
         return lower_stdclass_prop_get(ctx, inst, object, property);
     }
+    // A class-typed receiver whose static class does not declare the name, in a family where
+    // some class answers unknown names through `__get`/`__isset` or a dynamic-property hash: the
+    // runtime class decides, through the shared named-read routine the `mixed` receivers use
+    // (`$node->prototype ?? 'd'` over a `Node` family holding a magic class). Without it the read
+    // warned `Undefined property` and never asked `__get`.
+    if let PhpType::Object(class_name) = ctx.value_php_type(object)?.codegen_repr() {
+        if super::property_resolution::class_lacks_visible_property(ctx, &class_name, property)
+            && super::mixed_property_reads::class_family_may_answer_unknown_names(ctx, &class_name)
+            && ctx.module.class_infos.keys().any(|name| {
+                name.as_str() != class_name.trim_start_matches('\\')
+                    && super::property_resolution::class_is_same_or_descendant_of(ctx, name, &class_name)
+            })
+        {
+            return lower_mixed_prop_get(ctx, inst, object, property);
+        }
+    }
     if let Some(interface_name) = property_interface_receiver(ctx, object)? {
         // The implementers answer by what php says about EACH of them from this scope: a
         // private or protected slot refuses, `__get` is asked, a name the class keeps in its

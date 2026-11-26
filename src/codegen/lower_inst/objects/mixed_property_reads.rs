@@ -1383,7 +1383,7 @@ pub(super) fn lower_mixed_prop_initialized(
 
 /// Returns whether `base` or any class inheriting from it can answer a property name it does not
 /// declare: through dynamic properties, `__isset()` or `__get()`.
-fn class_family_may_answer_unknown_names(ctx: &FunctionContext<'_>, base: &str) -> bool {
+pub(super) fn class_family_may_answer_unknown_names(ctx: &FunctionContext<'_>, base: &str) -> bool {
     ctx.module.class_infos.iter().any(|(name, info)| {
         super::property_resolution::class_is_same_or_descendant_of(ctx, name, base)
             && (info.dynamic_property_hash_is_name_addressable()

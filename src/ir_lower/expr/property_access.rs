@@ -1524,13 +1524,18 @@ pub(super) fn lower_initialized_slot_read_in_mode(
     let typed_read_allowed = singular_object_class(&ctx.builder.value_php_type(object.value))
         .map(|(class_name, _)| class_name.to_string())
         .is_some_and(|class_name| {
+            // A class that does not declare the name at all (a subclass does, or a magic or
+            // dynamic class of the family answers it) has no typed slot to read: the mode-aware
+            // fetch lets the runtime class decide, quietly and through `__get`/`__isset`.
             ctx.classes.get(class_name.as_str()).is_none_or(|class_info| {
-                super::native_isset::property_is_accessible_for_ir(
-                    ctx,
-                    &class_name,
-                    class_info,
-                    property,
-                )
+                (class_info.visible_property(property).is_some()
+                    || !class_has_subclass(ctx, &class_name))
+                    && super::native_isset::property_is_accessible_for_ir(
+                        ctx,
+                        &class_name,
+                        class_info,
+                        property,
+                    )
             })
         });
     if typed_read_allowed {
@@ -1538,6 +1543,49 @@ pub(super) fn lower_initialized_slot_read_in_mode(
     } else {
         lower_property_fetch_mode_from_value(ctx, object, property, mode, expr)
     }
+}
+
+/// Reads the property behind a `??` initialized guard.
+///
+/// A receiver whose static class does not declare the name but has subclasses is read through
+/// the mode-aware fetch, so the runtime class decides quietly and through `__get`/`__isset`
+/// (`$node->prototype ?? 'd'` over a family where a subclass declares it and another is magic);
+/// every other receiver keeps the typed slot read.
+pub(super) fn lower_guarded_coalesce_read(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: LoweredValue,
+    property: &str,
+    expr: &Expr,
+) -> LoweredValue {
+    let runtime_class_decides = singular_object_class(&ctx.builder.value_php_type(object.value))
+        .map(|(class_name, _)| class_name.to_string())
+        .is_some_and(|class_name| {
+            ctx.classes
+                .get(class_name.as_str())
+                .is_some_and(|info| info.visible_property(property).is_none())
+                && class_has_subclass(ctx, &class_name)
+        });
+    if runtime_class_decides {
+        lower_property_fetch_mode_from_value(ctx, object, property, PropertyFetchMode::Coalesce, expr)
+    } else {
+        lower_property_get_from_value(ctx, object, property, Op::PropGet, expr)
+    }
+}
+
+/// Returns whether any class of the program strictly inherits from `class_name`: only then can
+/// the runtime class of a receiver typed by it differ from the static class.
+fn class_has_subclass(ctx: &LoweringContext<'_, '_>, class_name: &str) -> bool {
+    let base = class_name.trim_start_matches('\\');
+    ctx.classes.iter().any(|(name, info)| {
+        let mut parent = info.parent.as_deref();
+        while let Some(ancestor) = parent {
+            if ancestor.trim_start_matches('\\') == base && name.as_str() != base {
+                return true;
+            }
+            parent = ctx.classes.get(ancestor.trim_start_matches('\\')).and_then(|class| class.parent.as_deref());
+        }
+        false
+    })
 }
 
 /// Whether `static::$property` names a static NO class the call can be bound to declares: the
