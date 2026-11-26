@@ -29,12 +29,14 @@ use crate::codegen_support::platform::Arch;
 /// ## ARM64 ABI
 /// - **Input**: `x0` = descriptor pointer, `x1`/`x2` = argument name pointer/length (length 0
 ///   selects by position), `x3` = argument position
-/// - **Output**: `x0` = 1 when the selected parameter is by reference, else 0
+/// - **Output**: `x0` = 1 when the selected parameter is by reference, 0 when by value, 2 when
+///   the descriptor carries no signature (an interpreter-owned wrapper: only the interpreter knows)
 ///
 /// ## x86_64 ABI
 /// - **Input**: `rdi` = descriptor pointer, `rsi`/`rdx` = argument name pointer/length (length 0
 ///   selects by position), `rcx` = argument position
-/// - **Output**: `rax` = 1 when the selected parameter is by reference, else 0
+/// - **Output**: `rax` = 1 when the selected parameter is by reference, 0 when by value, 2 when
+///   the descriptor carries no signature (an interpreter-owned wrapper: only the interpreter knows)
 pub(crate) fn emit_callable_param_is_by_ref(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_callable_param_is_by_ref_x86_64(emitter);
@@ -47,7 +49,7 @@ pub(crate) fn emit_callable_param_is_by_ref(emitter: &mut Emitter) {
 
     emitter.instruction("cbz x0, __rt_callable_param_is_by_ref_no");            // a null descriptor has no parameters
     emitter.instruction(&format!("ldr x4, [x0, #{}]", CALLABLE_DESC_SIGNATURE_OFFSET)); // x4 = signature side record
-    emitter.instruction("cbz x4, __rt_callable_param_is_by_ref_no");            // a descriptor without a signature takes everything by value
+    emitter.instruction("cbz x4, __rt_callable_param_is_by_ref_unknown");       // a descriptor without a signature (an interpreter-owned wrapper) is unknown
     emitter.instruction(&format!("ldr x5, [x4, #{}]", CALLABLE_SIG_VISIBLE_COUNT_OFFSET)); // x5 = visible parameter count
     emitter.instruction(&format!("ldr x6, [x4, #{}]", CALLABLE_SIG_VARIADIC_INDEX_OFFSET)); // x6 = source variadic index or all-ones
     emitter.instruction("cbz x2, __rt_callable_param_is_by_ref_positional");    // no name: select by position
@@ -97,6 +99,10 @@ pub(crate) fn emit_callable_param_is_by_ref(emitter: &mut Emitter) {
     emitter.label("__rt_callable_param_is_by_ref_no");
     emitter.instruction("mov x0, #0");                                          // by value
     emitter.instruction("ret");                                                 // return false
+
+    emitter.label("__rt_callable_param_is_by_ref_unknown");
+    emitter.instruction("mov x0, #2");                                          // unknown: the interpreter may know
+    emitter.instruction("ret");                                                 // return 2
 }
 
 /// Emits the x86_64 variant of `__rt_callable_param_is_by_ref`.
@@ -109,7 +115,7 @@ fn emit_callable_param_is_by_ref_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_callable_param_is_by_ref_no");                 // by value
     emitter.instruction(&format!("mov r8, QWORD PTR [rdi + {}]", CALLABLE_DESC_SIGNATURE_OFFSET)); // r8 = signature side record
     emitter.instruction("test r8, r8");                                         // does the descriptor carry a signature?
-    emitter.instruction("jz __rt_callable_param_is_by_ref_no");                 // no signature: by value
+    emitter.instruction("jz __rt_callable_param_is_by_ref_unknown");            // no signature (an interpreter-owned wrapper): unknown
     emitter.instruction(&format!("mov r10, QWORD PTR [r8 + {}]", CALLABLE_SIG_VARIADIC_INDEX_OFFSET)); // r10 = source variadic index or all-ones
     emitter.instruction("test rdx, rdx");                                       // is a name requested?
     emitter.instruction("jz __rt_callable_param_is_by_ref_positional");         // no name: select by position
@@ -161,4 +167,8 @@ fn emit_callable_param_is_by_ref_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_callable_param_is_by_ref_no");
     emitter.instruction("xor eax, eax");                                        // by value
     emitter.instruction("ret");                                                 // return false
+
+    emitter.label("__rt_callable_param_is_by_ref_unknown");
+    emitter.instruction("mov eax, 2");                                          // unknown: the interpreter may know
+    emitter.instruction("ret");                                                 // return 2
 }

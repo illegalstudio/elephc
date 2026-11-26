@@ -794,6 +794,8 @@ pub(in crate::codegen) fn lower_native_callable_parameter_is_by_ref(
     callback: ValueId,
     name: ValueId,
     position: ValueId,
+    store_result: bool,
+    keep_unknown: bool,
 ) -> Result<()> {
     emit_runtime_mixed_callable_descriptor_value_impl(
         ctx,
@@ -819,6 +821,14 @@ pub(in crate::codegen) fn lower_native_callable_parameter_is_by_ref(
     )?;
     abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(target, 0), 0);
     abi::emit_call_label(ctx.emitter, "__rt_callable_param_is_by_ref");
+    if !keep_unknown {
+        // Without an interpreter an unknown descriptor takes its arguments by value.
+        let result = abi::int_result_reg(ctx.emitter);
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => ctx.emitter.instruction(&format!("and {result}, {result}, #1")),
+            Arch::X86_64 => ctx.emitter.instruction(&format!("and {result}, 1")),
+        }
+    }
     // The answer survives the conditional release of a freshly built descriptor.
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     let borrowed_label = ctx.next_label("callable_query_borrowed");
@@ -836,7 +846,7 @@ pub(in crate::codegen) fn lower_native_callable_parameter_is_by_ref(
     ctx.emitter.label(&borrowed_label);
     abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     abi::emit_release_temporary_stack(ctx.emitter, 32);
-    super::store_if_result(ctx, inst)
+    if store_result { super::store_if_result(ctx, inst) } else { Ok(()) }
 }
 
 /// Materializes a boxed callable descriptor while turning an unknown string name into `TypeError`.

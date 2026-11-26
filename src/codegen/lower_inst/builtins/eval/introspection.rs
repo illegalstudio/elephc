@@ -103,16 +103,37 @@ pub(in crate::codegen::lower_inst) fn lower_callable_parameter_is_by_ref(
     let callback = expect_operand(inst, 0)?;
     let name = expect_operand(inst, 1)?;
     let position = expect_operand(inst, 2)?;
-    // Without the interpreter no callable is interpreter-owned, so the descriptor every compiled
-    // callable carries answers the query; the bridge is only asked when it is linked.
-    // A function lowering gave no eval context (a closed world, even one whose other functions
-    // link the bridge) has no interpreter-owned callable to ask either.
+    // Every callable carries a descriptor, and a compiled callable's descriptor knows its own
+    // passing modes, so the answer is read natively first. An interpreter-owned callable's
+    // wrapper descriptor has no signature and answers "by value": only then is the interpreter
+    // asked, and only when it is linked and this function owns an eval context.
     let has_eval_context = ctx.function.locals.iter()
         .any(|local| local.kind == crate::ir::LocalKind::EvalContext);
-    if !ctx.module.required_runtime_features.eval_bridge || !has_eval_context {
-        return crate::codegen::lower_inst::callables::lower_native_callable_parameter_is_by_ref(
-            ctx, inst, callback, name, position,
-        );
+    let bridge = ctx.module.required_runtime_features.eval_bridge && has_eval_context;
+    if bridge {
+        // The callable registry the descriptor resolution reads is created with the context.
+        abi::emit_reserve_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
+        ensure_eval_context(ctx)?;
+        abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
+    }
+    crate::codegen::lower_inst::callables::lower_native_callable_parameter_is_by_ref(
+        ctx, inst, callback, name, position, !bridge, bridge,
+    )?;
+    if !bridge {
+        return Ok(());
+    }
+    // 0 and 1 are the native answer; only "unknown" (2) asks the interpreter.
+    let answered = ctx.next_label("callable_query_native_answered");
+    let result = abi::int_result_reg(ctx.emitter);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cmp {result}, #2"));
+            ctx.emitter.instruction(&format!("b.ne {answered}"));
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("cmp {result}, 2"));
+            ctx.emitter.instruction(&format!("jne {answered}"));
+        }
     }
     abi::emit_reserve_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
     ensure_eval_context(ctx)?;
@@ -126,6 +147,7 @@ pub(in crate::codegen::lower_inst) fn lower_callable_parameter_is_by_ref(
     load_eval_context_to_arg(ctx, 0);
     abi::emit_call_label(ctx.emitter, &target.extern_symbol("__elephc_eval_callable_parameter_is_by_ref"));
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
+    ctx.emitter.label(&answered);
     store_if_result(ctx, inst)
 }
 
