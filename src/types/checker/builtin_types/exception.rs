@@ -77,6 +77,14 @@ pub(super) fn builtin_exception_constructor_method() -> ClassMethod {
                 Some(Expr::new(ExprKind::Null, crate::span::Span::dummy())),
                 false,
             ),
+            // Hidden: `0` only when the constructor call has no argument at all (see
+            // `throwable_layout::MESSAGE_GIVEN_PARAM`).
+            (
+                crate::codegen_support::throwable_layout::MESSAGE_GIVEN_PARAM.to_string(),
+                Some(TypeExpr::Int),
+                Some(Expr::new(ExprKind::IntLiteral(1), crate::span::Span::dummy())),
+                false,
+            ),
         ],
         param_attributes: Vec::new(),
         variadic: None,

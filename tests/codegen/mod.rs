@@ -225,3 +225,4 @@ mod review_g10_fixes;
 mod tidy_php_src;
 
 mod tidy;
+mod throwable_message_default;

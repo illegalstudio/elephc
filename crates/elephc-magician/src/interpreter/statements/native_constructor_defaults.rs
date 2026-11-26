@@ -94,6 +94,19 @@ pub(super) fn eval_native_constructor_with_evaluated_args_and_ref_mode(
     let bridge_scope = eval_native_constructor_bridge_scope(&constructor_class, context, values)
         .map_err(|status| trace_native_constructor_error("bridge_scope", &constructor_class, status))?;
     let mut evaluated_args = evaluated_args;
+    // A builtin Throwable constructor called with no argument at all leaves the receiver's own
+    // message (a subclass's redeclared `protected $message = 'x'` default) alone, as php-src does;
+    // its hidden last parameter tells the native constructor so (`0` = nothing was passed).
+    if evaluated_args.is_empty()
+        && matches!(constructor_class.trim_start_matches('\\'), "Exception" | "Error")
+    {
+        evaluated_args.push(EvaluatedCallArg {
+            evaluation_owner: None,
+            name: Some("__elephc_message_given".to_string()),
+            value: values.int(0)?,
+            ref_target: None,
+        });
+    }
     eval_unwrap_aggregate_constructor_arg(&constructor_class, &mut evaluated_args, context, values)?;
     let mut signature = number_scalar_binding_signature(
         &constructor_class,

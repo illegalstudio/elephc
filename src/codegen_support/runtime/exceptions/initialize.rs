@@ -23,6 +23,7 @@ const PREVIOUS_SLOT: usize = 64;
 const NEW_PREVIOUS: usize = 72;
 const NEW_CODE: usize = 80;
 const OLD_CODE: usize = 88;
+const GIVEN: usize = 96;
 
 /// Emits both layout-aware Throwable initializers: `__rt_throwable_initialize` for the raw integer
 /// `code` word and `__rt_throwable_initialize_boxed_code` for a program that declares `$code` as a
@@ -47,7 +48,7 @@ fn emit_throwable_initialize_variant(emitter: &mut Emitter, label: &str, boxed_c
     let previous_retain = format!("{label}_retain");
     // -- preserve the borrowed constructor inputs before acquiring replacement field owners --
     abi::emit_frame_prologue(emitter, FRAME);
-    for (index, offset) in [RECEIVER, MESSAGE, MESSAGE_LEN, CODE, PREVIOUS].into_iter().enumerate() {
+    for (index, offset) in [RECEIVER, MESSAGE, MESSAGE_LEN, CODE, PREVIOUS, GIVEN].into_iter().enumerate() {
         abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter.target, index), offset);
     }
     abi::load_at_offset(emitter, result, RECEIVER);
@@ -103,6 +104,14 @@ fn emit_throwable_initialize_variant(emitter: &mut Emitter, label: &str, boxed_c
     }
 
     // -- publish every replacement before a displaced previous object can run PHP code --
+    // A call written with no argument (the hidden flag is zero) keeps the receiver's own message:
+    // a redeclared `protected $message = 'x'` default survives `new E` and `parent::__construct()`,
+    // while any passed string, "" included, replaces it as in php-src.
+    let skip_message = format!("{label}_skip_message");
+    abi::emit_load_int_immediate(emitter, scratch, 0);
+    abi::store_at_offset(emitter, scratch, OLD_MESSAGE);
+    abi::load_at_offset(emitter, scratch, GIVEN);
+    abi::emit_branch_if_zero_wide(emitter, scratch, &skip_message);
     abi::load_at_offset(emitter, string, MESSAGE);
     abi::load_at_offset(emitter, length, MESSAGE_LEN);
     abi::emit_call_label(emitter, "__rt_str_persist");
@@ -111,6 +120,8 @@ fn emit_throwable_initialize_variant(emitter: &mut Emitter, label: &str, boxed_c
     abi::store_at_offset(emitter, scratch, OLD_MESSAGE);
     abi::emit_store_to_address(emitter, string, object, 8);
     abi::emit_store_to_address(emitter, length, object, 16);
+    emitter.label(&skip_message);
+    abi::load_at_offset(emitter, object, RECEIVER);
     // A zero code keeps the receiver's own (php updates the property only `if (code)`).
     let skip_code = format!("{label}_skip_code");
     if boxed_code {

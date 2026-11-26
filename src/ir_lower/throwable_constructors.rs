@@ -19,7 +19,14 @@ pub(super) fn lower(ctx: &mut LoweringContext<'_, '_>) -> bool {
     if !matches!(class, "Error" | "Exception") || !method.eq_ignore_ascii_case("__construct") {
         return false;
     }
-    let operands = ["this", "message", "code", "previous"].into_iter()
+    let operands = [
+        "this",
+        "message",
+        "code",
+        "previous",
+        crate::codegen_support::throwable_layout::MESSAGE_GIVEN_PARAM,
+    ]
+    .into_iter()
         .map(|name| ctx.load_local(name, None).value).collect();
     ctx.emit_void(
         Op::RuntimeCall,

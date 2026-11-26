@@ -20,6 +20,14 @@ pub(super) fn lower_static_method_call(
     if let Some(value) = super::method_calls::lower_doc_inline_call(ctx, args, expr) {
         return value;
     }
+    // `parent::__construct()` written with no argument tells a builtin Throwable constructor that
+    // the message was omitted (see `object_construction::omitted_message_args`).
+    let flagged = (method.eq_ignore_ascii_case("__construct") && matches!(receiver, StaticReceiver::Parent))
+        .then(|| ctx.current_class.clone())
+        .flatten()
+        .and_then(|current| ctx.classes.get(current.trim_start_matches('\\')).and_then(|info| info.parent.clone()))
+        .and_then(|parent| super::object_construction::omitted_message_args(ctx, &parent, args, expr.span));
+    let args = flagged.as_deref().unwrap_or(args);
     let call = lower_static_method_call_impl(ctx, receiver, method, args, expr, None);
     crate::ir_lower::gradual_coercions::narrow_doc_call_result(ctx, call, expr)
 }

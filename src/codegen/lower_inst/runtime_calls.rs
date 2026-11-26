@@ -455,10 +455,11 @@ fn lower_mixed_cell_copy_for_write(
 
 /// Materializes normalized constructor parameters through the shared target-aware call ABI.
 fn lower_throwable_initialize(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    if inst.operands.len() != 4 {
-        return Err(CodegenIrError::invalid_module("Throwable initialization requires four operands"));
+    if inst.operands.len() != 5 {
+        return Err(CodegenIrError::invalid_module("Throwable initialization requires five operands"));
     }
-    let types = [PhpType::Object("Throwable".into()), PhpType::Str, PhpType::Int, PhpType::Mixed];
+    // The fifth operand is the hidden "message given" flag: zero keeps the receiver's own message.
+    let types = [PhpType::Object("Throwable".into()), PhpType::Str, PhpType::Int, PhpType::Mixed, PhpType::Int];
     let overflow = super::materialize_direct_call_args(ctx, &inst.operands, &types)?;
     let padding = super::direct_call_stack_pad_bytes(ctx, overflow);
     abi::emit_reserve_temporary_stack(ctx.emitter, padding);

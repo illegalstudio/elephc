@@ -710,10 +710,34 @@ fn emit_aarch64_builtin_throwable_constructor_body(
     callable_support: &EvalCallableDescriptorSupport,
 ) {
     emit_aarch64_validate_builtin_throwable_arg_count(module, emitter, fail_label);
-    emit_aarch64_default_builtin_throwable_fields(
+    let boxed_code = crate::codegen_support::throwable_layout::code_slot_is_boxed(&module.class_infos);
+    // A call with no argument keeps the receiver's own message and code (a subclass's redeclared
+    // `protected $message = 'x'` default), as php-src updates them only when they are passed.
+    // The bridge binds the arguments to the four-parameter signature, so a call with no argument
+    // arrives as argc 4 whose hidden last element is `0` (see `omitted message` in the interpreter).
+    let (keep_label, given_label) = unique_throwable_labels();
+    emitter.instruction("ldr x9, [sp, #40]");                                   // reload constructor argc before choosing the defaults
+    emitter.instruction("cmp x9, #0");                                          // did the eval call pass any argument?
+    emitter.instruction(&format!("b.eq {}", keep_label));                       // no argument at all keeps the receiver's own message and code
+    emitter.instruction("cmp x9, #4");                                          // was the hidden message-given flag bound?
+    emitter.instruction(&format!("b.lt {}", given_label));                      // fewer arguments were passed: the message was given
+    emit_aarch64_load_eval_arg(module, emitter, 3, fail_label);
+    emit_aarch64_cast_eval_arg(
+        module,
         emitter,
-        crate::codegen_support::throwable_layout::code_slot_is_boxed(&module.class_infos),
+        &PhpType::Int,
+        "__elephc_eval_builtin_throwable_given",
+        fail_label,
+        data,
+        callable_support,
+        ConstructorArgOwner::Borrowed,
     );
+    emitter.instruction(&format!("cbnz x0, {}", given_label));                  // a non-zero flag means the message was given
+    emitter.label(&keep_label);
+    emit_aarch64_default_builtin_throwable_fields(emitter, boxed_code, true);
+    emitter.instruction(&format!("b {}", success_label));                       // nothing else to initialize
+    emitter.label(&given_label);
+    emit_aarch64_default_builtin_throwable_fields(emitter, boxed_code, false);
     emitter.instruction("ldr x9, [sp, #40]");                                   // reload constructor argc before testing the message argument
     emitter.instruction("cmp x9, #0");                                          // did the eval call pass a message argument?
     emitter.instruction(&format!("b.eq {}", success_label));                    // keep the empty Throwable defaults when no message was supplied
@@ -763,10 +787,33 @@ fn emit_x86_64_builtin_throwable_constructor_body(
     callable_support: &EvalCallableDescriptorSupport,
 ) {
     emit_x86_64_validate_builtin_throwable_arg_count(module, emitter, fail_label);
-    emit_x86_64_default_builtin_throwable_fields(
+    let boxed_code = crate::codegen_support::throwable_layout::code_slot_is_boxed(&module.class_infos);
+    // A call with no argument keeps the receiver's own message and code (a subclass's redeclared
+    // `protected $message = 'x'` default), as php-src updates them only when they are passed.
+    let (keep_label, given_label) = unique_throwable_labels();
+    emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload constructor argc before choosing the defaults
+    emitter.instruction("cmp r11, 0");                                          // did the eval call pass any argument?
+    emitter.instruction(&format!("je {}", keep_label));                         // no argument at all keeps the receiver's own message and code
+    emitter.instruction("cmp r11, 4");                                          // was the hidden message-given flag bound?
+    emitter.instruction(&format!("jl {}", given_label));                        // fewer arguments were passed: the message was given
+    emit_x86_64_load_eval_arg(module, emitter, 3, fail_label);
+    emit_x86_64_cast_eval_arg(
+        module,
         emitter,
-        crate::codegen_support::throwable_layout::code_slot_is_boxed(&module.class_infos),
+        &PhpType::Int,
+        "__elephc_eval_builtin_throwable_given_x",
+        fail_label,
+        data,
+        callable_support,
+        ConstructorArgOwner::Borrowed,
     );
+    emitter.instruction("test rax, rax");                                       // is the hidden message-given flag zero?
+    emitter.instruction(&format!("jnz {}", given_label));                       // a non-zero flag means the message was given
+    emitter.label(&keep_label);
+    emit_x86_64_default_builtin_throwable_fields(emitter, boxed_code, true);
+    emitter.instruction(&format!("jmp {}", success_label));                     // nothing else to initialize
+    emitter.label(&given_label);
+    emit_x86_64_default_builtin_throwable_fields(emitter, boxed_code, false);
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload constructor argc before testing the message argument
     emitter.instruction("cmp r11, 0");                                          // did the eval call pass a message argument?
     emitter.instruction(&format!("je {}", success_label));                      // keep the empty Throwable defaults when no message was supplied
@@ -874,7 +921,7 @@ fn emit_aarch64_validate_builtin_throwable_arg_count(
     let array_len_symbol = module.target.extern_symbol("__elephc_eval_value_array_len");
     abi::emit_call_label(emitter, &array_len_symbol);
     emitter.instruction("str x0, [sp, #40]");                                   // preserve argc outside the eval argument scratch slot
-    emitter.instruction("cmp x0, #3");                                          // compact Throwable initialization supports message/code/previous
+    emitter.instruction("cmp x0, #4");                                          // compact Throwable initialization supports message/code/previous plus the hidden message-given flag
     emitter.instruction(&format!("b.gt {}", fail_label));                       // reject excess builtin Throwable arguments from eval
 }
 
@@ -888,7 +935,7 @@ fn emit_x86_64_validate_builtin_throwable_arg_count(
     let array_len_symbol = module.target.extern_symbol("__elephc_eval_value_array_len");
     abi::emit_call_label(emitter, &array_len_symbol);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save constructor argc for message/code initialization
-    emitter.instruction("cmp rax, 3");                                          // compact Throwable initialization supports message/code/previous
+    emitter.instruction("cmp rax, 4");                                          // compact Throwable initialization supports message/code/previous plus the hidden message-given flag
     emitter.instruction(&format!("jg {}", fail_label));                         // reject excess builtin Throwable arguments from eval
 }
 
@@ -910,13 +957,28 @@ fn emit_aarch64_constructor_dispatch_target(emitter: &mut Emitter) {
     emitter.label(done_label);
 }
 
+/// Returns two labels unique to one emitted builtin Throwable constructor body.
+fn unique_throwable_labels() -> (String, String) {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    (
+        format!("__elephc_eval_throwable_keep_{id}"),
+        format!("__elephc_eval_throwable_given_{id}"),
+    )
+}
+
 /// Writes ARM64 empty-message, zero-code, and null-previous Throwable defaults.
-fn emit_aarch64_default_builtin_throwable_fields(emitter: &mut Emitter, boxed_code: bool) {
-    emit_release_builtin_throwable_defaults(emitter, boxed_code);
+///
+/// `keep_message_and_code` leaves the receiver's own message and code untouched (a call with no
+/// argument): only the previous Throwable is reset.
+fn emit_aarch64_default_builtin_throwable_fields(emitter: &mut Emitter, boxed_code: bool, keep_message_and_code: bool) {
+    emit_release_builtin_throwable_defaults(emitter, boxed_code, keep_message_and_code);
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the compact Throwable object for default initialization
-    emitter.instruction("str xzr, [x9, #8]");                                   // default the message pointer to an empty string payload
-    emitter.instruction("str xzr, [x9, #16]");                                  // default the message length to zero
-    emitter.instruction("str xzr, [x9, #24]");                                  // default the exception code to zero
+    if !keep_message_and_code {
+        emitter.instruction("str xzr, [x9, #8]");                               // default the message pointer to an empty string payload
+        emitter.instruction("str xzr, [x9, #16]");                              // default the message length to zero
+        emitter.instruction("str xzr, [x9, #24]");                              // default the exception code to zero
+    }
     emitter.instruction(&format!("str xzr, [x9, #{}]", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET)); // default the previous Throwable pointer to null
 }
 
@@ -939,25 +1001,33 @@ fn emit_x86_64_constructor_dispatch_target(emitter: &mut Emitter) {
 }
 
 /// Writes x86_64 empty-message, zero-code, and null-previous Throwable defaults.
-fn emit_x86_64_default_builtin_throwable_fields(emitter: &mut Emitter, boxed_code: bool) {
-    emit_release_builtin_throwable_defaults(emitter, boxed_code);
+///
+/// `keep_message_and_code` leaves the receiver's own message and code untouched (a call with no
+/// argument): only the previous Throwable is reset.
+fn emit_x86_64_default_builtin_throwable_fields(emitter: &mut Emitter, boxed_code: bool, keep_message_and_code: bool) {
+    emit_release_builtin_throwable_defaults(emitter, boxed_code, keep_message_and_code);
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload the compact Throwable object for default initialization
-    emitter.instruction("mov QWORD PTR [r11 + 8], 0");                          // default the message pointer to an empty string payload
-    emitter.instruction("mov QWORD PTR [r11 + 16], 0");                         // default the message length to zero
-    emitter.instruction("mov QWORD PTR [r11 + 24], 0");                         // default the exception code to zero
+    if !keep_message_and_code {
+        emitter.instruction("mov QWORD PTR [r11 + 8], 0");                      // default the message pointer to an empty string payload
+        emitter.instruction("mov QWORD PTR [r11 + 16], 0");                     // default the message length to zero
+        emitter.instruction("mov QWORD PTR [r11 + 24], 0");                     // default the exception code to zero
+    }
     emitter.instruction(&format!("mov QWORD PTR [r11 + {}], 0", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET)); // default the previous Throwable pointer to null
 }
 
 /// Releases the default owners installed by by-name allocation before compact Throwable setup.
-fn emit_release_builtin_throwable_defaults(emitter: &mut Emitter, boxed_code: bool) {
+fn emit_release_builtin_throwable_defaults(emitter: &mut Emitter, boxed_code: bool, keep_message_and_code: bool) {
     let object_frame_offset = match emitter.target.arch {
         Arch::AArch64 => 32,
         Arch::X86_64 => 24,
     };
     let object = abi::symbol_scratch_reg(emitter);
     let value = abi::int_result_reg(emitter);
-    let mut owners = vec![(8, "__rt_heap_free_safe"), (crate::codegen_support::throwable_layout::PREVIOUS_OFFSET, "__rt_decref_any")];
-    if boxed_code {
+    let mut owners = vec![(crate::codegen_support::throwable_layout::PREVIOUS_OFFSET, "__rt_decref_any")];
+    if !keep_message_and_code {
+        owners.insert(0, (8, "__rt_heap_free_safe"));
+    }
+    if boxed_code && !keep_message_and_code {
         // A program that declares `$code` as a boxed mixed seeds a default box in by-name allocation.
         owners.push((crate::codegen_support::throwable_layout::CODE_OFFSET, "__rt_decref_any"));
     }
@@ -2056,8 +2126,8 @@ mod catalog_tests {
             let target = crate::codegen::platform::Target::parse(name).unwrap();
             let mut emitter = super::Emitter::new(target);
             match target.arch {
-                super::Arch::AArch64 => super::emit_aarch64_default_builtin_throwable_fields(&mut emitter, false),
-                super::Arch::X86_64 => super::emit_x86_64_default_builtin_throwable_fields(&mut emitter, false),
+                super::Arch::AArch64 => super::emit_aarch64_default_builtin_throwable_fields(&mut emitter, false, false),
+                super::Arch::X86_64 => super::emit_x86_64_default_builtin_throwable_fields(&mut emitter, false, false),
             }
             let asm = emitter.output();
             assert_eq!(asm.matches("__rt_heap_free_safe").count(), 1, "{name}");

@@ -104,6 +104,36 @@ pub(super) fn lower_new_object(
     lower_new_object_resolved(ctx, class_name, args, expr)
 }
 
+/// Marks a constructor call written with no argument at all as "message omitted".
+///
+/// php-src keeps `Exception::$message` NULL when the argument is not passed, so a subclass's
+/// redeclared `protected $message = 'x'` default survives, while a passed `""` replaces it. The
+/// builtin constructor learns the difference from its hidden last parameter
+/// (`throwable_layout::MESSAGE_GIVEN_PARAM`, default `1`); only this exact call shape sets it to
+/// `0`, so a named or spread argument keeps the default (php fills the message with `""` there).
+pub(super) fn omitted_message_args(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    args: &[Expr],
+    span: Span,
+) -> Option<Vec<Expr>> {
+    if !args.is_empty() {
+        return None;
+    }
+    let (owner, info) = crate::types::constructor_owner(ctx.classes, class_name.trim_start_matches('\\'))?;
+    let implementation = info.method_impl_classes.get("__construct").map(String::as_str).unwrap_or(owner);
+    if !matches!(implementation, "Exception" | "Error") {
+        return None;
+    }
+    Some(vec![Expr::new(
+        ExprKind::NamedArg {
+            name: crate::codegen_support::throwable_layout::MESSAGE_GIVEN_PARAM.to_string(),
+            value: Box::new(Expr::new(ExprKind::IntLiteral(0), span)),
+        },
+        span,
+    )])
+}
+
 /// Lowers fixed-class object construction once the argument rewrites above have been applied.
 fn lower_new_object_resolved(
     ctx: &mut LoweringContext<'_, '_>,
@@ -127,6 +157,13 @@ fn lower_new_object_resolved(
             Some(expr.span),
         );
     }
+    let omitted_message;
+    let args = if let Some(flagged) = omitted_message_args(ctx, class_name.as_str(), args, expr.span) {
+        omitted_message = flagged;
+        omitted_message.as_slice()
+    } else {
+        args
+    };
     let sig = constructor_signature(ctx, class_name).cloned();
     // A class the program names but never compiled a constructor for -- one the runtime
     // autoloader supplies -- has no signature to place NAMED arguments with, and lowering them

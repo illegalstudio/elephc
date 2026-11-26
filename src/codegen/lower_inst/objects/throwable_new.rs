@@ -17,7 +17,7 @@ pub(super) fn lower_builtin_throwable_new(
     class_name: &str,
     class_id: u64,
 ) -> Result<()> {
-    if inst.operands.len() > 3 {
+    if inst.operands.len() > 4 {
         return Err(CodegenIrError::unsupported(format!(
             "{}::__construct with {} EIR operands",
             class_name,
@@ -146,7 +146,7 @@ pub(in crate::codegen::lower_inst) fn try_lower_builtin_throwable_parent_constru
     if method_name != "__construct" || !is_builtin_throwable_payload_class(impl_class) {
         return Ok(false);
     }
-    if inst.operands.len() > 3 {
+    if inst.operands.len() > 4 {
         return Err(CodegenIrError::unsupported(format!(
             "{}::__construct with {} EIR operands",
             impl_class,
@@ -156,7 +156,12 @@ pub(in crate::codegen::lower_inst) fn try_lower_builtin_throwable_parent_constru
 
     ctx.load_local_to_result(this_slot)?;
     preserve_throwable_for_init(ctx);
-    emit_throwable_message_fields(ctx, inst.operands.first().copied())?;
+    // The hidden fourth operand is zero for a call written with no argument: the receiver keeps its
+    // own message then (a redeclared `protected $message = 'x'` default), as php-src does.
+    match inst.operands.get(3).copied() {
+        Some(given) => emit_throwable_message_fields_when_given(ctx, inst.operands.first().copied(), given)?,
+        None => emit_throwable_message_fields(ctx, inst.operands.first().copied())?,
+    }
     emit_throwable_code_field(ctx, inst.operands.get(1).copied())?;
     emit_release_constructed_previous(ctx);
     emit_throwable_previous_field(ctx, inst.operands.get(2).copied())?;
@@ -418,6 +423,22 @@ pub(super) fn emit_throwable_message_fields(
         Arch::AArch64 => emit_throwable_message_fields_aarch64(ctx, message),
         Arch::X86_64 => emit_throwable_message_fields_x86_64(ctx, message),
     }
+}
+
+/// Writes the message operand into an object that may already hold one, unless the hidden
+/// "message given" flag operand is zero (a constructor call written with no argument).
+fn emit_throwable_message_fields_when_given(
+    ctx: &mut FunctionContext<'_>,
+    message: Option<ValueId>,
+    given: ValueId,
+) -> Result<()> {
+    let keep_label = ctx.next_label("throwable_message_keep");
+    let result = abi::int_result_reg(ctx.emitter);
+    ctx.load_value_to_reg(given, result)?;
+    abi::emit_branch_if_int_result_zero(ctx.emitter, &keep_label);
+    emit_throwable_message_fields(ctx, message)?;
+    ctx.emitter.label(&keep_label);
+    Ok(())
 }
 
 /// Writes AArch64 Throwable message fields from a string operand or an empty default.
