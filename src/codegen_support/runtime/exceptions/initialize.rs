@@ -11,7 +11,7 @@
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
-const FRAME: usize = 96;
+const FRAME: usize = 112;
 const RECEIVER: usize = 8;
 const MESSAGE: usize = 16;
 const MESSAGE_LEN: usize = 24;
@@ -21,16 +21,30 @@ const OLD_MESSAGE: usize = 48;
 const OLD_PREVIOUS: usize = 56;
 const PREVIOUS_SLOT: usize = 64;
 const NEW_PREVIOUS: usize = 72;
+const NEW_CODE: usize = 80;
+const OLD_CODE: usize = 88;
 
-/// Emits a layout-aware initializer for a checked Throwable receiver and normalized parameters.
+/// Emits both layout-aware Throwable initializers: `__rt_throwable_initialize` for the raw integer
+/// `code` word and `__rt_throwable_initialize_boxed_code` for a program that declares `$code` as a
+/// boxed `mixed` (see `throwable_layout::code_slot_is_boxed`). Lowering picks one per program and
+/// the linker drops the other.
 pub fn emit_throwable_initialize(emitter: &mut Emitter) {
+    emit_throwable_initialize_variant(emitter, "__rt_throwable_initialize", false);
+    emit_throwable_initialize_variant(emitter, "__rt_throwable_initialize_boxed_code", true);
+}
+
+/// Emits one initializer under `label`; `boxed_code` boxes the integer code into the Mixed slot
+/// and releases the box (or zero word) it displaces, instead of storing the raw word.
+fn emit_throwable_initialize_variant(emitter: &mut Emitter, label: &str, boxed_code: bool) {
     let result = abi::int_result_reg(emitter);
     let object = abi::symbol_scratch_reg(emitter);
     let scratch = abi::secondary_scratch_reg(emitter);
     let (string, length) = abi::string_result_regs(emitter);
 
     emitter.blank();
-    emitter.label_global("__rt_throwable_initialize");
+    emitter.label_global(label);
+    let previous_boxed = format!("{label}_boxed");
+    let previous_retain = format!("{label}_retain");
     // -- preserve the borrowed constructor inputs before acquiring replacement field owners --
     abi::emit_frame_prologue(emitter, FRAME);
     for (index, offset) in [RECEIVER, MESSAGE, MESSAGE_LEN, CODE, PREVIOUS].into_iter().enumerate() {
@@ -43,11 +57,11 @@ pub fn emit_throwable_initialize(emitter: &mut Emitter) {
     abi::store_at_offset(emitter, scratch, OLD_PREVIOUS);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cbnz x1, __rt_throwable_initialize_boxed");    // ordinary properties retain the normalized Mixed parameter
+            emitter.instruction(&format!("cbnz x1, {previous_boxed}"));            // ordinary properties retain the normalized Mixed parameter
         }
         Arch::X86_64 => {
             emitter.instruction("test rdx, rdx");                               // inspect the previous slot's physical representation
-            emitter.instruction("jnz __rt_throwable_initialize_boxed");         // boxed slots must not receive a raw Throwable pointer
+            emitter.instruction(&format!("jnz {previous_boxed}"));                  // boxed slots must not receive a raw Throwable pointer
         }
     }
     abi::load_at_offset(emitter, result, PREVIOUS);
@@ -63,12 +77,30 @@ pub fn emit_throwable_initialize(emitter: &mut Emitter) {
             emitter.instruction("cmove rax, rdi");                              // compact storage owns the object directly when present
         }
     }
-    abi::emit_jump(emitter, "__rt_throwable_initialize_retain");
-    emitter.label("__rt_throwable_initialize_boxed");
+    abi::emit_jump(emitter, &previous_retain);
+    emitter.label(&previous_boxed);
     abi::load_at_offset(emitter, result, PREVIOUS);
-    emitter.label("__rt_throwable_initialize_retain");
+    emitter.label(&previous_retain);
     abi::emit_call_label(emitter, "__rt_incref");
     abi::store_at_offset(emitter, result, NEW_PREVIOUS);
+    let keep_code = format!("{label}_keep_code");
+    if boxed_code {
+        // The program declares `$code` as a boxed mixed: a non-zero integer becomes a fresh owned
+        // box. Zero (the default) keeps whatever the receiver already holds, as php's
+        // `Exception::__construct` does (`if (code) { update }`): a subclass that assigned
+        // `$this->code` before `parent::__construct($message)` keeps its value.
+        abi::emit_load_int_immediate(emitter, result, 0);
+        abi::store_at_offset(emitter, result, NEW_CODE);
+        abi::store_at_offset(emitter, result, OLD_CODE);
+        abi::load_at_offset(emitter, result, CODE);
+        abi::emit_branch_if_int_result_zero(emitter, &keep_code);
+        crate::codegen_support::emit_box_current_value_as_mixed(
+            emitter,
+            &crate::types::PhpType::Int,
+        );
+        abi::store_at_offset(emitter, result, NEW_CODE);
+        emitter.label(&keep_code);
+    }
 
     // -- publish every replacement before a displaced previous object can run PHP code --
     abi::load_at_offset(emitter, string, MESSAGE);
@@ -79,8 +111,20 @@ pub fn emit_throwable_initialize(emitter: &mut Emitter) {
     abi::store_at_offset(emitter, scratch, OLD_MESSAGE);
     abi::emit_store_to_address(emitter, string, object, 8);
     abi::emit_store_to_address(emitter, length, object, 16);
-    abi::load_at_offset(emitter, scratch, CODE);
+    // A zero code keeps the receiver's own (php updates the property only `if (code)`).
+    let skip_code = format!("{label}_skip_code");
+    if boxed_code {
+        abi::load_at_offset(emitter, scratch, NEW_CODE);
+        abi::emit_branch_if_zero_wide(emitter, scratch, &skip_code);
+        abi::emit_load_from_address(emitter, scratch, object, 24);
+        abi::store_at_offset(emitter, scratch, OLD_CODE);
+        abi::load_at_offset(emitter, scratch, NEW_CODE);
+    } else {
+        abi::load_at_offset(emitter, scratch, CODE);
+        abi::emit_branch_if_zero_wide(emitter, scratch, &skip_code);
+    }
     abi::emit_store_to_address(emitter, scratch, object, 24);
+    emitter.label(&skip_code);
     abi::load_at_offset(emitter, object, PREVIOUS_SLOT);
     abi::load_at_offset(emitter, result, NEW_PREVIOUS);
     abi::emit_store_to_address(emitter, result, object, 0);
@@ -88,6 +132,10 @@ pub fn emit_throwable_initialize(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_heap_free_safe");
     abi::load_at_offset(emitter, result, OLD_PREVIOUS);
     abi::emit_call_label(emitter, "__rt_decref_any");
+    if boxed_code {
+        abi::load_at_offset(emitter, result, OLD_CODE);
+        abi::emit_call_label(emitter, "__rt_decref_any");
+    }
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_return(emitter);
 }

@@ -1447,6 +1447,19 @@ fn emit_aarch64_builtin_throwable_method_bodies(
         emitter.label(label);
         emit_aarch64_validate_builtin_throwable_method_arg_count(module, emitter, fail_label);
         emitter.instruction("ldr x9, [sp, #16]");                               // reload the Throwable receiver before reading its declared property
+        if *label == BUILTIN_THROWABLE_GET_CODE_LABEL
+            && crate::codegen_support::throwable_layout::code_slot_is_boxed(&module.class_infos)
+        {
+            // A boxed `$code` answers the retained box itself (or a fresh int(0) for the zero word).
+            crate::codegen_support::throwable_layout::emit_load_boxed_code(
+                emitter,
+                "x9",
+                &format!("{label}_zero"),
+                &format!("{label}_boxed"),
+            );
+            abi::emit_jump(emitter, done_label);
+            continue;
+        }
         abi::emit_load_from_address(emitter, "x1", "x9", *offset);
         if *string_field {
             abi::emit_load_from_address(emitter, "x2", "x9", offset + 8);
@@ -1563,6 +1576,19 @@ fn emit_x86_64_builtin_throwable_method_bodies(
         emitter.label(label);
         emit_x86_64_validate_builtin_throwable_method_arg_count(module, emitter, fail_label);
         emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                   // reload the Throwable receiver before reading its declared property
+        if *label == BUILTIN_THROWABLE_GET_CODE_LABEL
+            && crate::codegen_support::throwable_layout::code_slot_is_boxed(&module.class_infos)
+        {
+            // A boxed `$code` answers the retained box itself (or a fresh int(0) for the zero word).
+            crate::codegen_support::throwable_layout::emit_load_boxed_code(
+                emitter,
+                "r10",
+                &format!("{label}_zero"),
+                &format!("{label}_boxed"),
+            );
+            abi::emit_jump(emitter, done_label);
+            continue;
+        }
         abi::emit_load_from_address(emitter, "rdi", "r10", *offset);
         if *string_field {
             abi::emit_load_from_address(emitter, "rsi", "r10", offset + 8);

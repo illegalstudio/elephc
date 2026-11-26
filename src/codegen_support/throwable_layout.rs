@@ -140,6 +140,65 @@ pub(crate) fn emit_store_static_file(emitter: &mut Emitter, object: &str, label:
     abi::emit_store_to_address(emitter, scratch, object, FILE_OFFSET + 8);
 }
 
+/// Offset of the declared `code` property inside a Throwable payload.
+pub(crate) const CODE_OFFSET: usize = 8 + 16;
+
+/// Returns whether the program declares the Throwable `$code` slot as boxed `mixed`.
+///
+/// php's `$code` is untyped. The compact payload keeps it as one raw integer word, which is
+/// exact for a program that only stores integers; a program that stores anything else widens the
+/// declaration to `mixed` (`program_stores_non_int_throwable_code`), and then the slot holds an
+/// owned Mixed box instead, with the zero word (what every native allocation leaves) reading as
+/// the integer `0`. Every native producer and reader of the word asks this one question.
+pub(crate) fn code_slot_is_boxed(classes: &crate::fast_hash::FastMap<String, ClassInfo>) -> bool {
+    ["Exception", "Error"].iter().any(|root| {
+        classes.get(*root).is_some_and(|class| {
+            class
+                .properties
+                .iter()
+                .any(|(name, ty)| name == "code" && matches!(ty.codegen_repr(), crate::types::PhpType::Mixed))
+        })
+    })
+}
+
+/// Stores the owned Mixed box in the result register as the object's boxed `code`, releasing
+/// whatever the slot held before (a default box, or the zero word of a fresh allocation).
+///
+/// `object` holds the Throwable pointer and is clobbered by the release call, so the caller
+/// reloads it from wherever it keeps the object.
+pub(crate) fn emit_store_boxed_code(emitter: &mut Emitter, object: &str) {
+    let result = abi::int_result_reg(emitter);
+    let scratch = match emitter.target.arch {
+        Arch::AArch64 => "x10",
+        Arch::X86_64 => "r10",
+    };
+    abi::emit_load_from_address(emitter, scratch, object, CODE_OFFSET);
+    abi::emit_store_to_address(emitter, result, object, CODE_OFFSET);
+    abi::emit_reg_move(emitter, result, scratch);
+    abi::emit_call_label(emitter, "__rt_decref_any");
+}
+
+/// Leaves a new owned Mixed box of the object's `getCode()` in the result register.
+///
+/// A boxed slot is retained; the zero word of a native allocation answers a fresh `int(0)`.
+/// `zero_label` and `done_label` are unique labels the caller allocates.
+pub(crate) fn emit_load_boxed_code(
+    emitter: &mut Emitter,
+    object: &str,
+    zero_label: &str,
+    done_label: &str,
+) {
+    let result = abi::int_result_reg(emitter);
+    abi::emit_load_from_address(emitter, result, object, CODE_OFFSET);
+    abi::emit_branch_if_int_result_zero(emitter, zero_label);
+    abi::emit_call_label(emitter, "__rt_incref");
+    abi::emit_jump(emitter, done_label);
+    emitter.label(zero_label);
+    abi::emit_load_int_immediate(emitter, result, 0);
+    super::value_boxing::emit_box_current_value_as_mixed(emitter, &crate::types::PhpType::Int);
+    emitter.label(done_label);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

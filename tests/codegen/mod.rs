@@ -155,6 +155,7 @@ mod objects;
 mod outlined_dynamic_properties;
 mod object_property_review;
 mod subclass_declared_property_probes;
+mod throwable_code_untyped;
 mod callable_param_interface_receivers;
 mod outlined_method_calls;
 mod deepclone_shapes;

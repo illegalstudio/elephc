@@ -18,7 +18,8 @@ use crate::types::{traits::flatten_classes, TypeEnv};
 
 use super::builtin_class_gate::{
     program_may_reference_fiber, program_may_reference_generator, program_may_reference_user_filter,
-    program_may_register_user_filter, throwables_to_register,
+    program_may_register_user_filter, program_stores_non_int_throwable_code,
+    throwables_to_register,
 };
 use super::builtin_types::{
     inject_builtin_date_period, inject_builtin_datetime, inject_builtin_reflection,
@@ -267,6 +268,9 @@ pub(super) fn check_types_impl(
     let register_spl = crate::types::checker::builtin_spl_classes::program_may_reference_spl(program);
     let register_reflection = program_may_reference_reflection(program);
     let mut wanted_throwables = throwables_to_register(program, register_spl, register_reflection);
+    // php's `Throwable::$code` is untyped; the raw integer slot widens to `mixed` only for a
+    // program that stores something else in it (see `program_stores_non_int_throwable_code`).
+    let throwable_code_mixed = program_stores_non_int_throwable_code(program);
     // Fiber and FiberError ride in the same set because `inject_builtin_throwables` owns their
     // declarations. Nothing raises a FiberError without a Fiber, so one answer covers both.
     if program_may_reference_fiber(program) {
@@ -274,7 +278,7 @@ pub(super) fn check_types_impl(
         wanted_throwables.insert("FiberError".to_string());
     }
     if let Err(error) =
-        inject_builtin_throwables(&mut interface_map, &mut class_map, &wanted_throwables)
+        inject_builtin_throwables(&mut interface_map, &mut class_map, &wanted_throwables, throwable_code_mixed)
     {
         errors.extend(error.flatten());
         return Err(CompileError::from_many(errors));
@@ -544,7 +548,7 @@ pub(super) fn check_types_impl(
     // the attribute still compiles, just without reflectable arguments.
     drop_unresolvable_attribute_arg_refs(&mut checker);
 
-    patch_builtin_exception_signatures(&mut checker);
+    patch_builtin_exception_signatures(&mut checker, throwable_code_mixed);
     patch_builtin_fiber_signatures(&mut checker);
     patch_builtin_json_signatures(&mut checker);
     patch_builtin_reflection_signatures(&mut checker);

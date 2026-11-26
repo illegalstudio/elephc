@@ -328,6 +328,118 @@ fn insert_with_ancestors(name: &str, wanted: &mut HashSet<String>) {
     }
 }
 
+/// Returns whether `program` stores a value that is not an `int` in a Throwable's `$code`.
+///
+/// php's `Exception::$code` is untyped: a subclass may assign any value to it and `getCode()`
+/// returns that value (Symfony's `InvalidParameterTypeException` assigns a string). elephc's
+/// compact Throwable payload keeps the code as one raw integer word, which is right and cheap
+/// for every program that only ever stores integers, so the slot (and `getCode()`) is widened to
+/// `mixed` only for a program this answers true for.
+///
+/// The scan is syntactic and conservative the other way round from the gates above: a write is
+/// `$this->code = <value>` inside a method of a class whose parent chain reaches a builtin
+/// Throwable, and it only counts when the value is not obviously an integer (an integer literal,
+/// an `(int)` cast, or a parameter declared `int`). A write the scan cannot see (through a
+/// reference, a dynamic property name or a bound closure) keeps the integer-only behaviour.
+pub(crate) fn program_stores_non_int_throwable_code(program: &[Stmt]) -> bool {
+    use crate::parser::ast::visit::{walk_nodes, walk_stmts};
+    use crate::parser::ast::{CastType, ExprKind, StmtKind, TypeExpr};
+    let mut parents: crate::fast_hash::FastMap<String, String> = crate::fast_hash::FastMap::default();
+    walk_stmts(program, &mut |stmt| {
+        if let StmtKind::ClassDecl { name, extends: Some(parent), .. } = &stmt.kind {
+            parents.insert(
+                php_symbol_key(name.trim_start_matches('\\')),
+                php_symbol_key(parent.as_str().trim_start_matches('\\')),
+            );
+        }
+    });
+    let is_throwable_class = |name: &str| {
+        let mut current = php_symbol_key(name.trim_start_matches('\\'));
+        // The chain is finite by construction; the bound only guards a cyclic declaration.
+        for _ in 0..64 {
+            if is_builtin_throwable_class_name(&current) {
+                return true;
+            }
+            match parents.get(&current) {
+                Some(parent) => current = parent.clone(),
+                None => return false,
+            }
+        }
+        false
+    };
+    let mut stores = false;
+    walk_stmts(program, &mut |stmt| {
+        let StmtKind::ClassDecl { name, methods, properties, .. } = &stmt.kind else {
+            return;
+        };
+        if stores || !is_throwable_class(name) {
+            return;
+        }
+        // `protected $code = "E_B";` (or no default: null) redeclares the untyped slot with a value
+        // the raw integer word cannot hold.
+        if properties.iter().any(|property| {
+            property.name == "code"
+                && !matches!(property.default.as_ref().map(|default| &default.kind), Some(ExprKind::IntLiteral(_)))
+        }) {
+            stores = true;
+            return;
+        }
+        for method in methods {
+            let int_params: Vec<&str> = method
+                .params
+                .iter()
+                .filter(|(_, ty, _, by_ref)| !by_ref && matches!(ty, Some(TypeExpr::Int)))
+                .map(|(param, ..)| param.as_str())
+                .collect();
+            walk_nodes(&method.body, &mut |node| {
+                let crate::parser::ast::visit::Node::Stmt(inner) = node else {
+                    return;
+                };
+                let StmtKind::PropertyAssign { object, property, value } = &inner.kind else {
+                    return;
+                };
+                if property != "code" || !matches!(object.kind, ExprKind::This) {
+                    return;
+                }
+                let obviously_int = match &value.kind {
+                    ExprKind::IntLiteral(_) => true,
+                    ExprKind::Cast { target: CastType::Int, .. } => true,
+                    ExprKind::Variable(variable) => int_params.contains(&variable.as_str()),
+                    _ => false,
+                };
+                if !obviously_int {
+                    stores = true;
+                }
+            });
+        }
+    });
+    stores
+}
+
+/// Returns whether a case-folded class name is one of the builtin Throwable classes.
+fn is_builtin_throwable_class_name(key: &str) -> bool {
+    matches!(
+        key,
+        "exception"
+            | "error"
+            | "typeerror"
+            | "argumentcounterror"
+            | "valueerror"
+            | "arithmeticerror"
+            | "divisionbyzeroerror"
+            | "assertionerror"
+            | "unhandledmatcherror"
+            | "compileerror"
+            | "parseerror"
+            | "jsonexception"
+            | "reflectionexception"
+            | "closedgeneratorexception"
+            | "fibererror"
+    ) || SPL_EXCEPTION_PARENTS
+        .iter()
+        .any(|(name, _)| php_symbol_key(name) == key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -616,6 +728,30 @@ mod tests {
         assert!(!program_may_register_user_filter(&parse(
             "<?php class Up extends php_user_filter {}"
         )));
+    }
+
+    /// Only a Throwable subclass that stores a value the integer word cannot hold in `$code`
+    /// widens the slot: a string, an untyped parameter, a redeclared non-integer default, through
+    /// a chain of user classes. Integer writes, integer parameters and unrelated `->code` writes
+    /// leave the cheap raw word.
+    #[test]
+    fn only_non_integer_throwable_code_stores_widen_the_slot() {
+        assert!(program_stores_non_int_throwable_code(&parse(
+            "<?php class A extends InvalidArgumentException { function __construct(string $t) { $this->code = $t; } }"
+        )));
+        assert!(program_stores_non_int_throwable_code(&parse(
+            "<?php class A extends Exception {} class B extends A { function f($v) { $this->code = $v; } }"
+        )));
+        assert!(program_stores_non_int_throwable_code(&parse(
+            "<?php class A extends Exception { protected $code = 'E'; }"
+        )));
+        assert!(!program_stores_non_int_throwable_code(&parse(
+            "<?php class A extends Exception { protected $code = 404; function __construct(int $c) { $this->code = $c; $this->code = 5; $this->code = (int) 'x'; } }"
+        )));
+        assert!(!program_stores_non_int_throwable_code(&parse(
+            "<?php class Response { function f($v) { $this->code = $v; } } class P { public $code; function f($v) { $this->code = $v; } }"
+        )));
+        assert!(!program_stores_non_int_throwable_code(&parse("<?php echo 1;")));
     }
 
     /// The parent edges here and the injection table in `builtin_spl_exceptions` are two copies

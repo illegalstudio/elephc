@@ -200,7 +200,22 @@ pub(super) fn lower_throwable_get_message(ctx: &mut FunctionContext<'_>, object_
 }
 
 /// Loads `Throwable::getCode()` from payload offset 24 into the integer result register.
+///
+/// A program that stores a non-integer in `$code` declares the slot as a boxed `mixed`: the
+/// getter then answers an owned Mixed (the retained box, or a fresh `int(0)` for the zero word
+/// every native allocation leaves).
 pub(super) fn lower_throwable_get_code(ctx: &mut FunctionContext<'_>, object_reg: &str) -> Result<PhpType> {
+    if crate::codegen_support::throwable_layout::code_slot_is_boxed(&ctx.module.class_infos) {
+        let zero_label = ctx.next_label("throwable_code_zero");
+        let done_label = ctx.next_label("throwable_code_done");
+        crate::codegen_support::throwable_layout::emit_load_boxed_code(
+            ctx.emitter,
+            object_reg,
+            &zero_label,
+            &done_label,
+        );
+        return Ok(PhpType::Mixed);
+    }
     let result_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_load_from_address(ctx.emitter, result_reg, object_reg, 24);
     Ok(PhpType::Int)

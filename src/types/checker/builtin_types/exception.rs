@@ -124,7 +124,19 @@ pub(super) fn builtin_exception_constructor_method() -> ClassMethod {
     }
 }
 
+/// Returns the declared type of `getCode()`: `int` while every program value is an integer, and
+/// `mixed` for a program that stores another value in `$code` (php's property is untyped).
+fn code_type(mixed: bool) -> TypeExpr {
+    if mixed {
+        TypeExpr::Named(Name::unqualified("mixed"))
+    } else {
+        TypeExpr::Int
+    }
+}
+
 /// Returns a synthetic `ClassProperty` AST node for PHP's protected Exception `$code` field.
+/// The declaration stays untyped like php's; a program that stores a non-integer in it has the
+/// slot widened to a boxed `mixed` in `patch_builtin_exception_signatures`.
 pub(super) fn builtin_exception_code_property() -> ClassProperty {
     ClassProperty {
         name: "code".to_string(),
@@ -284,10 +296,10 @@ pub(super) fn builtin_exception_wakeup_method() -> ClassMethod {
 
 /// Returns a synthetic `ClassMethod` for `Exception::getCode()`.
 /// Body returns `$this->code` cast to `int`.
-pub(super) fn builtin_exception_get_code_method() -> ClassMethod {
+pub(super) fn builtin_exception_get_code_method(mixed: bool) -> ClassMethod {
     concrete_throwable_method(
         "getCode",
-        TypeExpr::Int,
+        code_type(mixed),
         Expr::new(
             ExprKind::PropertyAccess {
                 object: Box::new(Expr::new(ExprKind::This, crate::span::Span::dummy())),
@@ -394,10 +406,10 @@ pub(super) fn builtin_exception_to_string_method() -> ClassMethod {
 
 /// Returns the list of abstract `ClassMethod` nodes for the Throwable interface methods:
 /// getMessage, getCode, getFile, getLine, getTrace, getPrevious, getTraceAsString, __toString.
-pub(super) fn builtin_throwable_methods() -> Vec<ClassMethod> {
+pub(super) fn builtin_throwable_methods(mixed_code: bool) -> Vec<ClassMethod> {
     vec![
         abstract_throwable_method("getMessage", TypeExpr::Str),
-        abstract_throwable_method("getCode", TypeExpr::Int),
+        abstract_throwable_method("getCode", code_type(mixed_code)),
         abstract_throwable_method("getFile", TypeExpr::Str),
         abstract_throwable_method("getLine", TypeExpr::Int),
         abstract_throwable_method("getTrace", array_type()),
@@ -475,12 +487,46 @@ fn nullable_throwable_type() -> TypeExpr {
     TypeExpr::Nullable(Box::new(TypeExpr::Named(Name::unqualified("Throwable"))))
 }
 
+/// Widens the inherited `$code` slot of every Throwable class to a boxed `mixed`.
+///
+/// php's `Throwable::$code` is untyped, so a subclass may store any value in it (see
+/// `program_stores_non_int_throwable_code`). `Exception` and `Error` declare `code` as their
+/// second property, and every subclass inherits that physical slot unchanged, so the slot type is
+/// patched by position on each class whose chain reaches one of the two roots. Native producers
+/// and readers of the word consult `throwable_layout::code_slot_is_boxed` for the same fact.
+fn widen_throwable_code_slots(checker: &mut Checker) {
+    const CODE_SLOT: usize = 1;
+    let names: Vec<String> = checker
+        .classes
+        .keys()
+        .filter(|name| {
+            matches!(name.as_str(), "Exception" | "Error")
+                || checker.is_subclass_of(name, "Exception")
+                || checker.is_subclass_of(name, "Error")
+        })
+        .cloned()
+        .collect();
+    for name in names {
+        if let Some(info) = checker.classes.get_mut(&name) {
+            if let Some((property, ty)) = info.properties.get_mut(CODE_SLOT) {
+                if property == "code" {
+                    *ty = PhpType::Mixed;
+                }
+            }
+        }
+    }
+}
+
 /// Patches the checker metadata for the Throwable interface and all builtin exception classes.
 /// Updates return types for getter methods and the `__construct` parameter types for Error, TypeError,
 /// ArgumentCountError, ValueError, ArithmeticError, DivisionByZeroError, AssertionError,
 /// UnhandledMatchError, Exception, RuntimeException, ReflectionException, JsonException,
 /// and FiberError.
-pub(crate) fn patch_builtin_exception_signatures(checker: &mut Checker) {
+pub(crate) fn patch_builtin_exception_signatures(checker: &mut Checker, mixed_code: bool) {
+    let code_return = if mixed_code { PhpType::Mixed } else { PhpType::Int };
+    if mixed_code {
+        widen_throwable_code_slots(checker);
+    }
     let nullable_throwable = checker.normalize_union_type(vec![
         PhpType::Object("Throwable".to_string()),
         PhpType::Void,
@@ -493,7 +539,7 @@ pub(crate) fn patch_builtin_exception_signatures(checker: &mut Checker) {
             sig.return_type = PhpType::Str;
         }
         if let Some(sig) = interface_info.methods.get_mut(&php_symbol_key("getCode")) {
-            sig.return_type = PhpType::Int;
+            sig.return_type = code_return.clone();
         }
         if let Some(sig) = interface_info.methods.get_mut(&php_symbol_key("getFile")) {
             sig.return_type = PhpType::Str;
@@ -555,7 +601,7 @@ pub(crate) fn patch_builtin_exception_signatures(checker: &mut Checker) {
                 sig.return_type = PhpType::Str;
             }
             if let Some(sig) = class_info.methods.get_mut(&php_symbol_key("getCode")) {
-                sig.return_type = PhpType::Int;
+                sig.return_type = code_return.clone();
             }
             if let Some(sig) = class_info.methods.get_mut(&php_symbol_key("getFile")) {
                 sig.return_type = PhpType::Str;

@@ -473,42 +473,56 @@ pub(super) fn emit_empty_string_to_regs(ctx: &mut FunctionContext<'_>, ptr_reg: 
     abi::emit_load_int_immediate(ctx.emitter, len_reg, len as i64);
 }
 
-/// Writes the integer exception code into the compact Throwable payload.
+/// Writes the integer exception code into the Throwable payload.
+///
+/// A zero (or omitted) code leaves the slot as it is, exactly as php's `Exception::__construct`
+/// updates `$code` only `if (code)`: `$this->code = 404; parent::__construct($message)` keeps 404,
+/// and a fresh payload is already zeroed.
 pub(super) fn emit_throwable_code_field(ctx: &mut FunctionContext<'_>, code: Option<ValueId>) -> Result<()> {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => emit_throwable_code_field_aarch64(ctx, code),
-        Arch::X86_64 => emit_throwable_code_field_x86_64(ctx, code),
-    }
-}
-
-/// Writes the AArch64 Throwable code field from an integer operand or zero default.
-pub(super) fn emit_throwable_code_field_aarch64(
-    ctx: &mut FunctionContext<'_>,
-    code: Option<ValueId>,
-) -> Result<()> {
-    if let Some(code) = code {
-        ctx.load_value_to_reg(code, "x1")?;
+    let Some(code) = code else {
+        return Ok(());
+    };
+    let keep_label = ctx.next_label("throwable_code_keep");
+    let boxed = crate::codegen_support::throwable_layout::code_slot_is_boxed(&ctx.module.class_infos);
+    let result = abi::int_result_reg(ctx.emitter);
+    ctx.load_value_to_reg(code, result)?;
+    abi::emit_branch_if_int_result_zero(ctx.emitter, &keep_label);
+    if boxed {
+        emit_throwable_boxed_code_field(ctx);
     } else {
-        abi::emit_load_int_immediate(ctx.emitter, "x1", 0);
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction("ldr x9, [sp]");                        // reload the saved Throwable object for code initialization
+                ctx.emitter.instruction("str x0, [x9, #24]");                   // store Throwable code
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction("mov r11, QWORD PTR [rsp]");            // reload the saved Throwable object for code initialization
+                ctx.emitter.instruction("mov QWORD PTR [r11 + 24], rax");       // store Throwable code
+            }
+        }
     }
-    ctx.emitter.instruction("ldr x9, [sp]");                                    // reload the saved Throwable object for code initialization
-    ctx.emitter.instruction("str x1, [x9, #24]");                               // store Throwable code
+    ctx.emitter.label(&keep_label);
     Ok(())
 }
 
-/// Writes the x86_64 Throwable code field from an integer operand or zero default.
-pub(super) fn emit_throwable_code_field_x86_64(
-    ctx: &mut FunctionContext<'_>,
-    code: Option<ValueId>,
-) -> Result<()> {
-    if let Some(code) = code {
-        ctx.load_value_to_reg(code, "rax")?;
-    } else {
-        abi::emit_load_int_immediate(ctx.emitter, "rax", 0);
-    }
-    ctx.emitter.instruction("mov r11, QWORD PTR [rsp]");                        // reload the saved Throwable object for code initialization
-    ctx.emitter.instruction("mov QWORD PTR [r11 + 24], rax");                   // store Throwable code
-    Ok(())
+/// Boxes the non-zero integer code in the result register into a Throwable whose `$code` slot is a
+/// boxed `mixed` (a program that stores a non-integer in it), replacing what the slot held.
+///
+/// The saved Throwable sits at the top of the stack exactly as for the raw word; the replaced
+/// owner is released by the shared helper, so a default box a subclass layout seeded does not leak.
+fn emit_throwable_boxed_code_field(ctx: &mut FunctionContext<'_>) {
+    crate::codegen_support::emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
+    let object = match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("ldr x9, [sp]");                            // reload the saved Throwable object for code initialization
+            "x9"
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov r11, QWORD PTR [rsp]");                // reload the saved Throwable object for code initialization
+            "r11"
+        }
+    };
+    crate::codegen_support::throwable_layout::emit_store_boxed_code(ctx.emitter, object);
 }
 
 /// Writes PHP's `$previous` object pointer into its declared Throwable property slot.

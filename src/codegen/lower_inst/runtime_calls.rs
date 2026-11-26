@@ -462,7 +462,14 @@ fn lower_throwable_initialize(ctx: &mut FunctionContext<'_>, inst: &Instruction)
     let overflow = super::materialize_direct_call_args(ctx, &inst.operands, &types)?;
     let padding = super::direct_call_stack_pad_bytes(ctx, overflow);
     abi::emit_reserve_temporary_stack(ctx.emitter, padding);
-    abi::emit_call_label(ctx.emitter, "__rt_throwable_initialize");
+    // A program that declares the Throwable `$code` as a boxed `mixed` takes the initializer that
+    // boxes the integer instead of storing the raw word.
+    let initializer = if crate::codegen_support::throwable_layout::code_slot_is_boxed(&ctx.module.class_infos) {
+        "__rt_throwable_initialize_boxed_code"
+    } else {
+        "__rt_throwable_initialize"
+    };
+    abi::emit_call_label(ctx.emitter, initializer);
     abi::emit_release_temporary_stack(ctx.emitter, padding + overflow);
     Ok(())
 }

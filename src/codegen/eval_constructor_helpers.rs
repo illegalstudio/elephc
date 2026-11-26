@@ -710,7 +710,10 @@ fn emit_aarch64_builtin_throwable_constructor_body(
     callable_support: &EvalCallableDescriptorSupport,
 ) {
     emit_aarch64_validate_builtin_throwable_arg_count(module, emitter, fail_label);
-    emit_aarch64_default_builtin_throwable_fields(emitter);
+    emit_aarch64_default_builtin_throwable_fields(
+        emitter,
+        crate::codegen_support::throwable_layout::code_slot_is_boxed(&module.class_infos),
+    );
     emitter.instruction("ldr x9, [sp, #40]");                                   // reload constructor argc before testing the message argument
     emitter.instruction("cmp x9, #0");                                          // did the eval call pass a message argument?
     emitter.instruction(&format!("b.eq {}", success_label));                    // keep the empty Throwable defaults when no message was supplied
@@ -734,8 +737,14 @@ fn emit_aarch64_builtin_throwable_constructor_body(
         callable_support,
         ConstructorArgOwner::Borrowed,
     );
-    emitter.instruction("ldr x9, [sp, #16]");                                   // reload the compact Throwable object for code initialization
-    emitter.instruction("str x0, [x9, #24]");                                   // store the integer exception code
+    if crate::codegen_support::throwable_layout::code_slot_is_boxed(&module.class_infos) {
+        crate::codegen_support::emit_box_current_value_as_mixed(emitter, &PhpType::Int);
+        emitter.instruction("ldr x9, [sp, #16]");                               // reload the compact Throwable object for code initialization
+        crate::codegen_support::throwable_layout::emit_store_boxed_code(emitter, "x9");
+    } else {
+        emitter.instruction("ldr x9, [sp, #16]");                               // reload the compact Throwable object for code initialization
+        emitter.instruction("str x0, [x9, #24]");                               // store the integer exception code
+    }
     emit_aarch64_builtin_throwable_previous_arg(
         module,
         emitter,
@@ -754,7 +763,10 @@ fn emit_x86_64_builtin_throwable_constructor_body(
     callable_support: &EvalCallableDescriptorSupport,
 ) {
     emit_x86_64_validate_builtin_throwable_arg_count(module, emitter, fail_label);
-    emit_x86_64_default_builtin_throwable_fields(emitter);
+    emit_x86_64_default_builtin_throwable_fields(
+        emitter,
+        crate::codegen_support::throwable_layout::code_slot_is_boxed(&module.class_infos),
+    );
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload constructor argc before testing the message argument
     emitter.instruction("cmp r11, 0");                                          // did the eval call pass a message argument?
     emitter.instruction(&format!("je {}", success_label));                      // keep the empty Throwable defaults when no message was supplied
@@ -778,8 +790,14 @@ fn emit_x86_64_builtin_throwable_constructor_body(
         callable_support,
         ConstructorArgOwner::Borrowed,
     );
-    emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload the compact Throwable object for code initialization
-    emitter.instruction("mov QWORD PTR [r11 + 24], rax");                       // store the integer exception code
+    if crate::codegen_support::throwable_layout::code_slot_is_boxed(&module.class_infos) {
+        crate::codegen_support::emit_box_current_value_as_mixed(emitter, &PhpType::Int);
+        emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                   // reload the compact Throwable object for code initialization
+        crate::codegen_support::throwable_layout::emit_store_boxed_code(emitter, "r11");
+    } else {
+        emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                   // reload the compact Throwable object for code initialization
+        emitter.instruction("mov QWORD PTR [r11 + 24], rax");                   // store the integer exception code
+    }
     emit_x86_64_builtin_throwable_previous_arg(
         module,
         emitter,
@@ -893,8 +911,8 @@ fn emit_aarch64_constructor_dispatch_target(emitter: &mut Emitter) {
 }
 
 /// Writes ARM64 empty-message, zero-code, and null-previous Throwable defaults.
-fn emit_aarch64_default_builtin_throwable_fields(emitter: &mut Emitter) {
-    emit_release_builtin_throwable_defaults(emitter);
+fn emit_aarch64_default_builtin_throwable_fields(emitter: &mut Emitter, boxed_code: bool) {
+    emit_release_builtin_throwable_defaults(emitter, boxed_code);
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the compact Throwable object for default initialization
     emitter.instruction("str xzr, [x9, #8]");                                   // default the message pointer to an empty string payload
     emitter.instruction("str xzr, [x9, #16]");                                  // default the message length to zero
@@ -921,8 +939,8 @@ fn emit_x86_64_constructor_dispatch_target(emitter: &mut Emitter) {
 }
 
 /// Writes x86_64 empty-message, zero-code, and null-previous Throwable defaults.
-fn emit_x86_64_default_builtin_throwable_fields(emitter: &mut Emitter) {
-    emit_release_builtin_throwable_defaults(emitter);
+fn emit_x86_64_default_builtin_throwable_fields(emitter: &mut Emitter, boxed_code: bool) {
+    emit_release_builtin_throwable_defaults(emitter, boxed_code);
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload the compact Throwable object for default initialization
     emitter.instruction("mov QWORD PTR [r11 + 8], 0");                          // default the message pointer to an empty string payload
     emitter.instruction("mov QWORD PTR [r11 + 16], 0");                         // default the message length to zero
@@ -931,14 +949,19 @@ fn emit_x86_64_default_builtin_throwable_fields(emitter: &mut Emitter) {
 }
 
 /// Releases the default owners installed by by-name allocation before compact Throwable setup.
-fn emit_release_builtin_throwable_defaults(emitter: &mut Emitter) {
+fn emit_release_builtin_throwable_defaults(emitter: &mut Emitter, boxed_code: bool) {
     let object_frame_offset = match emitter.target.arch {
         Arch::AArch64 => 32,
         Arch::X86_64 => 24,
     };
     let object = abi::symbol_scratch_reg(emitter);
     let value = abi::int_result_reg(emitter);
-    for (offset, release) in [(8, "__rt_heap_free_safe"), (crate::codegen_support::throwable_layout::PREVIOUS_OFFSET, "__rt_decref_any")] {
+    let mut owners = vec![(8, "__rt_heap_free_safe"), (crate::codegen_support::throwable_layout::PREVIOUS_OFFSET, "__rt_decref_any")];
+    if boxed_code {
+        // A program that declares `$code` as a boxed mixed seeds a default box in by-name allocation.
+        owners.push((crate::codegen_support::throwable_layout::CODE_OFFSET, "__rt_decref_any"));
+    }
+    for (offset, release) in owners {
         abi::load_at_offset(emitter, object, object_frame_offset);
         abi::emit_load_from_address(emitter, value, object, offset);
         // Detach before release, since a previous exception may run a user destructor.
@@ -2033,8 +2056,8 @@ mod catalog_tests {
             let target = crate::codegen::platform::Target::parse(name).unwrap();
             let mut emitter = super::Emitter::new(target);
             match target.arch {
-                super::Arch::AArch64 => super::emit_aarch64_default_builtin_throwable_fields(&mut emitter),
-                super::Arch::X86_64 => super::emit_x86_64_default_builtin_throwable_fields(&mut emitter),
+                super::Arch::AArch64 => super::emit_aarch64_default_builtin_throwable_fields(&mut emitter, false),
+                super::Arch::X86_64 => super::emit_x86_64_default_builtin_throwable_fields(&mut emitter, false),
             }
             let asm = emitter.output();
             assert_eq!(asm.matches("__rt_heap_free_safe").count(), 1, "{name}");
