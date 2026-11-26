@@ -1192,6 +1192,56 @@ pub(super) fn emit_magic_set_tail_call(
     Ok(())
 }
 
+/// [`emit_magic_set_tail_call`] for a receiver whose static type is a class, not a boxed `Mixed`.
+///
+/// The tail unboxes its receiver, so the site boxes the object into an owned temporary parked on the
+/// stack for the call and releases it afterwards. A write that reaches the tail is the miss of every
+/// declared name, so the extra box is paid only by a dynamic-property or `__set` write.
+pub(super) fn emit_magic_set_tail_call_for_object_receiver(
+    ctx: &mut FunctionContext<'_>,
+    object: ValueId,
+    property_value: ValueId,
+    value: ValueId,
+) -> Result<()> {
+    let key = function_helper_key(MAGIC_SET_TAIL_PREFIX, None);
+    let label = ctx.keyed_global_label(&key, MAGIC_SET_TAIL_PREFIX);
+    ctx.shared.request_dynamic_prop_helper(&key, &label, DynamicPropHelperKind::MixedSetTail, None);
+    let target = ctx.emitter.target;
+    let object_ty = ctx.value_php_type(object)?.codegen_repr();
+    materialize_dynamic_property_mixed_value(ctx, object, &object_ty)?;
+    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    let value_ty = ctx.value_php_type(value)?.codegen_repr();
+    let boxed_value = value_ty != PhpType::Mixed;
+    if boxed_value {
+        materialize_dynamic_property_mixed_value(ctx, value, &value_ty)?;
+        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    }
+    let receiver_slot = if boxed_value { 16 } else { 0 };
+    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(target, 0), receiver_slot);
+    ctx.load_string_value_to_regs(
+        property_value,
+        abi::int_arg_reg_name(target, 1),
+        abi::int_arg_reg_name(target, 2),
+    )?;
+    if boxed_value {
+        abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(target, 3), 0);
+    } else {
+        ctx.load_value_to_reg(value, abi::int_arg_reg_name(target, 3))?;
+    }
+    abi::emit_call_label(ctx.emitter, &label);
+    if boxed_value {
+        abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+        abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+    }
+    abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+    if !boxed_value && ctx.value_can_own_mixed_box_source(value)? {
+        ctx.load_value_to_result(value)?;
+        abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+    }
+    Ok(())
+}
+
 /// Lowers a runtime-name removal on a boxed `Mixed` receiver through the shared helper.
 pub(super) fn try_lower_outlined_mixed_prop_unset(
     ctx: &mut FunctionContext<'_>,

@@ -84,3 +84,48 @@ fn verify_scoped_helpers_share_family_pairs(target: &str) {
 }
 
 supported_target_cases!(scoped_helpers_share_family_pairs, verify_scoped_helpers_share_family_pairs);
+
+/// Source of a typed base class whose runtime-name write faces `classes` subclasses, each declaring a
+/// nullable-int property and a string property of its own.
+fn typed_set_program(classes: usize) -> String {
+    let mut source = String::from(
+        "<?php\nabstract class Base { public int $shared = 0;\n\
+         public function typedSet(Base $o, string $k, int $v): void { $o->$k = $v; } }\n",
+    );
+    for index in 0..classes {
+        source.push_str(&format!(
+            "class Sub{index} extends Base {{ public ?int $pub{index} = null; public string $name{index} = 'n'; }}\n"
+        ));
+    }
+    source.push_str("$b = new Sub0(); $b->typedSet($b, 'pub0', 1);\n");
+    source
+}
+
+/// The coercion arms of a typed-property store live in one helper per declared type, so the receiver's
+/// method keeps a call per property row and grows by a bounded number of lines per class.
+fn verify_typed_receiver_set_rows_are_bounded(target: &str) {
+    let symbol = crate::names::method_symbol("Base", "typedset");
+    let lines_of = |source: &str, target: &str, symbol: &str| {
+        let assembly = ladder_assembly(source, target);
+        assembly.split_once(&format!("{symbol}:\n")).expect("method body").1
+            .split(".globl").next().unwrap().to_string()
+    };
+    let lines = |classes: usize| {
+        let body = lines_of(&typed_set_program(classes), target, &symbol);
+        assert!(body.contains("typed_prop_coerce"), "{target}: the site must call the coercion helper");
+        for inline in ["__rt_str_to_number", "__rt_str_numeric_value"] {
+            assert!(!body.contains(inline), "{target}: coercion arm `{inline}` is back at the store site");
+        }
+        body.lines().count()
+    };
+    let (small, large) = (lines(8), lines(32));
+    let per_class = (large - small) / 24;
+    // Two property rows per class (about 50 lines each: dispatch, one store call, the slot store).
+    // Before the shared coercion helper and the module tail a class cost 230 lines.
+    assert!(per_class <= 140, "{target}: {per_class} lines per class (8 -> {small}, 32 -> {large})");
+    // The per-class hash arm lives in the module-wide tail, not at the site.
+    assert!(!lines_of(&typed_set_program(32), target, &symbol).contains("dyn_prop_set_hash_"),
+        "{target}: a per-class hash arm is back at the store site");
+}
+
+supported_target_cases!(typed_receiver_set_rows_are_bounded, verify_typed_receiver_set_rows_are_bounded);

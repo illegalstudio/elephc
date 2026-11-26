@@ -278,6 +278,12 @@ pub(super) fn lower_runtime_object_prop_set(
         write_kind,
         inst,
     )? {
+        // A program with many hash or `__set` classes answers them in ONE module-wide tail, which
+        // reads the class-id tables at run time, so this site holds no arm per class.
+        Some(_) if magic_set_tail_applies(ctx, value)? => {
+            abi::emit_release_temporary_stack(ctx.emitter, 32);
+            emit_magic_set_tail_call_for_object_receiver(ctx, object, property_value, value)?;
+        }
         // The receiver is still stacked at offset 16 here, so the ladder probes it there and each
         // arm releases the site's 32-byte block itself. The arm's class name is the one php
         // reports in its creation notice, not the receiver's static type.
