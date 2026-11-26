@@ -120,6 +120,7 @@ pub(crate) use control_exit::{
     lower_throw_access_error_message,
 };
 pub(crate) use control_exit::terminate_return;
+pub(crate) use exceptions::{begin_unwind_cleanup, end_unwind_cleanup};
 // Shared with `crate::ir_lower::expr::unset`, which needs the same runtime-subclass accessor peel
 // for `__unset` that the write path needs for `__set`.
 pub(crate) use instance_property_writes::{

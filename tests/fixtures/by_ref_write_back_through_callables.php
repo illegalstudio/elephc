@@ -101,3 +101,20 @@ function hooks(callable $bump) {
     echo $h->plain, "\n";
 }
 hooks(static function (&$v) { $v = 9; });
+
+// What a callee wrote through a bound property or element before it threw is kept, as php's
+// shared reference keeps it; the exception still propagates.
+final class Thrown { public $p = 'x'; public int $n = 1; public static $s = 5; public $items = [[1, 2]]; public ?int $maybe = null; }
+function writesThenThrows(callable $f) {
+    $b = new Thrown;
+    for ($i = 0; $i < 2; $i++) {
+        try { $f($b->p); } catch (RuntimeException $e) { echo 'caught1 '; }
+        try { $f($b->n); } catch (RuntimeException $e) { echo 'caught2 '; }
+        try { $f(Thrown::$s); } catch (RuntimeException $e) { echo 'caught3 '; }
+        try { $f($b->items[0][1]); } catch (RuntimeException $e) { echo 'caught4 '; }
+        try { $f($b->maybe); } catch (RuntimeException $e) { echo 'caught5 '; }
+    }
+    echo json_encode([$b->p, $b->n, Thrown::$s, $b->items, $b->maybe]), "\n";
+}
+writesThenThrows(static function (&$v) { $v = $v === null ? 3 : (is_int($v) ? $v + 1 : 'w'); throw new RuntimeException('boom'); });
+writesThenThrows(static function (&$v) { $v = $v === null ? 3 : (is_int($v) ? $v + 1 : 'w'); });

@@ -367,6 +367,30 @@ fn test_places_through_by_value_callables_read_like_php_with_a_clean_heap() {
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+/// An element of a typed list static property bound by a run-time callable keeps an exact-type
+/// write and refuses any other type with the TypeError a direct by-reference call raises,
+/// instead of storing a coerced value. (php's untyped array would store it unchanged: the list
+/// storage cannot, so the refusal is loud.)
+#[test]
+fn test_typed_static_list_element_through_a_callable_refuses_a_foreign_type_loudly() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class Box { public static $st = [1, 2]; }
+function through(callable $f, mixed $x) {
+    try { $f(Box::$st[1], $x); echo json_encode(Box::$st), "\n"; }
+    catch (TypeError $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+}
+$set = function (&$v, $x) { $v = $x; };
+through($set, 7);
+through($set, 'W');
+through($set, 1.5);
+through($set, 9);
+"#);
+    assert!(out.success, "{}", out.stderr);
+    let element = "reference held by property Box::$st element of type int";
+    assert_eq!(out.stdout, format!("[1,7]\nTypeError: Cannot assign string to {element}\nTypeError: Cannot assign float to {element}\n[1,9]\n"), "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// php prints its Notice on stdout; elephc prints diagnostics on stderr, so the reference drops it.
 fn expected_without_notice(php_stdout: &[u8]) -> String {
     let text = String::from_utf8_lossy(php_stdout).into_owned();

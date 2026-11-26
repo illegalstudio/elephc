@@ -229,6 +229,71 @@ pub(super) fn lower_try_catch_finally(
     ctx.clear_static_callable_locals();
 }
 
+/// An exceptional edge opened around a region of an expression: what a throw out of it must do
+/// before it keeps propagating.
+pub(crate) struct UnwindCleanup {
+    handler_block: BlockId,
+    after_block: BlockId,
+    token: i64,
+    types: crate::types::TypeEnv,
+    initialized: crate::fast_hash::FastSet<LocalSlotId>,
+}
+
+/// Opens a catch-all handler: any throw until [`end_unwind_cleanup`] lands in the cleanup.
+///
+/// Unwind records registered before this call stay below the handler's mark, so the cleanup can
+/// still read the cells they own, and the rethrow hands them to the outer unwinding.
+pub(crate) fn begin_unwind_cleanup(ctx: &mut LoweringContext<'_, '_>, span: Span) -> UnwindCleanup {
+    let handler_block = ctx.builder.create_named_block("unwind.cleanup", Vec::new());
+    let after_block = ctx.builder.create_named_block("unwind.after", Vec::new());
+    let token = handler_block.as_raw() as i64;
+    ctx.emit_void(
+        Op::TryPushHandler,
+        Vec::new(),
+        Some(Immediate::I64(token)),
+        Op::TryPushHandler.default_effects(),
+        Some(span),
+    );
+    ctx.push_try_loop_depth();
+    UnwindCleanup {
+        handler_block,
+        after_block,
+        token,
+        types: ctx.local_types_snapshot(),
+        initialized: ctx.initialized_slots_snapshot(),
+    }
+}
+
+/// Closes the handler on the normal edge and emits the exceptional edge: the pending exception
+/// is taken, `cleanup` runs, and the exception is rethrown. Lowering resumes on the normal edge.
+pub(crate) fn end_unwind_cleanup(
+    ctx: &mut LoweringContext<'_, '_>,
+    unwind: UnwindCleanup,
+    span: Span,
+    cleanup: impl FnOnce(&mut LoweringContext<'_, '_>),
+) {
+    ctx.pop_try_loop_depth();
+    emit_try_pop_handler(ctx, unwind.token, span);
+    branch_to(ctx, unwind.after_block);
+    let normal_types = ctx.local_types_snapshot();
+    let normal_initialized = ctx.initialized_slots_snapshot();
+
+    ctx.builder.position_at_end(unwind.handler_block);
+    ctx.restore_local_types(unwind.types);
+    ctx.restore_initialized_slots(unwind.initialized);
+    ctx.clear_static_callable_locals();
+    emit_try_pop_handler(ctx, unwind.token, span);
+    let taken = bind_in_flight_exception(ctx, span);
+    cleanup(ctx);
+    let value = ctx.load_local(&taken, Some(span));
+    ctx.clear_owned_hidden_temp(&taken, Some(span));
+    terminate_throw(ctx, value.value);
+
+    ctx.builder.position_at_end(unwind.after_block);
+    ctx.restore_local_types(normal_types);
+    ctx.restore_initialized_slots(normal_initialized);
+}
+
 /// Emits the runtime cleanup for a pushed try/catch handler.
 pub(super) fn emit_try_pop_handler(ctx: &mut LoweringContext<'_, '_>, handler_token: i64, span: Span) {
     ctx.emit_void(

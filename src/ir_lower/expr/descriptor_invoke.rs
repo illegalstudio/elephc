@@ -554,6 +554,7 @@ pub(super) struct SelectionAlias {
 
 /// The place assigned back from the selection cell, and the local flagging that the by-reference
 /// edge copied it in (an XML receiver binds its own node instead and owes nothing).
+#[derive(Clone)]
 pub(super) struct SelectionWriteBack {
     pub(super) place: Expr,
     pub(super) flag: String,
@@ -622,6 +623,13 @@ pub(super) fn emit_callable_descriptor_invoke_as(
         }),
         None => callable_profile_immediate(),
     };
+    // A write-back owed to a property place also runs when the callee throws: php's binding is a
+    // real reference, so what the callee wrote before it threw is already in the property.
+    let owed: Vec<(String, SelectionWriteBack)> = selection_aliases.iter()
+        .filter_map(|selection| selection.write_back.clone().map(|wb| (selection.alias.clone(), wb)))
+        .collect();
+    let unwind = (!owed.is_empty())
+        .then(|| crate::ir_lower::stmt::begin_unwind_cleanup(ctx, span));
     let result = emit_descriptor_invoker_value(
         ctx,
         Op::CallableDescriptorInvoke,
@@ -630,6 +638,13 @@ pub(super) fn emit_callable_descriptor_invoke_as(
         result_type,
         span,
     );
+    if let Some(unwind) = unwind {
+        crate::ir_lower::stmt::end_unwind_cleanup(ctx, unwind, span, |ctx| {
+            for (alias, wb) in &owed {
+                emit_selection_write_back(ctx, alias, wb, span);
+            }
+        });
+    }
     // Retiring the container or the callback destroys a captured object or an argument the
     // container still owns, and those destructors run PHP code that can throw into a catch in
     // this same frame. The result is already staged when they do.
@@ -640,23 +655,8 @@ pub(super) fn emit_callable_descriptor_invoke_as(
         crate::ir_lower::ownership::release_if_owned(ctx, arg_container, Some(span));
     }
     for SelectionAlias { alias, span: alias_span, write_back } in selection_aliases.into_iter().rev() {
-        if let Some(SelectionWriteBack { place, flag }) = write_back {
-            // `$flag && ($place = $alias)`: the cell holds whatever the callee left.
-            let at = |kind| Expr::new(kind, alias_span);
-            let assign = at(ExprKind::Assignment {
-                target: Box::new(place),
-                value: Box::new(at(ExprKind::Variable(alias.clone()))),
-                result_target: None, prelude: Vec::new(), conditional_value_temp: None,
-            });
-            let guarded = at(ExprKind::BinaryOp {
-                left: Box::new(at(ExprKind::Variable(flag))),
-                op: crate::parser::ast::BinOp::And,
-                right: Box::new(assign),
-            });
-            let done = lower_expr(ctx, &guarded);
-            if ctx.value_is_owning_temporary(done) {
-                crate::ir_lower::ownership::release_if_owned(ctx, done, Some(alias_span));
-            }
+        if let Some(wb) = &write_back {
+            emit_selection_write_back(ctx, &alias, wb, alias_span);
         }
         let slot = ctx.ref_cell_owner_slot(&alias).expect("published selection cell");
         unregister_owned_call_operand(ctx, slot, alias_span);
@@ -678,4 +678,38 @@ pub(super) fn emit_callable_descriptor_invoke_as(
         retire_owned_call_operand(ctx, slot, span);
     }
     take_prepublished_call_result(ctx, result_staging, result, span)
+}
+
+/// Assigns a selection cell back to the place it was copied from, when the by-reference edge
+/// copied it in: `if ($flag) { <type guard>; $place = $alias; }`.
+///
+/// One routine for the normal edge and the exceptional edge of every site. The guard rejects a
+/// value the typed container the place lives in would not hold (php-src's typed-reference
+/// TypeError, as a direct by-reference call raises); the assignment then goes through the ordinary
+/// path (typed-property coercion and errors, magic setters).
+fn emit_selection_write_back(
+    ctx: &mut LoweringContext<'_, '_>, alias: &str, write_back: &SelectionWriteBack, span: Span,
+) {
+    let at = |kind| Expr::new(kind, span);
+    let flag = lower_expr(ctx, &at(ExprKind::Variable(write_back.flag.clone())));
+    let write = ctx.builder.create_named_block("selection.writeback", Vec::new());
+    let merge = ctx.builder.create_named_block("selection.writeback.done", Vec::new());
+    let initial = ctx.initialized_slots_snapshot();
+    ctx.builder.terminate(Terminator::CondBr { cond: flag.value,
+        then_target: write, then_args: Vec::new(), else_target: merge, else_args: Vec::new() });
+    ctx.builder.position_at_end(write);
+    ctx.restore_initialized_slots(initial.clone());
+    ref_place_args::guard_element_writeback(ctx, &write_back.place, alias, span);
+    let assign = at(ExprKind::Assignment {
+        target: Box::new(write_back.place.clone()),
+        value: Box::new(at(ExprKind::Variable(alias.to_string()))),
+        result_target: None, prelude: Vec::new(), conditional_value_temp: None,
+    });
+    let done = lower_expr(ctx, &assign);
+    if ctx.value_is_owning_temporary(done) {
+        crate::ir_lower::ownership::release_if_owned(ctx, done, Some(span));
+    }
+    branch_to(ctx, merge);
+    ctx.builder.position_at_end(merge);
+    ctx.restore_initialized_slots(initial);
 }

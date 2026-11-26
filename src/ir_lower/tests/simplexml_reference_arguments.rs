@@ -148,6 +148,10 @@ function noPlaceArguments(callable $cb, array $a, Box $o) {
     usort($a, fn ($l, $r) => $l <=> $r);
     array_map($cb, $a);
 }
+function propertyOnly(callable $cb, Box $o) { $cb($o->p); }
+function staticOnly(callable $cb) { $cb(Box::$s); }
+function elementOnly(callable $cb, array $a) { $cb($a['k']); }
+function plainOnly(callable $cb) { $x = 1; $cb($x); }
 function knownCallee(array $a, Box $o) {
     known($a[0]);
     known($o->p);
@@ -156,6 +160,10 @@ function knownCallee(array $a, Box $o) {
 placeArguments(fn ($v) => $v, ['k' => 1, 1 => 2], new Box);
 noPlaceArguments(fn ($v) => $v, [3, 1], new Box);
 knownCallee([1], new Box);
+propertyOnly(fn ($v) => $v, new Box);
+staticOnly(fn ($v) => $v);
+elementOnly(fn ($v) => $v, ['k' => 1]);
+plainOnly(fn ($v) => $v);
 "#;
     let module = super::lower_source_at_for_target(source, std::path::Path::new("main.php"),
         std::path::Path::new("."), crate::codegen::platform::Target::parse(target).unwrap());
@@ -166,6 +174,16 @@ knownCallee([1], new Box);
     for function in module.functions.iter().filter(|function| function.name.starts_with("__elephc_")) {
         assert_eq!(query_count(function), 0, "{target}: compiler helper {} needs no query", function.name);
     }
+    // The exceptional write-back edge is one handler per site that owes a write-back (a property,
+    // a static property here; an element bound as a real reference and a
+    // site without a place owe none, and the cleanup itself is shared code, not a ladder.
+    let handlers = |name: &str| module.functions.iter().find(|function| function.name == name)
+        .map(|function| function.instructions.iter().filter(|inst| inst.op == crate::ir::Op::TryPushHandler).count());
+    assert_eq!(handlers("propertyOnly"), Some(1), "{target}: a property owes a write-back: one unwind handler");
+    assert_eq!(handlers("staticOnly"), Some(1), "{target}: a static property owes a write-back: one unwind handler");
+    assert_eq!(handlers("elementOnly"), Some(0), "{target}: an element binds as a real reference: no handler");
+    assert_eq!(handlers("plainOnly"), Some(0), "{target}: no place, no handler");
+    assert_eq!(handlers("knownCallee"), Some(0), "{target}: a known callee needs no handler");
 }
 
 supported_target_cases!(passing_mode_queries_are_counted_per_place_argument, verify_passing_mode_queries_are_counted_per_place_argument);
