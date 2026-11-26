@@ -958,8 +958,10 @@ fn is_weak_scalar_slot(slot: &PhpType) -> bool {
                     matches!(member, PhpType::Void) || is_weak_scalar_slot(member)
                 })
         }
-        _ => matches!(slot.codegen_repr(), PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)
-            || matches!(slot, PhpType::False),
+        // `false` is not here: its slot accepts only the exact `false`, which only the compile-time
+        // type check can tell a `true` literal from.
+        PhpType::False => false,
+        _ => matches!(slot.codegen_repr(), PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool),
     }
 }
 
