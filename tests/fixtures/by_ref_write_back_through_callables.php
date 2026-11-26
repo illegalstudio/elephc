@@ -103,7 +103,7 @@ function hooks(callable $bump) {
 hooks(static function (&$v) { $v = 9; });
 
 // The same hooked and readonly properties named at run time are rejected when bound.
-final class Frozen { public function __construct(public readonly int $fixed = 4, public int $free = 5, public $note = "n") {} }
+final class Frozen { public function __construct(public readonly int $fixed = 4, public int $free = 5) {} }
 function dynamicNames(callable $bump) {
     $h = new Hooked;
     $f = new Frozen;

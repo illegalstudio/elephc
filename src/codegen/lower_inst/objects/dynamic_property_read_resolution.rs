@@ -421,7 +421,7 @@ pub(super) fn lower_runtime_dynamic_declared_prop_get(
             },
             |ctx, arm| emit_runtime_name_plan_read(ctx, &class_name, property, arm, base_reg, mode),
         )?;
-        cast_loaded_mixed_pointer_to_result(ctx, &inst.result_php_type.codegen_repr())?;
+        cast_owned_property_cell_to_result(ctx, &inst.result_php_type.codegen_repr())?;
         abi::emit_jump(ctx.emitter, &done_label);
     }
 
@@ -464,6 +464,33 @@ pub(super) fn lower_runtime_dynamic_declared_prop_get(
     }
     ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
+}
+
+/// Casts the owned Mixed cell a runtime-name property arm produced to the read's result type.
+///
+/// Every arm of the declared-name ladder hands back a cell it owns (a boxed slot value, a retained
+/// Mixed slot, a boxed null). The cast borrows it, so a scalar result (`int`, the only one the
+/// declared ladder supports for a class whose properties are all typed) must retire the cell
+/// afterwards: a class with one untyped property reads as `mixed`, which passes the cell on,
+/// and only the typed result leaked it. The result register is kept across the release.
+fn cast_owned_property_cell_to_result(
+    ctx: &mut FunctionContext<'_>,
+    result_ty: &PhpType,
+) -> Result<()> {
+    let scalar = matches!(result_ty, PhpType::Int | PhpType::Bool | PhpType::Pointer(_));
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    if scalar {
+        abi::emit_push_reg(ctx.emitter, result_reg);
+    }
+    cast_loaded_mixed_pointer_to_result(ctx, result_ty)?;
+    if scalar {
+        abi::emit_push_reg(ctx.emitter, result_reg);
+        abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 16);
+        abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+        abi::emit_pop_reg(ctx.emitter, result_reg);
+        abi::emit_release_temporary_stack(ctx.emitter, 16);
+    }
+    Ok(())
 }
 
 /// Returns the normalized class name for object receivers supported by dynamic property dispatch.

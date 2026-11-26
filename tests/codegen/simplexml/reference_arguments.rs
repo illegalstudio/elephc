@@ -399,6 +399,27 @@ throughDeclared($set, 2.5);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+/// elephc-164j: a property named at run time on a class whose properties are all typed `int`
+/// reads as `int`, and the owned cell the name ladder produced was never retired (two boxes leaked
+/// per bound argument; one untyped property made the read `mixed` and hid it).
+#[test]
+fn test_dynamic_property_of_an_all_int_class_bound_through_a_callable_leaks_nothing() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+final class Frozen { public function __construct(public readonly int $fixed = 4, public int $free = 5) {} }
+function viaDynamic(callable $bump, string $name) { $f = new Frozen; $bump($f->$name); echo $f->$name, "\n"; }
+function peek(string $name) { $f = new Frozen; echo $f->$name + 1, "\n"; var_dump($f->$name); }
+$write = static function (&$v) { $v = 9; };
+$read = static function ($v) { echo "by value ", $v, "\n"; };
+viaDynamic($write, "free");
+viaDynamic($read, "free");
+viaDynamic($read, "fixed");
+peek("free");
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "9\nby value 5\n5\nby value 4\n4\n6\nint(5)\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// php prints its Notice on stdout; elephc prints diagnostics on stderr, so the reference drops it.
 fn expected_without_notice(php_stdout: &[u8]) -> String {
     let text = String::from_utf8_lossy(php_stdout).into_owned();
