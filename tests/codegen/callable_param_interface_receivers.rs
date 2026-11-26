@@ -127,3 +127,35 @@ try { new $cls(5); } catch (TypeError $e) { echo "TE\n"; }
     assert_eq!(output.stdout, "inv a\ninv a\ncl a\nA\ninv a\nTE\nTE\nTE\n", "{}", output.stderr);
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// A constructor with an OPTIONAL parameter beside the interface-typed argument is built through
+/// the planned fixed-class branch (the argument count differs from the parameter count), which
+/// lowers the argument against that constructor's own signature. A `callable` parameter there
+/// boxes the receiver, and the box used to carry the receiver's class as its type: the backend
+/// then looked `__invoke` up in a class table that holds no interfaces and refused the whole
+/// function ("invokable object with unknown class 'Em'"), as Doctrine's `FilterCollection::enable`
+/// and `DefaultRepositoryFactory::createRepository` were refused. php -n printed every line.
+#[test]
+fn test_planned_dynamic_new_binds_interface_typed_argument_to_callable_with_optional_parameter() {
+    let source = r#"<?php
+interface Em { public function name(): string; }
+class RealEm implements Em { public function name(): string { return "real"; } }
+class InvEm implements Em { public function name(): string { return "inv"; } public function __invoke($x) { return "invoked $x"; } }
+class CbOpt { public $r; public function __construct(callable $c, $extra = "none") { $this->r = $c("a") . ":" . $extra; } }
+class RepoOpt { public $r; public function __construct(public Em $em, $extra = "none") { $this->r = $em->name() . ":" . $extra; } }
+class Holder {
+    public function __construct(private Em $em) {}
+    public function build(string $cls) { return new $cls($this->em); }
+}
+foreach (["CbOpt", "RepoOpt"] as $cls) {
+    foreach ([new InvEm, new RealEm] as $em) {
+        try { echo $cls, ": ", (new Holder($em))->build($cls)->r, "\n"; } catch (TypeError $e) { echo $cls, ": TypeError\n"; }
+    }
+}
+echo "after\n";
+"#;
+    assert_eq!(
+        compile_and_run(source),
+        "CbOpt: invoked a:none\nCbOpt: CbOpt: TypeError\nRepoOpt: inv:none\nRepoOpt: real:none\nafter\n"
+    );
+}

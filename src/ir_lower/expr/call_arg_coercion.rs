@@ -936,7 +936,10 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
                     Some(TypeExpr::Named(name)) if name.as_str().eq_ignore_ascii_case("callable")
                 )
                 .then(|| callable_param_type_error(ctx, sig, index, arg));
-                let boxed = ctx.box_value_as_mixed(value, source_ty.clone(), Some(arg.span));
+                // The BOX is a Mixed cell, whatever it wraps: typed with the receiver's class it
+                // reached the backend as an object operand, which resolves `__invoke` by the
+                // class record (an interface has none) instead of by the runtime class.
+                let boxed = ctx.box_value_as_mixed(value, PhpType::Mixed, Some(arg.span));
                 return unbox_callable_param_storage_with(ctx, boxed, Some(arg.span), diagnostic);
             }
         }
