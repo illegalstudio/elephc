@@ -340,6 +340,7 @@ fn lower_on_compiler_stack(
         COLLECT_INVALID_BODIES.load(std::sync::atomic::Ordering::Relaxed),
     );
     crate::mem_stats::mark("lower: validated");
+    crate::mem_stats::report_sites();
     validated
 }
 

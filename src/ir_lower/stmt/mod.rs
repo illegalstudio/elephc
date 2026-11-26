@@ -239,6 +239,7 @@ fn assigned_place_spelling(ctx: &LoweringContext<'_, '_>, stmt: &Stmt) -> Option
 /// The terminated-block guard that used to live here now sits in `lower_stmt`, above the
 /// representation fixpoint that drives this function.
 fn lower_stmt_once(ctx: &mut LoweringContext<'_, '_>, stmt: &Stmt) {
+    crate::mem_stats::site("stmt", ctx.owner_name(), stmt.span.line, ctx.is_speculating());
     lower_statement_concat_reset(ctx, stmt.span);
     predeclare_loop_array_pointer_cursors(ctx, stmt);
     match &stmt.kind {

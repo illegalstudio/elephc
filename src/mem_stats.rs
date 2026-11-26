@@ -264,6 +264,38 @@ macro_rules! table {
     };
 }
 
+/// Lowering-site counters: how many times each (shape, body, line) was lowered, speculative passes
+/// included, so a construct that is lowered many times over names itself.
+static SITES: std::sync::Mutex<Option<std::collections::BTreeMap<(String, String, u32, bool), usize>>> =
+    std::sync::Mutex::new(None);
+
+/// Counts one lowering of `label` at `line` of `body` (`speculating`: inside a discarded pass).
+pub(crate) fn site(label: &str, body: &str, line: u32, speculating: bool) {
+    if !enabled() {
+        return;
+    }
+    if let Ok(mut sites) = SITES.lock() {
+        *sites
+            .get_or_insert_with(Default::default)
+            .entry((label.to_string(), body.to_string(), line, speculating))
+            .or_default() += 1;
+    }
+}
+
+/// Prints the most-lowered sites, then clears the counters.
+pub(crate) fn report_sites() {
+    if !enabled() {
+        return;
+    }
+    let Ok(mut sites) = SITES.lock() else { return };
+    let Some(map) = sites.take() else { return };
+    let mut rows: Vec<_> = map.into_iter().collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1));
+    for ((label, body, line, speculating), count) in rows.into_iter().take(14) {
+        eprintln!("[mem-site] {count:>8}x {label} line {line} speculating={speculating} in {body}");
+    }
+}
+
 /// Heap bytes a `PhpType` owns beyond its own inline `size_of::<PhpType>()`.
 pub(crate) fn php_type_heap(ty: &PhpType) -> usize {
     let node = std::mem::size_of::<PhpType>();
