@@ -54,7 +54,7 @@ pub(super) fn populate_metadata(module: &mut Module, program: &Program, check_re
         collect_declared_trait_constant_visibilities(program);
     module.declared_trait_final_constants = collect_declared_trait_final_constants(program);
     module.imported_trait_method_names = collect_imported_trait_method_names(program, &check_result.classes);
-    module.class_infos = check_result.classes.clone();
+    module.class_infos = clone_classes_without_method_bodies(&check_result.classes);
     normalize_untyped_instance_storage_for_eir(&mut module.class_infos);
     normalize_class_method_signatures_for_eir(
         module,
@@ -221,6 +221,43 @@ pub(super) fn normalize_class_method_signatures_for_eir(
     }
 }
 
+/// Clones the checker's class table for the module without the AST bodies of its methods.
+///
+/// Every `method_decls` entry owns its method's full AST body, and lowering reads those bodies from
+/// the checker's table (`check_result.classes`), never from the module's copy: a whole-map clone
+/// kept a second copy of every method body alive through lowering. The module keeps what its
+/// readers need: names, parameters and signatures, the body of `__debugInfo` (its runtime
+/// projection inspects it) and the one-statement `return $this->property;` getters that
+/// [`direct_this_property_return_types`] reads.
+pub(super) fn clone_classes_without_method_bodies(
+    classes: &crate::fast_hash::FastMap<String, ClassInfo>,
+) -> crate::fast_hash::FastMap<String, ClassInfo> {
+    let mut cloned = crate::fast_hash::FastMap::default();
+    cloned.reserve(classes.len());
+    for (name, original) in classes {
+        // One class at a time: the transient copy of its bodies dies before the next clone.
+        let mut info = original.clone();
+        for method in &mut info.method_decls {
+            if !method.name.eq_ignore_ascii_case("__debugInfo") && direct_property_getter(method).is_none() {
+                method.body = Vec::new();
+            }
+        }
+        cloned.insert(name.clone(), info);
+    }
+    cloned
+}
+
+/// Returns the property a method reads when its whole body is `return $this->property;`.
+pub(super) fn direct_property_getter(method: &ClassMethod) -> Option<&str> {
+    if method.is_static || method.return_type.is_some() {
+        return None;
+    }
+    let [stmt] = method.body.as_slice() else { return None };
+    let StmtKind::Return(Some(expr)) = &stmt.kind else { return None };
+    let ExprKind::PropertyAccess { object, property } = &expr.kind else { return None };
+    matches!(&object.kind, ExprKind::This).then_some(property.as_str())
+}
+
 /// Collects untyped instance methods that directly return one `$this->property` slot.
 ///
 /// Property ABI normalization happens after semantic checking. A getter inferred from the old
@@ -229,21 +266,9 @@ pub(super) fn normalize_class_method_signatures_for_eir(
 fn direct_this_property_return_types(class_info: &ClassInfo) -> Vec<(String, PhpType)> {
     let mut returns = Vec::new();
     for method in &class_info.method_decls {
-        if method.is_static || method.return_type.is_some() {
-            continue;
-        }
-        let [stmt] = method.body.as_slice() else {
+        let Some(property) = direct_property_getter(method) else {
             continue;
         };
-        let StmtKind::Return(Some(expr)) = &stmt.kind else {
-            continue;
-        };
-        let ExprKind::PropertyAccess { object, property } = &expr.kind else {
-            continue;
-        };
-        if !matches!(&object.kind, ExprKind::This) {
-            continue;
-        }
         let Some((_, (_, property_type))) = class_info.visible_property(property) else {
             continue;
         };

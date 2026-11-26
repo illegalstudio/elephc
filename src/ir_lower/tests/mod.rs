@@ -58,6 +58,7 @@ mod native_reference_store_modes;
 mod native_reference_parameter_leases;
 mod source_variadic_calls;
 mod class_selection_switch;
+mod class_info_bodies;
 mod method_call_review;
 mod erased_xml_presence;
 mod ordinary_prefix_storage;
