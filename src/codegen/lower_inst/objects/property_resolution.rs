@@ -405,6 +405,46 @@ pub(super) fn resolve_property_runtime_plan(
     Ok(PropertyRuntimePlan::ByClassId(arms))
 }
 
+/// Returns whether the action is the one a runtime-name ladder's shared MISS arm already performs
+/// for the same class: the name lives in (or cannot live in) the class's per-instance hash.
+fn action_is_answered_by_miss_arm(action: &PropertyRuntimeAction) -> bool {
+    matches!(
+        action,
+        PropertyRuntimeAction::DynamicHash { .. } | PropertyRuntimeAction::DynamicMissing { .. }
+    )
+}
+
+/// Drops every arm of a runtime-name plan that the ladder's shared miss arm answers identically,
+/// and turns the fallthrough into a `DynamicMissing` marker the site renders as "go to the miss
+/// arm".
+///
+/// A runtime-name ladder emits one name arm per declared name, and each name arm dispatches over
+/// every runtime class. A name another class declares `private` resolves to a dynamic property on
+/// every OTHER class, and that answer (the class's own hash, at its own offset) is exactly what
+/// the miss arm's per-class plan already holds. Emitting it again per (name, class) made a ladder
+/// on a base class with N subclasses N x N arms: 65 MB of assembly for 200 classes, 40 GB for
+/// 5 000. Only arms that differ from the miss answer (slots, refusals, accessors) stay.
+pub(super) fn fold_miss_answered_arms(plan: PropertyRuntimePlan) -> PropertyRuntimePlan {
+    match plan {
+        // One proven class has a single arm: nothing to fold.
+        PropertyRuntimePlan::Fixed(arm) => PropertyRuntimePlan::Fixed(arm),
+        PropertyRuntimePlan::ByClassId(mut arms) => {
+            let Some(mut fallthrough) = arms.pop() else {
+                return PropertyRuntimePlan::ByClassId(arms);
+            };
+            arms.retain(|arm| !action_is_answered_by_miss_arm(&arm.action));
+            if action_is_answered_by_miss_arm(&fallthrough.action) {
+                fallthrough.action = PropertyRuntimeAction::DynamicMissing { warns_on_miss: false };
+            }
+            if arms.is_empty() {
+                return PropertyRuntimePlan::Fixed(fallthrough);
+            }
+            arms.push(fallthrough);
+            PropertyRuntimePlan::ByClassId(arms)
+        }
+    }
+}
+
 /// Resolves php's answer for one name on ONE class, which is the per-arm decision.
 ///
 /// The three existing per-class arm resolvers stay the single authority for php's answer; this
@@ -586,7 +626,7 @@ pub(super) fn emit_property_runtime_dispatch(
     let Some((fallthrough, dispatched)) = arms.split_last() else {
         return Err(CodegenIrError::invalid_module("property plan without arms"));
     };
-    let labels = dispatched
+    let mut labels = dispatched
         .iter()
         .map(|arm| {
             ctx.next_label(&format!(
@@ -596,6 +636,12 @@ pub(super) fn emit_property_runtime_dispatch(
             ))
         })
         .collect::<Vec<_>>();
+    // Classes that resolve the name to the same slot (every subclass inheriting an ancestor's
+    // property) share ONE body: the probes of the later ones branch to the first one's label.
+    let owners = shared_arm_owners(dispatched);
+    for (index, owner) in owners.iter().enumerate() {
+        labels[index] = labels[*owner].clone();
+    }
     let done_label = ctx.next_label(&format!("{}_done", label_prefix));
     for (arm, label) in dispatched.iter().zip(labels.iter()) {
         if let Some(class_id) = arm.class_id {
@@ -606,13 +652,51 @@ pub(super) fn emit_property_runtime_dispatch(
     // enumerated, which the `Fixed` proof above is exactly about.
     emit_plan_arm(ctx, fallthrough, cleanup, &mut emit_action)?;
     abi::emit_jump(ctx.emitter, &done_label);
-    for (arm, label) in dispatched.iter().zip(labels.iter()) {
+    for (index, (arm, label)) in dispatched.iter().zip(labels.iter()).enumerate() {
+        if owners[index] != index {
+            continue;
+        }
         ctx.emitter.label(label);
         emit_plan_arm(ctx, arm, cleanup, &mut emit_action)?;
         abi::emit_jump(ctx.emitter, &done_label);
     }
     ctx.emitter.label(&done_label);
     Ok(())
+}
+
+/// For each dispatched arm, the index of the first arm whose body is identical (itself when it is
+/// the first, or when its action depends on the class).
+///
+/// Two arms share a body when both address the same physical slot with the same representation and
+/// declaring class, or both refuse with the same message: the emitters of those actions read the
+/// slot or the message and nothing about the runtime class. Hash, accessor and missing-storage arms
+/// name the runtime class (its notice, its hash offset), so each keeps its own body.
+fn shared_arm_owners(arms: &[PropertyRuntimeArm]) -> Vec<usize> {
+    let mut first: crate::fast_hash::FastMap<String, usize> = Default::default();
+    arms.iter()
+        .enumerate()
+        .map(|(index, arm)| {
+            let key = match &arm.action {
+                PropertyRuntimeAction::Slot(slot) => format!(
+                    "slot:{}:{}:{:?}:{}:{}:{}:{}:{:?}:{}:{:?}:{:?}",
+                    slot.class_name,
+                    slot.property,
+                    slot.php_type,
+                    slot.offset,
+                    slot.is_declared,
+                    slot.is_packed,
+                    slot.is_reference,
+                    slot.width.is_some(),
+                    slot.abstract_setter_type_error_prefix.is_some(),
+                    slot.abstract_setter_type_error_prefix,
+                    slot.reference_declaration,
+                ),
+                PropertyRuntimeAction::Refuse { message } => format!("refuse:{message}"),
+                _ => return index,
+            };
+            *first.entry(key).or_insert(index)
+        })
+        .collect()
 }
 
 /// Emits one arm, handling the operation-independent refusal itself.

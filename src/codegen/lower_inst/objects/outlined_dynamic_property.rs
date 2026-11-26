@@ -87,6 +87,283 @@ fn get_helper_key(mode: PropertyFetchMode, scope: Option<&str>) -> String {
     format!("{}:{:?}:{}", GET_PREFIX, mode, scope.unwrap_or(""))
 }
 
+/// Which part of a scope's `(class, name)` overrides a scoped helper holds.
+///
+/// A scope's overrides split in two. Its OWN pairs are the ones only that class can see: its
+/// private slots and the properties it declares itself. Its FAMILY pairs are the protected members
+/// of the classes it descends from or is an ancestor of, which every scope with the same such
+/// relations sees alike. Keeping both in one helper per class made every class carry a copy of
+/// every relative's protected members: N classes under one base meant N helpers of N arms each (36 MB
+/// of assembly for 200 classes, 22 GB for 5 000). The own helper is tiny and hands the rest to the
+/// family helper, which every scope of the group shares.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OverrideLevel {
+    /// Every pair the scope resolves differently (the site's view, and the pre-split helpers).
+    All,
+    /// Only the pairs that belong to the scope alone.
+    Own,
+    /// Only the pairs scopes with the same relations share.
+    Family,
+}
+
+/// The helper a site, or a scoped helper that does not match, hands a read, write or removal to.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum HelperRoute {
+    /// The module-wide helper.
+    Global,
+    /// One helper per scope holding every override (programs whose scopes cannot be grouped).
+    Legacy(String),
+    /// The helper of the scope's own pairs; it delegates the rest.
+    Own(String),
+    /// The helper of a group of scopes with the same family relations, built in this scope.
+    Family(String),
+}
+
+impl HelperRoute {
+    /// The php scope the helper resolves visibility from.
+    pub(super) fn scope(&self) -> Option<&str> {
+        match self {
+            Self::Global => None,
+            Self::Legacy(scope) | Self::Own(scope) | Self::Family(scope) => Some(scope),
+        }
+    }
+
+    /// The suffix the helper's label prefix and cache key carry, empty for the pre-split forms.
+    fn level_tag(&self) -> &'static str {
+        match self {
+            Self::Own(_) => "own",
+            Self::Family(_) => "family",
+            Self::Global | Self::Legacy(_) => "",
+        }
+    }
+
+    /// The label prefix of the helper: the plain one, or the plain one plus the level.
+    pub(super) fn label_prefix(&self, prefix: &str) -> String {
+        match self.level_tag() {
+            "" => prefix.to_string(),
+            tag => format!("{prefix}_{tag}"),
+        }
+    }
+
+    /// The cache key of a write or removal helper.
+    pub(super) fn function_key(&self, prefix: &str) -> String {
+        match self.level_tag() {
+            "" => function_helper_key(prefix, self.scope()),
+            tag => format!("{prefix}:{tag}:{}", self.scope().unwrap_or("")),
+        }
+    }
+
+    /// The cache key of a read helper.
+    fn get_key(&self, mode: PropertyFetchMode) -> String {
+        match self.level_tag() {
+            "" => get_helper_key(mode, self.scope()),
+            tag => format!("{}:{:?}:{tag}:{}", GET_PREFIX, mode, self.scope().unwrap_or("")),
+        }
+    }
+}
+
+/// The level of the scoped helper a cache key names (read helpers, which have no EIR function).
+fn level_of_key(key: &str) -> OverrideLevel {
+    if key.contains(":family:") {
+        OverrideLevel::Family
+    } else if key.contains(":own:") {
+        OverrideLevel::Own
+    } else {
+        OverrideLevel::All
+    }
+}
+
+/// The level of the write or removal helper the body being lowered is, `All` for any other body.
+fn body_level(ctx: &FunctionContext<'_>) -> OverrideLevel {
+    let name = ctx.function.name.as_str();
+    if !ctx.function.flags.is_synthetic || !name.starts_with("_eir_shared_dyn_prop_") {
+        OverrideLevel::All
+    } else if name.contains("_family_") {
+        OverrideLevel::Family
+    } else if name.contains("_own_") {
+        OverrideLevel::Own
+    } else {
+        OverrideLevel::All
+    }
+}
+
+/// How the program's scopes group by their family relations; see [`OverrideLevel`].
+pub(crate) struct DynScopeGroups {
+    /// Whether scopes could be grouped at all (not in a program that can run eval, whose bridge
+    /// receives scopes by name).
+    enabled: bool,
+    /// Scope class -> the lexically smallest class with the same family relations. A class with no
+    /// relation to a class declaring something non-public has no family pairs and is absent.
+    family_rep: crate::fast_hash::FastMap<String, String>,
+}
+
+/// Groups the scopes of `classes` by their family relations, deterministically.
+///
+/// The relations are the ones `named_helper_scope_groups_in` uses, minus the scope's relation to
+/// itself (that is its own helper's business): for each class declaring something scope-sensitive
+/// (a non-public property, a readonly one, one with an asymmetric `set` visibility), whether the
+/// scope descends from it and whether it descends from the scope.
+pub(crate) fn dyn_scope_groups_in(
+    classes: &crate::fast_hash::FastMap<String, crate::types::ClassInfo>,
+    eval_scopes: bool,
+) -> DynScopeGroups {
+    let mut groups = DynScopeGroups { enabled: !eval_scopes, family_rep: Default::default() };
+    if eval_scopes {
+        return groups;
+    }
+    let mut declaring: Vec<&str> = Vec::new();
+    for (name, info) in classes {
+        let declarer = |property: &str| {
+            info.property_declaring_classes.get(property).map(String::as_str).unwrap_or(name.as_str())
+        };
+        for (property, _) in &info.properties {
+            if !matches!(info.property_visibilities.get(property), Some(Visibility::Public)) {
+                declaring.push(declarer(property));
+            }
+        }
+        for property in info.readonly_properties.iter().chain(info.property_set_visibilities.keys()) {
+            declaring.push(declarer(property));
+        }
+        if info.is_readonly_class {
+            declaring.push(name.as_str());
+        }
+    }
+    declaring.sort_unstable();
+    declaring.dedup();
+    let index: crate::fast_hash::FastMap<&str, u32> =
+        declaring.iter().enumerate().map(|(position, name)| (*name, position as u32)).collect();
+    let ancestors = |class: &str| {
+        let mut chain = Vec::new();
+        let mut current = classes.get(class).and_then(|info| info.parent.as_deref());
+        while let Some(name) = current {
+            if chain.len() > classes.len() {
+                break;
+            }
+            chain.push(name);
+            current = classes.get(name).and_then(|info| info.parent.as_deref());
+        }
+        chain
+    };
+    const DESCENDS: u8 = 2;
+    const ANCESTOR: u8 = 4;
+    fn mark<'a>(
+        relations: &mut crate::fast_hash::FastMap<&'a str, Vec<(u32, u8)>>,
+        class: &'a str,
+        position: u32,
+        bit: u8,
+    ) {
+        let entry = relations.entry(class).or_default();
+        match entry.iter_mut().find(|(at, _)| *at == position) {
+            Some((_, bits)) => *bits |= bit,
+            None => entry.push((position, bit)),
+        }
+    }
+    let mut relations: crate::fast_hash::FastMap<&str, Vec<(u32, u8)>> = Default::default();
+    for name in classes.keys() {
+        for ancestor in ancestors(name) {
+            if let Some(&position) = index.get(ancestor) {
+                mark(&mut relations, name, position, DESCENDS);
+            }
+        }
+    }
+    for (&declaring, &position) in &index {
+        for ancestor in ancestors(declaring) {
+            mark(&mut relations, ancestor, position, ANCESTOR);
+        }
+    }
+    let mut by_relations: std::collections::BTreeMap<Vec<(u32, u8)>, Vec<&str>> = Default::default();
+    for (name, mut bits) in relations {
+        if classes.get(name).is_some_and(|info| info.is_internal) {
+            continue;
+        }
+        bits.sort_unstable();
+        by_relations.entry(bits).or_default().push(name);
+    }
+    for members in by_relations.into_values() {
+        let representative = members
+            .iter()
+            .filter(|member| classes.contains_key(**member))
+            .min()
+            .or_else(|| members.iter().min())
+            .copied()
+            .unwrap_or_default()
+            .to_string();
+        for member in members {
+            groups.family_rep.insert(member.to_string(), representative.clone());
+        }
+    }
+    groups
+}
+
+/// The scope groups of the module being lowered, built once.
+fn dyn_scope_groups(ctx: &FunctionContext<'_>) -> std::sync::Arc<DynScopeGroups> {
+    let module = ctx.module;
+    ctx.shared.dyn_scope_groups(|| {
+        let features = &module.required_runtime_features;
+        dyn_scope_groups_in(&module.class_infos, features.eval_bridge || features.eval_scope)
+    })
+}
+
+/// The scope's lexical class, without a leading backslash.
+fn lexical_scope(ctx: &FunctionContext<'_>) -> Option<String> {
+    ctx.function.lexical_class.as_deref().map(|class| class.trim_start_matches('\\').to_string())
+}
+
+/// Whether the override pair `(class_name, property)` belongs to the body's own scope alone: the
+/// scope's private slot, or a property the scope itself declares.
+fn pair_is_own(ctx: &FunctionContext<'_>, class_name: &str, property: &str) -> bool {
+    if matches!(
+        resolve_property_name_in_current_scope(ctx, class_name, property),
+        crate::types::PropertyNameResolution::ScopePrivate { .. }
+    ) {
+        return true;
+    }
+    let Some(lexical) = lexical_scope(ctx) else {
+        return false;
+    };
+    ctx.module.class_infos.get(class_name).is_some_and(|info| {
+        info.property_declaring_classes
+            .get(property)
+            .map(String::as_str)
+            .unwrap_or(class_name)
+            .trim_start_matches('\\')
+            .eq_ignore_ascii_case(&lexical)
+    })
+}
+
+/// Picks the helper that answers a site (or a delegating scoped helper) from the pairs the body's
+/// scope resolves differently, `overrides` being the [`OverrideLevel::All`] set.
+fn helper_route(
+    ctx: &FunctionContext<'_>,
+    overrides: &crate::fast_hash::FastSet<(String, String)>,
+) -> HelperRoute {
+    let Some(scope) = lexical_scope(ctx).filter(|_| !overrides.is_empty()) else {
+        return HelperRoute::Global;
+    };
+    let groups = dyn_scope_groups(ctx);
+    if !groups.enabled {
+        return HelperRoute::Legacy(scope);
+    }
+    if overrides.iter().any(|(class_name, property)| pair_is_own(ctx, class_name, property)) {
+        return HelperRoute::Own(scope);
+    }
+    let representative = groups.family_rep.get(&scope).cloned().unwrap_or(scope);
+    HelperRoute::Family(representative)
+}
+
+/// The helper an own-level helper hands the pairs it does not hold to, from the pairs the scope's
+/// family holds (`family`, the [`OverrideLevel::Family`] set).
+fn own_delegate_route(
+    ctx: &FunctionContext<'_>,
+    family: &crate::fast_hash::FastSet<(String, String)>,
+) -> HelperRoute {
+    let Some(scope) = lexical_scope(ctx).filter(|_| !family.is_empty()) else {
+        return HelperRoute::Global;
+    };
+    let groups = dyn_scope_groups(ctx);
+    HelperRoute::Family(groups.family_rep.get(&scope).cloned().unwrap_or(scope))
+}
+
 /// Lowers a runtime-name read from a boxed `Mixed` receiver through the shared helper.
 ///
 /// Returns `false` without emitting anything when this site must keep the inline ladder.
@@ -125,25 +402,11 @@ pub(super) fn try_lower_outlined_mixed_prop_get(
     // The scope only matters through the (class, name) pairs it resolves differently from the
     // global scope. A scope with none shares the global helper; one with a few gets a thin helper
     // that answers those and delegates the rest to the global one.
-    let Some(overrides) = scope_overrides(ctx, mode, inst)? else {
+    let Some(overrides) = scope_overrides(ctx, mode, inst, OverrideLevel::All)? else {
         return Ok(false);
     };
-    let scope = if overrides.is_empty() {
-        None
-    } else {
-        ctx.function
-            .lexical_class
-            .as_deref()
-            .map(|class| class.trim_start_matches('\\').to_string())
-    };
-    let key = get_helper_key(mode, scope.as_deref());
-    let label = ctx.keyed_global_label(&key, GET_PREFIX);
-    ctx.shared.request_dynamic_prop_helper(
-        &key,
-        &label,
-        DynamicPropHelperKind::MixedGet(mode),
-        scope.as_deref(),
-    );
+    let route = helper_route(ctx, &overrides);
+    let label = request_get_route(ctx, mode, &route);
 
     let eval_fallback = super::mixed_property_reads::eval_owner_fallback_available(ctx);
     emit_get_call(ctx, object, property_value, &label, false)?;
@@ -166,6 +429,36 @@ pub(super) fn try_lower_outlined_mixed_prop_get(
     Ok(true)
 }
 
+/// Requests the read helper of `route` and returns its entry label.
+fn request_get_route(
+    ctx: &mut FunctionContext<'_>,
+    mode: PropertyFetchMode,
+    route: &HelperRoute,
+) -> String {
+    let key = route.get_key(mode);
+    let label = ctx.keyed_global_label(&key, &route.label_prefix(GET_PREFIX));
+    ctx.shared.request_dynamic_prop_helper(
+        &key,
+        &label,
+        DynamicPropHelperKind::MixedGet(mode),
+        route.scope(),
+    );
+    label
+}
+
+/// Requests the write or removal helper of `route` and returns its entry label.
+fn request_function_route(ctx: &mut FunctionContext<'_>, prefix: &str, route: &HelperRoute) -> String {
+    let key = route.function_key(prefix);
+    let label = ctx.keyed_global_label(&key, &route.label_prefix(prefix));
+    let kind = if prefix == SET_PREFIX {
+        DynamicPropHelperKind::MixedSet
+    } else {
+        DynamicPropHelperKind::MixedUnset
+    };
+    ctx.shared.request_dynamic_prop_helper(&key, &label, kind, route.scope());
+    label
+}
+
 /// The `(class, name)` pairs whose arm under the body's lexical scope differs from the one under
 /// the global scope, or `None` when this scope cannot be expressed that way.
 ///
@@ -179,6 +472,7 @@ fn scope_overrides_with(
     ctx: &FunctionContext<'_>,
     readonly_scope: bool,
     silent_arm_allowed: bool,
+    level: OverrideLevel,
     arm_exists: impl Fn(&FunctionContext<'_>, &str, &str) -> bool,
 ) -> Option<crate::fast_hash::FastSet<(String, String)>> {
     let mut pairs = crate::fast_hash::FastSet::default();
@@ -216,6 +510,12 @@ fn scope_overrides_with(
             {
                 return None;
             }
+            match level {
+                OverrideLevel::All => {}
+                OverrideLevel::Own if !pair_is_own(ctx, class_name, property) => continue,
+                OverrideLevel::Family if pair_is_own(ctx, class_name, property) => continue,
+                _ => {}
+            }
             pairs.insert((class_name.clone(), property.clone()));
         }
     }
@@ -227,8 +527,9 @@ fn scope_overrides(
     ctx: &FunctionContext<'_>,
     mode: PropertyFetchMode,
     inst: &Instruction,
+    level: OverrideLevel,
 ) -> Result<Option<crate::fast_hash::FastSet<(String, String)>>> {
-    Ok(scope_overrides_with(ctx, false, true, |ctx, class_name, property| {
+    Ok(scope_overrides_with(ctx, false, true, level, |ctx, class_name, property| {
         matches!(resolve_property_read_arm(ctx, class_name, property, mode, inst), Ok(Some(_)))
     }))
 }
@@ -239,9 +540,19 @@ pub(super) fn scope_overrides_write(
     value: ValueId,
     inst: &Instruction,
 ) -> Result<Option<crate::fast_hash::FastSet<(String, String)>>> {
+    scope_overrides_write_at(ctx, value, inst, body_level(ctx))
+}
+
+/// [`scope_overrides_write`] for one level of the scope's overrides.
+fn scope_overrides_write_at(
+    ctx: &FunctionContext<'_>,
+    value: ValueId,
+    inst: &Instruction,
+    level: OverrideLevel,
+) -> Result<Option<crate::fast_hash::FastSet<(String, String)>>> {
     // The helper receives every value boxed, so the pairs are resolved for a boxed `Mixed` one.
     let value_ty = PhpType::Mixed;
-    Ok(scope_overrides_with(ctx, true, false, |ctx, class_name, property| {
+    Ok(scope_overrides_with(ctx, true, false, level, |ctx, class_name, property| {
         matches!(
             mixed_property_write_candidate(
                 ctx,
@@ -262,7 +573,16 @@ pub(super) fn scope_overrides_unset(
     ctx: &FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<Option<crate::fast_hash::FastSet<(String, String)>>> {
-    Ok(scope_overrides_with(ctx, true, false, |ctx, class_name, property| {
+    scope_overrides_unset_at(ctx, inst, body_level(ctx))
+}
+
+/// [`scope_overrides_unset`] for one level of the scope's overrides.
+fn scope_overrides_unset_at(
+    ctx: &FunctionContext<'_>,
+    inst: &Instruction,
+    level: OverrideLevel,
+) -> Result<Option<crate::fast_hash::FastSet<(String, String)>>> {
+    Ok(scope_overrides_with(ctx, true, false, level, |ctx, class_name, property| {
         resolve_property_runtime_action(
             ctx,
             class_name,
@@ -331,7 +651,7 @@ pub(in crate::codegen) fn emit_pending_dynamic_property_helpers(
                 PhpType::Mixed,
                 pending.scope.as_deref(),
                 &format!("--- shared runtime-name property helper: {} ---", pending.label),
-                |ctx| emit_get_helper_body(ctx, mode, pending.scope.as_deref()),
+                |ctx| emit_get_helper_body(ctx, mode, pending.scope.as_deref(), level_of_key(&pending.key)),
             ),
             DynamicPropHelperKind::MixedSet
             | DynamicPropHelperKind::MixedUnset
@@ -407,13 +727,14 @@ fn emit_get_helper_body(
     ctx: &mut FunctionContext<'_>,
     mode: PropertyFetchMode,
     scope: Option<&str>,
+    level: OverrideLevel,
 ) -> Result<()> {
     let target = ctx.emitter.target;
     let inst = synthetic_get_instruction(mode);
     let delegate = scope.is_some();
     let eval_fallback = !delegate && super::mixed_property_reads::eval_owner_fallback_available(ctx);
     let overrides = if delegate {
-        scope_overrides(ctx, mode, &inst)?
+        scope_overrides(ctx, mode, &inst, level)?
     } else {
         None
     };
@@ -579,14 +900,15 @@ fn emit_get_helper_body(
         abi::emit_load_temporary_stack_slot(ctx.emitter, flag_arg, LADDER_FRAME_BYTES);
         abi::emit_load_temporary_stack_slot(ctx.emitter, box_arg, LADDER_FRAME_BYTES + 8);
         abi::emit_release_temporary_stack(ctx.emitter, LADDER_FRAME_BYTES);
-        let base_key = get_helper_key(mode, None);
-        let base_label = ctx.keyed_global_label(&base_key, GET_PREFIX);
-        ctx.shared.request_dynamic_prop_helper(
-            &base_key,
-            &base_label,
-            DynamicPropHelperKind::MixedGet(mode),
-            None,
-        );
+        // An own-level helper hands what it does not hold to its scope's family helper (when the
+        // scope has family pairs); every other level hands it to the module-wide helper.
+        let next = if level == OverrideLevel::Own {
+            let family = scope_overrides(ctx, mode, &inst, OverrideLevel::Family)?.unwrap_or_default();
+            own_delegate_route(ctx, &family)
+        } else {
+            HelperRoute::Global
+        };
+        let base_label = request_get_route(ctx, mode, &next);
         abi::emit_call_label(ctx.emitter, &base_label);
     } else {
         // An object of an eval-declared class is carried by a stdClass runtime object (or matches
@@ -679,19 +1001,32 @@ fn inside_function_helper(ctx: &FunctionContext<'_>, prefix: &str) -> bool {
     ctx.function.flags.is_synthetic && ctx.function.name.contains(&format!("_{}_", prefix))
 }
 
-/// Inside a SCOPED write/removal helper, the entry label of the global helper it delegates to.
+/// Inside a SCOPED write/removal helper, the helper it delegates to.
 ///
 /// A helper emitted for a scope that resolves some pairs differently only holds those pairs.
-/// Whatever it does not match is the global helper's, called with the same operands.
-pub(super) fn outlined_helper_delegate(ctx: &mut FunctionContext<'_>, prefix: &str) -> Option<String> {
+/// Whatever it does not match is the next helper's: the scope's family helper from an own-level
+/// one that has family pairs, the module-wide helper otherwise, called with the same operands.
+pub(super) fn outlined_helper_delegate(
+    ctx: &mut FunctionContext<'_>,
+    prefix: &str,
+    value: Option<ValueId>,
+    inst: &Instruction,
+) -> Result<Option<HelperRoute>> {
     // A runtime-scope helper holds the whole ladder: its scope is only known at run time.
     if !inside_function_helper(ctx, prefix)
         || ctx.function.lexical_class.is_none()
         || ctx.local_slot_by_name(crate::names::CLOSURE_SCOPE_LOCAL).is_some()
     {
-        return None;
+        return Ok(None);
     }
-    Some(ctx.keyed_global_label(&function_helper_key(prefix, None), prefix))
+    if body_level(ctx) != OverrideLevel::Own {
+        return Ok(Some(HelperRoute::Global));
+    }
+    let family = match value {
+        Some(value) => scope_overrides_write_at(ctx, value, inst, OverrideLevel::Family)?,
+        None => scope_overrides_unset_at(ctx, inst, OverrideLevel::Family)?,
+    };
+    Ok(Some(own_delegate_route(ctx, &family.unwrap_or_default())))
 }
 
 /// Calls the global helper from a scoped one with the operands the scoped helper received.
@@ -700,7 +1035,7 @@ pub(super) fn emit_delegate_call_to_global_helper(
     object: ValueId,
     property_value: ValueId,
     value: Option<ValueId>,
-    base_label: &str,
+    route: &HelperRoute,
 ) -> Result<()> {
     let target = ctx.emitter.target;
     ctx.load_value_to_reg(object, abi::int_arg_reg_name(target, 0))?;
@@ -712,14 +1047,9 @@ pub(super) fn emit_delegate_call_to_global_helper(
     if let Some(value) = value {
         ctx.load_value_to_reg(value, abi::int_arg_reg_name(target, 3))?;
     }
-    let (prefix, kind) = if value.is_some() {
-        (SET_PREFIX, DynamicPropHelperKind::MixedSet)
-    } else {
-        (UNSET_PREFIX, DynamicPropHelperKind::MixedUnset)
-    };
-    let key = function_helper_key(prefix, None);
-    ctx.shared.request_dynamic_prop_helper(&key, base_label, kind, None);
-    abi::emit_call_label(ctx.emitter, base_label);
+    let prefix = if value.is_some() { SET_PREFIX } else { UNSET_PREFIX };
+    let base_label = request_function_route(ctx, prefix, route);
+    abi::emit_call_label(ctx.emitter, &base_label);
     Ok(())
 }
 
@@ -757,10 +1087,8 @@ pub(super) fn try_lower_outlined_mixed_prop_set(
         let Some(overrides) = scope_overrides_write(ctx, value, inst)? else {
             return Ok(false);
         };
-        let scope = helper_scope(ctx, overrides.is_empty());
-        let key = function_helper_key(SET_PREFIX, scope.as_deref());
-        let label = ctx.keyed_global_label(&key, SET_PREFIX);
-        ctx.shared.request_dynamic_prop_helper(&key, &label, DynamicPropHelperKind::MixedSet, scope.as_deref());
+        let route = helper_route(ctx, &overrides);
+        let label = request_function_route(ctx, SET_PREFIX, &route);
         if boxed {
             materialize_dynamic_property_mixed_value(ctx, value, &value_ty)?;
             abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
@@ -887,10 +1215,8 @@ pub(super) fn try_lower_outlined_mixed_prop_unset(
     let Some(overrides) = scope_overrides_unset(ctx, inst)? else {
         return Ok(false);
     };
-    let scope = helper_scope(ctx, overrides.is_empty());
-    let key = function_helper_key(UNSET_PREFIX, scope.as_deref());
-    let label = ctx.keyed_global_label(&key, UNSET_PREFIX);
-    ctx.shared.request_dynamic_prop_helper(&key, &label, DynamicPropHelperKind::MixedUnset, scope.as_deref());
+    let route = helper_route(ctx, &overrides);
+    let label = request_function_route(ctx, UNSET_PREFIX, &route);
     emit_function_helper_call(ctx, object, property_value, None, false, &label)?;
     Ok(true)
 }
@@ -1517,17 +1843,6 @@ fn emit_named_get_helper(
         shared,
         false,
     )
-}
-
-/// The scope a helper is keyed on: none when the scope resolves nothing differently.
-fn helper_scope(ctx: &FunctionContext<'_>, no_overrides: bool) -> Option<String> {
-    if no_overrides {
-        return None;
-    }
-    ctx.function
-        .lexical_class
-        .as_deref()
-        .map(|class| class.trim_start_matches('\\').to_string())
 }
 
 /// Requests THE runtime-scope write/removal helper (one per prefix for the whole program).

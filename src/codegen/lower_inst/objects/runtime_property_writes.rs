@@ -739,13 +739,14 @@ fn emit_runtime_name_stacked_write_arm(
     write_kind: PropertyAccessKind,
     inst: &Instruction,
 ) -> Result<()> {
-    let plan = resolve_property_runtime_plan(
+    // Classes that answer this name from their own hash are the ladder's miss arm's business.
+    let plan = fold_miss_answered_arms(resolve_property_runtime_plan(
         ctx,
         class_name,
         property,
         write_kind,
         inst,
-    )?;
+    )?);
     emit_property_runtime_dispatch(
         ctx,
         &plan,
@@ -2147,7 +2148,7 @@ pub(super) fn lower_runtime_mixed_prop_set(
     }
     // Inside a scoped shared helper only the pairs this scope resolves differently are probed;
     // everything else is the global helper's answer.
-    let delegate = outlined_helper_delegate(ctx, SET_PREFIX);
+    let delegate = outlined_helper_delegate(ctx, SET_PREFIX, Some(value), inst)?;
     let only = if delegate.is_some() {
         Some(scope_overrides_write(ctx, value, inst)?.ok_or_else(|| {
             CodegenIrError::invalid_module("scoped dynamic-write helper without overrides")
@@ -3116,7 +3117,7 @@ fn lower_runtime_object_prop_unset(
 
     for (property, label) in property_names.iter().zip(match_labels.iter()) {
         ctx.emitter.label(label);
-        emit_runtime_name_unset_arm(ctx, object, class_name, property, inst)?;
+        emit_runtime_name_unset_arm(ctx, object, class_name, property, &miss_label, inst)?;
         abi::emit_jump(ctx.emitter, &done_label);
     }
 
@@ -3139,9 +3140,9 @@ fn emit_runtime_name_unset_arm(
     object: ValueId,
     class_name: &str,
     property: &str,
+    miss_label: &str,
     inst: &Instruction,
 ) -> Result<()> {
-    abi::emit_release_temporary_stack(ctx.emitter, 32);
     let plan = resolve_property_runtime_plan(
         ctx,
         class_name,
@@ -3149,6 +3150,28 @@ fn emit_runtime_name_unset_arm(
         PropertyAccessKind::RuntimeUnset,
         inst,
     )?;
+    // A class answering this name from its own hash is the miss arm's business, so a ladder over a
+    // base class with many subclasses holds only the classes that really declare the name. The
+    // block stays live until an arm that keeps its own action releases it: the miss arm needs it.
+    if matches!(plan, PropertyRuntimePlan::ByClassId(_)) {
+        let plan = fold_miss_answered_arms(plan);
+        return emit_object_property_runtime_dispatch(
+            ctx,
+            object,
+            &plan,
+            &format!("dyn_prop_unset_{}", label_fragment(property)),
+            DispatchStackCleanup(32),
+            |ctx, arm| {
+                if matches!(arm.action, PropertyRuntimeAction::DynamicMissing { .. }) {
+                    abi::emit_jump(ctx.emitter, miss_label);
+                    return Ok(());
+                }
+                abi::emit_release_temporary_stack(ctx.emitter, 32);
+                emit_dynamic_plan_unset(ctx, object, property, arm)
+            },
+        );
+    }
+    abi::emit_release_temporary_stack(ctx.emitter, 32);
     emit_object_property_runtime_dispatch(
         ctx,
         object,
@@ -3264,7 +3287,7 @@ fn lower_runtime_mixed_prop_unset(
     if !generic_object && try_lower_outlined_mixed_prop_unset(ctx, object, property_value, inst)? {
         return Ok(());
     }
-    let delegate = outlined_helper_delegate(ctx, UNSET_PREFIX);
+    let delegate = outlined_helper_delegate(ctx, UNSET_PREFIX, None, inst)?;
     let only = if delegate.is_some() {
         Some(scope_overrides_unset(ctx, inst)?.ok_or_else(|| {
             CodegenIrError::invalid_module("scoped dynamic-unset helper without overrides")

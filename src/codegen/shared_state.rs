@@ -134,6 +134,9 @@ pub(crate) struct SharedCodegenState {
     named_helper_scopes: std::cell::RefCell<
         crate::fast_hash::FastMap<(bool, String), std::sync::Arc<super::lower_inst::NamedHelperScopes>>,
     >,
+    /// How the class scopes group by their family relations for the runtime-name property helpers
+    /// (`outlined_dynamic_property::dyn_scope_groups_in`), built on first request.
+    dyn_scope_groups: std::cell::OnceCell<std::sync::Arc<super::lower_inst::DynScopeGroups>>,
     mixed_hash_arm_base: std::cell::OnceCell<std::sync::Arc<Vec<(u64, std::sync::Arc<str>, usize)>>>,
     non_public_static_base: std::cell::OnceCell<
         std::sync::Arc<Vec<super::lower_inst::callables::NonPublicStaticMethod>>,
@@ -796,6 +799,14 @@ impl SharedCodegenState {
         built
     }
 
+    /// The scope groups of the runtime-name property helpers, built by `build` on first request.
+    pub(super) fn dyn_scope_groups(
+        &self,
+        build: impl FnOnce() -> super::lower_inst::DynScopeGroups,
+    ) -> std::sync::Arc<super::lower_inst::DynScopeGroups> {
+        self.dyn_scope_groups.get_or_init(|| std::sync::Arc::new(build())).clone()
+    }
+
     /// How the scopes share the named helpers of `property`, built by `build` on first request.
     pub(super) fn named_helper_scopes(
         &self,
@@ -893,6 +904,7 @@ impl SharedCodegenState {
             class_like_names: Default::default(),
             reflection_constant_values: Default::default(),
             named_helper_scopes: Default::default(),
+            dyn_scope_groups: std::cell::OnceCell::new(),
             dynamic_new_aot_classes: std::cell::OnceCell::new(),
             dynamic_new_class_candidates: Default::default(),
             class_descendants: std::cell::OnceCell::new(),
