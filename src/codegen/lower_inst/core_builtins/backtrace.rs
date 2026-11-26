@@ -150,11 +150,8 @@ fn publish_call_site(
     // The int boundary conversions publish their own site on the string branch that can warn,
     // which keeps the hot int path free of it.
     let warns_at_call_site = inst.effects.contains(crate::ir::Effects::MAY_WARN)
-        && !matches!(
-            inst.op,
-            Op::ReleaseLocalRefCell | Op::ReleaseLocalSlot | Op::ReleaseRawLocalSlot
-                | Op::EnumBackingStringToInt | Op::EnumBackingMixedToInt | Op::ReturnBoundaryMixedToInt
-        );
+        && !inst.replaces_local_owner()
+        && !matches!(inst.op, Op::ReleaseLocalRefCell | Op::ReleaseLocalSlot | Op::ReleaseRawLocalSlot);
     // Injected prelude code is an internal function's body: php-src reports its notices at
     // the user's call site, so publishing the prelude's synthetic span here would overwrite
     // the location the entering call just published.
