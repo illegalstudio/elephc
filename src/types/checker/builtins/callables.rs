@@ -1990,7 +1990,7 @@ pub(crate) fn check_call_user_func(
         if index == 0 {
             checker.infer_type(arg, env)?;
         } else {
-            checker.infer_descriptor_call_arg_type(arg, env)?;
+            checker.infer_descriptor_call_arg_type_by_value(arg, env)?;
         }
     }
     let has_traversable_spread =

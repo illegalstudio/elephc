@@ -436,7 +436,10 @@ impl Checker {
         if self.is_native_selection_reference_argument(storage_arg, caller_env)? {
             return Ok(());
         }
-        if matches!(storage_arg.kind, ExprKind::ArrayAccess { .. }) {
+        // A descriptor call binds the element through the callable's own run-time passing mode
+        // (the lowering binds `$alias = &<element>` on the by-reference edge), so only a direct
+        // by-reference variadic call still refuses an element here.
+        if !descriptor_invocation && matches!(storage_arg.kind, ExprKind::ArrayAccess { .. }) {
             let detail = if descriptor_invocation {
                 "through callable descriptor dispatch"
             } else {
@@ -504,7 +507,7 @@ impl Checker {
     }
 
     /// Mirrors the recursive receiver shapes prepared by EIR reference-argument lowering.
-    fn is_addressable_ref_array_receiver(
+    pub(crate) fn is_addressable_ref_array_receiver(
         &mut self,
         receiver: &Expr,
         env: &TypeEnv,
@@ -535,6 +538,28 @@ impl Checker {
                 self.is_addressable_ref_property(object, property, env)
             }
             _ => Ok(false),
+        }
+    }
+
+    /// Gives the declared property an element place roots in the reference storage a run-time
+    /// bound reference to the element needs, whatever type the checker inferred for the property.
+    ///
+    /// A callable resolved only at run time may bind `$box->items[0][1]` by reference, and the
+    /// property's inferred type (an untyped `null` default assigned an array elsewhere) says
+    /// nothing about what the callee does, so unlike `is_addressable_ref_array_receiver` this
+    /// does not require array-like storage. Locals and static properties need no promotion.
+    pub(crate) fn promote_ref_element_root(
+        &mut self,
+        receiver: &Expr,
+        env: &TypeEnv,
+    ) -> Result<(), CompileError> {
+        match &receiver.kind {
+            ExprKind::ArrayAccess { array, .. } => self.promote_ref_element_root(array, env),
+            ExprKind::PropertyAccess { object, property } => {
+                self.is_addressable_ref_property(object, property, env)?;
+                Ok(())
+            }
+            _ => Ok(()),
         }
     }
 
@@ -1434,21 +1459,6 @@ impl Checker {
                 let supplied_reference = sig.ref_params.get(param_idx).copied().unwrap_or(false)
                     && !omitted_default;
                 if supplied_reference && !self.internal_callback_binding {
-                    if descriptor_invocation && matches!(arg.kind, ExprKind::ArrayAccess { .. })
-                        && !self.is_native_selection_reference_argument(arg, caller_env)? {
-                        let param_name = sig
-                            .params
-                            .get(param_idx)
-                            .map(|(name, _)| name.as_str())
-                            .unwrap_or("arg");
-                        return Err(CompileError::new(
-                            arg.span,
-                            &format!(
-                                "{} parameter ${} cannot bind an array element by reference through callable descriptor dispatch; call the target directly or bind the element to a reference variable first",
-                                callee_desc, param_name
-                            ),
-                        ));
-                    }
                     // The callee holds a reference to this local from here on, and it can
                     // escape, so the local is never kill/retype eligible in this body.
                     self.record_reference_alias_root(arg);

@@ -329,3 +329,90 @@ fn test_descriptor_element_arguments_in_loops_match_php_with_a_clean_heap() {
     assert_eq!(out.stdout, String::from_utf8_lossy(&php.stdout));
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// A by-reference callee reached through a callable resolved only at run time writes through the
+/// array elements (nested, missing keys vivified, typed lists), properties (typed, dynamic,
+/// static), named and variadic arguments it was handed, and a readonly property or an
+/// ArrayAccess object is refused/notified like php. No SimpleXMLElement is in the program, and
+/// the program is a closed world.
+#[test]
+fn test_by_ref_write_back_through_callables_matches_php_with_a_clean_heap() {
+    let source = include_str!("../../fixtures/by_ref_write_back_through_callables.php");
+    let path = std::env::temp_dir().join(format!("elephc_write_back_{}.php", std::process::id()));
+    std::fs::write(&path, source).unwrap();
+    let php = std::process::Command::new("php").arg("-n").arg(&path).output().expect("php -n reference");
+    let _ = std::fs::remove_file(&path);
+    let (out, asm) = compile_and_run_with_heap_debug_and_asm(source);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, expected_without_notice(&php.stdout));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    for forbidden in ["__elephc_eval_callable_parameter_is_by_ref", "__elephc_eval_execute", "elephc_magician"] {
+        assert!(!asm.contains(forbidden), "closed-world assembly mentions {forbidden}");
+    }
+}
+
+/// Places (typed list and hash locals, nested lists, a call-computed key, properties) handed to a
+/// run-time callable whose callee takes them by value read exactly as ordinary arguments, with the
+/// local's storage normalized once before the passing mode splits the control flow.
+#[test]
+fn test_places_through_by_value_callables_read_like_php_with_a_clean_heap() {
+    let source = include_str!("../../fixtures/by_ref_places_through_by_value_callables.php");
+    let path = std::env::temp_dir().join(format!("elephc_by_value_places_{}.php", std::process::id()));
+    std::fs::write(&path, source).unwrap();
+    let php = std::process::Command::new("php").arg("-n").arg(&path).output().expect("php -n reference");
+    let _ = std::fs::remove_file(&path);
+    let (out, _asm) = compile_and_run_with_heap_debug_and_asm(source);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, String::from_utf8_lossy(&php.stdout));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// php prints its Notice on stdout; elephc prints diagnostics on stderr, so the reference drops it.
+fn expected_without_notice(php_stdout: &[u8]) -> String {
+    let text = String::from_utf8_lossy(php_stdout).into_owned();
+    let mut kept = String::new();
+    let mut skip = false;
+    for line in text.split_inclusive('\n') {
+        if line == "\n" { skip = true; continue; }
+        if skip && line.starts_with("Notice: ") { skip = false; continue; }
+        if skip { kept.push('\n'); skip = false; }
+        kept.push_str(line);
+    }
+    kept
+}
+
+/// The size contract of the passing-mode query: one call of the shared routine per place argument
+/// of a run-time callable, none for plain values, a known callee, `call_user_func` or an array
+/// builtin, and the routine's body is emitted once however many sites there are.
+#[test]
+fn test_passing_mode_query_costs_one_shared_call_per_place_argument() {
+    let source = r#"<?php
+class Box { public $p = 1; public static $s = 2; public $items = [1]; }
+function known(&$v) { $v = 1; }
+function placeArguments(callable $cb, array $a, Box $o) {
+    $cb($a['k']);
+    $cb($o->p);
+    $cb(Box::$s);
+    $cb($o->items[0], $a[1]);
+}
+function noPlaceArguments(callable $cb, array $a, Box $o) {
+    $x = 1;
+    $cb($x);
+    $cb(1 + 2, 'lit', $a);
+    call_user_func($cb, $a['k'], $o->p);
+    usort($a, fn ($l, $r) => $l <=> $r);
+    array_map($cb, $a);
+}
+function knownCallee(array $a, Box $o) { known($a[0]); known($o->p); }
+placeArguments(fn ($v) => $v, ['k' => 1, 1 => 2], new Box);
+noPlaceArguments(fn ($v) => $v, [3, 1], new Box);
+knownCallee([1], new Box);
+echo "done\n";
+"#;
+    let (out, asm) = compile_and_run_with_heap_debug_and_asm(source);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "done\n");
+    let call = if cfg!(target_arch = "x86_64") { "call __rt_callable_param_is_by_ref" } else { "bl __rt_callable_param_is_by_ref" };
+    let calls = asm.matches(call).count() + asm.matches(&call.replace("__rt", "___rt")).count();
+    assert_eq!(calls, 5, "one shared call per place argument of an unknown callable, none elsewhere");
+}

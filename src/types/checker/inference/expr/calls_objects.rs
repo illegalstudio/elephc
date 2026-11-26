@@ -591,10 +591,52 @@ impl Checker {
         expr: &Expr,
         env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
+        // A descriptor call selects the callee's passing mode at run time, so an element handed
+        // to it can be bound by reference whatever signature the checker joined for the callable.
+        self.promote_runtime_selected_reference_place(expr, env)?;
+        self.infer_descriptor_call_arg_type_by_value(expr, env)
+    }
+
+    /// Infers one argument of a call surface that always passes by value (`call_user_func`).
+    ///
+    /// Same as [`Self::infer_descriptor_call_arg_type`] without the storage the by-reference
+    /// edge needs: an element or property stays plain storage.
+    pub(crate) fn infer_descriptor_call_arg_type_by_value(
+        &mut self,
+        expr: &Expr,
+        env: &TypeEnv,
+    ) -> Result<PhpType, CompileError> {
         // Descriptor dispatch can select a reference parameter at runtime. Preserve the
         // checked XML receiver before whole-program alias storage widens its local slot.
         self.is_native_selection_reference_argument(expr, env)?;
         self.infer_runtime_iterated_call_arg_type(expr, env)
+    }
+
+    /// Gives the element place of a run-time-selected callable argument the storage a reference
+    /// to it needs.
+    ///
+    /// `$cb($o->items[0])` binds the element by reference when `$cb`'s parameter is by
+    /// reference, and a reference to an element of a property array needs that property to be a
+    /// reference cell. Properties and static properties bind through copy-in/write-back and
+    /// need nothing. The root local is recorded as reference-aliased (no kill/retype).
+    pub(crate) fn promote_runtime_selected_reference_place(
+        &mut self,
+        arg: &Expr,
+        env: &TypeEnv,
+    ) -> Result<(), CompileError> {
+        let mut place = arg;
+        while let ExprKind::NamedArg { value, .. } | ExprKind::ErrorSuppress(value) = &place.kind {
+            place = value;
+        }
+        if let ExprKind::ArrayAccess { array, .. } = &place.kind {
+            // A SimpleXML selection binds its own node, not a promoted slot or an aliased local.
+            if self.is_native_selection_reference_argument(place, env)? {
+                return Ok(());
+            }
+            self.record_reference_alias_root(place);
+            self.promote_ref_element_root(array, env)?;
+        }
+        Ok(())
     }
 
     /// Infers one argument for a call surface that owns runtime array or Traversable iteration.

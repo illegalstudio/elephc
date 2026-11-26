@@ -539,7 +539,24 @@ pub(super) struct RootedDescriptorCallback {
     /// Staging holding the owned result while the callback and container records retire.
     result: Option<PrepublishedCallResult>,
     /// Selection cells published outside the argument container and retired after dispatch.
-    pub(super) selection_aliases: Vec<(String, Span)>,
+    pub(super) selection_aliases: Vec<SelectionAlias>,
+}
+
+/// One passing-mode selection cell, and the write-back its by-reference edge owes after dispatch.
+pub(super) struct SelectionAlias {
+    pub(super) alias: String,
+    pub(super) span: Span,
+    /// A property or static property handed by reference is copied into the cell before the call
+    /// and assigned back from it afterwards, through the ordinary assignment (so typed-property
+    /// coercion and errors, readonly and magic setters all apply).
+    pub(super) write_back: Option<SelectionWriteBack>,
+}
+
+/// The place assigned back from the selection cell, and the local flagging that the by-reference
+/// edge copied it in (an XML receiver binds its own node instead and owes nothing).
+pub(super) struct SelectionWriteBack {
+    pub(super) place: Expr,
+    pub(super) flag: String,
 }
 
 /// Publishes a descriptor invocation's result staging and then its callback.
@@ -622,7 +639,25 @@ pub(super) fn emit_callable_descriptor_invoke_as(
     } else if ctx.value_is_owning_temporary(arg_container) {
         crate::ir_lower::ownership::release_if_owned(ctx, arg_container, Some(span));
     }
-    for (alias, alias_span) in selection_aliases.into_iter().rev() {
+    for SelectionAlias { alias, span: alias_span, write_back } in selection_aliases.into_iter().rev() {
+        if let Some(SelectionWriteBack { place, flag }) = write_back {
+            // `$flag && ($place = $alias)`: the cell holds whatever the callee left.
+            let at = |kind| Expr::new(kind, alias_span);
+            let assign = at(ExprKind::Assignment {
+                target: Box::new(place),
+                value: Box::new(at(ExprKind::Variable(alias.clone()))),
+                result_target: None, prelude: Vec::new(), conditional_value_temp: None,
+            });
+            let guarded = at(ExprKind::BinaryOp {
+                left: Box::new(at(ExprKind::Variable(flag))),
+                op: crate::parser::ast::BinOp::And,
+                right: Box::new(assign),
+            });
+            let done = lower_expr(ctx, &guarded);
+            if ctx.value_is_owning_temporary(done) {
+                crate::ir_lower::ownership::release_if_owned(ctx, done, Some(alias_span));
+            }
+        }
         let slot = ctx.ref_cell_owner_slot(&alias).expect("published selection cell");
         unregister_owned_call_operand(ctx, slot, alias_span);
         ctx.release_ref_cell_owner(&alias, Some(alias_span));

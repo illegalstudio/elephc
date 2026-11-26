@@ -742,6 +742,14 @@ impl Checker {
         let var_ty = env.get(var).cloned().ok_or_else(|| {
             CompileError::new(expr.span, &format!("Undefined variable: ${}", var))
         })?;
+        if var_ty == PhpType::Callable || var_ty.is_closure_object() {
+            // A `callable` value can be any callable at run time, whatever signature the checker
+            // joined for it from the sites it saw (lowering asks the descriptor's passing mode);
+            // a joined by-value closure signature is not a promise either.
+            for arg in args {
+                self.promote_runtime_selected_reference_place(arg, env)?;
+            }
+        }
         if var_ty != PhpType::Callable && !var_ty.is_closure_object() {
             if matches!(var_ty, PhpType::Mixed | PhpType::Union(_)) {
                 self.require_valid_unresolved_call_argument_order(args, &format!("callable ${}", var))?;

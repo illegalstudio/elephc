@@ -12,7 +12,7 @@ use super::*;
 pub(super) mod native_xml_reads;
 mod runtime_hooks;
 mod reference_arguments;
-pub(crate) use reference_arguments::lower_runtime_reference_argument;
+pub(crate) use reference_arguments::{element_needs_copy_in, lower_runtime_reference_argument, replayable_place};
 mod write_dimensions;
 pub(crate) use write_dimensions::{lower_native_dimension_write_select, may_have_native_xml_dimensions};
 pub(crate) use write_dimensions::lower_native_dimension_incdec_select_from_values;
@@ -584,6 +584,11 @@ pub(crate) fn lower_ref_assign_array_elem(
             Some(span),
         );
         crate::ir_lower::stmt::release_persisted_string_operand(ctx, key, span);
+        // A key computed as a boxed `mixed` value (a call result) is an owned temporary the
+        // cell lookup only borrowed.
+        if ctx.builder.value_php_type(key.value).codegen_repr() == PhpType::Mixed && ctx.value_is_owning_temporary(key) {
+            crate::ir_lower::ownership::release_if_owned(ctx, key, Some(span));
+        }
         ctx.bind_owned_ref_cell_ptr(target, cell, Some(span));
         return;
     }

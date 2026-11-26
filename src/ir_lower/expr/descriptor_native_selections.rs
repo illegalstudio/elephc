@@ -9,11 +9,26 @@
 //! - Empty managed cells are published before the argument container to keep unwind records LIFO.
 
 use super::*;
+use super::descriptor_invoke::{SelectionAlias, SelectionWriteBack};
 
 /// One argument's preselected passing mode and independently owned writable cell.
 pub(super) struct SelectionArgument {
     by_reference: LoweredValue,
     alias: String,
+    /// Local set once the by-reference edge copied a property in, when one is owed a write-back.
+    flag: Option<String>,
+}
+
+/// The property place, or element of a typed array that cannot hold a reference, of an argument
+/// bound by copy-in/write-back, unwrapping a named argument.
+fn copy_in_place<'a>(ctx: &LoweringContext<'_, '_>, arg: &'a Expr) -> Option<&'a Expr> {
+    match &arg.kind {
+        ExprKind::NamedArg { value, .. } => copy_in_place(ctx, value),
+        ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }
+        | ExprKind::StaticPropertyAccess { .. } => Some(arg),
+        ExprKind::ArrayAccess { .. } if property_access::element_needs_copy_in(ctx, arg) => Some(arg),
+        _ => None,
+    }
 }
 
 /// Captures modes and publishes possible reference cells before evaluating any argument.
@@ -51,6 +66,14 @@ pub(super) fn prepare(
             PhpType::Bool, Op::RuntimeCall.default_effects(), Some(arg.span)))
     }).collect();
     if let Some(owner) = owner { retire_owned_call_operand(ctx, owner, span); }
+    // The by-reference edge binds an element of a local array, which needs `mixed` element
+    // storage. Convert a concrete typed local once, here, so both edges of every argument see
+    // the same representation (a conversion in only one edge would leave the merge mis-typed).
+    for (mode, arg) in modes.iter().zip(args) {
+        if mode.is_some() {
+            widen_element_root_local(ctx, arg);
+        }
+    }
     modes.into_iter().zip(args).map(|(mode, arg)| mode.map(|by_reference| {
         let alias = ctx.declare_synthetic_php_local(PhpType::Mixed);
         // Start every execution of this site from a pristine alias. A previous execution (a loop
@@ -67,9 +90,38 @@ pub(super) fn prepare(
         ctx.promote_local_mixed_ref_cell(&alias, Some(arg.span));
         let slot = ctx.ref_cell_owner_slot(&alias).expect("managed selection cell");
         register_owned_call_operand(ctx, slot, arg.span);
-        callback.selection_aliases.push((alias.clone(), arg.span));
-        SelectionArgument { by_reference, alias }
+        // A property place is copied in and assigned back (see `SelectionWriteBack`); the flag
+        // is false until the by-reference edge has copied it in.
+        let write_back = copy_in_place(ctx, arg).filter(|place| property_access::replayable_place(place)).map(|place| {
+            let flag = ctx.declare_synthetic_php_local(PhpType::Bool);
+            let no = ctx.builder.emit_const_bool(false);
+            ctx.store_local(&flag, LoweredValue { value: no, ir_type: IrType::I64 }, PhpType::Bool, Some(arg.span));
+            SelectionWriteBack { place: place.clone(), flag }
+        });
+        let flag = write_back.as_ref().map(|wb| wb.flag.clone());
+        callback.selection_aliases.push(SelectionAlias { alias: alias.clone(), span: arg.span, write_back });
+        SelectionArgument { by_reference, alias, flag }
     })).collect()
+}
+
+/// Converts the typed local array an element argument (`$a[0]`, `$a[0][1]`) belongs to to boxed
+/// element storage, as a direct by-reference call does before it takes the element's address.
+fn widen_element_root_local(ctx: &mut LoweringContext<'_, '_>, arg: &Expr) {
+    let mut place = arg;
+    while let ExprKind::NamedArg { value, .. } = &place.kind { place = value; }
+    if !matches!(place.kind, ExprKind::ArrayAccess { .. }) { return; }
+    let mut root = place;
+    while let ExprKind::ArrayAccess { array, .. } = &root.kind { root = array; }
+    if !matches!(root.kind, ExprKind::Variable(_)) { return; }
+    // The by-reference edge normalizes the local to hash storage before it takes the element's
+    // cell (as `$alias = &$a[$k]` does); doing it here, before the passing mode splits the
+    // control flow, leaves both edges one representation to read the element from.
+    crate::ir_lower::stmt::promote_by_ref_foreach_source(ctx, root, true);
+    let local = lower_expr(ctx, root);
+    let converted = property_access::prepare_local_array_element_reference_container(ctx, root, local, arg.span);
+    if ctx.value_is_owning_temporary(converted) {
+        crate::ir_lower::ownership::release_if_owned(ctx, converted, Some(arg.span));
+    }
 }
 
 /// Evaluates exactly one argument in the passing context captured for its selected target.
@@ -85,7 +137,7 @@ pub(super) fn lower(
     ctx.builder.terminate(Terminator::CondBr { cond: selection.by_reference.value,
         then_target: reference, then_args: Vec::new(), else_target: read, else_args: Vec::new() });
     ctx.builder.position_at_end(reference);
-    let value = property_access::lower_runtime_reference_argument(ctx, arg, &selection.alias);
+    let value = property_access::lower_runtime_reference_argument(ctx, arg, &selection.alias, selection.flag.as_deref());
     store_value_into_temp(ctx, &result, PhpType::Mixed, value, arg.span);
     branch_to(ctx, merge);
     let reference_initialized = ctx.initialized_slots_snapshot();

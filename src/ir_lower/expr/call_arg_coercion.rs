@@ -160,6 +160,13 @@ pub(super) fn may_be_native_selection_reference_argument(ctx: &LoweringContext<'
         return may_be_native_selection_reference_argument(ctx, value);
     }
     if is_native_selection_reference_argument(ctx, arg) { return true; }
+    // An element or property handed to a callable resolved only at run time may bind by
+    // reference whatever its receiver is (`$bump($rows[0])` writes the element), so it asks the
+    // callable's passing mode; the reference edge binds the place.
+    if matches!(&arg.kind, ExprKind::ArrayAccess { .. } | ExprKind::PropertyAccess { .. }
+        | ExprKind::DynamicPropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. }) {
+        return true;
+    }
     if !ctx.classes.contains_key("SimpleXMLElement") { return false; }
     let Some(receiver) = crate::types::param_binding::native_selection_reference_receiver(arg) else { return false; };
     let ty = super::array_cast_source::array_cast_source_type_for_ir(ctx, receiver);

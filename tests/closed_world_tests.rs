@@ -2748,6 +2748,26 @@ echo $r->$m(), "\n";
     assert_eq!(text(&run(&dir).stdout), "Foo\n");
 }
 
+/// By-reference write-back through run-time callables (elements, properties, static properties,
+/// named and variadic arguments) prints what php prints with a clean heap, in the strict closed
+/// world (no interpreter linked) and with the interpreter linked (`--with-eval`).
+#[test]
+fn by_ref_write_back_through_callables_matches_php_closed_and_with_the_interpreter() {
+    let dir = make_test_dir("cw_write_back");
+    fs::write(dir.join("main.php"), include_str!("fixtures/by_ref_write_back_through_callables.php")).unwrap();
+    let expected = php_stdout(&dir);
+    compile_ok(&dir, &["--closed-world", "--heap-debug"]);
+    let closed = run(&dir);
+    assert_eq!(text(&closed.stdout), expected, "closed world");
+    assert!(text(&closed.stderr).contains("leak summary: clean"), "{}", text(&closed.stderr));
+    assert!(!links_interpreter(&dir), "the by-reference query is answered from the descriptor");
+    compile_ok(&dir, &["--with-eval", "--heap-debug"]);
+    let linked = run(&dir);
+    assert!(links_interpreter(&dir));
+    assert_eq!(text(&linked.stdout), expected, "interpreter linked");
+    assert!(text(&linked.stderr).contains("leak summary: clean"), "{}", text(&linked.stderr));
+}
+
 /// Runs the elephc CLI in `dir` with the user's real cache (the managed libxml2 package lives
 /// there), in the strict closed world; returns the compiler's output.
 fn elephc_strict_in(dir: &Path, args: &[&str]) -> Output {

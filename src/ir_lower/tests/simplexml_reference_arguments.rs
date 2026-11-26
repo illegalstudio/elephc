@@ -114,14 +114,58 @@ fn verify_closed_world_demo_shapes_request_no_interpreter(target: &str) {
         assert!(!function.locals.iter().any(|local| matches!(local.kind, crate::ir::LocalKind::EvalContext)),
             "{target}: {} must declare no eval context in a closed world", function.name);
     }
-    // A statically array receiver (`array $subject`, `$choices[$index]`) is never a SimpleXML
-    // view, so those callers carry no passing-mode query at all.
-    for function in module.functions.iter().filter(|function| ["through", "grouped"].contains(&function.name.as_str())) {
-        assert!(!function.instructions.iter().any(|inst| inst.op == crate::ir::Op::RuntimeCall
-            && inst.immediate == Some(crate::ir::Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::CallableParameterIsByRef))),
-            "{target}: {} needs no passing-mode query for an array receiver", function.name);
-    }
     assert!(!module.required_runtime_features.eval_bridge, "{target}: no interpreter requested");
 }
 
 supported_target_cases!(closed_world_demo_shapes_request_no_interpreter, verify_closed_world_demo_shapes_request_no_interpreter);
+
+/// The number of passing-mode queries `function` carries.
+fn query_count(function: &crate::ir::Function) -> usize {
+    function.instructions.iter().filter(|inst| inst.op == crate::ir::Op::RuntimeCall
+        && inst.immediate == Some(crate::ir::Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::CallableParameterIsByRef))).count()
+}
+
+/// A callable resolved only at run time asks its passing mode once per place argument (element,
+/// property, static property) and never for anything else: plain values and variables, a
+/// statically known callee, array builtins, `call_user_func` (always by value) and the
+/// compiler's own helpers carry no query.
+fn verify_passing_mode_queries_are_counted_per_place_argument(target: &str) {
+    let source = r#"<?php
+class Box { public $p = 1; public static $s = 2; public $items = [1]; }
+function known(&$v) { $v = 1; }
+function placeArguments(callable $cb, array $a, Box $o) {
+    $cb($a['k']);
+    $cb($o->p);
+    $cb(Box::$s);
+    $cb($o->items[0], $a[1]);
+}
+function noPlaceArguments(callable $cb, array $a, Box $o) {
+    $x = 1;
+    $cb($x);
+    $cb(1 + 2, 'lit', $a);
+    $cb(...$a);
+    call_user_func($cb, $a['k'], $o->p);
+    usort($a, fn ($l, $r) => $l <=> $r);
+    array_map($cb, $a);
+}
+function knownCallee(array $a, Box $o) {
+    known($a[0]);
+    known($o->p);
+    $f = 'known';
+}
+placeArguments(fn ($v) => $v, ['k' => 1, 1 => 2], new Box);
+noPlaceArguments(fn ($v) => $v, [3, 1], new Box);
+knownCallee([1], new Box);
+"#;
+    let module = super::lower_source_at_for_target(source, std::path::Path::new("main.php"),
+        std::path::Path::new("."), crate::codegen::platform::Target::parse(target).unwrap());
+    let count = |name: &str| module.functions.iter().find(|function| function.name == name).map(query_count);
+    assert_eq!(count("placeArguments"), Some(5), "{target}: one query per place argument");
+    assert_eq!(count("noPlaceArguments"), Some(0), "{target}: no place argument, no query");
+    assert_eq!(count("knownCallee"), Some(0), "{target}: a statically known callee needs no query");
+    for function in module.functions.iter().filter(|function| function.name.starts_with("__elephc_")) {
+        assert_eq!(query_count(function), 0, "{target}: compiler helper {} needs no query", function.name);
+    }
+}
+
+supported_target_cases!(passing_mode_queries_are_counted_per_place_argument, verify_passing_mode_queries_are_counted_per_place_argument);
