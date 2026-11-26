@@ -588,7 +588,9 @@ pub(super) fn lower_property_assign_without_native(
         Some(ty) if declared_property_type(ctx, object.value, property) => {
             let value =
                 ctx.retype_packed_address_for_pointer_sink(value, &ty, Some(span));
-            super::typed_foreach::coerce_property_assign_value(ctx, value, &ty, span)
+            let value = super::typed_foreach::coerce_property_assign_value(ctx, value, &ty, span);
+            super::typed_foreach::emit_strict_property_guard(ctx, object.value, property, &value, span);
+            value
         }
         Some(ty) => {
             let value =
@@ -869,7 +871,9 @@ pub(in crate::ir_lower) fn lower_raw_property_assign(
             if boxed_value_for_class_typed_property(ctx, ty, lowered_value) {
                 lowered_value
             } else {
-                super::typed_foreach::coerce_property_assign_value(ctx, lowered_value, ty, span)
+                let coerced = super::typed_foreach::coerce_property_assign_value(ctx, lowered_value, ty, span);
+                super::typed_foreach::emit_strict_property_guard(ctx, object.value, property, &coerced, span);
+                coerced
             }
         }
         Some(ref ty) => coerce_typed_assign_value(ctx, lowered_value, ty, span),

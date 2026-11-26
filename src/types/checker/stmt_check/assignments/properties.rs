@@ -923,14 +923,12 @@ fn check_object_property_write(
             // and a `null` carried by an `int|null` source raises php's "Cannot assign null"
             // error. None of those is decidable on the static type, so the store is checked at
             // run time by the property store's own cast and null guard.
-            // Strict mode coerces nothing: a source whose kinds the slot does not hold stays the
-            // compile-time refusal (the run-time guard is the weak-mode one), while a source made
-            // of the slot's own kinds and `null` only needs the run-time null guard.
+            // Strict mode coerces nothing, and php raises the same catchable TypeError for a kind
+            // the slot does not hold: the store is judged at run time (`strict_property_guard`
+            // under strict_types, the weak-mode guard otherwise), never refused here.
             let defers_weak_scalar_coercion = is_weak_scalar_source(val_ty)
                 && (is_array_slot(&expected_ty)
-                    || (is_weak_scalar_slot(&expected_ty)
-                        && (!checker.strict_types
-                            || strict_source_fits_slot(&expected_ty, val_ty))));
+                    || is_weak_scalar_slot(&expected_ty));
             if !accepts_stringable_object
                 && !defers_nominal_object_check
                 && !defers_gradual_array_check
@@ -969,26 +967,6 @@ fn is_weak_scalar_slot(slot: &PhpType) -> bool {
 /// scalar stored there is php's run-time `TypeError`, never a compile-time refusal.
 fn is_array_slot(slot: &PhpType) -> bool {
     slot.is_php_array() || matches!(slot.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. })
-}
-
-/// Returns whether every non-null kind of a stored value is one the scalar slot holds (an `int`
-/// also fits a `float` slot), which is all strict mode accepts without a conversion.
-fn strict_source_fits_slot(slot: &PhpType, value: &PhpType) -> bool {
-    fn kinds(ty: &PhpType, out: &mut Vec<PhpType>) {
-        match ty {
-            PhpType::Void => {}
-            PhpType::Union(members) => members.iter().for_each(|member| kinds(member, out)),
-            PhpType::TaggedScalar => out.push(PhpType::Int),
-            PhpType::False => out.push(PhpType::Bool),
-            other => out.push(other.codegen_repr()),
-        }
-    }
-    let (mut slot_kinds, mut value_kinds) = (Vec::new(), Vec::new());
-    kinds(slot, &mut slot_kinds);
-    kinds(value, &mut value_kinds);
-    value_kinds.iter().all(|kind| {
-        slot_kinds.contains(kind) || (*kind == PhpType::Int && slot_kinds.contains(&PhpType::Float))
-    })
 }
 
 /// Returns whether a stored value is a scalar, or a union made only of scalars and `null`

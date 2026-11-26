@@ -499,6 +499,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::DynamicPropGet => objects::lower_dynamic_prop_get(ctx, &inst),
         Op::DynamicPropRefCell => objects::lower_dynamic_prop_ref_cell(ctx, &inst),
         Op::PropSet => objects::lower_prop_set(ctx, &inst),
+        Op::StrictPropertyGuard => objects::lower_strict_property_guard(ctx, &inst),
         Op::PropUnset => objects::lower_prop_unset(ctx, &inst),
         Op::DynamicPropSet => objects::lower_dynamic_prop_set(ctx, &inst),
         Op::InstanceOf => objects::lower_instanceof(ctx, &inst),

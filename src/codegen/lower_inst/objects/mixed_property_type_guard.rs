@@ -278,7 +278,7 @@ fn emit_guard_for_actions(
     if actions.iter().all(|action| matches!(action, TagAction::Accept)) {
         return Ok(None);
     }
-    outlined::emit_outlined_guard(ctx, value, slot, &actions, shared_arms)
+    outlined::emit_outlined_guard(ctx, value, slot, &actions, shared_arms, false)
 }
 
 /// Returns true when the arm produces a replacement value instead of only judging the source.
@@ -1868,3 +1868,73 @@ thread_local! {
 }
 mod reference_coercion;
 pub(in crate::codegen::lower_inst) use reference_coercion::lower as lower_reference_property_coercion;
+
+/// Lowers `strict_property_guard`: under `declare(strict_types=1)` a value stored into a declared
+/// scalar property keeps its kind (an `int` may widen into a `float` slot), so a boxed string,
+/// float, bool or int of another kind is refused with the same `TypeError` the weak-mode guard
+/// raises for a value it cannot convert. The weak guard that follows the store then finds a tag it
+/// accepts without converting. One routine for every strict site: the per-slot table is the only
+/// thing that differs.
+pub(in crate::codegen::lower_inst) fn lower_strict_property_guard(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let object = expect_operand(inst, 0)?;
+    let value = expect_operand(inst, 1)?;
+    if !matches!(ctx.value_php_type(value)?.codegen_repr(), PhpType::Mixed) {
+        return Ok(());
+    }
+    if !matches!(ctx.value_php_type(object)?, PhpType::Object(ref class) if !class.trim_start_matches('\\').is_empty()) {
+        return Ok(());
+    }
+    let property = super::property_name_immediate(ctx, inst)?.to_string();
+    let Ok(slot) = super::resolve_property_slot(ctx, object, &property, inst) else {
+        return Ok(());
+    };
+    if !slot.is_declared || slot.is_packed {
+        return Ok(());
+    }
+    let Some(actions) = plan_strict_tag_actions(&slot) else {
+        return Ok(());
+    };
+    emit_strict_guard_for_actions(ctx, value, &slot, &actions)?;
+    Ok(())
+}
+
+/// The strict-types table of a declared scalar slot: the tags its own kinds accept without
+/// conversion (an `int` also fits a `float` slot) accept, every other tag is refused with the
+/// weak-mode message. `None` when a member is not a plain scalar (a class, an array, `mixed`):
+/// the weak-mode guard that judges the store itself keeps the whole decision.
+fn plan_strict_tag_actions(slot: &PropertySlot) -> Option<Vec<TagAction>> {
+    let mut allowed: Vec<u8> = Vec::new();
+    let members: Vec<&PhpType> = match &slot.php_type {
+        PhpType::Union(members) => members.iter().collect(),
+        other => vec![other],
+    };
+    for member in members {
+        match member {
+            PhpType::Int => allowed.push(0),
+            PhpType::Float => allowed.extend([0, 2]),
+            PhpType::Str => allowed.push(STRING_TAG),
+            PhpType::Bool | PhpType::False => allowed.push(BOOL_TAG),
+            PhpType::Void => allowed.push(8),
+            _ => return None,
+        }
+    }
+    Some(actions_for(|tag| {
+        if allowed.contains(&tag) { TagAction::Accept } else { TagAction::Reject }
+    }))
+}
+
+/// Emits the strict guard call (the shared strict helper of the slot's type).
+fn emit_strict_guard_for_actions(
+    ctx: &mut FunctionContext<'_>,
+    value: ValueId,
+    slot: &PropertySlot,
+    actions: &[TagAction],
+) -> Result<Option<String>> {
+    if actions.iter().all(|action| matches!(action, TagAction::Accept)) {
+        return Ok(None);
+    }
+    outlined::emit_outlined_guard(ctx, value, slot, actions, false, true)
+}

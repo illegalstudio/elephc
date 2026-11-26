@@ -396,14 +396,14 @@ fn test_error_typed_property_rejects_invalid_default() {
 /// Verifies the error diagnostic for typed property rejects invalid assignment.
 #[test]
 fn test_error_typed_property_rejects_invalid_assignment() {
-    // php weak mode checks the VALUE at run time: `"bad"` raises the catchable TypeError
-    // ("Cannot assign string to property Box::$value of type int", covered by
-    // `test_weak_mode_property_stores_coerce_or_throw_on_the_value_for_every_store_form`), so the
-    // default build compiles it. Under strict_types a string never converts and the refusal stays.
+    // php checks the VALUE at run time: `"bad"` raises the catchable TypeError ("Cannot assign
+    // string to property Box::$value of type int", covered by
+    // `test_weak_mode_property_stores_coerce_or_throw_on_the_value_for_every_store_form` and
+    // `test_strict_types_property_stores_throw_on_a_kind_the_slot_does_not_hold`), so both modes
+    // compile it.
     expect_no_error("<?php class Box { public int $value; } $b = new Box(); $b->value = \"bad\";");
-    expect_error(
+    expect_no_error(
         "<?php declare(strict_types=1); class Box { public int $value; } $b = new Box(); $b->value = \"bad\";",
-        "Property Box::$value expects int, got string",
     );
 }
 
@@ -425,7 +425,7 @@ class Box {
 $box = new Box("bad");
 "#,
     );
-    expect_error(
+    expect_no_error(
         r#"<?php declare(strict_types=1);
 class Box {
     public int $value;
@@ -435,7 +435,6 @@ class Box {
 }
 $box = new Box("bad");
 "#,
-        "Property Box::$value expects int, got string",
     );
 }
 

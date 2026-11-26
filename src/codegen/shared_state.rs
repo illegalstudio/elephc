@@ -473,6 +473,9 @@ pub(crate) struct PendingPropertyGuard {
     pub(crate) label: String,
     /// The declared property type the helper enforces.
     pub(crate) php_type: PhpType,
+    /// Whether the helper enforces `strict_types` (a kind the slot does not hold is refused, not
+    /// converted) instead of weak mode's conversions.
+    pub(crate) strict: bool,
 }
 
 /// The shared caches as the helpers emitted ahead of the bodies left them; see
@@ -1147,13 +1150,14 @@ impl SharedCodegenState {
     /// The first request queues the body for emission after the current function; later ones are
     /// free. The access is KEYED -- the entry symbol comes from the key -- so a codegen worker may
     /// queue it on its own and the merge keeps one copy, instead of the body going serial.
-    pub(super) fn request_property_guard_helper(&mut self, key: &str, label: &str, php_type: &PhpType) {
+    pub(super) fn request_property_guard_helper(&mut self, key: &str, label: &str, php_type: &PhpType, strict: bool) {
         self.touch_cache_keyed();
         if self.property_guard_requested.insert(key.to_string()) {
             self.property_guard_pending.push(PendingPropertyGuard {
                 key: key.to_string(),
                 label: label.to_string(),
                 php_type: php_type.clone(),
+                strict,
             });
         }
     }

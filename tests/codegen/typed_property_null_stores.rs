@@ -147,3 +147,68 @@ NULL
     assert_eq!(out.stdout.trim_end(), expected.trim_end());
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Under declare(strict_types=1) a string, float, bool or int of another kind stored into a declared scalar property raises php's catchable TypeError at run time, for a literal, an int|null and a mixed source alike; an int widens into a float slot; the checker no longer refuses these stores (`php -n`).
+#[test]
+fn test_strict_types_property_stores_throw_on_a_kind_the_slot_does_not_hold() {
+    let source = r####"<?php
+declare(strict_types=1);
+class P { public int $p = 0; public string $str = ""; public float $f = 0.0; public bool $b = false; public ?int $n = null; public ?string $ns = null; }
+function t($f) { try { $f(); } catch (TypeError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; } }
+function iOrNull($x) { return $x > 5 ? 3 : null; }
+function mixedv($x) { return $x; }
+$o = new P;
+$v = iOrNull($argc);
+t(function () use ($o) { $o->p = "7"; });
+t(function () use ($o) { $o->p = 7.0; });
+t(function () use ($o) { $o->p = true; });
+t(function () use ($o) { $o->p = 8; var_dump($o->p); });
+t(function () use ($o) { $o->str = 12; });
+t(function () use ($o) { $o->str = "ok"; var_dump($o->str); });
+t(function () use ($o) { $o->f = 3; var_dump($o->f); });
+t(function () use ($o) { $o->f = "3"; });
+t(function () use ($o) { $o->f = 2.5; var_dump($o->f); });
+t(function () use ($o) { $o->b = 0; });
+t(function () use ($o) { $o->b = "x"; });
+t(function () use ($o) { $o->b = true; var_dump($o->b); });
+t(function () use ($o, $v) { $o->str = $v; });
+t(function () use ($o, $v) { $o->p = $v; });
+t(function () use ($o, $v) { $o->n = $v; var_dump($o->n); });
+t(function () use ($o) { $o->n = "5"; });
+t(function () use ($o) { $o->ns = 5; });
+t(function () use ($o) { $o->ns = null; var_dump($o->ns); });
+t(function () use ($o) { $o->p = mixedv("9"); });
+t(function () use ($o) { $o->p = mixedv(9); var_dump($o->p); });
+t(function () use ($o) { $o->f = mixedv(4); var_dump($o->f); });
+t(function () use ($o) { $o->b = mixedv(1); });
+t(function () use ($o) { $o->p = null; });
+"####;
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "{}", out.stderr);
+    let expected = r####"TypeError: Cannot assign string to property P::$p of type int
+TypeError: Cannot assign float to property P::$p of type int
+TypeError: Cannot assign true to property P::$p of type int
+int(8)
+TypeError: Cannot assign int to property P::$str of type string
+string(2) "ok"
+float(3)
+TypeError: Cannot assign string to property P::$f of type float
+float(2.5)
+TypeError: Cannot assign int to property P::$b of type bool
+TypeError: Cannot assign string to property P::$b of type bool
+bool(true)
+TypeError: Cannot assign null to property P::$str of type string
+TypeError: Cannot assign null to property P::$p of type int
+NULL
+TypeError: Cannot assign string to property P::$n of type ?int
+TypeError: Cannot assign int to property P::$ns of type ?string
+NULL
+TypeError: Cannot assign string to property P::$p of type int
+int(9)
+float(4)
+TypeError: Cannot assign int to property P::$b of type bool
+TypeError: Cannot assign null to property P::$p of type int
+"####;
+    assert_eq!(out.stdout.trim_end(), expected.trim_end());
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

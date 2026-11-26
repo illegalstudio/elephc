@@ -70,8 +70,12 @@ const VERDICT_COERCE: i64 = 1;
 const COERCE_PREFIX: &str = "typed_prop_coerce";
 
 /// The cache key of the helper enforcing `php_type`.
-fn helper_key(php_type: &PhpType) -> String {
-    format!("{}:{:?}", HELPER_PREFIX, php_type)
+fn helper_key(php_type: &PhpType, strict: bool) -> String {
+    if strict {
+        format!("{}:strict:{:?}", HELPER_PREFIX, php_type)
+    } else {
+        format!("{}:{:?}", HELPER_PREFIX, php_type)
+    }
 }
 
 /// The cache key of the helper building the replacement value for `php_type`; `with_guard` selects
@@ -84,29 +88,33 @@ fn coerce_helper_key(php_type: &PhpType, with_guard: bool) -> String {
 ///
 /// Returns the label the caller must emit after its own value materialization, as the inline
 /// guard did: `Some` only when a coercion arm produced a value that bypasses it.
+///
+/// `strict` selects the strict-types guard helper of the type (no coercion arms, so never merged
+/// with the coercion helper); the helper key carries (type, strictness, merged/coerce kind).
 pub(super) fn emit_outlined_guard(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
     slot: &PropertySlot,
     actions: &[TagAction],
     shared_arms: bool,
+    strict: bool,
 ) -> Result<Option<String>> {
     let coerces = actions.iter().any(produces_value);
     // A type with value-building arms is served by ONE call: the coercion helper runs the guard
     // first. A reference-held declaration words the guard's refusals differently, so it keeps the
     // guard and the coercion helper apart.
     let merged = coerces && shared_arms && slot.reference_declaration.is_none();
-    let key = helper_key(&slot.php_type);
+    let key = helper_key(&slot.php_type, strict);
     let guard_label = ctx.keyed_global_label(&key, HELPER_PREFIX);
     let label = if merged {
         let store_key = coerce_helper_key(&slot.php_type, true);
         let store_label = ctx.keyed_global_label(&store_key, COERCE_PREFIX);
         ctx.shared
-            .request_property_guard_helper(&store_key, &store_label, &slot.php_type);
+            .request_property_guard_helper(&store_key, &store_label, &slot.php_type, false);
         store_label
     } else {
         ctx.shared
-            .request_property_guard_helper(&key, &guard_label, &slot.php_type);
+            .request_property_guard_helper(&key, &guard_label, &slot.php_type, strict);
         guard_label
     };
 
@@ -157,7 +165,7 @@ pub(super) fn emit_outlined_guard(
         let coerce_key = coerce_helper_key(&slot.php_type, false);
         let coerce_label = ctx.keyed_global_label(&coerce_key, COERCE_PREFIX);
         ctx.shared
-            .request_property_guard_helper(&coerce_key, &coerce_label, &slot.php_type);
+            .request_property_guard_helper(&coerce_key, &coerce_label, &slot.php_type, false);
         load_value_to_first_int_arg(ctx, value)?;
         let coerce_descriptor = if slot.abstract_setter_type_error_prefix.is_none() {
             let (message_label, message_len) =
@@ -240,9 +248,9 @@ pub(in crate::codegen) fn emit_pending_property_guard_helpers(
             &format!("--- shared typed-property guard: {} ---", pending.label),
             |ctx| {
                 if !pending.key.starts_with(COERCE_PREFIX) {
-                    emit_helper_body(ctx, &slot, false)
+                    emit_helper_body(ctx, &slot, false, pending.strict)
                 } else if pending.key.contains(":store:") {
-                    emit_helper_body(ctx, &slot, true)
+                    emit_helper_body(ctx, &slot, true, false)
                 } else {
                     emit_coerce_body(ctx, &slot)
                 }
@@ -255,8 +263,14 @@ pub(in crate::codegen) fn emit_pending_property_guard_helpers(
 }
 
 /// Emits the guard itself: dispatch on the runtime tag, accept, diagnose or refuse.
-fn emit_helper_body(ctx: &mut FunctionContext<'_>, slot: &PropertySlot, merged: bool) -> Result<()> {
-    let Some(actions) = plan_tag_actions(ctx, slot)? else {
+fn emit_helper_body(
+    ctx: &mut FunctionContext<'_>,
+    slot: &PropertySlot,
+    merged: bool,
+    strict: bool,
+) -> Result<()> {
+    let planned = if strict { plan_strict_tag_actions(slot) } else { plan_tag_actions(ctx, slot)? };
+    let Some(actions) = planned else {
         return Err(CodegenIrError::unsupported(format!(
             "typed property guard for PHP type {:?}",
             slot.php_type

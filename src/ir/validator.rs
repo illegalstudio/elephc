@@ -1199,6 +1199,7 @@ fn validate_opcode_rules(
             check_count(inst_id, inst, 1, "1")?;
             check_operand_type(function, inst_id, inst, 0, IrType::Str, "Str")
         }
+        StrictPropertyGuard => check_count(inst_id, inst, 2, "2"),
         StoreDynamicStaticProperty => {
             check_count(inst_id, inst, 2, "2")?;
             check_operand_type(function, inst_id, inst, 0, IrType::Str, "Str")

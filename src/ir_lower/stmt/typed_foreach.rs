@@ -192,7 +192,7 @@ pub(in crate::ir_lower) fn coerce_property_assign_value(
     let kind_differs = !slot_kinds.is_empty() && scalar(&source)
         && !slot_kinds.contains(&source)
         && !(source == PhpType::Int && slot_kinds.contains(&PhpType::Float))
-        && !(source == PhpType::Float && slot_kinds.contains(&PhpType::Int));
+        && !(source == PhpType::Float && slot_kinds.contains(&PhpType::Int) && !ctx.php_strict_types);
     let null_into_plain_slot = matches!(source, PhpType::Void) && !nullable_slot && !slot_kinds.is_empty();
     if !slot_kinds.is_empty()
         && (kind_differs || null_into_plain_slot || (nullable_scalar && !nullable_slot))
@@ -1537,4 +1537,30 @@ fn normalize_plain_object_foreach_source(
     );
     let kept = ctx.value_is_owning_temporary(source).then_some(source);
     (result, kept)
+}
+
+/// Under `declare(strict_types=1)` asks the backend to refuse, with php's `TypeError`, a boxed
+/// value whose kind the declared scalar property does not hold (`"7"` into `int`, `true` into
+/// `int`, `0` into `bool`): the weak-mode guard that judges the store itself converts those.
+/// One guard op per store site; the kind table lives in the backend routine it calls.
+pub(in crate::ir_lower) fn emit_strict_property_guard(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: crate::ir::ValueId,
+    property: &str,
+    value: &LoweredValue,
+    span: Span,
+) {
+    if !ctx.php_strict_types
+        || ctx.builder.value_php_type(value.value).codegen_repr() != PhpType::Mixed
+    {
+        return;
+    }
+    let data = ctx.intern_string(property);
+    ctx.emit_void(
+        Op::StrictPropertyGuard,
+        vec![object, value.value],
+        Some(Immediate::Data(data)),
+        Op::StrictPropertyGuard.default_effects(),
+        Some(span),
+    );
 }
