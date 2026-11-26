@@ -196,6 +196,21 @@ impl Checker {
                     value: Box::new(PhpType::Mixed),
                 }
             }
+            // A hash whose KEY the body could not pin is stored by the lowering as boxed mixed
+            // storage (every local that feeds it is a Mixed cell, which is how a program that
+            // reaches `eval()` types its locals), so its values are boxed cells whatever scalar
+            // the checker saw written. A contract naming `string` values over that storage asked
+            // the backend for a boxed-to-raw conversion it has no instruction for, and it refused
+            // the function: `mysqli_get_client_stats(): array`, built from `$out[$name] =
+            // (string) ...` with a Mixed `$name`, in any program with an `eval()`.
+            PhpType::AssocArray { key, value }
+                if key.codegen_repr() == PhpType::Mixed && value.codegen_repr() != PhpType::Mixed =>
+            {
+                PhpType::AssocArray {
+                    key,
+                    value: Box::new(PhpType::Mixed),
+                }
+            }
             other => other,
         }
     }
