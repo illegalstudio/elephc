@@ -111,13 +111,33 @@ impl Checker {
         let mut param_types = param_types;
         for _ in 0..MAX_RECURSIVE_WIDENING_ROUNDS {
             self.recursive_param_widenings.remove(name);
-            let result = self.resolve_function_signature_once(name, decl, param_types.clone());
+            let result = self.resolve_function_signature_cells(name, decl, param_types.clone());
             match self.recursive_param_widenings.remove(name) {
                 Some(widened) if widened != param_types => param_types = widened,
                 _ => return result,
             }
         }
-        self.resolve_function_signature_once(name, decl, param_types)
+        self.resolve_function_signature_cells(name, decl, param_types)
+    }
+
+    /// One body check of `resolve_function_signature`, walked again while a store into a shared
+    /// reference cell asks for the cell to be boxed (`cell_widening`). The forced set persists,
+    /// so the second walk binds every name of the alias group `Mixed` from its first store.
+    fn resolve_function_signature_cells(
+        &mut self,
+        name: &str,
+        decl: &FnDecl,
+        param_types: Vec<(String, PhpType)>,
+    ) -> Result<PhpType, CompileError> {
+        let mut walk = self.begin_cell_walk(super::super::super::cell_widening::body_has_cell_shapes(&decl.body));
+        let result = loop {
+            let result = self.resolve_function_signature_once(name, decl, param_types.clone());
+            if !self.cell_walk_repeats(&mut walk) {
+                break result;
+            }
+        };
+        self.end_cell_walk(walk);
+        result
     }
 
     /// One body check of `resolve_function_signature` with fixed parameter types.

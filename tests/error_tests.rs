@@ -19,6 +19,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "error_tests/buffer_record_copy.rs"]
 mod buffer_record_copy;
+#[path = "error_tests/cell_widening.rs"]
+mod cell_widening;
 
 static TEST_PROJECT_ID: AtomicUsize = AtomicUsize::new(0);
 

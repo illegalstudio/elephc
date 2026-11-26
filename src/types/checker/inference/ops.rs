@@ -654,6 +654,24 @@ impl Checker {
         );
         self.clear_loop_storage_scope(&loop_storage_scope);
         self.begin_promotable_walk(&loop_storage_scope);
+        // A `use (&$x)` capture IS the enclosing body's local: widening its cell here widens the
+        // enclosing body's too (`cell_widening`), so the link between the two scopes is recorded.
+        for capture in capture_refs {
+            if let Some(ty) = env.get(capture) {
+                self.cell_birth_types
+                    .entry((loop_storage_scope.clone(), capture.clone()))
+                    .or_insert_with(|| ty.clone());
+            }
+            self.capture_links.insert((
+                loop_storage_scope.clone(),
+                previous_loop_storage_scope.clone(),
+                capture.clone(),
+            ));
+        }
+        let saved_capture_refs = std::mem::replace(
+            &mut self.current_capture_refs,
+            capture_refs.iter().cloned().collect(),
+        );
         self.current_loop_storage_scope = loop_storage_scope;
         // The storage this closure's frame ALREADY holds on entry: its by-VALUE captures, each
         // with the type it arrives with, read from the ENCLOSING environment. Deliberately not
@@ -699,6 +717,7 @@ impl Checker {
             }
         }
         self.current_loop_storage_scope = previous_loop_storage_scope;
+        self.current_capture_refs = saved_capture_refs;
         self.current_by_ref_return = prev_by_ref_return;
         self.closure_depth -= 1;
         self.callable_param_names = saved_callable_param_names;

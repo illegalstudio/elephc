@@ -13,6 +13,7 @@ use crate::names::php_symbol_key;
 use crate::parser::ast::ClassMethod;
 use crate::types::{traits::FlattenedClass, FunctionSig, PhpType, TypeEnv};
 
+use super::cell_widening;
 use super::method_worklist::moved_function_names;
 use super::Checker;
 
@@ -465,10 +466,17 @@ impl Checker {
                         .collect();
                     let return_facts = crate::optimize::ReturnBoundaryFacts::new(method.return_type.as_ref(),
                         method.params.iter().map(|(name, hint, ..)| (name.as_str(), hint.as_ref())), &method.body);
+                    // A store the body makes into a shared reference cell that the cell's first-store
+                    // type cannot hold asks for the cell to be boxed (`cell_widening`): the body is
+                    // walked again from its entry environment with the cell forced `Mixed`.
+                    let cell_shapes = cell_widening::body_has_cell_shapes(&method.body);
+                    let method_entry_env = cell_shapes.then(|| method_env.clone());
+                    let mut cell_walk = self.begin_cell_walk(cell_shapes);
+                    let body_walk = loop {
                     let body_walk = crate::optimize::with_return_boundary_facts(Some(&return_facts), || self.with_local_storage_context(
-                        method_ref_params,
-                        method_param_names,
-                        pre_bound_own_storage,
+                        method_ref_params.clone(),
+                        method_param_names.clone(),
+                        pre_bound_own_storage.clone(),
                         &method.body,
                         |checker| {
                             checker.boxed_parameter_locals.extend(method.params.iter()
@@ -517,6 +525,20 @@ impl Checker {
                             Ok(())
                         },
                     ));
+                    if self.cell_walk_repeats(&mut cell_walk) {
+                        if let Some(entry) = &method_entry_env {
+                            method_env = entry.clone();
+                        }
+                        method_errors.clear();
+                        self.body_tolerated_faults.clear();
+                        let scope = self.current_loop_storage_scope.clone();
+                        self.clear_loop_storage_scope(&scope);
+                        self.begin_promotable_walk(&scope);
+                        continue;
+                    }
+                    break body_walk;
+                    };
+                    self.end_cell_walk(cell_walk);
                     let method_scope = self.current_loop_storage_scope.clone();
                     self.end_promotable_walk(&method_scope);
                     self.callable_param_names = saved_callable_param_names;

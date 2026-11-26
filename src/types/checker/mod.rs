@@ -48,6 +48,7 @@ mod method_worklist;
 mod member_receivers;
 mod local_values;
 mod binding_flow;
+mod cell_widening;
 mod mixed_storage_scan;
 mod numeric_regions;
 mod packed_counter;
@@ -816,6 +817,34 @@ pub(crate) struct Checker {
     /// Checker-selected boxed storage contracts for caller locals passed through
     /// source-declared by-reference parameters whose writable type is represented as `Mixed`.
     pub by_ref_local_storage_types: HashMap<(String, String), PhpType>,
+    /// `(scope, local)` pairs whose reference cell must be boxed `Mixed` for the whole body.
+    ///
+    /// A PHP reference has no type: a store of `null` (or of any other type) through one name of an
+    /// alias group lands in the cell every other name reads. The cell is typed by the first store
+    /// the checker sees, so a later store it cannot represent is recorded here and the enclosing
+    /// body is walked again with every name of the group bound `Mixed` from its first store. See
+    /// [`Checker::request_cell_widening`].
+    pub forced_mixed_cells: HashSet<(String, String)>,
+    /// `(scope, a, b)` for every `$a = &$b` between two plain locals the walks have met: the edges
+    /// along which a cell widening of one name reaches the other.
+    pub ref_alias_pairs: HashSet<(String, String, String)>,
+    /// Set when a walk raised a cell widening request its walker has not yet answered by walking
+    /// the body again. Saved and restored around every walker, so a nested body's request is its
+    /// own.
+    pub cell_widen_pending: bool,
+    /// How many enclosing body walkers can answer a widening request by walking again. Zero means
+    /// no walker can, and the checker keeps its refusal.
+    pub cell_widen_walkers: u32,
+    /// The type each shared reference cell, `static` and `use (&$x)` capture was first bound with,
+    /// keyed by `(scope, name)`: what an element write is measured against, because the loop
+    /// pre-passes may already have widened the environment's own view of the name.
+    pub cell_birth_types: HashMap<(String, String), PhpType>,
+    /// The `use (&$x)` captures of the closure body being checked: names whose cell is the
+    /// enclosing body's local, not this frame's.
+    pub current_capture_refs: HashSet<String>,
+    /// `(closure scope, enclosing scope, name)` for every by-reference capture the walks have met,
+    /// the edge along which a cell widening of the captured name reaches the enclosing body.
+    pub capture_links: HashSet<(String, String, String)>,
     /// Lowercase bare names of functions and methods with a by-reference parameter that a
     /// closure binds by reference (directly or through forwarding), so the cell may outlive the
     /// call. See `Checker::scan_widened_ref_params`.

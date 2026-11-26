@@ -31,13 +31,23 @@ impl Checker {
         &mut self,
         program: &Program,
     ) -> (TypeEnv, Vec<Vec<CompileError>>) {
-        loop {
+        // A store into a shared reference cell that the cell's first-store type cannot hold asks
+        // for the cell to be boxed (`cell_widening`), which takes another walk of the same body.
+        let mut cell_walk = self.begin_cell_walk(
+            super::super::cell_widening::body_has_cell_shapes(program),
+        );
+        let result = loop {
             let denials = self.promotable_view_denials_within(crate::types::TOP_LEVEL_SCOPE);
             let result = self.check_top_level_program_walk(program);
-            if self.promotable_view_denials_within(crate::types::TOP_LEVEL_SCOPE) == denials {
-                return result;
+            if self.cell_walk_repeats(&mut cell_walk) {
+                continue;
             }
-        }
+            if self.promotable_view_denials_within(crate::types::TOP_LEVEL_SCOPE) == denials {
+                break result;
+            }
+        };
+        self.end_cell_walk(cell_walk);
+        result
     }
 
     /// Walks the top-level program once for `check_top_level_program`.

@@ -1034,6 +1034,21 @@ fn check_ref_assign_variable(
     if target == source {
         return Ok(());
     }
+    // The edge along which a later cell widening of either name reaches the other, and the
+    // widening already decided for one of them.
+    checker.ref_alias_pairs.insert((
+        checker.current_loop_storage_scope.clone(),
+        target.to_string(),
+        source.to_string(),
+    ));
+    checker.note_cell_birth(source, &source_ty);
+    checker.note_cell_birth(target, &source_ty);
+    let source_ty = if checker.cell_is_forced_mixed(source) || checker.cell_is_forced_mixed(target) {
+        env.insert(source.to_string(), PhpType::Mixed);
+        PhpType::Mixed
+    } else {
+        source_ty
+    };
     env.insert(target.to_string(), source_ty.clone());
     checker.active_ref_params.insert(target.to_string());
     if source_ty == PhpType::Callable || is_callable_array_type(&source_ty) {
@@ -1739,6 +1754,7 @@ fn merge_local_assignment_type(
         || checker.ref_param_is_widened(&checker.current_loop_storage_scope, name)
         || checker.untyped_ref_params.contains(name)
         || checker.boxed_ref_aliased_locals.contains(name)
+        || checker.cell_is_forced_mixed(name)
     {
         // A marked name still needs its binding depth on its FIRST store, for the same reason the
         // fresh-insert branch below records one: it is the name's single authority on whether a
@@ -1758,6 +1774,15 @@ fn merge_local_assignment_type(
     checker
         .binding_decision_warnings
         .remove(&(span, name.to_string()));
+    // A store the cell's first-store type cannot hold (`null`, another scalar, an array of another
+    // element type) into a name whose storage is a shared reference cell or a `static`: the cell
+    // is boxed `Mixed` for the whole alias group and the body is walked again.
+    if let Some(existing) = env.get(name) {
+        if checker.cell_store_needs_widening(name, existing, ty) && checker.request_cell_widening(name) {
+            env.insert(name.to_string(), PhpType::Mixed);
+            return Ok(());
+        }
+    }
     if let Some(existing) = env.get(name) {
         let merged_ty = checker.merged_assignment_type(existing, ty).or_else(|| {
             // An inferred boolean flag can widen into a scalar union that already contains
@@ -2476,7 +2501,8 @@ pub(super) fn check_static_var(
     // An initializer with an empty array somewhere (`static $c = ['orig' => [], 'replace' => []];`,
     // voku's `ASCII::normalize_msword()`) is just as unsettled: the first fill stores the element
     // type the declaration could not name, into the same cell.
-    let ty = if matches!(ty, PhpType::Void) || type_mentions_never(&ty) { PhpType::Mixed } else { ty };
+    let ty = if matches!(ty, PhpType::Void) || type_mentions_never(&ty) || checker.cell_is_forced_mixed(name) { PhpType::Mixed } else { ty };
+    checker.note_cell_birth(name, &ty);
     if ty == PhpType::Mixed {
         checker.mixed_static_locals.insert(name.to_string());
     } else {

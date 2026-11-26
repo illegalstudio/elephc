@@ -123,3 +123,120 @@ echo json_encode(t31()), json_encode(t32()), "\n";"####;
     assert!(out.success, "{}", out.stderr);
     assert_eq!(out.stdout, "[2,2]null\n");
 }
+
+/// A maybe-null store (an `int|null` call result, a maybe-unbound copy) through a `=&` alias, a static, a reference to a static, a by-reference capture or an element append stores php's null, not 0: the cell of the whole alias group is boxed (php 8.5, `php -n`).
+#[test]
+fn test_a_maybe_null_store_into_a_reference_cell_boxes_the_alias_group() {
+    let source = r####"<?php
+function maybe($a) { return $a > 5 ? 3 : null; }
+function t1() { $v = maybe($GLOBALS['argc']); $r = 5; $r = &$v; var_dump($r); $r = $v; var_dump($r); }
+function t2() { $v = maybe($GLOBALS['argc']); $r = 5; $q = &$r; $q = $v; var_dump($r); }
+function t3() { static $s = 5; $v = maybe($GLOBALS['argc']); $s = $v; var_dump($s); }
+function t4() { $v = maybe($GLOBALS['argc']); $r = 5; $f = function () use (&$r, $v) { $r = $v; }; $f(); var_dump($r); }
+function t5() { $a = &$unbound; var_dump($a); $b = 7; $c = &$b; $c = $unbound2 ?? null; var_dump($b); }
+function t6() { $v = maybe($GLOBALS['argc']); $arr = [1, 2]; $ref = &$arr; $ref[] = $v; var_dump($arr); $q = [1]; $r = &$q; $q[] = $v; var_dump($r); }
+function t7() { static $s = 1; $v = maybe($GLOBALS['argc']); $r = &$s; $r = $v; var_dump($s); }
+t1(); t2(); t3(); t4(); t5(); t6(); t7();
+"####;
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "{}", out.stderr);
+    let expected = r####"NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  NULL
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  NULL
+}
+NULL
+"####;
+    assert_eq!(out.stdout.trim_end(), expected.trim_end());
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A store of another type (string, null) through a reference alias, a static, a by-reference capture or an array append reaches every name of the group instead of a raw box pointer (`php -n`).
+#[test]
+fn test_another_typed_store_through_a_reference_cell_keeps_its_value() {
+    let source = r####"<?php
+function a1() { $r = 1; $q = &$r; $q = "s"; var_dump($r); }
+function a2() { static $s = 1; $s = "x"; var_dump($s); }
+function a3() { $r = 1; $f = function () use (&$r) { $r = "z"; }; $f(); var_dump($r); }
+function a4() { $r = 1; $q = &$r; $q = null; var_dump($r); }
+function a5() { $r = [1]; $q = &$r; $q[] = null; var_dump($r); }
+a1(); a2(); a3(); a4(); a5();
+"####;
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "{}", out.stderr);
+    let expected = r####"string(1) "s"
+string(1) "x"
+string(1) "z"
+NULL
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  NULL
+}
+"####;
+    assert_eq!(out.stdout.trim_end(), expected.trim_end());
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Alias chains, statics aliased by a local, by-reference captures, loops and the top level widen their whole group; a group that only ever stores its own type is not boxed (`php -n`).
+#[test]
+fn test_reference_alias_groups_widen_together_and_one_typed_cells_stay_raw() {
+    let source = r####"<?php
+function maybe($a) { return $a > 5 ? 3 : null; }
+function u1() { $a = &$v; var_dump($a); $a = 5; var_dump($v); }
+function u2() { static $s = 1; $r = &$s; $r = maybe($GLOBALS['argc']); var_dump($s); $r = "str"; var_dump($s); }
+function u3() { $x = 1; $y = &$x; $z = &$y; $z = "abc"; var_dump($x, $y); $x = null; var_dump($z); }
+function u4() { $n = 0; $inc = function () use (&$n) { $n++; }; $inc(); $inc(); var_dump($n); }
+function u5() { $log = ""; $add = function ($s) use (&$log) { $log .= $s; }; $add("a"); $add("b"); var_dump($log); $log = null; $add("c"); var_dump($log); }
+function u6() { $t = 0; for ($i = 0; $i < 3; $i++) { $r = &$t; $r += $i; } var_dump($t); $r = 1.5; var_dump($t); }
+function u7() { $arr = [1]; $q = &$arr; for ($i = 0; $i < 3; $i++) { $q[] = $i > 0 ? null : "s"; } var_dump($arr); }
+u1(); u2(); u3(); u4(); u5(); u6(); u7();
+$g = 1; $h = &$g; $h = null; var_dump($g); $h = "top"; var_dump($g);
+"####;
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "{}", out.stderr);
+    let expected = r####"NULL
+int(5)
+NULL
+string(3) "str"
+string(3) "abc"
+string(3) "abc"
+NULL
+int(2)
+string(2) "ab"
+string(1) "c"
+int(3)
+float(1.5)
+array(4) {
+  [0]=>
+  int(1)
+  [1]=>
+  string(1) "s"
+  [2]=>
+  NULL
+  [3]=>
+  NULL
+}
+NULL
+string(3) "top"
+"####;
+    assert_eq!(out.stdout.trim_end(), expected.trim_end());
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

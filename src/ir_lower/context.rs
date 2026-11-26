@@ -1997,6 +1997,12 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// against the literal's own type, while this is the STORAGE the slot must have for the whole
     /// program, which is exactly what `array<never>` cannot describe.
     fn required_static_local_storage_type(&self, name: &str, php_type: PhpType) -> PhpType {
+        // A static the checker forced boxed (`cell_widening`): a store of another type or a
+        // `null` reaches its cell, which the initializer's type cannot hold.
+        let key = (self.loop_storage_scope.clone(), name.to_string());
+        if self.by_ref_local_storage_types.get(&key) == Some(&PhpType::Mixed) {
+            return PhpType::Mixed;
+        }
         let initial_repr = php_type.codegen_repr();
         let checked_repr = self.local_types.get(name).map(PhpType::codegen_repr);
         if php_type.is_empty_array_literal() && !self.non_integer_keyed_locals.contains(name) {
