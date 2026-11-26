@@ -507,7 +507,8 @@ fn eval_dynamic_flock_call(
     };
     let (success, would_block) =
         eval_flock_result(stream.value, operation.value, context, values)?;
-    let would_block = values.bool_value(would_block)?;
+    let would_block =
+        eval_flock_would_block_value(target, would_block, values)?;
     eval_write_direct_ref_target(
         target,
         would_block,

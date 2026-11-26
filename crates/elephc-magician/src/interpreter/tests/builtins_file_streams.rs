@@ -122,6 +122,11 @@ return true;"#
 }
 
 /// Verifies eval `flock()` applies advisory locks to local file stream resources.
+///
+/// php -n evidence for the asserted `$would_block` types: `$w = true; flock($h, LOCK_EX, $w);
+/// var_dump($w);` prints `int(0)` (the output is an integer), while a typed `public bool` property
+/// passed the same way holds `bool(false)` (the write coerces). So the variables are compared with
+/// `=== 0` and the typed properties with `=== false`.
 #[test]
 fn execute_program_dispatches_file_stream_flock_builtin() {
     let pid = std::process::id();
@@ -131,9 +136,9 @@ fn execute_program_dispatches_file_stream_flock_builtin() {
 $h = fopen("{file}", "r+");
 $would = true;
 echo flock($h, LOCK_EX, $would) ? "lock" : "bad"; echo ":";
-echo $would === false ? "would0" : "bad"; echo ":";
+echo $would === 0 ? "would0" : "bad"; echo ":";
 echo flock(stream: $h, operation: LOCK_UN, would_block: $would) ? "unlock" : "bad"; echo ":";
-echo $would === false ? "would1" : "bad"; echo ":";
+echo $would === 0 ? "would1" : "bad"; echo ":";
 class EvalFlockWouldBlockBox {{
     public bool $value = true;
     public static bool $staticValue = true;
@@ -157,12 +162,12 @@ flock($h, LOCK_UN);
 $lock = "flock";
 $dynamicWould = true;
 echo $lock($h, LOCK_SH, $dynamicWould) ? "dynfnlock" : "bad"; echo ":";
-echo $dynamicWould === false ? "dynfn0" : "bad"; echo ":";
+echo $dynamicWould === 0 ? "dynfn0" : "bad"; echo ":";
 flock($h, LOCK_UN);
 $firstClassLock = flock(...);
 $firstClassWould = true;
 echo $firstClassLock($h, LOCK_EX, $firstClassWould) ? "fcclock" : "bad"; echo ":";
-echo $firstClassWould === false ? "fcc0" : "bad"; echo ":";
+echo $firstClassWould === 0 ? "fcc0" : "bad"; echo ":";
 flock($h, LOCK_UN);
 echo call_user_func("flock", $h, LOCK_SH) ? "calllock" : "bad"; echo ":";
 flock($h, LOCK_UN);

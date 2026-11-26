@@ -169,7 +169,7 @@ pub(in crate::interpreter) use user_wrapper_stat::*;
 pub(in crate::interpreter) use user_wrapper_streams::*;
 pub(in crate::interpreter) use direct_dispatch::eval_builtin_filesystem_call;
 pub(in crate::interpreter) use values_dispatch::eval_filesystem_values_result;
-pub(in crate::interpreter) use flock::{eval_builtin_flock, eval_flock_result};
+pub(in crate::interpreter) use flock::{eval_builtin_flock, eval_flock_result, eval_flock_would_block_value};
 pub(in crate::interpreter) use proc_open::eval_builtin_proc_open_call;
 pub(in crate::interpreter) use fsockopen::{
     eval_builtin_fsockopen_call, eval_fsockopen_with_error_result,
