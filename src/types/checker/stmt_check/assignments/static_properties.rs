@@ -987,3 +987,16 @@ fn refine_static_property_assignment_type(
         }
     }
 }
+
+impl Checker {
+    /// Gives an untyped static property array an element-bearing `array` contract when a run-time
+    /// callable may bind one of its elements by reference.
+    ///
+    /// php stores whatever a by-reference callee writes into the element (`1.5` stays `1.5` in a
+    /// list that held ints), so an inferred `int` list cannot be the property's storage: it is
+    /// widened to the boxed `array` shape, as for any nested write, before the call is lowered.
+    /// A property with a declared type is left alone.
+    pub(crate) fn promote_static_ref_element_root(&mut self, root: &Expr) -> Result<(), CompileError> {
+        promote_static_nested_write_root(self, root, root.span)
+    }
+}

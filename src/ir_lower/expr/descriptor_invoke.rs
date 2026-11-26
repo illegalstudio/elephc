@@ -713,7 +713,6 @@ fn emit_selection_write_back(
     ctx.builder.position_at_end(write);
     ctx.restore_initialized_slots(initial.clone());
     super::descriptor_native_selections::note_selection_cell_live(ctx, alias);
-    ref_place_args::guard_element_writeback(ctx, &write_back.place, alias, span);
     let assign = at(ExprKind::Assignment {
         target: Box::new(write_back.place.clone()),
         value: Box::new(at(ExprKind::Variable(alias.to_string()))),

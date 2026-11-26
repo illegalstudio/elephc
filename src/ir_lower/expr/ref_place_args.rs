@@ -453,7 +453,7 @@ pub(super) fn finish_ref_place_rewrite(
         let next = needs_guard
             .then(|| ctx.builder.create_named_block("ref.writeback.next", vec![]));
         if needs_guard {
-            guard_typed_writeback(ctx, &plan, span, true);
+            guard_typed_writeback(ctx, &plan, span);
         }
         let writeback = if needs_typed_local {
             let temp_value = ctx.load_local(&plan.temp, Some(span));
@@ -534,41 +534,20 @@ fn guard_typed_writeback(
     ctx: &mut LoweringContext<'_, '_>,
     plan: &RefPlacePlan,
     span: crate::span::Span,
-    weak_int: bool,
 ) {
     // Read the current cell without taking ownership: the collector and the write-back still
     // need the same reference storage.
     let loaded = ctx.load_local(&plan.temp, Some(span));
     // Integer properties need php-src's weak int acceptance, including the finite i64
     // range check: a numeric string or float outside [-2^63, 2^63) is rejected instead of
-    // being truncated into the reference cell. An element of an untyped array is not coerced
-    // by php at all (`weak_int` false): only the exact type is accepted, and anything else is
-    // refused loudly rather than stored converted.
-    let condition = if weak_int && matches!(
+    // being truncated into the reference cell.
+    let condition = if matches!(
         plan.temp_type.codegen_repr(),
         PhpType::Int | PhpType::Narrow(_)
     ) {
         let temp = Expr::new(ExprKind::Variable(plan.temp.clone()), span);
         let accepted = crate::types::param_binding::runtime_weak_int_param_acceptance(&temp);
         Some(lower_expr(ctx, &accepted).value)
-    } else if !weak_int && matches!(
-        plan.temp_type.codegen_repr(),
-        PhpType::Int | PhpType::Narrow(_) | PhpType::Float | PhpType::Bool | PhpType::Str
-    ) {
-        let exact = match plan.temp_type.codegen_repr() {
-            PhpType::Float => PhpTypePredicate::Float,
-            PhpType::Bool => PhpTypePredicate::Bool,
-            PhpType::Str => PhpTypePredicate::String,
-            _ => PhpTypePredicate::Int,
-        };
-        Some(ctx.emit_value(
-            Op::TypePredicate,
-            vec![loaded.value],
-            Some(Immediate::TypePredicate(exact)),
-            PhpType::Bool,
-            Op::TypePredicate.default_effects(),
-            Some(span),
-        ).value)
     } else {
         writeback_accepts_type(ctx, loaded.value, &plan.temp_type, span)
     };
@@ -1736,36 +1715,4 @@ mod tests {
         assert!(is_candidate_place_shape(&static_property));
         assert!(is_candidate_place_shape(&element));
     }
-}
-
-/// Rejects a value a run-time callable left in a selection cell when the typed array element it
-/// is about to be assigned back to would not hold it.
-///
-/// An element of a typed list (`[1, 2]` as a static property) cannot hold another type, so the
-/// write-back raises the same `Cannot assign ... to reference held by property ...` TypeError a
-/// direct by-reference call raises instead of coercing the value silently. Places whose
-/// container holds `mixed` elements, and every place that is not an element, need no guard.
-pub(super) fn guard_element_writeback(
-    ctx: &mut LoweringContext<'_, '_>,
-    place: &Expr,
-    temp: &str,
-    span: crate::span::Span,
-) {
-    let ExprKind::ArrayAccess { array, .. } = &place.kind else { return; };
-    let element = match super::array_cast_source::array_cast_source_type_for_ir(ctx, array).codegen_repr() {
-        PhpType::Array(element) => *element,
-        PhpType::AssocArray { value, .. } => *value,
-        _ => return,
-    };
-    if element.codegen_repr() == PhpType::Mixed { return; }
-    let plan = RefPlacePlan {
-        index: 0,
-        place: place.clone(),
-        temp: temp.to_string(),
-        temp_type: element,
-        promoted: false,
-        place_label: property_place_label(ctx, place),
-        snapshot: None,
-    };
-    guard_typed_writeback(ctx, &plan, span, false);
 }

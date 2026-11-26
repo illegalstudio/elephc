@@ -559,6 +559,8 @@ impl Checker {
                 self.is_addressable_ref_property(object, property, env)?;
                 Ok(())
             }
+            // An untyped static property list keeps whatever the callee writes into the element.
+            ExprKind::StaticPropertyAccess { .. } => self.promote_static_ref_element_root(receiver),
             _ => Ok(()),
         }
     }

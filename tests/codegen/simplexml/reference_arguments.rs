@@ -367,27 +367,35 @@ fn test_places_through_by_value_callables_read_like_php_with_a_clean_heap() {
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
-/// An element of a typed list static property bound by a run-time callable keeps an exact-type
-/// write and refuses any other type with the TypeError a direct by-reference call raises,
-/// instead of storing a coerced value. (php's untyped array would store it unchanged: the list
-/// storage cannot, so the refusal is loud.)
+/// An element of an untyped static property list (inferred as an int list) bound by a run-time
+/// callable keeps whatever the callee writes, as php does (`php -n`: `[1,7]`, `[1,"W"]`,
+/// `[1,1.5]`, `[1,[3]]`, `[1,9]`): the property's storage is widened because a run-time callee may
+/// write any type, instead of raising a TypeError or coercing the value. A declared `array`
+/// property behaves the same.
 #[test]
-fn test_typed_static_list_element_through_a_callable_refuses_a_foreign_type_loudly() {
+fn test_untyped_static_list_element_through_a_callable_stores_what_the_callee_writes() {
     let out = compile_and_run_with_heap_debug(r#"<?php
-class Box { public static $st = [1, 2]; }
+class Box { public static $st = [1, 2]; public static array $declared = [1, 2]; }
 function through(callable $f, mixed $x) {
     try { $f(Box::$st[1], $x); echo json_encode(Box::$st), "\n"; }
+    catch (TypeError $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+}
+function throughDeclared(callable $f, mixed $x) {
+    try { $f(Box::$declared[0], $x); echo json_encode(Box::$declared), "\n"; }
     catch (TypeError $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
 }
 $set = function (&$v, $x) { $v = $x; };
 through($set, 7);
 through($set, 'W');
 through($set, 1.5);
+through($set, [3]);
 through($set, 9);
+throughDeclared($set, 'D');
+throughDeclared($set, 2.5);
 "#);
     assert!(out.success, "{}", out.stderr);
-    let element = "reference held by property Box::$st element of type int";
-    assert_eq!(out.stdout, format!("[1,7]\nTypeError: Cannot assign string to {element}\nTypeError: Cannot assign float to {element}\n[1,9]\n"), "{}", out.stderr);
+    assert_eq!(out.stdout,
+        "[1,7]\n[1,\"W\"]\n[1,1.5]\n[1,[3]]\n[1,9]\n[\"D\",2]\n[2.5,2]\n", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
