@@ -887,3 +887,37 @@ echo rootedCaller([new RootedFoo()]);
         "the evaluated operands of the reordered call must be rooted before its guards"
     );
 }
+
+/// A positional call whose declared object parameter receives an object of a subclass the
+/// checker already knows is accepted emits no nominal guard, so it must not publish its operands
+/// in the unwind chain for one either: the synthesized `Acquire` pins of
+/// `coerce_operands_to_params` (span `0:0`) cost every such call a retain/release round trip per
+/// argument (about 170 instructions on a method call taking a typed receiver and a boxed literal).
+#[test]
+fn an_accepted_subclass_operand_is_not_pinned_for_a_guard_that_is_not_emitted() {
+    use crate::ir::Op;
+    let source = r#"<?php
+class PinBase {}
+class PinLeaf extends PinBase {}
+function pinTarget(PinBase $a, mixed $v): void {}
+function pinCaller(PinLeaf $leaf): void {
+    pinTarget($leaf, "12");
+}
+pinCaller(new PinLeaf());
+"#;
+    let module = super::lower_source_at(
+        source,
+        std::path::Path::new("main.php"),
+        std::path::Path::new("."),
+    );
+    let function = module.functions.iter().find(|f| f.name == "pinCaller").unwrap();
+    let synthesized_pins = function
+        .instructions
+        .iter()
+        .filter(|inst| inst.op == Op::Acquire && inst.span.map_or(true, |span| span.line == 0))
+        .count();
+    assert_eq!(
+        synthesized_pins, 0,
+        "no parameter guard is emitted for an accepted subclass operand, so nothing is pinned for one"
+    );
+}

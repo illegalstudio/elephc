@@ -1527,24 +1527,34 @@ fn value_is_boxed_literal_null(ctx: &LoweringContext<'_, '_>, value: crate::ir::
         })
 }
 
-/// Inserts the runtime class guard required by a declared object parameter.
+/// What `guard_nominal_object_param` emits for one operand: the class the runtime check names and
+/// whether the operand is a gradual (boxed) value whose box the guard narrows.
+struct NominalGuardPlan {
+    /// Class the emitted `NominalObject` check compares against.
+    target_name: String,
+    /// True when the operand is a boxed `Mixed`/union value rather than a statically typed object.
+    gradual_source: bool,
+}
+
+/// Decides whether a declared object parameter gets a runtime nominal guard for `value`.
 ///
-/// The checker only admits this path for by-value source declarations. Nullable target storage
-/// is boxed again after the object check so the callee still receives its declared union ABI.
-fn guard_nominal_object_param(
-    ctx: &mut LoweringContext<'_, '_>,
-    value: LoweredValue,
+/// Both the guard itself and `operand_needs_param_coercion` ask this one question, so an operand the
+/// guard lets through unchanged (an object whose class the checker already knows is accepted, a
+/// literal `null` for a nullable parameter) is never published in the unwind chain for a guard that
+/// will not be emitted.
+fn plan_nominal_object_guard(
+    ctx: &LoweringContext<'_, '_>,
+    value: crate::ir::ValueId,
     expected: &PhpType,
-    span: Option<crate::span::Span>,
-) -> LoweredValue {
-    let source_php_type = ctx.builder.value_php_type(value.value).clone();
+) -> Option<NominalGuardPlan> {
+    let source_php_type = ctx.builder.value_php_type(value).clone();
     let source_type = source_php_type.codegen_repr();
     // A literal `null` (a defaulted `?Throwable $previous = null`) is admitted by a nullable
     // object parameter by construction: no class check, and no box to carry one.
     if matches!(expected, PhpType::Union(members) if members.contains(&PhpType::Void))
-        && (source_php_type == PhpType::Void || value_is_boxed_literal_null(ctx, value.value))
+        && (source_php_type == PhpType::Void || value_is_boxed_literal_null(ctx, value))
     {
-        return value;
+        return None;
     }
     // A union naming several classes still has ONE that a value of this argument's own class
     // could be; see `nominal_object_boundary_target_for_source`. That target is resolved BEFORE
@@ -1573,13 +1583,27 @@ fn guard_nominal_object_param(
         || param_accepts_object_without_string_coercion(ctx, expected, &source_type)
         || (!gradual_source && instantiation_widening_already_admitted(ctx, expected, &source_type))
     {
-        return value;
+        return None;
     }
-    let Some(target_name) = crate::types::param_binding::nominal_object_boundary_target(expected)
-        .or(narrowed_target)
-    else {
+    let target_name = crate::types::param_binding::nominal_object_boundary_target(expected)
+        .or(narrowed_target)?;
+    Some(NominalGuardPlan { target_name, gradual_source })
+}
+
+/// Inserts the runtime class guard required by a declared object parameter.
+///
+/// The checker only admits this path for by-value source declarations. Nullable target storage
+/// is boxed again after the object check so the callee still receives its declared union ABI.
+fn guard_nominal_object_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    expected: &PhpType,
+    span: Option<crate::span::Span>,
+) -> LoweredValue {
+    let Some(plan) = plan_nominal_object_guard(ctx, value.value, expected) else {
         return value;
     };
+    let NominalGuardPlan { target_name, gradual_source } = plan;
     let target_data = ctx.intern_class_name(&target_name);
     let guarded_type = if gradual_source {
         expected.clone()
@@ -2484,12 +2508,11 @@ fn operand_needs_param_coercion(
     let operand_ty = ctx.builder.value_php_type(operands[index]).codegen_repr();
     let param_ty = declared_param_ty.codegen_repr();
     // The declared-parameter guards of the loop above can throw too: the nominal class check of
-    // an object parameter fed a gradual or other-class operand, the nullable-int check, and the
+    // an object parameter, exactly when `guard_nominal_object_param` will emit one (an operand of a
+    // class the checker already knows is accepted needs no protection), the nullable-int check, and the
     // nullable-string coercion of a gradual operand.
     if declared
-        && ((crate::types::param_binding::nominal_object_boundary_target(declared_param_ty)
-            .is_some()
-            && operand_ty != param_ty)
+        && (plan_nominal_object_guard(ctx, operands[index], declared_param_ty).is_some()
             || crate::types::param_binding::nullable_int_requires_runtime_param_guard(
                 declared_param_ty,
                 &operand_ty,
