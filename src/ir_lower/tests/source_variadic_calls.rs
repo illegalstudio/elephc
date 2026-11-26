@@ -25,8 +25,13 @@ selectedVariadicCall(new SelectedVariadicTarget());
 "#, std::path::Path::new("main.php"), std::path::Path::new("."),
         crate::codegen::platform::Target::parse(target).unwrap());
     let function = module.functions.iter().find(|function| function.name == "selectedVariadicCall").unwrap();
+    // A program that loads no code at run time selects the class by id through one switch; the
+    // name-based class read remains the selection when classes can appear at run time.
     assert!(function.instructions.iter().any(|inst| inst.op == Op::RuntimeCall
-        && inst.immediate == Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(RuntimeFnId::GetClass)))),
+        && inst.immediate == Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(RuntimeFnId::GetClass))))
+        || (function.instructions.iter().any(|inst| inst.op == Op::ObjectClassId)
+            && function.blocks.iter().any(|block| matches!(block.terminator,
+                Some(crate::ir::Terminator::Switch { .. })))),
         "{target}: select an exact runtime class before binding the arguments");
     let selected = function.instructions.iter().find(|inst| inst.op == Op::MethodCall
         && function.value(inst.operands[0]).unwrap().php_type == PhpType::Object("SelectedVariadicTarget".into()))

@@ -91,6 +91,30 @@ pub(super) fn lower(
     // slots once it is parked.
     let mut hash_cell: Option<(String, crate::ir::LocalSlotId, BlockId)> = None;
     let mut hash_cell_state = None;
+    // With class ids the classes that write their dynamic property hash are told apart by ONE
+    // switch on the id (a case, a block and no compare per class); the shared tails below pick up
+    // from its default.
+    let before_switch = ctx.initialized_slots_snapshot();
+    let mut arms: std::collections::HashMap<String, BlockId> = Default::default();
+    let mut after_switch = None;
+    if let Some(class_id) = class_id {
+        let cases: Vec<crate::ir::SwitchCase> = classes.iter()
+            .filter(|(_, kind)| flavor_of(*kind).is_none())
+            .map(|(class, _)| {
+                let target = ctx.builder.create_named_block("property.index.special", vec![]);
+                arms.insert(class.clone(), target);
+                crate::ir::SwitchCase {
+                    value: ctx.classes.get(class.trim_start_matches('\\')).map_or(0, |info| info.class_id) as i64,
+                    target, args: vec![] }
+            }).collect();
+        if !cases.is_empty() {
+            let after = ctx.builder.create_named_block("property.index.next", vec![]);
+            ctx.builder.terminate(Terminator::Switch { scrutinee: class_id.value, cases,
+                default: after, default_args: vec![] });
+            ctx.builder.position_at_end(after);
+            after_switch = Some(after);
+        }
+    }
     for (class, kind) in classes {
         let flavor = flavor_of(kind);
         if let (Some(flavor), true) = (flavor, class_id.is_some()) {
@@ -98,28 +122,26 @@ pub(super) fn lower(
             members[flavor].push(ctx.classes.get(class.trim_start_matches('\\')).map_or(0, |info| info.class_id) as i64);
             continue;
         }
-        let matched = ctx.builder.create_named_block("property.index.special", vec![]);
-        let next = ctx.builder.create_named_block("property.index.next", vec![]);
-        let condition = if let Some(class_id) = class_id {
-            let wanted = ctx.classes.get(class.trim_start_matches('\\')).map_or(0, |info| info.class_id) as i64;
-            let wanted = ctx.emit_value(Op::ConstI64, vec![], Some(Immediate::I64(wanted)), PhpType::Int,
-                Op::ConstI64.default_effects(), Some(span));
-            ctx.emit_value(Op::ICmp, vec![class_id.value, wanted.value],
-                Some(Immediate::CmpPredicate(crate::ir::CmpPredicate::Eq)), PhpType::Bool,
-                Op::ICmp.default_effects(), Some(span))
-        } else {
+        let by_switch = arms.get(&class).copied();
+        let matched = by_switch.unwrap_or_else(|| ctx.builder.create_named_block("property.index.special", vec![]));
+        let next = match (by_switch, after_switch) {
+            (Some(_), Some(after)) => after,
+            _ => ctx.builder.create_named_block("property.index.next", vec![]),
+        };
+        let before = ctx.initialized_slots_snapshot();
+        if by_switch.is_none() {
             let current = ctx.load_local(&name, Some(span));
             ctx.builder.set_value_ownership(current.value, Ownership::Borrowed);
             let data = ctx.intern_string(class.trim_start_matches('\\'));
             let expected = ctx.emit_value(Op::ConstStr, vec![], Some(Immediate::Data(data)), PhpType::Str,
                 Op::ConstStr.default_effects(), Some(span));
-            ctx.emit_value(Op::StrictEq, vec![current.value, expected.value], None,
-                PhpType::Bool, Op::StrictEq.default_effects(), Some(span))
-        };
-        let before = ctx.initialized_slots_snapshot();
-        ctx.builder.terminate(Terminator::CondBr { cond: condition.value,
-            then_target: matched, then_args: vec![], else_target: next, else_args: vec![] });
+            let condition = ctx.emit_value(Op::StrictEq, vec![current.value, expected.value], None,
+                PhpType::Bool, Op::StrictEq.default_effects(), Some(span));
+            ctx.builder.terminate(Terminator::CondBr { cond: condition.value,
+                then_target: matched, then_args: vec![], else_target: next, else_args: vec![] });
+        }
         ctx.builder.position_at_end(matched);
+        if by_switch.is_some() { ctx.restore_initialized_slots(before_switch.clone()); }
         if let Some(flavor) = flavor {
             let tail = *tails[flavor].get_or_insert_with(||
                 ctx.builder.create_named_block("property.index.shared", vec![]));
