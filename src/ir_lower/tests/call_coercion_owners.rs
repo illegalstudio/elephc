@@ -921,3 +921,48 @@ pinCaller(new PinLeaf());
         "no parameter guard is emitted for an accepted subclass operand, so nothing is pinned for one"
     );
 }
+
+/// An argument followed only by literals is not pinned for the evaluation of the later ones.
+///
+/// Evaluating a literal runs no code and cannot free the earlier operand, so the evaluation pin (a
+/// retain, a slot store, a push, a pop and a release) protected nothing. An argument followed by a
+/// call keeps its pin, because that call can run arbitrary PHP code.
+#[test]
+fn an_argument_followed_only_by_literals_has_no_evaluation_pin() {
+    use crate::ir::{Immediate, Op};
+    let source = r#"<?php
+class LitBase {}
+class LitLeaf extends LitBase {}
+function litTarget(LitBase $a, mixed $v): void {}
+function litOther(): int { return 1; }
+function litPlain(): void {
+    $leaf = new LitLeaf();
+    litTarget($leaf, "12");
+}
+function litCall(): void {
+    $leaf = new LitLeaf();
+    litTarget2($leaf, litOther());
+}
+function litTarget2(LitBase $a, int $v): void {}
+litPlain();
+litCall();
+"#;
+    let module = super::lower_source_at(
+        source,
+        std::path::Path::new("main.php"),
+        std::path::Path::new("."),
+    );
+    let pins = |name: &str| {
+        module
+            .functions
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap()
+            .instructions
+            .iter()
+            .filter(|inst| inst.op == Op::Acquire && inst.immediate == Some(Immediate::Bool(true)))
+            .count()
+    };
+    assert_eq!(pins("litPlain"), 0, "a literal after the argument cannot free it");
+    assert!(pins("litCall") >= 1, "a call after the argument can free it, so it stays pinned");
+}

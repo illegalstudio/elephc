@@ -441,7 +441,9 @@ fn emit_coercion_arms(
                 require_numeric_string,
                 fallback,
             } => {
+                let mut checked_string_int = false;
                 if *target == PhpType::Int && matches!(*tag, STRING_TAG | FLOAT_TAG) {
+                    checked_string_int = *tag == STRING_TAG;
                     // A union that narrows to `int` owes the same PHP 8.5 diagnostics a plain
                     // `int` property owes: a lossy value is deprecated, and one the int range
                     // cannot hold moves on to the union's next member instead.
@@ -472,7 +474,7 @@ fn emit_coercion_arms(
                     }
                     ctx.emitter.label(&coerce_label);
                 }
-                emit_coerced_property_value(ctx, host, slot, target)?;
+                emit_coerced_property_value_from(ctx, host, slot, target, checked_string_int)?;
                 abi::emit_jump(ctx.emitter, done_label);
             }
             _ => unreachable!("only value-producing arms are emitted here"),
@@ -833,6 +835,28 @@ fn emit_float_string_precision_deprecation(ctx: &mut FunctionContext<'_>) {
     runtime_class_messages::emit_static_diagnostic(ctx, "\" to int loses precision\n", true);
 }
 
+/// Branches to `slow_label` when the integer in the result register is outside `+-(2^53 - 1)`.
+fn emit_branch_if_int_beyond_exact_double_bound(ctx: &mut FunctionContext<'_>, slow_label: &str) {
+    let value = abi::int_result_reg(ctx.emitter);
+    let bound = abi::symbol_scratch_reg(ctx.emitter);
+    let shifted = abi::secondary_scratch_reg(ctx.emitter);
+    abi::emit_load_int_immediate(ctx.emitter, bound, EXACT_DOUBLE_INT_BOUND);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("add {}, {}, {}", shifted, value, bound)); // bias the value so the window is [0, 2^54 - 2]
+            ctx.emitter.instruction(&format!("lsl {}, {}, #1", bound, bound)); // the unsigned width of the window
+            ctx.emitter.instruction(&format!("cmp {}, {}", shifted, bound)); // compare the biased value against the window
+            ctx.emitter.instruction(&format!("b.hi {}", slow_label)); // outside +-(2^53 - 1): keep the exact string cast
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("lea {}, [{} + {}]", shifted, value, bound)); // bias the value so the window is [0, 2^54 - 2]
+            ctx.emitter.instruction(&format!("shl {}, 1", bound)); // the unsigned width of the window
+            ctx.emitter.instruction(&format!("cmp {}, {}", shifted, bound)); // compare the biased value against the window
+            ctx.emitter.instruction(&format!("ja {}", slow_label)); // outside +-(2^53 - 1): keep the exact string cast
+        }
+    }
+}
+
 /// Materializes the declared member PHP coerces this source to, in the slot's own storage.
 ///
 /// A Mixed-shaped slot receives a fresh box that owns the coerced value; inline nullable-int
@@ -844,6 +868,34 @@ fn emit_coerced_property_value(
     slot: &PropertySlot,
     target: &PhpType,
 ) -> Result<()> {
+    emit_coerced_property_value_from(ctx, host, slot, target, false)
+}
+
+/// Largest magnitude below which an integer survives the round trip through the double the numeric-string
+/// diagnostics parse: `2^53 - 1`. `2^53` itself is excluded because `2^53 + 1` rounds to it.
+const EXACT_DOUBLE_INT_BOUND: i64 = (1 << 53) - 1;
+
+/// [`emit_coerced_property_value`], optionally reusing the integer the diagnostics already computed.
+///
+/// With `checked_string_int` the integer-result register holds the value the numeric-string
+/// diagnostics (`emit_string_result_into_int_or_jump`) converted and range-checked. Casting the box
+/// again parsed the string a second time (`__rt_str_to_int`: `__rt_php_num_scan`, `strtoll` and
+/// `strtod`, about 600 instructions on `"12"`). Within `+-2^53` the double carries the exact value
+/// `strtoll` would return, so it is stored as it is; a larger magnitude keeps the exact cast.
+fn emit_coerced_property_value_from(
+    ctx: &mut FunctionContext<'_>,
+    host: ArmHost<'_>,
+    slot: &PropertySlot,
+    target: &PhpType,
+    checked_string_int: bool,
+) -> Result<()> {
+    let merge_label = ctx.next_label("typed_prop_checked_int_merge");
+    if checked_string_int && *target == PhpType::Int {
+        let slow_label = ctx.next_label("typed_prop_checked_int_cast");
+        emit_branch_if_int_beyond_exact_double_bound(ctx, &slow_label);
+        abi::emit_jump(ctx.emitter, &merge_label);
+        ctx.emitter.label(&slow_label);
+    }
     host.load_box(ctx)?;
     match target {
         PhpType::Int => abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int"),
@@ -859,6 +911,7 @@ fn emit_coerced_property_value(
             )))
         }
     }
+    ctx.emitter.label(&merge_label);
     if slot.php_type.codegen_repr() == PhpType::TaggedScalar {
         crate::codegen::sentinels::emit_tagged_scalar_from_int_result(ctx.emitter);
         return host.release_source(ctx, slot);

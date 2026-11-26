@@ -161,6 +161,7 @@ mod callable_param_interface_receivers;
 mod outlined_method_calls;
 mod deepclone_shapes;
 mod dynamic_write_tail;
+mod numeric_string_int_property;
 mod destructors;
 mod destructor_unwind_calls;
 mod review_classes_closures;

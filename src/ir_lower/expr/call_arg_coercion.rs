@@ -649,6 +649,25 @@ fn root_reference_value_view(
     let _protected_view = root_evaluated_call_argument(ctx, lowered, span);
 }
 
+/// Returns whether evaluating `args` cannot run PHP code or release anything: every one is a literal.
+///
+/// An earlier argument is pinned in the unwind chain only so that evaluating a LATER argument cannot
+/// free it or leave it unreachable when that evaluation throws. Literals evaluate to constants, so a
+/// call such as `$o->set($o, "a", "12")` has nothing between its operands that could do either, and
+/// the pin (a retain, a slot store, a push, a pop and a release per argument) protected nothing.
+fn arguments_run_no_code(args: &[Expr]) -> bool {
+    args.iter().all(|arg| {
+        matches!(
+            arg.kind,
+            ExprKind::StringLiteral(_)
+                | ExprKind::IntLiteral(_)
+                | ExprKind::FloatLiteral(_)
+                | ExprKind::BoolLiteral(_)
+                | ExprKind::Null
+        )
+    })
+}
+
 /// Protects an incidental value view of an earlier reference place without replacing the place.
 ///
 /// A local whose final frame storage widens to `Mixed` can make its narrower `LoadLocal<Str>`
@@ -3095,7 +3114,7 @@ pub(super) fn lower_args_with_signature_options_for_capture(
                     } else { prepare_captured_output_argument(ctx, arg, ty) });
                 let value = lower_arg_with_signature_options(ctx, sig, index, arg, capture_values);
                 if let Some((name, ty)) = previous { ctx.set_local_logical_type(&name, ty); }
-                if !capture_values && index + 1 < args.len() {
+                if !capture_values && index + 1 < args.len() && !arguments_run_no_code(&args[index + 1..]) {
                     root_prior_argument_preserving_reference_place(
                         ctx, sig, index, arg, value,
                     )
@@ -3120,7 +3139,9 @@ pub(super) fn lower_args_with_signature_options_for_capture(
             let deferred_default = !trim_trailing_defaults
                 && sig.defaults.iter().take(regular_param_count).skip(fixed_arg_count)
                     .flatten().any(crate::types::deferred_defaults::contains_deferred_error);
-            if !capture_values && (index + 1 < args.len() || deferred_default) {
+            if !capture_values
+                && ((index + 1 < args.len() && !arguments_run_no_code(&args[index + 1..])) || deferred_default)
+            {
                 root_prior_argument_preserving_reference_place(
                     ctx, sig, index, arg, value,
                 )
