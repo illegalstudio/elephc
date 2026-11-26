@@ -642,6 +642,10 @@ pub(super) fn lower_backend_gap_builtin_shape(
                 ctx.builtin_call_type_at(expr.span),
                 Some(PhpType::AssocArray { .. })
             )
+            // php reads an object row through `__isset()`/`__get()` too; the native reader only sees
+            // declared properties, so a program with such a class takes the generic helper.
+            || (array_column_rows_may_be_objects(&materialized_expr_type_for_merge(ctx, &args[0]))
+                && ctx.classes.values().any(|class| !class.is_internal && class.methods.contains_key("__isset")))
             || materialized_expr_type_for_merge(ctx, &args[1]).codegen_repr() != PhpType::Str
             || !native_array_column_reads_rows(&materialized_expr_type_for_merge(ctx, &args[0])))
     {
@@ -1379,6 +1383,17 @@ fn count_receiver_can_nest(receiver: &PhpType) -> bool {
             | PhpType::Iterable
             | PhpType::Object(_)
     )
+}
+
+/// Returns whether the rows of an `array_column()` operand can be objects: a gradual row type can
+/// hold anything, while a hash of known row shapes cannot.
+fn array_column_rows_may_be_objects(array_ty: &PhpType) -> bool {
+    let row = match array_ty.codegen_repr() {
+        PhpType::Array(row) => row,
+        PhpType::AssocArray { value, .. } => value,
+        _ => return true,
+    };
+    !matches!(row.codegen_repr(), PhpType::AssocArray { .. } | PhpType::Array(_))
 }
 
 /// Returns whether the native `array_column()` reader walks rows of this collection type.

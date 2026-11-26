@@ -590,16 +590,33 @@ function __elephc_array_column_indexed(array $array, $column_key, $index_key): a
     $result = [];
     $next = 0;
     foreach ($array as $row) {
-        $row = (array) $row;
+        // php reads an array row by key and an object row through its public properties and its
+        // `__isset()`/`__get()` pair; any other row is skipped, except that a null column answers
+        // the row itself, whatever it is.
+        $isObject = is_object($row);
+        $vars = $isObject ? get_object_vars($row) : (is_array($row) ? $row : []);
         if (null === $column_key) {
             $value = $row;
-        } elseif (array_key_exists($column_key, $row)) {
-            $value = $row[$column_key];
+        } elseif (!$isObject && !is_array($row)) {
+            continue;
+        } elseif (array_key_exists($column_key, $vars)) {
+            $value = $vars[$column_key];
+        } elseif ($isObject && method_exists($row, '__isset') && $row->__isset($column_key)) {
+            $value = $row->$column_key;
         } else {
             continue;
         }
-        if (null !== $index_key && array_key_exists($index_key, $row)) {
-            $key = $row[$index_key];
+        $hasIndex = false;
+        if (null !== $index_key) {
+            if (array_key_exists($index_key, $vars)) {
+                $key = $vars[$index_key];
+                $hasIndex = true;
+            } elseif ($isObject && method_exists($row, '__isset') && $row->__isset($index_key)) {
+                $key = $row->$index_key;
+                $hasIndex = true;
+            }
+        }
+        if ($hasIndex) {
             if (is_int($key) && $key >= $next) {
                 $next = $key + 1;
             }
