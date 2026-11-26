@@ -195,9 +195,11 @@ echo $error->getMessage();
             let initialize = constructor.instructions.iter().find(|inst| {
                 inst.immediate == Some(Immediate::RuntimeCall(RuntimeCallTarget::ThrowableInitialize))
             }).expect("constructor must initialize the receiver's concrete layout");
-            assert_eq!(initialize.operands.len(), 4, "{name}");
+            // The fifth operand is the hidden "message given" flag the call planners set
+            // (`throwable_layout::MESSAGE_GIVEN_PARAM`): zero only for a call with no argument.
+            assert_eq!(initialize.operands.len(), 5, "{name}");
             let expected = [IrType::Heap(IrHeapKind::Object), IrType::Str, IrType::I64,
-                IrType::Heap(IrHeapKind::Mixed)];
+                IrType::Heap(IrHeapKind::Mixed), IrType::I64];
             for (operand, expected) in initialize.operands.iter().zip(expected) {
                 assert_eq!(constructor.value(*operand).unwrap().ir_type, expected, "{name}: {owner}");
             }
