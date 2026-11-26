@@ -30,13 +30,42 @@ fn place_output_params(name: &Name, arg_count: usize) -> Option<Vec<(usize, PhpT
     })
 }
 
+/// Returns whether a variable of static type `local` can take a by-reference output of type
+/// `output` in its own storage: an integer output fits an int, bool, tagged or gradual variable,
+/// a string output a string or gradual one. Any other type is retyped by php's assignment.
+fn output_storage_accepts(output: &PhpType, local: &PhpType) -> bool {
+    match output {
+        PhpType::Int => matches!(
+            local.codegen_repr(),
+            PhpType::Int | PhpType::Bool | PhpType::TaggedScalar | PhpType::Mixed
+        ),
+        PhpType::Str => matches!(local.codegen_repr(), PhpType::Str | PhpType::Mixed),
+        _ => true,
+    }
+}
+
+/// Returns whether an output argument is written through a hidden local and assigned afterwards:
+/// a property, static property or element always is, and a plain variable is when its static
+/// type cannot hold the output (`$g = 'str'; flock($h, LOCK_SH, $g);` leaves php's `$g` as
+/// `int(0)`, while the backend writes a variable only through its own storage).
+fn is_output_place(ctx: &LoweringContext<'_, '_>, arg: &Expr, output: &PhpType) -> bool {
+    match arg.kind {
+        ExprKind::PropertyAccess { .. }
+        | ExprKind::StaticPropertyAccess { .. }
+        | ExprKind::ArrayAccess { .. } => true,
+        ExprKind::Variable(_) => ref_place_args::static_place_type(ctx, arg)
+            .is_some_and(|local| !output_storage_accepts(output, &local)),
+        _ => false,
+    }
+}
+
 /// Lowers a builtin whose scalar by-reference outputs (`flock()`'s `$would_block`, a socket
 /// connect's `$error_code`/`$error_message`, `stream_socket_accept()`'s `$peer_name`, ...) are
 /// places rather than variables (`@pfsockopen($host, -1, $this->errno, $this->errstr, $t)` in
-/// Monolog's `SocketHandler`, `flock($h, LOCK_EX | LOCK_NB, $this->wouldBlock)`): the builtin
-/// writes its outputs into local slots only, so each place gets a hidden local for the call and
-/// is assigned from it afterwards, as php's reference would leave it. Returns `None` for any
-/// other call.
+/// Monolog's `SocketHandler`, `flock($h, LOCK_EX | LOCK_NB, $this->wouldBlock)`) or variables
+/// of a type that cannot hold the output: the builtin writes its outputs into local slots only,
+/// so each place gets a hidden local for the call and is assigned from it afterwards, as php's
+/// reference would leave it. Returns `None` for any other call.
 fn lower_call_with_place_outputs(
     ctx: &mut LoweringContext<'_, '_>,
     name: &Name,
@@ -47,21 +76,13 @@ fn lower_call_with_place_outputs(
     if args.iter().any(super::is_spread_arg) {
         return None;
     }
-    let is_place = |arg: &Expr| {
-        matches!(
-            arg.kind,
-            ExprKind::PropertyAccess { .. }
-                | ExprKind::StaticPropertyAccess { .. }
-                | ExprKind::ArrayAccess { .. }
-        )
-    };
-    if !outputs.iter().any(|(index, _)| args.get(*index).is_some_and(is_place)) {
+    if !outputs.iter().any(|(index, ty)| args.get(*index).is_some_and(|arg| is_output_place(ctx, arg, ty))) {
         return None;
     }
     let mut call_args = args.to_vec();
     let mut write_backs = Vec::new();
     for (index, ty) in outputs {
-        let Some(place) = args.get(index).filter(|arg| is_place(arg)) else {
+        let Some(place) = args.get(index).filter(|arg| is_output_place(ctx, arg, &ty)) else {
             continue;
         };
         let initial = match ty {
@@ -109,6 +130,7 @@ fn lower_call_with_place_outputs(
                     value: temp,
                 },
             },
+            ExprKind::Variable(name) => StmtKind::Assign { name, value: temp },
             _ => continue,
         };
         crate::ir_lower::stmt::lower_stmt(ctx, &Stmt::new(store, expr.span));

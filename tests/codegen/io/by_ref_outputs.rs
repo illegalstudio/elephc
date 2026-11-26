@@ -132,3 +132,37 @@ class S { public $a; public $b; public static $c; public array $arr = [];
     );
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// A variable whose static type cannot hold the output is retyped by the call, as php's
+/// reference leaves it (`$s = "str"; flock($h, LOCK_EX | LOCK_NB, $s)` makes `$s` `int(1)`): a
+/// string, array, float, null, object, by-reference parameter and int local (php -n output).
+#[test]
+fn test_flock_would_block_retypes_a_variable_of_another_type() {
+    assert_flock_program(
+        r#"
+$s = "str";
+var_dump(flock($probe, LOCK_EX | LOCK_NB, $s));
+var_dump($s);
+$a = [1, 2];
+flock($probe, LOCK_EX | LOCK_NB, $a);
+var_dump($a);
+$f = 1.5;
+flock($probe, LOCK_EX | LOCK_NB, $f);
+var_dump($f);
+$n = null;
+flock($probe, LOCK_EX | LOCK_NB, $n);
+var_dump($n);
+$o = new stdClass;
+flock($probe, LOCK_EX | LOCK_NB, $o);
+var_dump($o);
+function retype(&$r, $probe) { flock($probe, LOCK_EX | LOCK_NB, $r); }
+$param = "p";
+retype($param, $probe);
+var_dump($param);
+$i = 7;
+flock($probe, LOCK_EX | LOCK_NB, $i);
+var_dump($i);
+"#,
+        "bool(false)\nint(1)\nint(1)\nint(1)\nint(1)\nint(1)\nint(1)\nint(1)\n",
+    );
+}
