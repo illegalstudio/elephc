@@ -102,6 +102,22 @@ function hooks(callable $bump) {
 }
 hooks(static function (&$v) { $v = 9; });
 
+// The same hooked and readonly properties named at run time are rejected when bound.
+final class Frozen { public function __construct(public readonly int $fixed = 4, public int $free = 5, public $note = "n") {} }
+function dynamicNames(callable $bump) {
+    $h = new Hooked;
+    $f = new Frozen;
+    foreach (['virt', 'getOnly', 'backed', 'plain'] as $name) {
+        try { $bump($h->$name); echo $name, '=', $h->$name, "\n"; }
+        catch (Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+    }
+    foreach (['fixed', 'free'] as $name) {
+        try { $bump($f->$name); echo $name, '=', $f->$name, "\n"; }
+        catch (Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+    }
+}
+dynamicNames(static function (&$v) { $v = 9; });
+
 // What a callee wrote through a bound property or element before it threw is kept, as php's
 // shared reference keeps it; the exception still propagates.
 final class Thrown { public $p = 'x'; public int $n = 1; public static $s = 5; public $items = [[1, 2]]; public ?int $maybe = null; }

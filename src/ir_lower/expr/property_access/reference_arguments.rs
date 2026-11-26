@@ -149,6 +149,9 @@ fn copy_in_place(ctx: &mut LoweringContext<'_, '_>, place: &Expr, alias: &str, f
             lower_expr(ctx, &Expr::new(ExprKind::Throw(Box::new(error)), place.span));
         }
     }
+    if let ExprKind::DynamicPropertyAccess { object, property } = &place.kind {
+        reject_dynamic_rejected_property(ctx, object, property, place.span);
+    }
     // `@` rather than `??`: the null-coalescing read answers the default for a dynamic property
     // of a statically known stdClass, and by-reference binding must not warn on a missing one.
     let read = Expr::new(ExprKind::ErrorSuppress(Box::new(place.clone())), place.span);
@@ -201,4 +204,73 @@ fn lower_name(ctx: &mut LoweringContext<'_, '_>, property: &Expr) -> LoweredValu
 pub(super) fn marker(ctx: &mut LoweringContext<'_, '_>, alias: &str, value: LoweredValue, span: Span) -> LoweredValue {
     store_value_into_temp(ctx, alias, PhpType::Mixed, value, span);
     lower_invoker_ref_variadic_arg_marker(ctx, alias, span)
+}
+
+/// Throws php's Error when a property named at run time (`$h->$name`) is hooked or readonly and
+/// is bound by reference, using a data table of the names the receiver's class (or a subclass)
+/// declares with their declaring class.
+///
+/// A receiver whose class is not statically known has no table to consult and binds as before.
+fn reject_dynamic_rejected_property(
+    ctx: &mut LoweringContext<'_, '_>, object: &Expr, name: &Expr, span: crate::span::Span,
+) {
+    let Some(class) = instance_object_class_for_ir(ctx, object) else { return; };
+    let class = class.trim_start_matches('\\').to_string();
+    let mut hooked: std::collections::BTreeMap<String, String> = Default::default();
+    let mut readonly: std::collections::BTreeMap<String, String> = Default::default();
+    for (key, info) in ctx.classes.iter() {
+        // The receiver may be any subclass: walk the parent chain up to the receiver's class.
+        let mut reaches = key.trim_start_matches('\\').eq_ignore_ascii_case(&class);
+        let mut parent = info.parent.clone();
+        while let (false, Some(name)) = (reaches, parent) {
+            reaches = name.trim_start_matches('\\').eq_ignore_ascii_case(&class);
+            parent = ctx.classes.get(name.as_str()).and_then(|next| next.parent.clone());
+        }
+        if !reaches { continue; }
+        let declaring = |property: &String| info.property_declaring_classes.get(property).cloned()
+            .unwrap_or_else(|| key.to_string());
+        for property in info.property_hooks.iter().filter(|(_, hooks)| hooks.any()).map(|(property, _)| property) {
+            hooked.entry(property.clone()).or_insert_with(|| declaring(property));
+        }
+        for property in &info.readonly_properties {
+            readonly.entry(property.clone()).or_insert_with(|| declaring(property));
+        }
+    }
+    for (table, prefix, suffix) in [
+        (hooked, "Indirect modification of ", " is not allowed"),
+        (readonly, "Cannot indirectly modify readonly property ", ""),
+    ] {
+        if table.is_empty() { continue; }
+        let at = |kind| Expr::new(kind, span);
+        let literal = |text: &str| at(ExprKind::StringLiteral(text.to_string()));
+        let entries = || at(ExprKind::ArrayLiteralAssoc(table.iter()
+            .map(|(property, owner)| (literal(property), literal(owner))).collect()));
+        let lookup = || at(ExprKind::ArrayAccess { array: Box::new(entries()), index: Box::new(name.clone()) });
+        // The names are tested against one string literal (`|a|b|`), which has no heap table to
+        // retire on the by-reference edge of every call; the owner table is built only once a
+        // name is known to be rejected, on the throwing path.
+        let names = format!("|{}|", table.keys().cloned().collect::<Vec<_>>().join("|"));
+        let needle = {
+            let bar = || literal("|");
+            let joined = at(ExprKind::BinaryOp { left: Box::new(bar()), op: crate::parser::ast::BinOp::Concat, right: Box::new(name.clone()) });
+            at(ExprKind::BinaryOp { left: Box::new(joined), op: crate::parser::ast::BinOp::Concat, right: Box::new(bar()) })
+        };
+        let found = at(ExprKind::FunctionCall {
+            name: crate::names::Name::unqualified("str_contains"), args: vec![literal(&names), needle] });
+        let concat = |left: Expr, right: Expr| at(ExprKind::BinaryOp {
+            left: Box::new(left), op: crate::parser::ast::BinOp::Concat, right: Box::new(right) });
+        let message = concat(concat(concat(literal(prefix), lookup()), concat(literal("::$"), name.clone())),
+            literal(suffix));
+        // A plain branch whose rejecting arm throws through the shared access-violation helper,
+        // which restores the lowering state of the exits it leaves: the accepted edge continues
+        // with exactly the state it had.
+        let rejected = lower_expr(ctx, &found);
+        let reject = ctx.builder.create_named_block("property.bind.rejected", Vec::new());
+        let accept = ctx.builder.create_named_block("property.bind.accepted", Vec::new());
+        ctx.builder.terminate(Terminator::CondBr { cond: rejected.value,
+            then_target: reject, then_args: Vec::new(), else_target: accept, else_args: Vec::new() });
+        ctx.builder.position_at_end(reject);
+        crate::ir_lower::stmt::lower_throw_access_error_message(ctx, &message, span);
+        ctx.builder.position_at_end(accept);
+    }
 }
