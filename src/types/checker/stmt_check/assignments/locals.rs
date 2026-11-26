@@ -550,6 +550,14 @@ pub(super) fn check_ref_assign(
         .non_builtin_ref_aliased_locals
         .insert(target.to_string());
     checker.ref_assign_aliased_locals.insert(target.to_string());
+    {
+        let key = (checker.current_loop_storage_scope.clone(), target.to_string());
+        if matches!(source.kind, ExprKind::Variable(_)) {
+            checker.non_variable_ref_targets.remove(&key);
+        } else {
+            checker.non_variable_ref_targets.insert(key);
+        }
+    }
     checker.ref_bound_locals.insert(target.to_string());
     // A `=&` cell is not the boxed capture cell, so this name loses the widening exemption
     // even if a by-reference capture had granted it earlier in the body.
@@ -573,6 +581,22 @@ pub(super) fn check_ref_assign(
             checker.record_operation_exception_flow(source, env);
             let known_class = crate::types::checker::single_object_class_name(&object_ty)
                 .filter(|_| !receiver_is_untyped_parameter(checker, object));
+            let typed_slot = known_class.as_ref().is_some_and(|class| {
+                checker.classes.get(class).is_some_and(|info| {
+                    info.visible_property_is_declared(property)
+                        && info.properties.iter().any(|(name, declared)| {
+                            name == property
+                                && (matches!(declared.codegen_repr(), PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::Array(_) | PhpType::AssocArray { .. })
+                                    || matches!(declared, PhpType::Union(members) if members.iter().all(|member| matches!(member.codegen_repr(), PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::Void))))
+                        })
+                })
+            });
+            let typed_key = (checker.current_loop_storage_scope.clone(), target.to_string());
+            if typed_slot {
+                checker.typed_property_ref_locals.insert(typed_key);
+            } else {
+                checker.typed_property_ref_locals.remove(&typed_key);
+            }
             let target_ty = if let Some(class) = known_class {
                 checker
                     .reference_property_promotions
@@ -594,7 +618,23 @@ pub(super) fn check_ref_assign(
             check_ref_assign_dynamic_property(checker, target, object, property, span, env)
         }
         // `$n = &static::$names` (psysh's `ConsoleTput`): the local borrows the static's storage.
-        ExprKind::StaticPropertyAccess { .. } => {
+        ExprKind::StaticPropertyAccess { receiver, property } => {
+            let typed_key = (checker.current_loop_storage_scope.clone(), target.to_string());
+            let typed_slot = checker.static_receiver_class_name(receiver).is_some_and(|class| {
+                checker.classes.get(&class).is_some_and(|info| {
+                    info.declared_static_properties.contains(property)
+                        && info.static_properties.iter().any(|(name, declared)| {
+                            name == property
+                                && (matches!(declared.codegen_repr(), PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::Array(_) | PhpType::AssocArray { .. })
+                                    || matches!(declared, PhpType::Union(members) if members.iter().all(|member| matches!(member.codegen_repr(), PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::Void))))
+                        })
+                })
+            });
+            if typed_slot {
+                checker.typed_property_ref_locals.insert(typed_key);
+            } else {
+                checker.typed_property_ref_locals.remove(&typed_key);
+            }
             let target_ty = checker.infer_type(source, env)?;
             target_has_boxed_ref_provenance = target_ty.codegen_repr() == PhpType::Mixed;
             env.insert(target.to_string(), target_ty);
@@ -1774,6 +1814,27 @@ fn merge_local_assignment_type(
     checker
         .binding_decision_warnings
         .remove(&(span, name.to_string()));
+    // A store through a reference a declared scalar/array property holds must be judged by php's
+    // typed-reference rule at run time (`Cannot assign X to reference held by property ...`), which
+    // needs the property's cell typed: elephc cannot express that without keeping the object
+    // alive, so a store that does not fit the declared representation is refused, loudly
+    // (`elephc-mgtc` tracks the class-keyed redesign).
+    if checker
+        .typed_property_ref_locals
+        .contains(&(checker.current_loop_storage_scope.clone(), name.to_string()))
+    {
+        if let Some(existing) = env.get(name) {
+            if checker.cell_store_unrepresentable(name, existing, ty) {
+                return Err(CompileError::new(
+                    span,
+                    &format!(
+                        "Type error: cannot reassign ${} from {} to {}",
+                        name, existing, ty
+                    ),
+                ));
+            }
+        }
+    }
     // A store the cell's first-store type cannot hold (`null`, another scalar, an array of another
     // element type) into a name whose storage is a shared reference cell or a `static`: the cell
     // is boxed `Mixed` for the whole alias group and the body is walked again.

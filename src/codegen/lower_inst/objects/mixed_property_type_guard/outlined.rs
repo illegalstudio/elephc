@@ -84,27 +84,79 @@ fn coerce_helper_key(php_type: &PhpType, with_guard: bool) -> String {
     format!("{}:{}:{:?}", COERCE_PREFIX, if with_guard { "store" } else { "arms" }, php_type)
 }
 
+/// Builds the refusal descriptor of a store into `slot` and returns its data symbol.
+///
+/// An inherited abstract setter words its refusal as `<prefix><source> given` instead of
+/// `Cannot assign <source> to property ...`, so the prefix travels in the descriptor too.
+/// `via_reference` words the refusal `to reference held by property`, as php does for a store
+/// through a reference a typed property holds.
+fn refusal_descriptor(ctx: &mut FunctionContext<'_>, slot: &PropertySlot, via_reference: bool) -> String {
+    let (prefix, message) = match &slot.abstract_setter_type_error_prefix {
+        Some(prefix) => (prefix.clone(), String::from(" given")),
+        None => (
+            String::from("Cannot assign "),
+            format!(
+                " to {} {}::${} of type {}",
+                if via_reference { "reference held by property" } else { "property" },
+                slot.class_name,
+                slot.property,
+                php_type_name(&slot.php_type)
+            ),
+        ),
+    };
+    let (message_label, message_len) = ctx.data.add_string(message.as_bytes());
+    let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
+    ctx.data.add_words(vec![
+        DataWord::Symbol(message_label),
+        DataWord::U64(message_len as u64),
+        DataWord::Symbol(prefix_label),
+        DataWord::U64(prefix_len as u64),
+    ])
+}
+
+/// Calls the plain (never merged with the coercion helper) shared guard helper of `slot`'s
+/// declared type and strictness with `value` and the refusal descriptor; the helper throws php's
+/// `TypeError` for a refused value and answers whether the site must build a replacement, which
+/// this judge-only call ignores. `via_reference` words the refusal `to reference held by
+/// property`.
+pub(super) fn emit_guard_call(
+    ctx: &mut FunctionContext<'_>,
+    value: ValueId,
+    slot: &PropertySlot,
+    strict: bool,
+    via_reference: bool,
+) -> Result<()> {
+    let key = helper_key(&slot.php_type, strict);
+    let label = ctx.keyed_global_label(&key, HELPER_PREFIX);
+    ctx.shared
+        .request_property_guard_helper(&key, &label, &slot.php_type, strict);
+    load_value_to_first_int_arg(ctx, value)?;
+    let descriptor = refusal_descriptor(ctx, slot, via_reference);
+    let descriptor_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
+    abi::emit_symbol_address(ctx.emitter, descriptor_reg, &descriptor);
+    abi::emit_call_label(ctx.emitter, &label);
+    Ok(())
+}
+
 /// Emits the call to the shared guard, and the site-side coercion arms when the type has any.
 ///
 /// Returns the label the caller must emit after its own value materialization, as the inline
-/// guard did: `Some` only when a coercion arm produced a value that bypasses it.
-///
-/// `strict` selects the strict-types guard helper of the type (no coercion arms, so never merged
-/// with the coercion helper); the helper key carries (type, strictness, merged/coerce kind).
+/// guard did: `Some` only when a coercion arm produced a value that bypasses it. Weak mode only:
+/// a strict store coerces nothing and goes through `emit_guard_call`, whose helper is keyed by
+/// (type, strictness) apart from the merged coercion helpers.
 pub(super) fn emit_outlined_guard(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
     slot: &PropertySlot,
     actions: &[TagAction],
     shared_arms: bool,
-    strict: bool,
 ) -> Result<Option<String>> {
     let coerces = actions.iter().any(produces_value);
     // A type with value-building arms is served by ONE call: the coercion helper runs the guard
     // first. A reference-held declaration words the guard's refusals differently, so it keeps the
     // guard and the coercion helper apart.
     let merged = coerces && shared_arms && slot.reference_declaration.is_none();
-    let key = helper_key(&slot.php_type, strict);
+    let key = helper_key(&slot.php_type, false);
     let guard_label = ctx.keyed_global_label(&key, HELPER_PREFIX);
     let label = if merged {
         let store_key = coerce_helper_key(&slot.php_type, true);
@@ -114,33 +166,12 @@ pub(super) fn emit_outlined_guard(
         store_label
     } else {
         ctx.shared
-            .request_property_guard_helper(&key, &guard_label, &slot.php_type, strict);
+            .request_property_guard_helper(&key, &guard_label, &slot.php_type, false);
         guard_label
     };
 
     load_value_to_first_int_arg(ctx, value)?;
-    // An inherited abstract setter words its refusal as `<prefix><source> given` instead of
-    // `Cannot assign <source> to property ...`, so the prefix travels in the descriptor too.
-    let (prefix, message) = match &slot.abstract_setter_type_error_prefix {
-        Some(prefix) => (prefix.clone(), String::from(" given")),
-        None => (
-            String::from("Cannot assign "),
-            format!(
-                " to property {}::${} of type {}",
-                slot.class_name,
-                slot.property,
-                php_type_name(&slot.php_type)
-            ),
-        ),
-    };
-    let (message_label, message_len) = ctx.data.add_string(message.as_bytes());
-    let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
-    let descriptor = ctx.data.add_words(vec![
-        DataWord::Symbol(message_label),
-        DataWord::U64(message_len as u64),
-        DataWord::Symbol(prefix_label),
-        DataWord::U64(prefix_len as u64),
-    ]);
+    let descriptor = refusal_descriptor(ctx, slot, false);
     let descriptor_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
     abi::emit_symbol_address(ctx.emitter, descriptor_reg, &descriptor);
     abi::emit_call_label(ctx.emitter, &label);

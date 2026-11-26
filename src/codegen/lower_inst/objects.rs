@@ -280,7 +280,7 @@ mod typed_property_guards;
 mod instanceof_helpers;
 mod mixed_property_type_guard;
 pub(super) use mixed_property_type_guard::lower_reference_property_coercion;
-pub(in crate::codegen::lower_inst) use mixed_property_type_guard::lower_strict_property_guard;
+pub(in crate::codegen::lower_inst) use mixed_property_type_guard::lower_property_store_guard;
 mod extern_fields;
 pub(super) use mixed_property_type_guard::emit_string_into_int_diagnostics;
 mod outlined_dynamic_property;

@@ -588,9 +588,7 @@ pub(super) fn lower_property_assign_without_native(
         Some(ty) if declared_property_type(ctx, object.value, property) => {
             let value =
                 ctx.retype_packed_address_for_pointer_sink(value, &ty, Some(span));
-            let value = super::typed_foreach::coerce_property_assign_value(ctx, value, &ty, span);
-            super::typed_foreach::emit_strict_property_guard(ctx, object.value, property, &value, span);
-            value
+            super::typed_foreach::coerce_property_assign_value(ctx, value, &ty, span)
         }
         Some(ty) => {
             let value =
@@ -692,6 +690,9 @@ fn lower_property_slot_assign(
             Some(span),
         );
     } else {
+        // Under strict_types a boxed value of a kind the slot does not hold is refused here, after
+        // the unwind pins above, so the refused temporary is still released.
+        super::typed_foreach::emit_property_store_guard(ctx, object.value, property, &value, span);
         ctx.emit_void(
             Op::PropSet,
             vec![object.value, value.value],
@@ -871,9 +872,7 @@ pub(in crate::ir_lower) fn lower_raw_property_assign(
             if boxed_value_for_class_typed_property(ctx, ty, lowered_value) {
                 lowered_value
             } else {
-                let coerced = super::typed_foreach::coerce_property_assign_value(ctx, lowered_value, ty, span);
-                super::typed_foreach::emit_strict_property_guard(ctx, object.value, property, &coerced, span);
-                coerced
+                super::typed_foreach::coerce_property_assign_value(ctx, lowered_value, ty, span)
             }
         }
         Some(ref ty) => coerce_typed_assign_value(ctx, lowered_value, ty, span),
@@ -894,6 +893,7 @@ pub(in crate::ir_lower) fn lower_raw_property_assign(
     } else {
         Vec::new()
     };
+    super::typed_foreach::emit_property_store_guard(ctx, object.value, property, &lowered_value, span);
     ctx.emit_void(
         Op::PropSet,
         vec![object.value, lowered_value.value],

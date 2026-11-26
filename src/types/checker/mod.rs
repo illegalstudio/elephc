@@ -835,6 +835,13 @@ pub(crate) struct Checker {
     /// How many enclosing body walkers can answer a widening request by walking again. Zero means
     /// no walker can, and the checker keeps its refusal.
     pub cell_widen_walkers: u32,
+    /// `(scope, local)` bound by `$r = &$o->p` to the reference a declared scalar/array property holds:
+    /// a store through it is php's typed-reference store, judged at run time like the property's own.
+    pub typed_property_ref_locals: HashSet<(String, String)>,
+    /// `(scope, local)` bound by `$r = &<anything but a plain local>` (a property, a static, an
+    /// element, a call result): its cell is NOT a frame slot this body may re-represent, so
+    /// `cell_widening` never boxes it.
+    pub non_variable_ref_targets: HashSet<(String, String)>,
     /// The type each shared reference cell, `static` and `use (&$x)` capture was first bound with,
     /// keyed by `(scope, name)`: what an element write is measured against, because the loop
     /// pre-passes may already have widened the environment's own view of the name.

@@ -1543,7 +1543,7 @@ fn normalize_plain_object_foreach_source(
 /// value whose kind the declared scalar property does not hold (`"7"` into `int`, `true` into
 /// `int`, `0` into `bool`): the weak-mode guard that judges the store itself converts those.
 /// One guard op per store site; the kind table lives in the backend routine it calls.
-pub(in crate::ir_lower) fn emit_strict_property_guard(
+pub(in crate::ir_lower) fn emit_property_store_guard(
     ctx: &mut LoweringContext<'_, '_>,
     object: crate::ir::ValueId,
     property: &str,
@@ -1556,11 +1556,12 @@ pub(in crate::ir_lower) fn emit_strict_property_guard(
         return;
     }
     let data = ctx.intern_string(property);
+    let flags = ctx.builder.emit_const_i64(1);
     ctx.emit_void(
-        Op::StrictPropertyGuard,
-        vec![object, value.value],
+        Op::PropertyStoreGuard,
+        vec![object, value.value, flags],
         Some(Immediate::Data(data)),
-        Op::StrictPropertyGuard.default_effects(),
+        Op::PropertyStoreGuard.default_effects(),
         Some(span),
     );
 }

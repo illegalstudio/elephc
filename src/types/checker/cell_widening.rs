@@ -130,6 +130,9 @@ impl Checker {
             && !self.strict_locals
             && self.name_is_fixed_cell(name)
             && !self.cell_is_forced_mixed(name)
+            && !self
+                .non_variable_ref_targets
+                .contains(&(self.current_loop_storage_scope.clone(), name.to_string()))
     }
 
     /// Returns whether storing `stored` into the cell `name` holds as `existing` cannot be done
@@ -141,9 +144,17 @@ impl Checker {
         existing: &PhpType,
         stored: &PhpType,
     ) -> bool {
-        if !self.cell_can_widen(name) {
-            return false;
-        }
+        self.cell_can_widen(name) && self.cell_store_unrepresentable(name, existing, stored)
+    }
+
+    /// Returns whether `stored` does not fit the representation the cell of `name` was bound with
+    /// (another scalar kind, an array of another element type, a `null` its raw word cannot hold).
+    pub(crate) fn cell_store_unrepresentable(
+        &self,
+        name: &str,
+        existing: &PhpType,
+        stored: &PhpType,
+    ) -> bool {
         // The cell's representation is the one it was bound with: the environment's own view of
         // the name may have drifted since (`$r += $i` leaves an `int|float` over an `int` cell).
         let birth = self

@@ -278,7 +278,7 @@ fn emit_guard_for_actions(
     if actions.iter().all(|action| matches!(action, TagAction::Accept)) {
         return Ok(None);
     }
-    outlined::emit_outlined_guard(ctx, value, slot, &actions, shared_arms, false)
+    outlined::emit_outlined_guard(ctx, value, slot, &actions, shared_arms)
 }
 
 /// Returns true when the arm produces a replacement value instead of only judging the source.
@@ -1869,18 +1869,36 @@ thread_local! {
 mod reference_coercion;
 pub(in crate::codegen::lower_inst) use reference_coercion::lower as lower_reference_property_coercion;
 
-/// Lowers `strict_property_guard`: under `declare(strict_types=1)` a value stored into a declared
-/// scalar property keeps its kind (an `int` may widen into a `float` slot), so a boxed string,
-/// float, bool or int of another kind is refused with the same `TypeError` the weak-mode guard
-/// raises for a value it cannot convert. The weak guard that follows the store then finds a tag it
-/// accepts without converting. One routine for every strict site: the per-slot table is the only
-/// thing that differs.
-pub(in crate::codegen::lower_inst) fn lower_strict_property_guard(
+/// Lowers `property_store_guard`: judges a boxed value stored into a declared property and
+/// throws php's catchable `TypeError` when the slot refuses it, converting nothing (the store
+/// that follows converts). Flag bit 0 = `strict_types` (a string, float, bool or int of another
+/// kind is refused instead of converted; an `int` still widens into a `float` slot), bit 1 = the
+/// store goes through a reference held by the property, which php words `to reference held by
+/// property`. One shared helper per declared type and strictness; only the descriptor text
+/// differs between sites.
+pub(in crate::codegen::lower_inst) fn lower_property_store_guard(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
     let object = expect_operand(inst, 0)?;
     let value = expect_operand(inst, 1)?;
+    let flags = expect_operand(inst, 2)?;
+    let flag_is = |ctx: &FunctionContext<'_>, expected: i64| -> Result<bool> {
+        let operand = ctx
+            .function
+            .value(flags)
+            .ok_or_else(|| CodegenIrError::missing_entry("value", flags.as_raw()))?;
+        let ValueDef::Instruction { inst: def, .. } = operand.def else {
+            return Ok(false);
+        };
+        let def = ctx
+            .function
+            .instruction(def)
+            .ok_or_else(|| CodegenIrError::missing_entry("instruction", def.as_raw()))?;
+        Ok(def.op == Op::ConstI64 && def.immediate == Some(Immediate::I64(expected)))
+    };
+    let strict = flag_is(ctx, 1)? || flag_is(ctx, 3)?;
+    let via_reference = flag_is(ctx, 2)? || flag_is(ctx, 3)?;
     if !matches!(ctx.value_php_type(value)?.codegen_repr(), PhpType::Mixed) {
         return Ok(());
     }
@@ -1894,11 +1912,14 @@ pub(in crate::codegen::lower_inst) fn lower_strict_property_guard(
     if !slot.is_declared || slot.is_packed {
         return Ok(());
     }
-    let Some(actions) = plan_strict_tag_actions(&slot) else {
+    let planned = if strict { plan_strict_tag_actions(&slot) } else { plan_tag_actions(ctx, &slot)? };
+    let Some(actions) = planned else {
         return Ok(());
     };
-    emit_strict_guard_for_actions(ctx, value, &slot, &actions)?;
-    Ok(())
+    if actions.iter().all(|action| matches!(action, TagAction::Accept)) {
+        return Ok(());
+    }
+    outlined::emit_guard_call(ctx, value, &slot, strict, via_reference)
 }
 
 /// The strict-types table of a declared scalar slot: the tags its own kinds accept without
@@ -1926,15 +1947,3 @@ fn plan_strict_tag_actions(slot: &PropertySlot) -> Option<Vec<TagAction>> {
     }))
 }
 
-/// Emits the strict guard call (the shared strict helper of the slot's type).
-fn emit_strict_guard_for_actions(
-    ctx: &mut FunctionContext<'_>,
-    value: ValueId,
-    slot: &PropertySlot,
-    actions: &[TagAction],
-) -> Result<Option<String>> {
-    if actions.iter().all(|action| matches!(action, TagAction::Accept)) {
-        return Ok(None);
-    }
-    outlined::emit_outlined_guard(ctx, value, slot, actions, false, true)
-}

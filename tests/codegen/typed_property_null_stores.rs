@@ -212,3 +212,6 @@ TypeError: Cannot assign null to property P::$p of type int
     assert_eq!(out.stdout.trim_end(), expected.trim_end());
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+
+

@@ -215,6 +215,8 @@ impl Checker {
             ref_alias_pairs: HashSet::default(),
             cell_widen_pending: false,
             cell_widen_walkers: 0,
+            typed_property_ref_locals: HashSet::default(),
+            non_variable_ref_targets: HashSet::default(),
             cell_birth_types: HashMap::default(),
             current_capture_refs: HashSet::default(),
             capture_links: HashSet::default(),

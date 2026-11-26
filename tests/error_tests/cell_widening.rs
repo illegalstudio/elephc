@@ -59,3 +59,27 @@ echo ga(), gb(), gc(), count(gd());
     );
     assert!(cells.is_empty(), "{cells:?}");
 }
+
+/// A store through a reference a declared scalar property holds that does not fit the property's
+/// representation is refused at compile time, never boxed into the property's raw cell or stored
+/// as garbage. php raises its typed-reference TypeError for these (`php -n`: "Cannot assign null to
+/// reference held by property P::$p of type int"); elephc cannot express that without keeping the
+/// object alive, and a loud refusal is the rule until the class-keyed redesign (elephc-mgtc).
+#[test]
+fn a_store_through_a_typed_property_reference_that_does_not_fit_is_refused() {
+    for store in ["$r = null;", "$r = \"abc\";", "$r = 2.5;"] {
+        let source = format!(
+            "<?php class P {{ public int $p = 1; public static int $st = 2; }} $o = new P; $r = &$o->p; {store} $s = &P::$st; {store}"
+        );
+        let error = check_source_full(&source).err().expect("the store is refused");
+        assert!(error.message.contains("cannot reassign"), "{}", error.message);
+    }
+}
+
+/// The refusal does not touch references to a plain local, and a property reference that only
+/// stores its own type compiles.
+#[test]
+fn stores_that_fit_a_property_reference_still_compile() {
+    check_source_full("<?php class P { public int $p = 1; } $o = new P; $r = &$o->p; $r = 5; $r++; echo $o->p;")
+        .expect("a fitting store compiles");
+}

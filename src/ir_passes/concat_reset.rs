@@ -1050,7 +1050,7 @@ impl<'a> ConcatInertAnalysis<'a> {
             | Op::PtrCast
             | Op::PtrOffset
             | Op::PtrCheckNonnull
-            | Op::StrictPropertyGuard
+            | Op::PropertyStoreGuard
             | Op::PtrRead
             | Op::PtrWrite
             | Op::BufferNew

@@ -1442,9 +1442,11 @@ pub enum Op {
     /// or a trusted ReflectionPropertyRef for reflected value access. Physical initialization
     /// adds ALLOC_HEAP to the default effects for owned reference cells.
     PropSet,
-    /// strict_types guard of a store into a declared scalar property: operands (object, boxed value), the
-    /// property name as data. Throws php's TypeError when the value's kind is not the slot's.
-    StrictPropertyGuard,
+    /// Guard of a store into a declared property: operands (object, boxed value, flags constant), the
+    /// property name as data. Flags: bit 0 = strict_types (a kind the slot does not hold is refused, not
+    /// converted), bit 1 = the store goes through a reference held by the property (php's
+    /// `to reference held by property` wording). Throws php's TypeError; converts nothing.
+    PropertyStoreGuard,
     /// Clears a declared instance-property slot for `unset($obj->prop)`: releases the
     /// refcounted payload the slot owned and stamps the uninitialized-typed-property
     /// marker, so the property stops being reported by `isset()` and by the
@@ -1772,7 +1774,7 @@ impl Op {
             IShl | IShrA | FDiv => E::MAY_THROW,
             Spaceship => E::READS_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP | E::MAY_DEOPT,
             PtrCheckNonnull => E::MAY_FATAL,
-            StrictPropertyGuard => E::READS_HEAP | E::MAY_THROW | E::MAY_FATAL,
+            PropertyStoreGuard => E::READS_HEAP | E::MAY_THROW | E::MAY_FATAL,
             ICheckedAdd | ICheckedSub | ICheckedMul | ICheckedPow => E::ALLOC_HEAP | E::READS_HEAP,
             // php raises DivisionByZeroError for a zero divisor before the helper runs.
             ICheckedDiv => E::ALLOC_HEAP | E::READS_HEAP | E::MAY_THROW,
@@ -2422,7 +2424,7 @@ impl Op {
             PropInitialized => "prop_initialized",
             PropIsset => "prop_isset",
             PropSet => "prop_set",
-            StrictPropertyGuard => "strict_property_guard",
+            PropertyStoreGuard => "property_store_guard",
             PropUnset => "prop_unset",
             LoadPropRefCell => "load_prop_ref_cell",
             LoadPropRefCellChecked => "load_prop_ref_cell_checked",
