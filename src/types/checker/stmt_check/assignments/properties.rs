@@ -918,10 +918,24 @@ fn check_object_property_write(
             let defers_weak_float_to_int = !checker.strict_types
                 && expected_ty.codegen_repr() == PhpType::Int
                 && matches!(val_ty.codegen_repr(), PhpType::Float);
+            // Weak mode coerces a scalar store into a scalar slot on the VALUE: "7" into `int`
+            // converts, "abc" raises the catchable `TypeError`, an `int` into `string` converts,
+            // and a `null` carried by an `int|null` source raises php's "Cannot assign null"
+            // error. None of those is decidable on the static type, so the store is checked at
+            // run time by the property store's own cast and null guard.
+            // Strict mode coerces nothing: a source whose kinds the slot does not hold stays the
+            // compile-time refusal (the run-time guard is the weak-mode one), while a source made
+            // of the slot's own kinds and `null` only needs the run-time null guard.
+            let defers_weak_scalar_coercion = is_weak_scalar_source(val_ty)
+                && (is_array_slot(&expected_ty)
+                    || (is_weak_scalar_slot(&expected_ty)
+                        && (!checker.strict_types
+                            || strict_source_fits_slot(&expected_ty, val_ty))));
             if !accepts_stringable_object
                 && !defers_nominal_object_check
                 && !defers_gradual_array_check
                 && !defers_weak_float_to_int
+                && !defers_weak_scalar_coercion
             {
                 checker.require_compatible_arg_type(
                     &expected_ty,
@@ -933,6 +947,59 @@ fn check_object_property_write(
         }
     }
     Ok(())
+}
+
+/// Returns whether a declared property slot is a plain `int`, `float`, `string` or `bool`, the
+/// slots php's weak mode fills by coercing a scalar value.
+fn is_weak_scalar_slot(slot: &PhpType) -> bool {
+    match slot {
+        // `?int`, `string|null`: the nullable form of the same slots.
+        PhpType::Union(members) => {
+            members.iter().any(|member| matches!(member, PhpType::Void))
+                && members.iter().all(|member| {
+                    matches!(member, PhpType::Void) || is_weak_scalar_slot(member)
+                })
+        }
+        _ => matches!(slot.codegen_repr(), PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)
+            || matches!(slot, PhpType::False),
+    }
+}
+
+/// Returns whether a declared property slot is an array, which php fills only from an array: a
+/// scalar stored there is php's run-time `TypeError`, never a compile-time refusal.
+fn is_array_slot(slot: &PhpType) -> bool {
+    slot.is_php_array() || matches!(slot.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. })
+}
+
+/// Returns whether every non-null kind of a stored value is one the scalar slot holds (an `int`
+/// also fits a `float` slot), which is all strict mode accepts without a conversion.
+fn strict_source_fits_slot(slot: &PhpType, value: &PhpType) -> bool {
+    fn kinds(ty: &PhpType, out: &mut Vec<PhpType>) {
+        match ty {
+            PhpType::Void => {}
+            PhpType::Union(members) => members.iter().for_each(|member| kinds(member, out)),
+            PhpType::TaggedScalar => out.push(PhpType::Int),
+            PhpType::False => out.push(PhpType::Bool),
+            other => out.push(other.codegen_repr()),
+        }
+    }
+    let (mut slot_kinds, mut value_kinds) = (Vec::new(), Vec::new());
+    kinds(slot, &mut slot_kinds);
+    kinds(value, &mut value_kinds);
+    value_kinds.iter().all(|kind| {
+        slot_kinds.contains(kind) || (*kind == PhpType::Int && slot_kinds.contains(&PhpType::Float))
+    })
+}
+
+/// Returns whether a stored value is a scalar, or a union made only of scalars and `null`
+/// (`int|null`, a nullable scalar): the sources weak mode coerces on the value at run time.
+fn is_weak_scalar_source(value: &PhpType) -> bool {
+    match value {
+        PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::Void
+        | PhpType::TaggedScalar => true,
+        PhpType::Union(members) => members.iter().all(is_weak_scalar_source),
+        _ => false,
+    }
 }
 
 /// Returns whether a declared property is one of PHP Reflection's direct-write-only mirrors.

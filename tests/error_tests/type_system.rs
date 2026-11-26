@@ -2507,8 +2507,10 @@ fn test_typed_by_ref_param_can_detach_and_rebind() {
 /// Class properties never reach the local retype paths: pin the declared-property error.
 #[test]
 fn test_typed_property_stays_strict() {
+    // Weak mode converts the int (`php -n`: `$c->s` becomes "5"); strict_types refuses it.
+    expect_no_error("<?php class C { public string $s = \"a\"; } $c = new C(); $c->s = 5;");
     expect_error(
-        "<?php class C { public string $s = \"a\"; } $c = new C(); $c->s = 5;",
+        "<?php declare(strict_types=1); class C { public string $s = \"a\"; } $c = new C(); $c->s = 5;",
         "Property C::$s expects string, got int",
     );
 }

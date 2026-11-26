@@ -396,9 +396,13 @@ fn test_error_typed_property_rejects_invalid_default() {
 /// Verifies the error diagnostic for typed property rejects invalid assignment.
 #[test]
 fn test_error_typed_property_rejects_invalid_assignment() {
-    // assigning a string to an int-typed property is rejected at the assignment site.
+    // php weak mode checks the VALUE at run time: `"bad"` raises the catchable TypeError
+    // ("Cannot assign string to property Box::$value of type int", covered by
+    // `test_weak_mode_property_stores_coerce_or_throw_on_the_value_for_every_store_form`), so the
+    // default build compiles it. Under strict_types a string never converts and the refusal stays.
+    expect_no_error("<?php class Box { public int $value; } $b = new Box(); $b->value = \"bad\";");
     expect_error(
-        "<?php class Box { public int $value; } $b = new Box(); $b->value = \"bad\";",
+        "<?php declare(strict_types=1); class Box { public int $value; } $b = new Box(); $b->value = \"bad\";",
         "Property Box::$value expects int, got string",
     );
 }
@@ -407,9 +411,22 @@ fn test_error_typed_property_rejects_invalid_assignment() {
 /// param.
 #[test]
 fn test_error_typed_property_rejects_constructor_assignment_from_untyped_param() {
-    // an untyped constructor parameter passed to a typed property must still satisfy the property type.
-    expect_error(
+    // an untyped constructor parameter passed to a typed property must still satisfy the property
+    // type: in weak mode php checks the VALUE at run time ("bad" raises the catchable TypeError),
+    // so only strict_types keeps the refusal.
+    expect_no_error(
         r#"<?php
+class Box {
+    public int $value;
+    public function __construct($value) {
+        $this->value = $value;
+    }
+}
+$box = new Box("bad");
+"#,
+    );
+    expect_error(
+        r#"<?php declare(strict_types=1);
 class Box {
     public int $value;
     public function __construct($value) {

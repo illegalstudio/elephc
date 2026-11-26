@@ -154,6 +154,59 @@ pub(in crate::ir_lower) fn coerce_property_assign_value(
             Some(span),
         );
     }
+    // Weak mode converts a scalar of another kind on the VALUE ("7" into `int` converts, "abc"
+    // raises the catchable TypeError, an `int|null` source raises on its null): the boxed value
+    // reaches the backend's weak-mode property guard, which decides on the runtime tag.
+    let source = ctx.builder.value_php_type(value.value).codegen_repr();
+    let scalar = |ty: &PhpType| matches!(ty, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool);
+    let nullable_scalar = match &source {
+        // `?int` into an `int` slot already has its own store path; every other slot boxes.
+        PhpType::TaggedScalar => target != PhpType::Int,
+        PhpType::Union(members) => members.iter().all(|member| {
+            scalar(&member.codegen_repr()) || matches!(member, PhpType::Void)
+        }),
+        _ => false,
+    };
+    // The scalar kinds the slot holds: one for a plain slot, the non-null members of a nullable
+    // one (`?int`, `string|null`).
+    let slot_kinds: Vec<PhpType> = match php_type {
+        PhpType::Union(members)
+            if members.iter().any(|member| matches!(member, PhpType::Void))
+                && members.iter().all(|member| {
+                    matches!(member, PhpType::Void) || scalar(&member.codegen_repr())
+                }) =>
+        {
+            members
+                .iter()
+                .filter(|member| !matches!(member, PhpType::Void))
+                .map(PhpType::codegen_repr)
+                .collect()
+        }
+        // The tagged nullable integer a `?int` slot lowers to.
+        PhpType::TaggedScalar => vec![PhpType::Int],
+        _ if scalar(&target) => vec![target.clone()],
+        _ => Vec::new(),
+    };
+    let nullable_slot = matches!(php_type, PhpType::Union(_) | PhpType::TaggedScalar)
+        && !slot_kinds.is_empty();
+    let kind_differs = !slot_kinds.is_empty() && scalar(&source)
+        && !slot_kinds.contains(&source)
+        && !(source == PhpType::Int && slot_kinds.contains(&PhpType::Float))
+        && !(source == PhpType::Float && slot_kinds.contains(&PhpType::Int));
+    let null_into_plain_slot = matches!(source, PhpType::Void) && !nullable_slot && !slot_kinds.is_empty();
+    if !slot_kinds.is_empty()
+        && (kind_differs || null_into_plain_slot || (nullable_scalar && !nullable_slot))
+    {
+        return ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span));
+    }
+    // An array slot is filled only from an array: a scalar (or a `null`) stored there is php's
+    // run-time `TypeError`, raised by the gradual array boundary once the value is boxed.
+    if matches!(target, PhpType::Array(_) | PhpType::AssocArray { .. })
+        && (scalar(&source) || nullable_scalar || matches!(source, PhpType::Void))
+    {
+        let boxed = ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span));
+        return coerce_typed_assign_value(ctx, boxed, php_type, span);
+    }
     coerce_typed_assign_value(ctx, value, php_type, span)
 }
 

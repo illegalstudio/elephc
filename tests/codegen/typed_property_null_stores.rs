@@ -77,3 +77,73 @@ go("float to int", function () { $o = new P; $o->p = 3.0; echo $o->p, "\n"; });"
         "compound ok\nstatic compound ok\nincrement ok\narray dim ok\nlist Cannot assign null to property P::$p of type int\nforeach target Cannot assign null to property P::$p of type int\npromotion P::__construct(): Argument #1 ($promoted) must be of type int, null given\nclone-with Cannot assign null to property P::$p of type int\n3\nfloat to int ok\n"
     );
 }
+
+/// In weak mode every store form into a typed property decides on the VALUE: "7" coerces, "abc" and a null raise php's catchable TypeError, an `int|null` source compiles into a `string` slot, a scalar into an array slot is a run-time TypeError, and a `?int` slot coerces "5" (`php -n`).
+#[test]
+fn test_weak_mode_property_stores_coerce_or_throw_on_the_value_for_every_store_form() {
+    let source = r####"<?php
+class P { public int $p = 0; public string $str = ""; public float $f = 0.0; public bool $b = false; public ?int $n = null; public array $a = []; }
+function t($f) { try { $f(); } catch (TypeError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; } }
+function iOrNull($x) { return $x > 5 ? 3 : null; }
+function mixedv($x) { return $x; }
+$o = new P;
+$v = iOrNull($argc);
+t(function () use ($o) { $o->p = "7"; var_dump($o->p); });
+t(function () use ($o) { $o->p = "abc"; });
+t(function () use ($o) { $o->p = 7.0; var_dump($o->p); });
+t(function () use ($o) { $o->p = true; var_dump($o->p); });
+t(function () use ($o) { $o->p = null; });
+t(function () use ($o, $v) { $o->str = $v; });
+t(function () use ($o) { $o->str = 12; var_dump($o->str); });
+t(function () use ($o) { $o->str = 1.5; var_dump($o->str); });
+t(function () use ($o) { $o->f = "3.5"; var_dump($o->f); });
+t(function () use ($o) { $o->f = 3; var_dump($o->f); });
+t(function () use ($o) { $o->b = "x"; var_dump($o->b); });
+t(function () use ($o) { $o->b = 0; var_dump($o->b); });
+t(function () use ($o) { $o->p = mixedv("9"); var_dump($o->p); });
+t(function () use ($o) { $o->p = mixedv([]); });
+t(function () use ($o) { $o->a = "x"; });
+t(function () use ($o) { $o->n = "5"; var_dump($o->n); });
+t(function () use ($o) { $o->n = "q"; });
+t(function () use ($o) { $o->n = null; var_dump($o->n); });
+t(function () use ($o) { $o->p .= "1"; var_dump($o->p); });
+t(function () use ($o) { $o->str .= 1; var_dump($o->str); });
+t(function () use ($o) { [$o->p] = ["12"]; var_dump($o->p); });
+t(function () use ($o) { [$o->p] = ["zz"]; });
+t(function () use ($o) { foreach (["5"] as $o->p) {} var_dump($o->p); });
+t(function () use ($o) { foreach (["zz"] as $o->p) {} });
+t(function () use ($o, $v) { $o->p = $v; });
+t(function () use ($o, $v) { $o->n = $v; var_dump($o->n); });
+"####;
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "{}", out.stderr);
+    let expected = r####"int(7)
+TypeError: Cannot assign string to property P::$p of type int
+int(7)
+int(1)
+TypeError: Cannot assign null to property P::$p of type int
+TypeError: Cannot assign null to property P::$str of type string
+string(2) "12"
+string(3) "1.5"
+float(3.5)
+float(3)
+bool(true)
+bool(false)
+int(9)
+TypeError: Cannot assign array to property P::$p of type int
+TypeError: Cannot assign string to property P::$a of type array
+int(5)
+TypeError: Cannot assign string to property P::$n of type ?int
+NULL
+int(91)
+string(4) "1.51"
+int(12)
+TypeError: Cannot assign string to property P::$p of type int
+int(5)
+TypeError: Cannot assign string to property P::$p of type int
+TypeError: Cannot assign null to property P::$p of type int
+NULL
+"####;
+    assert_eq!(out.stdout.trim_end(), expected.trim_end());
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
