@@ -50,9 +50,17 @@ pub(super) fn emit(
 
     crate::progress::phase("ir-print");
     let phase_started = Instant::now();
-    let text = ir::print_module(&module);
+    // Streamed function by function: the whole text of a framework-scale module is gigabytes.
+    let stdout = std::io::stdout();
+    let mut sink = std::io::BufWriter::with_capacity(1 << 20, stdout.lock());
+    let written = ir::write_module(&module, &mut sink).and_then(|()| std::io::Write::flush(&mut sink));
     timings.record_since("ir-print", phase_started);
     crate::progress::clear();
     timings.report();
-    print!("{}", text);
+    if let Err(error) = written {
+        if error.kind() != std::io::ErrorKind::BrokenPipe {
+            eprintln!("error: cannot write the EIR text: {error}");
+            process::exit(1);
+        }
+    }
 }

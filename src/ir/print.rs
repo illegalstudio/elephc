@@ -18,6 +18,16 @@ use crate::ir::value::{Ownership, ValueId};
 
 /// Prints a complete module in deterministic textual EIR format.
 pub fn print_module(module: &Module) -> String {
+    let mut bytes = Vec::new();
+    write_module(module, &mut bytes).expect("writing to a Vec cannot fail");
+    String::from_utf8(bytes).expect("EIR text is UTF-8")
+}
+
+/// Writes a complete module in the textual EIR format of [`print_module`], one function at a time.
+///
+/// Only one function's text is alive at once, so printing a framework-scale module does not
+/// build its whole (multi-gigabyte) text in memory before the first byte is written.
+pub fn write_module(module: &Module, sink: &mut dyn std::io::Write) -> std::io::Result<()> {
     let mut out = String::new();
     let _ = writeln!(out, "module target={} {{", module.target);
     if let Some(catalog) = module.source_catalog() {
@@ -28,6 +38,7 @@ pub fn print_module(module: &Module) -> String {
         out.push_str("  }\n");
     }
     print_data_pool(&mut out, &module.data);
+    sink.write_all(out.as_bytes())?;
     for function in module
         .functions
         .iter()
@@ -38,10 +49,11 @@ pub fn print_module(module: &Module) -> String {
         .chain(module.extern_callback_trampolines.iter())
         .chain(module.runtime_callable_invokers.iter())
     {
+        out.clear();
         print_function_into(&mut out, function, &module.data);
+        sink.write_all(out.as_bytes())?;
     }
-    out.push_str("}\n");
-    out
+    sink.write_all(b"}\n")
 }
 
 /// Prints one function with an empty data pool context.

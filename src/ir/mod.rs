@@ -57,7 +57,7 @@ pub use module::{
     InterfaceTable, Module, PackedLayoutTable, TraitMethodInfo,
 };
 pub use pcntl_runtime::{PcntlRuntime, PcntlTargetSupport};
-pub use print::{print_function, print_module};
+pub use print::{print_function, print_module, write_module};
 pub use source_units::{SourceCatalog, SourceId};
 pub use runtime_call::{
     ArrayKeySort, RuntimeArgumentLayout, RuntimeCallSignature, RuntimeCallTarget, UnaryStringRuntime,
