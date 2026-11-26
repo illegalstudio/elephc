@@ -759,13 +759,55 @@ fn lower_dynamic_property_assign_with(
         let property = lower_expr(ctx, property);
         let property = property_access::coerce_runtime_property_name(ctx, property, span);
         let property = crate::ir_lower::ownership::persist_string_byte_view(ctx, property, Some(span));
-        let property = lease_provisional_property_name(ctx, property, span);
+        let property = if name_survives_leaf_value(ctx, property, value) {
+            property
+        } else {
+            lease_provisional_property_name(ctx, property, span)
+        };
         let property_pins = pin_in_flight_owners(ctx, &[property.value], span);
         let value = assoc_array_literals::lower_array_reference_or_value(ctx, value);
         unpin_in_flight_owners(ctx, property_pins, span);
         (receiver, property, ctx.borrow_write_operand_if_needed(value, span))
     };
     lower_dynamic_property_assign_with_values(ctx, receiver, property, value, span);
+}
+
+/// Whether a runtime property name read from a plain string local stays valid while the write runs.
+///
+/// The name is leased (copied) before the right-hand side so that a side effect of that expression
+/// cannot free it. A right-hand side that is a variable or a literal has no side effect, and without
+/// `eval` or other run-time code no other code can reassign the local, so the loaded string is
+/// alive until the store: the copy and its owner records are pure cost (two heap allocations per
+/// write on the Symfony hot path).
+fn name_survives_leaf_value(ctx: &LoweringContext<'_, '_>, name: LoweredValue, value: &Expr) -> bool {
+    matches!(
+        value.kind,
+        ExprKind::Variable(_)
+            | ExprKind::StringLiteral(_)
+            | ExprKind::IntLiteral(_)
+            | ExprKind::FloatLiteral(_)
+            | ExprKind::BoolLiteral(_)
+            | ExprKind::Null
+    ) && string_local_stays_put(ctx, name)
+}
+
+/// Whether `name` is a load of an ordinary string local in a program with no run-time code loading.
+fn string_local_stays_put(ctx: &LoweringContext<'_, '_>, name: LoweredValue) -> bool {
+    if ctx.program_loads_code_at_run_time() || ctx.has_eval_barrier() || ctx.eval_executed() {
+        return false;
+    }
+    if ctx.builder.value_php_type(name.value).codegen_repr() != PhpType::Str {
+        return false;
+    }
+    let Some(inst) = ctx.builder.value_defining_instruction(name.value) else {
+        return false;
+    };
+    let Some(Immediate::LocalSlot(slot)) = inst.immediate else {
+        return false;
+    };
+    inst.op == Op::LoadLocal
+        && ctx.builder.local_kind(slot) == LocalKind::PhpLocal
+        && ctx.builder.local_php_type(slot).codegen_repr() == PhpType::Str
 }
 
 /// Turns a possibly detached local string read into an independently pinnable name before the RHS.
@@ -810,8 +852,17 @@ fn lower_dynamic_property_assign_with_values(
     let property = property_access::coerce_runtime_property_name(ctx, property, span);
     // A later eval can widen the name's local after this read was lowered, making the
     // read detach an owned string. Publish its lifetime before any write guard can throw.
-    let (property, property_owner) = ctx.with_independent_write_receiver(|ctx|
-        root_owned_call_operand(ctx, property, span));
+    // Nothing between the name's load and the store can change a plain string local when the value
+    // is a leaf (a load or a constant) and no run-time code can run, so the name needs no root.
+    let leaf_value = matches!(
+        ctx.builder.value_defining_op(value.value),
+        Some(Op::LoadLocal | Op::ConstI64 | Op::ConstF64 | Op::ConstStr | Op::ConstNull | Op::ConstBool)
+    );
+    let (property, property_owner) = if leaf_value && string_local_stays_put(ctx, property) {
+        (property, None)
+    } else {
+        ctx.with_independent_write_receiver(|ctx| root_owned_call_operand(ctx, property, span))
+    };
     let property = if property_owner.is_some() {
         let ty = ctx.builder.value_php_type(property.value);
         let borrowed = ctx.emit_value(Op::Borrow, vec![property.value], None, ty,

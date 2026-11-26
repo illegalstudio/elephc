@@ -114,3 +114,27 @@ lateNameWrite(false);
 }
 
 supported_target_cases!(late_property_name_owners, verify_late_property_name_owner);
+
+/// A runtime property name read from a plain string local is not copied when the value written is a
+/// leaf, and still is when the right-hand side can run code.
+fn verify_runtime_name_lease_follows_the_value(target: &str) {
+    let acquires = |value: &str| {
+        let source = format!(r#"<?php
+function side(string $k): string {{ return $k . "x"; }}
+class LeaseBox {{ public mixed $x = 1; function set(LeaseBox $o, string $k, mixed $v): void {{ $o->$k = {value}; }} }}
+$b = new LeaseBox(); $b->set($b, "x", 3);
+"#);
+        let module = super::lower_source_at_for_target(&source, std::path::Path::new("main.php"),
+            std::path::Path::new("."), crate::codegen::platform::Target::parse(target).unwrap());
+        let function = module.class_methods.iter().find(|function| function.name == "LeaseBox::set").unwrap();
+        // Only copies of the name (a string) count: the value may keep its own lease.
+        function.instructions.iter().filter(|inst| inst.op == Op::Acquire
+            && inst.result.and_then(|id| function.value(id)).is_some_and(|value|
+                value.php_type.codegen_repr() == crate::types::PhpType::Str)).count()
+    };
+    assert_eq!(acquires("$v"), 0, "{target}: a variable value cannot change the name local");
+    assert_eq!(acquires("3"), 0, "{target}: a literal value cannot change the name local");
+    assert!(acquires("side($k)") > 0, "{target}: a call may run code, so the name keeps its lease");
+}
+
+supported_target_cases!(runtime_name_lease_follows_the_value, verify_runtime_name_lease_follows_the_value);
