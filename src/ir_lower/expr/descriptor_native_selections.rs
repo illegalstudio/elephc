@@ -50,11 +50,18 @@ pub(super) fn prepare(
         ctx.declare_eval_context_local();
     }
     let ty = ctx.builder.value_php_type(callback.value.value);
-    let borrowed = ctx.emit_value(Op::Borrow, vec![callback.value.value], None, ty,
-        Op::Borrow.default_effects(), Some(span));
-    ctx.builder.set_value_ownership(borrowed.value, Ownership::Borrowed);
-    let boxed = ctx.box_value_as_mixed(borrowed, PhpType::Mixed, Some(span));
-    let (boxed, owner) = root_owned_call_operand(ctx, boxed, span);
+    // A value typed `callable` is its own descriptor: it is queried as is, without the box (an
+    // allocation per call) a Mixed callable needs for the shared resolver.
+    let typed_callable = ty.codegen_repr() == PhpType::Callable;
+    let (boxed, owner) = if typed_callable {
+        (callback.value, None)
+    } else {
+        let borrowed = ctx.emit_value(Op::Borrow, vec![callback.value.value], None, ty,
+            Op::Borrow.default_effects(), Some(span));
+        ctx.builder.set_value_ownership(borrowed.value, Ownership::Borrowed);
+        let boxed = ctx.box_value_as_mixed(borrowed, PhpType::Mixed, Some(span));
+        root_owned_call_operand(ctx, boxed, span)
+    };
     let modes: Vec<_> = args.iter().enumerate().map(|(index, arg)| {
         if !may_be_native_selection_reference_argument(ctx, arg) { return None; }
         let name = match &arg.kind { ExprKind::NamedArg { name, .. } => name.as_str(), _ => "" };
@@ -76,6 +83,23 @@ pub(super) fn prepare(
     }
     modes.into_iter().zip(args).map(|(mode, arg)| mode.map(|by_reference| {
         let alias = ctx.declare_synthetic_php_local(PhpType::Mixed);
+        // A property place is copied in and assigned back (see `SelectionWriteBack`); the flag
+        // is false until the by-reference edge has copied it in. It is set before the split
+        // because the exceptional edge reads it on both modes.
+        let write_back = copy_in_place(ctx, arg).filter(|place| property_access::replayable_place(place)).map(|place| {
+            let flag = ctx.declare_synthetic_php_local(PhpType::Bool);
+            let no = ctx.builder.emit_const_bool(false);
+            ctx.store_local(&flag, LoweredValue { value: no, ir_type: IrType::I64 }, PhpType::Bool, Some(arg.span));
+            SelectionWriteBack { place: place.clone(), flag }
+        });
+        // The selection cell is allocated only when the callee takes the argument by reference:
+        // a by-value call (the common case) pays for no cell, no boxed null and no owner record.
+        let initial = ctx.initialized_slots_snapshot();
+        let make = ctx.builder.create_named_block("selection.cell", Vec::new());
+        let skip = ctx.builder.create_named_block("selection.nocell", Vec::new());
+        ctx.builder.terminate(Terminator::CondBr { cond: by_reference.value,
+            then_target: make, then_args: Vec::new(), else_target: skip, else_args: Vec::new() });
+        ctx.builder.position_at_end(make);
         // Start every execution of this site from a pristine alias. A previous execution (a loop
         // body) may have left it reference-bound to a cell that a throwing callee's unwind
         // already retired, and the store below would then go through that stale cell.
@@ -90,18 +114,22 @@ pub(super) fn prepare(
         ctx.promote_local_mixed_ref_cell(&alias, Some(arg.span));
         let slot = ctx.ref_cell_owner_slot(&alias).expect("managed selection cell");
         register_owned_call_operand(ctx, slot, arg.span);
-        // A property place is copied in and assigned back (see `SelectionWriteBack`); the flag
-        // is false until the by-reference edge has copied it in.
-        let write_back = copy_in_place(ctx, arg).filter(|place| property_access::replayable_place(place)).map(|place| {
-            let flag = ctx.declare_synthetic_php_local(PhpType::Bool);
-            let no = ctx.builder.emit_const_bool(false);
-            ctx.store_local(&flag, LoweredValue { value: no, ir_type: IrType::I64 }, PhpType::Bool, Some(arg.span));
-            SelectionWriteBack { place: place.clone(), flag }
-        });
+        branch_to(ctx, skip);
+        ctx.builder.position_at_end(skip);
+        // The cell exists on one edge only: after the merge no slot of it is definitely live.
+        ctx.restore_initialized_slots(initial);
         let flag = write_back.as_ref().map(|wb| wb.flag.clone());
-        callback.selection_aliases.push(SelectionAlias { alias: alias.clone(), span: arg.span, write_back });
+        callback.selection_aliases.push(SelectionAlias {
+            alias: alias.clone(), span: arg.span, write_back, by_reference,
+        });
         SelectionArgument { by_reference, alias, flag }
     })).collect()
+}
+
+/// Marks the cells of a selection alias as live inside a block only the by-reference edge reaches.
+pub(super) fn note_selection_cell_live(ctx: &mut LoweringContext<'_, '_>, alias: &str) {
+    if let Some(slot) = ctx.local_slots.get(alias).copied() { ctx.note_slot_initialized(slot); }
+    if let Some(slot) = ctx.ref_cell_owner_slot(alias) { ctx.note_slot_initialized(slot); }
 }
 
 /// Converts the typed local array an element argument (`$a[0]`, `$a[0][1]`) belongs to to boxed
@@ -137,6 +165,7 @@ pub(super) fn lower(
     ctx.builder.terminate(Terminator::CondBr { cond: selection.by_reference.value,
         then_target: reference, then_args: Vec::new(), else_target: read, else_args: Vec::new() });
     ctx.builder.position_at_end(reference);
+    note_selection_cell_live(ctx, &selection.alias);
     let value = property_access::lower_runtime_reference_argument(ctx, arg, &selection.alias, selection.flag.as_deref());
     store_value_into_temp(ctx, &result, PhpType::Mixed, value, arg.span);
     branch_to(ctx, merge);

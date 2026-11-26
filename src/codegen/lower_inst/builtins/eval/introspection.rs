@@ -110,7 +110,10 @@ pub(in crate::codegen::lower_inst) fn lower_callable_parameter_is_by_ref(
     let has_eval_context = ctx.function.locals.iter()
         .any(|local| local.kind == crate::ir::LocalKind::EvalContext);
     let bridge = ctx.module.required_runtime_features.eval_bridge && has_eval_context;
-    if bridge {
+    // A value typed `callable` is its own descriptor: nothing is resolved, so the registry the
+    // resolution reads need not exist yet (the interpreter branch below creates the context).
+    let typed_descriptor = ctx.value_php_type(callback)?.codegen_repr() == PhpType::Callable;
+    if bridge && !typed_descriptor {
         // The callable registry the descriptor resolution reads is created with the context.
         abi::emit_reserve_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
         ensure_eval_context(ctx)?;
@@ -138,14 +141,27 @@ pub(in crate::codegen::lower_inst) fn lower_callable_parameter_is_by_ref(
     abi::emit_reserve_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
     ensure_eval_context(ctx)?;
     let target = ctx.emitter.target;
+    // A value typed `callable` reached the query unboxed (its descriptor answered natively): the
+    // interpreter, asked only for the rare unknown answer, needs the boxed form, built here.
+    let typed_callable = ctx.value_php_type(callback)?.codegen_repr() == PhpType::Callable;
+    if typed_callable {
+        store_eval_mixed_operand_at(ctx, callback, EVAL_TEMP_CELL_OFFSET)?;
+    }
     let position_arg = abi::int_arg_reg_name(target, 4);
     ctx.load_value_to_reg(position, position_arg)?;
     let name_pointer = abi::int_arg_reg_name(target, 2);
     let name_length = abi::int_arg_reg_name(target, 3);
     ctx.load_string_value_to_regs(name, name_pointer, name_length)?;
-    ctx.load_value_to_reg(callback, abi::int_arg_reg_name(target, 1))?;
+    if typed_callable {
+        abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(target, 1), EVAL_TEMP_CELL_OFFSET);
+    } else {
+        ctx.load_value_to_reg(callback, abi::int_arg_reg_name(target, 1))?;
+    }
     load_eval_context_to_arg(ctx, 0);
     abi::emit_call_label(ctx.emitter, &target.extern_symbol("__elephc_eval_callable_parameter_is_by_ref"));
+    if typed_callable {
+        retire_eval_metadata_operand_boxes(ctx, &[(callback, EVAL_TEMP_CELL_OFFSET)])?;
+    }
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
     ctx.emitter.label(&answered);
     store_if_result(ctx, inst)

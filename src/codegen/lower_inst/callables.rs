@@ -797,6 +797,30 @@ pub(in crate::codegen) fn lower_native_callable_parameter_is_by_ref(
     store_result: bool,
     keep_unknown: bool,
 ) -> Result<()> {
+    // A value typed `callable` IS its descriptor (the invoke reads it the same way), borrowed from
+    // the variable that holds it: there is nothing to resolve, box or release, so the passing
+    // mode is one shared-routine call on it. A boxed callable below pays for a resolution (and
+    // for the box the caller made) on every call.
+    if ctx.value_php_type(callback)?.codegen_repr() == PhpType::Callable {
+        let target = ctx.emitter.target;
+        ctx.load_value_to_reg(position, abi::int_arg_reg_name(target, 3))?;
+        ctx.load_string_value_to_regs(
+            name,
+            abi::int_arg_reg_name(target, 1),
+            abi::int_arg_reg_name(target, 2),
+        )?;
+        ctx.load_value_to_reg(callback, abi::int_arg_reg_name(target, 0))?;
+        abi::emit_call_label(ctx.emitter, "__rt_callable_param_is_by_ref");
+        if !keep_unknown {
+            // Without an interpreter an unknown descriptor takes its arguments by value.
+            let result = abi::int_result_reg(ctx.emitter);
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => ctx.emitter.instruction(&format!("and {result}, {result}, #1")),
+                Arch::X86_64 => ctx.emitter.instruction(&format!("and {result}, 1")),
+            }
+        }
+        return if store_result { super::store_if_result(ctx, inst) } else { Ok(()) };
+    }
     emit_runtime_mixed_callable_descriptor_value_impl(
         ctx,
         callback,

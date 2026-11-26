@@ -187,3 +187,38 @@ plainOnly(fn ($v) => $v);
 }
 
 supported_target_cases!(passing_mode_queries_are_counted_per_place_argument, verify_passing_mode_queries_are_counted_per_place_argument);
+
+/// The selection cell of a place argument (a reference cell, its boxed null and its owner record)
+/// is built only on the by-reference edge: every cell promotion of a call site sits in a block
+/// entered through the captured passing mode, so a by-value callee (the common case) pays for none
+/// of them per call, and the retirement is gated the same way.
+fn verify_selection_cell_is_built_only_on_the_by_reference_edge(target: &str) {
+    let source = r#"<?php
+function loop3(callable $f, array $a, int $n) {
+    for ($i = 0; $i < $n; $i++) { $f($a[$i]); }
+}
+function twoPlaces(callable $f, array $a) { $f($a[0], $a[1]); }
+function noPlace(callable $f, int $x) { $f($x); }
+loop3(fn ($v) => $v, [1, 2], 2);
+twoPlaces(fn ($v, $w) => $v, [1, 2]);
+noPlace(fn ($v) => $v, 1);
+"#;
+    let module = super::lower_source_at_for_target(source, std::path::Path::new("main.php"),
+        std::path::Path::new("."), crate::codegen::platform::Target::parse(target).unwrap());
+    let blocks_named = |function: &crate::ir::Function, prefix: &str| function.blocks.iter()
+        .filter(|block| block.name.starts_with(prefix)).count();
+    for (name, sites) in [("loop3", 1), ("twoPlaces", 2), ("noPlace", 0)] {
+        let function = module.functions.iter().find(|function| function.name == name).unwrap();
+        let promotions: Vec<_> = function.blocks.iter().flat_map(|block| block.instructions.iter()
+            .map(move |id| (block, id)))
+            .filter(|(_, id)| function.instructions[id.as_raw() as usize].op == crate::ir::Op::PromoteLocalRefCell)
+            .collect();
+        assert!(promotions.iter().all(|(block, _)| block.name.starts_with("selection.cell")),
+            "{target}: {name}: a cell promotion outside the by-reference edge");
+        assert_eq!(blocks_named(function, "selection.cell"), sites, "{target}: {name}: one cell block per place argument");
+        assert_eq!(function.blocks.iter().filter(|block| block.name == "selection.retire").count(), sites, "{target}: {name}: one retirement block per place argument");
+        assert!(promotions.len() <= sites, "{target}: {name}: at most one promotion per place argument");
+    }
+}
+
+supported_target_cases!(selection_cell_is_built_only_on_the_by_reference_edge, verify_selection_cell_is_built_only_on_the_by_reference_edge);

@@ -232,9 +232,12 @@ impl RuntimeCallTarget {
                 parameters: &[IrType::I64, IrType::Heap(IrHeapKind::Mixed)],
                 result: IrType::Heap(IrHeapKind::Mixed),
             }),
-            RuntimeCallTarget::CallableParameterIsByRef => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::Heap(IrHeapKind::Mixed), IrType::Str, IrType::I64],
-                result: IrType::I64,
+            // The callable is either a boxed Mixed (resolved to its descriptor by the query) or a
+            // value typed `callable`, which is its own descriptor and is queried unboxed; the
+            // name (Str) and position (I64) follow in both shapes, so the operands are counted.
+            RuntimeCallTarget::CallableParameterIsByRef => Some(RuntimeCallSignature::Polymorphic {
+                min_operands: 3,
+                max_operands: Some(3),
             }),
             RuntimeCallTarget::SplStorageHasAttachedWriteFetch => Some(RuntimeCallSignature::Fixed {
                 parameters: &[IrType::Heap(IrHeapKind::Object)], result: IrType::I64,

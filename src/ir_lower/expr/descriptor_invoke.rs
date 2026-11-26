@@ -550,6 +550,8 @@ pub(super) struct SelectionAlias {
     /// and assigned back from it afterwards, through the ordinary assignment (so typed-property
     /// coercion and errors, readonly and magic setters all apply).
     pub(super) write_back: Option<SelectionWriteBack>,
+    /// The captured passing mode: the cell exists, and is retired below, only when it is true.
+    pub(super) by_reference: LoweredValue,
 }
 
 /// The place assigned back from the selection cell, and the local flagging that the by-reference
@@ -654,7 +656,15 @@ pub(super) fn emit_callable_descriptor_invoke_as(
     } else if ctx.value_is_owning_temporary(arg_container) {
         crate::ir_lower::ownership::release_if_owned(ctx, arg_container, Some(span));
     }
-    for SelectionAlias { alias, span: alias_span, write_back } in selection_aliases.into_iter().rev() {
+    for SelectionAlias { alias, span: alias_span, write_back, by_reference } in selection_aliases.into_iter().rev() {
+        // The cell was allocated on the by-reference edge only (see `descriptor_native_selections::prepare`).
+        let retire = ctx.builder.create_named_block("selection.retire", Vec::new());
+        let retired = ctx.builder.create_named_block("selection.retired", Vec::new());
+        let initial = ctx.initialized_slots_snapshot();
+        ctx.builder.terminate(Terminator::CondBr { cond: by_reference.value,
+            then_target: retire, then_args: Vec::new(), else_target: retired, else_args: Vec::new() });
+        ctx.builder.position_at_end(retire);
+        super::descriptor_native_selections::note_selection_cell_live(ctx, &alias);
         if let Some(wb) = &write_back {
             emit_selection_write_back(ctx, &alias, wb, alias_span);
         }
@@ -673,6 +683,9 @@ pub(super) fn emit_callable_descriptor_invoke_as(
                     op.default_effects(), Some(alias_span));
             }
         }
+        branch_to(ctx, retired);
+        ctx.builder.position_at_end(retired);
+        ctx.restore_initialized_slots(initial);
     }
     if let Some(slot) = callback_owner {
         retire_owned_call_operand(ctx, slot, span);
@@ -699,6 +712,7 @@ fn emit_selection_write_back(
         then_target: write, then_args: Vec::new(), else_target: merge, else_args: Vec::new() });
     ctx.builder.position_at_end(write);
     ctx.restore_initialized_slots(initial.clone());
+    super::descriptor_native_selections::note_selection_cell_live(ctx, alias);
     ref_place_args::guard_element_writeback(ctx, &write_back.place, alias, span);
     let assign = at(ExprKind::Assignment {
         target: Box::new(write_back.place.clone()),
