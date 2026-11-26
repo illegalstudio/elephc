@@ -527,7 +527,7 @@ pub(crate) fn build_interface_info_recursive(
             parents: interface.extends.clone(),
             properties,
             property_order,
-            method_decls: interface.methods.clone(),
+            method_decls: interface.methods.iter().cloned().map(std::sync::Arc::new).collect(),
             methods,
             late_static_method_returns,
             method_declaring_interfaces,

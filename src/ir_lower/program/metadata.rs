@@ -239,7 +239,10 @@ pub(super) fn clone_classes_without_method_bodies(
         let mut info = original.clone();
         for method in &mut info.method_decls {
             if !method.name.eq_ignore_ascii_case("__debugInfo") && direct_property_getter(method).is_none() {
-                method.body = Vec::new();
+                // A new body-less declaration, not `make_mut`: the original stays shared with the checker.
+                let mut trimmed = (**method).clone();
+                trimmed.body = Vec::new();
+                *method = std::sync::Arc::new(trimmed);
             }
         }
         cloned.insert(name.clone(), info);
@@ -281,7 +284,7 @@ fn direct_this_property_return_types(class_info: &ClassInfo) -> Vec<(String, Php
 pub(super) fn normalize_method_map_for_eir<S: std::hash::BuildHasher>(
     class_name: &str,
     methods: &mut std::collections::HashMap<String, FunctionSig, S>,
-    method_decls: &[ClassMethod],
+    method_decls: &[std::sync::Arc<ClassMethod>],
     is_static: bool,
     callable_param_sigs: &HashMap<(String, String), FunctionSig>,
     is_filter_class: bool,

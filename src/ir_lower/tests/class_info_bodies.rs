@@ -37,3 +37,21 @@ var_dump($h);
 }
 
 supported_target_cases!(module_class_table_drops_method_bodies, verify_module_class_table_drops_method_bodies);
+
+/// Cloning a checked class table shares every method declaration: the checker clones its whole
+/// class table at the start of each method pass and keeps several of those clones, which used to
+/// duplicate every method body each time.
+#[test]
+fn cloning_the_class_table_shares_method_declarations() {
+    let source = "<?php class Holder { public function work(int $n): int { $a = $n + 1; return $a * 2; } }\n$h = new Holder();\necho $h->work(2);\n";
+    let tokens = crate::lexer::tokenize(source).expect("tokenize");
+    let program = crate::parser::parse(&tokens).expect("parse");
+    let checked = crate::types::checker::check_types(&program,
+        crate::codegen::platform::Target::parse("macos-aarch64").unwrap()).expect("check");
+    let original = checked.classes.get("Holder").expect("Holder");
+    let copy = original.clone();
+    assert!(!original.method_decls.is_empty());
+    for (left, right) in original.method_decls.iter().zip(&copy.method_decls) {
+        assert!(std::sync::Arc::ptr_eq(left, right), "a cloned class table must not copy method bodies");
+    }
+}

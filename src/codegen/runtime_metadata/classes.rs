@@ -27,8 +27,8 @@ pub(in crate::codegen) fn runtime_class_infos(module: &Module) -> crate::fast_ha
     for (name, original) in &module.class_infos {
         let mut class_info = original.clone();
         for method in &mut class_info.method_decls {
-            if !method.name.eq_ignore_ascii_case("__debugInfo") {
-                method.body.clear();
+            if !method.body.is_empty() && !method.name.eq_ignore_ascii_case("__debugInfo") {
+                std::sync::Arc::make_mut(method).body.clear();
             }
         }
         classes.insert(name.clone(), class_info);

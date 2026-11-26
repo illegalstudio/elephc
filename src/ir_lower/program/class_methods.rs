@@ -42,8 +42,11 @@ fn lower_class_like_methods_inner(
                 let methods = check_result
                     .classes
                     .get(name)
-                    .map(|class_info| class_info.method_decls.as_slice())
-                    .unwrap_or(methods.as_slice());
+                    .map(|class_info| {
+                        Box::new(class_info.method_decls.iter().map(|method| &**method))
+                            as Box<dyn Iterator<Item = &ClassMethod> + '_>
+                    })
+                    .unwrap_or_else(|| Box::new(methods.iter()));
                 lower_methods_for_class_like(
                     name,
                     methods,
@@ -70,8 +73,11 @@ fn lower_class_like_methods_inner(
                 let methods = check_result
                     .classes
                     .get(name)
-                    .map(|class_info| class_info.method_decls.as_slice())
-                    .unwrap_or(methods.as_slice());
+                    .map(|class_info| {
+                        Box::new(class_info.method_decls.iter().map(|method| &**method))
+                            as Box<dyn Iterator<Item = &ClassMethod> + '_>
+                    })
+                    .unwrap_or_else(|| Box::new(methods.iter()));
                 lower_methods_for_class_like(
                     name,
                     methods,
@@ -327,9 +333,9 @@ fn collect_ast_method_sources(
 }
 
 /// Lowers all concrete methods for one class-like declaration.
-pub(super) fn lower_methods_for_class_like(
+pub(super) fn lower_methods_for_class_like<'a>(
     class_name: &str,
-    methods: &[ClassMethod],
+    methods: impl IntoIterator<Item = &'a ClassMethod>,
     module: &mut Module,
     check_result: &CheckResult,
     constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,

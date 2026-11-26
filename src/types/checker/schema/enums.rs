@@ -575,7 +575,7 @@ pub(crate) fn insert_enum_metadata(
             }
         }
         // Codegen emits both instance and static method bodies from `method_decls`.
-        method_decls.push(method);
+        method_decls.push(std::sync::Arc::new(method));
     }
 
     // Bind lexical receivers in both direct and imported constants before their values

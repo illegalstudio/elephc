@@ -41,6 +41,7 @@ pub(super) fn specialize(program: Program, check_result: &mut CheckResult) -> Pr
     // trait methods. Rewriting only the AST would leave marks naming stripped templates.
     for class in check_result.classes.values_mut() {
         for method in &mut class.method_decls {
+            let method = std::sync::Arc::make_mut(method);
             method.body = walk_program(std::mem::take(&mut method.body), &mut pass);
         }
     }

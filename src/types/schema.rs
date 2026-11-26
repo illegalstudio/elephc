@@ -338,7 +338,7 @@ pub struct InterfaceInfo {
     pub properties: HashMap<String, PropertyHookContract>,
     pub property_order: Vec<String>,
     /// Source declarations retained so Reflection can preserve lexical parameter-default names.
-    pub method_decls: Vec<crate::parser::ast::ClassMethod>,
+    pub method_decls: Vec<std::sync::Arc<crate::parser::ast::ClassMethod>>,
     /// Instance method contracts, keyed by PHP's case-insensitive method key.
     ///
     /// These entries are the only methods that participate in interface
@@ -562,7 +562,7 @@ pub struct ClassInfo {
     pub static_property_visibilities: HashMap<String, Visibility>,
     pub declared_static_properties: HashSet<String>,
     pub final_static_properties: HashSet<String>,
-    pub method_decls: Vec<ClassMethod>,
+    pub method_decls: Vec<std::sync::Arc<ClassMethod>>,
     pub methods: crate::fast_hash::FastMap<String, FunctionSig>,
     pub static_methods: crate::fast_hash::FastMap<String, FunctionSig>,
     /// Exact return syntax for instance methods containing PHP's late-bound `static` type.

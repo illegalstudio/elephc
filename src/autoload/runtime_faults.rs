@@ -663,18 +663,18 @@ fn rewrite(
     plan: &Plan,
 ) -> Option<(String, bool)> {
     let key = php_symbol_key(declaration.trim_start_matches('\\'));
-    rewrite_methods(find_class_like_methods(program, &key)?, span, plan)
+    rewrite_methods(find_class_like_methods(program, &key)?.iter_mut(), span, plan)
 }
 
 /// [`rewrite`] on one list of method declarations: the program's own, or the checker's copy.
-fn rewrite_methods(
-    methods: &mut [crate::parser::ast::ClassMethod],
+fn rewrite_methods<'a>(
+    methods: impl Iterator<Item = &'a mut crate::parser::ast::ClassMethod>,
     span: Span,
     plan: &Plan,
 ) -> Option<(String, bool)> {
     let mut outcome = None;
     let mut in_place = false;
-    for method in methods.iter_mut() {
+    for method in methods {
         if outcome.is_some() {
             break;
         }
@@ -756,14 +756,14 @@ fn rewrite_methods(
 /// `false` when the declaration's copy has no node of the plan's shape at the span, and the
 /// program is then checked again.
 pub(crate) fn mirror_into_checked_methods<'a>(
-    mut classes: impl Iterator<Item = (&'a String, &'a mut Vec<crate::parser::ast::ClassMethod>)>,
+    mut classes: impl Iterator<Item = (&'a String, &'a mut Vec<std::sync::Arc<crate::parser::ast::ClassMethod>>)>,
     demotion: &Demotion,
 ) -> bool {
     let key = php_symbol_key(demotion.declaration.trim_start_matches('\\'));
     classes
         .find(|(name, _)| php_symbol_key(name.trim_start_matches('\\')) == key)
         .is_some_and(|(_, methods)| {
-            rewrite_methods(methods, demotion.span, &demotion.plan).is_some()
+            rewrite_methods(methods.iter_mut().map(std::sync::Arc::make_mut), demotion.span, &demotion.plan).is_some()
         })
 }
 

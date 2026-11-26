@@ -299,7 +299,7 @@ impl ClassBuildState {
             static_property_visibilities: self.static_property_visibilities,
             declared_static_properties: self.declared_static_properties,
             final_static_properties: self.final_static_properties,
-            method_decls: class.methods.clone(),
+            method_decls: class.methods.iter().cloned().map(std::sync::Arc::new).collect(),
             methods: self.method_sigs,
             static_methods: self.static_sigs,
             late_static_method_returns: self.late_static_method_returns,
