@@ -66,7 +66,7 @@ type Point = (BlockId, usize);
 /// Read-only facts about one function that the region checks share.
 struct Facts {
     /// Dominator tree of the function.
-    dominance: DominanceInfo,
+    dominance: std::rc::Rc<DominanceInfo>,
     /// Predecessor blocks, indexed by raw block id.
     predecessors: Vec<Vec<BlockId>>,
     /// Position of every instruction placed in a reachable block.

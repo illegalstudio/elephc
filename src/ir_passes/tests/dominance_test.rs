@@ -204,3 +204,24 @@ fn unreachable_block_is_excluded() {
     assert_eq!(dom.nearest_common_dominator(entry, orphan), None);
     assert!(dom.dominates(orphan, orphan), "dominance stays reflexive even when unreachable");
 }
+
+/// Successive analyses of an unchanged branch graph share one tree; a rewired branch builds a new
+/// one (counter, not time: the passes of a function run in turn and most leave its branches alone).
+#[test]
+fn successive_analyses_share_one_tree_until_the_cfg_changes() {
+    let mut function = diamond();
+    super::super::dominance::DOMINANCE_RUNS.with(|runs| runs.set(0));
+    let first = compute_dominance(&function);
+    let second = compute_dominance(&function);
+    assert!(std::rc::Rc::ptr_eq(&first, &second));
+    assert_eq!(super::super::dominance::DOMINANCE_RUNS.with(|runs| runs.get()), 1);
+
+    // The `then` block now branches to the `els` block: a different graph, a different tree.
+    let then_block = function.blocks[1].id;
+    let els_block = function.blocks[2].id;
+    function.blocks[then_block.as_raw() as usize].terminator =
+        Some(Terminator::Br { target: els_block, args: vec![] });
+    let third = compute_dominance(&function);
+    assert!(!std::rc::Rc::ptr_eq(&first, &third));
+    assert_eq!(super::super::dominance::DOMINANCE_RUNS.with(|runs| runs.get()), 2);
+}

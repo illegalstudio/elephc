@@ -82,7 +82,7 @@ struct NumericLocals {
     working: HashSet<LocalSlotId>,
     accesses: Option<Vec<LocalAccess>>,
     escaping: Option<HashSet<LocalSlotId>>,
-    dominance: Option<crate::ir_passes::DominanceInfo>,
+    dominance: Option<std::rc::Rc<crate::ir_passes::DominanceInfo>>,
 }
 
 /// One slot's immutable writers, forbidden operations and live CFG access positions.
