@@ -449,24 +449,10 @@ pub(super) fn lower_runtime_dynamic_mixed_prop_get(
     object: ValueId,
     property_value: ValueId,
 ) -> Result<()> {
-    // Two sharing mechanisms exist for this read: the scope-keyed helper below and the module's
-    // per-(scope, mode) shared body. A helper body never re-enters either, or the two would call
-    // each other without end.
-    let inside_shared_body = ctx.function.name.starts_with("_eir_shared_property_read_");
-    let inside_outlined_body =
-        ctx.function.flags.is_synthetic && ctx.function.name.contains("_dyn_prop_get_");
-    // The outlined helper groups scopes by what they resolve differently (most share ONE module-wide
-    // body; the rest are thin and delegate to it). The scope-keyed shared body below holds a whole
-    // ladder per lexical class: on the Symfony Demo 25 of them were 15 MB of assembly each, so it
-    // only serves the reads the outlined helper does not cover.
-    if !inside_shared_body && try_lower_outlined_mixed_prop_get(ctx, inst, object, property_value)? {
+    // The scope-grouped outlined helper serves every read it can express. Only a body it cannot
+    // (a `ReflectionProperty` scope, a non-`Mixed` result) keeps the ladder below inline.
+    if try_lower_outlined_mixed_prop_get(ctx, inst, object, property_value)? {
         return Ok(());
-    }
-    if !inside_outlined_body {
-        if let Some(label) = crate::codegen::shared_property_read::helper_label(ctx, inst) {
-            crate::codegen::shared_property_read::emit_call(ctx, object, property_value, &label)?;
-            return store_if_result(ctx, inst);
-        }
     }
     ensure_runtime_dynamic_property_name(ctx, property_value, inst)?;
     ensure_dynamic_property_miss_supported(inst)?;

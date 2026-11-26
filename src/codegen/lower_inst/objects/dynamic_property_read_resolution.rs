@@ -605,6 +605,17 @@ pub(super) fn declared_mixed_property_get_candidates(
                         };
                         (slot, MixedPropertyReadKind::MagicDeferred)
                     }
+                    // A scoped helper lists the pairs its scope resolves differently; one whose
+                    // scoped answer is "no arm" (a silent probe of an unreachable name) still
+                    // needs an entry, or the global helper's arm for it would read the slot.
+                    Ok(None) if only.is_some() => {
+                        let Ok(slot) =
+                            resolve_property_slot_for_class(ctx, class_name, property, inst)
+                        else {
+                            continue;
+                        };
+                        (slot, MixedPropertyReadKind::MagicDeferred)
+                    }
                     _ => continue,
                 };
             candidates.push(MixedPropertyReadCandidate {

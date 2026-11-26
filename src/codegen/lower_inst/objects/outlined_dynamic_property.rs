@@ -178,6 +178,7 @@ pub(super) fn try_lower_outlined_mixed_prop_get(
 fn scope_overrides_with(
     ctx: &FunctionContext<'_>,
     readonly_scope: bool,
+    silent_arm_allowed: bool,
     arm_exists: impl Fn(&FunctionContext<'_>, &str, &str) -> bool,
 ) -> Option<crate::fast_hash::FastSet<(String, String)>> {
     let mut pairs = crate::fast_hash::FastSet::default();
@@ -206,7 +207,13 @@ fn scope_overrides_with(
             if scoped == global && !readonly_in_scope {
                 continue;
             }
-            if !arm_exists(ctx, class_name, property) {
+            // A read whose scoped resolution has no arm (a silent probe of a name this scope
+            // cannot reach) is answered by an explicit deferred arm that yields null, so the pair
+            // still overrides the global helper's arm.
+            if !arm_exists(ctx, class_name, property)
+                && !(silent_arm_allowed
+                    && resolve_property_slot_for_class(ctx, class_name, property, &synthetic_get_instruction(PropertyFetchMode::Read)).is_ok())
+            {
                 return None;
             }
             pairs.insert((class_name.clone(), property.clone()));
@@ -221,7 +228,7 @@ fn scope_overrides(
     mode: PropertyFetchMode,
     inst: &Instruction,
 ) -> Result<Option<crate::fast_hash::FastSet<(String, String)>>> {
-    Ok(scope_overrides_with(ctx, false, |ctx, class_name, property| {
+    Ok(scope_overrides_with(ctx, false, true, |ctx, class_name, property| {
         matches!(resolve_property_read_arm(ctx, class_name, property, mode, inst), Ok(Some(_)))
     }))
 }
@@ -234,7 +241,7 @@ pub(super) fn scope_overrides_write(
 ) -> Result<Option<crate::fast_hash::FastSet<(String, String)>>> {
     // The helper receives every value boxed, so the pairs are resolved for a boxed `Mixed` one.
     let value_ty = PhpType::Mixed;
-    Ok(scope_overrides_with(ctx, true, |ctx, class_name, property| {
+    Ok(scope_overrides_with(ctx, true, false, |ctx, class_name, property| {
         matches!(
             mixed_property_write_candidate(
                 ctx,
@@ -255,7 +262,7 @@ pub(super) fn scope_overrides_unset(
     ctx: &FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<Option<crate::fast_hash::FastSet<(String, String)>>> {
-    Ok(scope_overrides_with(ctx, true, |ctx, class_name, property| {
+    Ok(scope_overrides_with(ctx, true, false, |ctx, class_name, property| {
         resolve_property_runtime_action(
             ctx,
             class_name,

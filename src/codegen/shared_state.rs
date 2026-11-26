@@ -314,8 +314,6 @@ pub(crate) struct SharedCodegenState {
     /// started from. While it is set, the block walker stops the body at the first instruction
     /// that moved the count, instead of finishing a body the worker is going to discard.
     deferral_watermark: Option<usize>,
-    /// Runtime-name Mixed property ladders shared by lexical scope and fetch mode.
-    pub(super) property_read_helpers: Option<Vec<super::shared_property_read::ReadHelper>>,
     /// Classes whose module-level complete `ReflectionClass` builder was requested, as
     /// `(php symbol key, class name, label)` in request order. Builders are emitted after the
     /// module's bodies, and emitting one can request more (its members' declaring classes).
@@ -932,7 +930,6 @@ impl SharedCodegenState {
             unkeyed_cache_touches: std::cell::Cell::new(0),
             count_guard_sharing: None,
             static_throw_sharing: None,
-            property_read_helpers: None,
             reflection_class_builders: Vec::new(),
             reflection_class_builders_emitted: 0,
             class_key_index: std::cell::RefCell::new(None),
