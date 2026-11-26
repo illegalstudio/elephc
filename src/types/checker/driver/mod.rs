@@ -102,6 +102,8 @@ pub(super) fn check_types_impl(
                 mark.elapsed().as_secs_f64()
             );
         }
+        // The footprint at every phase end names the phase that holds the checker's transient.
+        crate::mem_stats::mark(&format!("check: {label}"));
         *mark = std::time::Instant::now();
     };
     let mut checker = Checker::new(target);
