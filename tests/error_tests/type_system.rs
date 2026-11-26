@@ -2034,7 +2034,7 @@ fn test_ref_aliased_local_can_detach_and_rebind() {
 /// Static locals are never killable.
 #[test]
 fn test_static_local_not_killable() {
-    // php: `unset($a)` drops the static's binding and `$a = "x"` is a fresh local, which prints x.
+    // `php -n` prints `x`: `unset($a)` drops the static's binding and `$a = "x"` is a fresh local.
     expect_no_error("<?php function f() { static $a = 1; unset($a); $a = \"x\"; echo $a; } f();");
 }
 
@@ -2152,7 +2152,7 @@ fn test_by_ref_param_retype_follows_declared_storage() {
 /// TARGET, with no preceding `unset`, is the hard error too.
 #[test]
 fn test_ref_alias_target_retype_not_permitted() {
-    // php: `$r = "s"` stores through the reference and `$a` reads "s" too. The cell is boxed for
+    // `php -n` prints `string(1) "s"` for `var_dump($a)`: `$r = "s"` stores through the reference and `$a` reads "s" too. The cell is boxed for
     // the whole alias group (`cell_widening`); `--strict-locals` keeps the refusal.
     expect_no_error("<?php $a = 1; $r = &$a; $r = \"s\"; var_dump($a);");
     expect_error_strict("<?php $a = 1; $r = &$a; $r = \"s\";", "cannot reassign $r from int to string");
@@ -2699,7 +2699,7 @@ fn test_storage_this_frame_does_not_own_is_never_widened() {
     ] {
         expect_error(source, "cannot reassign");
     }
-    // A `static` and a `=&` alias hold a cell of their own: a store of another type boxes the
+    // `php -n` prints `x` for both programs. A `static` and a `=&` alias hold a cell of their own: a store of another type boxes the
     // cell for the whole alias group (`cell_widening`) instead of being refused, and
     // `--strict-locals` keeps the refusal.
     for source in [
@@ -2846,7 +2846,7 @@ fn test_retype_after_conditional_unset_warns() {
 /// A ref-aliased local stays an error even in permissive mode.
 #[test]
 fn test_ref_aliased_retype_still_errors() {
-    // The cell is boxed for the whole alias group (`cell_widening`) in the default build.
+    // `php -n` prints `string(1) "x"` for `var_dump($r)`. The cell is boxed for the whole alias group (`cell_widening`) in the default build.
     expect_no_error("<?php $a = 0; $r =& $a; $a = \"x\"; var_dump($r);");
     expect_error_strict("<?php $a = 0; $r =& $a; $a = \"x\";", "cannot reassign");
 }
@@ -3448,6 +3448,7 @@ fn test_typed_local_never_mixed() {
 /// Ref-aliased locals are never marked.
 #[test]
 fn test_ref_aliased_never_mixed() {
+    // `php -n` (with $argc = 2) prints `int(1)` for `var_dump($r)`: the branch stores through the shared cell.
     let source = "<?php $a = 0; $r =& $a; if ($argc > 1) { $a = 1; } else { $a = \"x\"; }";
     expect_no_error(source);
     expect_error_strict(source, "cannot reassign");
@@ -3734,7 +3735,7 @@ fn test_a_capture_whose_incoming_type_rejects_warns() {
 #[test]
 fn test_a_by_ref_capture_is_never_marked() {
     let source = "<?php\n$m = 1;\n$f = function (int $n) use (&$m) { $m = 1; if ($n > 1) { $m = \"s\"; } return $m; };\nvar_dump($f(2));\nvar_dump($m);";
-    // php runs this and prints `string(1) "s"` twice: the capture's cell has no type. The name is
+    // `php -n` runs this and prints `string(1) "s"` twice (`var_dump($f(2)); var_dump($m);`): the capture's cell has no type. The name is
     // still never MARKED; its cell is boxed for the whole alias group instead
     // (`cell_widening`), so the default build compiles it and only `--strict-locals` refuses.
     expect_no_error(source);
