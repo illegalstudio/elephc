@@ -59,16 +59,25 @@ const HELPER_PREFIX: &str = "typed_prop_guard";
 /// Bytes of scratch frame the helper keeps: the boxed value, padded to the 16-byte stack grain.
 const HELPER_FRAME_BYTES: usize = 16;
 /// Where the helper parks the boxed value so a call in the middle of an arm cannot lose it.
-const BOX_OFFSET: usize = 0;
+pub(super) const BOX_OFFSET: usize = 0;
 
 /// What the helper answers in the integer result register when the value is acceptable as is.
 const VERDICT_ACCEPT: i64 = 0;
 /// What the helper answers when the site must build a replacement value.
 const VERDICT_COERCE: i64 = 1;
 
+/// Readable part of a coercion helper's entry symbol.
+const COERCE_PREFIX: &str = "typed_prop_coerce";
+
 /// The cache key of the helper enforcing `php_type`.
 fn helper_key(php_type: &PhpType) -> String {
     format!("{}:{:?}", HELPER_PREFIX, php_type)
+}
+
+/// The cache key of the helper building the replacement value for `php_type`; `with_guard` selects
+/// the variant that runs the type's guard first.
+fn coerce_helper_key(php_type: &PhpType, with_guard: bool) -> String {
+    format!("{}:{}:{:?}", COERCE_PREFIX, if with_guard { "store" } else { "arms" }, php_type)
 }
 
 /// Emits the call to the shared guard, and the site-side coercion arms when the type has any.
@@ -80,11 +89,26 @@ pub(super) fn emit_outlined_guard(
     value: ValueId,
     slot: &PropertySlot,
     actions: &[TagAction],
+    shared_arms: bool,
 ) -> Result<Option<String>> {
+    let coerces = actions.iter().any(produces_value);
+    // A type with value-building arms is served by ONE call: the coercion helper runs the guard
+    // first. A reference-held declaration words the guard's refusals differently, so it keeps the
+    // guard and the coercion helper apart.
+    let merged = coerces && shared_arms && slot.reference_declaration.is_none();
     let key = helper_key(&slot.php_type);
-    let label = ctx.keyed_global_label(&key, HELPER_PREFIX);
-    ctx.shared
-        .request_property_guard_helper(&key, &label, &slot.php_type);
+    let guard_label = ctx.keyed_global_label(&key, HELPER_PREFIX);
+    let label = if merged {
+        let store_key = coerce_helper_key(&slot.php_type, true);
+        let store_label = ctx.keyed_global_label(&store_key, COERCE_PREFIX);
+        ctx.shared
+            .request_property_guard_helper(&store_key, &store_label, &slot.php_type);
+        store_label
+    } else {
+        ctx.shared
+            .request_property_guard_helper(&key, &guard_label, &slot.php_type);
+        guard_label
+    };
 
     load_value_to_first_int_arg(ctx, value)?;
     // An inherited abstract setter words its refusal as `<prefix><source> given` instead of
@@ -113,16 +137,66 @@ pub(super) fn emit_outlined_guard(
     abi::emit_symbol_address(ctx.emitter, descriptor_reg, &descriptor);
     abi::emit_call_label(ctx.emitter, &label);
 
-    if !actions.iter().any(produces_value) {
+    if !coerces {
         return Ok(None);
     }
     let fragment = label_fragment(&slot.property);
     let accept_label = ctx.next_label(&format!("typed_prop_accept_{}", fragment));
     let done_label = ctx.next_label(&format!("typed_prop_coerced_{}", fragment));
-    abi::emit_branch_if_int_result_zero(ctx.emitter, &accept_label);
-    emit_coercion_arms(ctx, value, slot, actions, &accept_label, &done_label)?;
+    if !merged && !shared_arms {
+        // The caller plans the arms itself: they stay at the site, as they always were.
+        abi::emit_branch_if_int_result_zero(ctx.emitter, &accept_label);
+        emit_coercion_arms(ctx, ArmHost::Site(value), slot, actions, &accept_label, &done_label)?;
+        ctx.emitter.label(&accept_label);
+        return Ok(Some(done_label));
+    }
+    if !merged {
+        abi::emit_branch_if_int_result_zero(ctx.emitter, &accept_label);
+        // The arms that build a replacement value live in the type's shared coercion helper: the
+        // site only passes the box and a refusal descriptor, then stores what comes back.
+        let coerce_key = coerce_helper_key(&slot.php_type, false);
+        let coerce_label = ctx.keyed_global_label(&coerce_key, COERCE_PREFIX);
+        ctx.shared
+            .request_property_guard_helper(&coerce_key, &coerce_label, &slot.php_type);
+        load_value_to_first_int_arg(ctx, value)?;
+        let coerce_descriptor = if slot.abstract_setter_type_error_prefix.is_none() {
+            let (message_label, message_len) =
+                ctx.data.add_string(property_diagnostic_suffix(slot).as_bytes());
+            let (prefix_label, prefix_len) = ctx.data.add_string(b"Cannot assign ");
+            ctx.data.add_words(vec![
+                DataWord::Symbol(message_label),
+                DataWord::U64(message_len as u64),
+                DataWord::Symbol(prefix_label),
+                DataWord::U64(prefix_len as u64),
+            ])
+        } else {
+            descriptor
+        };
+        abi::emit_symbol_address(ctx.emitter, descriptor_reg, &coerce_descriptor);
+        abi::emit_call_label(ctx.emitter, &coerce_label);
+    }
+    emit_branch_if_coerce_verdict_is_accept(ctx, &accept_label);
+    emit_release_untransferred_source_box(ctx, value, slot)?;
+    abi::emit_jump(ctx.emitter, &done_label);
     ctx.emitter.label(&accept_label);
     Ok(Some(done_label))
+}
+
+/// Branches to `accept_label` when the coercion helper answered "accept as it stands".
+///
+/// The helper leaves its verdict in the symbol scratch register because the result registers hold
+/// the replacement value, whose shape depends on the slot.
+fn emit_branch_if_coerce_verdict_is_accept(ctx: &mut FunctionContext<'_>, accept_label: &str) {
+    let verdict = abi::symbol_scratch_reg(ctx.emitter);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cbz {}, {}", verdict, accept_label)); // the helper judged the value acceptable as it stands
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("test {}, {}", verdict, verdict)); // set flags from the coercion verdict
+            ctx.emitter.instruction(&format!("je {}", accept_label)); // the helper judged the value acceptable as it stands
+        }
+    }
 }
 
 /// Writes the body of every guard helper the function just emitted asked for.
@@ -164,7 +238,15 @@ pub(in crate::codegen) fn emit_pending_property_guard_helpers(
             &pending.label,
             PhpType::Void,
             &format!("--- shared typed-property guard: {} ---", pending.label),
-            |ctx| emit_helper_body(ctx, &slot),
+            |ctx| {
+                if !pending.key.starts_with(COERCE_PREFIX) {
+                    emit_helper_body(ctx, &slot, false)
+                } else if pending.key.contains(":store:") {
+                    emit_helper_body(ctx, &slot, true)
+                } else {
+                    emit_coerce_body(ctx, &slot)
+                }
+            },
         );
         emitter.comment(HELPER_MARKER_CLOSE);
         emitted?;
@@ -173,7 +255,7 @@ pub(in crate::codegen) fn emit_pending_property_guard_helpers(
 }
 
 /// Emits the guard itself: dispatch on the runtime tag, accept, diagnose or refuse.
-fn emit_helper_body(ctx: &mut FunctionContext<'_>, slot: &PropertySlot) -> Result<()> {
+fn emit_helper_body(ctx: &mut FunctionContext<'_>, slot: &PropertySlot, merged: bool) -> Result<()> {
     let Some(actions) = plan_tag_actions(ctx, slot)? else {
         return Err(CodegenIrError::unsupported(format!(
             "typed property guard for PHP type {:?}",
@@ -249,7 +331,49 @@ fn emit_helper_body(ctx: &mut FunctionContext<'_>, slot: &PropertySlot) -> Resul
     emit_refuse_source(ctx, &refuse_label, "object");
 
     // Every refusal arrives here with the source's description in the string-result registers.
-    ctx.emitter.label(&refuse_label);
+    emit_refusal_tail(ctx, &refuse_label);
+
+    ctx.emitter.label(&accept_label);
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    if any_value && merged {
+        // The store variant answers for the whole assignment in the symbol scratch register (`0`
+        // accept, `1` replacement value in the result registers), so a site makes one call.
+        let verdict = abi::symbol_scratch_reg(ctx.emitter);
+        let arms_accept_label = ctx.next_label("typed_prop_store_accept");
+        let arms_done_label = ctx.next_label("typed_prop_store_done");
+        abi::emit_load_int_immediate(ctx.emitter, verdict, 0);
+        abi::emit_jump(ctx.emitter, &finish_label);
+        ctx.emitter.label(&coerce_label);
+        emit_coercion_arms(
+            ctx,
+            ArmHost::Helper { refuse_label: &refuse_label },
+            slot,
+            &actions,
+            &arms_accept_label,
+            &arms_done_label,
+        )?;
+        ctx.emitter.label(&arms_accept_label);
+        abi::emit_load_int_immediate(ctx.emitter, verdict, 0);
+        abi::emit_jump(ctx.emitter, &finish_label);
+        ctx.emitter.label(&arms_done_label);
+        abi::emit_load_int_immediate(ctx.emitter, verdict, 1);
+    } else if any_value {
+        abi::emit_load_int_immediate(ctx.emitter, result_reg, VERDICT_ACCEPT);
+        abi::emit_jump(ctx.emitter, &finish_label);
+        ctx.emitter.label(&coerce_label);
+        abi::emit_load_int_immediate(ctx.emitter, result_reg, VERDICT_COERCE);
+    }
+    ctx.emitter.label(&finish_label);
+    abi::emit_release_temporary_stack(ctx.emitter, HELPER_FRAME_BYTES);
+    Ok(())
+}
+
+/// Emits the shared refusal: `refuse_label` receives the source's description in the string-result
+/// registers and throws php's `TypeError`, composed from the descriptor held in the nested-call
+/// register (`[message ptr, len, prefix ptr, len]`).
+fn emit_refusal_tail(ctx: &mut FunctionContext<'_>, refuse_label: &str) {
+    let nested = abi::nested_call_reg(ctx.emitter);
+    ctx.emitter.label(refuse_label);
     let (text_ptr, text_len) = abi::string_result_regs(ctx.emitter);
     let (right_ptr, right_len) = runtime_class_messages::concat_right_operand_regs(ctx.emitter);
     ctx.emitter
@@ -264,22 +388,59 @@ fn emit_helper_body(ctx: &mut FunctionContext<'_>, slot: &PropertySlot) -> Resul
     abi::emit_call_label(ctx.emitter, "__rt_concat");
     abi::emit_call_label(ctx.emitter, "__rt_str_persist");
     super::super::super::exceptions::emit_type_error_from_string_result(ctx);
+}
 
+/// Emits the coercion helper of a declared type: builds the replacement value for the sources the
+/// guard answered "coerce" for.
+///
+/// In: the boxed source in the first integer argument register and the refusal descriptor in the
+/// second, exactly as for the guard. Out: the symbol scratch register holds `0` when the value is
+/// acceptable as it stands, `1` when the result registers hold the replacement value in the slot's
+/// own representation. The arms are the ones a store site used to carry, written once per type
+/// instead of once per property; the site releases its source box after the helper returns.
+pub(super) fn emit_coerce_body(
+    ctx: &mut FunctionContext<'_>,
+    slot: &PropertySlot,
+) -> Result<()> {
+    let Some(actions) = plan_tag_actions(ctx, slot)? else {
+        return Err(CodegenIrError::unsupported(format!(
+            "typed property coercion for PHP type {:?}",
+            slot.php_type
+        )));
+    };
+    let nested = abi::nested_call_reg(ctx.emitter);
+    let box_arg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    let descriptor_arg = abi::int_arg_reg_name(ctx.emitter.target, 1);
+    let verdict = abi::symbol_scratch_reg(ctx.emitter);
+    let accept_label = ctx.next_label("typed_prop_coerce_accept");
+    let done_label = ctx.next_label("typed_prop_coerce_done");
+    let finish_label = ctx.next_label("typed_prop_coerce_finish");
+    let refuse_label = ctx.next_label("typed_prop_coerce_refuse");
+
+    abi::emit_reg_move(ctx.emitter, nested, descriptor_arg);
+    abi::emit_reserve_temporary_stack(ctx.emitter, HELPER_FRAME_BYTES);
+    abi::emit_store_to_sp(ctx.emitter, box_arg, BOX_OFFSET);
+    emit_coercion_arms(
+        ctx,
+        ArmHost::Helper { refuse_label: &refuse_label },
+        slot,
+        &actions,
+        &accept_label,
+        &done_label,
+    )?;
+    emit_refusal_tail(ctx, &refuse_label);
     ctx.emitter.label(&accept_label);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    if any_value {
-        abi::emit_load_int_immediate(ctx.emitter, result_reg, VERDICT_ACCEPT);
-        abi::emit_jump(ctx.emitter, &finish_label);
-        ctx.emitter.label(&coerce_label);
-        abi::emit_load_int_immediate(ctx.emitter, result_reg, VERDICT_COERCE);
-    }
+    abi::emit_load_int_immediate(ctx.emitter, verdict, 0);
+    abi::emit_jump(ctx.emitter, &finish_label);
+    ctx.emitter.label(&done_label);
+    abi::emit_load_int_immediate(ctx.emitter, verdict, 1);
     ctx.emitter.label(&finish_label);
     abi::emit_release_temporary_stack(ctx.emitter, HELPER_FRAME_BYTES);
     Ok(())
 }
 
 /// Describes a refused source by its static type name and goes to the shared refusal.
-fn emit_refuse_source(ctx: &mut FunctionContext<'_>, refuse_label: &str, source: &str) {
+pub(super) fn emit_refuse_source(ctx: &mut FunctionContext<'_>, refuse_label: &str, source: &str) {
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     let (label, len) = ctx.data.add_string(source.as_bytes());
     abi::emit_symbol_address(ctx.emitter, ptr_reg, &label);

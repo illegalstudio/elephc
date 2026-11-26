@@ -144,7 +144,7 @@ fn strict_actions(declared: &PhpType, weak: &[TagAction]) -> Vec<TagAction> {
 fn emit_candidate(
     ctx: &mut FunctionContext<'_>, value: ValueId, slot: &PropertySlot, actions: &[TagAction],
 ) -> Result<()> {
-    let coerced = emit_guard_for_actions(ctx, value, slot, actions)?;
+    let coerced = emit_guard_for_actions(ctx, value, slot, actions, false)?;
     ctx.load_value_to_result(value)?;
     abi::emit_call_label(ctx.emitter, "__rt_incref");
     if let Some(label) = coerced { ctx.emitter.label(&label); }

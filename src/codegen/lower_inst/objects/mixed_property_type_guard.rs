@@ -260,20 +260,25 @@ pub(super) fn emit_mixed_property_type_guard(
     let Some(actions) = plan_tag_actions(ctx, slot)? else {
         return Ok(None);
     };
-    emit_guard_for_actions(ctx, value, slot, &actions)
+    emit_guard_for_actions(ctx, value, slot, &actions, true)
 }
 
 /// Emits a declaration plan independently of its caller's final storage materialization.
+///
+/// `shared_arms` sends the value-building arms to the type's shared coercion helper, which plans
+/// them from the declared type alone; a caller with a plan of its own (a reference constraint)
+/// passes `false` and keeps its arms at the site.
 fn emit_guard_for_actions(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
     slot: &PropertySlot,
     actions: &[TagAction],
+    shared_arms: bool,
 ) -> Result<Option<String>> {
     if actions.iter().all(|action| matches!(action, TagAction::Accept)) {
         return Ok(None);
     }
-    outlined::emit_outlined_guard(ctx, value, slot, &actions)
+    outlined::emit_outlined_guard(ctx, value, slot, &actions, shared_arms)
 }
 
 /// Returns true when the arm produces a replacement value instead of only judging the source.
@@ -291,6 +296,77 @@ fn produces_value(action: &TagAction) -> bool {
     }
 }
 
+/// Where a coercion arm runs, and what it needs from that place.
+///
+/// The arms are written once and run inside the shared coercion helper of a declared type
+/// (`Helper`): there the source box sits in the helper's frame and a refusal composes its text from
+/// the helper's descriptor. `Site` keeps the arms usable at a store site that owns an SSA source.
+#[derive(Clone, Copy)]
+enum ArmHost<'a> {
+    /// The arms are emitted at a store site that holds the source as an SSA value.
+    Site(ValueId),
+    /// The arms are emitted in the shared coercion helper; refusals jump to `refuse_label` with the
+    /// description of the source in the string-result registers.
+    Helper { refuse_label: &'a str },
+}
+
+impl ArmHost<'_> {
+    /// Loads the boxed source into the first integer argument register.
+    fn load_box(&self, ctx: &mut FunctionContext<'_>) -> Result<()> {
+        match self {
+            Self::Site(value) => load_value_to_first_int_arg(ctx, *value).map(|_| ()),
+            Self::Helper { .. } => {
+                let first = abi::int_arg_reg_name(ctx.emitter.target, 0);
+                abi::emit_load_temporary_stack_slot(ctx.emitter, first, outlined::BOX_OFFSET);
+                Ok(())
+            }
+        }
+    }
+
+    /// Releases the source box when the site owned it. The helper never owns it: the site releases
+    /// it after the helper returns the replacement value.
+    fn release_source(&self, ctx: &mut FunctionContext<'_>, slot: &PropertySlot) -> Result<()> {
+        match self {
+            Self::Site(value) => emit_release_untransferred_source_box(ctx, *value, slot),
+            Self::Helper { .. } => Ok(()),
+        }
+    }
+
+    /// Throws the typed-property `TypeError` for a source of static type `source`.
+    fn type_error(&self, ctx: &mut FunctionContext<'_>, slot: &PropertySlot, source: &str) {
+        match self {
+            Self::Site(_) => emit_property_type_error(ctx, slot, source),
+            Self::Helper { refuse_label } => outlined::emit_refuse_source(ctx, refuse_label, source),
+        }
+    }
+
+    /// Leaves the source's string conversion (`__toString` for an object) in the string result.
+    fn emit_string_context_result(&self, ctx: &mut FunctionContext<'_>) -> Result<()> {
+        match self {
+            Self::Site(value) => {
+                super::super::conversions::emit_mixed_string_context_result(ctx, *value)
+            }
+            Self::Helper { .. } => {
+                use super::super::conversions::{emit_mixed_string_dispatch_from_result, MixedStringContextMode};
+                let result_reg = abi::int_result_reg(ctx.emitter);
+                abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, outlined::BOX_OFFSET);
+                if let Some(label) = crate::codegen::shared_mixed_string::shared_ladder_label(
+                    ctx,
+                    &MixedStringContextMode::Result,
+                ) {
+                    abi::emit_call_label(ctx.emitter, label);
+                    return Ok(());
+                }
+                emit_mixed_string_dispatch_from_result(
+                    ctx,
+                    crate::codegen::shared_helper::helper_value(),
+                    MixedStringContextMode::Result,
+                )
+            }
+        }
+    }
+}
+
 /// Emits the part of the guard that produces a replacement value, at the site.
 ///
 /// The shared helper has already decided that the source is acceptable and answered "coerce"; this
@@ -298,7 +374,7 @@ fn produces_value(action: &TagAction) -> bool {
 /// (accept, refuse) is never reached, so it falls to `accept_label` without code of its own.
 fn emit_coercion_arms(
     ctx: &mut FunctionContext<'_>,
-    value: ValueId,
+    host: ArmHost<'_>,
     slot: &PropertySlot,
     actions: &[TagAction],
     accept_label: &str,
@@ -310,7 +386,7 @@ fn emit_coercion_arms(
         .map(|(tag, name)| ctx.next_label(&format!("typed_prop_{}_{}_{}", fragment, tag, name)))
         .collect::<Vec<_>>();
 
-    load_value_to_first_int_arg(ctx, value)?;
+    host.load_box(ctx)?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     let tag_reg = abi::int_result_reg(ctx.emitter);
     for (((tag, _), label), action) in RUNTIME_TAGS.iter().zip(arm_labels.iter()).zip(actions.iter())
@@ -335,29 +411,29 @@ fn emit_coercion_arms(
                 abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), payload);
                 abi::emit_branch_if_int_result_zero(ctx.emitter, accept_label);
                 if let Some(target) = target {
-                    emit_coerced_property_value(ctx, value, slot, target)?;
+                    emit_coerced_property_value(ctx, host, slot, target)?;
                     abi::emit_jump(ctx.emitter, done_label);
                 } else {
-                    emit_property_type_error(ctx, slot, "true");
+                    host.type_error(ctx, slot, "true");
                 }
             }
             TagAction::NumericStringIntOrFloat { fallback_bool } => {
                 let refuse_label =
                     ctx.next_label(&format!("typed_prop_{}_refused_{}", fragment, type_name));
-                emit_classified_numeric_string_member(ctx, value, slot, &refuse_label)?;
+                emit_classified_numeric_string_member(ctx, host, slot, &refuse_label)?;
                 abi::emit_jump(ctx.emitter, done_label);
                 ctx.emitter.label(&refuse_label);
                 if *fallback_bool {
-                    emit_coerced_property_value(ctx, value, slot, &PhpType::Bool)?;
+                    emit_coerced_property_value(ctx, host, slot, &PhpType::Bool)?;
                     abi::emit_jump(ctx.emitter, &done_label);
                 } else {
-                    emit_property_type_error(ctx, slot, type_name);
+                    host.type_error(ctx, slot, type_name);
                 }
             }
             TagAction::ObjectClasses(_) => {
                 // The helper only answers "coerce" for an object whose class publishes
                 // `__toString`, so the call below is the whole arm.
-                emit_stringable_object_value(ctx, value, slot)?;
+                emit_stringable_object_value(ctx, host, slot)?;
                 abi::emit_jump(ctx.emitter, done_label);
             }
             TagAction::CoerceScalar {
@@ -378,10 +454,10 @@ fn emit_coercion_arms(
                     ctx.emitter.label(&refuse_label);
                     match fallback {
                         Some(next) => {
-                            emit_coerced_property_value(ctx, value, slot, next)?;
+                            emit_coerced_property_value(ctx, host, slot, next)?;
                             abi::emit_jump(ctx.emitter, done_label);
                         }
-                        None => emit_property_type_error(ctx, slot, type_name),
+                        None => host.type_error(ctx, slot, type_name),
                     }
                     ctx.emitter.label(&coerce_label);
                 } else if *require_numeric_string {
@@ -389,14 +465,14 @@ fn emit_coercion_arms(
                         ctx.next_label(&format!("typed_prop_{}_coerce_{}", fragment, type_name));
                     emit_numeric_string_check(ctx.emitter, &coerce_label);
                     if let Some(fallback) = fallback {
-                        emit_coerced_property_value(ctx, value, slot, fallback)?;
+                        emit_coerced_property_value(ctx, host, slot, fallback)?;
                         abi::emit_jump(ctx.emitter, &done_label);
                     } else {
-                        emit_property_type_error(ctx, slot, type_name);
+                        host.type_error(ctx, slot, type_name);
                     }
                     ctx.emitter.label(&coerce_label);
                 }
-                emit_coerced_property_value(ctx, value, slot, target)?;
+                emit_coerced_property_value(ctx, host, slot, target)?;
                 abi::emit_jump(ctx.emitter, done_label);
             }
             _ => unreachable!("only value-producing arms are emitted here"),
@@ -412,15 +488,15 @@ fn emit_coercion_arms(
 /// it held before the assignment started.
 fn emit_stringable_object_value(
     ctx: &mut FunctionContext<'_>,
-    value: ValueId,
+    host: ArmHost<'_>,
     slot: &PropertySlot,
 ) -> Result<()> {
-    super::super::conversions::emit_mixed_string_context_result(ctx, value)?;
+    host.emit_string_context_result(ctx)?;
     emit_persist_and_release_tostring_result(ctx);
     if slot.php_type.codegen_repr() != PhpType::Str {
         emit_box_persisted_string_and_release(ctx);
     }
-    emit_release_untransferred_source_box(ctx, value, slot)
+    host.release_source(ctx, slot)
 }
 
 /// Persists the `__toString` result into the slot's own storage and releases the call's own.
@@ -532,12 +608,12 @@ fn emit_numeric_string_check(emitter: &mut Emitter, accepted_label: &str) {
 /// the source box EIR expected the slot to adopt is released before the arm falls through.
 fn emit_classified_numeric_string_member(
     ctx: &mut FunctionContext<'_>,
-    value: ValueId,
+    host: ArmHost<'_>,
     slot: &PropertySlot,
     refuse_label: &str,
 ) -> Result<()> {
     emit_classify_numeric_string_and_box(ctx.emitter, refuse_label);
-    emit_release_untransferred_source_box(ctx, value, slot)
+    host.release_source(ctx, slot)
 }
 
 /// Emits the classifier call and the boxing of whichever member it selected.
@@ -764,11 +840,11 @@ fn emit_float_string_precision_deprecation(ctx: &mut FunctionContext<'_>) {
 /// generic Mixed-to-tagged move would otherwise store a raw string pointer under a string tag.
 fn emit_coerced_property_value(
     ctx: &mut FunctionContext<'_>,
-    value: ValueId,
+    host: ArmHost<'_>,
     slot: &PropertySlot,
     target: &PhpType,
 ) -> Result<()> {
-    load_value_to_first_int_arg(ctx, value)?;
+    host.load_box(ctx)?;
     match target {
         PhpType::Int => abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int"),
         PhpType::Float => abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_float"),
@@ -785,14 +861,14 @@ fn emit_coerced_property_value(
     }
     if slot.php_type.codegen_repr() == PhpType::TaggedScalar {
         crate::codegen::sentinels::emit_tagged_scalar_from_int_result(ctx.emitter);
-        return emit_release_untransferred_source_box(ctx, value, slot);
+        return host.release_source(ctx, slot);
     }
     if *target == PhpType::Str {
         emit_box_persisted_string_and_release(ctx);
     } else {
         emit_box_current_value_as_mixed(ctx.emitter, target);
     }
-    emit_release_untransferred_source_box(ctx, value, slot)
+    host.release_source(ctx, slot)
 }
 
 /// Releases a source box only when EIR delegated its owner to the physical store.

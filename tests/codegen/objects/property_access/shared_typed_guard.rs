@@ -282,12 +282,17 @@ fn test_typed_property_guard_helper_count_follows_types_not_sites() {
         source.push_str("}\necho \"ok\\n\";\n");
         source
     }
-    let definitions = |asm: &str| {
-        asm.lines()
-            .filter(|line| line.starts_with("_eir_shared_typed_prop_guard_") && line.ends_with(':'))
-            .count()
+    // A type whose guard can build a replacement value is served by one `coerce` helper that holds
+    // the guard body too; every other type by a plain `guard` helper. Either way: one per type.
+    let is_helper_entry = |line: &str| {
+        (line.starts_with("_eir_shared_typed_prop_guard_") || line.starts_with("_eir_shared_typed_prop_coerce_"))
+            && line.ends_with(':')
     };
-    let references = |asm: &str| asm.matches("_eir_shared_typed_prop_guard_").count();
+    let definitions = |asm: &str| asm.lines().filter(|line| is_helper_entry(line)).count();
+    let references = |asm: &str| {
+        asm.matches("_eir_shared_typed_prop_guard_").count()
+            + asm.matches("_eir_shared_typed_prop_coerce_").count()
+    };
 
     let dir = make_cli_test_dir("elephc_typed_prop_guard_small");
     let (small, _runtime, _libraries) =
