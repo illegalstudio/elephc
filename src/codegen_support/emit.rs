@@ -803,6 +803,13 @@ impl Emitter {
         self.buf.push_str(text);
     }
 
+    /// Appends out-of-line functions a parallel worker produced, each already opened by a plain
+    /// `.text`, behind the ones this emitter holds: they land after every body, as in a serial
+    /// pass.
+    pub fn append_out_of_line_block(&mut self, text: &str) {
+        self.out_of_line.push_str(text);
+    }
+
     /// Returns the accumulated assembly output as a String, out-of-line functions last.
     ///
     /// An emitter that spilled reads its prefix back, so this always returns the whole text; the

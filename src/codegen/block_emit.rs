@@ -326,7 +326,7 @@ pub(super) fn emit_module(
             jobs,
             regalloc_linear,
             |chunk| {
-                kept += chunk.text.len();
+                kept += chunk.text.len() + chunk.out_of_line.len();
                 deferred_bytes += chunk.deferred_bytes;
                 serial_bodies.extend(chunk.deferred.iter().copied());
                 postponed_helpers.extend(chunk.postponed_helpers);
@@ -336,6 +336,12 @@ pub(super) fn emit_module(
                 match drop_duplicate_helpers(&chunk.text, &mut seen_helpers) {
                     Some(deduped) => emitter.append_block(&deduped),
                     None => emitter.append_block(&chunk.text),
+                }
+                // The out-of-line functions join the emitter's own, which land after every body
+                // exactly as the serial pass leaves them.
+                match drop_duplicate_helpers(&chunk.out_of_line, &mut seen_helpers) {
+                    Some(deduped) => emitter.append_out_of_line_block(&deduped),
+                    None => emitter.append_out_of_line_block(&chunk.out_of_line),
                 }
                 emitter.spill_completed_text();
                 data.merge_indexed(chunk.data, &mut data_index);
@@ -781,6 +787,12 @@ struct ChunkOutput {
     postponed_helpers: Vec<super::shared_state::PendingDynamicPropHelper>,
     /// The kept bodies' assembly, in module order.
     text: String,
+    /// The out-of-line functions (invokers, wrappers, keyed helpers) those bodies requested.
+    ///
+    /// Kept apart from `text`: a serial pass leaves them after the last body, and where a chunk
+    /// happens to end depends on the module's size, so appending them behind each chunk would
+    /// make the layout of the output (which function a helper's text follows) vary with it.
+    out_of_line: String,
     /// Bytes emitted for bodies that were then deferred; see `ELEPHC_CODEGEN_SHARED_TOUCHES`.
     deferred_bytes: usize,
     /// Body indexes that reached a shared cache, in module order.
@@ -924,7 +936,8 @@ fn emit_chunk<'a>(
     }
     Ok(ChunkOutput {
         postponed_helpers: shared.take_postponed_helpers(),
-        text: emitter.text_with_out_of_line(),
+        text: emitter.text_from(0).to_string(),
+        out_of_line: emitter.out_of_line_from(0).to_string(),
         deferred_bytes,
         deferred,
         data,
