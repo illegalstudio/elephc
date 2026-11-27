@@ -171,6 +171,24 @@ fn check_unset_arg(checker: &mut Checker, arg: &Expr, env: &TypeEnv) -> Result<(
                 );
             }
         }
+        // `unset($o->$name[$k])` stores the shortened array back by a name known only at run
+        // time, so every untyped slot that name can address needs the boxed storage the store
+        // requires: a literal name selects its slot, any other name selects them all.
+        if let ExprKind::DynamicPropertyAccess { object, property }
+        | ExprKind::NullsafeDynamicPropertyAccess { object, property } = &base.kind
+        {
+            if let Ok(object_ty) = checker.infer_null_probe_operand(object, env) {
+                let name = match &property.kind {
+                    ExprKind::StringLiteral(name) => Some(name.as_str()),
+                    _ => None,
+                };
+                crate::types::checker::clone_override_storage::record_property_unset_destination(
+                    checker,
+                    &object_ty,
+                    name,
+                );
+            }
+        }
     }
     if let ExprKind::DynamicPropertyAccess { object, property }
     | ExprKind::NullsafeDynamicPropertyAccess { object, property } = &arg.kind

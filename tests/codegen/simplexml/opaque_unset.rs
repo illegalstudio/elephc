@@ -138,7 +138,7 @@ fn test_simplexml_opaque_dynamic_name_property_unset() {
     let out = compile_and_run_with_heap_debug(r#"<?php
 class DynLoading {
     protected array $loading = ['x' => true, 'y' => true];
-    public array $plain = [10, 20, 30];
+    public $plain = [10, 20, 30];
     public function keys(): string { return json_encode(array_keys($this->loading)); }
     public static function drop(mixed $c, string $prop, string $id): void { unset($c->$prop[$id]); }
 }
