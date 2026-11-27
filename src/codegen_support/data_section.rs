@@ -219,6 +219,38 @@ pub struct DataSection {
 }
 
 impl DataSection {
+    /// One-line size summary of the section's collections, for the `ELEPHC_MEM_STATS` marks.
+    pub fn heap_report(&self) -> String {
+        let strings: usize = self.entries.iter().map(|(label, bytes)| label.len() + bytes.len()).sum();
+        let words: usize = self
+            .word_entries
+            .iter()
+            .map(|(label, words)| {
+                label.len()
+                    + words
+                        .iter()
+                        .map(|word| match word {
+                            DataWord::U64(_) => 16,
+                            DataWord::Symbol(symbol) => 16 + symbol.len(),
+                        })
+                        .sum::<usize>()
+            })
+            .sum();
+        format!(
+            "data: {} entries {} B payload, {} word tables {} B, {} floats, {} comm, dedup {} / {} / {} / {}",
+            self.entries.len(),
+            strings,
+            self.word_entries.len(),
+            words,
+            self.float_entries.len(),
+            self.comm_entries.len(),
+            self.dedup.len(),
+            self.float_dedup.len(),
+            self.word_dedup.len(),
+            self.comm_dedup.len(),
+        )
+    }
+
     /// Creates a new empty data section. All collections start empty; the counter is zero.
     pub fn new() -> Self {
         Self {

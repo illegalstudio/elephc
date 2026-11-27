@@ -478,6 +478,47 @@ pub fn generate_user_asm_from_ir_with_options(
     .map(|output| output.asm)
 }
 
+/// The module a code generation run reads: borrowed from the caller, or owned so the run can free
+/// it before its memory-hungry final passes.
+///
+/// The EIR module is the largest live structure of a build (3 GB on the Symfony Demo console), and
+/// nothing reads it once the registry data and native reference metadata are appended. A caller
+/// that owns the module hands it over, and [`ModuleSlot::release`] drops it before the branch
+/// relaxation and visibility passes, whose own tables then reuse its pages instead of growing the
+/// footprint past them.
+pub(crate) enum ModuleSlot<'a> {
+    /// The caller keeps the module; `release` does nothing.
+    Borrowed(&'a Module),
+    /// The run owns the module; `release` drops it.
+    Owned(Option<Box<Module>>),
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Owned modules a code generation run released before its late passes.
+    pub(crate) static MODULES_RELEASED_EARLY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl ModuleSlot<'_> {
+    /// The module, which must not have been released.
+    fn get(&self) -> &Module {
+        match self {
+            Self::Borrowed(module) => module,
+            Self::Owned(module) => module.as_deref().expect("the module is released only after its last read"),
+        }
+    }
+
+    /// Drops an owned module (a borrowed one stays with its caller).
+    fn release(&mut self) {
+        if let Self::Owned(module) = self {
+            if module.take().is_some() {
+                #[cfg(test)]
+                MODULES_RELEASED_EARLY.with(|count| count.set(count.get() + 1));
+            }
+        }
+    }
+}
+
 /// User assembly together with runtime dependencies introduced by synthetic codegen wrappers.
 pub struct GeneratedUserAsm {
     /// Complete target assembly for the user object (possibly spilled to disk while emitting).
@@ -505,6 +546,76 @@ pub fn generate_user_asm_from_ir_with_options_and_features(
     web_isolation: WebIsolation,
     spill_path: Option<&std::path::Path>,
 ) -> Result<GeneratedUserAsm> {
+    generate_user_asm_from_slot(
+        ModuleSlot::Borrowed(module),
+        gc_stats,
+        counters,
+        instrument,
+        probe,
+        heap_debug,
+        requires_elephc_tls,
+        emit,
+        exported_functions,
+        regalloc_linear,
+        web,
+        web_isolation,
+        spill_path,
+    )
+}
+
+/// Like [`generate_user_asm_from_ir_with_options_and_features`], but takes the module: the run
+/// frees it before the final passes (see [`ModuleSlot`]), so its pages serve them.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_user_asm_from_owned_ir(
+    module: Module,
+    gc_stats: bool,
+    counters: bool,
+    instrument: Instrumentation,
+    probe: bool,
+    heap_debug: bool,
+    requires_elephc_tls: bool,
+    emit: Emit,
+    exported_functions: &HashMap<String, ExportedFunction>,
+    regalloc_linear: bool,
+    web: bool,
+    web_isolation: WebIsolation,
+    spill_path: Option<&std::path::Path>,
+) -> Result<GeneratedUserAsm> {
+    generate_user_asm_from_slot(
+        ModuleSlot::Owned(Some(Box::new(module))),
+        gc_stats,
+        counters,
+        instrument,
+        probe,
+        heap_debug,
+        requires_elephc_tls,
+        emit,
+        exported_functions,
+        regalloc_linear,
+        web,
+        web_isolation,
+        spill_path,
+    )
+}
+
+/// The shared body of both entry points: emits every body, then finalizes the text and data.
+#[allow(clippy::too_many_arguments)]
+fn generate_user_asm_from_slot(
+    mut slot: ModuleSlot<'_>,
+    gc_stats: bool,
+    counters: bool,
+    instrument: Instrumentation,
+    probe: bool,
+    heap_debug: bool,
+    requires_elephc_tls: bool,
+    emit: Emit,
+    exported_functions: &HashMap<String, ExportedFunction>,
+    regalloc_linear: bool,
+    web: bool,
+    web_isolation: WebIsolation,
+    spill_path: Option<&std::path::Path>,
+) -> Result<GeneratedUserAsm> {
+    let module = slot.get();
     let mut emitter = match emit {
         Emit::Cdylib | Emit::Phpext => Emitter::new_cdylib(module.target),
         // A staticlib joins the executable path: it is linked once into the host
@@ -541,7 +652,7 @@ pub fn generate_user_asm_from_ir_with_options_and_features(
         web_isolation,
     )?;
     finalize_user_asm(
-        module,
+        &mut slot,
         emitter,
         data,
         emit,
@@ -554,7 +665,7 @@ pub fn generate_user_asm_from_ir_with_options_and_features(
 
 /// Appends literal data and the minimal user-runtime metadata needed by linked helpers.
 fn finalize_user_asm(
-    module: &Module,
+    slot: &mut ModuleSlot<'_>,
     mut emitter: Emitter,
     mut data: DataSection,
     emit: Emit,
@@ -563,6 +674,8 @@ fn finalize_user_asm(
     mut shared: shared_state::SharedCodegenState,
     regalloc_linear: bool,
 ) -> Result<GeneratedUserAsm> {
+    let module = slot.get();
+    let target = module.target;
     let eval_bridge = module.required_runtime_features.eval_bridge;
     mbstring_configuration::emit(module, &mut emitter, &mut data);
     let emit_eval_reflection_metadata =
@@ -774,13 +887,19 @@ fn finalize_user_asm(
         .finish()
         .map_err(|error| CodegenIrError::io("cannot spill the user assembly to disk", error))?;
     crate::mem_stats::mark("codegen: emitter finished");
-    let mut user_asm = String::new();
+    // The section's entries are rendered into `data_output` and never read again: freeing the
+    // section (a real drop, not the exit-time forget) and the two rendered pieces once they are
+    // joined keeps them from sitting under the late passes as dead weight.
+    drop(data);
+    let mut user_asm = String::with_capacity(data_output.len() + user_data.len() + 2);
     if !data_output.is_empty() {
         user_asm.push('\n');
         user_asm.push_str(&data_output);
     }
     user_asm.push('\n');
     user_asm.push_str(&user_data);
+    drop(data_output);
+    drop(user_data);
     if module.required_runtime_features.const_introspection {
         let const_registry = scalar_const_registry(module);
         let enum_names = sorted_lowercased_registry_names(module.enum_infos.keys());
@@ -834,15 +953,23 @@ fn finalize_user_asm(
         user_asm.push_str(&runtime::emit_member_exists_registry_data(module));
     }
     user_asm.push_str(&emit_native_reference_metadata(module)?);
+    // Nothing below reads the module: free it (when the caller handed it over) before the late
+    // passes build their tables, so those reuse its pages.
+    slot.release();
+    // The shared state (the wrapper module copy and every per-class cache) is read for one fact,
+    // then freed for the same reason.
+    let generated_runtime_features = shared.generated_runtime_features();
+    drop(shared);
+    crate::mem_stats::mark("codegen: module released");
     // The late passes read the spilled prefix through a clean, file-backed mapping.
     let prefix = user_assembly::PrefixView::open(spilled.as_ref())
         .map_err(|error| CodegenIrError::io("cannot read the spilled user assembly", error))?;
     let edits =
-        aarch64_relax::conditional_branch_relaxations(&[prefix.as_str(), &text], module.target);
+        aarch64_relax::conditional_branch_relaxations(&[prefix.as_str(), &text], target);
     crate::mem_stats::mark("codegen: branch relaxations");
     let mut exported: HashSet<String> = exported_functions
         .values()
-        .map(|export| module.target.extern_symbol(&export.c_name))
+        .map(|export| target.extern_symbol(&export.c_name))
         .collect();
     match emit {
         Emit::Cdylib | Emit::Staticlib | Emit::Phpext => {
@@ -854,39 +981,34 @@ fn finalize_user_asm(
                 "elephc_last_error",
                 "elephc_free",
             ] {
-                exported.insert(module.target.extern_symbol(lifecycle));
+                exported.insert(target.extern_symbol(lifecycle));
             }
         }
         // An executable exports only its entry point. Everything else is `.globl` purely so the
         // two objects can find each other, and a `.globl` is an export — hence a dead-strip root,
         // which is why unreferenced per-class machinery survived stripping.
         Emit::Executable => {
-            exported.insert(module.target.extern_symbol("main"));
+            exported.insert(target.extern_symbol("main"));
         }
     }
     // The GCC driver contributes the ELF CRT `_init`/`_fini` definitions after
     // assembly. Hidden undefined declarations here propagate local visibility
     // to those definitions in the final shared object.
     let additional_internal: &[&str] = if matches!(emit, Emit::Cdylib)
-        && module.target.platform == platform::Platform::Linux
+        && target.platform == platform::Platform::Linux
     {
         &["_init", "_fini"]
     } else {
         &[]
     };
-    let generated_runtime_features = shared.generated_runtime_features();
     let footer = crate::codegen::visibility::hidden_directives_suffix(
         &[prefix.as_str(), &text, &user_asm],
         &exported,
-        module.target.platform,
+        target.platform,
         additional_internal,
     );
     drop(prefix);
     crate::mem_stats::mark("codegen: visibility footer");
-    // The codegen state holds a copy of the module and every per-class cache: tearing it down at
-    // the end of a CLI build is time spent for an exit that frees it anyway.
-    crate::teardown::release(shared);
-    crate::teardown::release(data);
     let mut suffix = user_asm;
     suffix.push_str(&footer);
     Ok(GeneratedUserAsm {
@@ -975,4 +1097,60 @@ fn sorted_lowercased_registry_names<'a>(names: impl Iterator<Item = &'a String>)
 /// Returns true for compiler-internal classes hidden from PHP class lookup.
 fn is_internal_synthetic_class_name(name: &str) -> bool {
     crate::names::has_internal_elephc_prefix(name)
+}
+
+#[cfg(test)]
+mod owned_module_tests {
+    use super::*;
+    use std::path::Path;
+
+    /// Lowers a program with a class, a function and top-level code for the code generator.
+    fn module() -> Module {
+        crate::ir_lower::tests::lower_source_at_for_target(
+            r#"<?php
+final class Box { public function get(int $v): int { return $v + 1; } }
+function twice(int $v): int { return (new Box())->get($v) * 2; }
+echo twice(3), "\n";
+"#,
+            Path::new("main.php"),
+            Path::new("."),
+            platform::Target::parse("macos-aarch64").unwrap(),
+        )
+    }
+
+    /// Generates the assembly of `module` through the borrowed entry point.
+    fn borrowed(module: &Module) -> String {
+        generate_user_asm_from_ir_with_options_and_features(
+            module, false, false, Instrumentation::Off, false, false, false, Emit::Executable,
+            &HashMap::default(), true, false, WebIsolation::Worker, None,
+        )
+        .unwrap()
+        .asm
+        .into_string()
+    }
+
+    /// Generates the assembly of `module` through the owned entry point.
+    fn owned(module: Module) -> String {
+        generate_user_asm_from_owned_ir(
+            module, false, false, Instrumentation::Off, false, false, false, Emit::Executable,
+            &HashMap::default(), true, false, WebIsolation::Worker, None,
+        )
+        .unwrap()
+        .asm
+        .into_string()
+    }
+
+    /// A counter, not a size: an owned module is freed once, before the late passes, a borrowed
+    /// one never is, and the assembly is byte-identical either way.
+    #[test]
+    fn an_owned_module_is_released_before_the_late_passes_without_changing_the_assembly() {
+        let before = MODULES_RELEASED_EARLY.with(|count| count.get());
+        // One lowering, cloned: two lowerings of the same source differ in generated label ids.
+        let lowered = module();
+        let reference = borrowed(&lowered);
+        assert_eq!(MODULES_RELEASED_EARLY.with(|count| count.get()), before, "a borrowed module stays");
+        let released = owned(lowered.clone());
+        assert_eq!(MODULES_RELEASED_EARLY.with(|count| count.get()), before + 1, "an owned module goes once");
+        assert_eq!(reference, released, "releasing the module does not change the assembly");
+    }
 }

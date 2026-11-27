@@ -164,8 +164,11 @@ pub(super) fn emit_module(
     }
     let mut inventory = BackendInventory::from_env();
     super::source_units::emit_state_helpers(module, emitter, data);
+    crate::mem_stats::mark("codegen: emit_state_helpers");
     function_variants::emit_dispatchers(module, emitter, data);
+    crate::mem_stats::mark("codegen: emit_dispatchers");
     super::shared_mbstring_callable::emit(module, emitter, data, &mut shared)?;
+    crate::mem_stats::mark("codegen: emit");
     // Emitted before the module's own bodies so every string context that calls them is
     // lowered against helpers that already exist.
     super::shared_mixed_string::emit_shared_mixed_string_helpers(
@@ -175,6 +178,7 @@ pub(super) fn emit_module(
         &mut shared,
         regalloc_linear,
     )?;
+    crate::mem_stats::mark("codegen: emit_shared_mixed_string_helpers");
     super::shared_mixed_callable::emit_shared_mixed_callable_helpers(
         module,
         emitter,
@@ -182,6 +186,7 @@ pub(super) fn emit_module(
         &mut shared,
         regalloc_linear,
     )?;
+    crate::mem_stats::mark("codegen: emit_shared_mixed_callable_helpers");
     super::shared_count_guard::emit_shared_count_guard(
         module,
         emitter,
@@ -189,6 +194,7 @@ pub(super) fn emit_module(
         &mut shared,
         regalloc_linear,
     )?;
+    crate::mem_stats::mark("codegen: emit_shared_count_guard");
     super::shared_static_throw::emit_shared_static_throw(
         module,
         emitter,
@@ -196,6 +202,7 @@ pub(super) fn emit_module(
         &mut shared,
         regalloc_linear,
     )?;
+    crate::mem_stats::mark("codegen: emit_shared_static_throw");
     super::shared_null_method_trace::emit_shared_null_method_trace_helper(
         module,
         emitter,
@@ -203,6 +210,7 @@ pub(super) fn emit_module(
         &mut shared,
         regalloc_linear,
     )?;
+    crate::mem_stats::mark("codegen: emit_shared_null_method_trace_helper");
     super::shared_type_error_given::emit_shared_type_error_given(
         module,
         emitter,
@@ -210,6 +218,7 @@ pub(super) fn emit_module(
         &mut shared,
         regalloc_linear,
     )?;
+    crate::mem_stats::mark("codegen: emit_shared_type_error_given");
     super::shared_eval_status::emit_shared_eval_status(
         module,
         emitter,
@@ -217,7 +226,9 @@ pub(super) fn emit_module(
         &mut shared,
         regalloc_linear,
     )?;
+    crate::mem_stats::mark("codegen: emit_shared_eval_status");
     super::lower_inst::emit_reflection_class_table(module, emitter, data, &mut shared, regalloc_linear)?;
+    crate::mem_stats::mark("codegen: emit_reflection_class_table");
     super::lower_inst::emit_shared_eval_registration_helper(
         module,
         emitter,
@@ -225,6 +236,7 @@ pub(super) fn emit_module(
         &mut shared,
         regalloc_linear,
     )?;
+    crate::mem_stats::mark("codegen: emit_shared_eval_registration_helper");
     // In `--web` builds the reset routine references every request superglobal.
     // If a superglobal is never read or written by user/prelude code, the symbol
     // would otherwise be missing from the object, so reserve storage up front.
@@ -403,6 +415,10 @@ pub(super) fn emit_module(
     }
     trace_codegen_size(size_trace, "bodies-complete", emitter);
     crate::mem_stats::mark("codegen: bodies complete");
+    if crate::mem_stats::enabled() {
+        eprintln!("[mem]   {}", emitter.heap_report());
+        eprintln!("[mem]   {}", data.heap_report());
+    }
     if count_shared_touches {
         eprintln!(
             "[elephc-codegen-shared] bodies={} touching_shared_caches={} independent={}",

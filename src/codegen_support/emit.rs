@@ -747,6 +747,18 @@ impl Emitter {
         text
     }
 
+    /// One-line size summary of what the emitter keeps in memory, for the `ELEPHC_MEM_STATS` marks.
+    pub fn heap_report(&self) -> String {
+        format!(
+            "emitter: buf {} B, out_of_line {} B, content bodies {} (log {}), internal labels {}",
+            self.buf.len(),
+            self.out_of_line.len(),
+            self.content_bodies.len(),
+            self.content_body_log.len(),
+            self.internal_labels.len(),
+        )
+    }
+
     /// Byte length of the out-of-line text written so far; a start marker for
     /// [`Self::out_of_line_from`] and [`Self::replace_out_of_line_from`].
     pub fn out_of_line_len(&self) -> usize {

@@ -249,8 +249,13 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
             && !emit_source_map
             && !matches!(std::env::var("ELEPHC_COMPACT_ASM").as_deref(), Ok("0") | Ok("off")),
     );
-    let generated_user_asm = match codegen::generate_user_asm_from_ir_with_options_and_features(
-        &ir_module,
+    // The EIR module is one of the largest live structures, and codegen frees it before its own
+    // final passes (it is handed over, not borrowed): what the rest of the build reads from it
+    // (the probe key, whether interpreted code runs) is taken here.
+    let probe_key = ir_module.probe_key;
+    let runs_interpreted_code = crate::ir_lower::module_runs_interpreted_code(&ir_module);
+    let generated_user_asm = match codegen::generate_user_asm_from_owned_ir(
+        ir_module,
         gc_stats,
         counters,
         instrument,
@@ -298,13 +303,6 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         }
     } else { user_asm };
     timings.record_since("codegen", phase_started);
-    // The EIR module is not read past this point (only its probe key is), and it is one of the
-    // largest live structures: freeing it here lets the phases below reuse its pages instead of
-    // growing the heap past them.
-    let probe_key = ir_module.probe_key;
-    let runs_interpreted_code = crate::ir_lower::module_runs_interpreted_code(&ir_module);
-    drop(ir_module);
-
     crate::progress::phase("write-asm");
     let phase_started = Instant::now();
     if let Err(e) = user_asm.write_to(&output_paths.asm) {
