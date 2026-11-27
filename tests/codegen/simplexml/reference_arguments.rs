@@ -367,6 +367,23 @@ fn test_places_through_by_value_callables_read_like_php_with_a_clean_heap() {
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+/// Inside an integer loop (`$i`, `$s` kept unboxed around a place argument), a callee that takes the
+/// element by reference still writes it back, a by-value callee reads it, a loop alternating both
+/// modes does each, and an accumulator that overflows into a float still matches php.
+#[test]
+fn test_by_reference_place_argument_writes_back_inside_an_integer_loop() {
+    let source = include_str!("../../fixtures/by_ref_place_loop_write_back.php");
+    let path = std::env::temp_dir().join(format!("elephc_place_loop_{}.php", std::process::id()));
+    std::fs::write(&path, source).unwrap();
+    let php = std::process::Command::new("php").arg("-n").arg(&path).output().expect("php -n reference");
+    let _ = std::fs::remove_file(&path);
+    let (out, _asm) = compile_and_run_with_heap_debug_and_asm(source);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, String::from_utf8_lossy(&php.stdout));
+    assert!(out.stdout.starts_with("9 [1,2,3] 3\n60 [10,20,30] 3\n106 [1,102,3] 3\n"), "{}", out.stdout);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// An element of an untyped static property list (inferred as an int list) bound by a run-time
 /// callable keeps whatever the callee writes, as php does (`php -n`: `[1,7]`, `[1,"W"]`,
 /// `[1,1.5]`, `[1,[3]]`, `[1,9]`): the property's storage is widened because a run-time callee may

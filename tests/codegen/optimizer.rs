@@ -113,6 +113,8 @@ mod dead_instruction_elimination;
 mod declaration_reachability;
 #[path = "optimizer/dead_store_elimination.rs"]
 mod dead_store_elimination;
+#[path = "optimizer/lazy_accumulator_place_arguments.rs"]
+mod lazy_accumulator_place_arguments;
 #[path = "optimizer/eir_constant_propagation.rs"]
 mod eir_constant_propagation;
 #[path = "optimizer/eir_licm.rs"]

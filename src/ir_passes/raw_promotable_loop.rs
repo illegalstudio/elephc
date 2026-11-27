@@ -176,17 +176,69 @@ pub(super) fn eligible(function: &Function, data: &DataPool) -> bool {
     {
         return false;
     }
-    !function.locals.iter().any(|local| {
+    !has_unconfined_ref_cell(function) && !function.locals.iter().any(|local| {
         matches!(
             local.kind,
-            LocalKind::RefCell
-                | LocalKind::ReturnRefCell
+            LocalKind::ReturnRefCell
                 | LocalKind::EvalContext
                 | LocalKind::EvalScope
                 | LocalKind::EvalGlobalScope
                 | LocalKind::GeneratorState
         )
     })
+}
+
+/// Returns true when a reference-cell local may alias a local other than a call-site selection
+/// cell.
+///
+/// A run-time callable handed a place argument (`$f($a[$i])`) gets a selection cell: a fresh
+/// reference cell, built on the by-reference edge only (`selection.cell`), bound to the argument
+/// place (an element or property, never a plain local), written back and retired on blocks the
+/// site owns (`selection.retire`, `selection.writeback*`, `call.xml.reference`). Such a cell is
+/// private to its site and cannot alias a loop-carried scalar such as `$i` or `$s`, so it does
+/// not stop the integer loop passes. This returns false exactly when every `RefCell` local, and
+/// every instruction that creates or binds a reference cell, names only slots confined to those
+/// blocks; any other reference (`&$x`, `global`, a by-reference capture) keeps the answer true.
+pub(super) fn has_unconfined_ref_cell(function: &Function) -> bool {
+    let confined = |block: BlockId| {
+        let name = function.blocks[block.as_raw() as usize].name.as_str();
+        name.starts_with("selection.cell")
+            || name.starts_with("selection.retire")
+            || name.starts_with("selection.writeback")
+            || name.starts_with("call.xml.reference")
+    };
+    let slots = |id: InstId| super::lazy_boxed_accumulator::slots_of(function, id);
+    let mut cells: HashSet<LocalSlotId> = function
+        .locals
+        .iter()
+        .filter(|local| local.kind == LocalKind::RefCell)
+        .map(|local| local.id)
+        .collect();
+    if cells.is_empty() {
+        return false;
+    }
+    // A cell is only ever created by promoting the selection alias in a confined block, and the
+    // alias slot is bound together with its owner slot.
+    for block in &function.blocks {
+        for id in &block.instructions {
+            let inst = &function.instructions[id.as_raw() as usize];
+            if matches!(inst.op, Op::PromoteLocalRefCell | Op::BindRefCellPtr | Op::AdoptRefCellPtr) {
+                if !confined(block.id) {
+                    return true;
+                }
+                cells.extend(slots(*id));
+            }
+        }
+    }
+    for block in &function.blocks {
+        for id in &block.instructions {
+            let touches = slots(*id).iter().any(|slot| cells.contains(slot));
+            if touches && !confined(block.id) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Returns true when no other natural loop is nested inside `lp`.

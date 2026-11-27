@@ -72,9 +72,10 @@ impl IrPass for LazyBoxedAccumulator {
         if !eligible(function, data) || reads_locals_by_name(function) {
             return false;
         }
+        let sunk = sink_update_loads(function);
         let plans = analyze(function);
         if plans.is_empty() {
-            return false;
+            return sunk;
         }
         // Each plan is tried on a copy first: it must not cost another local its frame cell.
         let cells = frame_cells(function, data);
@@ -82,7 +83,7 @@ impl IrPass for LazyBoxedAccumulator {
         // deliberately rewritten so far are exempt from the pre-existing-local check.
         let mut slots = HashSet::default();
         let mut values = HashSet::default();
-        let mut changed = false;
+        let mut changed = sunk;
         for plan in &plans {
             let mut trial = function.clone();
             apply(&mut trial, plan);
@@ -93,7 +94,8 @@ impl IrPass for LazyBoxedAccumulator {
                 .filter_map(|site| function.instruction(site.binop).and_then(|inst| inst.result))
                 .collect();
             values.extend(results.iter().copied());
-            if cells.kept_by(&frame_cells(&trial, data), &slots, &values) {
+            let kept = cells.kept_by(&frame_cells(&trial, data), &slots, &values);
+            if kept {
                 *function = trial;
                 changed = true;
             } else {
@@ -105,6 +107,98 @@ impl IrPass for LazyBoxedAccumulator {
         }
         changed
     }
+}
+
+/// Moves the load of an update's local down to the update, when a call site between them split
+/// the body into several blocks.
+///
+/// `$s += $f($a[$i])` loads `$s`, evaluates the call (whose passing-mode selection adds blocks),
+/// then adds. The update matcher wants load and arithmetic in one block, so it would never see
+/// this update. A `LoadLocal` only reads the slot: when no instruction on any path from the load
+/// to its single arithmetic user names that slot, reading it at the user returns the same value
+/// (and is what php does: a compound assignment reads its target after evaluating the right-hand
+/// side). The loop over paths never re-enters the load's own block (re-entering re-runs the load,
+/// which makes the suffix the only path that matters) nor passes through the user's block before
+/// the user. Returns true when a load moved.
+fn sink_update_loads(function: &mut Function) -> bool {
+    let mut moved_any = false;
+    for _ in 0..16 {
+        let Some((load, user, from, to)) = find_sinkable_load(function) else { break };
+        let from_at = function.blocks[from.as_raw() as usize].instructions.iter()
+            .position(|id| *id == load).expect("load listed in its block");
+        function.blocks[from.as_raw() as usize].instructions.remove(from_at);
+        let to_at = function.blocks[to.as_raw() as usize].instructions.iter()
+            .position(|id| *id == user).expect("user listed in its block");
+        function.blocks[to.as_raw() as usize].instructions.insert(to_at, load);
+        refresh_definitions(function, from);
+        refresh_definitions(function, to);
+        moved_any = true;
+    }
+    moved_any
+}
+
+/// Finds one load that `sink_update_loads` may move: (load, user, load block, user block).
+fn find_sinkable_load(function: &Function) -> Option<(InstId, InstId, BlockId, BlockId)> {
+    let index = index(function);
+    let successors: Vec<Vec<BlockId>> = function.blocks.iter()
+        .map(|block| block.terminator.as_ref().map(super::cfg::successors).unwrap_or_default())
+        .collect();
+    let mut predecessors: Vec<Vec<BlockId>> = vec![Vec::new(); function.blocks.len()];
+    for (at, targets) in successors.iter().enumerate() {
+        for target in targets {
+            predecessors[target.as_raw() as usize].push(function.blocks[at].id);
+        }
+    }
+    for block in &function.blocks {
+        for (load_at, id) in block.instructions.iter().enumerate() {
+            let inst = &function.instructions[id.as_raw() as usize];
+            let (Op::LoadLocal, Some(Immediate::LocalSlot(slot)), Some(result)) =
+                (inst.op, inst.immediate.as_ref(), inst.result) else { continue };
+            let slot = *slot;
+            let Some([user]) = index.users.get(&result).map(Vec::as_slice) else { continue };
+            if index.terminator_uses.contains(&result) {
+                continue;
+            }
+            let user_inst = &function.instructions[user.as_raw() as usize];
+            if !matches!(user_inst.op, Op::MixedNumericBinop | Op::StrIncDec) {
+                continue;
+            }
+            let (user_block, user_at) = index.position[user];
+            if user_block == block.id {
+                continue;
+            }
+            let names = |id: &InstId| slots_of(function, *id).contains(&slot);
+            if block.instructions[load_at + 1..].iter().any(names)
+                || function.blocks[user_block.as_raw() as usize].instructions[..user_at].iter().any(names)
+            {
+                continue;
+            }
+            // Blocks reachable from the load without re-entering its block or crossing the user's,
+            // and blocks that reach the user's block under the same rule: the path blocks.
+            let walk = |starts: &[BlockId], edges: &Vec<Vec<BlockId>>| {
+                let mut seen: HashSet<BlockId> = HashSet::default();
+                let mut stack: Vec<BlockId> = starts.to_vec();
+                while let Some(next) = stack.pop() {
+                    if next == block.id || !seen.insert(next) || next == user_block {
+                        continue;
+                    }
+                    stack.extend(edges[next.as_raw() as usize].iter().copied());
+                }
+                seen
+            };
+            let forward = walk(&successors[block.id.as_raw() as usize], &successors);
+            if !forward.contains(&user_block) {
+                continue;
+            }
+            let backward = walk(&predecessors[user_block.as_raw() as usize], &predecessors);
+            let clean = forward.iter().filter(|candidate| **candidate != user_block && backward.contains(candidate))
+                .all(|candidate| function.blocks[candidate.as_raw() as usize].instructions.iter().all(|id| !names(id)));
+            if clean {
+                return Some((*id, *user, block.id, user_block));
+            }
+        }
+    }
+    None
 }
 
 /// Returns true when the function runs literal `eval` code.
@@ -390,6 +484,25 @@ fn match_site(function: &Function, index: &Index, slot: LocalSlotId, store: Inst
     let instructions = &function.block(block)?.instructions;
     if instructions[load_at + 1..binop_at].iter().any(|id| slots_of(function, *id).contains(&slot)) {
         return None;
+    }
+    // The rewrite reads a mixed operand again from its own slot beside the arithmetic, so that
+    // slot must hold the same value there: nothing between the operand's load and the arithmetic
+    // may name it (a nullsafe chain unsets its result slot right after loading it).
+    if let Other::Mixed(value) = other {
+        if let (Some(operand_slot), Some(ValueDef::Instruction { inst, .. })) =
+            (loaded_slot(function, value), function.value(value).map(|metadata| metadata.def))
+        {
+            if let Some(&(operand_block, operand_at)) = index.position.get(&inst) {
+                if operand_block == block
+                    && operand_at < binop_at
+                    && instructions[operand_at + 1..binop_at]
+                        .iter()
+                        .any(|id| slots_of(function, *id).contains(&operand_slot))
+                {
+                    return None;
+                }
+            }
+        }
     }
     // After the arithmetic: releases of its result, and the one release of the slot.
     for (at, id) in instructions.iter().enumerate().skip(binop_at + 1) {
