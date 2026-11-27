@@ -285,6 +285,7 @@ mod extern_fields;
 pub(super) use mixed_property_type_guard::emit_string_into_int_diagnostics;
 mod outlined_dynamic_property;
 mod arm_groups;
+mod dyn_prop_rows;
 mod readonly_guard;
 mod dynamic_new_table;
 pub(in crate::codegen) use dynamic_new_table::emit_too_few_routine as emit_dynamic_new_too_few_routine;

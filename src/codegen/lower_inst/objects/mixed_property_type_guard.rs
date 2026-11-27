@@ -242,6 +242,27 @@ pub(super) fn emit_false_slot_mixed_guard(
     Ok(())
 }
 
+/// Whether the weak-mode guard of `slot` refuses a null source itself, with php's own text.
+///
+/// True when the guard is emitted at all (a plan that accepts every tag emits none) and its arm for
+/// the null tag is a plain refusal; the refusal then reads `Cannot assign null to property C::$p of
+/// type T` from the descriptor the store passes it.
+pub(super) fn weak_guard_refuses_null(ctx: &FunctionContext<'_>, slot: &PropertySlot) -> Result<bool> {
+    let Some(actions) = plan_tag_actions(ctx, slot)? else {
+        return Ok(false);
+    };
+    if actions.iter().all(|action| matches!(action, TagAction::Accept)) {
+        return Ok(false);
+    }
+    let null_index = RUNTIME_TAGS.iter().position(|(_, name)| *name == "null");
+    Ok(null_index.and_then(|index| actions.get(index)).is_some_and(|action| matches!(action, TagAction::Reject)))
+}
+
+/// Builds the data record a table row hands to the shared guard for its `TypeError` text.
+pub(super) fn row_refusal_descriptor(ctx: &mut FunctionContext<'_>, slot: &PropertySlot) -> String {
+    outlined::row_refusal_descriptor(ctx, slot)
+}
+
 /// Emits the weak-mode type guard for a boxed value assigned to a declared property.
 ///
 /// Returns the label the caller must emit AFTER its own value materialization, when the

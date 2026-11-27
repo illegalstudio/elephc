@@ -167,6 +167,10 @@ pub(crate) struct FunctionContext<'a> {
     current_inst_promoted_ref_cells: HashSet<LocalSlotId>,
     try_handler_offsets: HashMap<i64, usize>,
     exception_guard_offsets: HashMap<ValueId, usize>,
+    /// Frame cell of the matched runtime-name property row, when the body has such an access.
+    dyn_row_cell: Option<usize>,
+    /// Set while a shared row body is emitted: its diagnostics come from the matched row.
+    pub(super) row_mode: bool,
     return_owner_guard_offsets: HashMap<LocalSlotId, usize>,
     pub(super) return_cleanup_skip_offset: Option<usize>,
     pub(super) frame_size: usize,
@@ -348,6 +352,8 @@ impl<'a> FunctionContext<'a> {
             current_inst_promoted_ref_cells: HashSet::default(),
             try_handler_offsets: layout.try_handler_offsets,
             exception_guard_offsets: layout.exception_guard_offsets,
+            dyn_row_cell: layout.dyn_row_cell,
+            row_mode: false,
             return_owner_guard_offsets: layout.return_owner_guard_offsets,
             return_cleanup_skip_offset: layout.return_cleanup_skip_offset,
             frame_size: layout.frame_size,
@@ -379,6 +385,16 @@ impl<'a> FunctionContext<'a> {
     pub(super) fn exception_guard_offset(&self, token: ValueId) -> Result<usize> {
         self.exception_guard_offsets.get(&token).copied().ok_or_else(||
             CodegenIrError::invalid_module(format!("missing exception guard token {}", token.as_raw())))
+    }
+
+    /// Returns the frame cell of the matched runtime-name property row.
+    pub(super) fn dyn_row_cell(&self) -> Result<usize> {
+        self.dyn_row_cell.ok_or_else(|| CodegenIrError::invalid_module("runtime-name row table in a body without a row cell"))
+    }
+
+    /// Whether this body can walk a runtime-name row table.
+    pub(super) fn has_dyn_row_cell(&self) -> bool {
+        self.dyn_row_cell.is_some()
     }
 
     /// Returns stable cleanup storage for a pending reference-return lease.

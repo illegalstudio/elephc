@@ -794,12 +794,37 @@ fn emit_get_helper_body(
     let payload_reg = crate::codegen_support::mixed_unbox_payload_reg(target);
     abi::emit_store_to_sp(ctx.emitter, payload_reg, 16);
 
+    let row_plan = super::dynamic_property_read_entry::plan_get_rows(ctx, &candidates, &class_names, mode, &hash_arms)?;
+    let row_found_label = ctx.next_label("mixed_dyn_prop_get_row_found");
+    let row_miss_label = ctx.next_label("mixed_dyn_prop_get_row_miss");
+    let is_rowed = |index: usize| row_plan.as_ref().is_some_and(|plan| plan.rowed[index]);
     let dispatch_candidates = candidates
         .iter()
-        .map(|candidate| candidate.candidate.clone())
+        .enumerate()
+        .filter(|(index, _)| !is_rowed(*index))
+        .map(|(_, candidate)| candidate.candidate.clone())
         .collect::<Vec<_>>();
-    emit_mixed_dynamic_property_candidate_dispatch(ctx, &dispatch_candidates, &match_labels);
-    for (arm, label) in hash_arms.iter().zip(hash_labels.iter()) {
+    let dispatch_labels = match_labels
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !is_rowed(*index))
+        .map(|(_, label)| label.clone())
+        .collect::<Vec<_>>();
+    emit_mixed_dynamic_property_candidate_dispatch(ctx, &dispatch_candidates, &dispatch_labels);
+    if let Some(plan) = &row_plan {
+        super::dyn_prop_rows::emit_row_scan_by_class(
+            ctx,
+            &plan.table,
+            plan.row_count,
+            &row_found_label,
+            &row_miss_label,
+        )?;
+        ctx.emitter.label(&row_miss_label);
+    }
+    for (index, (arm, label)) in hash_arms.iter().zip(hash_labels.iter()).enumerate() {
+        if row_plan.as_ref().is_some_and(|plan| plan.hash_rowed[index]) {
+            continue;
+        }
         emit_branch_if_stacked_object_class_matches(ctx, arm.class_id, 16, label);
     }
     if !delegate {
@@ -808,7 +833,7 @@ fn emit_get_helper_body(
     abi::emit_jump(ctx.emitter, &miss_label);
 
     for (index, (arm, label)) in hash_arms.iter().zip(hash_labels.iter()).enumerate() {
-        if hash_owner[index] != index {
+        if hash_owner[index] != index || row_plan.as_ref().is_some_and(|plan| plan.hash_rowed[index]) {
             continue;
         }
         ctx.emitter.label(label);
@@ -817,8 +842,18 @@ fn emit_get_helper_body(
         abi::emit_jump(ctx.emitter, &done_label);
     }
 
+    if let Some(plan) = &row_plan {
+        super::dynamic_property_read_entry::emit_get_row_bodies(
+            ctx,
+            plan,
+            &inst,
+            mode,
+            &row_found_label,
+            &done_label,
+        )?;
+    }
     for (index, (candidate, label)) in candidates.iter().zip(match_labels.iter()).enumerate() {
-        if arm_owner[index] != index {
+        if arm_owner[index] != index || is_rowed(index) {
             continue;
         }
         ctx.emitter.label(label);

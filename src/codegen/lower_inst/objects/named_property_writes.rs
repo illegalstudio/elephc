@@ -775,7 +775,7 @@ pub(super) fn lower_stacked_named_dynamic_prop_set(
 /// `ClassInfo` is the authority for compiler-reserved storage; a reviewed class contract
 /// can additionally force the php-src deprecation for an internal class that opts into
 /// dynamic-property storage (GMP) without the `AllowDynamicProperties` exemption.
-fn class_dynamic_property_creation_is_deprecated(
+pub(super) fn class_dynamic_property_creation_is_deprecated(
     ctx: &FunctionContext<'_>,
     class_name: &str,
 ) -> bool {
@@ -979,6 +979,38 @@ pub(super) fn emit_dynamic_property_creation_deprecation(
     if !deprecated {
         return Ok(());
     }
+    emit_dynamic_property_creation_deprecation_text(
+        ctx,
+        Some(class_name),
+        hash_offset,
+        receiver_offset,
+        name_offset,
+        line,
+    )
+}
+
+/// The notice of [`emit_dynamic_property_creation_deprecation`] for a class the caller already
+/// knows deprecates the creation, naming the RECEIVER's class from its runtime class id: one body
+/// then serves every class of a table row.
+pub(super) fn emit_dynamic_property_creation_deprecation_of_runtime_class(
+    ctx: &mut FunctionContext<'_>,
+    hash_offset: usize,
+    receiver_offset: usize,
+    name_offset: usize,
+    line: u32,
+) -> Result<()> {
+    emit_dynamic_property_creation_deprecation_text(ctx, None, hash_offset, receiver_offset, name_offset, line)
+}
+
+/// Emits the creation notice; `class_name` is `None` to name the receiver's runtime class.
+fn emit_dynamic_property_creation_deprecation_text(
+    ctx: &mut FunctionContext<'_>,
+    class_name: Option<&str>,
+    hash_offset: usize,
+    receiver_offset: usize,
+    name_offset: usize,
+    line: u32,
+) -> Result<()> {
     let target = ctx.emitter.target;
     let skip_label = ctx.next_label("dyn_prop_create_deprecation_skip");
     let object_reg = abi::symbol_scratch_reg(ctx.emitter);
@@ -997,11 +1029,25 @@ pub(super) fn emit_dynamic_property_creation_deprecation(
     );
     abi::emit_call_label(ctx.emitter, "__rt_hash_get");
     emit_branch_if_hash_entry_found(ctx, &skip_label);
-    emit_property_warning_fragment(
-        ctx,
-        format!("Deprecated: Creation of dynamic property {}::$", class_name).as_bytes(),
-        false,
-    );
+    match class_name {
+        Some(class_name) => emit_property_warning_fragment(
+            ctx,
+            format!("Deprecated: Creation of dynamic property {}::$", class_name).as_bytes(),
+            false,
+        ),
+        None => {
+            emit_property_warning_fragment(ctx, b"Deprecated: Creation of dynamic property ", false);
+            let result_reg = abi::int_result_reg(ctx.emitter);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, receiver_offset);
+            super::super::runtime_class_messages::emit_runtime_class_name_to_string_result(ctx, result_reg, "object");
+            if ctx.emitter.target.arch == Arch::X86_64 {
+                abi::emit_reg_move(ctx.emitter, "rdi", "rax");
+                abi::emit_reg_move(ctx.emitter, "rsi", "rdx");
+            }
+            abi::emit_call_label(ctx.emitter, "__rt_diag_warning_fragment");
+            emit_property_warning_fragment(ctx, b"::$", false);
+        }
+    }
     let (name_ptr_reg, name_len_reg) = match target.arch {
         Arch::AArch64 => ("x1", "x2"),
         Arch::X86_64 => ("rdi", "rsi"),

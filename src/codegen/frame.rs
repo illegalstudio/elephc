@@ -89,6 +89,9 @@ pub(super) struct FrameLayout {
     pub(super) ref_cell_state_offsets: HashMap<LocalSlotId, usize>,
     pub(super) try_handler_offsets: HashMap<i64, usize>,
     pub(super) exception_guard_offsets: HashMap<ValueId, usize>,
+    /// The frame cell holding the matched row of a runtime-name property table, for bodies that
+    /// contain a runtime-name property access (see `lower_inst::objects::dyn_prop_rows`).
+    pub(super) dyn_row_cell: Option<usize>,
     pub(super) return_owner_guard_offsets: HashMap<LocalSlotId, usize>,
     pub(super) return_cleanup_skip_offset: Option<usize>,
     pub(super) concat_base_offset: usize,
@@ -204,6 +207,20 @@ pub(super) fn layout_for_function(
             exception_guard_offsets.insert(token, offset);
         }
     }
+    // A runtime-name property access walks a row table and keeps the matched row where every
+    // body, at any stack depth, can find it.
+    // The shared read helper is hand-written (it holds no instruction), so its label says it.
+    let dyn_row_cell = if function.name.starts_with("_eir_shared_dyn_prop_get")
+        || function.name.starts_with("_eir_shared_named_prop_set")
+        || function.instructions.iter().any(|inst| {
+            matches!(inst.op, Op::DynamicPropGet | Op::DynamicPropSet | Op::DynamicPropUnset)
+        })
+    {
+        offset += 8;
+        Some(offset)
+    } else {
+        None
+    };
     // Value spill slots: the table was built from offset zero, so shift it past everything above.
     let value_shift = offset;
     value_placement.shift_slots(value_shift);
@@ -292,6 +309,7 @@ pub(super) fn layout_for_function(
         ref_cell_state_offsets,
         try_handler_offsets,
         exception_guard_offsets,
+        dyn_row_cell,
         return_owner_guard_offsets,
         return_cleanup_skip_offset,
         concat_base_offset,

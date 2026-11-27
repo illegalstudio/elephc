@@ -442,6 +442,290 @@ pub(super) fn shared_hash_arm_owners(arms: &[MixedClassHashArm]) -> Vec<usize> {
         .collect()
 }
 
+/// What one kind of a read table does once a row matched.
+enum GetRowBody {
+    /// Read a plain declared slot of this shape at the row's offset.
+    Slot(PropertySlot),
+    /// Raise php's visibility refusal for this word, composed from the receiver's class.
+    Refuse(&'static str),
+    /// php resolves the name to the receiver's own dynamic-property hash (an ancestor's private
+    /// name seen from outside): read it there, with php's `Undefined property` warning on a miss
+    /// when `warn` says so, naming the receiver's runtime class.
+    ScopeDynamic { hash_offset: Option<usize>, warn: bool },
+    /// A class-only row: the receiver's class keeps the other names in its dynamic-property hash
+    /// at this offset.
+    Hash(usize),
+}
+
+/// The read table of a Mixed-receiver ladder.
+pub(super) struct GetRowPlan {
+    /// Data symbol of the table.
+    pub(super) table: String,
+    /// How many rows the table holds (the class search needs it).
+    pub(super) row_count: usize,
+    /// One body per kind, in kind order.
+    bodies: Vec<GetRowBody>,
+    /// For each candidate, whether a row answers it (the ladder emits no inline arm for it).
+    pub(super) rowed: Vec<bool>,
+    /// For each class-hash arm, whether a class-only row answers it.
+    pub(super) hash_rowed: Vec<bool>,
+}
+
+/// Plans the table of a Mixed-receiver read ladder, when it is big enough to want one.
+///
+/// Rows answer the arms whose whole behaviour is "read this declared slot" (php names the
+/// declaring class in the uninitialized-read error, which the row carries as a throw record) or
+/// "refuse with the visibility text composed from the receiver's class". Every other arm keeps
+/// its inline probe and body.
+pub(super) fn plan_get_rows(
+    ctx: &mut FunctionContext<'_>,
+    candidates: &[MixedPropertyReadCandidate],
+    class_names: &crate::fast_hash::FastMap<u64, String>,
+    mode: PropertyFetchMode,
+    hash_arms: &[MixedClassHashArm],
+) -> Result<Option<GetRowPlan>> {
+    if super::runtime_property_writes::dyn_rows_disabled()
+        || !ctx.has_dyn_row_cell()
+        || crate::codegen::shared_static_throw::shared_throw_label(ctx).is_none()
+    {
+        return Ok(None);
+    }
+    enum Class {
+        Slot(PropertySlot, String),
+        Refuse(&'static str),
+        ScopeDynamic { hash_offset: Option<usize>, warn: bool },
+        Hash(usize),
+    }
+    let mut classes: Vec<Option<Class>> = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        let slot = &candidate.candidate.slot;
+        classes.push(match &candidate.kind {
+            MixedPropertyReadKind::Slot => {
+                if !slot.is_declared
+                    || slot.is_packed
+                    || slot.is_reference
+                    || slot.width.is_some()
+                    || slot.reference_declaration.is_some()
+                    || slot.abstract_setter_type_error_prefix.is_some()
+                    || super::typed_property_guards::slot_reads_through_lazy_getter(ctx, slot)
+                {
+                    None
+                } else {
+                    let mut shared = slot.clone();
+                    shared.class_name = super::runtime_property_writes::message_class_for_slot(ctx, &shared);
+                    match super::typed_property_guards::uninitialized_property_record(ctx, &shared) {
+                        Some(record) => Some(Class::Slot(shared, record)),
+                        None => None,
+                    }
+                }
+            }
+            MixedPropertyReadKind::Refuse(_) => {
+                read_arm_dynamic_refusal(ctx, class_names, candidate).map(Class::Refuse)
+            }
+            MixedPropertyReadKind::ScopeDynamic => {
+                let class_name = slot.class_name.as_str();
+                Some(Class::ScopeDynamic {
+                    hash_offset: dynamic_property_hash_offset_for_class(ctx, class_name, &slot.property)?,
+                    warn: mode.is_read() && property_name_is_scope_dynamic(ctx, class_name, &slot.property),
+                })
+            }
+            _ => None,
+        });
+    }
+    if classes.iter().filter(|class| class.is_some()).count() < MIN_ROW_ARMS {
+        return Ok(None);
+    }
+    let rowed = classes.iter().map(Option::is_some).collect::<Vec<_>>();
+    let mut entries = candidates
+        .iter()
+        .zip(classes)
+        .filter_map(|(candidate, class)| class.map(|class| (candidate.candidate.class_id, Some(candidate), class)))
+        .collect::<Vec<_>>();
+    let hash_rowed = hash_arms.iter().map(|_| true).collect::<Vec<_>>();
+    for arm in hash_arms {
+        entries.push((arm.class_id, None, Class::Hash(arm.hash_offset)));
+    }
+    // Named rows first, the class-only row after the named ones of its class.
+    entries.sort_by_key(|(class_id, candidate, _)| (*class_id, candidate.is_none()));
+    let mut bodies: Vec<GetRowBody> = Vec::new();
+    let mut kinds: crate::fast_hash::FastMap<String, u64> = Default::default();
+    let mut rows = Vec::with_capacity(entries.len());
+    for (class_id, candidate, class) in entries {
+        let (key, offset, record) = match &class {
+            Class::Slot(slot, record) => (format!("slot|{:?}", slot.php_type), slot.offset as u64, Some(record.clone())),
+            Class::Refuse(word) => (format!("refuse|{word}"), 0, None),
+            Class::ScopeDynamic { hash_offset, warn } => (format!("scope|{hash_offset:?}|{warn}"), 0, None),
+            Class::Hash(offset) => (format!("hash|{offset}"), 0, None),
+        };
+        let kind = match kinds.get(&key) {
+            Some(kind) => *kind,
+            None => {
+                let kind = bodies.len() as u64;
+                bodies.push(match class {
+                    Class::Slot(slot, _) => {
+                        let mut shared = slot;
+                        shared.offset = 0;
+                        GetRowBody::Slot(shared)
+                    }
+                    Class::Refuse(word) => GetRowBody::Refuse(word),
+                    Class::ScopeDynamic { hash_offset, warn } => GetRowBody::ScopeDynamic { hash_offset, warn },
+                    Class::Hash(offset) => GetRowBody::Hash(offset),
+                });
+                kinds.insert(key, kind);
+                kind
+            }
+        };
+        rows.push(super::dyn_prop_rows::DynPropRow {
+            name: candidate.map(|candidate| candidate.candidate.slot.property.clone()).unwrap_or_default(),
+            class_id,
+            subtree: false,
+            kind,
+            offset,
+            descriptor: None,
+            record,
+            any_name: candidate.is_none(),
+        });
+    }
+    let table = super::dyn_prop_rows::add_row_table(ctx, &rows, super::dyn_prop_rows::RowOrder::ByClass);
+    Ok(Some(GetRowPlan { table, row_count: rows.len(), bodies, rowed, hash_rowed }))
+}
+
+/// Reads a name php answers from the receiver's own dynamic-property hash, for a table row.
+///
+/// The ladder's block is still stacked: the runtime name sits at `[sp]` and the receiver at
+/// `[sp + 16]`, so the key and the classes in the `Undefined property` warning come from the run
+/// time and one body serves every row of the kind. The block is released on every path.
+fn emit_row_scope_dynamic_read(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    hash_offset: Option<usize>,
+    warn: bool,
+) -> Result<()> {
+    let target = ctx.emitter.target;
+    let miss_label = ctx.next_label("row_scope_dynamic_miss");
+    let end_label = ctx.next_label("row_scope_dynamic_end");
+    if let Some(hash_offset) = hash_offset {
+        let object_reg = abi::symbol_scratch_reg(ctx.emitter).to_string();
+        abi::emit_load_temporary_stack_slot(ctx.emitter, &object_reg, 16);
+        abi::emit_load_from_address(ctx.emitter, abi::int_arg_reg_name(target, 0), &object_reg, hash_offset);
+        abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(target, 1), 0);
+        abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(target, 2), 8);
+        abi::emit_call_label(ctx.emitter, "__rt_hash_get");
+        abi::emit_branch_if_int_result_zero(ctx.emitter, &miss_label);
+        match target.arch {
+            Arch::AArch64 => ctx.emitter.instruction("mov x0, x1"),             // the boxed Mixed cell stored in the hash entry
+            Arch::X86_64 => ctx.emitter.instruction("mov rax, rdi"),            // the boxed Mixed cell stored in the hash entry
+        }
+        emit_follow_dynamic_hash_ref_marker(ctx);
+        abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+        abi::emit_release_temporary_stack(ctx.emitter, 32);
+        cast_loaded_mixed_pointer_to_result(ctx, &inst.result_php_type.codegen_repr())?;
+        abi::emit_jump(ctx.emitter, &end_label);
+    }
+    ctx.emitter.label(&miss_label);
+    if warn {
+        emit_property_warning_fragment(ctx, b"Warning: Undefined property: ", false);
+        let result_reg = abi::int_result_reg(ctx.emitter);
+        abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 16);
+        super::super::runtime_class_messages::emit_runtime_class_name_to_string_result(ctx, result_reg, "object");
+        if target.arch == Arch::X86_64 {
+            abi::emit_reg_move(ctx.emitter, "rdi", "rax");
+            abi::emit_reg_move(ctx.emitter, "rsi", "rdx");
+        }
+        abi::emit_call_label(ctx.emitter, "__rt_diag_warning_fragment");
+        emit_property_warning_fragment(ctx, b"::$", false);
+        let (name_ptr, name_len) = match target.arch {
+            Arch::AArch64 => ("x1", "x2"),
+            Arch::X86_64 => ("rdi", "rsi"),
+        };
+        abi::emit_load_temporary_stack_slot(ctx.emitter, name_ptr, 0);
+        abi::emit_load_temporary_stack_slot(ctx.emitter, name_len, 8);
+        abi::emit_call_label(ctx.emitter, "__rt_diag_warning_fragment");
+        emit_property_warning_fragment(ctx, b"\n", true);
+    }
+    abi::emit_release_temporary_stack(ctx.emitter, 32);
+    emit_boxed_null(ctx);
+    cast_loaded_mixed_pointer_to_result(ctx, &inst.result_php_type.codegen_repr())?;
+    ctx.emitter.label(&end_label);
+    Ok(())
+}
+
+/// Emits the dispatch on the matched row's kind and one read body per kind.
+///
+/// The slot bodies run with `row_mode` on, so the uninitialized-read error comes from the row's
+/// throw record, and read through the receiver plus the row's offset.
+pub(super) fn emit_get_row_bodies(
+    ctx: &mut FunctionContext<'_>,
+    plan: &GetRowPlan,
+    inst: &Instruction,
+    mode: PropertyFetchMode,
+    found_label: &str,
+    done_label: &str,
+) -> Result<()> {
+    let labels = plan
+        .bodies
+        .iter()
+        .map(|_| ctx.next_label("mixed_dyn_prop_get_row_body"))
+        .collect::<Vec<_>>();
+    ctx.emitter.label(found_label);
+    let kinds = labels
+        .iter()
+        .enumerate()
+        .map(|(kind, label)| (kind as u64, label.clone()))
+        .collect::<Vec<_>>();
+    super::dyn_prop_rows::emit_kind_dispatch(ctx, &kinds)?;
+    for (body, label) in plan.bodies.iter().zip(&labels) {
+        ctx.emitter.label(label);
+        match body {
+            GetRowBody::Refuse(word) => super::closure_scope_gate::emit_scope_refusal(ctx, word),
+            GetRowBody::ScopeDynamic { hash_offset, warn } => {
+                emit_row_scope_dynamic_read(ctx, inst, *hash_offset, *warn)?;
+                abi::emit_jump(ctx.emitter, done_label);
+            }
+            GetRowBody::Hash(hash_offset) => {
+                // The runtime-key helper takes the key from the stacked block and releases it.
+                lower_runtime_allow_dynamic_prop_get(ctx, inst, *hash_offset, 16, 0, 32)?;
+                abi::emit_jump(ctx.emitter, done_label);
+            }
+            GetRowBody::Slot(slot) => {
+                let base_reg = abi::symbol_scratch_reg(ctx.emitter);
+                let offset_reg = abi::secondary_scratch_reg(ctx.emitter);
+                abi::emit_load_temporary_stack_slot(ctx.emitter, base_reg, 16);
+                super::dyn_prop_rows::emit_load_row_field(
+                    ctx,
+                    offset_reg,
+                    offset_reg,
+                    super::dyn_prop_rows::OFFSET_FIELD,
+                )?;
+                match ctx.emitter.target.arch {
+                    Arch::AArch64 => ctx.emitter.instruction(&format!("add {}, {}, {}", base_reg, base_reg, offset_reg)), // address the row's slot
+                    Arch::X86_64 => ctx.emitter.instruction(&format!("add {}, {}", base_reg, offset_reg)),                // address the row's slot
+                }
+                ctx.row_mode = true;
+                let read = (|| -> Result<Option<String>> {
+                    let read_done = emit_property_read_state_guard(
+                        ctx,
+                        slot,
+                        base_reg,
+                        mode,
+                        PropertyReadMissingResult::Instruction(inst),
+                    )?;
+                    emit_property_load(ctx, slot, base_reg)?;
+                    materialize_loaded_property_result(ctx, inst, &slot.php_type)?;
+                    Ok(read_done)
+                })();
+                ctx.row_mode = false;
+                if let Some(read_done) = read? {
+                    ctx.emitter.label(&read_done);
+                }
+                abi::emit_release_temporary_stack(ctx.emitter, 32);
+                abi::emit_jump(ctx.emitter, done_label);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Lowers a runtime-name dynamic property read from a boxed `Mixed` receiver.
 pub(super) fn lower_runtime_dynamic_mixed_prop_get(
     ctx: &mut FunctionContext<'_>,
@@ -516,6 +800,10 @@ pub(super) fn lower_runtime_dynamic_mixed_prop_get(
     // share one body.
     let hash_owner = shared_hash_arm_owners(&hash_arms);
     let hash_labels = hash_owner.iter().map(|owner| hash_labels[*owner].clone()).collect::<Vec<_>>();
+    let row_plan = plan_get_rows(ctx, &candidates, &class_names, mode, &hash_arms)?;
+    let row_found_label = ctx.next_label("mixed_dyn_prop_get_row_found");
+    let row_miss_label = ctx.next_label("mixed_dyn_prop_get_row_miss");
+    let is_rowed = |index: usize| row_plan.as_ref().is_some_and(|plan| plan.rowed[index]);
 
     ctx.load_value_to_reg(object, abi::int_result_reg(ctx.emitter))?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
@@ -527,13 +815,28 @@ pub(super) fn lower_runtime_dynamic_mixed_prop_get(
 
     let dispatch_candidates = candidates
         .iter()
-        .map(|candidate| candidate.candidate.clone())
+        .enumerate()
+        .filter(|(index, _)| !is_rowed(*index))
+        .map(|(_, candidate)| candidate.candidate.clone())
         .collect::<Vec<_>>();
-    emit_mixed_dynamic_property_candidate_dispatch(ctx, &dispatch_candidates, &match_labels);
+    let dispatch_labels = match_labels
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !is_rowed(*index))
+        .map(|(_, label)| label.clone())
+        .collect::<Vec<_>>();
+    emit_mixed_dynamic_property_candidate_dispatch(ctx, &dispatch_candidates, &dispatch_labels);
+    if let Some(plan) = &row_plan {
+        super::dyn_prop_rows::emit_row_scan_by_class(ctx, &plan.table, plan.row_count, &row_found_label, &row_miss_label)?;
+        ctx.emitter.label(&row_miss_label);
+    }
     for (arm, label) in magic_arms.iter().zip(magic_labels.iter()) {
         emit_branch_if_stacked_object_class_matches(ctx, arm.magic.class_id, 16, label);
     }
-    for (arm, label) in hash_arms.iter().zip(hash_labels.iter()) {
+    for (index, (arm, label)) in hash_arms.iter().zip(hash_labels.iter()).enumerate() {
+        if row_plan.as_ref().is_some_and(|plan| plan.hash_rowed[index]) {
+            continue;
+        }
         emit_branch_if_stacked_object_class_matches(ctx, arm.class_id, 16, label);
     }
     emit_branch_if_stacked_object_is_stdclass(ctx, 16, &stdclass_label);
@@ -546,7 +849,7 @@ pub(super) fn lower_runtime_dynamic_mixed_prop_get(
     }
 
     for (index, (arm, label)) in hash_arms.iter().zip(hash_labels.iter()).enumerate() {
-        if hash_owner[index] != index {
+        if hash_owner[index] != index || row_plan.as_ref().is_some_and(|plan| plan.hash_rowed[index]) {
             continue;
         }
         ctx.emitter.label(label);
@@ -556,8 +859,11 @@ pub(super) fn lower_runtime_dynamic_mixed_prop_get(
         abi::emit_jump(ctx.emitter, &done_label);
     }
 
+    if let Some(plan) = &row_plan {
+        emit_get_row_bodies(ctx, plan, inst, mode, &row_found_label, &done_label)?;
+    }
     for (index, (candidate, label)) in candidates.iter().zip(match_labels.iter()).enumerate() {
-        if arm_owner[index] != index {
+        if arm_owner[index] != index || is_rowed(index) {
             continue;
         }
         ctx.emitter.label(label);

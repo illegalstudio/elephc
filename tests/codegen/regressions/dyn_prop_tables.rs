@@ -611,6 +611,66 @@ fn test_runtime_name_ladders_do_not_grow_with_inheriting_classes() {
     }
 }
 
+/// `classes` subclasses of one base, each declaring its own private, protected, nullable and float
+/// properties, and runtime-name writes, reads and removals through untyped receivers.
+fn declaring_classes_program(classes: usize) -> String {
+    let mut source = String::from("<?php\nclass Base { public int $shared = 0; protected int $bag = 1; }\n");
+    for index in 0..classes {
+        source.push_str(&format!(
+            "class D{index} extends Base {{ private int $own{index} = {index}; protected string $peer{index} = \"p\"; public ?int $pub{index} = null; public float $f{index} = 0.5; }}\n"
+        ));
+    }
+    source.push_str(
+        "function w($o, $n, $v) { $o->$n = $v; }\nfunction r($o, $n) { return $o->$n; }\nfunction u($o, $n) { unset($o->$n); }\n",
+    );
+    for index in 0..classes {
+        source.push_str(&format!(
+            "$o = new D{index}; w($o, 'shared', 3); w($o, 'pub{index}', 4); echo r($o, 'f{index}'), r($o, 'shared'); u($o, 'pub{index}');\n"
+        ));
+    }
+    source
+}
+
+/// A class that declares its own properties costs table rows and no instruction: the shared
+/// runtime-name write, read and removal helpers hold the same number of instructions for twenty
+/// and for eighty such classes, on both targets. The rows are data, so the helpers only carry the
+/// table scans and one body per kind of slot; with the tables switched off the helpers grow per
+/// class, which shows the measure sees the ladders.
+#[test]
+fn test_runtime_name_helpers_do_not_grow_with_the_classes_that_declare_properties() {
+    for target in ["macos-aarch64", "linux-x86_64"] {
+        let small = emit_asm_with_env("elephc_decl_small", &declaring_classes_program(20), target, &[]);
+        let large = emit_asm_with_env("elephc_decl_large", &declaring_classes_program(80), target, &[]);
+        for prefix in ["_eir_shared_dyn_prop_set_", "_eir_shared_dyn_prop_get_", "_eir_shared_dyn_prop_unset_"] {
+            let before = instructions_in_functions(&small, prefix);
+            let after = instructions_in_functions(&large, prefix);
+            assert!(before > 0, "{target}: no {prefix} helper in the 20-class program");
+            assert_eq!(before, after, "{target}: {prefix} grew with the declaring classes ({before} -> {after})");
+        }
+        let off = emit_asm_with_env(
+            "elephc_decl_off",
+            &declaring_classes_program(80),
+            target,
+            &[("ELEPHC_NO_DYN_ROWS", "1")],
+        );
+        let tables = instructions_in_functions(&large, "_eir_shared_dyn_prop_");
+        let inline = instructions_in_functions(&off, "_eir_shared_dyn_prop_");
+        assert!(inline > tables * 3, "{target}: the tables saved too little ({inline} -> {tables})");
+    }
+}
+
+/// Runtime-name writes, reads and removals through untyped receivers over nine classes (so every
+/// helper walks its tables): weak-mode coercions, `TypeError`s naming the declaring class, nullable
+/// and union slots, private and protected refusals, uninitialized typed reads, removals and
+/// re-creation. The expectation is `php -n` stdout (`-d display_errors=0`) of the same program.
+#[test]
+fn test_runtime_name_tables_match_php_for_every_slot_kind() {
+    let out = compile_and_run_with_heap_debug(include_str!("../fixtures_dyn_prop_rows/rows.php"));
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, include_str!("../fixtures_dyn_prop_rows/rows.expected"));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// `readonly` through a name only known at run time. An initialized property refuses a write and a
 /// removal from every scope; an uninitialized one is `protected(set)`, so only its class and the
 /// subclasses may initialize it. The receiver is untyped, typed, `$this` inside the class, `$this`

@@ -114,6 +114,32 @@ fn refusal_descriptor(ctx: &mut FunctionContext<'_>, slot: &PropertySlot, via_re
     ])
 }
 
+/// Loads the refusal descriptor of the store being emitted into `reg`.
+///
+/// A body shared by many `(class, name)` pairs (`dyn_prop_rows`) reads it from the matched table
+/// row; every other body addresses the data record its own site built.
+fn emit_descriptor_address(ctx: &mut FunctionContext<'_>, reg: &str, descriptor: &str) -> Result<()> {
+    if ctx.row_mode {
+        let scratch = abi::secondary_scratch_reg(ctx.emitter);
+        return super::super::dyn_prop_rows::emit_load_row_field(
+            ctx,
+            reg,
+            scratch,
+            super::super::dyn_prop_rows::DESCRIPTOR_FIELD,
+        );
+    }
+    abi::emit_symbol_address(ctx.emitter, reg, descriptor);
+    Ok(())
+}
+
+/// Builds the refusal descriptor of a row of a shared runtime-name body and returns its symbol.
+pub(super) fn row_refusal_descriptor(
+    ctx: &mut FunctionContext<'_>,
+    slot: &PropertySlot,
+) -> String {
+    refusal_descriptor(ctx, slot, false)
+}
+
 /// Calls the plain (never merged with the coercion helper) shared guard helper of `slot`'s
 /// declared type and strictness with `value` and the refusal descriptor; the helper throws php's
 /// `TypeError` for a refused value and answers whether the site must build a replacement, which
@@ -131,9 +157,9 @@ pub(super) fn emit_guard_call(
     ctx.shared
         .request_property_guard_helper(&key, &label, &slot.php_type, strict);
     load_value_to_first_int_arg(ctx, value)?;
-    let descriptor = refusal_descriptor(ctx, slot, via_reference);
+    let descriptor = if ctx.row_mode { String::new() } else { refusal_descriptor(ctx, slot, via_reference) };
     let descriptor_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
-    abi::emit_symbol_address(ctx.emitter, descriptor_reg, &descriptor);
+    emit_descriptor_address(ctx, descriptor_reg, &descriptor)?;
     abi::emit_call_label(ctx.emitter, &label);
     Ok(())
 }
@@ -171,9 +197,9 @@ pub(super) fn emit_outlined_guard(
     };
 
     load_value_to_first_int_arg(ctx, value)?;
-    let descriptor = refusal_descriptor(ctx, slot, false);
+    let descriptor = if ctx.row_mode { String::new() } else { refusal_descriptor(ctx, slot, false) };
     let descriptor_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
-    abi::emit_symbol_address(ctx.emitter, descriptor_reg, &descriptor);
+    emit_descriptor_address(ctx, descriptor_reg, &descriptor)?;
     abi::emit_call_label(ctx.emitter, &label);
 
     if !coerces {
@@ -198,7 +224,10 @@ pub(super) fn emit_outlined_guard(
         ctx.shared
             .request_property_guard_helper(&coerce_key, &coerce_label, &slot.php_type, false);
         load_value_to_first_int_arg(ctx, value)?;
-        let coerce_descriptor = if slot.abstract_setter_type_error_prefix.is_none() {
+        let coerce_descriptor = if ctx.row_mode {
+            // The row's descriptor already holds php's `Cannot assign ` prefix and the suffix.
+            String::new()
+        } else if slot.abstract_setter_type_error_prefix.is_none() {
             let (message_label, message_len) =
                 ctx.data.add_string(property_diagnostic_suffix(slot).as_bytes());
             let (prefix_label, prefix_len) = ctx.data.add_string(b"Cannot assign ");
@@ -211,7 +240,7 @@ pub(super) fn emit_outlined_guard(
         } else {
             descriptor
         };
-        abi::emit_symbol_address(ctx.emitter, descriptor_reg, &coerce_descriptor);
+        emit_descriptor_address(ctx, descriptor_reg, &coerce_descriptor)?;
         abi::emit_call_label(ctx.emitter, &coerce_label);
     }
     emit_branch_if_coerce_verdict_is_accept(ctx, &accept_label);

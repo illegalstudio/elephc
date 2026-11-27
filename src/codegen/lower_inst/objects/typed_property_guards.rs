@@ -284,6 +284,17 @@ pub(super) fn emit_uninitialized_typed_property_fatal(
     ctx: &mut FunctionContext<'_>,
     slot: &PropertySlot,
 ) {
+    // A body shared by the rows of a runtime-name table raises the record of the matched row.
+    if ctx.row_mode {
+        if let Some(helper) = crate::codegen::shared_static_throw::shared_throw_label(ctx) {
+            let result = abi::int_result_reg(ctx.emitter);
+            let scratch = abi::secondary_scratch_reg(ctx.emitter);
+            super::dyn_prop_rows::emit_load_row_field(ctx, result, scratch, super::dyn_prop_rows::RECORD_FIELD)
+                .expect("a row body runs in a function with a row cell");
+            abi::emit_call_label(ctx.emitter, helper);
+            return;
+        }
+    }
     let message = format!(
         "Typed property {}::${} must not be accessed before initialization",
         slot.class_name, slot.property
@@ -327,6 +338,41 @@ pub(super) fn emit_uninitialized_typed_property_fatal(
         fatal_len,
     );
     super::super::exceptions::emit_error(ctx, &message);
+}
+
+/// The shared-throw record of the uninitialized-read error of `slot`, when the module has the
+/// shared raise. Rows of a runtime-name table carry it so one body serves every property.
+pub(super) fn uninitialized_property_record(ctx: &mut FunctionContext<'_>, slot: &PropertySlot) -> Option<String> {
+    crate::codegen::shared_static_throw::shared_throw_label(ctx)?;
+    let message = format!(
+        "Typed property {}::${} must not be accessed before initialization",
+        slot.class_name, slot.property
+    );
+    let fatal_message = format!("Fatal error: {}\n", message);
+    let (fatal_label, fatal_len) = ctx.data.add_string(fatal_message.as_bytes());
+    let (message_label, message_len) = ctx.data.add_string(message.as_bytes());
+    let creation_line = match ctx.current_source_location() {
+        Some((_, line)) => line,
+        None if crate::codegen::shared_static_throw::raises_on_calling_site(ctx) => {
+            crate::codegen::shared_static_throw::LINE_OF_CALLING_SITE
+        }
+        None => 0,
+    };
+    Some(crate::codegen::shared_static_throw::throw_descriptor(
+        ctx.data,
+        "_spl_error_class_id",
+        &message_label,
+        message_len,
+        creation_line,
+        &fatal_label,
+        fatal_len,
+        crate::codegen::shared_static_throw::REPORT_TYPED_PROPERTY,
+    ))
+}
+
+/// Whether reading `slot` goes through the class's `__get` when the slot was emptied.
+pub(super) fn slot_reads_through_lazy_getter(ctx: &FunctionContext<'_>, slot: &PropertySlot) -> bool {
+    lazy_property_get_class(ctx, slot).is_some()
 }
 
 /// Emits a no-handler fast path that preserves the specific typed-property fatal text.

@@ -1098,7 +1098,17 @@ fn emit_refined_scalar_slot_guard(
         &accepted,
     );
     abi::emit_release_temporary_stack(ctx.emitter, stacked_bytes);
-    super::super::exceptions::emit_error(ctx, &refined_untyped_refusal_message(slot));
+    if ctx.row_mode {
+        // The shared body of a table row raises the text of the matched row's record.
+        let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+        let scratch = abi::secondary_scratch_reg(ctx.emitter);
+        super::dyn_prop_rows::emit_load_row_field(ctx, scratch, scratch, super::dyn_prop_rows::RECORD_FIELD)?;
+        abi::emit_load_from_address(ctx.emitter, ptr_reg, scratch, 0);
+        abi::emit_load_from_address(ctx.emitter, len_reg, scratch, 8);
+        super::super::exceptions::emit_error_from_string_result(ctx);
+    } else {
+        super::super::exceptions::emit_error(ctx, &refined_untyped_refusal_message(slot));
+    }
     ctx.emitter.label(&accepted);
     Ok(())
 }
@@ -2273,6 +2283,8 @@ pub(super) fn lower_runtime_mixed_prop_set(
         eprintln!("ARMGROUPS candidates={} arms={}", candidates.len(), groups.len());
     }
     let no_match_label = ctx.next_label("mixed_dyn_prop_set_no_match");
+    let row_plan = plan_set_rows(ctx, value, &candidates, &groups, &class_names)?;
+    let row_found_label = ctx.next_label("mixed_dyn_prop_set_row_found");
     // A visibility refusal that composes its text from the receiver's class has no per-name code:
     // every such arm branches to ONE tail per visibility word.
     let refusal_tails = [
@@ -2280,7 +2292,13 @@ pub(super) fn lower_runtime_mixed_prop_set(
         ("protected", ctx.next_label("mixed_dyn_prop_set_refuse_protected")),
     ];
     let mut refusal_tail_used = [false; 2];
-    for group in &groups {
+    if let Some(plan) = &row_plan {
+        refusal_tail_used = [plan.uses_visibility[0], plan.uses_visibility[1]];
+    }
+    for (group_index, group) in groups.iter().enumerate() {
+        if row_plan.as_ref().is_some_and(|plan| plan.is_row[group_index]) {
+            continue;
+        }
         let target = match group.representative {
             Some(index) => match dynamic_refusal_visibility(&class_names, &candidates[index]) {
                 Some(visibility) => {
@@ -2293,6 +2311,15 @@ pub(super) fn lower_runtime_mixed_prop_set(
             None => &no_match_label,
         };
         emit_branch_if_mixed_dynamic_property_group_matches(ctx, group, target);
+    }
+    if let Some(plan) = &row_plan {
+        super::dyn_prop_rows::emit_row_scan_by_name_hash(
+            ctx,
+            &plan.table,
+            plan.row_count,
+            &row_found_label,
+            &no_match_label,
+        )?;
     }
     ctx.emitter.label(&no_match_label);
     if delegate.is_none() && !in_tail {
@@ -2331,7 +2358,10 @@ pub(super) fn lower_runtime_mixed_prop_set(
     }
 
     let mut arm_needed = vec![false; candidates.len()];
-    for group in &groups {
+    for (group_index, group) in groups.iter().enumerate() {
+        if row_plan.as_ref().is_some_and(|plan| plan.is_row[group_index]) {
+            continue;
+        }
         if let Some(index) = group.representative {
             arm_needed[index] = dynamic_refusal_visibility(&class_names, &candidates[index]).is_none();
         }
@@ -2341,6 +2371,18 @@ pub(super) fn lower_runtime_mixed_prop_set(
             ctx.emitter.label(label);
             super::closure_scope_gate::emit_scope_refusal(ctx, word);
         }
+    }
+    if let Some(plan) = &row_plan {
+        emit_set_row_bodies(
+            ctx,
+            plan,
+            value,
+            &row_found_label,
+            &no_match_label,
+            &refusal_tails,
+            &done_label,
+            inst.span.map_or(0, |span| span.line),
+        )?;
     }
     for ((candidate, label), needed) in candidates.iter().zip(match_labels.iter()).zip(arm_needed) {
         if !needed {
@@ -2437,6 +2479,347 @@ pub(super) fn lower_runtime_mixed_prop_set(
         emit_magic_set_tail_call(ctx, object, property_value, value)?;
     }
     ctx.emitter.label(&done_label);
+    Ok(())
+}
+
+/// Whether the runtime-name tables are switched off: `ELEPHC_NO_DYN_ROWS` for size comparisons, and
+/// `ELEPHC_NO_ARM_GROUPS` (one exact inline arm per pair) which the comparisons against the
+/// ungrouped ladders rely on.
+pub(super) fn dyn_rows_disabled() -> bool {
+    std::env::var_os("ELEPHC_NO_DYN_ROWS").is_some() || std::env::var_os("ELEPHC_NO_ARM_GROUPS").is_some()
+}
+
+/// The smallest number of rows that makes a table cheaper than the inline arms it replaces.
+pub(super) const MIN_ROW_ARMS: usize = 8;
+
+/// What one kind of a write table does once a row matched.
+enum SetRowBody {
+    /// Store into a plain declared slot of this shape, at the row's offset.
+    Slot(PropertySlot),
+    /// Raise php's visibility refusal for this word, composed from the receiver's class.
+    Refuse(&'static str),
+    /// The receiver's class dropped the name: hand it back to the ladder's no-match path.
+    Absent,
+    /// php stores the name in the receiver's own dynamic-property hash at this offset; the
+    /// creation notice (when the class deprecates it) names the receiver's runtime class.
+    Hash { hash_offset: usize, deprecated: bool },
+}
+
+/// The write table of a Mixed-receiver ladder: the names it answers and the bodies its rows select.
+struct SetRowPlan {
+    /// Data symbol of the table.
+    table: String,
+    /// How many rows the table holds (the hash search needs it).
+    row_count: usize,
+    /// For each group of the ladder, whether a row answers it (no inline arm is emitted for it).
+    is_row: Vec<bool>,
+    /// One body per kind, in kind order.
+    bodies: Vec<SetRowBody>,
+    /// Whether some row refuses with the private / protected word.
+    uses_visibility: [bool; 2],
+}
+
+/// The slot a table row can store into with the shared body, with php's declaring class.
+///
+/// Only a plain declared slot qualifies: no readonly or hook contract, not packed, not a
+/// reference, a scalar-ish declared type whose guard is the type's shared helper, and a type that
+/// refuses null through that guard (so no inline text names the property).
+fn set_row_slot(ctx: &FunctionContext<'_>, slot: &PropertySlot) -> Result<Option<PropertySlot>> {
+    if slot.is_packed
+        || slot.is_reference
+        || slot.width.is_some()
+        || slot.reference_declaration.is_some()
+        || slot.abstract_setter_type_error_prefix.is_some()
+        || !super::readonly_guard::readonly_key(ctx, slot).is_empty()
+    {
+        return Ok(None);
+    }
+    // An untyped slot keeps the refined scalar type its default gave it; the shared body checks the
+    // runtime tag against it and raises the row's own refusal text.
+    if !slot.is_declared {
+        let refined = matches!(
+            slot.php_type.codegen_repr(),
+            PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::Mixed
+        );
+        if !refined
+            || ctx
+                .module
+                .class_infos
+                .get(&slot.class_name)
+                .is_some_and(|info| info.retained_abstract_setter(&slot.property).is_some())
+        {
+            return Ok(None);
+        }
+        let mut shared = slot.clone();
+        shared.class_name = message_class_for_slot(ctx, slot);
+        return Ok(Some(shared));
+    }
+    let retained = ctx
+        .module
+        .class_infos
+        .get(&slot.class_name)
+        .is_some_and(|info| info.retained_abstract_setter(&slot.property).is_some());
+    if retained {
+        return Ok(None);
+    }
+    let scalar = |ty: &PhpType| {
+        matches!(ty, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::Mixed | PhpType::Void)
+    };
+    let simple = match &slot.php_type {
+        PhpType::Union(members) => members.iter().all(scalar),
+        ty => scalar(ty) && !matches!(ty, PhpType::Void),
+    };
+    if !simple {
+        return Ok(None);
+    }
+    let non_null = matches!(slot.php_type, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool);
+    if non_null && !super::mixed_property_type_guard::weak_guard_refuses_null(ctx, slot)? {
+        return Ok(None);
+    }
+    let mut shared = slot.clone();
+    shared.class_name = message_class_for_slot(ctx, slot);
+    Ok(Some(shared))
+}
+
+/// The parent class id of every class of the module that has a parent.
+fn class_parent_ids(ctx: &FunctionContext<'_>) -> crate::fast_hash::FastMap<u64, u64> {
+    let mut parents = crate::fast_hash::FastMap::default();
+    for info in ctx.module.class_infos.values() {
+        let Some(parent) = info.parent.as_deref().and_then(|name| class_info_by_name(ctx, name)) else {
+            continue;
+        };
+        if parent.class_id != info.class_id {
+            parents.insert(info.class_id, parent.class_id);
+        }
+    }
+    parents
+}
+
+/// Whether `ancestor` is `class` itself or one of its ancestors, by class id.
+fn class_is_ancestor_or_self(parents: &crate::fast_hash::FastMap<u64, u64>, ancestor: u64, class: u64) -> bool {
+    let mut current = class;
+    for _ in 0..=parents.len() {
+        if current == ancestor {
+            return true;
+        }
+        match parents.get(&current) {
+            Some(parent) => current = *parent,
+            None => return false,
+        }
+    }
+    false
+}
+
+/// Plans the table of a Mixed-receiver write ladder, when the ladder is big enough to want one.
+///
+/// A property name moves into the table only when EVERY one of its groups is a row (a plain slot,
+/// a composed visibility refusal or a "dropped the name" arm), which keeps first-match order
+/// intact; every other name keeps its inline arms.
+fn plan_set_rows(
+    ctx: &mut FunctionContext<'_>,
+    value: ValueId,
+    candidates: &[MixedPropertyWriteCandidate],
+    groups: &[super::arm_groups::ArmGroup],
+    class_names: &crate::fast_hash::FastMap<u64, String>,
+) -> Result<Option<SetRowPlan>> {
+    if dyn_rows_disabled()
+        || !ctx.has_dyn_row_cell()
+        || ctx.value_php_type(value)?.codegen_repr() != PhpType::Mixed
+    {
+        return Ok(None);
+    }
+    enum Class {
+        Slot(PropertySlot),
+        Refuse(&'static str),
+        Absent,
+        Hash { hash_offset: usize, deprecated: bool },
+    }
+    let mut classes: Vec<Option<Class>> = Vec::with_capacity(groups.len());
+    for group in groups {
+        classes.push(match group.representative {
+            None => Some(Class::Absent),
+            Some(index) => match &candidates[index].action {
+                MixedPropertyWriteAction::Refuse(_) => {
+                    dynamic_refusal_visibility(class_names, &candidates[index]).map(Class::Refuse)
+                }
+                MixedPropertyWriteAction::Slot(slot) => set_row_slot(ctx, slot)?.map(Class::Slot),
+                MixedPropertyWriteAction::DynamicHash { class_name, hash_offset } => Some(Class::Hash {
+                    hash_offset: *hash_offset,
+                    deprecated: super::named_property_writes::class_dynamic_property_creation_is_deprecated(
+                        ctx, class_name,
+                    ),
+                }),
+                _ => None,
+            },
+        });
+    }
+    // The inline arms run before the table, so a group may only move into the table when no
+    // inline group of its name is its ancestor-or-self (that arm would answer first where php's
+    // nearest class wins). Groups are listed deepest first within a name; walking them shallowest
+    // first makes "an inline ancestor was already decided" the whole test.
+    let parents = class_parent_ids(ctx);
+    let mut inline_roots: crate::fast_hash::FastMap<&str, Vec<u64>> = Default::default();
+    let mut is_row = vec![false; groups.len()];
+    for (index, group) in groups.iter().enumerate().rev() {
+        let shadowed = inline_roots.get(group.property.as_str()).is_some_and(|roots| {
+            roots.iter().any(|root| class_is_ancestor_or_self(&parents, *root, group.class_id))
+        });
+        if classes[index].is_some() && !shadowed {
+            is_row[index] = true;
+        } else {
+            inline_roots.entry(group.property.as_str()).or_default().push(group.class_id);
+        }
+    }
+    let row_groups = groups
+        .iter()
+        .zip(classes)
+        .zip(&is_row)
+        .filter(|(_, row)| **row)
+        .map(|(pair, _)| pair)
+        .collect::<Vec<_>>();
+    if row_groups.len() < MIN_ROW_ARMS {
+        return Ok(None);
+    }
+    let mut bodies: Vec<SetRowBody> = Vec::new();
+    let mut kinds: crate::fast_hash::FastMap<String, u64> = Default::default();
+    let mut rows = Vec::with_capacity(row_groups.len());
+    let mut uses_visibility = [false; 2];
+    for (group, class) in row_groups {
+        let (key, descriptor, record, offset) = match &class {
+            Some(Class::Slot(slot)) => {
+                let (descriptor, record) = if slot.is_declared {
+                    (Some(super::mixed_property_type_guard::row_refusal_descriptor(ctx, slot)), None)
+                } else {
+                    let (label, len) = ctx.data.add_string(refined_untyped_refusal_message(slot).as_bytes());
+                    let words = vec![
+                        crate::codegen_support::data_section::DataWord::Symbol(label),
+                        crate::codegen_support::data_section::DataWord::U64(len as u64),
+                    ];
+                    (None, Some(ctx.data.add_words(words)))
+                };
+                (
+                    format!("slot|{:?}|{:?}|{}", slot.php_type, slot.release_type(), slot.is_declared),
+                    descriptor,
+                    record,
+                    slot.offset as u64,
+                )
+            }
+            Some(Class::Refuse(word)) => {
+                uses_visibility[usize::from(*word == "protected")] = true;
+                (format!("refuse|{word}"), None, None, 0)
+            }
+            Some(Class::Hash { hash_offset, deprecated }) => {
+                (format!("hash|{hash_offset}|{deprecated}"), None, None, *hash_offset as u64)
+            }
+            _ => ("absent".to_string(), None, None, 0),
+        };
+        let kind = match kinds.get(&key) {
+            Some(kind) => *kind,
+            None => {
+                let kind = bodies.len() as u64;
+                bodies.push(match class {
+                    Some(Class::Slot(slot)) => {
+                        let mut shared = slot;
+                        shared.offset = 0;
+                        SetRowBody::Slot(shared)
+                    }
+                    Some(Class::Refuse(word)) => SetRowBody::Refuse(word),
+                    Some(Class::Hash { hash_offset, deprecated }) => SetRowBody::Hash { hash_offset, deprecated },
+                    _ => SetRowBody::Absent,
+                });
+                kinds.insert(key, kind);
+                kind
+            }
+        };
+        rows.push(super::dyn_prop_rows::DynPropRow {
+            name: group.property.clone(),
+            class_id: group.class_id,
+            subtree: group.subtree,
+            kind,
+            offset,
+            descriptor,
+            record,
+            any_name: false,
+        });
+    }
+    let table = super::dyn_prop_rows::add_row_table(ctx, &rows, super::dyn_prop_rows::RowOrder::ByNameHash);
+    Ok(Some(SetRowPlan { table, row_count: rows.len(), is_row, bodies, uses_visibility }))
+}
+
+/// Emits the dispatch on the matched row's kind and one body per kind.
+///
+/// The slot bodies run with `row_mode` on, so the type guard reads php's refusal text from the
+/// matched row, and store through the receiver plus the row's offset.
+fn emit_set_row_bodies(
+    ctx: &mut FunctionContext<'_>,
+    plan: &SetRowPlan,
+    value: ValueId,
+    found_label: &str,
+    no_match_label: &str,
+    refusal_tails: &[(&str, String); 2],
+    done_label: &str,
+    line: u32,
+) -> Result<()> {
+    let labels = plan
+        .bodies
+        .iter()
+        .map(|_| ctx.next_label("mixed_dyn_prop_set_row_body"))
+        .collect::<Vec<_>>();
+    ctx.emitter.label(found_label);
+    let kinds = labels
+        .iter()
+        .enumerate()
+        .map(|(kind, label)| (kind as u64, label.clone()))
+        .collect::<Vec<_>>();
+    super::dyn_prop_rows::emit_kind_dispatch(ctx, &kinds)?;
+    for (body, label) in plan.bodies.iter().zip(&labels) {
+        ctx.emitter.label(label);
+        match body {
+            SetRowBody::Absent => abi::emit_jump(ctx.emitter, no_match_label),
+            SetRowBody::Hash { hash_offset, deprecated } => {
+                if *deprecated {
+                    super::named_property_writes::emit_dynamic_property_creation_deprecation_of_runtime_class(
+                        ctx,
+                        *hash_offset,
+                        16,
+                        0,
+                        line,
+                    )?;
+                }
+                lower_runtime_allow_dynamic_prop_set(ctx, value, *hash_offset, 16, 0, 32)?;
+                abi::emit_jump(ctx.emitter, done_label);
+            }
+            SetRowBody::Refuse(word) => {
+                let tail = refusal_tails.iter().position(|(candidate, _)| candidate == word).unwrap_or(0);
+                abi::emit_jump(ctx.emitter, &refusal_tails[tail].1);
+            }
+            SetRowBody::Slot(slot) => {
+                let base_reg = abi::symbol_scratch_reg(ctx.emitter);
+                let offset_reg = abi::secondary_scratch_reg(ctx.emitter);
+                ctx.row_mode = true;
+                // The tag check of a refined untyped slot calls out, so it runs before the
+                // receiver's slot address is formed.
+                let stored = emit_refined_scalar_slot_guard(ctx, value, slot, 32).and_then(|()| {
+                    abi::emit_load_temporary_stack_slot(ctx.emitter, base_reg, 16);
+                    super::dyn_prop_rows::emit_load_row_field(
+                        ctx,
+                        offset_reg,
+                        offset_reg,
+                        super::dyn_prop_rows::OFFSET_FIELD,
+                    )?;
+                    match ctx.emitter.target.arch {
+                        Arch::AArch64 => ctx.emitter.instruction(&format!("add {}, {}, {}", base_reg, base_reg, offset_reg)), // address the row's slot
+                        Arch::X86_64 => ctx.emitter.instruction(&format!("add {}, {}", base_reg, offset_reg)),                // address the row's slot
+                    }
+                    emit_hook_aware_property_store(ctx, value, slot, base_reg)
+                });
+                ctx.row_mode = false;
+                stored?;
+                abi::emit_release_temporary_stack(ctx.emitter, 32);
+                abi::emit_jump(ctx.emitter, done_label);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -3372,6 +3755,10 @@ fn lower_runtime_mixed_prop_unset(
         arm_owner.push(*first_for_key.entry(key).or_insert(index));
     }
     let match_labels = arm_owner.iter().map(|owner| match_labels[*owner].clone()).collect::<Vec<_>>();
+    let row_plan = plan_unset_rows(ctx, &candidates, &class_names)?;
+    let row_found_label = ctx.next_label("mixed_dyn_prop_unset_row_found");
+    let row_miss_label = ctx.next_label("mixed_dyn_prop_unset_row_miss");
+    let is_rowed = |index: usize| row_plan.as_ref().is_some_and(|plan| plan.rowed[index]);
 
     let result_reg = abi::int_result_reg(ctx.emitter);
     ctx.load_value_to_reg(object, result_reg)?;
@@ -3390,7 +3777,10 @@ fn lower_runtime_mixed_prop_unset(
 
     // Every DECLARED name is probed before any class-only arm, so a name a class declares takes
     // its own slot answer and only the names it does not declare reach that class's hash.
-    for (candidate, label) in candidates.iter().zip(match_labels.iter()) {
+    for (index, (candidate, label)) in candidates.iter().zip(match_labels.iter()).enumerate() {
+        if is_rowed(index) {
+            continue;
+        }
         if let Some(property) = &candidate.property {
             emit_branch_if_mixed_dynamic_property_candidate_matches(
                 ctx,
@@ -3400,8 +3790,12 @@ fn lower_runtime_mixed_prop_unset(
             );
         }
     }
-    for (candidate, label) in candidates.iter().zip(match_labels.iter()) {
-        if candidate.property.is_none() {
+    if let Some(plan) = &row_plan {
+        super::dyn_prop_rows::emit_row_scan_by_class(ctx, &plan.table, plan.row_count, &row_found_label, &row_miss_label)?;
+        ctx.emitter.label(&row_miss_label);
+    }
+    for (index, (candidate, label)) in candidates.iter().zip(match_labels.iter()).enumerate() {
+        if candidate.property.is_none() && !is_rowed(index) {
             emit_branch_if_stacked_object_class_matches(ctx, candidate.class_id, 16, label);
         }
     }
@@ -3410,8 +3804,11 @@ fn lower_runtime_mixed_prop_unset(
     }
     abi::emit_jump(ctx.emitter, &miss_label);
 
+    if let Some(plan) = &row_plan {
+        emit_unset_row_bodies(ctx, plan, &row_found_label, &done_label)?;
+    }
     for (index, (candidate, label)) in candidates.iter().zip(match_labels.iter()).enumerate() {
-        if arm_owner[index] != index {
+        if arm_owner[index] != index || is_rowed(index) {
             continue;
         }
         ctx.emitter.label(label);
@@ -3510,6 +3907,196 @@ fn emit_mixed_runtime_name_unset_arm(
         | PropertyRuntimeAction::MagicGet | PropertyRuntimeAction::DynamicHashThenMagicGet { .. } => {
             abi::emit_release_temporary_stack(ctx.emitter, 32);
             abi::emit_jump(ctx.emitter, done_label);
+        }
+    }
+    Ok(())
+}
+
+/// What one kind of a removal table does once a row matched.
+enum UnsetRowBody {
+    /// Remove a plain slot of this shape, at the row's offset.
+    Slot(PropertySlot),
+    /// Raise php's visibility refusal for this word, composed from the receiver's class.
+    Refuse(&'static str),
+    /// php removes the name from the receiver's own dynamic-property hash at this offset.
+    Hash(usize),
+    /// php removes nothing: release the ladder's block and finish.
+    Noop,
+}
+
+/// The removal table of a Mixed-receiver ladder.
+struct UnsetRowPlan {
+    /// Data symbol of the table.
+    table: String,
+    /// One body per kind, in kind order.
+    bodies: Vec<UnsetRowBody>,
+    /// How many rows the table holds (the class search needs it).
+    row_count: usize,
+    /// For each candidate, whether a row answers it (the ladder emits no inline arm for it).
+    rowed: Vec<bool>,
+}
+
+/// The key that makes two plain-slot removals the same body once the offset comes from the row.
+fn unset_row_shape_key(slot: &PropertySlot) -> String {
+    let ty = match slot.php_type.codegen_repr() {
+        PhpType::Object(_) => "object".to_string(),
+        PhpType::Array(_) | PhpType::AssocArray { .. } => "array".to_string(),
+        other => format!("{other:?}"),
+    };
+    format!("slot|{}|{}", ty, slot.is_declared)
+}
+
+/// Plans the table of a Mixed-receiver removal ladder, when it is big enough to want one.
+///
+/// Every named arm tests one exact class, so no two arms of one name overlap and any arm may move
+/// into the table on its own; the arms a row cannot describe keep their inline probe and body.
+fn plan_unset_rows(
+    ctx: &mut FunctionContext<'_>,
+    candidates: &[MixedPropertyUnsetCandidate],
+    class_names: &crate::fast_hash::FastMap<u64, String>,
+) -> Result<Option<UnsetRowPlan>> {
+    if dyn_rows_disabled() || !ctx.has_dyn_row_cell() {
+        return Ok(None);
+    }
+    enum Class {
+        Slot(PropertySlot),
+        Refuse(&'static str),
+        Noop,
+        Hash(usize),
+    }
+    let mut classes: Vec<Option<Class>> = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        let Some(property) = candidate.property.as_deref() else {
+            // The class-only arm answers every name the class does not declare from its hash.
+            classes.push(match &candidate.action {
+                PropertyRuntimeAction::DynamicHash { hash_offset, .. } => Some(Class::Hash(*hash_offset)),
+                _ => None,
+            });
+            continue;
+        };
+        classes.push(match &candidate.action {
+            PropertyRuntimeAction::Slot(slot) => {
+                if slot.is_reference
+                    || slot.is_packed
+                    || unset_unsupported_slot_reason(ctx, slot).is_some()
+                    || !super::readonly_guard::readonly_key(ctx, slot).is_empty()
+                {
+                    None
+                } else {
+                    Some(Class::Slot(slot.clone()))
+                }
+            }
+            PropertyRuntimeAction::Refuse { message } => {
+                refusal_message_visibility(class_names, candidate.class_id, property, message).map(Class::Refuse)
+            }
+            PropertyRuntimeAction::DynamicMissing { .. }
+            | PropertyRuntimeAction::MagicDeferred
+            | PropertyRuntimeAction::MagicGet
+            | PropertyRuntimeAction::DynamicHashThenMagicGet { .. } => Some(Class::Noop),
+            PropertyRuntimeAction::DynamicHash { hash_offset, .. } => Some(Class::Hash(*hash_offset)),
+        });
+    }
+    if classes.iter().filter(|class| class.is_some()).count() < MIN_ROW_ARMS {
+        return Ok(None);
+    }
+    let rowed = classes.iter().map(Option::is_some).collect::<Vec<_>>();
+    let mut bodies: Vec<UnsetRowBody> = Vec::new();
+    let mut kinds: crate::fast_hash::FastMap<String, u64> = Default::default();
+    let mut rows = Vec::new();
+    // Named rows first, class-only rows after the named ones of their class: the candidates are
+    // sorted by class id, with the class-only arm (no name) first of its class.
+    let mut ordered = candidates.iter().zip(classes).collect::<Vec<_>>();
+    ordered.sort_by_key(|(candidate, _)| (candidate.class_id, candidate.property.is_none()));
+    for (candidate, class) in ordered {
+        let Some(class) = class else { continue };
+        let (key, offset) = match &class {
+            Class::Slot(slot) => (unset_row_shape_key(slot), slot.offset as u64),
+            Class::Refuse(word) => (format!("refuse|{word}"), 0),
+            Class::Noop => ("noop".to_string(), 0),
+            Class::Hash(offset) => (format!("hash|{offset}"), 0),
+        };
+        let kind = match kinds.get(&key) {
+            Some(kind) => *kind,
+            None => {
+                let kind = bodies.len() as u64;
+                bodies.push(match class {
+                    Class::Slot(slot) => {
+                        let mut shared = slot;
+                        shared.offset = 0;
+                        UnsetRowBody::Slot(shared)
+                    }
+                    Class::Refuse(word) => UnsetRowBody::Refuse(word),
+                    Class::Noop => UnsetRowBody::Noop,
+                    Class::Hash(offset) => UnsetRowBody::Hash(offset),
+                });
+                kinds.insert(key, kind);
+                kind
+            }
+        };
+        rows.push(super::dyn_prop_rows::DynPropRow {
+            name: candidate.property.clone().unwrap_or_default(),
+            class_id: candidate.class_id,
+            subtree: false,
+            kind,
+            offset,
+            descriptor: None,
+            record: None,
+            any_name: candidate.property.is_none(),
+        });
+    }
+    let table = super::dyn_prop_rows::add_row_table(ctx, &rows, super::dyn_prop_rows::RowOrder::ByClass);
+    Ok(Some(UnsetRowPlan { table, row_count: rows.len(), bodies, rowed }))
+}
+
+/// Emits the dispatch on the matched row's kind and one removal body per kind.
+fn emit_unset_row_bodies(
+    ctx: &mut FunctionContext<'_>,
+    plan: &UnsetRowPlan,
+    found_label: &str,
+    done_label: &str,
+) -> Result<()> {
+    let labels = plan
+        .bodies
+        .iter()
+        .map(|_| ctx.next_label("mixed_dyn_prop_unset_row_body"))
+        .collect::<Vec<_>>();
+    ctx.emitter.label(found_label);
+    let kinds = labels
+        .iter()
+        .enumerate()
+        .map(|(kind, label)| (kind as u64, label.clone()))
+        .collect::<Vec<_>>();
+    super::dyn_prop_rows::emit_kind_dispatch(ctx, &kinds)?;
+    for (body, label) in plan.bodies.iter().zip(&labels) {
+        ctx.emitter.label(label);
+        match body {
+            UnsetRowBody::Refuse(word) => super::closure_scope_gate::emit_scope_refusal(ctx, word),
+            UnsetRowBody::Noop => {
+                abi::emit_release_temporary_stack(ctx.emitter, 32);
+                abi::emit_jump(ctx.emitter, done_label);
+            }
+            UnsetRowBody::Hash(hash_offset) => {
+                lower_runtime_stacked_prop_unset(ctx, *hash_offset, 16, 0, 32)?;
+                abi::emit_jump(ctx.emitter, done_label);
+            }
+            UnsetRowBody::Slot(slot) => {
+                let base_reg = abi::symbol_scratch_reg(ctx.emitter).to_string();
+                let offset_reg = abi::secondary_scratch_reg(ctx.emitter);
+                abi::emit_load_temporary_stack_slot(ctx.emitter, &base_reg, 16);
+                super::dyn_prop_rows::emit_load_row_field(
+                    ctx,
+                    offset_reg,
+                    offset_reg,
+                    super::dyn_prop_rows::OFFSET_FIELD,
+                )?;
+                match ctx.emitter.target.arch {
+                    Arch::AArch64 => ctx.emitter.instruction(&format!("add {}, {}, {}", base_reg, base_reg, offset_reg)), // address the row's slot
+                    Arch::X86_64 => ctx.emitter.instruction(&format!("add {}, {}", base_reg, offset_reg)),                // address the row's slot
+                }
+                detach_and_release_unset_property_value(ctx, slot, &base_reg);
+                abi::emit_release_temporary_stack(ctx.emitter, 32);
+                abi::emit_jump(ctx.emitter, done_label);
+            }
         }
     }
     Ok(())
