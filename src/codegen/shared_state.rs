@@ -392,6 +392,10 @@ pub(crate) enum DynamicPropHelperKind {
     /// `__set` method and the classes with a per-instance hash. One body per module, called by
     /// every site, emitted as a synthetic function.
     MixedSetTail,
+    /// [`Self::MixedSetTail`] for a receiver the site already holds as a raw object pointer: the
+    /// first argument is the object itself, not a boxed `Mixed`, so the body neither unboxes nor
+    /// tests the tag. A second entry of the same shared tail, still one body per module.
+    ObjectSetTail,
     /// `unset($mixed->{$name})`, emitted as a synthetic function.
     MixedUnset,
     /// `$mixed->{$name}` read or probe from a body with a RUNTIME closure scope (see

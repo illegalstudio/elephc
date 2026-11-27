@@ -2231,9 +2231,15 @@ pub(super) fn lower_runtime_mixed_prop_set(
     let magic_arms = if table_mode { runtime_magic_set_arms(ctx)? } else { Vec::new() };
     let magic_groups = plan_magic_set_groups(ctx, &magic_arms);
 
-    ctx.load_value_to_reg(object, abi::int_result_reg(ctx.emitter))?;
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    emit_branch_if_mixed_unboxed_not_object(ctx, &done_label);
+    if inside_object_set_tail(ctx) {
+        // The raw-object entry of the tail receives the object pointer itself.
+        let payload_reg = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
+        ctx.load_value_to_reg(object, payload_reg)?;
+    } else {
+        ctx.load_value_to_reg(object, abi::int_result_reg(ctx.emitter))?;
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+        emit_branch_if_mixed_unboxed_not_object(ctx, &done_label);
+    }
     push_mixed_unboxed_object_payload(ctx);
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     ctx.load_string_value_to_regs(property_value, ptr_reg, len_reg)?;

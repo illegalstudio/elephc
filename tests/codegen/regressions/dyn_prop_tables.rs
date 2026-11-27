@@ -1913,3 +1913,61 @@ foreach ([new TdBase, new TdMid, new TdLeaf, new TdOwn] as $o) {
         "TdBase: Cannot assign string to property TdBase::$i of type int\n9\nTdMid: Cannot assign string to property TdBase::$i of type int\n9\nTdLeaf: Cannot assign string to property TdBase::$i of type int\n9\nTdOwn: Cannot assign string to property TdOwn::$i of type int\n9\n"
     );
 }
+
+/// Source with nine dynamic-property subclasses of one base and a write through a base-typed receiver.
+fn object_tail_program() -> String {
+    let mut source = String::from(
+        "<?php\n#[AllowDynamicProperties]\nabstract class OtBase { public function set(OtBase $o, string $k, mixed $v): void { $o->$k = $v; } }\n",
+    );
+    for index in 0..9 {
+        source.push_str(&format!("class OtK{index} extends OtBase {{}}\n"));
+    }
+    // Every class is instantiated: a class never constructed has no per-instance hash to answer for.
+    for index in 0..8 {
+        source.push_str(&format!("$k{index} = new OtK{index}(); $k{index}->set($k{index}, 'dyn', {index});\n"));
+    }
+    source.push_str("$o = new OtK8(); $o->set($o, 'dyn', 1.5); var_dump($o->dyn);\n");
+    source
+}
+
+/// The asm lines of the first function whose entry label starts with `prefix`.
+fn function_body_with_prefix<'a>(asm: &'a str, prefix: &str) -> Option<Vec<&'a str>> {
+    let mut inside = false;
+    let mut body = Vec::new();
+    for line in asm.lines() {
+        let is_entry = !line.starts_with(' ') && !line.starts_with('\t') && line.ends_with(':')
+            && !line.starts_with("L_") && !line.starts_with('.');
+        if is_entry {
+            if inside {
+                break;
+            }
+            inside = line.starts_with(prefix);
+            continue;
+        }
+        if inside {
+            body.push(line);
+        }
+    }
+    if body.is_empty() { None } else { Some(body) }
+}
+
+/// A runtime-name write through a base-typed receiver that no declared slot answers calls the raw-object
+/// entry of the shared tail: the receiver travels as the object pointer, so the entry neither unboxes nor
+/// tag-tests it (the boxed entry spent a stack cell at the site and an `__rt_mixed_unbox` in the body).
+#[test]
+fn test_typed_receiver_miss_calls_the_raw_object_tail_entry() {
+    for target in ["macos-aarch64", "linux-x86_64"] {
+        let asm = emit_asm_with_env("elephc_objtail", &object_tail_program(), target, &[]);
+        let body = function_body_with_prefix(&asm, "_eir_shared_magic_set_tail_obj_")
+            .unwrap_or_else(|| panic!("{target}: no raw-object tail entry was emitted"));
+        let unboxes = body.iter().filter(|line| line.contains("__rt_mixed_unbox")).count();
+        assert_eq!(unboxes, 0, "{target}: the raw-object tail entry unboxed its receiver");
+    }
+}
+
+/// The float written to an undeclared name through the raw-object entry is stored and read back like php.
+#[test]
+fn test_typed_receiver_dynamic_property_write_through_the_tail_matches_php() {
+    let out = compile_and_run(&object_tail_program());
+    assert_eq!(out, "float(1.5)\n");
+}

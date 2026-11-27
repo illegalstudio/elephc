@@ -656,6 +656,7 @@ pub(in crate::codegen) fn emit_pending_dynamic_property_helpers(
             DynamicPropHelperKind::MixedSet
             | DynamicPropHelperKind::MixedUnset
             | DynamicPropHelperKind::MixedSetTail
+            | DynamicPropHelperKind::ObjectSetTail
             | DynamicPropHelperKind::MixedGetRuntimeScope(_)
             | DynamicPropHelperKind::MixedSetRuntimeScope
             | DynamicPropHelperKind::MixedUnsetRuntimeScope => {
@@ -1114,9 +1115,19 @@ pub(super) fn try_lower_outlined_mixed_prop_set(
 /// Readable part of the shared magic-setter tail's entry symbol.
 pub(super) const MAGIC_SET_TAIL_PREFIX: &str = "magic_set_tail";
 
+/// Readable part of the raw-object entry of the magic-setter tail. Its name contains the shared
+/// tail's own prefix, so the body counts as the tail for every other test.
+pub(super) const OBJECT_SET_TAIL_PREFIX: &str = "magic_set_tail_obj";
+
 /// Returns whether the body being lowered IS the module-wide magic-setter tail.
 pub(super) fn inside_magic_set_tail(ctx: &FunctionContext<'_>) -> bool {
     inside_function_helper(ctx, MAGIC_SET_TAIL_PREFIX)
+}
+
+/// Returns whether the body being lowered is the raw-object entry of the tail, whose receiver
+/// parameter holds the object pointer itself.
+pub(super) fn inside_object_set_tail(ctx: &FunctionContext<'_>) -> bool {
+    inside_function_helper(ctx, OBJECT_SET_TAIL_PREFIX)
 }
 
 /// Returns whether a site may hand the classes it did not answer itself to the shared tail.
@@ -1192,42 +1203,29 @@ pub(super) fn emit_magic_set_tail_call(
     Ok(())
 }
 
-/// Bytes of the stack cell that carries a class-typed receiver into the tail (tag, payload, high word, padding).
-const RECEIVER_CELL_BYTES: usize = 32;
-
 /// [`emit_magic_set_tail_call`] for a receiver whose static type is a class, not a boxed `Mixed`.
 ///
-/// The tail unboxes its receiver, so the site boxes the object into an owned temporary parked on the
-/// stack for the call and releases it afterwards. A write that reaches the tail is the miss of every
-/// declared name, so the extra box is paid only by a dynamic-property or `__set` write.
+/// The site passes the object pointer itself to the tail's raw-object entry
+/// (`OBJECT_SET_TAIL_PREFIX`): no box is built and the tail neither unboxes nor tests a tag. A write
+/// that reaches the tail is the miss of every declared name, so only a dynamic-property or `__set`
+/// write pays for the call.
 pub(super) fn emit_magic_set_tail_call_for_object_receiver(
     ctx: &mut FunctionContext<'_>,
     object: ValueId,
     property_value: ValueId,
     value: ValueId,
 ) -> Result<()> {
-    let key = function_helper_key(MAGIC_SET_TAIL_PREFIX, None);
-    let label = ctx.keyed_global_label(&key, MAGIC_SET_TAIL_PREFIX);
-    ctx.shared.request_dynamic_prop_helper(&key, &label, DynamicPropHelperKind::MixedSetTail, None);
+    let key = function_helper_key(OBJECT_SET_TAIL_PREFIX, None);
+    let label = ctx.keyed_global_label(&key, OBJECT_SET_TAIL_PREFIX);
+    ctx.shared.request_dynamic_prop_helper(&key, &label, DynamicPropHelperKind::ObjectSetTail, None);
     let target = ctx.emitter.target;
-    // The tail only READS its receiver box (it unboxes it, never retains or releases it), so the
-    // receiver travels in a 24-byte cell built on the stack: no heap box is allocated or freed.
-    let scratch = abi::secondary_scratch_reg(ctx.emitter);
-    abi::emit_reserve_temporary_stack(ctx.emitter, RECEIVER_CELL_BYTES);
-    abi::emit_load_int_immediate(ctx.emitter, scratch, i64::from(super::OBJECT_TAG));
-    abi::emit_store_to_sp(ctx.emitter, scratch, 0);
-    ctx.load_value_to_reg(object, scratch)?;
-    abi::emit_store_to_sp(ctx.emitter, scratch, 8);
-    abi::emit_load_int_immediate(ctx.emitter, scratch, 0);
-    abi::emit_store_to_sp(ctx.emitter, scratch, 16);
     let value_ty = ctx.value_php_type(value)?.codegen_repr();
     let boxed_value = value_ty != PhpType::Mixed;
     if boxed_value {
         materialize_dynamic_property_mixed_value(ctx, value, &value_ty)?;
         abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     }
-    let receiver_slot = if boxed_value { 16 } else { 0 };
-    abi::emit_temporary_stack_address(ctx.emitter, abi::int_arg_reg_name(target, 0), receiver_slot);
+    ctx.load_value_to_reg(object, abi::int_arg_reg_name(target, 0))?;
     ctx.load_string_value_to_regs(
         property_value,
         abi::int_arg_reg_name(target, 1),
@@ -1243,7 +1241,6 @@ pub(super) fn emit_magic_set_tail_call_for_object_receiver(
         abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
         abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
     }
-    abi::emit_release_temporary_stack(ctx.emitter, RECEIVER_CELL_BYTES);
     if !boxed_value && ctx.value_can_own_mixed_box_source(value)? {
         ctx.load_value_to_result(value)?;
         abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
@@ -2013,7 +2010,10 @@ fn emit_function_helper(
 
     let is_set = matches!(
         pending.kind,
-        DynamicPropHelperKind::MixedSet | DynamicPropHelperKind::MixedSetRuntimeScope | DynamicPropHelperKind::MixedSetTail
+        DynamicPropHelperKind::MixedSet
+            | DynamicPropHelperKind::MixedSetRuntimeScope
+            | DynamicPropHelperKind::MixedSetTail
+            | DynamicPropHelperKind::ObjectSetTail
     );
     let read_mode = match pending.kind {
         DynamicPropHelperKind::MixedGetRuntimeScope(mode) => Some(mode),
