@@ -902,6 +902,44 @@ impl<'a> FunctionContext<'a> {
         )
     }
 
+    /// Returns whether `receiver` is released between the instruction defining `produced` and
+    /// the instruction being lowered, in the same block.
+    ///
+    /// A backend that re-probes a read's receiver (the fused `isset` over `HashGet*`) must not do
+    /// so once the receiver's owner dropped it: the table is freed storage by then.
+    pub(super) fn receiver_released_since_definition(
+        &self,
+        produced: ValueId,
+        receiver: ValueId,
+    ) -> bool {
+        let (Some(current), Some(value)) = (self.current_inst, self.function.value(produced)) else {
+            return false;
+        };
+        let ValueDef::Instruction { inst: defined, .. } = value.def else {
+            return false;
+        };
+        for block in &self.function.blocks {
+            let Some(start) = block.instructions.iter().position(|id| *id == defined) else {
+                continue;
+            };
+            for id in &block.instructions[start + 1..] {
+                if *id == current {
+                    return false;
+                }
+                let Some(inst) = self.function.instruction(*id) else {
+                    continue;
+                };
+                if matches!(inst.op, Op::Release | Op::ReleaseUnlessAliases)
+                    && inst.operands.first() == Some(&receiver)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+        false
+    }
+
     /// Selects the EIR instruction whose CFG-local representation facts codegen must use.
     pub(super) fn begin_instruction(&mut self, inst: InstId) {
         self.current_inst = Some(inst);

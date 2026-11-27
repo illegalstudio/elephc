@@ -72,6 +72,21 @@ fn emit_present_result_from_missing_result(ctx: &mut FunctionContext<'_>) {
 /// Emits 1 when an already-evaluated `isset` operand is null or missing.
 fn emit_isset_missing_result(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
     if let Some(inst) = source_instruction(ctx, value)? {
+        // A receiver the read already released is freed storage: re-probing it answered
+        // "missing" for a present key. The read's own result then carries the null answer.
+        let receiver_dropped = matches!(
+            inst.op,
+            Op::ArrayGet | Op::ArrayGetSilent | Op::HashGet | Op::HashGetSilent
+        ) && inst
+            .operands
+            .first()
+            .is_some_and(|receiver| {
+            inst.result
+                .is_some_and(|read| ctx.receiver_released_since_definition(read, *receiver))
+        });
+        if receiver_dropped {
+            return emit_loaded_isset_missing_result(ctx, value);
+        }
         match inst.op {
             Op::StrCharAt => return emit_isset_string_offset_missing_result(ctx, &inst),
             Op::ArrayGet | Op::ArrayGetSilent => {
