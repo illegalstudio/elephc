@@ -803,6 +803,37 @@ pub(in crate::codegen) fn lower_native_callable_parameter_is_by_ref(
     // for the box the caller made) on every call.
     if ctx.value_php_type(callback)?.codegen_repr() == PhpType::Callable {
         let target = ctx.emitter.target;
+        // Fast answer: a descriptor whose signature record says no visible parameter is by
+        // reference takes every argument by value, whatever the position or name. Two loads and
+        // a test replace the shared routine's call; a null descriptor, a descriptor without a
+        // signature (an interpreter-owned wrapper) and a signature with a by-reference
+        // parameter take the routine below.
+        let slow = ctx.next_label("param_mode_slow");
+        let done = ctx.next_label("param_mode_done");
+        ctx.load_value_to_reg(callback, abi::int_arg_reg_name(target, 0))?;
+        match target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction(&format!("cbz x0, {slow}"));
+                ctx.emitter.instruction(&format!("ldr x4, [x0, #{}]", crate::codegen_support::callable_descriptor::CALLABLE_DESC_SIGNATURE_OFFSET));
+                ctx.emitter.instruction(&format!("cbz x4, {slow}"));
+                ctx.emitter.instruction(&format!("ldr x5, [x4, #{}]", crate::codegen_support::callable_descriptor::CALLABLE_SIG_ANY_REF_OFFSET));
+                ctx.emitter.instruction(&format!("cbnz x5, {slow}"));
+                ctx.emitter.instruction("mov x0, #0");
+                ctx.emitter.instruction(&format!("b {done}"));
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction("test rdi, rdi");
+                ctx.emitter.instruction(&format!("jz {slow}"));
+                ctx.emitter.instruction(&format!("mov r8, QWORD PTR [rdi + {}]", crate::codegen_support::callable_descriptor::CALLABLE_DESC_SIGNATURE_OFFSET));
+                ctx.emitter.instruction("test r8, r8");
+                ctx.emitter.instruction(&format!("jz {slow}"));
+                ctx.emitter.instruction(&format!("cmp QWORD PTR [r8 + {}], 0", crate::codegen_support::callable_descriptor::CALLABLE_SIG_ANY_REF_OFFSET));
+                ctx.emitter.instruction(&format!("jne {slow}"));
+                ctx.emitter.instruction("xor eax, eax");
+                ctx.emitter.instruction(&format!("jmp {done}"));
+            }
+        }
+        ctx.emitter.label(&slow);
         ctx.load_value_to_reg(position, abi::int_arg_reg_name(target, 3))?;
         ctx.load_string_value_to_regs(
             name,
@@ -819,6 +850,7 @@ pub(in crate::codegen) fn lower_native_callable_parameter_is_by_ref(
                 Arch::X86_64 => ctx.emitter.instruction(&format!("and {result}, 1")),
             }
         }
+        ctx.emitter.label(&done);
         return if store_result { super::store_if_result(ctx, inst) } else { Ok(()) };
     }
     emit_runtime_mixed_callable_descriptor_value_impl(

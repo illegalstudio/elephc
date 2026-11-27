@@ -58,6 +58,11 @@ pub(crate) const CALLABLE_SIG_VARIADIC_INDEX_OFFSET: usize = 24;
 pub(crate) const CALLABLE_SIG_PARAM_NAMES_OFFSET: usize = 56;
 /// Byte offset of the per-parameter by-reference word table (0 when there is no parameter).
 pub(crate) const CALLABLE_SIG_REF_FLAGS_OFFSET: usize = 80;
+/// Byte offset of the "some visible parameter is by reference" word: 0 when every visible
+/// parameter is taken by value, 1 otherwise. It lets a call site that only needs the passing mode
+/// of a value typed callable answer "by value" with two loads and a test, without calling
+/// `__rt_callable_param_is_by_ref`. Only a record built by `signature_record` carries it.
+pub(crate) const CALLABLE_SIG_ANY_REF_OFFSET: usize = 104;
 #[allow(dead_code)]
 pub(crate) const CALLABLE_DESC_ENVIRONMENT_OFFSET: usize = 40;
 #[allow(dead_code)]
@@ -490,6 +495,7 @@ fn signature_record(data: &mut DataSection, sig: &FunctionSig) -> String {
         ref_flags,
         declared_flags,
         param_type_specs,
+        DataWord::U64(u64::from(public_ref_flags.iter().any(|flag| *flag))),
     ])
 }
 
