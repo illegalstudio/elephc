@@ -82,8 +82,38 @@ pub(super) fn lower_untyped_descriptor_invoker_arg_container_for_callable(
     ctx: &mut LoweringContext<'_, '_>, callback: &mut RootedDescriptorCallback,
     args: &[Expr], span: Span,
 ) -> LoweredValue {
-    let selections = descriptor_native_selections::prepare(ctx, callback, args, span);
-    lower_untyped_descriptor_invoker_arg_container_with_selections(ctx, args, &selections, span)
+    let Some(modes) = descriptor_native_selections::query_modes(ctx, callback, args, span) else {
+        return lower_untyped_descriptor_invoker_arg_container(ctx, args, span);
+    };
+    // The passing modes are tested once per call. The by-value path is the ordinary container
+    // (no selection cell, no per-argument branch); only the by-reference path builds cells.
+    let any_by_reference = descriptor_native_selections::any_by_reference(ctx, &modes, span);
+    let selections = descriptor_native_selections::declare_selections(ctx, callback, args, modes);
+    let initial = ctx.initialized_slots_snapshot();
+    let by_value = ctx.builder.create_named_block("call.byvalue", Vec::new());
+    let by_reference = ctx.builder.create_named_block("call.byref", Vec::new());
+    let merge = ctx.builder.create_named_block("call.container", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr { cond: any_by_reference.value,
+        then_target: by_reference, then_args: Vec::new(), else_target: by_value, else_args: Vec::new() });
+    ctx.builder.position_at_end(by_value);
+    let plain: Vec<_> = (0..args.len()).map(|_| None).collect();
+    let value_container = lower_untyped_descriptor_invoker_arg_container_with_selections(ctx, args, &plain, span);
+    let container_type = ctx.builder.value_php_type(value_container.value);
+    let temp = ctx.declare_owned_hidden_temp(container_type.clone());
+    store_value_into_temp(ctx, &temp, container_type.clone(), value_container, span);
+    branch_to(ctx, merge);
+    let value_initialized = ctx.initialized_slots_snapshot();
+    ctx.builder.position_at_end(by_reference);
+    ctx.restore_initialized_slots(initial.clone());
+    descriptor_native_selections::create_cells(ctx, args, &selections);
+    let reference_container = lower_untyped_descriptor_invoker_arg_container_with_selections(ctx, args, &selections, span);
+    store_value_into_temp(ctx, &temp, container_type, reference_container, span);
+    branch_to(ctx, merge);
+    let reference_initialized = ctx.initialized_slots_snapshot();
+    ctx.builder.position_at_end(merge);
+    ctx.restore_initialized_slots(merge_initialized_slots_for_expr(&initial,
+        reference_initialized, true, value_initialized, true));
+    take_owned_temp(ctx, &temp, span)
 }
 
 /// Builds the ordinary runtime binder container with optional XML selection contexts.

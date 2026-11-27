@@ -31,17 +31,22 @@ fn copy_in_place<'a>(ctx: &LoweringContext<'_, '_>, arg: &'a Expr) -> Option<&'a
     }
 }
 
-/// Captures modes and publishes possible reference cells before evaluating any argument.
-pub(super) fn prepare(
+/// Asks the callable's passing mode of every place argument, once, before any argument is
+/// evaluated. `None` when no argument can be bound by reference (the call is an ordinary one).
+///
+/// The answers are the captured modes: the caller branches on them once per call (see
+/// [`any_by_reference`]) so the by-value path runs ordinary argument evaluation, and only the
+/// by-reference path builds selection cells ([`create_cells`]).
+pub(super) fn query_modes(
     ctx: &mut LoweringContext<'_, '_>, callback: &mut RootedDescriptorCallback,
     args: &[Expr], span: Span,
-) -> Vec<Option<SelectionArgument>> {
+) -> Option<Vec<Option<LoweredValue>>> {
     // Compiler-generated helpers (`__elephc_usort_mixed`, ...) hand their callback elements of
     // plain PHP arrays, never SimpleXML selections, so the passing-mode query is provably useless.
     if ctx.owner_name().starts_with("__elephc_")
         || !args.iter().any(|arg| may_be_native_selection_reference_argument(ctx, arg))
     {
-        return (0..args.len()).map(|_| None).collect();
+        return None;
     }
     // The passing-mode query asks the interpreter's bridge only for a callable the interpreter
     // owns. A closed world has none: the query is answered from the compiled callable's own
@@ -81,6 +86,31 @@ pub(super) fn prepare(
             widen_element_root_local(ctx, arg);
         }
     }
+    Some(modes)
+}
+
+/// The test every call takes once: true when at least one place argument is taken by reference.
+///
+/// A false answer means every argument is by value, so the call is an ordinary one.
+pub(super) fn any_by_reference(
+    ctx: &mut LoweringContext<'_, '_>, modes: &[Option<LoweredValue>], span: Span,
+) -> LoweredValue {
+    let mut modes = modes.iter().flatten().copied();
+    let mut any = modes.next().expect("a place argument was queried");
+    for mode in modes {
+        any = ctx.emit_value(Op::IBitOr, vec![any.value, mode.value], None, PhpType::Bool,
+            Op::IBitOr.default_effects(), Some(span));
+    }
+    any
+}
+
+/// Declares the selection alias (and the write-back flag a property place owes) of every queried
+/// argument, and records it on the callback so the invocation retires it. Runs before the call
+/// branches on the modes: the exceptional edge reads the flags on both paths.
+pub(super) fn declare_selections(
+    ctx: &mut LoweringContext<'_, '_>, callback: &mut RootedDescriptorCallback,
+    args: &[Expr], modes: Vec<Option<LoweredValue>>,
+) -> Vec<Option<SelectionArgument>> {
     modes.into_iter().zip(args).map(|(mode, arg)| mode.map(|by_reference| {
         let alias = ctx.declare_synthetic_php_local(PhpType::Mixed);
         // A property place is copied in and assigned back (see `SelectionWriteBack`); the flag
@@ -92,8 +122,24 @@ pub(super) fn prepare(
             ctx.store_local(&flag, LoweredValue { value: no, ir_type: IrType::I64 }, PhpType::Bool, Some(arg.span));
             SelectionWriteBack { place: place.clone(), flag }
         });
-        // The selection cell is allocated only when the callee takes the argument by reference:
-        // a by-value call (the common case) pays for no cell, no boxed null and no owner record.
+        let flag = write_back.as_ref().map(|wb| wb.flag.clone());
+        callback.selection_aliases.push(SelectionAlias {
+            alias: alias.clone(), span: arg.span, write_back, by_reference,
+        });
+        SelectionArgument { by_reference, alias, flag }
+    })).collect()
+}
+
+/// Builds the selection cell of every queried argument whose callee takes it by reference.
+///
+/// Runs on the by-reference path only: a by-value call pays for no cell, no boxed null and no
+/// owner record, and not for the branches that guard them either.
+pub(super) fn create_cells(
+    ctx: &mut LoweringContext<'_, '_>, args: &[Expr], selections: &[Option<SelectionArgument>],
+) {
+    for (selection, arg) in selections.iter().zip(args) {
+        let Some(SelectionArgument { by_reference, alias, .. }) = selection else { continue };
+        let (by_reference, alias) = (*by_reference, alias.clone());
         let initial = ctx.initialized_slots_snapshot();
         let make = ctx.builder.create_named_block("selection.cell", Vec::new());
         let skip = ctx.builder.create_named_block("selection.nocell", Vec::new());
@@ -118,12 +164,7 @@ pub(super) fn prepare(
         ctx.builder.position_at_end(skip);
         // The cell exists on one edge only: after the merge no slot of it is definitely live.
         ctx.restore_initialized_slots(initial);
-        let flag = write_back.as_ref().map(|wb| wb.flag.clone());
-        callback.selection_aliases.push(SelectionAlias {
-            alias: alias.clone(), span: arg.span, write_back, by_reference,
-        });
-        SelectionArgument { by_reference, alias, flag }
-    })).collect()
+    }
 }
 
 /// Marks the cells of a selection alias as live inside a block only the by-reference edge reaches.
