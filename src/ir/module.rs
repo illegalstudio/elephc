@@ -542,6 +542,26 @@ impl Module {
         }
     }
 
+    /// Gives back the spare capacity of every function table once the optimizer is done with
+    /// them; returns the number of instruction slots released. Content and ids are untouched.
+    pub fn shrink_bodies(&mut self) -> usize {
+        let mut released = 0;
+        for table in [
+            &mut self.functions,
+            &mut self.class_methods,
+            &mut self.closures,
+            &mut self.fiber_wrappers,
+            &mut self.callback_wrappers,
+            &mut self.extern_callback_trampolines,
+            &mut self.runtime_callable_invokers,
+        ] {
+            for function in table.iter_mut() {
+                released += function.shrink_to_fit_exact();
+            }
+        }
+        released
+    }
+
     /// The sizes of every table a cached whole-module fact reads.
     fn shape(&self) -> ModuleShape {
         [

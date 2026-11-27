@@ -124,6 +124,19 @@ pub struct ClosureOrigin {
     pub span: crate::span::Span,
 }
 
+/// Rebuilds `vec` with exact capacity whenever it carries any spare room.
+///
+/// The optimizer's appends leave about a tenth of every instruction table unused, under the
+/// eighth that [`tighten`] ignores; after the last pass that room is dead weight.
+fn tighten_exact<T>(vec: &mut Vec<T>) {
+    if vec.capacity() == vec.len() {
+        return;
+    }
+    let mut exact = Vec::with_capacity(vec.len());
+    exact.append(vec);
+    *vec = exact;
+}
+
 /// Rebuilds `vec` with exact capacity when it carries noticeable spare room.
 ///
 /// `Vec::shrink_to_fit` is not enough under mimalloc: its `realloc` keeps the block whenever the
@@ -188,6 +201,23 @@ impl Function {
             tighten(&mut block.params);
             tighten(&mut block.instructions);
         }
+    }
+
+    /// Releases every byte of spare capacity in the function tables (see [`tighten_exact`]).
+    ///
+    /// For the end of the optimizer, when nothing grows the tables again. Returns the spare
+    /// instruction slots it gave back, the counter the regression test holds still.
+    pub(crate) fn shrink_to_fit_exact(&mut self) -> usize {
+        let spare = self.instructions.capacity() - self.instructions.len();
+        tighten_exact(&mut self.instructions);
+        tighten_exact(&mut self.values);
+        tighten_exact(&mut self.locals);
+        tighten_exact(&mut self.blocks);
+        for block in &mut self.blocks {
+            tighten_exact(&mut block.params);
+            tighten_exact(&mut block.instructions);
+        }
+        spare
     }
 
     /// Creates an empty function with no blocks or locals.
@@ -449,5 +479,36 @@ mod tighten_tests {
         function.shrink_to_fit();
         assert_eq!(function.instructions.capacity(), 0);
         assert_eq!(function.values.capacity(), 0);
+    }
+
+    /// A counter, not a size: the exact shrink after the optimizer releases a spare tenth that
+    /// `tighten` ignores, in every table of every function of the module, and reports the spare
+    /// instruction slots it gave back (none the second time).
+    #[test]
+    fn shrink_bodies_releases_the_spare_room_tighten_ignores() {
+        use crate::codegen::platform::Target;
+        let mut module = crate::ir::Module::new(Target::parse("macos-aarch64").unwrap());
+        // Built twice: a clone would not keep the spare capacity.
+        let roomy = || {
+            let mut function = Function::new("f".to_string(), IrType::Void, PhpType::Void);
+            function.values.reserve_exact(1000);
+            function.instructions.reserve_exact(1000);
+            function
+        };
+        module.functions.push(roomy());
+        module.class_methods.push(roomy());
+        // Spare instructions: at least 1000 slots in each of the two bodies.
+        let expected = released_expected(&module);
+        assert!(expected >= 2000);
+        assert_eq!(module.shrink_bodies(), expected);
+        assert_eq!(module.functions[0].instructions.capacity(), module.functions[0].instructions.len());
+        assert_eq!(module.class_methods[0].values.capacity(), module.class_methods[0].values.len());
+        assert_eq!(module.shrink_bodies(), 0, "nothing left to give back");
+    }
+
+    /// The spare instruction slots the module's two fixture bodies hold right now.
+    fn released_expected(module: &crate::ir::Module) -> usize {
+        let spare = |function: &Function| function.instructions.capacity() - function.instructions.len();
+        spare(&module.functions[0]) + spare(&module.class_methods[0])
     }
 }

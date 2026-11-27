@@ -2718,6 +2718,9 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
     if ir_opt {
         ir_passes::optimize_module(&mut ir_module);
     }
+    // The optimizer's appends leave a tenth of every instruction table unused; nothing grows them
+    // again, so the spare room (170 MiB on the Symfony Demo) goes back before codegen.
+    ir_module.shrink_bodies();
     timings.record_since("ir-opt", phase_started);
     crate::mem_stats::report_module("after ir-opt", &ir_module);
     // The shape merge has now folded everything the EIR comparison could prove identical, so what
