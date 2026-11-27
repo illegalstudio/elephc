@@ -42,6 +42,7 @@ use crate::codegen_support::platform::{Arch, Platform};
 use crate::codegen_support::fd_tables::{self, FdTable};
 
 use elephc_memoir::buffers::stream_scratch::CAPACITY as ICONV_SCRATCH;
+use elephc_memoir::buffers::stream_tables;
 
 /// `iconvctl()` request that sets a descriptor's transliteration (GNU libiconv numbering,
 /// which Apple's iconv keeps).

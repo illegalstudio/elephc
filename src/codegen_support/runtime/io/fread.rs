@@ -18,9 +18,10 @@
 //!   cached per fd because a cache would need clearing on every close path, like the tag.
 
 use elephc_memoir::buffers::stream_scratch;
-use crate::codegen_support::{emit::Emitter, platform::Arch};
+
 use crate::codegen_support::abi;
 use crate::codegen_support::fd_tables::{self, FdTable};
+use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 /// Emits the `__rt_fread` runtime helper for reading bytes from a file descriptor.
 ///
@@ -73,10 +74,8 @@ pub fn emit_fread(emitter: &mut Emitter) {
     // -- reserve a destination sized for the whole requested read --
     emitter.instruction("cmp x1, #1");                                          // does the caller actually request at least one byte?
     emitter.instruction("b.lt __rt_fread_dest_scratch");                        // non-positive requests write nothing, so keep the current scratch tail
-    emitter.instruction("cmp x0, #256");                                        // only registered descriptors can carry a read filter
-    emitter.instruction("b.hs __rt_fread_size_ready");                          // invalid or untracked descriptors use the raw read length
-    abi::emit_symbol_address(emitter, "x9", "_stream_read_filters");
-    emitter.instruction("ldrb w9, [x9, x0]");                                   // inspect the current read filter before reserving
+    fd_tables::emit_fd_slot_address(emitter, FdTable::ReadFilters, "x0", "x9", "x10");
+    emitter.instruction("ldrb w9, [x9]");                                       // inspect the current read filter before reserving
     emitter.instruction("cmp w9, #6");                                          // is this the Base64 expansion filter?
     emitter.instruction("b.eq __rt_fread_expand_size");                         // reserve additional space for padded output
     emitter.instruction("cmp w9, #8");                                          // is this the quoted-printable expansion filter?
@@ -218,10 +217,8 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // preserve the requested byte count across the concat-buffer address computation and libc read() call
     emitter.instruction("cmp rsi, 1");                                          // does the caller actually request at least one byte?
     emitter.instruction("jl __rt_fread_dest_scratch_x86");                      // non-positive requests write nothing, so keep the current scratch tail
-    emitter.instruction("cmp rdi, 256");                                        // only registered descriptors can carry a read filter
-    emitter.instruction("jae __rt_fread_size_ready_x86");                       // invalid or untracked descriptors use the raw read length
-    abi::emit_symbol_address(emitter, "r10", "_stream_read_filters");
-    emitter.instruction("movzx ecx, BYTE PTR [r10 + rdi]");                     // inspect the current read filter before reserving
+    fd_tables::emit_fd_slot_address(emitter, FdTable::ReadFilters, "rdi", "r10", "rcx");
+    emitter.instruction("movzx ecx, BYTE PTR [r10]");                           // inspect the current read filter before reserving
     emitter.instruction("cmp ecx, 6");                                          // is this the Base64 expansion filter?
     emitter.instruction("je __rt_fread_expand_size_x86");                       // reserve additional space for padded output
     emitter.instruction("cmp ecx, 8");                                          // is this the quoted-printable expansion filter?

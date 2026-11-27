@@ -18,6 +18,7 @@ use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::fd_tables::{self, FdTable};
 
 use elephc_memoir::buffers::stream_scratch::CAPACITY as FILTER_BUF_SIZE;
+use elephc_memoir::buffers::stream_tables;
 
 /// fwrite: write a payload to a descriptor, applying a write filter if present.
 /// Input:  AArch64 x0 = fd, x1 = pointer, x2 = length
