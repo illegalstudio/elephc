@@ -1195,7 +1195,11 @@ pub(crate) fn lower_dynamic_constructor_thunk(
     } else {
         constructor.params.len()
     };
-    if provided_args < pad_upto {
+    // A constructor with a hidden argument collector (the builtin Exception and Error) is called
+    // with exactly what the site passed: the method call plans the omitted defaults itself, and
+    // splicing them here would raise the argument count the collector reports, so `new $c()`
+    // would look like `new $c("", 0, null)` and replace a redeclared `$message` default.
+    if provided_args < pad_upto && !crate::func_args::sig_collects_surplus_args(constructor) {
         for default in &constructor.defaults[provided_args..pad_upto] {
             args.push(default.clone().expect("padding requires a default"));
         }
@@ -2412,7 +2416,7 @@ fn lower_body_into_function(
         }
         if let Some(class) = property_initializers {
             super::property_initializers::lower(ctx, class);
-        } else if !super::throwable_constructors::lower(ctx) && !super::core_methods::lower(ctx, body) {
+        } else if !super::throwable_constructors::lower(ctx, body) && !super::core_methods::lower(ctx, body) {
             if eager_parameters {
                 // Generators check their parameters eagerly elsewhere; these keep their
                 // place at the start of the body.

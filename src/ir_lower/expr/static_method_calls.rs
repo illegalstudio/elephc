@@ -20,14 +20,20 @@ pub(super) fn lower_static_method_call(
     if let Some(value) = super::method_calls::lower_doc_inline_call(ctx, args, expr) {
         return value;
     }
-    // `parent::__construct()` written with no argument tells a builtin Throwable constructor that
-    // the message was omitted (see `object_construction::omitted_message_args`).
-    let flagged = (method.eq_ignore_ascii_case("__construct") && matches!(receiver, StaticReceiver::Parent))
-        .then(|| ctx.current_class.clone())
-        .flatten()
-        .and_then(|current| ctx.classes.get(current.trim_start_matches('\\')).and_then(|info| info.parent.clone()))
-        .and_then(|parent| super::object_construction::omitted_message_args(ctx, &parent, args, expr.span));
-    let args = flagged.as_deref().unwrap_or(args);
+    if parent_constructor_reaches_builtin_throwable(ctx, receiver, method) {
+        let parent = ctx
+            .current_class
+            .as_ref()
+            .and_then(|current| ctx.classes.get(current.trim_start_matches('\\')))
+            .and_then(|info| info.parent.clone());
+        if let Some(refusal) = parent.and_then(|parent| {
+            super::object_construction::lower_surplus_throwable_constructor_call(
+                ctx, &parent, args, expr.span, PhpType::Void,
+            )
+        }) {
+            return refusal;
+        }
+    }
     let call = lower_static_method_call_impl(ctx, receiver, method, args, expr, None);
     crate::ir_lower::gradual_coercions::narrow_doc_call_result(ctx, call, expr)
 }
@@ -494,6 +500,13 @@ fn lower_static_method_call_impl(
     let mut call_operands = operands.clone();
     if let Some(object) = object_receiver {
         call_operands.insert(0, object);
+    }
+    // A lexical `parent::__construct()` reaching the builtin Exception/Error constructor is lowered
+    // inline: a trailing operand tells it whether the call was written with no argument at all (`0`),
+    // in which case the receiver keeps its own message, as php-src does.
+    if parent_constructor_reaches_builtin_throwable(ctx, receiver, dispatch_method) {
+        let given = i64::from(!args.is_empty());
+        call_operands.push(lower_expr(ctx, &Expr::new(ExprKind::IntLiteral(given), expr.span)).value);
     }
     let call = ctx.emit_value(
         Op::StaticMethodCall,
@@ -1280,4 +1293,34 @@ pub(super) fn emit_backed_enum_initialization(ctx: &mut LoweringContext<'_, '_>,
     if backed && crate::ir_lower::property_default_errors::class_initialization_reports(ctx, enum_name) {
         crate::ir_lower::property_default_errors::emit_initialization_deprecations(ctx, enum_name, span);
     }
+}
+
+
+/// Whether `parent::__construct(...)` written in the current class runs the builtin
+/// `Exception::__construct` or `Error::__construct`.
+///
+/// Those calls are lowered inline by the code generator, which reads one extra trailing operand
+/// (the "message given" flag) that this lowering supplies for exactly them.
+fn parent_constructor_reaches_builtin_throwable(
+    ctx: &LoweringContext<'_, '_>,
+    receiver: &StaticReceiver,
+    method: &str,
+) -> bool {
+    if !method.eq_ignore_ascii_case("__construct") || !matches!(receiver, StaticReceiver::Parent) {
+        return false;
+    }
+    let Some(parent) = ctx
+        .current_class
+        .as_ref()
+        .and_then(|current| ctx.classes.get(current.trim_start_matches('\\')))
+        .and_then(|info| info.parent.clone())
+    else {
+        return false;
+    };
+    let parent = parent.trim_start_matches('\\');
+    let Some((owner, info)) = crate::types::constructor_owner(ctx.classes, parent) else {
+        return false;
+    };
+    let implementation = info.method_impl_classes.get("__construct").map(String::as_str).unwrap_or(owner);
+    matches!(implementation, "Exception" | "Error")
 }

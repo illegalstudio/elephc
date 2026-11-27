@@ -104,34 +104,80 @@ pub(super) fn lower_new_object(
     lower_new_object_resolved(ctx, class_name, args, expr)
 }
 
-/// Marks a constructor call written with no argument at all as "message omitted".
+/// Throws the `ArgumentCountError` php raises when a call hands the builtin `Exception`/`Error`
+/// constructor a fourth positional argument, or returns `None` for any other call.
 ///
-/// php-src keeps `Exception::$message` NULL when the argument is not passed, so a subclass's
-/// redeclared `protected $message = 'x'` default survives, while a passed `""` replaces it. The
-/// builtin constructor learns the difference from its hidden last parameter
-/// (`throwable_layout::MESSAGE_GIVEN_PARAM`, default `1`); only this exact call shape sets it to
-/// `0`, so a named or spread argument keeps the default (php fills the message with `""` there).
-pub(super) fn omitted_message_args(
-    ctx: &LoweringContext<'_, '_>,
+/// The compact constructions the code generator emits for these classes never see surplus
+/// arguments (they sit in the hidden collector), so the refusal php raises is made here, where the
+/// written arguments are known. Every argument is still evaluated, in order, before the throw, and
+/// the message is php's `expects at most 3 arguments, N given`. The result is an unreachable
+/// placeholder of `php_type`.
+pub(super) fn lower_surplus_throwable_constructor_call(
+    ctx: &mut LoweringContext<'_, '_>,
     class_name: &str,
     args: &[Expr],
     span: Span,
-) -> Option<Vec<Expr>> {
-    if !args.is_empty() {
+    php_type: PhpType,
+) -> Option<LoweredValue> {
+    if args.len() <= 3 || args.iter().any(|arg| is_spread_arg(arg) || matches!(arg.kind, ExprKind::NamedArg { .. })) {
         return None;
     }
     let (owner, info) = crate::types::constructor_owner(ctx.classes, class_name.trim_start_matches('\\'))?;
-    let implementation = info.method_impl_classes.get("__construct").map(String::as_str).unwrap_or(owner);
-    if !matches!(implementation, "Exception" | "Error") {
+    let implementation = info.method_impl_classes.get("__construct").map(String::as_str).unwrap_or(owner).to_string();
+    if !matches!(implementation.as_str(), "Exception" | "Error") {
         return None;
     }
-    Some(vec![Expr::new(
-        ExprKind::NamedArg {
-            name: crate::codegen_support::throwable_layout::MESSAGE_GIVEN_PARAM.to_string(),
-            value: Box::new(Expr::new(ExprKind::IntLiteral(0), span)),
+    for arg in args {
+        let value = lower_expr(ctx, arg);
+        if ctx.value_is_owning_temporary(value) {
+            crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+        }
+    }
+    let message = format!("{implementation}::__construct() expects at most 3 arguments, {} given", args.len());
+    Some(lower_php_throw(ctx, "ArgumentCountError", &message, span, php_type))
+}
+
+/// Lowers `throw new <class_name>(<message>)` in expression position, as php's own `throw`
+/// expression: unlike the access-violation helpers it unwinds to an enclosing `try`, which is what a
+/// refused constructor call needs. The result is an unreachable placeholder of `php_type`.
+fn lower_php_throw(
+    ctx: &mut LoweringContext<'_, '_>,
+    class_name: &str,
+    message: &str,
+    span: Span,
+    php_type: PhpType,
+) -> LoweredValue {
+    let error = Expr::new(
+        ExprKind::NewObject {
+            class_name: crate::synthetic_class::fq_name(class_name),
+            args: vec![Expr::new(ExprKind::StringLiteral(message.to_string()), span)],
         },
         span,
-    )])
+    );
+    let thrown = Expr::new(ExprKind::Throw(Box::new(error)), span);
+    let _ = lower_expr(ctx, &thrown);
+    let ir_type = crate::ir_lower::context::value_ir_type(&php_type);
+    let ownership = if matches!(Ownership::for_php_type(&php_type), Ownership::NonHeap) {
+        Ownership::NonHeap
+    } else {
+        Ownership::Borrowed
+    };
+    LoweredValue {
+        value: ctx
+            .builder
+            .emit_with_effects(
+                Op::ConstNull,
+                Vec::new(),
+                None,
+                ir_type,
+                php_type,
+                ownership,
+                Op::ConstNull.default_effects(),
+                Some(span),
+            )
+            .expect("const_null produces a value"),
+        ir_type,
+    }
 }
 
 /// Lowers fixed-class object construction once the argument rewrites above have been applied.
@@ -157,13 +203,15 @@ fn lower_new_object_resolved(
             Some(expr.span),
         );
     }
-    let omitted_message;
-    let args = if let Some(flagged) = omitted_message_args(ctx, class_name.as_str(), args, expr.span) {
-        omitted_message = flagged;
-        omitted_message.as_slice()
-    } else {
-        args
-    };
+    if let Some(refusal) = lower_surplus_throwable_constructor_call(
+        ctx,
+        class_name.as_str(),
+        args,
+        expr.span,
+        PhpType::Object(class_name.as_str().to_string()),
+    ) {
+        return refusal;
+    }
     let sig = constructor_signature(ctx, class_name).cloned();
     // A class the program names but never compiled a constructor for -- one the runtime
     // autoloader supplies -- has no signature to place NAMED arguments with, and lowering them

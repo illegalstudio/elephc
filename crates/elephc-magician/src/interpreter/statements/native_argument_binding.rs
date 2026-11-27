@@ -672,6 +672,17 @@ pub(super) fn copy_native_call_user_func_by_value_ref_arg(
     }
 }
 
+/// Returns the argument count PHP reports for a call of `signature` with `args`.
+///
+/// The count the hidden collector would carry (see `native_actual_argument_count`), for a caller
+/// that must know it without binding, such as a builtin Throwable constructor.
+pub(in crate::interpreter) fn native_call_actual_argument_count(
+    signature: &NativeCallableSignature,
+    args: &[EvaluatedCallArg],
+) -> usize {
+    native_actual_argument_count(signature, native_callable_variadic_index(signature), args)
+}
+
 /// Returns the native callable variadic slot, if metadata registered one.
 pub(super) fn native_callable_variadic_index(signature: &NativeCallableSignature) -> Option<usize> {
     (0..signature.param_count()).find(|index| signature.param_variadic(*index))

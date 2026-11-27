@@ -94,19 +94,6 @@ pub(super) fn eval_native_constructor_with_evaluated_args_and_ref_mode(
     let bridge_scope = eval_native_constructor_bridge_scope(&constructor_class, context, values)
         .map_err(|status| trace_native_constructor_error("bridge_scope", &constructor_class, status))?;
     let mut evaluated_args = evaluated_args;
-    // A builtin Throwable constructor called with no argument at all leaves the receiver's own
-    // message (a subclass's redeclared `protected $message = 'x'` default) alone, as php-src does;
-    // its hidden last parameter tells the native constructor so (`0` = nothing was passed).
-    if evaluated_args.is_empty()
-        && matches!(constructor_class.trim_start_matches('\\'), "Exception" | "Error")
-    {
-        evaluated_args.push(EvaluatedCallArg {
-            evaluation_owner: None,
-            name: Some("__elephc_message_given".to_string()),
-            value: values.int(0)?,
-            ref_target: None,
-        });
-    }
     eval_unwrap_aggregate_constructor_arg(&constructor_class, &mut evaluated_args, context, values)?;
     let mut signature = number_scalar_binding_signature(
         &constructor_class,
@@ -133,7 +120,12 @@ pub(super) fn eval_native_constructor_with_evaluated_args_and_ref_mode(
             "[elephc-eval-trace] phase=native_constructor stage=signature class={constructor_class:?} details={signature_details:?}",
         );
     }
-    let bound_args = bind_native_callable_bound_args_with_mode(
+    // The compact builtin Throwable constructor reads the number of arguments the caller passed
+    // (php keeps a redeclared `$message` default for a call with none, and refuses a fourth).
+    let throwable_argc = matches!(constructor_class.trim_start_matches('\\'), "Exception" | "Error")
+        .then(|| signature.as_ref().map(|signature| native_call_actual_argument_count(signature, &evaluated_args)))
+        .flatten();
+    let mut bound_args = bind_native_callable_bound_args_with_mode(
         signature,
         evaluated_args,
         by_ref_mode,
@@ -141,6 +133,18 @@ pub(super) fn eval_native_constructor_with_evaluated_args_and_ref_mode(
         values,
     )
     .map_err(|status| trace_native_constructor_error("bind", &constructor_class, status))?;
+    if let Some(argc) = throwable_argc {
+        if let Err(status) = eval_hand_throwable_constructor_argc(
+            constructor_class.trim_start_matches('\\'),
+            argc,
+            &mut bound_args,
+            context,
+            values,
+        ) {
+            let _ = release_native_bound_args(&bound_args, context, values);
+            return Err(status);
+        }
+    }
     if crate::eval_trace::enabled() {
         eprintln!(
             "[elephc-eval-trace] phase=native_constructor stage=bound class={constructor_class:?} args={}",
@@ -510,4 +514,32 @@ pub(super) fn materialize_native_callable_object_default(
         return Err(err);
     }
     Ok(object)
+}
+
+/// Prepares the bound arguments of a builtin Throwable constructor call.
+///
+/// php refuses a fourth argument with a catchable `ArgumentCountError`. Otherwise the generated
+/// compact constructor reads the actual argument count from the slot of the hidden collector, which
+/// it cannot unpack, so that slot is replaced by the count itself: zero keeps the receiver's own
+/// message and code, and any other value is the "an argument was passed" answer.
+fn eval_hand_throwable_constructor_argc(
+    class_name: &str,
+    argc: usize,
+    bound_args: &mut [BoundMethodArg],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    if argc > 3 {
+        return eval_throw_argument_count_error(
+            &format!("{class_name}::__construct() expects at most 3 arguments, {argc} given"),
+            context,
+            values,
+        );
+    }
+    let Some(slot) = bound_args.get_mut(3) else {
+        return Ok(());
+    };
+    let count = values.int(argc as i64)?;
+    let collector = std::mem::replace(&mut slot.value, count);
+    values.release(collector)
 }

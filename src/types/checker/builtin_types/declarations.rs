@@ -159,7 +159,7 @@ pub(crate) fn inject_builtin_throwables(
                 builtin_exception_previous_property(),
             ],
             methods: vec![
-                builtin_exception_constructor_method(),
+                builtin_exception_constructor_method("Error"),
                 builtin_exception_wakeup_method(),
                 builtin_exception_get_message_method(),
                 builtin_exception_get_code_method(throwable_code_mixed),
@@ -196,7 +196,7 @@ pub(crate) fn inject_builtin_throwables(
                 builtin_exception_previous_property(),
             ],
             methods: vec![
-                builtin_exception_constructor_method(),
+                builtin_exception_constructor_method("Exception"),
                 builtin_exception_wakeup_method(),
                 builtin_exception_get_message_method(),
                 builtin_exception_get_code_method(throwable_code_mixed),

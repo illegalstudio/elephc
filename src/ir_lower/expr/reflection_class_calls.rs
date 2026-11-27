@@ -24,6 +24,19 @@ pub(super) fn lower_reflection_class_new_instance(
     let args = reflection_class_new_instance_args(args);
     let constructor_sig =
         reflection_class_new_instance_constructor_signature(ctx, object_expr, &args).cloned();
+    // The run-time construction counts the operands it receives (that count is what a constructor's
+    // hidden argument collector reports), so the collector slot of a planned signature must not be
+    // passed along as an argument: `newInstance()` of an `Exception` subclass hands it no operand,
+    // which php-src reads as "message omitted". Named arguments still need the planned positions.
+    let constructor_sig = constructor_sig.and_then(|sig| {
+        if !crate::func_args::sig_collects_surplus_args(&sig) {
+            Some(sig)
+        } else if crate::types::call_args::has_named_args(&args) {
+            Some(crate::func_args::php_visible_signature(&sig))
+        } else {
+            None
+        }
+    });
     if args.iter().any(is_spread_arg)
         || (crate::types::call_args::has_named_args(&args) && constructor_sig.is_none())
     {

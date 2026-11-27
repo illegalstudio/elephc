@@ -146,7 +146,7 @@ pub(in crate::codegen::lower_inst) fn try_lower_builtin_throwable_parent_constru
     if method_name != "__construct" || !is_builtin_throwable_payload_class(impl_class) {
         return Ok(false);
     }
-    if inst.operands.len() > 4 {
+    if inst.operands.len() > 5 {
         return Err(CodegenIrError::unsupported(format!(
             "{}::__construct with {} EIR operands",
             impl_class,
@@ -156,9 +156,10 @@ pub(in crate::codegen::lower_inst) fn try_lower_builtin_throwable_parent_constru
 
     ctx.load_local_to_result(this_slot)?;
     preserve_throwable_for_init(ctx);
-    // The hidden fourth operand is zero for a call written with no argument: the receiver keeps its
-    // own message then (a redeclared `protected $message = 'x'` default), as php-src does.
-    match inst.operands.get(3).copied() {
+    // The fifth operand (after the hidden argument collector) is zero for a call written with no
+    // argument: the receiver keeps its own message then (a redeclared `protected $message = 'x'`
+    // default), as php-src does.
+    match inst.operands.get(4).copied() {
         Some(given) => emit_throwable_message_fields_when_given(ctx, inst.operands.first().copied(), given)?,
         None => emit_throwable_message_fields(ctx, inst.operands.first().copied())?,
     }

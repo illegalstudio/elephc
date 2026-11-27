@@ -140,14 +140,14 @@ pub(crate) fn emit_store_static_file(emitter: &mut Emitter, object: &str, label:
     abi::emit_store_to_address(emitter, scratch, object, FILE_OFFSET + 8);
 }
 
-/// The hidden last parameter of the builtin `Exception::__construct` / `Error::__construct`.
+/// The local the builtin `Exception::__construct` / `Error::__construct` prologue binds to whether
+/// any argument was passed (`0` when none).
 ///
 /// php-src leaves the message NULL when the argument is not passed, so an omitted message keeps a
-/// subclass's redeclared `protected $message = 'x'` default while an explicit `""` replaces it. The
-/// constructor cannot see arity, so the call planners hand it this flag: its default `1` ("the
-/// message was given", which every call carrying an argument, named or spread, inherits) and `0`
-/// only for a call written with no argument at all.
-pub(crate) const MESSAGE_GIVEN_PARAM: &str = "__elephc_message_given";
+/// subclass's redeclared `protected $message = 'x'` default while an explicit `""` replaces it. It
+/// is not a declared parameter: the prologue derives it from the hidden argument collector, so
+/// reflection, named arguments and arity checks never see it.
+pub(crate) const MESSAGE_GIVEN_PARAM: &str = "__elephc_message_given#gen";
 
 /// Offset of the declared `code` property inside a Throwable payload.
 pub(crate) const CODE_OFFSET: usize = 8 + 16;

@@ -1622,6 +1622,11 @@ impl ExceptionFlowAnalysis {
         ) {
             return entry_check.combined(summary);
         }
+        // The builtin Exception/Error constructor refuses a fourth argument with a catchable
+        // `ArgumentCountError` (lowering throws it in place of the construction).
+        if args.len() > 3 && self.hierarchy.is_subtype(class_name, "Throwable") {
+            entry_check = entry_check.combined(ThrownTypes::exact("ArgumentCountError"));
+        }
         if self
             .hierarchy
             .method_lookup_is_closed(class_name)

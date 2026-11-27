@@ -734,10 +734,10 @@ fn emit_aarch64_builtin_throwable_constructor_body(
     );
     emitter.instruction(&format!("cbnz x0, {}", given_label));                  // a non-zero flag means the message was given
     emitter.label(&keep_label);
-    emit_aarch64_default_builtin_throwable_fields(emitter, boxed_code, true);
+    emit_aarch64_default_builtin_throwable_fields(emitter, boxed_code, true, true);
     emitter.instruction(&format!("b {}", success_label));                       // nothing else to initialize
     emitter.label(&given_label);
-    emit_aarch64_default_builtin_throwable_fields(emitter, boxed_code, false);
+    emit_aarch64_default_builtin_throwable_fields(emitter, boxed_code, false, true);
     emitter.instruction("ldr x9, [sp, #40]");                                   // reload constructor argc before testing the message argument
     emitter.instruction("cmp x9, #0");                                          // did the eval call pass a message argument?
     emitter.instruction(&format!("b.eq {}", success_label));                    // keep the empty Throwable defaults when no message was supplied
@@ -761,6 +761,9 @@ fn emit_aarch64_builtin_throwable_constructor_body(
         callable_support,
         ConstructorArgOwner::Borrowed,
     );
+    // php updates the code only when a non-zero one is passed, so a zero keeps the receiver's own.
+    let (code_done, _) = unique_throwable_labels();
+    emitter.instruction(&format!("cbz x0, {}", code_done));                     // a zero code keeps the receiver's own code
     if crate::codegen_support::throwable_layout::code_slot_is_boxed(&module.class_infos) {
         crate::codegen_support::emit_box_current_value_as_mixed(emitter, &PhpType::Int);
         emitter.instruction("ldr x9, [sp, #16]");                               // reload the compact Throwable object for code initialization
@@ -769,6 +772,7 @@ fn emit_aarch64_builtin_throwable_constructor_body(
         emitter.instruction("ldr x9, [sp, #16]");                               // reload the compact Throwable object for code initialization
         emitter.instruction("str x0, [x9, #24]");                               // store the integer exception code
     }
+    emitter.label(&code_done);
     emit_aarch64_builtin_throwable_previous_arg(
         module,
         emitter,
@@ -810,10 +814,10 @@ fn emit_x86_64_builtin_throwable_constructor_body(
     emitter.instruction("test rax, rax");                                       // is the hidden message-given flag zero?
     emitter.instruction(&format!("jnz {}", given_label));                       // a non-zero flag means the message was given
     emitter.label(&keep_label);
-    emit_x86_64_default_builtin_throwable_fields(emitter, boxed_code, true);
+    emit_x86_64_default_builtin_throwable_fields(emitter, boxed_code, true, true);
     emitter.instruction(&format!("jmp {}", success_label));                     // nothing else to initialize
     emitter.label(&given_label);
-    emit_x86_64_default_builtin_throwable_fields(emitter, boxed_code, false);
+    emit_x86_64_default_builtin_throwable_fields(emitter, boxed_code, false, true);
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload constructor argc before testing the message argument
     emitter.instruction("cmp r11, 0");                                          // did the eval call pass a message argument?
     emitter.instruction(&format!("je {}", success_label));                      // keep the empty Throwable defaults when no message was supplied
@@ -837,6 +841,10 @@ fn emit_x86_64_builtin_throwable_constructor_body(
         callable_support,
         ConstructorArgOwner::Borrowed,
     );
+    // php updates the code only when a non-zero one is passed, so a zero keeps the receiver's own.
+    let (code_done, _) = unique_throwable_labels();
+    emitter.instruction("test rax, rax");                                       // is the passed exception code zero?
+    emitter.instruction(&format!("jz {}", code_done));                          // a zero code keeps the receiver's own code
     if crate::codegen_support::throwable_layout::code_slot_is_boxed(&module.class_infos) {
         crate::codegen_support::emit_box_current_value_as_mixed(emitter, &PhpType::Int);
         emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                   // reload the compact Throwable object for code initialization
@@ -845,6 +853,7 @@ fn emit_x86_64_builtin_throwable_constructor_body(
         emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                   // reload the compact Throwable object for code initialization
         emitter.instruction("mov QWORD PTR [r11 + 24], rax");                   // store the integer exception code
     }
+    emitter.label(&code_done);
     emit_x86_64_builtin_throwable_previous_arg(
         module,
         emitter,
@@ -969,14 +978,17 @@ fn unique_throwable_labels() -> (String, String) {
 
 /// Writes ARM64 empty-message, zero-code, and null-previous Throwable defaults.
 ///
-/// `keep_message_and_code` leaves the receiver's own message and code untouched (a call with no
-/// argument): only the previous Throwable is reset.
-fn emit_aarch64_default_builtin_throwable_fields(emitter: &mut Emitter, boxed_code: bool, keep_message_and_code: bool) {
-    emit_release_builtin_throwable_defaults(emitter, boxed_code, keep_message_and_code);
+/// `keep_message` leaves the receiver's own message untouched (a call with no argument) and
+/// `keep_code` its own code (php updates the code only when a non-zero one is passed): only the
+/// previous Throwable is always reset.
+fn emit_aarch64_default_builtin_throwable_fields(emitter: &mut Emitter, boxed_code: bool, keep_message: bool, keep_code: bool) {
+    emit_release_builtin_throwable_defaults(emitter, boxed_code, keep_message, keep_code);
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the compact Throwable object for default initialization
-    if !keep_message_and_code {
+    if !keep_message {
         emitter.instruction("str xzr, [x9, #8]");                               // default the message pointer to an empty string payload
         emitter.instruction("str xzr, [x9, #16]");                              // default the message length to zero
+    }
+    if !keep_code {
         emitter.instruction("str xzr, [x9, #24]");                              // default the exception code to zero
     }
     emitter.instruction(&format!("str xzr, [x9, #{}]", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET)); // default the previous Throwable pointer to null
@@ -1002,21 +1014,24 @@ fn emit_x86_64_constructor_dispatch_target(emitter: &mut Emitter) {
 
 /// Writes x86_64 empty-message, zero-code, and null-previous Throwable defaults.
 ///
-/// `keep_message_and_code` leaves the receiver's own message and code untouched (a call with no
-/// argument): only the previous Throwable is reset.
-fn emit_x86_64_default_builtin_throwable_fields(emitter: &mut Emitter, boxed_code: bool, keep_message_and_code: bool) {
-    emit_release_builtin_throwable_defaults(emitter, boxed_code, keep_message_and_code);
+/// `keep_message` leaves the receiver's own message untouched (a call with no argument) and
+/// `keep_code` its own code (php updates the code only when a non-zero one is passed): only the
+/// previous Throwable is always reset.
+fn emit_x86_64_default_builtin_throwable_fields(emitter: &mut Emitter, boxed_code: bool, keep_message: bool, keep_code: bool) {
+    emit_release_builtin_throwable_defaults(emitter, boxed_code, keep_message, keep_code);
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload the compact Throwable object for default initialization
-    if !keep_message_and_code {
+    if !keep_message {
         emitter.instruction("mov QWORD PTR [r11 + 8], 0");                      // default the message pointer to an empty string payload
         emitter.instruction("mov QWORD PTR [r11 + 16], 0");                     // default the message length to zero
+    }
+    if !keep_code {
         emitter.instruction("mov QWORD PTR [r11 + 24], 0");                     // default the exception code to zero
     }
     emitter.instruction(&format!("mov QWORD PTR [r11 + {}], 0", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET)); // default the previous Throwable pointer to null
 }
 
 /// Releases the default owners installed by by-name allocation before compact Throwable setup.
-fn emit_release_builtin_throwable_defaults(emitter: &mut Emitter, boxed_code: bool, keep_message_and_code: bool) {
+fn emit_release_builtin_throwable_defaults(emitter: &mut Emitter, boxed_code: bool, keep_message: bool, keep_code: bool) {
     let object_frame_offset = match emitter.target.arch {
         Arch::AArch64 => 32,
         Arch::X86_64 => 24,
@@ -1024,10 +1039,10 @@ fn emit_release_builtin_throwable_defaults(emitter: &mut Emitter, boxed_code: bo
     let object = abi::symbol_scratch_reg(emitter);
     let value = abi::int_result_reg(emitter);
     let mut owners = vec![(crate::codegen_support::throwable_layout::PREVIOUS_OFFSET, "__rt_decref_any")];
-    if !keep_message_and_code {
+    if !keep_message {
         owners.insert(0, (8, "__rt_heap_free_safe"));
     }
-    if boxed_code && !keep_message_and_code {
+    if boxed_code && !keep_code {
         // A program that declares `$code` as a boxed mixed seeds a default box in by-name allocation.
         owners.push((crate::codegen_support::throwable_layout::CODE_OFFSET, "__rt_decref_any"));
     }
@@ -2126,8 +2141,8 @@ mod catalog_tests {
             let target = crate::codegen::platform::Target::parse(name).unwrap();
             let mut emitter = super::Emitter::new(target);
             match target.arch {
-                super::Arch::AArch64 => super::emit_aarch64_default_builtin_throwable_fields(&mut emitter, false, false),
-                super::Arch::X86_64 => super::emit_x86_64_default_builtin_throwable_fields(&mut emitter, false, false),
+                super::Arch::AArch64 => super::emit_aarch64_default_builtin_throwable_fields(&mut emitter, false, false, false),
+                super::Arch::X86_64 => super::emit_x86_64_default_builtin_throwable_fields(&mut emitter, false, false, false),
             }
             let asm = emitter.output();
             assert_eq!(asm.matches("__rt_heap_free_safe").count(), 1, "{name}");

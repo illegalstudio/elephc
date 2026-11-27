@@ -40,10 +40,38 @@ pub(super) fn builtin_exception_message_property() -> ClassProperty {
     }
 }
 
+/// Builds the statements run before the native Throwable initialization of `class_name`'s constructor.
+///
+/// They read the argument count from the hidden collector, throw php's catchable
+/// `ArgumentCountError` for a fourth argument, and bind `MESSAGE_GIVEN_PARAM` to whether any
+/// argument was passed (the native initializer keeps the receiver's message when it was not).
+fn constructor_prologue(class_name: &str) -> Vec<Stmt> {
+    use crate::parser::ast::{BinOp, CastType};
+    use crate::synthetic_class::{e_binop, e_cast, e_index, e_int, e_new_fq, e_str, e_var, s_assign, s_if, s_throw};
+    let argc = "__elephc_ctor_argc#gen";
+    vec![
+        s_assign(argc, e_cast(CastType::Int, e_index(e_var(crate::func_args::HIDDEN_ARGS_PARAM), e_int(0)))),
+        s_if(
+            e_binop(e_var(argc), BinOp::Gt, e_int(3)),
+            vec![s_throw(e_new_fq("ArgumentCountError", vec![e_binop(
+                e_str(&format!("{class_name}::__construct() expects at most 3 arguments, ")),
+                BinOp::Concat,
+                e_binop(e_var(argc), BinOp::Concat, e_str(" given")),
+            )]))],
+            vec![],
+            None,
+        ),
+        s_assign(
+            crate::codegen_support::throwable_layout::MESSAGE_GIVEN_PARAM,
+            e_cast(CastType::Int, e_binop(e_var(argc), BinOp::Gt, e_int(0))),
+        ),
+    ]
+}
+
 /// Returns a synthetic `ClassMethod` AST node for the `__construct` method of builtin Exception classes.
 /// Takes `message` (string, default `""`), `code` (int, default `0`), and `previous`
 /// (`?Throwable`, default `null`) — matching PHP's `Exception::__construct` arity.
-pub(super) fn builtin_exception_constructor_method() -> ClassMethod {
+pub(super) fn builtin_exception_constructor_method(class_name: &str) -> ClassMethod {
     ClassMethod {
         type_params: Vec::new(),
         name: "__construct".to_string(),
@@ -77,56 +105,17 @@ pub(super) fn builtin_exception_constructor_method() -> ClassMethod {
                 Some(Expr::new(ExprKind::Null, crate::span::Span::dummy())),
                 false,
             ),
-            // Hidden: `0` only when the constructor call has no argument at all (see
-            // `throwable_layout::MESSAGE_GIVEN_PARAM`).
-            (
-                crate::codegen_support::throwable_layout::MESSAGE_GIVEN_PARAM.to_string(),
-                Some(TypeExpr::Int),
-                Some(Expr::new(ExprKind::IntLiteral(1), crate::span::Span::dummy())),
-                false,
-            ),
         ],
         param_attributes: Vec::new(),
-        variadic: None,
+        // The hidden collector `func_get_args()` machinery uses: its first element is the number of
+        // arguments the caller actually passed, which is how the body tells `new E` (keep a
+        // redeclared `$message` default) from `new E("")` and enforces php's "at most 3 arguments".
+        variadic: Some(crate::func_args::HIDDEN_ARGS_PARAM.to_string()),
         variadic_by_ref: false,
-        variadic_type: None,
+        variadic_type: Some(crate::synthetic_class::t_mixed()),
         return_type: None,
         by_ref_return: false,
-        body: vec![
-            Stmt::new(
-                StmtKind::PropertyAssign {
-                    object: Box::new(Expr::new(ExprKind::This, crate::span::Span::dummy())),
-                    property: "message".to_string(),
-                    value: Expr::new(
-                        ExprKind::Variable("message".to_string()),
-                        crate::span::Span::dummy(),
-                    ),
-                },
-                crate::span::Span::dummy(),
-            ),
-            Stmt::new(
-                StmtKind::PropertyAssign {
-                    object: Box::new(Expr::new(ExprKind::This, crate::span::Span::dummy())),
-                    property: "code".to_string(),
-                    value: Expr::new(
-                        ExprKind::Variable("code".to_string()),
-                        crate::span::Span::dummy(),
-                    ),
-                },
-                crate::span::Span::dummy(),
-            ),
-            Stmt::new(
-                StmtKind::PropertyAssign {
-                    object: Box::new(Expr::new(ExprKind::This, crate::span::Span::dummy())),
-                    property: "previous".to_string(),
-                    value: Expr::new(
-                        ExprKind::Variable("previous".to_string()),
-                        crate::span::Span::dummy(),
-                    ),
-                },
-                crate::span::Span::dummy(),
-            ),
-        ],
+        body: constructor_prologue(class_name),
         span: crate::span::Span::dummy(),
         attributes: Vec::new(),
     }
