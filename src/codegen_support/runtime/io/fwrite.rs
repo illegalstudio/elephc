@@ -27,6 +27,7 @@ use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::fd_tables::{self, FdTable};
 
 use elephc_memoir::buffers::stream_scratch::CAPACITY as FILTER_BUF_SIZE;
+use elephc_memoir::buffers::stream_tables;
 
 /// Runtime word holding the errno of the last failed raw descriptor write (0 = none).
 pub(crate) const WRITE_ERRNO_SYMBOL: &str = "_rt_stream_write_errno";

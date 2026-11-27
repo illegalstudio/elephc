@@ -28,7 +28,7 @@
 //!   struct itself is intentionally not freed on close (small documented leak,
 //!   matching the zlib filter).
 
-use elephc_memoir::buffers::stream_state;
+use elephc_memoir::buffers::{stream_state, stream_tables};
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::fd_tables::{self, FdTable};
