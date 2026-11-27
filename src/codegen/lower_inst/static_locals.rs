@@ -323,6 +323,15 @@ fn static_local_value_type_matches(value_ty: &PhpType, slot_ty: &PhpType) -> boo
     ) || matches!(
         (value_ty, slot_ty),
         (PhpType::AssocArray { .. }, PhpType::AssocArray { .. })
+    ) || matches!(
+        // A program that reaches `eval()` keeps its static array in the boxed `Array(Mixed)`
+        // form, which holds a hash as readily as a list (consumers dispatch on the runtime
+        // storage kind, exactly as the `array` return boundary relies on). A hash of boxed
+        // values is the same pointer in the same representation, so it is stored as it is:
+        // Symfony's `$lastProgress = $progress ?: $lastProgress` assigns one.
+        (value_ty, slot_ty),
+        (PhpType::AssocArray { value, .. }, PhpType::Array(slot_elem))
+            if value.codegen_repr() == PhpType::Mixed && slot_elem.codegen_repr() == PhpType::Mixed
     )
 }
 

@@ -763,3 +763,38 @@ echo implode("|", $g('/^b/', ['ab', 'bc', 'bd'])), "\n";
     );
     assert_eq!(out, "bc|bd\n");
 }
+
+/// A closure's `static` array assigned a hash of boxed values in a program that reaches `eval()`.
+///
+/// The program's locals are Mixed cells, so the static is held as boxed `array<mixed>` while
+/// `$progress ?: $lastProgress` yields a hash of boxed values; the backend had no rule for storing
+/// that hash into the static and refused the whole closure
+/// ("store_static_local assigning AssocArray { key: Int, value: Mixed } to static local
+/// $lastProgress with PHP type Array(Mixed)"), which kept Symfony's `NativeHttpClient` out of
+/// the strict Demo build. Every line below is what `php -n` printed.
+#[test]
+fn test_static_array_local_takes_a_hash_of_boxed_values_in_a_program_with_eval() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+function mk(callable $cb) {
+    return static function (...$progress) use ($cb) {
+        static $lastProgress = [0, 0];
+        if ($progress && -1 === $progress[0]) {
+            $lastProgress[0] = max($lastProgress);
+        } else {
+            $lastProgress = $progress ?: $lastProgress;
+        }
+        $cb($lastProgress[0], $lastProgress[1]);
+    };
+}
+$f = mk(function ($a, $b) { echo "$a,$b\n"; });
+$f(3, 4);
+$f();
+$f(-1, 0);
+$f(7, 8);
+if ($argc > 5) { eval($argv[1]); }
+"#,
+    );
+    assert!(output.success, "{}\n{}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, "3,4\n3,4\n4,4\n7,8\n", "{}", output.stderr);
+}
