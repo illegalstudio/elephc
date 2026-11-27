@@ -148,6 +148,15 @@ fn remove_array_property_element(
     ctx: &mut LoweringContext<'_, '_>, receiver: LoweredValue, array: &Expr, name: LoweredValue,
     selected: LoweredValue, key: &Expr, expr: &Expr,
 ) {
+    // A receiver statically typed as a native XML class holds no ordinary array property: its
+    // selections are never arrays, so this branch is dead there and has no property op to lower.
+    let xml_receiver = singular_object_class(&ctx.builder.value_php_type(receiver.value))
+        .is_some_and(|(class, _)| crate::types::builtin_classes::has_native_dimensions(class, ctx.classes));
+    if xml_receiver {
+        crate::ir_lower::stmt::lower_throw_access_error(ctx,
+            "Unsupported unset(): opaque array property storage has no attached removal path", expr.span);
+        return;
+    }
     if let ExprKind::PropertyAccess { property, .. } = &array.kind {
         if lower_unset_gradual_property_element(ctx, &receiver, property, key, expr) { return; }
     }

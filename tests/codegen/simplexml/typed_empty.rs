@@ -405,20 +405,21 @@ fn assert_erased_unset_storage_is_rejected(test: &str, body: &str) {
     assert!(error.contains("unset target shape"), "{error}");
 }
 
-/// An erased array element is refused at runtime while the original parent remains unchanged.
+/// An erased array element is shortened in place, like php: the element is read, shortened and
+/// written back. Oracle: `php -n` prints `{"a":{"c":2}}` (the refusal this test used to pin is
+/// php-incompatible).
 #[test]
 fn test_simplexml_erased_nested_array_unset_preserves_unsupported_storage() {
     if skip_without_xml_native("test_simplexml_erased_nested_array_unset_preserves_unsupported_storage") { return; }
     let out = compile_and_run_with_heap_debug(r#"<?php
 $xml = new SimpleXMLElement('<r/>');
 $data = json_decode('{"a":{"b":1,"c":2}}', true);
-try { unset($data['a']['b']); }
-catch (Error $error) { echo $error->getMessage(), '|'; }
+unset($data['a']['b']);
 echo json_encode($data);
-unset($xml, $data, $error);
+unset($xml, $data);
 "#);
     assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
-    assert_eq!(out.stdout, "Unsupported unset(): erased array storage has no attached removal path|{\"a\":{\"b\":1,\"c\":2}}");
+    assert_eq!(out.stdout, "{\"a\":{\"c\":2}}");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
