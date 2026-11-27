@@ -3500,9 +3500,17 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         &mut self, name: &str, span: Option<Span>,
     ) -> LoweredValue {
         let logical_type = self.local_types.get(name).cloned();
-        if logical_type == Some(PhpType::Void) {
-            if let Some(slot) = self.local_slots.get(name).copied() {
-                self.local_types.insert(name.to_string(), self.builder.local_php_type(slot));
+        if let Some(slot) = self.local_slots.get(name).copied() {
+            // A slot widened to a nullable scalar (`TaggedScalar`) after the join of a zero-trip
+            // loop still holds its null tag before the first store of a `foreach` value
+            // variable: the occupant is loaded in the slot's own representation, as a load
+            // typed by the narrower logical type narrows the null and throws a TypeError.
+            let physical = self.builder.local_php_type(slot);
+            if logical_type == Some(PhpType::Void)
+                || (physical.codegen_repr() == PhpType::TaggedScalar
+                    && logical_type.as_ref().is_some_and(|logical| logical.codegen_repr() != PhpType::TaggedScalar))
+            {
+                self.local_types.insert(name.to_string(), physical);
             }
         }
         let value = self.load_local(name, span);
