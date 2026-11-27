@@ -254,3 +254,32 @@ echo probe_upper('ab'), ':', probe_width('abc'), "\n";
     );
     assert_eq!(out, "AB:3\n");
 }
+
+/// Tests that a program with a run-time `include` still runs the eager file's guarded bodies.
+///
+/// A runtime include makes the closed-world build install the include state at program entry,
+/// and that raised the guard of every file the compiler included -- the polyfill's inlined
+/// `bootstrap80.php` among them -- before the spliced eager file ran. The guarded body was then
+/// skipped, so no `FunctionVariantMark` ran and `probe_upper()` was declared by nobody: Symfony's
+/// `UnicodeString` died on `Call to undefined function normalizer_is_normalized()`.
+#[test]
+fn an_eager_file_include_runs_its_guarded_bodies_in_a_program_with_a_runtime_include() {
+    let out = compile_and_run_project(
+        "eager_polyfill_runtime_include",
+        &[
+            ("composer.json", MANIFEST),
+            ("boot/bootstrap.php", DELEGATING_BOOTSTRAP),
+            ("boot/bootstrap80.php", GUARDED_DECLARATIONS),
+            ("boot/bootstrap72.php", GUARDED_DECLARATIONS),
+            (
+                "main.php",
+                r#"<?php
+if ($argc > 5) { include $argv[1]; }
+echo probe_upper('ab'), ':', probe_width('abc'), "\n";
+"#,
+            ),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "AB:3\n");
+}

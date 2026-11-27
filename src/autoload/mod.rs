@@ -592,6 +592,25 @@ pub fn record_compile_time_inclusions(
         .iter()
         .map(|path| crate::source::canonical(&path).unwrap_or_else(|_| path.clone()))
         .collect();
+    // A file whose inlined include body still binds functions when it RUNS (`if
+    // (!function_exists('f')) { function f() {} }` becomes a `FunctionVariantMark`) has not
+    // happened yet: priming its guard at program entry made the guarded body skip, so the
+    // polyfills' `normalizer_*`/`trigger_deprecation()` were declared by nobody. Its guard stays
+    // down until the inlined body executes and raises it.
+    let mut binds_when_run = crate::fast_hash::FastSet::default();
+    crate::parser::ast::visit::walk_stmts(program, &mut |stmt| {
+        if let StmtKind::IncludeOnceGuard { source_path, body, .. } = &stmt.kind {
+            let mut marks = false;
+            crate::parser::ast::visit::walk_stmts(body, &mut |inner| {
+                marks |= matches!(inner.kind, StmtKind::FunctionVariantMark { .. });
+            });
+            if marks {
+                binds_when_run.insert(crate::source::canonical(source_path)
+                    .unwrap_or_else(|_| source_path.clone()));
+            }
+        }
+    });
+    module.preincluded_sources.retain(|path| !binds_when_run.contains(path));
     let probe_only: crate::fast_hash::FastSet<String> = probe_only_class_names(program)
         .into_iter()
         .map(|name| name.to_ascii_lowercase())
