@@ -178,11 +178,7 @@ fn literal_first_operand_names_a_compiled_class_like(
 fn literal_function_names(ctx: &FunctionContext<'_>) -> Vec<String> {
     let module = ctx.module;
     let mut names = BTreeSet::new();
-    for function in module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
+    for function in module.scan_user_bodies("lower_inst/objects/reflection/class_table.rs#1")
     {
         for inst in &function.instructions {
             if inst.op != Op::ObjectNew || inst.operands.len() != 1 {
@@ -245,11 +241,7 @@ fn extends_table_reflector(module: &Module, class: &str) -> bool {
 fn literal_site_names(ctx: &FunctionContext<'_>) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     let module = ctx.module;
-    for function in module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
+    for function in module.scan_user_bodies("lower_inst/objects/reflection/class_table.rs#2")
     {
         for inst in &function.instructions {
             if inst.op != Op::ObjectNew || inst.operands.is_empty() {

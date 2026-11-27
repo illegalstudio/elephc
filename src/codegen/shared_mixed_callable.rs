@@ -228,11 +228,7 @@ fn mixed_callable_site_counts(
 
 /// Iterates every ordinary, method, and closure body emitted by the backend.
 fn module_functions(module: &Module) -> impl Iterator<Item = &Function> {
-    module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
+    module.scan_user_bodies("shared_mixed_callable.rs#1")
 }
 
 /// Returns whether a live context site has the shared helper's exact input shape.

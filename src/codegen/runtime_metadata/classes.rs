@@ -144,15 +144,7 @@ fn scan_runtime_referenced_class_names(module: &Module) -> HashSet<String> {
 /// Returns whether a `Closure::bind()` / `bindTo()` takes its scope from a run-time value, which
 /// may be a class-name string that the class name table must resolve.
 fn module_binds_closure_to_runtime_scope(module: &Module) -> bool {
-    module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .chain(module.fiber_wrappers.iter())
-        .chain(module.callback_wrappers.iter())
-        .chain(module.extern_callback_trampolines.iter())
-        .chain(module.runtime_callable_invokers.iter())
+    module.scan_bodies("runtime_metadata/classes.rs#1")
         .flat_map(|function| function.instructions.iter())
         .any(|instruction| {
             instruction.op == Op::ClosureBind
@@ -170,15 +162,7 @@ fn module_binds_closure_to_runtime_scope(module: &Module) -> bool {
 /// dynamic constant access, however, every already-known class that declares constants must be
 /// addressable by the shared name-to-id table; no extra source files are introduced here.
 fn module_uses_dynamic_class_name_constant_lookup(module: &Module) -> bool {
-    module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .chain(module.fiber_wrappers.iter())
-        .chain(module.callback_wrappers.iter())
-        .chain(module.extern_callback_trampolines.iter())
-        .chain(module.runtime_callable_invokers.iter())
+    module.scan_bodies("runtime_metadata/classes.rs#2")
         .any(|function| {
             function
                 .instructions
@@ -205,15 +189,7 @@ fn module_uses_dynamic_class_name_constant_lookup(module: &Module) -> bool {
 /// entries through dense class-id metadata, so its indirect runtime dispatch
 /// requires every declared class to remain represented in those tables.
 pub(in crate::codegen) fn module_uses_unserialize(module: &Module) -> bool {
-    module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .chain(module.fiber_wrappers.iter())
-        .chain(module.callback_wrappers.iter())
-        .chain(module.extern_callback_trampolines.iter())
-        .chain(module.runtime_callable_invokers.iter())
+    module.scan_bodies("runtime_metadata/classes.rs#3")
         .flat_map(|function| function.instructions.iter())
         .any(|inst| typed_builtin_target(inst) == Some(crate::ir::RuntimeFnId::Unserialize))
 }
@@ -398,15 +374,7 @@ pub(in crate::codegen) fn seed_builtin_reflection_class_names(module: &Module, n
 
 /// Returns true when any EIR function is emitted through the generator bridge.
 pub(in crate::codegen) fn module_contains_generator(module: &Module) -> bool {
-    module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .chain(module.fiber_wrappers.iter())
-        .chain(module.callback_wrappers.iter())
-        .chain(module.extern_callback_trampolines.iter())
-        .chain(module.runtime_callable_invokers.iter())
+    module.scan_bodies("runtime_metadata/classes.rs#4")
         .any(|function| function.flags.is_generator)
 }
 
@@ -447,15 +415,7 @@ pub(in crate::codegen) fn runtime_referenced_interfaces(
 
 /// Returns whether any lowered EIR function uses dynamic `instanceof`.
 pub(in crate::codegen) fn module_uses_dynamic_instanceof(module: &Module) -> bool {
-    for function in module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .chain(module.fiber_wrappers.iter())
-        .chain(module.callback_wrappers.iter())
-        .chain(module.extern_callback_trampolines.iter())
-        .chain(module.runtime_callable_invokers.iter())
+    for function in module.scan_bodies("runtime_metadata/classes.rs#5")
     {
         if function
             .instructions

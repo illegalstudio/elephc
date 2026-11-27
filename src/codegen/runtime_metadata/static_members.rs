@@ -45,15 +45,7 @@ fn owning_static_properties(module: &Module, keep: impl Fn(&str) -> bool) -> Vec
 /// Returns class names encoded in static property load/store immediates.
 pub(in crate::codegen) fn referenced_static_property_class_names(module: &Module) -> HashSet<String> {
     let mut names = HashSet::default();
-    for function in module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .chain(module.fiber_wrappers.iter())
-        .chain(module.callback_wrappers.iter())
-        .chain(module.extern_callback_trampolines.iter())
-        .chain(module.runtime_callable_invokers.iter())
+    for function in module.scan_bodies("runtime_metadata/static_members.rs#1")
     {
         for inst in &function.instructions {
             if !matches!(
@@ -162,15 +154,7 @@ pub(in crate::codegen) fn redeclared_late_static_property_classes(
 /// Returns class names encoded in static-method call immediates.
 pub(in crate::codegen) fn referenced_static_method_class_names(module: &Module) -> HashSet<String> {
     let mut names = HashSet::default();
-    for function in module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .chain(module.fiber_wrappers.iter())
-        .chain(module.callback_wrappers.iter())
-        .chain(module.extern_callback_trampolines.iter())
-        .chain(module.runtime_callable_invokers.iter())
+    for function in module.scan_bodies("runtime_metadata/static_members.rs#2")
     {
         for inst in &function.instructions {
             if !matches!(inst.op, Op::StaticMethodCall) {

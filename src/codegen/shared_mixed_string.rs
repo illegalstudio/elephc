@@ -87,11 +87,7 @@ fn module_has_tostring_candidate(module: &Module) -> bool {
 /// Neither can produce a call to a label that was not emitted, because the routing
 /// decision reads the same count.
 fn mixed_string_site_count(module: &Module, mode: &MixedStringContextMode) -> usize {
-    module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
+    module.scan_user_bodies("shared_mixed_string.rs#1")
         .map(|function| {
             function
                 .instructions

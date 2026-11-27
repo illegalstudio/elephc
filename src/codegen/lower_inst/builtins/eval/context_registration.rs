@@ -107,15 +107,7 @@ pub(in crate::codegen) const EVAL_REGISTRATION_LABEL: &str = "_eir_shared_eval_r
 /// bridge, so without the bridge there is nothing to emit it against.
 fn module_needs_eval_registration(module: &Module) -> bool {
     module.required_runtime_features.eval_bridge
-        && module
-            .functions
-            .iter()
-            .chain(module.class_methods.iter())
-            .chain(module.closures.iter())
-            .chain(module.fiber_wrappers.iter())
-            .chain(module.callback_wrappers.iter())
-            .chain(module.extern_callback_trampolines.iter())
-            .chain(module.runtime_callable_invokers.iter())
+        && module.scan_bodies("lower_inst/builtins/eval/context_registration.rs#1")
             .any(|function| {
                 function
                     .locals

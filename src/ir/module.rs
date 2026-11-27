@@ -1004,24 +1004,16 @@ impl Module {
     /// instruction, so optimizations that assume no user code runs between two instructions
     /// must check it module-wide.
     pub(crate) fn uses_pcntl_runtime(&self, target: crate::ir::PcntlRuntime) -> bool {
-        self.functions
-            .iter()
-            .chain(self.class_methods.iter())
-            .chain(self.closures.iter())
-            .chain(self.fiber_wrappers.iter())
-            .chain(self.callback_wrappers.iter())
-            .chain(self.extern_callback_trampolines.iter())
-            .chain(self.runtime_callable_invokers.iter())
-            .any(|function| {
-                function.instructions.iter().any(|inst| {
-                    matches!(
-                        inst.immediate,
-                        Some(crate::ir::Immediate::RuntimeCall(
-                            crate::ir::RuntimeCallTarget::Pcntl(found)
-                        )) if found == target
-                    )
-                })
+        self.scan_bodies("uses_pcntl_runtime").any(|function| {
+            function.instructions.iter().any(|inst| {
+                matches!(
+                    inst.immediate,
+                    Some(crate::ir::Immediate::RuntimeCall(
+                        crate::ir::RuntimeCallTarget::Pcntl(found)
+                    )) if found == target
+                )
             })
+        })
     }
 
     /// Iterates every function-like body: functions, methods, closures and generated wrappers.
@@ -1044,7 +1036,7 @@ impl Module {
     pub(crate) fn uses_php_backtrace(&self) -> bool {
         self.calls_php_backtrace()
             || self
-                .function_bodies()
+                .scan_bodies("uses_php_backtrace")
                 .any(Function::keeps_backtrace_argument_snapshot)
     }
 
@@ -1059,7 +1051,7 @@ impl Module {
         if self.required_runtime_features.eval_bridge {
             return true;
         }
-        self.function_bodies()
+        self.scan_bodies("calls_php_backtrace")
             .flat_map(|function| function.instructions.iter())
             .any(|inst| {
                 inst.op == crate::ir::Op::CoreBuiltin

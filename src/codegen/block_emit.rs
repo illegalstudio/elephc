@@ -1140,15 +1140,7 @@ fn required_eir_fiber_wrappers(module: &Module) -> Vec<fibers::FiberWrapper> {
 
 /// Iterates every function-like body owned by the EIR module.
 fn all_module_functions(module: &Module) -> impl Iterator<Item = &Function> {
-    module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .chain(module.fiber_wrappers.iter())
-        .chain(module.callback_wrappers.iter())
-        .chain(module.extern_callback_trampolines.iter())
-        .chain(module.runtime_callable_invokers.iter())
+    module.scan_bodies("block_emit.rs#1")
 }
 
 /// Emits a non-main EIR function as a direct-call target.
