@@ -87,7 +87,7 @@ pub(super) fn activation_chain_is_observable(module: &Module) -> bool {
         .chain(&module.class_methods).chain(&module.closures).chain(&module.fiber_wrappers)
         .chain(&module.callback_wrappers).chain(&module.extern_callback_trampolines)
         .chain(&module.runtime_callable_invokers).any(|function| {
-            function.params.iter().any(|param| matches!(param.name.as_str(),
+            !function.is_builtin_throwable_constructor() && function.params.iter().any(|param| matches!(param.name.as_str(),
                 crate::func_args::HIDDEN_ARGS_PARAM | crate::func_args::HIDDEN_ARGC_PARAM))
                 || function.instructions.iter().any(|inst| {
                     inst.op == Op::CoreBuiltin && matches!(inst.immediate,

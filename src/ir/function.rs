@@ -295,6 +295,9 @@ impl Function {
     /// frame using the same storage for `func_get_args()` is an intentional conservative match: it
     /// costs an inactive reader slot but cannot change PHP behavior.
     pub(crate) fn keeps_backtrace_argument_snapshot(&self) -> bool {
+        if self.is_builtin_throwable_constructor() {
+            return false;
+        }
         self.params.iter().any(|param| {
             matches!(
                 param.name.as_str(),
@@ -310,6 +313,17 @@ impl Function {
                     | Some(crate::func_args::SNAPSHOT_VALUE_LOCAL)
             )
         })
+    }
+
+    /// Whether this body is the builtin `Exception::__construct` or `Error::__construct`.
+    ///
+    /// Their hidden argument collector only reports the call's own argument count to the
+    /// constructor prologue (so `new E` keeps a redeclared `$message` default and a fourth argument
+    /// raises `ArgumentCountError`). It is never read by `func_get_args()` or a backtrace, so it must
+    /// not count as an argument snapshot or an observer of the physical call chain, which would turn
+    /// off tail-call rebinding and force backtrace activations in every program.
+    pub(crate) fn is_builtin_throwable_constructor(&self) -> bool {
+        self.flags.is_method && matches!(self.name.as_str(), "Exception::__construct" | "Error::__construct")
     }
 
     /// Assigns the module-local function identifier.
