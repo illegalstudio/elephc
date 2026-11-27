@@ -1030,6 +1030,15 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
         add_missing_parent_unit(&mut ast, &mut preload_include_units, path, missing);
     }
     autoload::lazy_init::call_lazy_initializers(&mut ast);
+    // A `setlocale()` / `nl_langinfo()` named only by an autoloaded or preloaded file (Symfony's
+    // `AbstractDumper::dump`) is invisible to the first locale injection, which runs before those
+    // files are merged. The injection is idempotent: a program that already declares the global
+    // function keeps it, so running it again on the complete program adds only what is missing.
+    let ast = {
+        let locale_used = crate::locale_prelude::program_uses_locale(&ast);
+        crate::locale_prelude::inject_if_used(ast, locale_used, target.platform)
+    };
+    let mut ast = ast;
     // A closed world has no interpreter scope for `extract(..., EXTR_REFS)` to publish into.
     if crate::closed_world::is_enabled() {
         crate::closed_world_extract_refs::rewrite(&mut ast);
