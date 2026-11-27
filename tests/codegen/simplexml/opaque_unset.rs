@@ -6,7 +6,7 @@
 //!
 //! Key details:
 //! - Quiet false/null bases and deferred name conversion retain PHP evaluation order.
-//! - Unsupported ordinary opaque storage raises an explicit Error instead of mutating a copy.
+//! - Ordinary opaque property storage is removed in place through a property reference.
 
 use crate::support::*;
 
@@ -84,23 +84,45 @@ unset($xml);
     });
 }
 
-/// Unsupported ordinary opaque storage reports an Error without silently changing a temporary copy.
+/// Ordinary opaque property storage removes the element in place like php, keeping copy-on-write.
+///
+/// The receiver's class is known only at run time (a `mixed` parameter), so the removal binds the
+/// property by reference. A plain object, a second holder of the same array, and a protected
+/// property reached from its declaring class on a subclass instance (Symfony's
+/// `unset($container->loading[$id])` in `finally`) each keep php's result. It used to raise
+/// "Unsupported unset(): opaque array property storage has no attached removal path".
+/// Oracle: `php -n` prints `{"1":2}|{"1":2,"2":3}|[1,2,3]|["y"]`.
 #[test]
 fn test_simplexml_opaque_ordinary_property_unset_error() {
     if skip_without_xml_native("test_simplexml_opaque_ordinary_property_unset_error") { return; }
     let out = compile_and_run_with_heap_debug(r#"<?php
 function removeOpaqueOrdinaryProperty(mixed $value): void { unset($value->a[0]); }
+class OpaqueLoading {
+    protected array $loading = [];
+    public function add(string $k): void { $this->loading[$k] = true; }
+    public function keys(): string { return json_encode(array_keys($this->loading)); }
+    public static function drop(mixed $container, string $id): void {
+        try { unset($container->loading[$id]); } finally { unset($container->loading['gone']); }
+    }
+}
+class OpaqueLoadingSub extends OpaqueLoading {}
 $xml = new SimpleXMLElement('<r/>');
 $ordinary = new stdClass(); $ordinary->a = [1, 2];
-try { removeOpaqueOrdinaryProperty($ordinary); }
-catch (Error $error) { echo $error->getMessage(), '|'; }
-echo json_encode($ordinary->a);
-unset($ordinary, $xml, $error);
+removeOpaqueOrdinaryProperty($ordinary);
+echo json_encode($ordinary->a), '|';
+$copy = [1, 2, 3]; $holder = new stdClass(); $holder->a = $copy;
+removeOpaqueOrdinaryProperty($holder);
+echo json_encode($holder->a), '|', json_encode($copy), '|';
+$sub = new OpaqueLoadingSub(); $sub->add('x'); $sub->add('y'); $sub->add('gone');
+OpaqueLoading::drop($sub, 'x');
+OpaqueLoading::drop($sub, 'missing');
+echo $sub->keys();
+unset($ordinary, $xml, $holder, $copy, $sub);
 "#);
     assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
     assert!(!out.stderr.contains("Warning:") && !out.stderr.contains("Notice:"), "{}", out.stderr);
-    assert_eq!(out.stdout, "Unsupported unset(): opaque array property storage has no attached removal path|[1,2]");
+    assert_eq!(out.stdout, "{\"1\":2}|{\"1\":2,\"2\":3}|[1,2,3]|[\"y\"]");
 }
 
 /// Nullable holders, runtime holder classes and typed dynamic XML names keep handle mutations.

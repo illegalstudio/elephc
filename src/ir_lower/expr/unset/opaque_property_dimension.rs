@@ -108,8 +108,7 @@ fn remove_property_value(
     ctx.builder.terminate(Terminator::CondBr { cond: is_array.value,
         then_target: unsupported, then_args: Vec::new(), else_target: other, else_args: Vec::new() });
     ctx.builder.position_at_end(unsupported);
-    crate::ir_lower::stmt::lower_throw_access_error(ctx,
-        "Unsupported unset(): opaque array property storage has no attached removal path", expr.span);
+    remove_array_property_element(ctx, receiver, array, key, expr);
     jump(ctx, done);
     ctx.builder.position_at_end(other);
     ctx.restore_initialized_slots(initial.clone());
@@ -134,6 +133,24 @@ fn remove_property_value(
     ctx.builder.position_at_end(done);
     ctx.restore_initialized_slots(merge_initialized_slots_for_expr(&initial, object_slots, true, scalar_slots, true));
     for owner in owners.split_off(inner_owners).into_iter().rev() { retire_owned_call_operand(ctx, owner, expr.span); }
+}
+
+/// Removes `$object->name[$key]` for an object whose class is only known at run time when the
+/// selected property holds an array.
+///
+/// A property named in the source reuses the gradual removal an erased container receiver already
+/// takes (`lower_unset_gradual_property_element`): the property ops resolve the slot from the
+/// run-time class, the array is separated from its other holders, the key is removed, and the
+/// result is stored back through the ordinary retaining property store. A name computed at run
+/// time keeps the explicit Error, because no slot can be resolved for it here.
+fn remove_array_property_element(
+    ctx: &mut LoweringContext<'_, '_>, receiver: LoweredValue, array: &Expr, key: &Expr, expr: &Expr,
+) {
+    if let ExprKind::PropertyAccess { property, .. } = &array.kind {
+        if lower_unset_gradual_property_element(ctx, &receiver, property, key, expr) { return; }
+    }
+    crate::ir_lower::stmt::lower_throw_access_error(ctx,
+        "Unsupported unset(): opaque array property storage has no attached removal path", expr.span);
 }
 
 /// Captures computed roots and names now while postponing property traversal until after the key.
