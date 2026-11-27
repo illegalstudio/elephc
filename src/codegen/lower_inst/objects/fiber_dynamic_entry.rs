@@ -12,6 +12,23 @@ use super::*;
 /// Keeps the direct AOT fast path bounded when the eval bridge can materialize class strings.
 const EVAL_DYNAMIC_NEW_AOT_CANDIDATE_LIMIT: usize = 24;
 
+/// Whether the class a dynamic-new candidate builds is constructed through a private or protected
+/// constructor.
+///
+/// Whether such a constructor may be called depends on the LEXICAL scope of the `new` site, which
+/// the shared constructor helper (a synthetic function with no scope) cannot see: it holds the
+/// public constructors only, and a miss there sends the site on to its own arms. A class whose
+/// non-public constructor the site's scope may call therefore has to stay a site arm. It used to
+/// be dropped from both, so the fallback allocated the object by name and never ran the
+/// constructor (`new $class($tag)` inside the declaring class left a promoted property
+/// uninitialized).
+fn has_non_public_constructor(ctx: &FunctionContext<'_>, candidate: &DynamicNewCandidate) -> bool {
+    let key = php_symbol_key("__construct");
+    crate::types::constructor_owner(&ctx.module.class_infos, &candidate.class_name)
+        .and_then(|(_, owner)| owner.method_visibilities.get(&key))
+        .is_some_and(|visibility| !matches!(visibility, Visibility::Public))
+}
+
 /// Lowers `new Fiber($callable)` through the runtime-managed Fiber constructor.
 pub(super) fn lower_fiber_new(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let class_id = ctx
@@ -335,12 +352,13 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_object_new_mixed(
     // ~40-200 Throwable arms each site kept were most of the 48 inline sites of ~22 000
     // instructions in the Symfony console. The runtime-argument-container form passes no caller
     // variable, so its helper holds them all.
-    let site_only = |_ctx: &FunctionContext<'_>, candidate: &DynamicNewCandidate| {
-        !uses_runtime_arg_container
+    let site_only = |ctx: &FunctionContext<'_>, candidate: &DynamicNewCandidate| {
+        (!uses_runtime_arg_container
             && candidate
                 .constructor_impl
                 .as_ref()
-                .is_some_and(|target| target.ref_params.iter().any(|by_ref| *by_ref))
+                .is_some_and(|target| target.ref_params.iter().any(|by_ref| *by_ref)))
+            || has_non_public_constructor(ctx, candidate)
     };
     let helper_arm_count = all_candidates
         .iter()
