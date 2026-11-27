@@ -621,11 +621,11 @@ fn declaring_classes_program(classes: usize) -> String {
         ));
     }
     source.push_str(
-        "function w($o, $n, $v) { $o->$n = $v; }\nfunction r($o, $n) { return $o->$n; }\nfunction u($o, $n) { unset($o->$n); }\n",
+        "function w($o, $n, $v) { $o->$n = $v; }\nfunction r($o, $n) { return $o->$n; }\nfunction u($o, $n) { unset($o->$n); }\nfunction wt(Base $o, string $n, int $v) { $o->$n = $v; }\n",
     );
     for index in 0..classes {
         source.push_str(&format!(
-            "$o = new D{index}; w($o, 'shared', 3); w($o, 'pub{index}', 4); echo r($o, 'f{index}'), r($o, 'shared'); u($o, 'pub{index}');\n"
+            "$o = new D{index}; w($o, 'shared', 3); w($o, 'pub{index}', 4); echo r($o, 'f{index}'), r($o, 'shared'); u($o, 'pub{index}'); wt($o, 'shared', 5); wt($o, 'pub{index}', 6);\n"
         ));
     }
     source
@@ -647,6 +647,11 @@ fn test_runtime_name_helpers_do_not_grow_with_the_classes_that_declare_propertie
             assert!(before > 0, "{target}: no {prefix} helper in the 60-class program");
             assert_eq!(before, after, "{target}: {prefix} grew with the declaring classes ({before} -> {after})");
         }
+        // The typed-receiver write (`Base $o`) answers the same names from its own table.
+        let before = instructions_in_functions(&small, "_fn_wt");
+        let after = instructions_in_functions(&large, "_fn_wt");
+        assert!(before > 0, "{target}: no typed-receiver write in the 60-class program");
+        assert_eq!(before, after, "{target}: the typed-receiver write grew with the declaring classes ({before} -> {after})");
         let off = emit_asm_with_env(
             "elephc_decl_off",
             &declaring_classes_program(120),

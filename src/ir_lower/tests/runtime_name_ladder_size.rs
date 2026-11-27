@@ -119,7 +119,9 @@ fn verify_typed_receiver_set_rows_are_bounded(target: &str) {
         body.lines().count()
     };
     let (small, large) = (lines(8), lines(32));
-    let per_class = (large - small) / 24;
+    // A site with enough rows answers them from a data table, so 32 classes can come out SMALLER than
+    // 8 (the short ladder keeps its inline probes): only growth is bounded.
+    let per_class = large.saturating_sub(small) / 24;
     // Two property rows per class (about 50 lines each: dispatch, one store call, the slot store).
     // Before the shared coercion helper and the module tail a class cost 230 lines.
     assert!(per_class <= 140, "{target}: {per_class} lines per class (8 -> {small}, 32 -> {large})");

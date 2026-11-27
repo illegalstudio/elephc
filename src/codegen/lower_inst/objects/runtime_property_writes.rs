@@ -240,6 +240,10 @@ pub(super) fn lower_runtime_object_prop_set(
         .collect::<Vec<_>>();
     let miss_label = ctx.next_label("dyn_prop_set_miss");
     let done_label = ctx.next_label("dyn_prop_set_done");
+    // A long ladder answers the names whose arms are all plain rows from a data table.
+    let row_plan = plan_typed_set_rows(ctx, class_name, &property_names, value, inst)?;
+    let row_found_label = ctx.next_label("dyn_prop_set_row_found");
+    let is_rowed = |property: &String| row_plan.as_ref().is_some_and(|(_, names)| names.contains(property));
 
     let object_reg = abi::int_result_reg(ctx.emitter);
     ctx.load_value_to_reg(object, object_reg)?;
@@ -249,11 +253,25 @@ pub(super) fn lower_runtime_object_prop_set(
     abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
 
     for (property, label) in property_names.iter().zip(match_labels.iter()) {
-        emit_branch_if_dynamic_name_matches(ctx, property, label);
+        if !is_rowed(property) {
+            emit_branch_if_dynamic_name_matches(ctx, property, label);
+        }
+    }
+    if let Some((plan, _)) = &row_plan {
+        super::dyn_prop_rows::emit_row_scan_by_name_hash(
+            ctx,
+            &plan.table,
+            plan.row_count,
+            &row_found_label,
+            &miss_label,
+        )?;
     }
     abi::emit_jump(ctx.emitter, &miss_label);
 
     for (property, label) in property_names.iter().zip(match_labels.iter()) {
+        if is_rowed(property) {
+            continue;
+        }
         ctx.emitter.label(label);
         emit_runtime_name_stacked_write_arm(
             ctx,
@@ -267,6 +285,28 @@ pub(super) fn lower_runtime_object_prop_set(
         )?;
     }
 
+    if let Some((plan, _)) = &row_plan {
+        let tails = [
+            ("private", ctx.next_label("dyn_prop_set_refuse_private")),
+            ("protected", ctx.next_label("dyn_prop_set_refuse_protected")),
+        ];
+        emit_set_row_bodies(
+            ctx,
+            plan,
+            value,
+            &row_found_label,
+            &miss_label,
+            &tails,
+            &done_label,
+            inst.span.map_or(0, |span| span.line),
+        )?;
+        for ((word, label), used) in tails.iter().zip(plan.uses_visibility) {
+            if used {
+                ctx.emitter.label(label);
+                super::closure_scope_gate::emit_scope_refusal(ctx, word);
+            }
+        }
+    }
     ctx.emitter.label(&miss_label);
     // A class with per-instance hash storage takes the undeclared name there. Falling straight
     // through instead DROPPED the write, with no diagnostic anywhere. The receiver is still
@@ -2579,6 +2619,266 @@ fn set_row_slot(ctx: &FunctionContext<'_>, slot: &PropertySlot) -> Result<Option
     let mut shared = slot.clone();
     shared.class_name = message_class_for_slot(ctx, slot);
     Ok(Some(shared))
+}
+
+/// The smallest number of typed-receiver rows worth a table: a shorter ladder keeps its inline
+/// probes, which cost fewer instructions per write than a name hash and a search.
+const TYPED_MIN_ROW_ARMS: usize = 128;
+
+/// One arm of a typed-receiver write plan, described for a table row.
+struct TypedRowArm {
+    /// Key under which neighbouring classes of one name merge into one subtree arm.
+    group_key: String,
+    /// Key under which two rows share one body.
+    kind_key: String,
+    /// The refusal descriptor of a declared slot stored from a boxed value.
+    descriptor: Option<String>,
+    /// The refusal record of a refined untyped slot.
+    record: Option<String>,
+    /// The slot's offset (or the dynamic-hash offset).
+    offset: u64,
+    /// What the row does.
+    body: SetRowBody,
+}
+
+/// The slot a typed-receiver row can store a non-null scalar into without any inline text.
+///
+/// Only a declared plain slot whose store is a direct conversion qualifies: the same scalar type,
+/// an int widened to float, any scalar into a `mixed` slot, or a scalar into its own nullable
+/// type. Everything else keeps its inline arm.
+fn typed_scalar_row_slot(ctx: &FunctionContext<'_>, slot: &PropertySlot, value_ty: &PhpType) -> Option<PropertySlot> {
+    if !slot.is_declared
+        || slot.is_packed
+        || slot.is_reference
+        || slot.width.is_some()
+        || slot.reference_declaration.is_some()
+        || slot.abstract_setter_type_error_prefix.is_some()
+        || !super::readonly_guard::readonly_key(ctx, slot).is_empty()
+        || ctx
+            .module
+            .class_infos
+            .get(&slot.class_name)
+            .is_some_and(|info| info.retained_abstract_setter(&slot.property).is_some())
+    {
+        return None;
+    }
+    let target = slot.php_type.clone();
+    let direct = &target == value_ty
+        || (*value_ty == PhpType::Int && target == PhpType::Float)
+        || target == PhpType::Mixed
+        || can_store_value_as_tagged_scalar_property(value_ty, &target);
+    if !direct {
+        return None;
+    }
+    let mut shared = slot.clone();
+    shared.class_name = message_class_for_slot(ctx, slot);
+    Some(shared)
+}
+
+/// Describes one arm of a typed-receiver write plan for a table row, or `None` when the arm needs
+/// its inline body.
+fn typed_row_arm(
+    ctx: &mut FunctionContext<'_>,
+    arm: &PropertyRuntimeArm,
+    property: &str,
+    static_class_id: u64,
+    value: ValueId,
+    value_ty: &PhpType,
+    class_names: &crate::fast_hash::FastMap<u64, String>,
+) -> Result<Option<TypedRowArm>> {
+    Ok(match &arm.action {
+        PropertyRuntimeAction::Slot(slot) => {
+            let shared = if *value_ty == PhpType::Mixed {
+                set_row_slot(ctx, slot)?
+            } else {
+                typed_scalar_row_slot(ctx, slot, value_ty)
+            };
+            let Some(shared) = shared else { return Ok(None) };
+            let (descriptor, record) = if *value_ty != PhpType::Mixed {
+                (None, None)
+            } else if shared.is_declared {
+                (Some(super::mixed_property_type_guard::row_refusal_descriptor(ctx, &shared)), None)
+            } else {
+                let (label, len) = ctx.data.add_string(refined_untyped_refusal_message(&shared).as_bytes());
+                let words = vec![
+                    crate::codegen_support::data_section::DataWord::Symbol(label),
+                    crate::codegen_support::data_section::DataWord::U64(len as u64),
+                ];
+                (None, Some(ctx.data.add_words(words)))
+            };
+            let _ = value;
+            let offset = shared.offset as u64;
+            let mut body = shared.clone();
+            body.offset = 0;
+            Some(TypedRowArm {
+                group_key: format!(
+                    "slot|{:?}|{}|{}|{}|{}",
+                    shared.php_type, shared.offset, shared.is_declared, shared.class_name, shared.property
+                ),
+                kind_key: format!("slot|{:?}|{:?}|{}", shared.php_type, shared.release_type(), shared.is_declared),
+                descriptor,
+                record,
+                offset,
+                body: SetRowBody::Slot(body),
+            })
+        }
+        PropertyRuntimeAction::Refuse { message } => {
+            let class_id = arm.class_id.unwrap_or(static_class_id);
+            let Some(word) = refusal_message_visibility(class_names, class_id, property, message) else {
+                return Ok(None);
+            };
+            Some(TypedRowArm {
+                group_key: format!("refuse|{word}"),
+                kind_key: format!("refuse|{word}"),
+                descriptor: None,
+                record: None,
+                offset: 0,
+                body: SetRowBody::Refuse(word),
+            })
+        }
+        PropertyRuntimeAction::DynamicHash { hash_offset, .. } => {
+            let deprecated =
+                super::named_property_writes::class_dynamic_property_creation_is_deprecated(ctx, &arm.class_name);
+            Some(TypedRowArm {
+                group_key: format!("hash|{hash_offset}|{deprecated}"),
+                kind_key: format!("hash|{hash_offset}|{deprecated}"),
+                descriptor: None,
+                record: None,
+                offset: *hash_offset as u64,
+                body: SetRowBody::Hash { hash_offset: *hash_offset, deprecated },
+            })
+        }
+        PropertyRuntimeAction::DynamicMissing { .. } => Some(TypedRowArm {
+            group_key: "missing".to_string(),
+            kind_key: "absent".to_string(),
+            descriptor: None,
+            record: None,
+            offset: 0,
+            body: SetRowBody::Absent,
+        }),
+        _ => None,
+    })
+}
+
+/// Plans the table of a typed-receiver runtime-name write, for the names whose every arm is a row.
+///
+/// Per name the plan's arms become subtree rows (the nearest class wins, deepest first) and the
+/// static class's fallthrough arm becomes the last row of the name, a subtree row of the static
+/// class that answers every receiver the rows before it did not. A class the plan does not list
+/// takes the fallthrough, exactly as the inline runs did. Names with an arm a row cannot describe
+/// keep their inline probe and arms. Returns the plan and the names it answers.
+fn plan_typed_set_rows(
+    ctx: &mut FunctionContext<'_>,
+    class_name: &str,
+    property_names: &[String],
+    value: ValueId,
+    inst: &Instruction,
+) -> Result<Option<(SetRowPlan, crate::fast_hash::FastSet<String>)>> {
+    if dyn_rows_disabled() || !ctx.has_dyn_row_cell() {
+        return Ok(None);
+    }
+    let value_ty = ctx.value_php_type(value)?.codegen_repr();
+    if !matches!(value_ty, PhpType::Mixed | PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool) {
+        return Ok(None);
+    }
+    let Some(static_class_id) = class_info_by_name(ctx, class_name.trim_start_matches('\\')).map(|info| info.class_id)
+    else {
+        return Ok(None);
+    };
+    let class_names = super::dynamic_property_read_entry::class_names_by_id(ctx);
+    let mut rows: Vec<super::dyn_prop_rows::DynPropRow> = Vec::new();
+    let mut bodies: Vec<SetRowBody> = Vec::new();
+    let mut kinds: crate::fast_hash::FastMap<String, u64> = Default::default();
+    let mut rowed: crate::fast_hash::FastSet<String> = Default::default();
+    let mut uses_visibility = [false; 2];
+    for property in property_names {
+        let plan = fold_miss_answered_arms(resolve_property_runtime_plan(
+            ctx,
+            class_name,
+            property,
+            PropertyAccessKind::RuntimeWrite,
+            inst,
+        )?);
+        let plan = share_slot_arms_by_declaring_class(ctx, plan);
+        let (dispatched, fallthrough) = match plan {
+            PropertyRuntimePlan::Fixed(arm) => (Vec::new(), arm),
+            PropertyRuntimePlan::ByClassId(mut arms) => match arms.pop() {
+                Some(last) => (arms, last),
+                None => continue,
+            },
+        };
+        let mut described = Vec::with_capacity(dispatched.len());
+        let mut all_rows = true;
+        for arm in &dispatched {
+            match typed_row_arm(ctx, arm, property, static_class_id, value, &value_ty, &class_names)? {
+                Some(described_arm) if arm.class_id.is_some() => described.push(described_arm),
+                _ => {
+                    all_rows = false;
+                    break;
+                }
+            }
+        }
+        if !all_rows {
+            continue;
+        }
+        let Some(default_arm) =
+            typed_row_arm(ctx, &fallthrough, property, static_class_id, value, &value_ty, &class_names)?
+        else {
+            continue;
+        };
+        let entries = dispatched
+            .iter()
+            .zip(&described)
+            .map(|(arm, described_arm)| (arm.class_id.unwrap_or(0), property.as_str(), described_arm.group_key.clone()))
+            .collect::<Vec<_>>();
+        let groups = super::arm_groups::group_arms(ctx, &entries);
+        let mut property_rows: Vec<(u64, bool, &TypedRowArm)> = Vec::new();
+        for group in &groups {
+            let arm = group.representative.map_or(&default_arm, |index| &described[index]);
+            property_rows.push((group.class_id, group.subtree, arm));
+        }
+        property_rows.push((static_class_id, true, &default_arm));
+        for (class_id, subtree, arm) in property_rows {
+            if let SetRowBody::Refuse(word) = &arm.body {
+                uses_visibility[usize::from(*word == "protected")] = true;
+            }
+            let kind = match kinds.get(&arm.kind_key) {
+                Some(kind) => *kind,
+                None => {
+                    let kind = bodies.len() as u64;
+                    bodies.push(match &arm.body {
+                        SetRowBody::Slot(slot) => SetRowBody::Slot(slot.clone()),
+                        SetRowBody::Refuse(word) => SetRowBody::Refuse(word),
+                        SetRowBody::Absent => SetRowBody::Absent,
+                        SetRowBody::Hash { hash_offset, deprecated } => {
+                            SetRowBody::Hash { hash_offset: *hash_offset, deprecated: *deprecated }
+                        }
+                    });
+                    kinds.insert(arm.kind_key.clone(), kind);
+                    kind
+                }
+            };
+            rows.push(super::dyn_prop_rows::DynPropRow {
+                name: property.clone(),
+                class_id,
+                subtree,
+                kind,
+                offset: arm.offset,
+                descriptor: arm.descriptor.clone(),
+                record: arm.record.clone(),
+                any_name: false,
+            });
+        }
+        rowed.insert(property.clone());
+    }
+    if rows.len() < TYPED_MIN_ROW_ARMS {
+        return Ok(None);
+    }
+    let table = super::dyn_prop_rows::add_row_table(ctx, &rows, super::dyn_prop_rows::RowOrder::ByNameHash);
+    Ok(Some((
+        SetRowPlan { table, row_count: rows.len(), is_row: Vec::new(), bodies, uses_visibility },
+        rowed,
+    )))
 }
 
 /// The parent class id of every class of the module that has a parent.
