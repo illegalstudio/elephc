@@ -125,6 +125,47 @@ unset($ordinary, $xml, $holder, $copy, $sub);
     assert_eq!(out.stdout, "{\"1\":2}|{\"1\":2,\"2\":3}|[1,2,3]|[\"y\"]");
 }
 
+/// A property name computed at run time removes its array element like php, with copy-on-write.
+///
+/// `unset($value->$name[$key])` on an opaque receiver used to raise "Unsupported unset(): opaque
+/// array property storage has no attached removal path". Covers a dynamic stdClass property, a
+/// shared array, a protected declared property reached from its declaring class on a subclass
+/// instance, a public declared one, and a name that does not exist (a no-op).
+/// Oracle: `php -n` prints `{"0":1,"2":3}|{"q":2}|{"p":1,"q":2}|["y"]|{"1":20,"2":30}|false`.
+#[test]
+fn test_simplexml_opaque_dynamic_name_property_unset() {
+    if skip_without_xml_native("test_simplexml_opaque_dynamic_name_property_unset") { return; }
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class DynLoading {
+    protected array $loading = ['x' => true, 'y' => true];
+    public array $plain = [10, 20, 30];
+    public function keys(): string { return json_encode(array_keys($this->loading)); }
+    public static function drop(mixed $c, string $prop, string $id): void { unset($c->$prop[$id]); }
+}
+class DynLoadingSub extends DynLoading {}
+function dropDynamic(mixed $value, string $name, mixed $key): void { unset($value->$name[$key]); }
+$xml = new SimpleXMLElement('<r/>');
+$std = new stdClass(); $std->list = [1, 2, 3];
+dropDynamic($std, 'list', 1);
+echo json_encode($std->list), '|';
+$shared = ['p' => 1, 'q' => 2]; $holder = new stdClass(); $holder->map = $shared;
+dropDynamic($holder, 'map', 'p');
+echo json_encode($holder->map), '|', json_encode($shared), '|';
+$sub = new DynLoadingSub();
+DynLoading::drop($sub, 'loading', 'x');
+DynLoading::drop($sub, 'loading', 'missing');
+dropDynamic($sub, 'plain', 0);
+echo $sub->keys(), '|', json_encode($sub->plain), '|';
+dropDynamic($std, 'absent', 0);
+echo json_encode(isset($std->absent));
+unset($std, $xml, $holder, $shared, $sub);
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    assert!(!out.stderr.contains("Warning:") && !out.stderr.contains("Notice:"), "{}", out.stderr);
+    assert_eq!(out.stdout, "{\"0\":1,\"2\":3}|{\"q\":2}|{\"p\":1,\"q\":2}|[\"y\"]|{\"1\":20,\"2\":30}|false");
+}
+
 /// Nullable holders, runtime holder classes and typed dynamic XML names keep handle mutations.
 #[test]
 fn test_simplexml_opaque_unset_holders_bundle() {
