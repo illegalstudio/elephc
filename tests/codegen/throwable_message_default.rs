@@ -116,6 +116,8 @@ var_dump(in_array("__construct", get_class_methods("Exception")));
 try { new Exception("a", 1, null, 4); } catch (ArgumentCountError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
 try { new E("a", 1, null, 4); } catch (ArgumentCountError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
 try { new Error("a", 1, null, 4); } catch (ArgumentCountError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { new Exception(foo: 0); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { new Exception(message: "m", code: 1, previous: null, extra: 2); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
 class F extends Exception {
     function __construct() {
         try { parent::__construct("a", 1, null, 4); } catch (ArgumentCountError $e) { echo $e->getMessage(), "\n"; }
@@ -134,6 +136,8 @@ bool(true)
 ArgumentCountError: Exception::__construct() expects at most 3 arguments, 4 given
 ArgumentCountError: Exception::__construct() expects at most 3 arguments, 4 given
 ArgumentCountError: Error::__construct() expects at most 3 arguments, 4 given
+Error: Unknown named parameter $foo
+Error: Unknown named parameter $extra
 Exception::__construct() expects at most 3 arguments, 4 given
 Exception::__construct() expects at most 3 arguments, 4 given
 string(1) "a"

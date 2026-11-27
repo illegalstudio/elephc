@@ -79,6 +79,14 @@ pub enum ThrowAccessKind {
         /// Class declaring the constructor (e.g. `C`).
         class_name: String,
     },
+    /// A constructor call naming a parameter the constructor does not declare.
+    ///
+    /// php raises `Error: Unknown named parameter $x` when the call RUNS, so the program loads
+    /// and the error is catchable; lowering throws it in place of the construction.
+    UnknownNamedParameter {
+        /// The complete `Error` message, in php's wording.
+        message: String,
+    },
     /// A readonly write requiring a runtime initialization check.
     ReadonlyProperty {
         /// Class holding the property (e.g. `Box`).

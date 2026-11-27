@@ -1615,6 +1615,11 @@ impl ExceptionFlowAnalysis {
         ) {
             entry_check = entry_check.combined(method_defaults::selected_default_throws(&signature, args, span));
         }
+        // A named argument no constructor parameter declares raises `Error: Unknown named parameter`
+        // when the call runs, so a `catch (Error)` around such a `new` must survive.
+        if args.iter().any(|arg| matches!(arg.kind, ExprKind::NamedArg { .. })) {
+            entry_check = entry_check.combined(ThrownTypes::exact("Error"));
+        }
         if let Some(summary) = self.resolve_method_value(
             class_name,
             "__construct",

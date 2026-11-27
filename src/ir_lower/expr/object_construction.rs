@@ -18,6 +18,18 @@ pub(super) fn lower_new_object(
 ) -> LoweredValue {
     let object_type = PhpType::Object(class_name.as_str().to_string());
     if let Some(info) = ctx.throw_access_sites.get(&(ctx.loop_storage_scope.clone(), expr.span)) {
+        if let crate::types::ThrowAccessKind::UnknownNamedParameter { message } = &info.kind {
+            // The synthetic `new Error(...)` the throw builds sits at this very span, so it would
+            // find this entry again: only the construction the checker recorded is rewritten, and
+            // that one is never the plain `Error` the throw itself constructs.
+            if class_name.as_str().trim_start_matches('\\') == "Error" && args.len() == 1
+                && matches!(args[0].kind, ExprKind::StringLiteral(_))
+            {
+                return lower_new_object_resolved(ctx, class_name, args, expr);
+            }
+            let message = message.clone();
+            return lower_php_throw(ctx, "Error", &message, expr.span, object_type);
+        }
         if let crate::types::ThrowAccessKind::PrivateConstructor {
             visibility,
             class_name: declaring_class,

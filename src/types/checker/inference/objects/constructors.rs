@@ -207,6 +207,29 @@ impl Checker {
                             && !mixed_owner.property_set_visibilities.contains_key(property)
                             && mixed_owner.property_hooks.get(property).is_none_or(|hooks| !hooks.any()))))
                     .collect::<Vec<_>>();
+                // php raises `Error: Unknown named parameter $x` when the call runs, so the program
+                // loads and the error is catchable: record the site and let lowering throw it.
+                if let Some(unknown) = Self::unknown_named_constructor_argument(&effective_sig, args) {
+                    for arg in args {
+                        let value = match &arg.kind {
+                            ExprKind::NamedArg { value, .. } => value.as_ref(),
+                            _ => arg,
+                        };
+                        self.infer_type(value, env)?;
+                    }
+                    crate::types::checker::record_throw_access_site(
+                        &mut self.throw_access_sites,
+                        self.current_loop_storage_scope.clone(),
+                        expr.span,
+                        crate::types::ThrowAccessInfo {
+                            span: expr.span,
+                            kind: crate::types::ThrowAccessKind::UnknownNamedParameter {
+                                message: format!("Unknown named parameter ${unknown}"),
+                            },
+                        },
+                    );
+                    return Ok(PhpType::Object(class_name));
+                }
                 let normalized_args = self.normalize_named_call_args(
                     &effective_sig,
                     args,
@@ -319,6 +342,26 @@ impl Checker {
         class_name == "InternalIterator"
             && self.current_class.as_deref() == Some("SplFixedArray")
             && self.current_method.as_deref() == Some(get_iterator_key.as_str())
+    }
+
+    /// Returns the first named argument that no declared constructor parameter accepts.
+    ///
+    /// A source-declared variadic absorbs unknown names, so it is exempt; the compiler's hidden
+    /// argument collector is not a source variadic and absorbs nothing.
+    fn unknown_named_constructor_argument(sig: &crate::types::FunctionSig, args: &[Expr]) -> Option<String> {
+        let absorbs_unknown = sig.variadic.is_some() && !crate::func_args::sig_collects_surplus_args(sig);
+        if absorbs_unknown {
+            return None;
+        }
+        let regular = crate::types::call_args::regular_param_count(sig);
+        args.iter().find_map(|arg| match &arg.kind {
+            ExprKind::NamedArg { name, .. }
+                if crate::types::call_args::named_param_index(sig, regular, name).is_none() =>
+            {
+                Some(name.clone())
+            }
+            _ => None,
+        })
     }
 
     /// Allows PDOStatement::fetch() to allocate the private internal PDORow view.
