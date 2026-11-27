@@ -517,7 +517,9 @@ pub(crate) fn lower_ptr_read_string(ctx: &mut FunctionContext<'_>, inst: &Instru
     let length = expect_operand(inst, 1)?;
     load_checked_pointer(ctx, pointer, "ptr_read_string")?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    require_int_value(ctx.load_value_to_result(length)?, "ptr_read_string length")?;
+    // A length bound only on one branch of the top level (`if (..) { $n = f(); ptr_read_string($p, $n); }`)
+    // lives in a slot typed `int|null` or Mixed: convert it the way php converts an int argument.
+    super::strings::load_as_int(ctx, length, "ptr_read_string length")?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x1, x0");                              // pass the requested byte length to the runtime string-copy helper
@@ -1020,16 +1022,4 @@ pub(crate) fn lower_zval_free(ctx: &mut FunctionContext<'_>, inst: &Instruction)
     load_pointer_payload(ctx, pointer, "zval_free")?;
     abi::emit_call_label(ctx.emitter, "__rt_zval_free");
     store_if_result(ctx, inst)
-}
-
-/// Verifies a pointer string-copy length operand is a concrete PHP integer.
-fn require_int_value(ty: PhpType, name: &str) -> Result<()> {
-    match ty.codegen_repr() {
-        PhpType::Int => Ok(()),
-        other => Err(CodegenIrError::unsupported(format!(
-            "{} PHP type {:?}",
-            name,
-            other
-        ))),
-    }
 }
