@@ -878,7 +878,8 @@ fn finalize_user_asm(
     }
 
     crate::mem_stats::mark("codegen: module helpers emitted");
-    let data_output = data.emit(module.target);
+    // Rendered while its entries are freed as they are written: the section is not read again.
+    let data_output = data.emit_and_release(module.target);
     crate::mem_stats::mark("codegen: data section rendered");
     // The emitted text is the whole program (1.5 GB on the Symfony build). Everything below is
     // appended to a separate, small tail: pushing it onto the text reallocated that buffer, and
@@ -887,10 +888,8 @@ fn finalize_user_asm(
         .finish()
         .map_err(|error| CodegenIrError::io("cannot spill the user assembly to disk", error))?;
     crate::mem_stats::mark("codegen: emitter finished");
-    // The section's entries are rendered into `data_output` and never read again: freeing the
-    // section (a real drop, not the exit-time forget) and the two rendered pieces once they are
-    // joined keeps them from sitting under the late passes as dead weight.
-    drop(data);
+    // The two rendered pieces are dropped once joined, so they do not sit under the late passes
+    // as dead weight.
     let mut user_asm = String::with_capacity(data_output.len() + user_data.len() + 2);
     if !data_output.is_empty() {
         user_asm.push('\n');

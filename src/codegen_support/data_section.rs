@@ -120,6 +120,26 @@ fn words_content_label(words: &[DataWord]) -> u64 {
     content_label(b"w", &encoded)
 }
 
+/// Writes one `.ascii` data entry: its label line, then the escaped bytes.
+fn write_ascii_entry(out: &mut String, label: &str, bytes: &[u8]) {
+    use std::fmt::Write as _;
+    let _ = write!(out, "{}:\n", label);
+    out.push_str("    .ascii \"");
+    for &b in bytes {
+        match b {
+            b'\n' => out.push_str("\\n"),
+            b'\t' => out.push_str("\\t"),
+            b'\\' => out.push_str("\\\\"),
+            b'"' => out.push_str("\\\""),
+            0x20..=0x7e => out.push(b as char),
+            _ => {
+                let _ = write!(out, "\\{:03o}", b);
+            }
+        }
+    }
+    out.push_str("\"\n");
+}
+
 /// Writes a word table's directives: one `.quad` per word, except that a run of two or more
 /// zero words is one `.zero` of the run's bytes. The sparse hashed lookup tables are mostly
 /// empty buckets: 9.4 M of the Symfony demo console's 121 M assembly lines were `.quad 0`.
@@ -655,21 +675,7 @@ impl DataSection {
             let _ = write!(out, ".comm {}, {}, {}\n", label, size, comm_align);
         }
         for (label, bytes) in &self.entries {
-            let _ = write!(out, "{}:\n", label);
-            out.push_str("    .ascii \"");
-            for &b in bytes.iter() {
-                match b {
-                    b'\n' => out.push_str("\\n"),
-                    b'\t' => out.push_str("\\t"),
-                    b'\\' => out.push_str("\\\\"),
-                    b'"' => out.push_str("\\\""),
-                    0x20..=0x7e => out.push(b as char),
-                    _ => {
-                        let _ = write!(out, "\\{:03o}", b);
-                    }
-                }
-            }
-            out.push_str("\"\n");
+            write_ascii_entry(&mut out, label, bytes);
         }
         for (label, bits) in &self.float_entries {
             let _ = write!(out, ".p2align 3\n{}:\n    .quad 0x{:016x}\n", label, bits);
@@ -677,6 +683,49 @@ impl DataSection {
         for (label, words) in &self.word_entries {
             let _ = write!(out, ".p2align 3\n{}:\n", label);
             write_words(&mut out, words);
+        }
+        out
+    }
+
+    /// [`Self::emit`] for a section that is not read again: the same text, byte for byte, while
+    /// the entries are freed as they are written.
+    ///
+    /// Rendering next to the entries held both at once (the Symfony Demo's 525 MiB of payload and
+    /// 650 MiB of text). The dedup maps go first, which leaves each payload to its entry alone,
+    /// and each entry is dropped right after its lines are out, so the peak is the text plus
+    /// what is still waiting rather than the sum.
+    pub fn emit_and_release(mut self, target: Target) -> String {
+        use std::fmt::Write as _;
+        if self.entries.is_empty()
+            && self.float_entries.is_empty()
+            && self.word_entries.is_empty()
+            && self.comm_entries.is_empty()
+            && self.private_identities.is_empty()
+        {
+            return String::new();
+        }
+        self.dedup = FastMap::default();
+        self.word_dedup = FastMap::default();
+        self.float_dedup = FastMap::default();
+        self.comm_dedup = FastMap::default();
+        self.base = None;
+        let mut out = String::from(".data\n");
+        for label in &self.private_identities {
+            let _ = write!(out, ".p2align 3\n{}:\n    .quad 0\n", label);
+        }
+        let comm_align = comm_alignment_operand(target, COMM_ALIGN_BYTES);
+        for (label, size) in &self.comm_entries {
+            let _ = write!(out, ".comm {}, {}, {}\n", label, size, comm_align);
+        }
+        for (label, bytes) in std::mem::take(&mut self.entries) {
+            write_ascii_entry(&mut out, &label, &bytes);
+        }
+        for (label, bits) in &self.float_entries {
+            let _ = write!(out, ".p2align 3\n{}:\n    .quad 0x{:016x}\n", label, bits);
+        }
+        for (label, words) in std::mem::take(&mut self.word_entries) {
+            let _ = write!(out, ".p2align 3\n{}:\n", label);
+            write_words(&mut out, &words);
         }
         out
     }
@@ -829,6 +878,27 @@ mod tests {
         let mut data = DataSection::new();
         assert_eq!(data.add_string(b"x").0, "_str_0");
         assert_eq!(data.add_float(2.5), "_float_1");
+    }
+
+    /// Rendering that frees the entries as it goes is the same text, byte for byte, on every
+    /// target, for every kind of entry.
+    #[test]
+    fn emit_and_release_is_the_same_text_as_emit() {
+        let fill = || {
+            let mut data = DataSection::new();
+            data.add_string(b"plain");
+            data.add_string(b"esc \"q\" \\ \n \t \x01 \xff");
+            data.add_float(2.5);
+            data.add_words(vec![DataWord::U64(0), DataWord::U64(0), DataWord::Symbol("_sym".to_string())]);
+            data.add_named_words("_named_table", vec![DataWord::U64(9)]);
+            data.add_comm("_slot".to_string(), 16);
+            data.add_named_symbol("_named_blob".to_string(), b"blob");
+            data
+        };
+        for target in [macos(), linux(Arch::AArch64), linux(Arch::X86_64)] {
+            assert_eq!(fill().emit(target), fill().emit_and_release(target));
+        }
+        assert_eq!(DataSection::new().emit_and_release(macos()), "");
     }
 
     /// A counter, not a size: an interned string and an interned word table are each ONE
