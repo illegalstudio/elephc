@@ -184,6 +184,20 @@ fn method_exists_for_class(
     method_key: &str,
     target_is_object: bool,
 ) -> bool {
+    // A builtin's reviewed php surface hides its implementation methods (mysqli's `__destruct`
+    // and `__elephc*` helpers), also when a user subclass inherits them -- the static path of
+    // `method_exists()` applies the same rule (`static_method_exists_on_class_info`).
+    let declaring_class = class_info
+        .method_declaring_classes
+        .get(method_key)
+        .or_else(|| class_info.static_method_declaring_classes.get(method_key))
+        .map_or(class_name, String::as_str);
+    if [class_name, declaring_class].iter().any(|name| {
+        elephc_builtin_contract::lookup_class(name)
+            .is_some_and(|class| !class.method_is_php_visible(method_key))
+    }) {
+        return false;
+    }
     if class_info.methods.contains_key(method_key)
         && (target_is_object
             || method_visible_from_class_string(
