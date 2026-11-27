@@ -111,6 +111,83 @@ pub struct ClosureScopeVariant {
     pub capture_count: usize,
 }
 
+/// A table of EIR function bodies whose clones share the bodies until one clone writes.
+///
+/// A `Module` clone (the copy a runtime call wrapper interns its data into) used to copy every
+/// body of the program, a second full EIR at the point where code generation already peaks. The
+/// copy only ever reads the bodies, so they sit behind an `Arc` and are copied lazily: reads
+/// deref to the `Vec`, and any mutable access goes through `Arc::make_mut`, which is free while
+/// the table is not shared (every lowering and optimization pass) and copies once when it is.
+#[derive(Debug, Clone, Default)]
+pub struct SharedBodies(std::sync::Arc<Vec<Function>>);
+
+impl SharedBodies {
+    /// Whether `self` and `other` are the same allocation, so a clone shares instead of copying.
+    pub fn shares_with(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::ops::Deref for SharedBodies {
+    type Target = Vec<Function>;
+
+    /// Reads the bodies without copying.
+    fn deref(&self) -> &Vec<Function> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SharedBodies {
+    /// Writes the bodies, first taking a private copy when a clone still shares them.
+    fn deref_mut(&mut self) -> &mut Vec<Function> {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+
+impl From<Vec<Function>> for SharedBodies {
+    /// Wraps an owned body table.
+    fn from(bodies: Vec<Function>) -> Self {
+        Self(std::sync::Arc::new(bodies))
+    }
+}
+
+impl FromIterator<Function> for SharedBodies {
+    /// Collects bodies into a fresh table.
+    fn from_iter<I: IntoIterator<Item = Function>>(iter: I) -> Self {
+        Self(std::sync::Arc::new(iter.into_iter().collect()))
+    }
+}
+
+impl<'a> IntoIterator for &'a SharedBodies {
+    type Item = &'a Function;
+    type IntoIter = std::slice::Iter<'a, Function>;
+
+    /// Iterates the bodies by reference.
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut SharedBodies {
+    type Item = &'a mut Function;
+    type IntoIter = std::slice::IterMut<'a, Function>;
+
+    /// Iterates the bodies by mutable reference, copying first if shared.
+    fn into_iter(self) -> Self::IntoIter {
+        std::sync::Arc::make_mut(&mut self.0).iter_mut()
+    }
+}
+
+impl IntoIterator for SharedBodies {
+    type Item = Function;
+    type IntoIter = std::vec::IntoIter<Function>;
+
+    /// Consumes the table, moving the bodies out when it is not shared.
+    fn into_iter(self) -> Self::IntoIter {
+        std::sync::Arc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone()).into_iter()
+    }
+}
+
 /// Complete EIR module for one compile target.
 #[derive(Debug, Clone)]
 pub struct Module {
@@ -173,15 +250,15 @@ pub struct Module {
     /// can prove the binary's identity through the HMAC handshake. `None` unless
     /// `--probe` is set.
     pub probe_key: Option<[u8; 32]>,
-    pub functions: Vec<Function>,
-    pub class_methods: Vec<Function>,
-    pub closures: Vec<Function>,
+    pub functions: SharedBodies,
+    pub class_methods: SharedBodies,
+    pub closures: SharedBodies,
     /// Entry remapping for explicit-scope binds whose source closure is selected at runtime.
     pub closure_scope_variants: Vec<ClosureScopeVariant>,
-    pub fiber_wrappers: Vec<Function>,
-    pub callback_wrappers: Vec<Function>,
-    pub extern_callback_trampolines: Vec<Function>,
-    pub runtime_callable_invokers: Vec<Function>,
+    pub fiber_wrappers: SharedBodies,
+    pub callback_wrappers: SharedBodies,
+    pub extern_callback_trampolines: SharedBodies,
+    pub runtime_callable_invokers: SharedBodies,
     pub data: DataPool,
     pub extern_decls: Vec<ExternDecl>,
     pub callable_param_sigs: HashMap<(String, String), FunctionSig>,
@@ -412,14 +489,14 @@ impl Module {
             mbstring_startup: None,
             included_files: Vec::new(),
             probe_key: None,
-            functions: Vec::new(),
-            class_methods: Vec::new(),
-            closures: Vec::new(),
+            functions: SharedBodies::default(),
+            class_methods: SharedBodies::default(),
+            closures: SharedBodies::default(),
             closure_scope_variants: Vec::new(),
-            fiber_wrappers: Vec::new(),
-            callback_wrappers: Vec::new(),
-            extern_callback_trampolines: Vec::new(),
-            runtime_callable_invokers: Vec::new(),
+            fiber_wrappers: SharedBodies::default(),
+            callback_wrappers: SharedBodies::default(),
+            extern_callback_trampolines: SharedBodies::default(),
+            runtime_callable_invokers: SharedBodies::default(),
             data: DataPool::default(),
             extern_decls: Vec::new(),
             callable_param_sigs: HashMap::default(),

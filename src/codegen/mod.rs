@@ -764,13 +764,16 @@ fn finalize_user_asm(
         }
     }
 
+    crate::mem_stats::mark("codegen: module helpers emitted");
     let data_output = data.emit(module.target);
+    crate::mem_stats::mark("codegen: data section rendered");
     // The emitted text is the whole program (1.5 GB on the Symfony build). Everything below is
     // appended to a separate, small tail: pushing it onto the text reallocated that buffer, and
     // the realloc briefly held two copies of it.
     let (spilled, text) = emitter
         .finish()
         .map_err(|error| CodegenIrError::io("cannot spill the user assembly to disk", error))?;
+    crate::mem_stats::mark("codegen: emitter finished");
     let mut user_asm = String::new();
     if !data_output.is_empty() {
         user_asm.push('\n');
@@ -836,6 +839,7 @@ fn finalize_user_asm(
         .map_err(|error| CodegenIrError::io("cannot read the spilled user assembly", error))?;
     let edits =
         aarch64_relax::conditional_branch_relaxations(&[prefix.as_str(), &text], module.target);
+    crate::mem_stats::mark("codegen: branch relaxations");
     let mut exported: HashSet<String> = exported_functions
         .values()
         .map(|export| module.target.extern_symbol(&export.c_name))
@@ -878,6 +882,7 @@ fn finalize_user_asm(
         additional_internal,
     );
     drop(prefix);
+    crate::mem_stats::mark("codegen: visibility footer");
     // The codegen state holds a copy of the module and every per-class cache: tearing it down at
     // the end of a CLI build is time spent for an exit that frees it anyway.
     crate::teardown::release(shared);

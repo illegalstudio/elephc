@@ -209,7 +209,7 @@ mod tests {
             method("Ns\\Thing::YieldItems", true),
             method("Ns\\Thing::Plain", false),
             method("\\Other\\Thing::MixedCase", true),
-        ];
+        ].into();
         let state = SharedReflectionState::for_module(&module);
 
         assert!(state.method_is_generator("ns\\thing::yielditems"));

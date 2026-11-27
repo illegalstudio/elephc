@@ -698,7 +698,12 @@ impl SharedCodegenState {
         if self.wrapper_module.is_none() {
             WRAPPER_MODULE_COPIES.with(|count| count.set(count.get() + 1));
         }
-        Some(self.wrapper_module.take().unwrap_or_else(|| Box::new(module.clone())))
+        Some(self.wrapper_module.take().unwrap_or_else(|| {
+            crate::mem_stats::mark("codegen: before wrapper module clone");
+            let copy = Box::new(module.clone());
+            crate::mem_stats::mark("codegen: after wrapper module clone");
+            copy
+        }))
     }
 
     /// Whether a wrapper holds the module copy.
@@ -2232,7 +2237,7 @@ mod tests {
             method("Outer::Inner::MiXeD", false),
             method("\\Ns\\Thing::Leading", false),
             method("missing_delimiter", false),
-        ];
+        ].into();
         let state = SharedCodegenState::for_module(&module);
         let queries = [
             ("Ns\\Thing", "dowork", false),
@@ -2300,6 +2305,33 @@ mod tests {
             "module copies do not grow with the wrappers or their nesting");
         assert_eq!(&*second as *const Module, first_address, "the next wrapper reuses the copy");
         assert!(second.data.string_id("interned by the first wrapper").is_some());
+    }
+
+    /// The copy a runtime call wrapper interns into shares every function body with the module
+    /// (a counter, not a size: the bodies are one allocation, not two), and writing a body unshares
+    /// only that table.
+    #[test]
+    fn wrapper_module_copy_shares_the_bodies() {
+        let mut module = Module::new(Target::parse("macos-aarch64").expect("target"));
+        module.functions.push(crate::ir::Function::new(
+            "f".to_string(),
+            crate::ir::IrType::Void,
+            PhpType::Void,
+        ));
+        let mut state = SharedCodegenState::for_module(&module);
+        let mut copy = state.take_wrapper_module(&module).expect("the first wrapper gets the copy");
+        assert!(copy.functions.shares_with(&module.functions), "the copy shares the function bodies");
+        assert!(copy.class_methods.shares_with(&module.class_methods));
+        copy.data.intern_string("interned into the copy only");
+        assert!(copy.functions.shares_with(&module.functions), "interning data copies no body");
+        copy.functions.push(crate::ir::Function::new(
+            "g".to_string(),
+            crate::ir::IrType::Void,
+            PhpType::Void,
+        ));
+        assert!(!copy.functions.shares_with(&module.functions), "a body write unshares the table");
+        assert_eq!(module.functions.len(), 1, "the module itself is untouched");
+        assert_eq!(copy.functions.len(), 2);
     }
 
     /// Finished instance lookup tables and mixed method candidates are answered from memory

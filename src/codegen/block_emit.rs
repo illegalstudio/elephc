@@ -250,6 +250,7 @@ pub(super) fn emit_module(
     } else {
         Default::default()
     };
+    crate::mem_stats::mark("codegen: shared helpers + body aliases");
     let bodies = module_bodies(module, &body_aliases);
     // A body that needs nothing from `shared` can be emitted on any thread; one that reaches a
     // cache cannot, because the helper behind that cache belongs to the module exactly once.
@@ -362,7 +363,10 @@ pub(super) fn emit_module(
     }
     let serial_started = Instant::now();
     let serial_count = serial_bodies.len();
-    for index in serial_bodies {
+    for (emitted_count, index) in serial_bodies.into_iter().enumerate() {
+        if emitted_count % 4000 == 0 && emitted_count > 0 {
+            crate::mem_stats::mark(&format!("codegen: serial body {emitted_count}"));
+        }
         let body = bodies[index];
         let touches_before = shared.cache_touches();
         let body_started = emitter.checkpoint();
@@ -398,6 +402,7 @@ pub(super) fn emit_module(
         );
     }
     trace_codegen_size(size_trace, "bodies-complete", emitter);
+    crate::mem_stats::mark("codegen: bodies complete");
     if count_shared_touches {
         eprintln!(
             "[elephc-codegen-shared] bodies={} touching_shared_caches={} independent={}",
@@ -440,6 +445,7 @@ pub(super) fn emit_module(
         &mut shared,
         regalloc_linear,
     )?;
+    crate::mem_stats::mark("codegen: tail helpers");
     if emit.is_library() {
         return Ok(shared);
     }

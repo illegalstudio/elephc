@@ -54,7 +54,7 @@ pub use instr::{
 pub use module::{
     ClassTable, CloneOverrideApplicator, ClosedInclude, ClosedIncludeKind, ClosureScopeVariant,
     ConstScalar, DataId, DataPool, EnumTable, ExternDecl, ExternParamDecl, IncludeUnit,
-    InterfaceTable, Module, PackedLayoutTable, TraitMethodInfo,
+    InterfaceTable, Module, PackedLayoutTable, SharedBodies, TraitMethodInfo,
 };
 pub use pcntl_runtime::{PcntlRuntime, PcntlTargetSupport};
 pub use print::{print_function, print_module, write_module};
