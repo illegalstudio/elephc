@@ -572,7 +572,11 @@ pub(super) fn class_method_satisfies_aot_interface_requirement(
     let tentative_returns = elephc_builtin_contract::lookup_class(&requirement.owner)
         .is_some_and(|class| class.module != elephc_builtin_contract::PhpModule::Elephc);
     requirement.signature.as_ref().is_none_or(|signature| {
-        let signature = if requirement.owner.eq_ignore_ascii_case("Serializable") {
+        // A tentative return type of a PHP-internal interface binds nothing: php raises a
+        // deprecation for ANY differing return type, and elephc's own signature for the member
+        // can be narrower than php's (`DateTimeInterface::getTimezone(): DateTimeZone` against
+        // php's `DateTimeZone|false`), so the requirement drops it like `Serializable`'s.
+        let signature = if tentative_returns || requirement.owner.eq_ignore_ascii_case("Serializable") {
             signature.clone().with_return_type(None)
         } else {
             signature.clone()
