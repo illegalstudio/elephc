@@ -212,9 +212,13 @@ pub(super) fn lower_lazy_isset_operand(
                 }
                 // A bare `object` receiver has no boxed form for that probe; it keeps the
                 // ordinary lowering.
+                // A receiver whose real type is a native array (`isset(self::TABLE[$k])`, a
+                // class constant the syntactic guess cannot type) takes the native probe too:
+                // the eager read-then-test releases the temporary table before the backend's
+                // `isset` re-probes the read's producer, so a present key answered `false`.
                 if !matches!(
                     array_cast_source::array_cast_source_type_for_ir(ctx, array).codegen_repr(),
-                    PhpType::Mixed | PhpType::Union(_)
+                    PhpType::Mixed | PhpType::Union(_) | PhpType::Array(_) | PhpType::AssocArray { .. }
                 ) {
                     return None;
                 }

@@ -1204,6 +1204,68 @@ echo isset(makeArray()['nul']) ? 'y' : 'n';
     assert_eq!(out, "yyyyyynn");
 }
 
+/// Verifies `isset(self::TABLE[$k])` on a class-constant array answers from the live table.
+///
+/// The syntactic receiver guess could not type a class constant, so the subscript fell to the
+/// read-then-test lowering, which released the temporary table before the backend re-probed the
+/// read's producer: a present key (notably one whose value is 0) answered `false`. Symfony's
+/// `Color::parseColor` took that for an invalid colour and threw while building the console
+/// output, so every Demo console command printed nothing.
+///
+/// Oracle: `php -n` prints `A0 A1 B0 B1 none`.
+#[test]
+fn test_isset_on_class_constant_array_subscript() {
+    let out = compile_and_run(
+        r#"<?php
+final class K {
+    private const A = ['black' => 0, 'red' => 1];
+    private const B = ['gray' => 0, 'bright-red' => 1];
+    public function u(string $k): string {
+        if (isset(self::A[$k])) { return 'A' . self::A[$k]; }
+        if (isset(self::B[$k])) { return 'B' . self::B[$k]; }
+        return 'none';
+    }
+}
+$c = new K();
+echo implode(' ', array_map(fn ($k) => $c->u($k), ['black', 'red', 'gray', 'bright-red', 'zz']));
+"#,
+    );
+    assert_eq!(out, "A0 A1 B0 B1 none");
+}
+
+/// Verifies `isset()` over interface, enum and `static::` constant arrays, zero and null values.
+///
+/// Every receiver is a constant table the lowering builds as a temporary; the temporary must
+/// outlive the fused null test. Oracle: `php -n` prints `yyyyynn`.
+#[test]
+fn test_isset_on_constant_array_receivers_of_every_owner() {
+    let out = compile_and_run(
+        r#"<?php
+interface Box { const T = ['a' => 0, 'b' => 1]; }
+enum E: string {
+    case X = 'x';
+    const MAP = ['x' => 0, 'y' => 2];
+    public static function has(string $k): bool { return isset(self::MAP[$k]); }
+    public static function viaStatic(string $k): bool { return isset(static::MAP[$k]); }
+}
+class W { const Z = ['zero' => 0, 'null' => null, 'one' => 1]; }
+$k = $argc > 5 ? 'zz' : 'a';
+$z = $argc > 5 ? 'one' : 'zero';
+$n = $argc > 5 ? 'zero' : 'null';
+$r = [];
+$r[] = isset(Box::T[$k]) ? 'y' : 'n';
+$r[] = E::has('x') ? 'y' : 'n';
+$r[] = E::viaStatic('x') ? 'y' : 'n';
+$r[] = isset(E::MAP['y']) ? 'y' : 'n';
+$r[] = isset(W::Z[$z]) ? 'y' : 'n';
+$r[] = isset(W::Z[$n]) ? 'y' : 'n';
+$r[] = isset(W::Z['missing']) ? 'y' : 'n';
+echo implode('', $r);
+"#,
+    );
+    assert_eq!(out, "yyyyynn");
+}
+
 /// Verifies a list, a string and a `mixed` receiver behave the same way through a call result.
 ///
 /// Each lowers to a different producer (`ArrayGet`, `StrCharAt`, a runtime read), and every one
