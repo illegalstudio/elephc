@@ -74,9 +74,9 @@ pub enum DataWord {
 
 /// A section's interned contents, shared read-only by the shards of a parallel pass.
 pub struct DataBase {
-    strings: FastMap<Vec<u8>, String>,
+    strings: FastMap<std::sync::Arc<[u8]>, String>,
     floats: FastMap<u64, String>,
-    words: FastMap<Vec<DataWord>, String>,
+    words: FastMap<std::sync::Arc<[DataWord]>, String>,
 }
 
 /// Labels already in a section, by kind, for `DataSection::merge_indexed`.
@@ -193,9 +193,9 @@ pub struct DataSectionCheckpoint {
 }
 
 pub struct DataSection {
-    entries: Vec<(String, Vec<u8>)>,
+    entries: Vec<(String, std::sync::Arc<[u8]>)>,
     float_entries: Vec<(String, u64)>,
-    word_entries: Vec<(String, Vec<DataWord>)>,
+    word_entries: Vec<(String, std::sync::Arc<[DataWord]>)>,
     comm_entries: Vec<(String, usize)>,
     private_identities: Vec<String>,
     counter: usize,
@@ -208,9 +208,9 @@ pub struct DataSection {
     content_labels: bool,
     /// The main section's contents as they stood when a parallel pass began; see `DataBase`.
     base: Option<std::sync::Arc<DataBase>>,
-    dedup: FastMap<Vec<u8>, String>,
+    dedup: FastMap<std::sync::Arc<[u8]>, String>,
     float_dedup: FastMap<u64, String>,
-    word_dedup: FastMap<Vec<DataWord>, String>,
+    word_dedup: FastMap<std::sync::Arc<[DataWord]>, String>,
     comm_dedup: FastMap<String, String>,
     static_locals: Vec<StaticLocalRecord>,
     static_local_dedup: FastMap<String, usize>,
@@ -327,8 +327,8 @@ impl DataSection {
     pub fn rollback_to(&mut self, checkpoint: DataSectionCheckpoint) {
         for (label, bytes) in self.entries.drain(checkpoint.entries.min(self.entries.len())..) {
             // A named symbol was never interned by bytes, so this is a no-op for those.
-            if self.dedup.get(&bytes).is_some_and(|existing| existing == &label) {
-                self.dedup.remove(&bytes);
+            if self.dedup.get(&*bytes).is_some_and(|existing| existing == &label) {
+                self.dedup.remove(&*bytes);
             }
         }
         for (_, bits) in self
@@ -341,7 +341,7 @@ impl DataSection {
             .word_entries
             .drain(checkpoint.word_entries.min(self.word_entries.len())..)
         {
-            self.word_dedup.remove(&words);
+            self.word_dedup.remove(&*words);
         }
         for (label, _) in self
             .comm_entries
@@ -540,7 +540,8 @@ impl DataSection {
             self.counter += 1;
             label
         };
-        let owned = bytes.to_vec();
+        // One allocation shared by the entry and its dedup key (they used to be two copies).
+        let owned: std::sync::Arc<[u8]> = std::sync::Arc::from(bytes);
         self.dedup.insert(owned.clone(), label.clone());
         self.entries.push((label.clone(), owned));
         (label, bytes.len())
@@ -553,7 +554,7 @@ impl DataSection {
         if self.entries.iter().any(|(label, _)| label == &name) {
             return;
         }
-        self.entries.push((name, bytes.to_vec()));
+        self.entries.push((name, std::sync::Arc::from(bytes)));
     }
 
     /// Reserves aligned, zero-initialized module-private storage for a runtime identity.
@@ -572,7 +573,7 @@ impl DataSection {
         if self.word_entries.iter().any(|(label, _)| label == name) {
             return;
         }
-        self.word_entries.push((name.to_string(), words));
+        self.word_entries.push((name.to_string(), words.into()));
     }
 
     /// Looks up `label` in the common-symbol deduplication map; if found, returns the existing label.
@@ -606,10 +607,10 @@ impl DataSection {
 
     /// Adds words to the current runtime or metadata collection.
     pub fn add_words(&mut self, words: Vec<DataWord>) -> String {
-        if let Some(label) = self.word_dedup.get(&words) {
+        if let Some(label) = self.word_dedup.get(words.as_slice()) {
             return label.clone();
         }
-        if let Some(label) = self.base.as_ref().and_then(|base| base.words.get(&words)) {
+        if let Some(label) = self.base.as_ref().and_then(|base| base.words.get(words.as_slice())) {
             return label.clone();
         }
         let label = if self.content_labels {
@@ -619,6 +620,8 @@ impl DataSection {
             self.counter += 1;
             label
         };
+        // One allocation shared by the table and its dedup key.
+        let words: std::sync::Arc<[DataWord]> = words.into();
         self.word_dedup.insert(words.clone(), label.clone());
         self.word_entries.push((label.clone(), words));
         label
@@ -654,7 +657,7 @@ impl DataSection {
         for (label, bytes) in &self.entries {
             let _ = write!(out, "{}:\n", label);
             out.push_str("    .ascii \"");
-            for &b in bytes {
+            for &b in bytes.iter() {
                 match b {
                     b'\n' => out.push_str("\\n"),
                     b'\t' => out.push_str("\\t"),
@@ -828,6 +831,23 @@ mod tests {
         assert_eq!(data.add_float(2.5), "_float_1");
     }
 
+    /// A counter, not a size: an interned string and an interned word table are each ONE
+    /// allocation shared by the entry and its dedup key (two owners), where they used to be two
+    /// copies of the payload.
+    #[test]
+    fn interned_payloads_are_shared_between_entry_and_dedup_key() {
+        let mut data = DataSection::new();
+        let (label, _) = data.add_string(b"shared payload");
+        let (_, payload) = data.entries.iter().find(|(entry, _)| *entry == label).unwrap();
+        assert_eq!(std::sync::Arc::strong_count(payload), 2, "entry + dedup key");
+        let table = data.add_words(vec![DataWord::U64(1), DataWord::Symbol("_x".to_string())]);
+        let (_, words) = data.word_entries.iter().find(|(entry, _)| *entry == table).unwrap();
+        assert_eq!(std::sync::Arc::strong_count(words), 2, "entry + dedup key");
+        // A repeat finds the existing label and allocates nothing.
+        assert_eq!(data.add_string(b"shared payload").0, label);
+        assert_eq!(data.entries.len(), 1);
+    }
+
     /// Verifies merge keeps one copy of what two shards both interned, and collapses everything
     /// named by the caller.
     #[test]
@@ -856,7 +876,7 @@ mod tests {
         let mut first = DataSection::for_shard(0, None);
         let mut second = DataSection::for_shard(1, None);
         let (label, _) = first.add_string(b"one content");
-        second.entries.push((label, b"another content".to_vec()));
+        second.entries.push((label, std::sync::Arc::from(&b"another content"[..])));
         first.merge(second);
     }
 }
