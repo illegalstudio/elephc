@@ -341,27 +341,18 @@ pub(super) fn module_uses_backtrace(module: &Module) -> bool {
 
 /// Returns whether any emitted body calls `getTrace()` or `getTraceAsString()`.
 fn module_reads_a_throwable_trace(module: &Module) -> bool {
-    module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .chain(module.fiber_wrappers.iter())
-        .chain(module.callback_wrappers.iter())
-        .chain(module.extern_callback_trampolines.iter())
-        .chain(module.runtime_callable_invokers.iter())
-        .flat_map(|function| function.instructions.iter())
-        .any(|inst| reads_a_throwable_trace(module, inst))
+    module.reads_throwable_trace_fact(|| {
+        module
+            .scan_bodies("reads_a_throwable_trace")
+            .flat_map(|function| function.instructions.iter())
+            .any(|inst| reads_a_throwable_trace(module, inst))
+    })
 }
 
 /// Returns whether the module can raise an exception itself through a `throw` statement.
 fn module_throws(module: &Module) -> bool {
-    module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .any(|function| {
+    module.throws_fact(|| {
+        module.scan_user_bodies("module_throws").any(|function| {
             function
                 .blocks
                 .iter()
@@ -373,6 +364,7 @@ fn module_throws(module: &Module) -> bool {
                     )
                 })
         })
+    })
 }
 
 /// Returns whether `inst` calls `getTrace()` or `getTraceAsString()` on any receiver.
@@ -412,32 +404,27 @@ fn module_uses_gc_timing(module: &Module) -> bool {
     if module.required_runtime_features.eval_bridge {
         return true;
     }
-    module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .chain(module.fiber_wrappers.iter())
-        .chain(module.callback_wrappers.iter())
-        .chain(module.extern_callback_trampolines.iter())
-        .chain(module.runtime_callable_invokers.iter())
-        .flat_map(|function| function.instructions.iter())
-        .any(|inst| {
-            inst.op == Op::GcControl
-                && matches!(
-                    inst.immediate,
-                    Some(Immediate::I64(selector))
-                        if matches!(
-                            GcControlOp::from_i64(selector),
-                            Some(
-                                GcControlOp::ApplicationTime
-                                    | GcControlOp::CollectorTime
-                                    | GcControlOp::DestructorTime
-                                    | GcControlOp::FreeTime
+    module.gc_timing_fact(|| {
+        module
+            .scan_bodies("module_uses_gc_timing")
+            .flat_map(|function| function.instructions.iter())
+            .any(|inst| {
+                inst.op == Op::GcControl
+                    && matches!(
+                        inst.immediate,
+                        Some(Immediate::I64(selector))
+                            if matches!(
+                                GcControlOp::from_i64(selector),
+                                Some(
+                                    GcControlOp::ApplicationTime
+                                        | GcControlOp::CollectorTime
+                                        | GcControlOp::DestructorTime
+                                        | GcControlOp::FreeTime
+                                )
                             )
-                        )
-                )
-        })
+                    )
+            })
+    })
 }
 
 /// Returns whether process shutdown can own an OS resource that needs explicit release.
@@ -454,27 +441,25 @@ fn module_uses_resource_inventory_cleanup(module: &Module) -> bool {
 
 /// Whether any body of the module calls a runtime function `matches` selects.
 pub(super) fn module_calls_runtime_fn(module: &Module, matches: impl Fn(&RuntimeFnId) -> bool) -> bool {
+    // One scan answers every question: the set of runtime functions the bodies call is cached,
+    // and `matches` runs over that set instead of over every instruction of the module.
     module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .chain(module.fiber_wrappers.iter())
-        .chain(module.callback_wrappers.iter())
-        .chain(module.extern_callback_trampolines.iter())
-        .chain(module.runtime_callable_invokers.iter())
-        .flat_map(|function| function.instructions.iter())
-        .any(|inst| {
-            let id = match inst.immediate {
-                Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(id)))
-                | Some(Immediate::RuntimeCall(RuntimeCallTarget::ProfiledFunction {
-                    target: id,
-                    ..
-                })) => id,
-                _ => return false,
-            };
-            matches(&id)
+        .runtime_fns_called_fact(|| {
+            module
+                .scan_bodies("module_calls_runtime_fn")
+                .flat_map(|function| function.instructions.iter())
+                .filter_map(|inst| match inst.immediate {
+                    Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(id)))
+                    | Some(Immediate::RuntimeCall(RuntimeCallTarget::ProfiledFunction {
+                        target: id,
+                        ..
+                    })) => Some(id),
+                    _ => None,
+                })
+                .collect()
         })
+        .iter()
+        .any(|id| matches(id))
 }
 
 /// Saves the callee-saved registers required by this frame into their reserved

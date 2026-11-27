@@ -40,3 +40,41 @@ fn a_function_name_is_matched_exactly() {
     let module = module_with(&["_ctor_thunk_1"]);
     assert!(!module.has_function_named("_CTOR_THUNK_1"));
 }
+
+/// Codegen asks "does any body call runtime function X" for several X, per frame and per body:
+/// the scan of every instruction runs once and each question reads the cached set.
+#[test]
+fn runtime_function_questions_scan_the_bodies_once() {
+    let module = module_with(&["a", "b"]);
+    let before = FACT_BUILDS.with(std::cell::Cell::get);
+    for _ in 0..100 {
+        let called = module.runtime_fns_called_fact(|| {
+            module
+                .scan_bodies("test")
+                .flat_map(|function| function.instructions.iter())
+                .filter_map(|_| None)
+                .collect()
+        });
+        assert!(called.is_empty());
+    }
+    assert_eq!(FACT_BUILDS.with(std::cell::Cell::get) - before, 1);
+}
+
+/// Once codegen starts releasing bodies, a whole-module scan must fail loudly instead of
+/// answering from a partial module.
+#[test]
+#[should_panic(expected = "after codegen released them")]
+fn a_scan_after_bodies_are_released_is_refused() {
+    let module = module_with(&["a"]);
+    module.mark_bodies_stripped();
+    let _ = module.scan_bodies("late scan").count();
+}
+
+/// The same refusal on the narrower door (functions, methods and closures only).
+#[test]
+#[should_panic(expected = "after codegen released them")]
+fn a_user_body_scan_after_bodies_are_released_is_refused() {
+    let module = module_with(&["a"]);
+    module.mark_bodies_stripped();
+    let _ = module.scan_user_bodies("late scan").count();
+}

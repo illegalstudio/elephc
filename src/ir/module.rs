@@ -328,6 +328,20 @@ pub struct Module {
         std::sync::OnceLock<((usize, usize), crate::codegen::reflection::AttributeFactoryIds)>,
     /// Whole-module answers codegen asked per call site; see [`Module::cached_fact`].
     fact_cache: FactCache,
+    /// Raised once code generation starts releasing function bodies: from then on a whole-module
+    /// scan of the bodies would read a partial module, so [`Module::scan_bodies`] refuses it.
+    bodies_stripped: StrippedFlag,
+}
+
+/// A clonable "bodies were released" switch (an `AtomicBool` is not `Clone`).
+#[derive(Debug, Default)]
+struct StrippedFlag(std::sync::atomic::AtomicBool);
+
+impl Clone for StrippedFlag {
+    /// A copy starts in the state of the module it was copied from.
+    fn clone(&self) -> Self {
+        Self(std::sync::atomic::AtomicBool::new(self.0.load(std::sync::atomic::Ordering::Relaxed)))
+    }
 }
 
 /// Module-wide facts codegen derives from the whole program and used to recompute per call site
@@ -359,6 +373,11 @@ struct FactCache {
         FactCell<crate::fast_hash::FastMap<crate::span::Span, Vec<usize>>>,
     backtrace_frames: FactCell<bool>,
     materialized_backtrace: FactCell<bool>,
+    /// Every runtime function some body calls (see [`Module::runtime_fns_called`]).
+    runtime_fns_called: FactCell<crate::fast_hash::FastSet<crate::ir::RuntimeFnId>>,
+    reads_throwable_trace: FactCell<bool>,
+    throws: FactCell<bool>,
+    gc_timing: FactCell<bool>,
 }
 
 /// Folded name -> the first name, in iteration order, that folds to it.
@@ -546,6 +565,7 @@ impl Module {
             class_method_lookup: ClassMethodIndex::default(),
             attribute_factory_ids: std::sync::OnceLock::new(),
             fact_cache: FactCache::default(),
+            bodies_stripped: StrippedFlag::default(),
         }
     }
 
@@ -735,6 +755,65 @@ impl Module {
     /// `frame::module_materializes_backtrace`), asked per Throwable construction site.
     pub(crate) fn materialized_backtrace(&self, build: impl Fn() -> bool) -> bool {
         *self.cached_fact(&self.fact_cache.materialized_backtrace, build)
+    }
+
+    /// Whether any body throws or reads a Throwable's trace, per scanner (codegen's `frame`).
+    pub(crate) fn throws_fact(&self, build: impl Fn() -> bool) -> bool {
+        *self.cached_fact(&self.fact_cache.throws, build)
+    }
+
+    /// Whether any body calls `getTrace()` / `getTraceAsString()` (codegen's `frame`).
+    pub(crate) fn reads_throwable_trace_fact(&self, build: impl Fn() -> bool) -> bool {
+        *self.cached_fact(&self.fact_cache.reads_throwable_trace, build)
+    }
+
+    /// Whether any body reads GC timing metrics (codegen's `frame`).
+    pub(crate) fn gc_timing_fact(&self, build: impl Fn() -> bool) -> bool {
+        *self.cached_fact(&self.fact_cache.gc_timing, build)
+    }
+
+    /// Every runtime function some body calls, built once by `build` (a scan of every body).
+    ///
+    /// Codegen asks "does any body call runtime function X" for several different X, once per
+    /// emitted body or per frame; each question used to scan every instruction of the module.
+    pub(crate) fn runtime_fns_called_fact(
+        &self,
+        build: impl Fn() -> crate::fast_hash::FastSet<crate::ir::RuntimeFnId>,
+    ) -> std::sync::Arc<crate::fast_hash::FastSet<crate::ir::RuntimeFnId>> {
+        self.cached_fact(&self.fact_cache.runtime_fns_called, build)
+    }
+
+    /// Declares that code generation has started releasing function bodies.
+    ///
+    /// Every whole-module answer a scan of the bodies would give must already be cached; after
+    /// this, [`Self::scan_bodies`] refuses to hand the bodies out.
+    pub(crate) fn mark_bodies_stripped(&self) {
+        self.bodies_stripped.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Every function-like body, for a whole-module scan named `what`.
+    ///
+    /// The one door scans go through, so a scan that runs after bodies were released is a loud
+    /// failure (in release builds too), never a silently empty answer.
+    pub(crate) fn scan_bodies(&self, what: &str) -> impl Iterator<Item = &Function> + '_ {
+        assert!(
+            !self.bodies_stripped.0.load(std::sync::atomic::Ordering::Relaxed),
+            "whole-module scan `{what}` read EIR bodies after codegen released them: its answer must be cached before the first body is released"
+        );
+        self.function_bodies()
+    }
+
+    /// The functions, methods and closures only (no generated wrappers), for a whole-module scan
+    /// named `what`; same refusal as [`Self::scan_bodies`].
+    pub(crate) fn scan_user_bodies(&self, what: &str) -> impl Iterator<Item = &Function> + '_ {
+        assert!(
+            !self.bodies_stripped.0.load(std::sync::atomic::Ordering::Relaxed),
+            "whole-module scan `{what}` read EIR bodies after codegen released them: its answer must be cached before the first body is released"
+        );
+        self.functions
+            .iter()
+            .chain(self.class_methods.iter())
+            .chain(self.closures.iter())
     }
 
     /// Whether any interface's visibility is selected by a request-time activation event.
