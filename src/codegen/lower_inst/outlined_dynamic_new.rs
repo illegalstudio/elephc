@@ -47,6 +47,11 @@ pub(in crate::codegen::lower_inst) const CTOR_PREFIX: &str = "dyn_new_ctor";
 /// Fewest helper-held candidate arms worth a shared helper.
 pub(in crate::codegen::lower_inst) const MIN_CTOR_ARMS: usize = 3;
 
+/// Entry-symbol fragment of the constructor helper of the runtime-argument-container form
+/// (`new $class(...$args)`): it takes the container itself, so its signature has no arity and it is
+/// not one of the per-arity constructor helpers.
+pub(in crate::codegen::lower_inst) const ARGS_PREFIX: &str = "dyn_new_args";
+
 /// Most operands (class name included) an outlined site passes.
 const MAX_OPERANDS: usize = 9;
 
@@ -58,7 +63,7 @@ fn outlining_disabled() -> bool {
 /// Returns whether the body being lowered IS a shared dynamic-new helper.
 pub(in crate::codegen::lower_inst) fn inside_dynamic_new_helper(ctx: &FunctionContext<'_>) -> bool {
     ctx.function.flags.is_synthetic
-        && [NOCTOR_PREFIX, CTOR_PREFIX]
+        && [NOCTOR_PREFIX, CTOR_PREFIX, ARGS_PREFIX]
             .iter()
             .any(|prefix| ctx.function.name.contains(&format!("_{}_", prefix)))
 }
@@ -68,7 +73,9 @@ pub(in crate::codegen::lower_inst) fn inside_dynamic_new_ctor_helper(
     ctx: &FunctionContext<'_>,
 ) -> bool {
     ctx.function.flags.is_synthetic
-        && ctx.function.name.contains(&format!("_{}_", CTOR_PREFIX))
+        && [CTOR_PREFIX, ARGS_PREFIX]
+            .iter()
+            .any(|prefix| ctx.function.name.contains(&format!("_{}_", prefix)))
 }
 
 /// Publishes this site's source file and line for a Throwable the constructor helper builds
@@ -170,7 +177,10 @@ pub(in crate::codegen::lower_inst) fn emit_outlined_dynamic_new_call(
     for (ir_type, php_type) in &operands {
         key.push_str(&format!(":{:?}/{:?}", ir_type, php_type));
     }
-    let label = ctx.keyed_global_label(&key, prefix);
+    // The container form is a different family of helper: no arity, one per module.
+    let container_form = prefix == CTOR_PREFIX
+        && matches!(inst.immediate, Some(Immediate::Bool(true)) | Some(Immediate::I64(_)));
+    let label = ctx.keyed_global_label(&key, if container_form { ARGS_PREFIX } else { prefix });
     ctx.shared.request_dynamic_prop_helper(
         &key,
         &label,

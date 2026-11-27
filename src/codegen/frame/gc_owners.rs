@@ -15,6 +15,22 @@
 
 use super::*;
 
+/// Whether this frame has any owner for the saved-frame walk to visit.
+///
+/// A frame with no graph owner (a shared helper that only borrows its boxed arguments) publishes no
+/// visitor at all: the walker treats a null visitor as "nothing to visit", and the stub it would
+/// otherwise get is a tail call over an empty table. The answer is taken once, at the first request
+/// (the activation record is published in the prologue, the visitor is emitted at the end), so the
+/// reference and the definition can never disagree.
+pub(super) fn publishes_visitor(ctx: &mut FunctionContext<'_>) -> bool {
+    if let Some(decided) = ctx.gc_owner_visitor {
+        return decided;
+    }
+    let decided = !eval_scope_locals(ctx).is_empty() || owner_table(ctx)[0] > 0;
+    ctx.gc_owner_visitor = Some(decided);
+    decided
+}
+
 /// Enumerates current graph owners while borrowing the original function's frame pointer.
 pub(super) fn emit(ctx: &mut FunctionContext<'_>, entry: &str) {
     // An eval scope is visited through the interpreter's own owner visitor, a foreign call with the

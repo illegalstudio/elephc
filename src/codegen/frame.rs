@@ -852,6 +852,7 @@ fn emit_exception_activation_push(ctx: &mut FunctionContext<'_>, entry_label: &s
     }
     if ctx.exception_cleanup_activation
         && (ctx.module.required_runtime_features.fiber || ctx.module.required_runtime_features.generator)
+        && gc_owners::publishes_visitor(ctx)
     {
         abi::emit_symbol_address(ctx.emitter, callback_reg, &format!("{entry_label}__gc_frame_owners"));
     } else {
@@ -898,7 +899,9 @@ pub(super) fn emit_exception_cleanup_callback(
     if !ctx.exception_cleanup_activation {
         return;
     }
-    if ctx.module.required_runtime_features.fiber || ctx.module.required_runtime_features.generator {
+    if (ctx.module.required_runtime_features.fiber || ctx.module.required_runtime_features.generator)
+        && gc_owners::publishes_visitor(ctx)
+    {
         gc_owners::emit(ctx, entry_label);
     }
     let callback = format!("{entry_label}__cdylib_exception_cleanup");

@@ -179,6 +179,8 @@ pub(crate) struct FunctionContext<'a> {
     /// First synthetic include-frame record slot; `None` when traces are unobservable.
     pub(super) include_frame_base: Option<usize>,
     pub(super) exception_cleanup_activation: bool,
+    /// Whether this frame publishes a saved-frame owner visitor; decided once, at the first request.
+    pub(super) gc_owner_visitor: Option<bool>,
     /// Exceptional callbacks accumulate destructor throws instead of abandoning sibling cleanup.
     pub(super) unwinding_cleanup: bool,
     pub(super) backtrace_activation: bool,
@@ -361,6 +363,7 @@ impl<'a> FunctionContext<'a> {
             exception_activation_offset: layout.exception_activation_offset,
             include_frame_base: layout.include_frame_base,
             exception_cleanup_activation: layout.exception_cleanup_activation,
+            gc_owner_visitor: None,
             unwinding_cleanup: false,
             backtrace_activation: layout.backtrace_activation,
             backtrace_frame_reader: None,
