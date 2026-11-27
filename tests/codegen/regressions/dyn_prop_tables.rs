@@ -1857,3 +1857,59 @@ foreach (['Abs', 'En', 'Plain'] as $c) {
         "Cannot instantiate abstract class Abs\nCannot instantiate enum En\nobject(Plain)#1 (0) {\n}\n"
     );
 }
+
+/// `classes` subclasses of one base that only inherit its typed property, written through a typed
+/// receiver and a runtime name.
+fn typed_receiver_hierarchy_program(classes: usize) -> String {
+    let mut source = String::from(
+        "<?php\nabstract class TrBase { public int $shared = 0; protected int $bag = 1;\n  public function typedSet(TrBase $o, string $k, int $v): void { $o->$k = $v; } }\n",
+    );
+    for index in 0..classes {
+        source.push_str(&format!("class TrK{index} extends TrBase {{}}\n"));
+    }
+    for index in 0..classes {
+        source.push_str(&format!("$o = new TrK{index}; $o->typedSet($o, 'shared', {index});\n"));
+    }
+    source
+}
+
+/// A runtime-name write through a receiver typed as a base class reaches the inherited slots of
+/// its subclasses through one range probe and one body per slot, so the method does not grow with
+/// the number of subclasses, and php's TypeError names the class that declares the property.
+#[test]
+fn test_typed_receiver_runtime_name_writes_do_not_grow_with_inheriting_classes() {
+    for target in ["macos-aarch64", "linux-x86_64"] {
+        let small = emit_asm_with_env("elephc_trsmall", &typed_receiver_hierarchy_program(20), target, &[]);
+        let large = emit_asm_with_env("elephc_trlarge", &typed_receiver_hierarchy_program(80), target, &[]);
+        let before = instructions_in_functions(&small, "_method_TrBase_typedset");
+        let after = instructions_in_functions(&large, "_method_TrBase_typedset");
+        assert!(before > 0, "{target}: no TrBase::typedSet in the 20-class program");
+        assert!(
+            after <= before + 20,
+            "{target}: the typed-receiver write ladder grew with inheriting classes ({before} -> {after})"
+        );
+    }
+}
+
+/// The TypeError of a typed property written through a runtime name names the DECLARING class
+/// whatever the receiver's class is, and the shared body of an inherited slot keeps that.
+#[test]
+fn test_typed_receiver_runtime_name_write_errors_name_the_declaring_class() {
+    let out = compile_and_run(
+        r####"<?php
+class TdBase { public int $i = 0; public function set(TdBase $o, string $k, mixed $v): void { $o->$k = $v; } }
+class TdMid extends TdBase {}
+class TdLeaf extends TdMid {}
+class TdOwn extends TdBase { public int $i = 5; }
+foreach ([new TdBase, new TdMid, new TdLeaf, new TdOwn] as $o) {
+    try { $o->set($o, 'i', 'x'); } catch (TypeError $e) { echo get_class($o), ": ", $e->getMessage(), "\n"; }
+    $o->set($o, 'i', 9);
+    echo $o->i, "\n";
+}
+"####,
+    );
+    assert_eq!(
+        out,
+        "TdBase: Cannot assign string to property TdBase::$i of type int\n9\nTdMid: Cannot assign string to property TdBase::$i of type int\n9\nTdLeaf: Cannot assign string to property TdBase::$i of type int\n9\nTdOwn: Cannot assign string to property TdOwn::$i of type int\n9\n"
+    );
+}

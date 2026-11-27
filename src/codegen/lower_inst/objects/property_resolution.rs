@@ -615,6 +615,35 @@ pub(super) fn emit_property_runtime_dispatch(
     label_prefix: &str,
     cleanup: DispatchStackCleanup,
     mut emit_class_id_probe: impl FnMut(&mut FunctionContext<'_>, u64, &str),
+    emit_action: impl FnMut(&mut FunctionContext<'_>, &PropertyRuntimeArm) -> Result<()>,
+) -> Result<()> {
+    // One probe per class id, in id order: the shape every caller had before runs existed.
+    emit_property_runtime_dispatch_runs(
+        ctx,
+        plan,
+        label_prefix,
+        cleanup,
+        |ctx, first, last, label| {
+            for class_id in first..=last {
+                emit_class_id_probe(ctx, class_id, label);
+            }
+        },
+        emit_action,
+    )
+}
+
+/// [`emit_property_runtime_dispatch`] with the class-id probes merged into runs.
+///
+/// Classes that share one body and have consecutive ids are matched by ONE range probe
+/// (`first..=last`, a subtract and an unsigned compare), so a base class with N subclasses
+/// inheriting a name costs one probe for the name instead of N. `emit_run_probe` receives
+/// `first == last` for a lone class.
+pub(super) fn emit_property_runtime_dispatch_runs(
+    ctx: &mut FunctionContext<'_>,
+    plan: &PropertyRuntimePlan,
+    label_prefix: &str,
+    cleanup: DispatchStackCleanup,
+    mut emit_run_probe: impl FnMut(&mut FunctionContext<'_>, u64, u64, &str),
     mut emit_action: impl FnMut(&mut FunctionContext<'_>, &PropertyRuntimeArm) -> Result<()>,
 ) -> Result<()> {
     if let Some(arm) = plan.fixed_arm() {
@@ -643,10 +672,18 @@ pub(super) fn emit_property_runtime_dispatch(
         labels[index] = labels[*owner].clone();
     }
     let done_label = ctx.next_label(&format!("{}_done", label_prefix));
+    let mut runs: Vec<(u64, u64, &str)> = Vec::new();
     for (arm, label) in dispatched.iter().zip(labels.iter()) {
-        if let Some(class_id) = arm.class_id {
-            emit_class_id_probe(ctx, class_id, label);
+        let Some(class_id) = arm.class_id else { continue };
+        match runs.last_mut() {
+            Some((_, last, run_label)) if *last + 1 == class_id && *run_label == label.as_str() => {
+                *last = class_id;
+            }
+            _ => runs.push((class_id, class_id, label.as_str())),
         }
+    }
+    for (first, last, label) in runs {
+        emit_run_probe(ctx, first, last, label);
     }
     // No probe matched, so the receiver is the static class itself or a subclass the module never
     // enumerated, which the `Fixed` proof above is exactly about.

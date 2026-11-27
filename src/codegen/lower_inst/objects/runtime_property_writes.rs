@@ -753,12 +753,13 @@ fn emit_runtime_name_stacked_write_arm(
         write_kind,
         inst,
     )?);
-    emit_property_runtime_dispatch(
+    let plan = share_slot_arms_by_declaring_class(ctx, plan);
+    emit_property_runtime_dispatch_runs(
         ctx,
         &plan,
         &format!("dyn_prop_set_{}", label_fragment(property)),
         DispatchStackCleanup(32),
-        |ctx, class_id, label| emit_branch_if_stacked_object_class_matches(ctx, class_id, 16, label),
+        |ctx, first, last, label| emit_branch_if_stacked_object_class_in_run(ctx, first, last, 16, label),
         |ctx, arm| match &arm.action {
             // This runtime class declares the name, so php stores into its own slot.
             PropertyRuntimeAction::Slot(slot) => {
@@ -835,6 +836,37 @@ fn emit_runtime_name_stacked_write_arm(
             )),
         },
     )
+}
+
+/// Rewrites the plain slot arms of a runtime-name write plan to name the DECLARING class.
+///
+/// php words a typed-property or readonly error with the class that declares the property
+/// (`Mid::$a` for a `Leaf` receiver), never the receiver's class, so the class name an arm's slot
+/// carries only matters for that text. Giving every subclass inheriting the property the same name
+/// makes their slots identical, which lets `shared_arm_owners` emit ONE body for all of them and
+/// lets their consecutive class ids collapse into one range probe: the ladder's size then follows
+/// the number of distinct slots, not the number of classes. A property with an abstract-setter
+/// contract keeps its own class, because that contract is looked up by it.
+fn share_slot_arms_by_declaring_class(ctx: &FunctionContext<'_>, plan: PropertyRuntimePlan) -> PropertyRuntimePlan {
+    let rewrite = |mut arm: PropertyRuntimeArm| {
+        if let PropertyRuntimeAction::Slot(slot) = &mut arm.action {
+            let keeps_own_class = ctx
+                .module
+                .class_infos
+                .get(&slot.class_name)
+                .is_none_or(|info| info.retained_abstract_setter(&slot.property).is_some());
+            if !keeps_own_class {
+                slot.class_name = message_class_for_slot(ctx, slot);
+            }
+        }
+        arm
+    };
+    match plan {
+        PropertyRuntimePlan::Fixed(arm) => PropertyRuntimePlan::Fixed(rewrite(arm)),
+        PropertyRuntimePlan::ByClassId(arms) => {
+            PropertyRuntimePlan::ByClassId(arms.into_iter().map(rewrite).collect())
+        }
+    }
 }
 
 /// Collects the declared slots named `property` that can accept this value, by class id.
