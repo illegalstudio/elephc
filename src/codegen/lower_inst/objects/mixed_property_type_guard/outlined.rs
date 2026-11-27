@@ -570,18 +570,19 @@ mod tests {
     use super::*;
 
     /// One helper per declared type: two properties of the same type share a key, and the key
-    /// separates every type the guard decides differently.
+    /// separates every type, and strictness, the guard decides differently.
     #[test]
     fn the_helper_key_is_the_declared_type_alone() {
-        assert_eq!(helper_key(&PhpType::Int), helper_key(&PhpType::Int));
-        assert_ne!(helper_key(&PhpType::Int), helper_key(&PhpType::Float));
+        assert_eq!(helper_key(&PhpType::Int, false), helper_key(&PhpType::Int, false));
+        assert_ne!(helper_key(&PhpType::Int, false), helper_key(&PhpType::Float, false));
+        assert_ne!(helper_key(&PhpType::Int, false), helper_key(&PhpType::Int, true));
         assert_ne!(
-            helper_key(&PhpType::Object("A".to_string())),
-            helper_key(&PhpType::Object("B".to_string()))
+            helper_key(&PhpType::Object("A".to_string()), false),
+            helper_key(&PhpType::Object("B".to_string()), false)
         );
         assert_ne!(
-            helper_key(&PhpType::Union(vec![PhpType::Int, PhpType::Str])),
-            helper_key(&PhpType::Union(vec![PhpType::Int, PhpType::Void]))
+            helper_key(&PhpType::Union(vec![PhpType::Int, PhpType::Str]), false),
+            helper_key(&PhpType::Union(vec![PhpType::Int, PhpType::Void]), false)
         );
     }
 }
