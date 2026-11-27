@@ -166,6 +166,43 @@ unset($std, $xml, $holder, $shared, $sub);
     assert_eq!(out.stdout, "{\"0\":1,\"2\":3}|{\"q\":2}|{\"p\":1,\"q\":2}|[\"y\"]|{\"1\":20,\"2\":30}|false");
 }
 
+/// `unset($erased[$i]['key'])` removes a key of an element of erased array storage like php.
+///
+/// The element is a storage place, so the removal could not work on a detached copy and raised
+/// "Unsupported unset(): erased array storage has no attached removal path". Symfony's
+/// `ErrorHandler::cleanTrace()` writes `unset($lightTrace[$i]['args'], $lightTrace[$i]['object'])`
+/// and every console command that reached it printed nothing. The element is read, shortened and
+/// written back, a missing path stays a no-op, and the caller's array keeps its other holders.
+/// Oracle: `php -n` prints `[{"file":"a"},{"file":"b"}]|[{"file":"a","args":[1],"object":2},{"file":"b","args":[3]}]|{"a":{"b":{"y":2}},"c":3}|{"a":{"b":{"x":1,"y":2}},"c":3}|{"z":1}`.
+#[test]
+fn test_simplexml_erased_element_unset_removes_the_key() {
+    if skip_without_xml_native("test_simplexml_erased_element_unset_removes_the_key") { return; }
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function stripTrace(mixed $trace): mixed {
+    for ($i = 0; isset($trace[$i]); ++$i) {
+        unset($trace[$i]['args'], $trace[$i]['object']);
+    }
+    return $trace;
+}
+function stripDeep(mixed $data, string $k): mixed {
+    unset($data['a']['b'][$k]);
+    unset($data['missing']['x']);
+    return $data;
+}
+$xml = new SimpleXMLElement('<r/>');
+$t = [['file' => 'a', 'args' => [1], 'object' => 2], ['file' => 'b', 'args' => [3]]];
+echo json_encode(stripTrace($t)), '|', json_encode($t), '|';
+$d = ['a' => ['b' => ['x' => 1, 'y' => 2]], 'c' => 3];
+echo json_encode(stripDeep($d, 'x')), '|', json_encode($d), '|';
+echo json_encode(stripDeep(['z' => 1], 'x'));
+unset($xml);
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    assert!(!out.stderr.contains("Warning:") && !out.stderr.contains("Notice:"), "{}", out.stderr);
+    assert_eq!(out.stdout, "[{\"file\":\"a\"},{\"file\":\"b\"}]|[{\"file\":\"a\",\"args\":[1],\"object\":2},{\"file\":\"b\",\"args\":[3]}]|{\"a\":{\"b\":{\"y\":2}},\"c\":3}|{\"a\":{\"b\":{\"x\":1,\"y\":2}},\"c\":3}|{\"z\":1}");
+}
+
 /// Nullable holders, runtime holder classes and typed dynamic XML names keep handle mutations.
 #[test]
 fn test_simplexml_opaque_unset_holders_bundle() {
