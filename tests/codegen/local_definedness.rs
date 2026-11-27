@@ -900,3 +900,67 @@ int(7)
 "####,
     );
 }
+
+/// A main-scope loop variable read after a post-loop branch join keeps working inside the loop.
+///
+/// The join widens the variable to a nullable scalar (`TaggedScalar`) slot, as the loop may run
+/// zero times. The `foreach` that binds it then loaded the slot's previous occupant typed as the
+/// narrower `int`, which narrows the still-null tag and threw "Value must be of type int, null
+/// given" on the first iteration. Expected output is php 8.5's (`php -n`).
+#[test]
+fn test_foreach_value_variable_survives_the_post_loop_join_widening() {
+    let out = compile_and_run(
+        r#"<?php
+foreach ([0, 11] as $item) { $q = $item + 1; echo $q, "\n"; }
+$z = (int) $argc;
+if ($z) { echo "T"; }
+echo "\n";
+"#,
+    );
+    assert_eq!(out, "1\n12\nT\n");
+}
+
+/// The same widening after a `while` loop whose body assigns a variable it reads back.
+#[test]
+fn test_while_body_variable_survives_the_post_loop_join_widening() {
+    let out = compile_and_run(
+        r#"<?php
+$n = 0;
+while ($n < 2) { $w = $n * 10; echo $w, "\n"; $n++; }
+$z = (int) $argc;
+echo $z ? "T" : "F";
+echo "\n";
+"#,
+    );
+    assert_eq!(out, "0\n10\nT\n");
+}
+
+/// The same widening for a by-reference `foreach` value variable.
+#[test]
+fn test_foreach_by_reference_variable_survives_the_post_loop_join_widening() {
+    let out = compile_and_run(
+        r#"<?php
+$xs = [3, 4];
+foreach ($xs as &$ref) { $ref = $ref + 1; echo $ref, "\n"; }
+unset($ref);
+$z = (int) $argc;
+if ($z) { echo implode(",", $xs), "|T"; }
+echo "\n";
+"#,
+    );
+    assert_eq!(out, "4\n5\n4,5|T\n");
+}
+
+/// The same widening for a `foreach` with a key and a value variable.
+#[test]
+fn test_foreach_key_value_variables_survive_the_post_loop_join_widening() {
+    let out = compile_and_run(
+        r#"<?php
+foreach (['a' => 1, 'b' => 2] as $k => $v) { echo $k, $v + 1, "\n"; }
+$z = (int) $argc;
+$w = $z ? "T" : "F";
+echo $w, "\n";
+"#,
+    );
+    assert_eq!(out, "a2\nb3\nT\n");
+}
