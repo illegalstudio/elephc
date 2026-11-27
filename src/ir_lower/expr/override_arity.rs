@@ -53,6 +53,15 @@ pub(super) fn lower_wider_override_dispatch(
     // parameters (or its variadic tail), which is exactly what lowering against it does.
     fixed_param_count(site_sig)?;
     let method_key = php_symbol_key(method);
+    // A constructor is not virtual in a compiler-built construction. The padding thunk of a
+    // dynamic `new` (`lower_dynamic_constructor_thunk`) calls `$this->__construct(...)` on an
+    // instance of the class that IMPLEMENTS the constructor, with a span no source node owns:
+    // routing that call to a descendant's wider constructor generated an arm for a class the
+    // thunk never constructs, which the backend refused (`method call to X::__construct with 2
+    // operands for 6 physical params`, 170 sites in the Demo console).
+    if method_key == "__construct" && !expr.span.identifies_a_node() {
+        return None;
+    }
     // A receiver typed by an interface that declares the method is dispatched through the
     // interface table, whose arguments codegen materializes from the INTERFACE's signature --
     // not from the implementors' shared signature this site was lowered against. That is the

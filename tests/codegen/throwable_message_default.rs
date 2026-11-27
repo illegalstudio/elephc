@@ -261,3 +261,42 @@ int(3)
 "####;
     assert_eq!(compile_and_run(source), expected);
 }
+
+/// A dynamic `new` over a family where a descendant declares a WIDER constructor still builds.
+///
+/// The padding thunk of `new $c(...)` calls `$this->__construct(...)` on the class that
+/// implements the constructor. That call went through the wider-override ladder, which added an
+/// arm for `MissingPathException` (`__construct(string $path, string $message = '', ...)`) to the
+/// thunk of its parent `DataException`, at every site arity: the arm for zero arguments called a
+/// constructor that requires one, and the backend refused it (`method call to
+/// MissingPathException::__construct with 1 operands for 5 physical ... params`). That refused
+/// 170 thunks of the Symfony Demo console. Covered here: omitted arguments on a Throwable, a
+/// Throwable with a required first parameter, a plain class with defaults, and a plain class
+/// whose descendant widens the constructor. Oracle: `php -n`.
+#[test]
+fn test_dynamic_new_with_omitted_arguments_over_a_wider_descendant_constructor() {
+    let source = r####"<?php
+class DataException extends \RuntimeException {}
+class MissingPathException extends DataException
+{
+    protected $path;
+    public function __construct(string $path, string $message = '', int $code = 0, ?Throwable $previous = null)
+    {
+        $this->path = $path;
+        parent::__construct($message, $code, $previous);
+    }
+    public function getPath(): string { return $this->path; }
+}
+class Plain { public function __construct(public array $a = [], public ?string $b = null) {} }
+class Wide extends Plain { public function __construct(array $a, ?string $b = null, public int $c = 3) { parent::__construct($a, $b); } }
+$names = $argc > 5 ? ['X'] : ['MissingPathException', 'DataException', 'Plain', 'Wide'];
+foreach ($names as $c) {
+    $o0 = $c === 'MissingPathException' || $c === 'Wide' ? new $c($c === 'Wide' ? [1] : 'p') : new $c();
+    echo $c, ':', $o0 instanceof Throwable ? $o0->getMessage() : json_encode(get_object_vars($o0)), "\n";
+    $o1 = new $c($c === 'Plain' || $c === 'Wide' ? [7] : 'm');
+    echo $c, ':', $o1 instanceof Throwable ? $o1->getMessage() : json_encode(get_object_vars($o1)), "\n";
+}
+"####;
+    let expected = "MissingPathException:\nMissingPathException:\nDataException:\nDataException:m\nPlain:{\"a\":[],\"b\":null}\nPlain:{\"a\":[7],\"b\":null}\nWide:{\"a\":[1],\"b\":null,\"c\":3}\nWide:{\"a\":[7],\"b\":null,\"c\":3}\n";
+    assert_eq!(compile_and_run(source), expected);
+}
