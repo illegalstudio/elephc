@@ -20,7 +20,7 @@
 //!   `zalloc`/`zfree` NULL so zlib uses its own allocator. The struct itself is
 //!   intentionally not freed on close — a small, documented v1 leak.
 
-use elephc_memoir::buffers::stream_state;
+use elephc_memoir::buffers::{stream_state, stream_tables};
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::fd_tables::{self, FdTable};

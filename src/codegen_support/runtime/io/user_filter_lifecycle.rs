@@ -143,6 +143,7 @@ fn emit_close_fd_guard(emitter: &mut Emitter) {
     let (arg, result, frame) = if arm { ("x0", "x0", "sp") } else { ("rdi", "rax", "rsp") };
     emitter.label_global("__rt_user_filter_close_fd");
     // -- ordinary descriptors need no exception guard when no filter object can run PHP --
+
     if arm {
         fd_tables::emit_fd_slot_address(emitter, FdTable::UserFilterInstances, "x0", "x9", "x10");
         emitter.instruction("ldp x11, x12, [x9]");                              // inspect both owners without consuming them
