@@ -632,24 +632,24 @@ fn declaring_classes_program(classes: usize) -> String {
 }
 
 /// A class that declares its own properties costs table rows and no instruction: the shared
-/// runtime-name write, read and removal helpers hold the same number of instructions for twenty
-/// and for eighty such classes, on both targets. The rows are data, so the helpers only carry the
+/// runtime-name write, read and removal helpers hold the same number of instructions for sixty
+/// and for a hundred and twenty such classes, on both targets. The rows are data, so the helpers only carry the
 /// table scans and one body per kind of slot; with the tables switched off the helpers grow per
 /// class, which shows the measure sees the ladders.
 #[test]
 fn test_runtime_name_helpers_do_not_grow_with_the_classes_that_declare_properties() {
     for target in ["macos-aarch64", "linux-x86_64"] {
-        let small = emit_asm_with_env("elephc_decl_small", &declaring_classes_program(20), target, &[]);
-        let large = emit_asm_with_env("elephc_decl_large", &declaring_classes_program(80), target, &[]);
+        let small = emit_asm_with_env("elephc_decl_small", &declaring_classes_program(60), target, &[]);
+        let large = emit_asm_with_env("elephc_decl_large", &declaring_classes_program(120), target, &[]);
         for prefix in ["_eir_shared_dyn_prop_set_", "_eir_shared_dyn_prop_get_", "_eir_shared_dyn_prop_unset_"] {
             let before = instructions_in_functions(&small, prefix);
             let after = instructions_in_functions(&large, prefix);
-            assert!(before > 0, "{target}: no {prefix} helper in the 20-class program");
+            assert!(before > 0, "{target}: no {prefix} helper in the 60-class program");
             assert_eq!(before, after, "{target}: {prefix} grew with the declaring classes ({before} -> {after})");
         }
         let off = emit_asm_with_env(
             "elephc_decl_off",
-            &declaring_classes_program(80),
+            &declaring_classes_program(120),
             target,
             &[("ELEPHC_NO_DYN_ROWS", "1")],
         );

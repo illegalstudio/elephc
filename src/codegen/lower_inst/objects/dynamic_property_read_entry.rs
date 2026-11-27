@@ -442,6 +442,17 @@ pub(super) fn shared_hash_arm_owners(arms: &[MixedClassHashArm]) -> Vec<usize> {
         .collect()
 }
 
+/// The smallest number of read arms that is worth a table.
+///
+/// Reads are the hot path and a read through the table costs a name hash, a binary search over
+/// `classes x names` rows and a kind dispatch, which is more than the class search and the one or
+/// two name probes of a short inline ladder (measured: a five-class program read 4.5 % more
+/// instructions per `$o->$name` through the table). The table only pays for itself in code size
+/// once the ladder is long, so a program with fewer arms than this keeps the inline ladder and its
+/// reads cost what they always did. Writes and removals have no such floor: their rows replace
+/// probes that run one after the other, and measured faster than the inline ladders.
+const GET_MIN_ROW_ARMS: usize = 256;
+
 /// What one kind of a read table does once a row matched.
 enum GetRowBody {
     /// Read a plain declared slot of this shape at the row's offset.
@@ -491,7 +502,7 @@ pub(super) fn plan_get_rows(
         return Ok(None);
     }
     enum Class {
-        Slot(PropertySlot, String),
+        Slot(PropertySlot, Option<String>),
         Refuse(&'static str),
         ScopeDynamic { hash_offset: Option<usize>, warn: bool },
         Hash(usize),
@@ -501,8 +512,7 @@ pub(super) fn plan_get_rows(
         let slot = &candidate.candidate.slot;
         classes.push(match &candidate.kind {
             MixedPropertyReadKind::Slot => {
-                if !slot.is_declared
-                    || slot.is_packed
+                if slot.is_packed
                     || slot.is_reference
                     || slot.width.is_some()
                     || slot.reference_declaration.is_some()
@@ -513,9 +523,12 @@ pub(super) fn plan_get_rows(
                 } else {
                     let mut shared = slot.clone();
                     shared.class_name = super::runtime_property_writes::message_class_for_slot(ctx, &shared);
-                    match super::typed_property_guards::uninitialized_property_record(ctx, &shared) {
-                        Some(record) => Some(Class::Slot(shared, record)),
-                        None => None,
+                    if shared.is_declared {
+                        super::typed_property_guards::uninitialized_property_record(ctx, &shared)
+                            .map(|record| Class::Slot(shared, Some(record)))
+                    } else {
+                        // An untyped slot warns `Undefined property` from the run time instead.
+                        Some(Class::Slot(shared, None))
                     }
                 }
             }
@@ -532,7 +545,7 @@ pub(super) fn plan_get_rows(
             _ => None,
         });
     }
-    if classes.iter().filter(|class| class.is_some()).count() < MIN_ROW_ARMS {
+    if classes.iter().filter(|class| class.is_some()).count() < GET_MIN_ROW_ARMS {
         return Ok(None);
     }
     let rowed = classes.iter().map(Option::is_some).collect::<Vec<_>>();
@@ -552,7 +565,9 @@ pub(super) fn plan_get_rows(
     let mut rows = Vec::with_capacity(entries.len());
     for (class_id, candidate, class) in entries {
         let (key, offset, record) = match &class {
-            Class::Slot(slot, record) => (format!("slot|{:?}", slot.php_type), slot.offset as u64, Some(record.clone())),
+            Class::Slot(slot, record) => {
+                (format!("slot|{:?}|{}", slot.php_type, slot.is_declared), slot.offset as u64, record.clone())
+            }
             Class::Refuse(word) => (format!("refuse|{word}"), 0, None),
             Class::ScopeDynamic { hash_offset, warn } => (format!("scope|{hash_offset:?}|{warn}"), 0, None),
             Class::Hash(offset) => (format!("hash|{offset}"), 0, None),
@@ -624,24 +639,7 @@ fn emit_row_scope_dynamic_read(
     }
     ctx.emitter.label(&miss_label);
     if warn {
-        emit_property_warning_fragment(ctx, b"Warning: Undefined property: ", false);
-        let result_reg = abi::int_result_reg(ctx.emitter);
-        abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 16);
-        super::super::runtime_class_messages::emit_runtime_class_name_to_string_result(ctx, result_reg, "object");
-        if target.arch == Arch::X86_64 {
-            abi::emit_reg_move(ctx.emitter, "rdi", "rax");
-            abi::emit_reg_move(ctx.emitter, "rsi", "rdx");
-        }
-        abi::emit_call_label(ctx.emitter, "__rt_diag_warning_fragment");
-        emit_property_warning_fragment(ctx, b"::$", false);
-        let (name_ptr, name_len) = match target.arch {
-            Arch::AArch64 => ("x1", "x2"),
-            Arch::X86_64 => ("rdi", "rsi"),
-        };
-        abi::emit_load_temporary_stack_slot(ctx.emitter, name_ptr, 0);
-        abi::emit_load_temporary_stack_slot(ctx.emitter, name_len, 8);
-        abi::emit_call_label(ctx.emitter, "__rt_diag_warning_fragment");
-        emit_property_warning_fragment(ctx, b"\n", true);
+        super::dyn_prop_rows::emit_row_undefined_property_warning(ctx);
     }
     abi::emit_release_temporary_stack(ctx.emitter, 32);
     emit_boxed_null(ctx);

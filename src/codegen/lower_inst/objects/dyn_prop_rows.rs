@@ -497,3 +497,29 @@ pub(super) fn emit_row_scan_by_class(
     }
     Ok(())
 }
+
+/// Emits php's `Warning: Undefined property: <Class>::$<name>` for a table row's shared body.
+///
+/// The ladder's block is still stacked (runtime name at `[sp]`, receiver at `[sp + 16]`), so the
+/// receiver's runtime class and the name come from the run time and one body serves every row.
+pub(super) fn emit_row_undefined_property_warning(ctx: &mut FunctionContext<'_>) {
+    let target = ctx.emitter.target;
+    super::dynamic_property_read_entry::emit_property_warning_fragment(ctx, b"Warning: Undefined property: ", false);
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 16);
+    super::super::runtime_class_messages::emit_runtime_class_name_to_string_result(ctx, result_reg, "object");
+    if target.arch == Arch::X86_64 {
+        abi::emit_reg_move(ctx.emitter, "rdi", "rax");
+        abi::emit_reg_move(ctx.emitter, "rsi", "rdx");
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_diag_warning_fragment");
+    super::dynamic_property_read_entry::emit_property_warning_fragment(ctx, b"::$", false);
+    let (name_ptr, name_len) = match target.arch {
+        Arch::AArch64 => ("x1", "x2"),
+        Arch::X86_64 => ("rdi", "rsi"),
+    };
+    abi::emit_load_temporary_stack_slot(ctx.emitter, name_ptr, 0);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, name_len, 8);
+    abi::emit_call_label(ctx.emitter, "__rt_diag_warning_fragment");
+    super::dynamic_property_read_entry::emit_property_warning_fragment(ctx, b"\n", true);
+}

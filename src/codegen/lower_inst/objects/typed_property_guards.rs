@@ -157,7 +157,12 @@ pub(super) fn emit_property_read_state_guard(
         }
     }
     if mode.is_read() {
-        emit_undefined_property_warning(ctx, &slot.class_name, &slot.property);
+        if ctx.row_mode {
+            // A shared body of a table row names the receiver's class and the name at run time.
+            super::dyn_prop_rows::emit_row_undefined_property_warning(ctx);
+        } else {
+            emit_undefined_property_warning(ctx, &slot.class_name, &slot.property);
+        }
     }
     match missing_result {
         PropertyReadMissingResult::Instruction(inst) => {
