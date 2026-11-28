@@ -1,20 +1,16 @@
 # PHP 8.5.13 `ext/zip` test assets
 
 The PHP test cases are ported to Rust in `tests/codegen/zip_php_src_cases.rs`; no
-`.phpt` file is committed or parsed at run time. Each generated `#[test]` carries its
-PHP source, INI/ENV arguments, and assertion inline.
-
-`scripts/gen_php_src_zip_cases.py` downloads the tagged php-src tarball
-(`php-8.5.13` by default), applies the compiler-compatibility rewrites below, and
-regenerates the Rust module. Use `--tag <tag>` to refresh from another release, or
-`--phpt-dir <path>` to read a local `ext/zip/tests` checkout instead of downloading.
+`.phpt` file is committed or parsed at run time. The Rust module is the source of
+truth for the corpus: each `#[test]` carries its PHP source, INI/ENV arguments, and
+assertion inline, and the compatibility edits below are applied directly there.
 
 This directory holds only the non-PHPT assets the Rust cases reference: binary
 archives, `utils.inc`, `bug38943.inc`, and the `prelude.php` provenance copy used by
 the synthetic-class transcription. The PHP License 3.01 in `LICENSE` applies to the
 php-src-derived assets.
 
-Compatibility edits applied by the generator:
+Compatibility edits applied to the ported cases:
 
 - `utils.inc` gives `dump_entries_name()`, `verify_entries()`, and `rmdir_rf()`
   explicit parameter types. elephc is statically typed and untyped `mixed`
@@ -22,8 +18,8 @@ Compatibility edits applied by the generator:
 - `bug38943.inc` initializes `$testp` to `""`; the fixture immediately assigns the
   string `"foobar"`, and elephc infers untyped property storage from its default.
 - `bug72258.phpt`'s raw CP437 expectation is asserted through `bin2hex()` in the
-  generated test because Rust source cannot contain those non-UTF-8 bytes.
-- The generator rewrites `exit()/die("…")` to `exit(1)`, dynamic `include` paths to
+  ported test because Rust source cannot contain those non-UTF-8 bytes.
+- The port rewrites `exit()/die("…")` to `exit(1)`, dynamic `include` paths to
   `__DIR__` forms, and a few core PHP helpers the compiler does not implement
   (`md5_file`, `uniqid`, `set_time_limit`) to equivalent constructs it supports.
   `SEEK_SET` becomes `0`, `?array` becomes `mixed`, float progress comparisons use
@@ -42,20 +38,24 @@ Compatibility edits applied by the generator:
 - `oo_encryption.phpt`'s EXPECTF drops the runtime diagnostic source-location suffix;
   elephc's path-carrying warning text and boolean result are asserted.
 - `oo_get_from_length.phpt` uses `pack()`/`unpack()`, which the compiler does not
-  implement; the generator substitutes equivalent little-endian `read_u32()` /
+  implement; the port substitutes equivalent little-endian `read_u32()` /
   `write_u32()` helpers over the same central-directory size field.
-- `gh23747_dtor.phpt` keeps `static $done` per closure. The generated test uses a
+- `gh23747_dtor.phpt` keeps `static $done` per closure. The test uses a
   fresh `stdClass` capture instead because compiled closure statics share storage,
   which would suppress every callback after the first iteration.
 - `gh19688.phpt` uses its own `001.phpt` file as a glob target. The Rust port uses
   the committed `001.txt` asset instead, so no `.phpt` file remains in the tree.
 
-Four upstream fixtures are not ported. `bug51353` has an unconditional php-src
-`SKIPIF` for its 100,000-entry stress run. `gh17319` expects `false` because PHP's
-own test frees the archive resource before reading the entry name; elephc keeps the
-entry alive and safely returns `"foo"`. `gh23276` reads a typed property from an
-untyped `$GLOBALS` resurrection that the static checker cannot narrow; its stream
-lifetime behavior is exercised by the three sibling `gh23276_*` fixtures.
-`stream_fstat_unreadable_archive` expects `fstat()` to fail after the backing
-archive is replaced with a non-zip file; elephc's `zip://` wrapper snapshots the
-entry at open, so its metadata remains available.
+All 130 upstream fixtures are ported. `bug51353` is ported with `#[ignore]`
+because upstream skips its 100,000-entry stress run; `oo_addfile_proc` is compiled
+only on Linux. Three fixtures carry targeted compatibility edits:
+
+- `gh17319` closes the directory resource explicitly before reading the entry name,
+  because elephc cannot observe the original overwrite of the sole handle. The freed
+  directory still makes `zip_entry_name()` return `false`.
+- `gh23276` uses a global plus an explicit `instanceof` guard instead of reading a
+  typed property from an untyped `$GLOBALS` value the static checker cannot narrow;
+  the resurrection and stream-lifetime behavior are unchanged.
+- `stream_fstat_unreadable_archive` passes unchanged: the `zip://` wrapper reopens
+  the archive for `fstat()`, so replacing the backing file with a non-zip makes the
+  stat fail exactly as php-src does.
