@@ -437,7 +437,10 @@ fn emit_throwable_message_fields_when_given(
     let result = abi::int_result_reg(ctx.emitter);
     ctx.load_value_to_reg(given, result)?;
     abi::emit_branch_if_int_result_zero(ctx.emitter, &keep_label);
-    emit_throwable_message_fields(ctx, message)?;
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => emit_throwable_message_fields_aarch64_with(ctx, message, true)?,
+        Arch::X86_64 => emit_throwable_message_fields_x86_64_with(ctx, message, true)?,
+    }
     ctx.emitter.label(&keep_label);
     Ok(())
 }
@@ -446,6 +449,20 @@ fn emit_throwable_message_fields_when_given(
 pub(super) fn emit_throwable_message_fields_aarch64(
     ctx: &mut FunctionContext<'_>,
     message: Option<ValueId>,
+) -> Result<()> {
+    emit_throwable_message_fields_aarch64_with(ctx, message, false)
+}
+
+/// Writes the AArch64 message fields; `release_old` frees the string the object held before.
+///
+/// A subclass with its own constructor is allocated through the generic object path, which seeds
+/// `$message` with a persisted default, and a constructor re-run holds the previous call's string:
+/// overwriting either without a release leaked one block per call. `__rt_heap_free_safe` ignores a
+/// literal that never lived on the heap.
+fn emit_throwable_message_fields_aarch64_with(
+    ctx: &mut FunctionContext<'_>,
+    message: Option<ValueId>,
+    release_old: bool,
 ) -> Result<()> {
     if let Some(message) = message {
         crate::codegen::lower_inst::builtins::strings::load_value_as_string_to_regs(
@@ -460,8 +477,14 @@ pub(super) fn emit_throwable_message_fields_aarch64(
         emit_empty_string_to_regs(ctx, "x1", "x2");
     }
     ctx.emitter.instruction("ldr x9, [sp]");                                    // reload the saved Throwable object for message initialization
+    if release_old {
+        ctx.emitter.instruction("ldr x0, [x9, #8]");                            // the message string the object held until now
+    }
     ctx.emitter.instruction("str x1, [x9, #8]");                                // store Throwable message pointer
     ctx.emitter.instruction("str x2, [x9, #16]");                               // store Throwable message length
+    if release_old {
+        abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");               // release the displaced message after the replacement is published
+    }
     Ok(())
 }
 
@@ -469,6 +492,15 @@ pub(super) fn emit_throwable_message_fields_aarch64(
 pub(super) fn emit_throwable_message_fields_x86_64(
     ctx: &mut FunctionContext<'_>,
     message: Option<ValueId>,
+) -> Result<()> {
+    emit_throwable_message_fields_x86_64_with(ctx, message, false)
+}
+
+/// Writes the x86_64 message fields; `release_old` frees the string the object held before.
+fn emit_throwable_message_fields_x86_64_with(
+    ctx: &mut FunctionContext<'_>,
+    message: Option<ValueId>,
+    release_old: bool,
 ) -> Result<()> {
     if let Some(message) = message {
         crate::codegen::lower_inst::builtins::strings::load_value_as_string_to_regs(
@@ -483,8 +515,15 @@ pub(super) fn emit_throwable_message_fields_x86_64(
         emit_empty_string_to_regs(ctx, "rax", "rdx");
     }
     ctx.emitter.instruction("mov r11, QWORD PTR [rsp]");                        // reload the saved Throwable object for message initialization
+    if release_old {
+        ctx.emitter.instruction("mov rdi, QWORD PTR [r11 + 8]");                // the message string the object held until now
+    }
     ctx.emitter.instruction("mov QWORD PTR [r11 + 8], rax");                    // store Throwable message pointer
     ctx.emitter.instruction("mov QWORD PTR [r11 + 16], rdx");                   // store Throwable message length
+    if release_old {
+        ctx.emitter.instruction("mov rax, rdi");                                // the release helper takes its pointer in the result register
+        abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");               // release the displaced message after the replacement is published
+    }
     Ok(())
 }
 
