@@ -1548,3 +1548,37 @@ $a[0] = &$x;
         );
     }
 }
+
+/// Inline indexed-array builtin calls keep their nested storage type in an array literal.
+///
+/// This is a performance regression guard: stamping the literal `array<mixed>` boxes every
+/// element read, so later `implode`/`sort`/`array_sum` work takes the boxed path. The mixed
+/// case pins the safety rule: `array_unique` preserves keys as a hash, so a literal mixing it
+/// with an indexed array must not be mis-stamped as nested indexed storage.
+#[test]
+fn inline_indexed_builtin_calls_keep_nested_array_storage() {
+    let module = super::lower_source(
+        r#"<?php
+$nums = [3, -7, 11, 0, 5];
+$arrs = [$nums, array_reverse($nums), range(1, 4), array_slice($nums, 0, 2), array_values($nums), array_merge($nums, $nums)];
+echo count($arrs);
+"#,
+    );
+    let text = print_module(&module);
+    assert!(
+        text.contains("php=array<array<int>>"),
+        "inline indexed builtin calls must keep nested array storage in {text}"
+    );
+    let mixed = super::lower_source(
+        r#"<?php
+$nums = [3, -7, 11];
+$arrs = [$nums, array_unique($nums)];
+echo count($arrs);
+"#,
+    );
+    let mixed_text = print_module(&mixed);
+    assert!(
+        !mixed_text.contains("php=array<array<int>>"),
+        "a key-preserving hash result must not be stamped as nested indexed storage in {mixed_text}"
+    );
+}
