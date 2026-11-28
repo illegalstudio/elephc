@@ -268,8 +268,32 @@ pub(super) fn builtin_exception_previous_property() -> ClassProperty {
 }
 
 /// Returns a synthetic `ClassMethod` for `Exception::__wakeup()`.
-/// php declares it on Exception and Error with no return type; the body does nothing here.
-pub(super) fn builtin_exception_wakeup_method() -> ClassMethod {
+/// php declares it on Exception and Error with no return type.
+///
+/// php's `__wakeup` drops an unserialized property whose type is wrong (`$message` must be a
+/// string or null, ...): a later read warns `Undefined property` and answers the empty string.
+/// Only a program whose `$message` slot is a boxed `mixed` can hold such a value, so only that
+/// program's body checks. The body resets the property to the empty string; the warning itself is
+/// not reproduced, because `getMessage()` is lowered as an intrinsic that never consults the
+/// unset-property marker.
+pub(super) fn builtin_exception_wakeup_method(mixed_message: bool) -> ClassMethod {
+    use crate::parser::ast::BinOp;
+    use crate::synthetic_class::{e_binop, e_call, e_not, e_prop, e_str, e_this, s_if, s_prop_assign};
+    let body = if mixed_message {
+        let message = || e_prop(e_this(), "message");
+        vec![s_if(
+            e_binop(
+                e_not(e_call("is_null", vec![message()])),
+                BinOp::And,
+                e_not(e_call("is_string", vec![message()])),
+            ),
+            vec![s_prop_assign(e_this(), "message", e_str(""))],
+            Vec::new(),
+            None,
+        )]
+    } else {
+        Vec::new()
+    };
     ClassMethod {
         type_params: Vec::new(),
         name: "__wakeup".to_string(),
@@ -285,7 +309,7 @@ pub(super) fn builtin_exception_wakeup_method() -> ClassMethod {
         variadic_type: None,
         return_type: None,
         by_ref_return: false,
-        body: Vec::new(),
+        body,
         span: crate::span::Span::dummy(),
         attributes: Vec::new(),
     }
@@ -409,6 +433,24 @@ pub(super) fn builtin_exception_to_string_method() -> ClassMethod {
             vec![Expr::new(ExprKind::This, crate::span::Span::dummy())],
         ),
     )
+}
+
+/// Returns a synthetic `ClassMethod` for `Exception::__clone()` / `Error::__clone()`.
+///
+/// php marks every Throwable uncloneable (`clone $e` throws `Error`, naming the runtime class)
+/// instead of minting a second exception with the same trace, file and line. The body is the
+/// guard the other uncloneable builtins (PDO, XMLWriter) use.
+pub(super) fn builtin_exception_clone_method() -> ClassMethod {
+    use crate::synthetic_class::{e_call, e_concat, e_new_fq, e_str, e_this, s_throw};
+    let mut method = concrete_throwable_method("__clone", TypeExpr::Void, e_str(""));
+    method.body = vec![s_throw(e_new_fq(
+        "Error",
+        vec![e_concat(
+            e_str("Trying to clone an uncloneable object of class "),
+            e_call("get_class", vec![e_this()]),
+        )],
+    ))];
+    method
 }
 
 /// Returns the list of abstract `ClassMethod` nodes for the Throwable interface methods:

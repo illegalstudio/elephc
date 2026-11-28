@@ -24,6 +24,13 @@ pub(super) fn push_builtin_spl_metadata_methods(
                 methods.push((name.to_string(), method_key));
             }
         }
+        // A program whose `$message` slot is a boxed `mixed` resets a wrongly typed unserialized
+        // message in `__wakeup()`, which `unserialize` reaches through the vtable.
+        if matches!(name, "Exception" | "Error")
+            && crate::codegen_support::throwable_layout::message_slot_is_boxed()
+        {
+            methods.push((name.to_string(), php_method_key("__wakeup")));
+        }
         current = module
             .class_infos
             .get(name)
@@ -71,7 +78,7 @@ pub(super) fn required_builtin_spl_metadata_methods(class_name: &str) -> &'stati
     match class_name {
         // Every Throwable can be stringified through a dynamic `__toString()` dispatch (an
         // `echo $e` on a boxed value), and those slots used to stay empty.
-        "Exception" | "Error" => &["__toString", "getTraceAsString"],
+        "Exception" | "Error" => &["__toString", "getTraceAsString", "__clone"],
         "EmptyIterator" => &["current", "key", "next", "rewind", "valid"],
         "ArrayIterator" => &[
             "__elephcFollow",

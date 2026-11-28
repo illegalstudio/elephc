@@ -14,8 +14,15 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
     match class_name {
         // `__toString()` and `getTraceAsString()` have real bodies that call the
         // `throwable_string_prelude` renderers; emitting them fills the vtable slots.
+        //
+        // `__clone()` throws php's uncloneable-object `Error`, and `__wakeup()` of a program whose
+        // `$message` slot is a boxed `mixed` resets a wrongly typed unserialized message.
         "Error" | "Exception" => {
-            matches!(method_key, "__construct" | "__tostring" | "gettraceasstring")
+            matches!(
+                method_key,
+                "__construct" | "__tostring" | "gettraceasstring" | "__clone"
+            ) || (method_key == "__wakeup"
+                && crate::codegen_support::throwable_layout::message_slot_is_boxed())
         }
         "SplFileInfo" => matches!(
             method_key,

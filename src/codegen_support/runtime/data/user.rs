@@ -1878,6 +1878,12 @@ pub(crate) fn emit_runtime_data_user(
         if enums.contains_key(class_name.as_str()) {
             hoist_enum_name_row(&mut vd_rows);
         }
+        if matches!(
+            class_info.property_declaring_classes.get("string").map(String::as_str),
+            Some("Exception" | "Error")
+        ) {
+            hoist_throwable_string_row(&mut vd_rows);
+        }
         for (row_index, row) in vd_rows.iter().enumerate() {
             out.push_str(&format!(
                 ".globl _class_vd_pkey_{}_{}\n_class_vd_pkey_{}_{}:\n    .ascii \"{}\"\n",
@@ -5055,6 +5061,24 @@ fn hoist_enum_name_row(rows: &mut Vec<VarDumpRow>) {
     if let Some(index) = rows.iter().position(|row| row.plain_key == "name") {
         let row = rows.remove(index);
         rows.insert(0, row);
+    }
+}
+
+/// Moves a Throwable's private `string` row to follow `message`, where php lists it.
+///
+/// php declares `message`, `string`, `code`, `file`, `line`, `trace`, `previous`; elephc's payload
+/// keeps `string` after `code`, and every payload offset is wired by that layout. Rows carry an
+/// explicit byte offset, so reordering them only changes the order `var_dump` and `print_r` print.
+fn hoist_throwable_string_row(rows: &mut Vec<VarDumpRow>) {
+    let (Some(message), Some(string)) = (
+        rows.iter().position(|row| row.plain_key == "message"),
+        rows.iter().position(|row| row.plain_key == "string"),
+    ) else {
+        return;
+    };
+    if string > message + 1 {
+        let row = rows.remove(string);
+        rows.insert(message + 1, row);
     }
 }
 

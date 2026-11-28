@@ -273,10 +273,18 @@ pub(super) fn check_types_impl(
     let mut wanted_throwables = throwables_to_register(program, register_spl, register_reflection);
     // php's `Throwable::$code` is untyped; the raw integer slot widens to `mixed` only for a
     // program that stores something else in it (see `program_stores_non_int_throwable_code`).
-    let throwable_code_mixed = program_stores_non_int_throwable_code(program);
+    // Source the compiler cannot see (an opaque `eval`, a runtime include, a class file handed to the
+    // runtime autoloader, a literal `eval`) can store anything in either slot of a compiled exception,
+    // and the raw word would read it back wrong: a program that links the interpreter boxes both.
+    // `unserialize` likewise builds an exception whose properties come from outside the program.
+    let interpreter_may_write_throwables = program_usage.references("eval")
+        || program_usage.references("unserialize")
+        || (!crate::closed_world::is_enabled() && checker.program_has_interpreted_callers);
+    let throwable_code_mixed = program_stores_non_int_throwable_code(program) || interpreter_may_write_throwables;
     // php's `Throwable::$message` is untyped as well; same widening for a program that stores a non-string
     // in it or takes a reference to it (see `program_stores_non_string_throwable_message`).
-    let throwable_message_mixed = program_stores_non_string_throwable_message(program);
+    let throwable_message_mixed =
+        program_stores_non_string_throwable_message(program) || interpreter_may_write_throwables;
     crate::codegen_support::set_throwable_message_boxed(throwable_message_mixed);
     // Fiber and FiberError ride in the same set because `inject_builtin_throwables` owns their
     // declarations. Nothing raises a FiberError without a Fiber, so one answer covers both.

@@ -127,3 +127,81 @@ throw new RuntimeException("raw");
         || runtime_asm.contains("call __rt_throwable_message_box"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Interpreted code can store anything in a compiled exception's `$message` and `$code`: a program
+/// that links the eval bridge boxes both slots, so the write reads back as php reads it.
+#[test]
+fn test_eval_writes_any_value_into_a_compiled_throwable_message_and_code() {
+    let source = r#"<?php
+class E extends Exception {
+    function setIt() { eval('$this->message = 5; $this->code = "abc";'); }
+}
+$e = new E("x");
+$e->setIt();
+var_dump($e->getMessage(), $e->getCode());
+"#;
+    let out = compile_and_run(source);
+    assert_eq!(out, "string(1) \"5\"\nstring(3) \"abc\"\n");
+}
+
+/// php marks every Throwable uncloneable: `clone` throws `Error` naming the runtime class.
+#[test]
+fn test_cloning_a_throwable_throws_like_php() {
+    let source = r#"<?php
+class Sub extends RuntimeException {}
+foreach ([new Exception("a"), new Sub("b"), new Error("c"), new TypeError("d")] as $t) {
+    try { $c = clone $t; echo "cloned\n"; } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+"#;
+    let out = compile_and_run(source);
+    assert_eq!(
+        out,
+        "Error: Trying to clone an uncloneable object of class Exception\n\
+         Error: Trying to clone an uncloneable object of class Sub\n\
+         Error: Trying to clone an uncloneable object of class Error\n\
+         Error: Trying to clone an uncloneable object of class TypeError\n"
+    );
+}
+
+/// `Exception::__wakeup()` drops an unserialized `$message` that is neither a string nor null, so
+/// php reads it back as the empty string (and warns `Undefined property`, which elephc does not
+/// reproduce: its `getMessage()` is an intrinsic that never reads the unset marker).
+#[test]
+fn test_unserialized_throwable_drops_a_non_string_message() {
+    let source = r#"<?php
+class Odd extends Exception { public function __construct($v) { $this->message = $v; } }
+foreach ([42, "str", 1.5, null] as $v) {
+    $u = unserialize(serialize(new Odd($v)));
+    echo "[", var_export($u->getMessage(), true), "]\n";
+}
+$u = unserialize(serialize(new Exception("plain")));
+echo "[", var_export($u->getMessage(), true), "]\n";
+"#;
+    let out = compile_and_run(source);
+    assert_eq!(out, "['']\n['str']\n['']\n['']\n['plain']\n");
+}
+
+/// `var_dump` and `print_r` list a Throwable's properties in php's order: the private `string`
+/// right after `message`, before `code`.
+#[test]
+fn test_throwable_dump_property_order_matches_php() {
+    let source = r#"<?php
+class Odd extends Exception { public function __construct() { $this->message = 3; } }
+$names = function ($o) {
+    $out = [];
+    foreach (explode("\n", $o) as $line) {
+        if (preg_match('/^\s*\["?([a-z]+)"?(?::[^\]]*)?\]=>/', $line, $m) || preg_match('/^    \[([a-z]+)(?::[^\]]*)?\] =>/', $line, $m)) { $out[] = $m[1]; }
+    }
+    return implode(",", $out);
+};
+ob_start(); var_dump(new Exception("a")); $v = ob_get_clean();
+ob_start(); print_r(new Odd()); $p = ob_get_clean();
+ob_start(); var_dump(new ErrorException("e")); $w = ob_get_clean();
+echo $names($v), "\n", $names($p), "\n", $names($w), "\n";
+"#;
+    let out = compile_and_run(source);
+    assert_eq!(
+        out,
+        "message,string,code,file,line,trace,previous\nmessage,string,code,file,line,trace,previous\nmessage,string,code,file,line,trace,previous,severity\n"
+    );
+}
