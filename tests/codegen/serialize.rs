@@ -1006,7 +1006,7 @@ fn test_unserialize_x86_64_allowed_classes_uses_encodable_string_stride() {
         "mov rax, r10",
         "shl rax, 4",
         "add r11, rax",
-        "add r11, 24",
+        "lea r11, [r11 + 24]",
     ] {
         assert!(
             runtime_asm.contains(expected),
