@@ -21,29 +21,76 @@ pub(super) fn normalize_class_name(name: &str) -> String {
     name.trim_start_matches('\\').to_ascii_lowercase()
 }
 
+/// A context's own declared-name tail: the names in declaration order plus the folded keys
+/// of those names, so the duplicate check of a registration is one hash probe instead of a
+/// walk over every name registered before it (registering N compiled classes was O(N^2)).
+#[derive(Default)]
+pub(super) struct OwnDeclaredNames {
+    names: Vec<String>,
+    keys: HashSet<String>,
+    /// Counts the entries examined by duplicate checks; the complexity regression test reads it.
+    #[cfg(test)]
+    pub(super) probes: std::sync::atomic::AtomicUsize,
+}
+
+impl OwnDeclaredNames {
+    /// Appends a name without a duplicate check, keeping the key index in step.
+    pub(super) fn push(&mut self, name: String) {
+        self.keys.insert(normalize_class_name(&name));
+        self.names.push(name);
+    }
+
+    /// Drops every name and key.
+    pub(super) fn clear(&mut self) {
+        self.names.clear();
+        self.keys.clear();
+    }
+
+    /// Iterates the names in declaration order.
+    pub(super) fn iter(&self) -> std::slice::Iter<'_, String> {
+        self.names.iter()
+    }
+
+    /// Returns the number of names held.
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    fn contains_folded(&self, folded: &str) -> bool {
+        #[cfg(test)]
+        self.probes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.keys.contains(folded)
+    }
+}
+
 /// Adds an external declaration name once while preserving PHP-visible spelling.
 ///
-/// `shared` is the prefix this context inherited and cannot write to; `names` is its own tail.
-/// The duplicate check reads both, and compares case-insensitively in place -- the previous
-/// version allocated a normalized `String` for every candidate it walked past.
+/// `shared` is the prefix this context inherited and cannot write to (empty while the
+/// generated startup registers the inventory); `names` is its own tail, hash-indexed.
 pub(super) fn push_external_declared_name(
     shared: &[String],
-    names: &mut Vec<String>,
+    names: &mut OwnDeclaredNames,
     name: &str,
 ) -> bool {
     let visible_name = name.trim_start_matches('\\');
     if visible_name.is_empty() {
         return false;
     }
-    let already_declared = shared
-        .iter()
-        .chain(names.iter())
-        .any(|existing| existing.trim_start_matches('\\').eq_ignore_ascii_case(visible_name));
+    let folded = visible_name.to_ascii_lowercase();
+    let already_declared = names.contains_folded(&folded)
+        || shared
+            .iter()
+            .any(|existing| existing.trim_start_matches('\\').eq_ignore_ascii_case(visible_name));
     if !already_declared {
         names.push(visible_name.to_string());
     }
     true
 }
+
+#[cfg(test)]
+#[path = "normalization_tests.rs"]
+mod tests;
 
 /// Normalizes PHP enum case names for case-sensitive eval enum lookup.
 pub(super) fn normalize_enum_case_name(name: &str) -> String {
