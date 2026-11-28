@@ -768,7 +768,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r9, r10");                                         // is the class id inside the name table?
     emitter.instruction("jae __rt_uncaught_no_name");                           // an unknown id writes no class name, exactly as var_dump does
     elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "r10");
-    elephc_memoir::values::class_metadata::emit_class_name_row_address(emitter, "r10", "r10", "r9", "r11");
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(emitter, "r10", "r10", "r9", "r9");
     elephc_memoir::values::class_metadata::emit_load_class_name_pair(emitter, "rdi", "rsi", "r10");
     emitter.instruction("call __rt_stdout_write");                              // write the throwable class name
 

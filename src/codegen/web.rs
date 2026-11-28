@@ -430,7 +430,7 @@ mod handler_reset_tests {
     use super::*;
     use crate::codegen::platform::{AppleVariant, Platform, Target};
 
-    /// Preserves both web reset paths captured before extraction at 8730c1a837.
+    /// Preserves both web reset paths after the reviewed ownership and lifecycle fixes.
     #[test]
     fn memoir_storage_followup_preserves_web_assembly() {
         use sha2::{Digest, Sha256};
