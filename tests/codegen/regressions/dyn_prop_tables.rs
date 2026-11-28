@@ -240,9 +240,13 @@ fn test_named_mixed_property_writes_share_one_helper_per_name() {
     for target in ["macos-aarch64", "linux-x86_64"] {
         let asm = emit_asm_with_env("elephc_named_set", MANY_SITES, target, &[]);
         let defs = count_definitions(&asm, "_eir_shared_named_prop_set_");
-        let calls = count_calls(&asm, "_eir_shared_named_prop_set_");
+        // A write through an untyped receiver is an erased write: each site calls the shared
+        // erased-write function of its name, which calls that name's helper once.
+        let site_calls = count_calls(&asm, "erased_u_write");
+        let helper_calls = count_calls(&asm, "_eir_shared_named_prop_set_");
         assert_eq!(defs, 2, "{target}: expected one helper per name, found {defs}");
-        assert_eq!(calls, 8, "{target}: expected every site to call a helper, found {calls}");
+        assert_eq!(site_calls, 8, "{target}: expected every site to call a shared function, found {site_calls}");
+        assert_eq!(helper_calls, 2, "{target}: expected one call per name helper, found {helper_calls}");
     }
     let off = emit_asm_with_env(
         "elephc_named_set_off",
