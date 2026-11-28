@@ -119,6 +119,79 @@ pub(super) fn descriptor_callback_local_without_same_block_store(
     Ok(ctx.local_php_type(slot)? == PhpType::Callable)
 }
 
+/// Resolves a local closure load to the value stored into its slot.
+///
+/// `$f = function (...) { ... };` followed by `usort($a, $f)` or `array_map($f, $a)` inside a
+/// loop body loads the slot from a block that has no store of its own. The store in the
+/// function's entry block still dominates every reachable use, so a unique entry-block store is
+/// authoritative. A same-block store is preferred, and an `unset()` or any second store keeps
+/// the local dynamic so the caller falls back to the descriptor path.
+pub(super) fn static_closure_local_store(
+    ctx: &FunctionContext<'_>,
+    block: BlockId,
+    load_index: u32,
+    slot: LocalSlotId,
+) -> Result<Option<ValueId>> {
+    let block_ref = ctx
+        .function
+        .block(block)
+        .ok_or_else(|| CodegenIrError::missing_entry("block", block.as_raw()))?;
+    for inst_id in block_ref
+        .instructions
+        .iter()
+        .take(load_index as usize)
+        .rev()
+    {
+        let inst = ctx
+            .function
+            .instruction(*inst_id)
+            .ok_or_else(|| CodegenIrError::missing_entry("instruction", inst_id.as_raw()))?;
+        let Some(Immediate::LocalSlot(candidate)) = inst.immediate else {
+            continue;
+        };
+        if candidate != slot {
+            continue;
+        }
+        match inst.op {
+            Op::StoreLocal => return Ok(inst.operands.first().copied()),
+            // Reads and refcount releases leave the stored value unchanged.
+            Op::LoadLocal | Op::ReleaseLocalSlot => continue,
+            // Any other slot-local operation (unset, zeroing, a by-reference handoff) leaves
+            // the value dynamic from this point on.
+            _ => return Ok(None),
+        }
+    }
+    let mut stored = None;
+    for candidate_block in &ctx.function.blocks {
+        for inst_id in &candidate_block.instructions {
+            let inst = ctx
+                .function
+                .instruction(*inst_id)
+                .ok_or_else(|| CodegenIrError::missing_entry("instruction", inst_id.as_raw()))?;
+            let Some(Immediate::LocalSlot(candidate)) = inst.immediate else {
+                continue;
+            };
+            if candidate != slot {
+                continue;
+            }
+            match inst.op {
+                Op::StoreLocal => {
+                    // A second store, or a store that is not in the entry block, leaves a
+                    // path on which a different callable (or null) reaches this load.
+                    if stored.is_some() || candidate_block.id != ctx.function.entry {
+                        return Ok(None);
+                    }
+                    stored = inst.operands.first().copied();
+                }
+                Op::LoadLocal | Op::ReleaseLocalSlot => {}
+                // A by-reference handoff or an unset can replace the callable behind the load.
+                _ => return Ok(None),
+            }
+        }
+    }
+    Ok(stored)
+}
+
 /// Returns true when the selected local slot is stored earlier in the same EIR block.
 pub(super) fn same_block_store_before(
     ctx: &FunctionContext<'_>,
