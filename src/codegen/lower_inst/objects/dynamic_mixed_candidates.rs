@@ -423,10 +423,29 @@ pub(super) fn reflection_constructor_visibility_refusal(
     class_info: &ClassInfo,
 ) -> Option<DynamicNewRefusal> {
     let constructor_key = php_symbol_key("__construct");
-    let (_, owner_info) = crate::types::constructor_owner(&ctx.module.class_infos, class_name)?;
+    let (owner_name, owner_info) =
+        crate::types::constructor_owner(&ctx.module.class_infos, class_name)?;
     let visibility = owner_info.method_visibilities.get(&constructor_key)?;
     if matches!(visibility, Visibility::Public) {
         return None;
+    }
+    // php-src asks the constructor lookup first, with the reflected class as the calling scope: a
+    // private constructor inherited from an ancestor fails that lookup with an Error (a protected
+    // one passes it), and only then does Reflection refuse the remaining non-public constructors.
+    let reflected = class_name.trim_start_matches('\\');
+    if matches!(visibility, Visibility::Private)
+        && php_symbol_key(owner_name.trim_start_matches('\\')) != php_symbol_key(reflected)
+    {
+        return Some(DynamicNewRefusal {
+            class_name: class_name.to_string(),
+            class_id: class_info.class_id,
+            message: format!(
+                "Call to private {}::__construct() from scope {}",
+                owner_name.trim_start_matches('\\'),
+                reflected
+            ),
+            kind: DynamicNewRefusalKind::Error,
+        });
     }
     Some(DynamicNewRefusal {
         class_name: class_name.to_string(),
