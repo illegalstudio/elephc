@@ -396,7 +396,7 @@ pub(super) fn lower_user_sort_static_callback(
     let callback = expect_operand(inst, 1)?;
     let elem_ty = user_sort_element_type(ctx.value_php_type(array)?, name)?;
     let sort_helper = user_sort_runtime_label(&elem_ty);
-    let callback_arg_types = [elem_ty.clone(), elem_ty];
+    let callback_arg_types = [elem_ty.clone(), elem_ty.clone()];
     let receiver = ReceiverPlace::resolve(ctx, array)?;
     receiver.require_writable(name)?;
     receiver.prepare_consuming_storeback(ctx, array)?;
@@ -406,6 +406,31 @@ pub(super) fn lower_user_sort_static_callback(
     let retain_owed = receiver.store_back_value_before_callback(ctx, array)?;
     let callback_ty = ctx.value_php_type(callback)?.codegen_repr();
     let callback_owner = format!("{} callback", name);
+    // `usort()` on 8-byte slots can call a capture-free closure entry directly. The descriptor
+    // path boxes both operands into a temporary argument array and installs an exception
+    // boundary for every comparison; a direct wrapper only boxes the raw operands whose
+    // parameter is declared `mixed`.
+    if name == "usort" && callback_ty == PhpType::Callable && sort_helper == "__rt_usort" {
+        if let Some(wrapper_label) = try_emit_direct_sort_closure(ctx, callback, &elem_ty)? {
+            let callback_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+            let array_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
+            let env_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 2);
+            abi::emit_symbol_address(ctx.emitter, callback_arg_reg, &wrapper_label);
+            ctx.load_value_to_reg(array, array_arg_reg)?;
+            abi::emit_load_int_immediate(ctx.emitter, env_arg_reg, 0);
+            abi::emit_call_label(ctx.emitter, sort_helper);
+            if retain_owed {
+                ctx.retain_receiver_after_callback(array)?;
+            }
+            abi::emit_load_int_immediate(
+                ctx.emitter,
+                abi::int_result_reg(ctx.emitter),
+                1,
+            );
+            store_if_result(ctx, inst)?;
+            return Ok(());
+        }
+    }
     if callback_ty == PhpType::Callable && static_callback_operand_is_recoverable(ctx, callback) {
         let callback_binding = static_sort_callback_binding(
             ctx,
@@ -498,6 +523,203 @@ pub(super) fn lower_user_sort_static_callback(
         sort_helper,
         retain_owed,
     )
+}
+
+/// Emits a direct comparator wrapper for a capture-free closure used by `usort()`.
+///
+/// The generic descriptor path boxes both operands into a temporary argument array and routes
+/// every comparison through `__rt_callable_invoke_owned_args`, which installs an exception
+/// boundary before the closure runs. A capture-free closure needs none of that: this wrapper
+/// boxes only the operands whose parameter is declared `mixed`, calls the closure entry
+/// directly, and casts a `mixed` result to the integer the sort helper reads.
+fn try_emit_direct_sort_closure(
+    ctx: &mut FunctionContext<'_>,
+    callback: ValueId,
+    elem_ty: &PhpType,
+) -> Result<Option<String>> {
+    let element = elem_ty.codegen_repr();
+    if !matches!(
+        element,
+        PhpType::Int | PhpType::Bool | PhpType::Mixed | PhpType::Object(_)
+    ) {
+        return Ok(None);
+    }
+    let Some(closure) = super::map_dispatch::capture_free_closure(ctx, callback)? else {
+        return Ok(None);
+    };
+    if closure.params.len() != 2
+        || closure.flags.is_generator
+        || closure.flags.is_fiber_wrapper
+    {
+        return Ok(None);
+    }
+    let mut boxed = [false, false];
+    for (index, param) in closure.params.iter().enumerate() {
+        if param.by_ref || param.variadic {
+            return Ok(None);
+        }
+        let declared = param.php_type.codegen_repr();
+        if declared == element {
+            continue;
+        }
+        if declared == PhpType::Mixed || matches!(declared, PhpType::Union(_)) {
+            boxed[index] = true;
+            continue;
+        }
+        // The descriptor path owns every coercion and TypeError for a declared scalar
+        // parameter; this wrapper only adapts raw slots to `mixed`.
+        return Ok(None);
+    }
+    let return_ty = closure.return_php_type.codegen_repr();
+    if !matches!(
+        return_ty,
+        PhpType::Int | PhpType::Bool | PhpType::Mixed | PhpType::Union(_)
+    ) {
+        return Ok(None);
+    }
+    let symbol = crate::names::function_symbol(&closure.name);
+    Ok(Some(emit_direct_sort_closure_wrapper(
+        ctx, &symbol, &element, boxed, &return_ty,
+    )))
+}
+
+/// Emits one out-of-line comparator wrapper that calls a closure entry point directly.
+///
+/// Incoming ABI: two raw element slots (`x0`/`x1`, `rdi`/`rsi`). Outgoing ABI: the same two
+/// values in the closure's parameter registers, with a boxed `mixed` cell only where the
+/// parameter is declared `mixed`. The result is the integer comparison the sort helper reads.
+fn emit_direct_sort_closure_wrapper(
+    ctx: &mut FunctionContext<'_>,
+    closure_symbol: &str,
+    element: &PhpType,
+    boxed: [bool; 2],
+    return_ty: &PhpType,
+) -> String {
+    let label = ctx.next_global_label("usort_direct_closure");
+    let mixed_return = matches!(return_ty, PhpType::Mixed | PhpType::Union(_));
+    let scope = ctx.emitter.begin_out_of_line();
+    ctx.emitter.blank();
+    ctx.emitter.comment(&format!("direct usort comparator wrapper: {label}"));
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => ctx.emitter.raw(".align 2"),
+        Arch::X86_64 => ctx.emitter.raw(".align 16"),
+    }
+    ctx.emitter.label_global(&label);
+    if !boxed[0] && !boxed[1] && !mixed_return {
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction(&format!("b {closure_symbol}"));        // tail-call a comparator whose raw parameter and integer result already match
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction(&format!("jmp {closure_symbol}"));      // tail-call a comparator whose raw parameter and integer result already match
+            }
+        }
+        ctx.emitter.end_out_of_line(scope);
+        return label;
+    }
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("sub sp, sp, #64");                         // reserve the raw operands, boxed arguments, and result slots
+            ctx.emitter.instruction("stp x29, x30, [sp, #48]");                 // preserve the wrapper return address across the closure and boxing calls
+            ctx.emitter.instruction("add x29, sp, #48");                        // establish a stable wrapper frame
+            ctx.emitter.instruction("str x0, [sp, #0]");                        // save the first raw comparator operand
+            ctx.emitter.instruction("str x1, [sp, #8]");                        // save the second raw comparator operand
+            if boxed[0] {
+                ctx.emitter.instruction("ldr x0, [sp, #0]");                    // reload the first operand for boxing
+                super::map_dispatch::box_direct_closure_argument(ctx.emitter, element);
+                ctx.emitter.instruction("str x0, [sp, #16]");                   // keep the owned first argument box across the closure call
+            }
+            if boxed[1] {
+                ctx.emitter.instruction("ldr x0, [sp, #8]");                    // reload the second operand for boxing
+                super::map_dispatch::box_direct_closure_argument(ctx.emitter, element);
+                ctx.emitter.instruction("str x0, [sp, #24]");                   // keep the owned second argument box across the closure call
+            }
+            if boxed[0] {
+                ctx.emitter.instruction("ldr x0, [sp, #16]");                   // pass the boxed first comparator operand
+            } else {
+                ctx.emitter.instruction("ldr x0, [sp, #0]");                    // pass the raw first comparator operand
+            }
+            if boxed[1] {
+                ctx.emitter.instruction("ldr x1, [sp, #24]");                   // pass the boxed second comparator operand
+            } else {
+                ctx.emitter.instruction("ldr x1, [sp, #8]");                    // pass the raw second comparator operand
+            }
+            ctx.emitter.instruction(&format!("bl {closure_symbol}"));           // invoke the closure body directly
+            ctx.emitter.instruction("str x0, [sp, #32]");                       // keep the owned closure result
+            if mixed_return {
+                ctx.emitter.instruction("ldr x0, [sp, #32]");                   // reload the boxed closure result
+                ctx.emitter.instruction("bl __rt_mixed_cast_int");              // convert the PHP comparison result to the integer the helper reads
+            }
+            ctx.emitter.instruction("str x0, [sp, #40]");                       // keep the integer comparison result
+            if mixed_return {
+                ctx.emitter.instruction("ldr x0, [sp, #32]");                   // reload the owned closure result
+                ctx.emitter.instruction("bl __rt_decref_mixed");                // retire the closure result box
+            }
+            if boxed[0] {
+                ctx.emitter.instruction("ldr x0, [sp, #16]");                   // reload the owned first argument box
+                ctx.emitter.instruction("bl __rt_decref_mixed");                // retire the first temporary argument box
+            }
+            if boxed[1] {
+                ctx.emitter.instruction("ldr x0, [sp, #24]");                   // reload the owned second argument box
+                ctx.emitter.instruction("bl __rt_decref_mixed");                // retire the second temporary argument box
+            }
+            ctx.emitter.instruction("ldr x0, [sp, #40]");                       // return the integer comparison result to the sort helper
+            ctx.emitter.instruction("ldp x29, x30, [sp, #48]");                 // restore the wrapper return address
+            ctx.emitter.instruction("add sp, sp, #64");                         // release the wrapper frame
+            ctx.emitter.instruction("ret");                                     // return the comparison result
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("push rbp");                                // preserve the wrapper return address across the closure and boxing calls
+            ctx.emitter.instruction("mov rbp, rsp");                            // establish a stable wrapper frame
+            ctx.emitter.instruction("sub rsp, 64");                             // reserve the raw operands, boxed arguments, and result slots
+            ctx.emitter.instruction("mov QWORD PTR [rbp - 8], rdi");            // save the first raw comparator operand
+            ctx.emitter.instruction("mov QWORD PTR [rbp - 16], rsi");           // save the second raw comparator operand
+            if boxed[0] {
+                ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 8]");        // reload the first operand for boxing
+                super::map_dispatch::box_direct_closure_argument(ctx.emitter, element);
+                ctx.emitter.instruction("mov QWORD PTR [rbp - 24], rax");       // keep the owned first argument box across the closure call
+            }
+            if boxed[1] {
+                ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 16]");       // reload the second operand for boxing
+                super::map_dispatch::box_direct_closure_argument(ctx.emitter, element);
+                ctx.emitter.instruction("mov QWORD PTR [rbp - 32], rax");       // keep the owned second argument box across the closure call
+            }
+            if boxed[0] {
+                ctx.emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");       // pass the boxed first comparator operand
+            } else {
+                ctx.emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");        // pass the raw first comparator operand
+            }
+            if boxed[1] {
+                ctx.emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");       // pass the boxed second comparator operand
+            } else {
+                ctx.emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");       // pass the raw second comparator operand
+            }
+            ctx.emitter.instruction(&format!("call {closure_symbol}"));         // invoke the closure body directly
+            ctx.emitter.instruction("mov QWORD PTR [rbp - 40], rax");           // keep the owned closure result
+            if mixed_return {
+                ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 40]");       // reload the boxed closure result
+                ctx.emitter.instruction("call __rt_mixed_cast_int");            // convert the PHP comparison result to the integer the helper reads
+            }
+            ctx.emitter.instruction("mov QWORD PTR [rbp - 48], rax");           // keep the integer comparison result
+            if mixed_return {
+                ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 40]");       // reload the owned closure result
+                ctx.emitter.instruction("call __rt_decref_mixed");              // retire the closure result box
+            }
+            if boxed[0] {
+                ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 24]");       // reload the owned first argument box
+                ctx.emitter.instruction("call __rt_decref_mixed");              // retire the first temporary argument box
+            }
+            if boxed[1] {
+                ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 32]");       // reload the owned second argument box
+                ctx.emitter.instruction("call __rt_decref_mixed");              // retire the second temporary argument box
+            }
+            ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 48]");           // return the integer comparison result to the sort helper
+            ctx.emitter.instruction("leave");                                   // restore the wrapper frame
+            ctx.emitter.instruction("ret");                                     // return the comparison result
+        }
+    }
+    ctx.emitter.end_out_of_line(scope);
+    label
 }
 
 /// Calls the user-sort runtime with a statically recovered callback binding.

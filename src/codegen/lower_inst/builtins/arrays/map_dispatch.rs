@@ -249,16 +249,20 @@ pub(super) fn release_descriptor_callback_env_preserving_result(ctx: &mut Functi
 }
 
 /// Resolves a capture-free closure literal behind transparent ownership wrappers.
+///
+/// A closure stored in a local (`$f = function (...) { ... };`) is resolved through its
+/// unique entry-block store, so `array_map($f, $a)` keeps the direct wrapper instead of paying
+/// the descriptor invocation boundary for every element.
 fn resolve_capture_free_closure_name(
     ctx: &FunctionContext<'_>,
     callback: ValueId,
 ) -> Result<Option<String>> {
     let mut current = callback;
-    for _ in 0..8 {
+    for _ in 0..16 {
         let Some(value) = ctx.function.value(current) else {
             return Ok(None);
         };
-        let ValueDef::Instruction { inst, .. } = value.def else {
+        let ValueDef::Instruction { block, index, inst } = value.def else {
             return Ok(None);
         };
         let Some(inst) = ctx.function.instruction(inst) else {
@@ -269,6 +273,17 @@ fn resolve_capture_free_closure_name(
                 if inst.operands.len() == 1 =>
             {
                 current = inst.operands[0];
+            }
+            Op::LoadLocal => {
+                let Some(Immediate::LocalSlot(slot)) = inst.immediate else {
+                    return Ok(None);
+                };
+                let Some(stored) =
+                    super::callback_sources::static_closure_local_store(ctx, block, index, slot)?
+                else {
+                    return Ok(None);
+                };
+                current = stored;
             }
             Op::ClosureNew if inst.operands.is_empty() => {
                 let name =
@@ -400,6 +415,23 @@ fn box_direct_closure_return(emitter: &mut crate::codegen_support::emit::Emitter
     }
 }
 
+/// Prepares a raw element as the owned `mixed` cell a directly called closure parameter needs.
+///
+/// A raw scalar is boxed into a fresh cell. An element that is already a boxed `mixed` cell is
+/// borrowed from the array slot, so the wrapper must acquire its own reference before the
+/// closure observes it and release it afterwards; `emit_box_current_value_as_mixed()` is a
+/// no-op for `mixed`, so the acquire is explicit.
+pub(super) fn box_direct_closure_argument(
+    emitter: &mut crate::codegen_support::emit::Emitter,
+    element: &PhpType,
+) {
+    if matches!(element.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+        crate::codegen_support::abi::emit_incref_if_refcounted(emitter, &PhpType::Mixed);
+    } else {
+        crate::codegen_support::emit_box_current_value_as_mixed(emitter, element);
+    }
+}
+
 /// Emits one out-of-line wrapper that calls a closure entry point with the map element.
 fn emit_direct_closure_wrapper(
     ctx: &mut FunctionContext<'_>,
@@ -456,10 +488,7 @@ fn emit_direct_closure_wrapper(
             ctx.emitter.instruction("sub sp, sp, #32");                         // reserve the boxed input and result slots
             ctx.emitter.instruction("stp x29, x30, [sp, #16]");                 // preserve the caller frame across the closure call
             ctx.emitter.instruction("add x29, sp, #16");                        // establish a stable frame base
-            crate::codegen_support::emit_box_current_value_as_mixed(
-                ctx.emitter,
-                element,
-            );
+            box_direct_closure_argument(ctx.emitter, element);
             ctx.emitter.instruction("str x0, [sp, #0]");                        // keep the owned input box across the closure call
             ctx.emitter.instruction(&format!("bl {closure_symbol}"));           // invoke the closure body directly
             box_direct_closure_return(ctx.emitter, return_ty);
@@ -476,10 +505,7 @@ fn emit_direct_closure_wrapper(
             ctx.emitter.instruction("mov rbp, rsp");                            // establish a stable frame base
             ctx.emitter.instruction("sub rsp, 32");                             // reserve the boxed input and result slots
             ctx.emitter.instruction("mov rax, rdi");                            // move the raw element into the boxing result register
-            crate::codegen_support::emit_box_current_value_as_mixed(
-                ctx.emitter,
-                element,
-            );
+            box_direct_closure_argument(ctx.emitter, element);
             ctx.emitter.instruction("mov QWORD PTR [rbp - 8], rax");            // keep the owned input box across the closure call
             ctx.emitter.instruction("mov rdi, rax");                            // pass the boxed cell as the closure parameter
             ctx.emitter.instruction(&format!("call {closure_symbol}"));         // invoke the closure body directly

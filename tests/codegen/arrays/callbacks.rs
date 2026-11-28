@@ -2690,3 +2690,66 @@ echo json_encode($recursive), "\n";
          [10,[20,31],42]\n"
     );
 }
+
+/// A closure stored in a local reaches `array_map()` through the direct wrapper.
+///
+/// The closure is captured by name in an earlier block than the loop that calls `array_map()`,
+/// so only the unique entry-block store can prove its identity. The direct wrapper calls the
+/// closure entry once per element instead of building a descriptor argument array and crossing
+/// the generic invoker boundary.
+#[test]
+fn test_array_map_local_closure_uses_direct_wrapper() {
+    let source = r#"<?php
+$double = function ($v) { return $v * 2; };
+$nums = [1, 2, 3, 4];
+$out = array_map($double, $nums);
+echo implode(",", $out), "\n";
+"#;
+    assert_eq!(compile_and_run(source), "2,4,6,8\n");
+
+    let dir = make_cli_test_dir("elephc_array_map_direct_local_closure");
+    let (user_asm, _runtime_asm, _required_libraries) =
+        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
+    assert!(
+        user_asm.contains("array_map_direct_closure"),
+        "a local capture-free closure should use the direct array_map wrapper:\n{user_asm}"
+    );
+    assert!(
+        !user_asm.contains("array_map_descriptor_callback_wrapper"),
+        "a local capture-free closure must not cross the descriptor invoker:\n{user_asm}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// `usort()` with a closure stored in a local uses the direct comparator wrapper, and the
+/// wrapper keeps PHP 8's stable ordering for elements the comparator reports equal.
+#[test]
+fn test_usort_local_closure_uses_direct_comparator_wrapper() {
+    let source = r#"<?php
+$cmp = function ($left, $right) { return ($left % 2) <=> ($right % 2); };
+$nums = [1, 3, 2, 4, 5, 7, 6];
+usort($nums, $cmp);
+echo implode(",", $nums), "\n";
+$typed = function (int $left, int $right): int { return $left <=> $right; };
+$sorted = [5, 1, 4, 2, 3];
+usort($sorted, $typed);
+echo implode(",", $sorted), "\n";
+"#;
+    assert_eq!(
+        compile_and_run(source),
+        "2,4,6,1,3,5,7\n1,2,3,4,5\n"
+    );
+
+    let dir = make_cli_test_dir("elephc_usort_direct_local_closure");
+    let (user_asm, _runtime_asm, _required_libraries) =
+        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
+    assert!(
+        user_asm.contains("usort_direct_closure"),
+        "a local capture-free comparator should use the direct usort wrapper:\n{user_asm}"
+    );
+    assert!(
+        !user_asm.contains("array_map_descriptor_callback_wrapper"),
+        "a local capture-free comparator must not cross the descriptor invoker:\n{user_asm}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
