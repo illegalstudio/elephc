@@ -5588,37 +5588,30 @@ for ($i = 0; $i < $iterations; $i++) {
     );
 }
 
-/// Reflection subclass constructors must expose the metadata arguments they forward unchanged.
+/// A Reflection subclass constructor that does not forward the metadata arguments unchanged is
+/// valid php: a constructor that skips `parent::__construct()` leaves the reflector uninitialized
+/// (its methods raise "Internal error: Failed to retrieve the reflection object"), while one that
+/// forwards other values, or the same values in another order, reflects what it forwarded. The
+/// expectation is `php -n` stdout of the same program; the refusal this test once asserted made
+/// the compiler reject programs php accepts.
 #[test]
-fn test_reflection_subclass_rejects_unprovable_constructor_forwarding() {
-    let sources = [
+fn test_reflection_subclass_with_unprovable_constructor_forwarding_follows_php() {
+    let out = compile_and_run(
         r#"<?php
 class ReflectionForwardTarget {}
 class ReflectionMissingForward extends ReflectionClass {
     public function __construct(string $name) {}
 }
-new ReflectionMissingForward(ReflectionForwardTarget::class);
-"#,
-        r#"<?php
-class ReflectionForwardTarget {}
 class ReflectionReorderedForward extends ReflectionClass {
     public function __construct(string $ignored, string $name) {
         parent::__construct($name);
     }
 }
-new ReflectionReorderedForward('ignored', ReflectionForwardTarget::class);
-"#,
-        r#"<?php
-class ReflectionForwardTarget {}
 class ReflectionHardcodedForward extends ReflectionClass {
     public function __construct(string $name) {
         parent::__construct(ReflectionForwardTarget::class);
     }
 }
-new ReflectionHardcodedForward('stdClass');
-"#,
-        r#"<?php
-class ReflectionForwardTarget {}
 class ReflectionTransformingParent extends ReflectionClass {
     public function __construct(string $name) {
         parent::__construct('stdClass');
@@ -5629,18 +5622,20 @@ class ReflectionNestedForward extends ReflectionTransformingParent {
         parent::__construct($name);
     }
 }
-new ReflectionNestedForward(ReflectionForwardTarget::class);
+function probe(ReflectionClass $r): void {
+    try { echo $r->getName(), "\n"; }
+    catch (Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+}
+probe(new ReflectionMissingForward(ReflectionForwardTarget::class));
+probe(new ReflectionReorderedForward('ignored', ReflectionForwardTarget::class));
+probe(new ReflectionHardcodedForward('stdClass'));
+probe(new ReflectionNestedForward(ReflectionForwardTarget::class));
 "#,
-    ];
-    for source in sources {
-        let error = compile_source_expect_backend_error(source);
-        assert!(
-            error.contains(
-                "must directly forward the leading ReflectionClass constructor parameters unchanged to parent::__construct() as its first action"
-            ),
-            "unexpected backend diagnostic: {error}"
-        );
-    }
+    );
+    assert_eq!(
+        out,
+        "Error: Internal error: Failed to retrieve the reflection object\nReflectionForwardTarget\nReflectionForwardTarget\nstdClass\n"
+    );
 }
 
 /// Direct writes to Reflection public metadata mirrors throw without changing their values.

@@ -329,6 +329,29 @@ fn member_fill_preamble(slot: &str, force_generic: bool) -> Stmt {
 }
 
 /// Builds the `ReflectionClass` members and slots, before the member-fill preambles.
+/// `ReflectionClass::getName()` of a reflector whose constructor never ran: a user subclass
+/// constructor may skip `parent::__construct()`, and php then raises this `Error` from every
+/// method instead of answering with an empty name.
+fn reflection_class_initialized_name_method() -> ClassMethod {
+    use crate::synthetic_class::{e_binop, e_new, e_str, s_if, s_throw};
+    let mut method = builtin_reflection_class_string_method("getName", "__name");
+    let guard = s_if(
+        e_binop(
+            reflection_this_property("__name", crate::span::Span::dummy()),
+            BinOp::StrictEq,
+            e_str(""),
+        ),
+        vec![s_throw(e_new(
+            "\\Error",
+            vec![e_str("Internal error: Failed to retrieve the reflection object")],
+        ))],
+        vec![],
+        None,
+    );
+    method.body.insert(0, guard);
+    method
+}
+
 fn builtin_reflection_class_shell() -> FlattenedClass {
     FlattenedClass {
         name: "ReflectionClass".to_string(),
@@ -609,7 +632,7 @@ fn builtin_reflection_class_shell() -> FlattenedClass {
                 None,
                 false,
             )]),
-            builtin_reflection_class_string_method("getName", "__name"),
+            reflection_class_initialized_name_method(),
             builtin_reflection_class_string_method("__toString", "__string"),
             builtin_reflection_source_slot_getter(
                 "getFileName",
