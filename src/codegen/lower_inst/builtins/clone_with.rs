@@ -605,7 +605,7 @@ fn emit_declared_uncloneable_guard(ctx: &mut FunctionContext<'_>, object: ValueI
     let class_id_reg = abi::symbol_scratch_reg(ctx.emitter).to_string();
     let source = load_clone_source(ctx, object)?;
     crate::codegen::sentinels::emit_branch_if_null_container(ctx.emitter, source, &class_id_reg, &cloneable);
-    abi::emit_load_from_address(ctx.emitter, &class_id_reg, source, 0);
+    elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, &class_id_reg, source);
     for ((class_id, _), label) in forbidden.iter().zip(labels.iter()) {
         emit_branch_if_reg_equals_immediate(ctx, &class_id_reg, *class_id, label);
     }
@@ -768,7 +768,11 @@ fn emit_clone_hook_class_dispatch(
         Arch::AArch64 => ("x9", "x10"),
         Arch::X86_64 => ("r11", "r10"),
     };
-    abi::emit_load_from_address(ctx.emitter, class_id_reg, receiver_reg, 0);
+    elephc_memoir::values::object_storage::emit_load_class_id(
+        ctx.emitter,
+        class_id_reg,
+        receiver_reg,
+    );
     for (candidate, label) in candidates.iter().zip(labels.iter()) {
         abi::emit_load_int_immediate(ctx.emitter, compare_reg, candidate.class_id as i64);
         ctx.emitter

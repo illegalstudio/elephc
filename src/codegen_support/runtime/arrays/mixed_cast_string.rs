@@ -105,7 +105,7 @@ pub fn emit_mixed_cast_string(emitter: &mut Emitter, eval_bridge: bool) {
         emitter.label("__rt_mixed_cast_string_native_object");
     }
     emitter.instruction("mov x0, x1");                                          // the borrowed object becomes the method receiver
-    emitter.instruction("ldr x11, [x0]");                                       // load the object's dense runtime class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x11", "x0");
     emitter.instruction("tbnz x11, #63, __rt_mixed_cast_string_object_empty");  // synthetic negative ids index no native metadata
     crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x10", "_class_tostring_count", 0);
     emitter.instruction("cmp x11, x10");                                        // is the class id inside the generated table?
@@ -220,21 +220,7 @@ fn emit_mixed_cast_string_linux_x86_64(emitter: &mut Emitter, eval_bridge: bool)
     // -- object elements: the same dense `__toString` table `__rt_sprintf_mixed_string` uses --
     emitter.label("__rt_mixed_cast_string_from_object");
     emitter.instruction("sub rsp, 16");                                         // scratch for the method result across nested helper calls
-    if eval_bridge {
-        emitter.instruction("mov QWORD PTR [rsp], rdi");                        // preserve the borrowed receiver across the bridge probe
-        crate::codegen_support::abi::emit_eval_object_has_to_string(emitter, "rdi");
-        emitter.instruction("mov rdi, QWORD PTR [rsp]");                        // reload the borrowed receiver for either conversion
-        emitter.instruction("test rax, rax");                                   // does an eval class provide this object's conversion?
-        emitter.instruction("jz __rt_mixed_cast_string_native_object");         // only native classes may use the table below
-        emitter.instruction("mov rsi, rdi");                                    // pass the borrowed raw object payload
-        emitter.instruction("mov edi, 6");                                      // select the formatter's raw object record
-        emitter.instruction("xor edx, edx");                                    // let the bridge recover the object's own eval context
-        emitter.instruction("call __rt_sprintf_mixed_to_string");               // return an owned conversion or throw its exception
-        emitter.instruction("add rsp, 16");                                     // release the object-arm scratch
-        emitter.instruction("jmp __rt_mixed_cast_string_owned");                // publish the owner returned by the formatter
-        emitter.label("__rt_mixed_cast_string_native_object");
-    }
-    emitter.instruction("mov r8, QWORD PTR [rdi]");                             // load the object's dense runtime class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r8", "rdi");
     emitter.instruction("test r8, r8");                                         // reject synthetic negative class ids
     emitter.instruction("js __rt_mixed_cast_string_object_empty");              // synthetic ids index no native metadata
     emitter.instruction("cmp r8, QWORD PTR [rip + _class_tostring_count]");     // is the class id inside the generated table?
