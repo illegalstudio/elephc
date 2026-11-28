@@ -99,7 +99,7 @@ pub(super) fn lower_untyped_descriptor_invoker_arg_container_for_callable(
     let plain: Vec<_> = (0..args.len()).map(|_| None).collect();
     let value_container = lower_untyped_descriptor_invoker_arg_container_with_selections(ctx, args, &plain, span);
     let container_type = ctx.builder.value_php_type(value_container.value);
-    let temp = ctx.declare_owned_hidden_temp(container_type.clone());
+    let temp = ctx.declare_move_only_hidden_temp(container_type.clone());
     store_value_into_temp(ctx, &temp, container_type.clone(), value_container, span);
     branch_to(ctx, merge);
     let value_initialized = ctx.initialized_slots_snapshot();

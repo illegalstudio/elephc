@@ -17,6 +17,10 @@ pub(crate) use reflection_locals::ReflectionBindings;
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
+
+/// Name prefix of the hidden temporaries that only move an owned value across a merge.
+const MOVE_ONLY_TEMP_PREFIX: &str = "__eir_mv";
+
 use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::ir::{
@@ -2681,6 +2685,18 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         name
     }
 
+    /// Declares a hidden temporary that only ever MOVES one owned value across a merge: every
+    /// path stores it once and the merge takes it once (`take_owned_temp`, which leaves the slot
+    /// cleared), so the slot is empty at every store and a store needs no retirement of a
+    /// previous occupant. The name prefix is how `release_stored_local_value_before_overwrite`
+    /// recognizes it; an unwinding exit still retires whatever the slot holds with the frame.
+    pub(crate) fn declare_move_only_hidden_temp(&mut self, php_type: PhpType) -> String {
+        let name = format!("{MOVE_ONLY_TEMP_PREFIX}{}", self.hidden_temp_counter);
+        self.hidden_temp_counter += 1;
+        self.declare_local_with_kind(&name, php_type, LocalKind::OwnedTemp);
+        name
+    }
+
     /// Declares a one-shot hidden expression-result temporary.
     pub(crate) fn declare_owned_hidden_temp(&mut self, php_type: PhpType) -> String {
         let name = format!("__eir_tmp{}", self.hidden_temp_counter);
@@ -3820,6 +3836,11 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         // StoreRefCell publishes the replacement through that alias before it retires
         // the previous payload, so generic slot cleanup must never release it first.
         if self.is_ref_bound_local(name) {
+            return false;
+        }
+        // A move-only merge temporary is empty whenever it is stored (see
+        // `declare_move_only_hidden_temp`): there is no previous occupant to retire.
+        if name.starts_with(MOVE_ONLY_TEMP_PREFIX) {
             return false;
         }
         // A later store or eval synchronization fixes storage for the entire frame,

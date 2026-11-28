@@ -65,3 +65,44 @@ echo run(fn ($v) => $v, [1, 2], 2);
     assert!(run.contains("selection.cell"), "the by-reference edge must still be built:\n{run}");
     assert!(run.contains("promote_local_ref_cell"), "the selection cell must still be promoted:\n{run}");
 }
+
+/// The merge temporary of the by-value / by-reference argument containers only moves one owned
+/// value (stored once on each path, taken once at the merge), so no store retires a previous
+/// occupant: the slot the merge block takes is never the target of a `release_local_slot`.
+#[test]
+fn test_container_merge_temp_is_never_retired_before_a_store() {
+    let module = emit_ir(r#"<?php
+function run(callable $f, array $a, int $n) {
+    $s = 0;
+    for ($i = 0; $i < $n; $i++) { $s += $f($a[$i]); }
+    return $s;
+}
+echo run(fn ($v) => $v, [1, 2], 2);
+"#);
+    let run = function_ir(&module, "run(");
+    let merge = run.find("call.container").expect("the container merge block");
+    let taken = run[merge..].lines().find(|line| line.contains("load_local slot["))
+        .expect("the merge takes the container");
+    let slot = &taken[taken.find("slot[").unwrap()..];
+    let slot = &slot[..slot.find(']').unwrap() + 1];
+    assert!(!run.contains(&format!("release_local_slot {slot}")),
+        "the move-only merge temp {slot} is retired before a store:\n{run}");
+    assert!(run.contains(&format!("unset_local {slot}")), "the merge clears the temp it takes:\n{run}");
+}
+
+/// An edge whose block arguments permute integer registers (a rotation through the loop-carried
+/// accumulators) is copied with register moves through the result register, not through the
+/// stack; the values must stay exact on the by-value and the by-reference path (php -n output).
+#[test]
+fn test_integer_register_rotation_on_an_edge_stays_exact() {
+    let out = compile_and_run(r#"<?php
+function rot(callable $f, array $a, int $n) {
+    $s = 0; $x = 1; $y = 2;
+    for ($i = 0; $i < $n; $i++) { $s += $f($a[$i % 2]); $t = $x; $x = $y; $y = $t + $s; }
+    return $s . ',' . $x . ',' . $y;
+}
+echo rot(fn ($v) => $v, [1, 2], 5), "\n";
+echo rot(function (&$v) { $v++; return $v; }, [1, 2], 5), "\n";
+"#);
+    assert_eq!(out, "7,11,13\n16,19,27\n");
+}
