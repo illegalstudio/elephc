@@ -17,7 +17,7 @@ use crate::codegen_support::{abi, platform::Arch};
 /// ARM64 variant. The ARM64 path uses `__rt_mixed_unbox` to extract the tag (x0) and
 /// payload words (x1, x2), then switches on the tag to apply PHP's scalar cast rules:
 /// int → direct forward, string → `__rt_str_to_int`, float → truncate-to-zero, bool → 0/1 payload,
-/// array/resource → element count or display id, null/unsupported → 0.
+/// array/resource → 1 when non-empty (0 when empty) or display id, null/unsupported → 0.
 ///
 /// # Input
 /// - ARM64: x0 holds the boxed mixed pointer on entry
@@ -49,9 +49,9 @@ pub fn emit_mixed_cast_int(emitter: &mut Emitter) {
     emitter.instruction("cmp x0, #3");                                          // does the mixed payload hold a bool?
     emitter.instruction("b.eq __rt_mixed_cast_int_from_bool");                  // bools reuse their 0/1 payload directly
     emitter.instruction("cmp x0, #4");                                          // does the mixed payload hold an indexed array?
-    emitter.instruction("b.eq __rt_mixed_cast_int_from_array");                 // arrays cast to their current element count
+    emitter.instruction("b.eq __rt_mixed_cast_int_from_array");                 // arrays cast to 1 when non-empty, 0 when empty
     emitter.instruction("cmp x0, #5");                                          // does the mixed payload hold an associative array?
-    emitter.instruction("b.eq __rt_mixed_cast_int_from_array");                 // hashes cast to their current element count
+    emitter.instruction("b.eq __rt_mixed_cast_int_from_array");                 // hashes cast to 1 when non-empty, 0 when empty
     emitter.instruction("cmp x0, #9");                                          // does the mixed payload hold a resource?
     emitter.instruction("b.eq __rt_mixed_cast_int_from_resource");              // resources cast to their display id
     emitter.instruction("mov x0, #0");                                          // null and unsupported payloads cast to zero for now
@@ -77,7 +77,9 @@ pub fn emit_mixed_cast_int(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_cast_int_from_array");
     emitter.instruction("cbz x1, __rt_mixed_cast_int_zero");                    // null container pointers cast like empty containers
     emitter.instruction("ldr x0, [x1]");                                        // load the current container element count from the header
-    emitter.instruction("b __rt_mixed_cast_int_done");                          // return the container size as the cast result
+    emitter.instruction("cmp x0, #0");                                          // PHP casts any non-empty array to 1, not to its count
+    emitter.instruction("cset x0, ne");                                         // produce 1 for a non-empty array and 0 for an empty one
+    emitter.instruction("b __rt_mixed_cast_int_done");                          // return the array-to-int cast result
 
     emitter.label("__rt_mixed_cast_int_zero");
     emitter.instruction("mov x0, #0");                                          // null containers cast to zero
@@ -121,9 +123,9 @@ fn emit_mixed_cast_int_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, 3");                                          // does the mixed payload hold a bool?
     emitter.instruction("je __rt_mixed_cast_int_from_bool_linux_x86_64");       // bools reuse their 0/1 payload directly
     emitter.instruction("cmp rax, 4");                                          // does the mixed payload hold an indexed array?
-    emitter.instruction("je __rt_mixed_cast_int_from_array_linux_x86_64");      // arrays cast to their current element count
+    emitter.instruction("je __rt_mixed_cast_int_from_array_linux_x86_64");      // arrays cast to 1 when non-empty, 0 when empty
     emitter.instruction("cmp rax, 5");                                          // does the mixed payload hold an associative array?
-    emitter.instruction("je __rt_mixed_cast_int_from_array_linux_x86_64");      // hashes cast to their current element count
+    emitter.instruction("je __rt_mixed_cast_int_from_array_linux_x86_64");      // hashes cast to 1 when non-empty, 0 when empty
     emitter.instruction("cmp rax, 9");                                          // does the mixed payload hold a resource?
     emitter.instruction("je __rt_mixed_cast_int_from_resource_linux_x86_64");   // resources cast to their display id
     emitter.instruction("mov rax, 0");                                          // null and unsupported payloads cast to zero for now
@@ -150,8 +152,10 @@ fn emit_mixed_cast_int_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_cast_int_from_array_linux_x86_64");
     emitter.instruction("test rdi, rdi");                                       // null container pointers cast like empty containers
     emitter.instruction("je __rt_mixed_cast_int_zero_linux_x86_64");            // skip the header load when the container pointer is null
-    emitter.instruction("mov rax, QWORD PTR [rdi]");                            // load the current container element count from the header
-    emitter.instruction("jmp __rt_mixed_cast_int_done_linux_x86_64");           // return the container size as the cast result
+    emitter.instruction("cmp QWORD PTR [rdi], 0");                              // PHP casts any non-empty array to 1, not to its count
+    emitter.instruction("setne al");                                            // produce 1 for a non-empty array and 0 for an empty one
+    emitter.instruction("movzx rax, al");                                       // widen the byte result into the integer result register
+    emitter.instruction("jmp __rt_mixed_cast_int_done_linux_x86_64");           // return the array-to-int cast result
 
     emitter.label("__rt_mixed_cast_int_zero_linux_x86_64");
     emitter.instruction("mov rax, 0");                                          // null containers cast to zero
