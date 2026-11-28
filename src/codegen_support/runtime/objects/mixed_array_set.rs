@@ -851,7 +851,7 @@ mod tests {
             let assembly = emitter.output();
             let overwrite = assembly.split_once("__rt_mixed_array_set_release_slot:").unwrap().1
                 .split_once("__rt_mixed_array_set_skip_release:").unwrap().0;
-            let store = if name == "linux-x86_64" { "mov QWORD PTR [r10 + r9 * 8 + 24], r11" }
+            let store = if name == "linux-x86_64" { "mov QWORD PTR [r10 + 24 + r9 * 8], r11" }
                 else { "str x11, [x12, x9, lsl #3]" };
             let cleanup = overwrite.find("__rt_cleanup_preserve_exception").unwrap();
             assert!(overwrite.find(store).unwrap() < cleanup, "{name}: {overwrite}");

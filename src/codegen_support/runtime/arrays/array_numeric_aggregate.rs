@@ -262,7 +262,7 @@ fn emit_unsupported_warning(emitter: &mut Emitter, prefix: &str, product: bool) 
     branch(emitter, "ne", "ne", &fallback);
     abi::load_at_offset(emitter, result, ENTRY - 8);
     ins(emitter, "ldr x13, [x0]", "mov r8, QWORD PTR [rax]");
-    elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, result);
+    elephc_memoir::values::class_metadata::emit_load_class_name_count_with_abi_scratch(emitter, result);
     ins(emitter, "cmp x13, x0", "cmp r8, rax");
     branch(emitter, "hs", "ae", &fallback);
     let table = abi::secondary_scratch_reg(emitter);
