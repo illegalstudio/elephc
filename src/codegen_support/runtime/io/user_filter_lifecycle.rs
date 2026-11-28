@@ -51,7 +51,9 @@ pub(crate) fn emit_user_filter_release_fd(emitter: &mut Emitter) {
         abi::emit_load_int_immediate(emitter, result, 0);
         abi::emit_jump(emitter, &saved);
         emitter.label(&detach);
-        elephc_memoir::guarded_owners::emit_clear_indexed_owner(emitter, if arm { "x9" } else { "r9" }, if arm { "x10" } else { "r10" });
+        stream_tables::emit_clear_filter_instance(
+            emitter, if arm { "x10" } else { "r10" }, if arm { "x9" } else { "r9" },
+        );
         emitter.instruction(if arm { "cmp x0, #0" } else { "test rax, rax" });  // preserve builtin filter IDs in slots without user objects
         emitter.instruction(&format!("{} {saved}", if arm { "b.eq" } else { "jz" })); // empty user slots have no filter ID to retire
         abi::emit_load_from_address(emitter, if arm { "x12" } else { "r8" }, frame, 0);
@@ -115,10 +117,17 @@ pub(crate) fn emit_user_filter_release_fd(emitter: &mut Emitter) {
         emitter.instruction(if arm { "orr x9, x9, x11" } else { "or r9, r11" }); // merge saved resource policy after symbol addressing borrows scratch registers
         emitter.instruction(if arm { "cmp x9, #0" } else { "test r9, r9" });    // honor pending native-extension unwinding
         emitter.instruction(&format!("{} {release}", if arm { "b.ne" } else { "jnz" })); // skip PHP hooks while still releasing ownership
-        emitter.instruction(if arm { "ldr x10, [x0]" } else { "mov r10, QWORD PTR [rdi]" }); // resolve the instance's class id
+        elephc_memoir::values::object_storage::emit_load_class_id(
+            emitter, if arm { "x10" } else { "r10" }, arg,
+        );
         abi::emit_symbol_address(emitter, if arm { "x11" } else { "r11" }, "_user_filter_vtable_ptrs");
         emitter.instruction(if arm { "ldr x11, [x11, x10, lsl #3]" } else { "mov r11, QWORD PTR [r11 + r10 * 8]" }); // borrow the class filter method table
-        emitter.instruction(if arm { "ldr x11, [x11, #16]" } else { "mov r11, QWORD PTR [r11 + 16]" }); // slot two contains the optional onClose method
+        stream_tables::emit_load_user_filter_vtable_field(
+            emitter,
+            if arm { "x11" } else { "r11" },
+            if arm { "x11" } else { "r11" },
+            stream_tables::UserFilterVtableField::OnClose,
+        );
         emitter.instruction(if arm { "cmp x11, #0" } else { "test r11, r11" }); // detect an omitted lifecycle hook
         emitter.instruction(&format!("{} {release}", if arm { "b.eq" } else { "jz" })); // release objects without onClose as well
         abi::emit_call_reg(emitter, if arm { "x11" } else { "r11" });
