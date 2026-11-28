@@ -7,6 +7,7 @@
 //! Key details:
 //! - Includes the APM fixed-data slots from main 8fd1043dbe.
 //! - Captured before extraction at 9f41af9a4941cd37fa5e26265adc24a917bd9b68.
+//! - The current baseline includes reviewed interop ownership fixes component-diffed against merge base 151d0b78.
 //! - Fingerprints include output bytes, fixed data and sorted internal-label bookkeeping.
 //! - Every supported target covers executable, PIC, library, extension and dead-strip modes.
 

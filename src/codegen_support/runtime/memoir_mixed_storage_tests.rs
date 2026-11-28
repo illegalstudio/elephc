@@ -7,6 +7,7 @@
 //! Key details:
 //! - Includes the APM data slots and typed-property reference emitter from main 8fd1043dbe.
 //! - Captured before extraction at 775d2eb9bb5c5bdc2c6b0d244796323067705137.
+//! - The current baseline includes reviewed mixed-storage fixes component-diffed against merge base 151d0b78.
 //! - Fingerprints include output bytes, fixed data and sorted internal-label bookkeeping.
 //! - Every supported target covers executable, PIC, library, extension and dead-strip modes.
 

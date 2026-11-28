@@ -362,7 +362,7 @@ fn emit_class_name(emitter: &mut impl Emitter) {
         Arch::AArch64 => {
             class_metadata::emit_class_name_table_address(emitter, "x9");
             class_metadata::emit_class_name_row_address(emitter, "x9", "x9", "x0", "x10");
-            class_metadata::emit_load_class_name_pair(emitter, "x1", "x2", "x9");
+            class_metadata::emit_load_class_name_pair_packed(emitter, "x1", "x2", "x9");
         }
         Arch::X86_64 => {
             class_metadata::emit_class_name_table_address(emitter, "r10");

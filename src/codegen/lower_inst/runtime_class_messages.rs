@@ -91,7 +91,7 @@ fn emit_class_name_table_read(
     let (name_ptr_reg, name_len_reg) = abi::string_result_regs(emitter);
     match emitter.target.arch {
         Arch::AArch64 => {
-            elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "x10"); // load the dense class-name table bound
+            elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "x10"); // load the dense class-name table bound without clobbering x9
             emitter.instruction("cmp x9, x10");                                 // validate the class id before indexing metadata
             emitter.instruction(&format!("b.hs {}", fallback_label));           // ids outside the table use the static fallback name
             elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "x10");
@@ -99,7 +99,7 @@ fn emit_class_name_table_read(
             elephc_memoir::values::class_metadata::emit_load_class_name_pair(emitter, name_ptr_reg, name_len_reg, "x10");
         }
         Arch::X86_64 => {
-            elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "r10"); // load the dense class-name table bound
+            elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "r10"); // load the dense class-name table bound without clobbering r9
             emitter.instruction("cmp r9, r10");                                 // validate the class id before indexing metadata
             emitter.instruction(&format!("jae {}", fallback_label));            // ids outside the table use the static fallback name
             elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "r10");
@@ -228,6 +228,22 @@ mod tests {
                 asm.contains(".L_fallback"),
                 "{name}: an out-of-range class id must reach the static fallback, got `{asm}`"
             );
+            if target.arch == Arch::AArch64 {
+                let (_, after_class_id) = asm
+                    .split_once("ldr x9, [x0]")
+                    .unwrap_or_else(|| panic!("{name}: the lookup must load the class id: {asm}"));
+                let (count_load, _) = after_class_id
+                    .split_once("cmp x9, x10")
+                    .unwrap_or_else(|| panic!("{name}: the lookup must compare the class id: {asm}"));
+                assert!(
+                    count_load.contains("ldr x10, [x10]"),
+                    "{name}: the class-name count must be loaded through its destination: {asm}"
+                );
+                assert!(
+                    !count_load.contains("x9"),
+                    "{name}: loading the class-name count clobbered the class id: {asm}"
+                );
+            }
         }
     }
 }
