@@ -181,25 +181,33 @@ pub fn emit_advance_instanceof_target_row(emitter: &mut impl Emitter, row: &str)
 }
 
 /// Forms the address of one dense class-name row by runtime class id.
+///
+/// On x86-64, a destination that aliases the table consumes `class_id` as the
+/// scaled offset, matching the historical emitter contract. `scratch` remains
+/// in the adapter signature for call-site compatibility.
 pub fn emit_class_name_row_address(
     emitter: &mut impl Emitter,
     destination: &str,
     table: &str,
     class_id: &str,
-    scratch: &str,
+    _scratch: &str,
 ) {
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction(&format!("add {destination}, {table}, {class_id}, lsl #4"));
+            emitter.instruction(&format!(
+                "add {destination}, {table}, {class_id}, lsl #4"
+            ));                                                                 // select the dense row without changing the class id
         }
         Arch::X86_64 => {
-            let offset = if destination == table { scratch } else { destination };
-            emitter.emit_reg_move(offset, class_id);
-            emitter.instruction(&format!("shl {offset}, 4"));
+            let offset = if destination == table { class_id } else { destination };
+            if offset != class_id {
+                emitter.emit_reg_move(offset, class_id);
+            }
+            emitter.instruction(&format!("shl {offset}, 4"));                   // scale the class id to the row stride
             if destination == table {
-                emitter.instruction(&format!("add {destination}, {offset}"));
+                emitter.instruction(&format!("add {destination}, {offset}"));   // merge the scaled id into the table base
             } else {
-                emitter.instruction(&format!("add {destination}, {table}"));
+                emitter.instruction(&format!("add {destination}, {table}"));    // merge the table base into the row offset
             }
         }
     }
@@ -226,8 +234,37 @@ pub fn emit_load_class_name_pair(
     emit_load_class_name_field(emitter, length, row, ClassNameField::NameLength);
 }
 
+/// Loads one dense class-name pair with the target's native paired-load form where available.
+pub fn emit_load_class_name_pair_packed(
+    emitter: &mut impl Emitter,
+    pointer: &str,
+    length: &str,
+    row: &str,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("ldp {pointer}, {length}, [{row}]"));  // borrow the class-name pointer and byte count together
+        }
+        Arch::X86_64 => emit_load_class_name_pair(emitter, pointer, length, row),
+    }
+}
+
 /// Loads the number of dense runtime class-name rows.
 pub fn emit_load_class_name_count(emitter: &mut impl Emitter, destination: &str) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.emit_symbol_address(destination, "_class_name_count");
+            emitter.emit_load_from_address(destination, destination, 0);
+        }
+        Arch::X86_64 => emitter.emit_load_symbol_to_reg(destination, "_class_name_count", 0),
+    }
+}
+
+/// Loads the dense class-name row count through the target ABI's ordinary symbol scratch.
+pub fn emit_load_class_name_count_with_abi_scratch(
+    emitter: &mut impl Emitter,
+    destination: &str,
+) {
     emitter.emit_load_symbol_to_reg(destination, "_class_name_count", 0);
 }
 
@@ -265,7 +302,11 @@ pub fn emit_local_missing_class_name_address(emitter: &mut impl Emitter, destina
 /// Advances a generated metadata cursor by one fixed-size row.
 fn emit_advance_row(emitter: &mut impl Emitter, row: &str, row_bytes: usize) {
     match emitter.arch() {
-        Arch::AArch64 => emitter.instruction(&format!("add {row}, {row}, #{row_bytes}")),
-        Arch::X86_64 => emitter.instruction(&format!("add {row}, {row_bytes}")),
+        Arch::AArch64 => {
+            emitter.instruction(&format!("add {row}, {row}, #{row_bytes}"));    // advance to the next fixed-width metadata row
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("add {row}, {row_bytes}"));            // advance to the next fixed-width metadata row
+        }
     }
 }

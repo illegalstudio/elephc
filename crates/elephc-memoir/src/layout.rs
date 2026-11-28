@@ -126,10 +126,13 @@ pub fn emit_mixed_low_address(
 ) {
     match emitter.arch() {
         crate::Arch::AArch64 => {
-            emitter.instruction(&format!("add {destination}, {cell}, #8"));
+            emitter.instruction(&format!("add {destination}, {cell}, #8"));     // project the first Mixed payload word
+        }
+        crate::Arch::X86_64 if destination == cell => {
+            emitter.instruction(&format!("add {destination}, 8"));              // project the aliased first Mixed payload word
         }
         crate::Arch::X86_64 => {
-            emitter.instruction(&format!("lea {destination}, [{cell} + 8]"));
+            emitter.instruction(&format!("lea {destination}, [{cell} + 8]"));   // project the first Mixed payload word
         }
     }
 }

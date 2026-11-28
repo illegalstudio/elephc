@@ -6,6 +6,7 @@
 //!
 //! Key details:
 //! - The fixture includes the typed-property reference emitter from main 8fd1043dbe.
+//! - The current baseline includes reviewed ownership fixes component-diffed against merge base 151d0b78.
 //! - Covers all supported targets and six output configurations.
 
 use super::{arrays, objects, reference_cells, strings};

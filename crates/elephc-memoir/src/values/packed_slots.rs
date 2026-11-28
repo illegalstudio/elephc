@@ -467,14 +467,14 @@ pub fn emit_packed_byte_offset_address(
 ) {
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction(&format!("add {destination}, {array}, {byte_offset}"));
+            emitter.instruction(&format!("add {destination}, {array}, {byte_offset}"));// select the caller-computed packed byte offset
             emitter.instruction(&format!(
                 "add {destination}, {destination}, #{PACKED_PAYLOAD_OFFSET}"
-            ));
+            ));                                                                 // advance from the header to the packed payload
         }
         Arch::X86_64 => emitter.instruction(&format!(
             "lea {destination}, [{array} + {byte_offset} + {PACKED_PAYLOAD_OFFSET}]"
-        )),
+        )),                                                                     // form the selected packed payload address
     }
 }
 
@@ -487,14 +487,14 @@ pub fn emit_load_packed_byte_offset_word(
 ) {
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction(&format!("add {destination}, {array}, {byte_offset}"));
+            emitter.instruction(&format!("add {destination}, {array}, {byte_offset}"));// select the caller-computed packed byte offset
             emitter.instruction(&format!(
                 "ldr {destination}, [{destination}, #{PACKED_PAYLOAD_OFFSET}]"
-            ));
+            ));                                                                 // borrow the selected packed payload word
         }
         Arch::X86_64 => emitter.instruction(&format!(
             "mov {destination}, QWORD PTR [{array} + {byte_offset} + {PACKED_PAYLOAD_OFFSET}]"
-        )),
+        )),                                                                     // borrow the selected packed payload word
     }
 }
 
@@ -509,12 +509,14 @@ pub fn emit_load_packed_byte_offset_word_delta(
     let field_offset = PACKED_PAYLOAD_OFFSET + delta * 8;
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction(&format!("add {destination}, {array}, {byte_offset}"));
-            emitter.instruction(&format!("ldr {destination}, [{destination}, #{field_offset}]"));
+            emitter.instruction(&format!("add {destination}, {array}, {byte_offset}"));// select the caller-computed packed byte offset
+            emitter.instruction(&format!(
+                "ldr {destination}, [{destination}, #{field_offset}]"
+            ));                                                                 // borrow the selected packed field
         }
         Arch::X86_64 => emitter.instruction(&format!(
             "mov {destination}, QWORD PTR [{array} + {byte_offset} + {field_offset}]"
-        )),
+        )),                                                                     // borrow the selected packed field
     }
 }
 
@@ -530,12 +532,12 @@ pub fn emit_store_packed_byte_offset_word_delta(
     let field_offset = PACKED_PAYLOAD_OFFSET + delta * 8;
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction(&format!("add {address}, {array}, {byte_offset}"));
-            emitter.instruction(&format!("str {value}, [{address}, #{field_offset}]"));
+            emitter.instruction(&format!("add {address}, {array}, {byte_offset}"));// select the caller-computed packed byte offset
+            emitter.instruction(&format!("str {value}, [{address}, #{field_offset}]"));// publish the prepared packed field
         }
         Arch::X86_64 => emitter.instruction(&format!(
             "mov QWORD PTR [{array} + {byte_offset} + {field_offset}], {value}"
-        )),
+        )),                                                                     // publish the prepared packed field
     }
 }
 
@@ -549,11 +551,16 @@ pub fn emit_indexed_word_address(
     match emitter.arch() {
         Arch::AArch64 => {
             emit_packed_payload_aarch64(emitter, destination, array);
-            emitter.instruction(&format!("add {destination}, {destination}, {index}, lsl #3"));
+            emitter.instruction(&format!(
+                "add {destination}, {destination}, {index}, lsl #3"
+            ));                                                                 // select the dynamic packed slot
         }
-        Arch::X86_64 => emitter.instruction(&format!(
+        Arch::X86_64 if destination == array => emitter.instruction(&format!(
             "lea {destination}, [{array} + {index} * 8 + {PACKED_PAYLOAD_OFFSET}]"
-        )),
+        )),                                                                     // select the dynamic slot while preserving the aliased base
+        Arch::X86_64 => emitter.instruction(&format!(
+            "lea {destination}, [{array} + {PACKED_PAYLOAD_OFFSET} + {index} * 8]"
+        )),                                                                     // select the dynamic packed slot
     }
 }
 
@@ -592,7 +599,7 @@ pub fn emit_store_indexed_word(
             emitter.instruction(&format!("str {value}, [{address}, {index}, lsl #3]")); // transfer the prepared word to its slot
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("mov QWORD PTR [{array} + {index} * 8 + {PACKED_PAYLOAD_OFFSET}], {value}")); // transfer the prepared word to its slot
+            emitter.instruction(&format!("mov QWORD PTR [{array} + {PACKED_PAYLOAD_OFFSET} + {index} * 8], {value}")); // transfer the prepared word to its slot
         }
     }
 }
@@ -614,7 +621,7 @@ pub fn emit_load_indexed_word_delta(
         Arch::X86_64 => emitter.instruction(&format!(
             "mov {value}, QWORD PTR [{array} + {index} * 8 + {}]",
             PACKED_PAYLOAD_OFFSET + delta * 8
-        )),
+        )),                                                                     // borrow the selected packed field
     }
 }
 
@@ -635,7 +642,7 @@ pub fn emit_store_indexed_word_delta(
         Arch::X86_64 => emitter.instruction(&format!(
             "mov QWORD PTR [{array} + {index} * 8 + {}], {value}",
             PACKED_PAYLOAD_OFFSET + delta * 8
-        )),
+        )),                                                                     // publish the prepared packed field
     }
 }
 
@@ -694,10 +701,10 @@ pub fn emit_compare_index_to_length(emitter: &mut impl Emitter, index: &str, arr
             .find(|register| *register != index && *register != array)
             .expect("the target ABI must expose an array-length scratch register");
             emit_load_length(emitter, length, array);
-            emitter.instruction(&format!("cmp {index}, {length}"));
+            emitter.instruction(&format!("cmp {index}, {length}"));             // compare the checked index with logical length
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {index}, QWORD PTR [{array}]"));
+            emitter.instruction(&format!("cmp {index}, QWORD PTR [{array}]"));  // compare the checked index with logical length
         }
     }
 }
@@ -726,13 +733,13 @@ pub fn emit_grow_if_full(emitter: &mut impl Emitter, spare: &str) {
     match emitter.arch() {
         Arch::AArch64 => {
             emit_load_length_and_capacity(emitter, "x0", "x9", "x10");
-            emitter.instruction("cmp x9, x10");                                // check the old length against reserved slots
-            emitter.instruction(&format!("b.lt {spare}"));                     // the next slot is available without relocating
+            emitter.instruction("cmp x9, x10");                                 // check the old length against reserved slots
+            emitter.instruction(&format!("b.lt {spare}"));                      // the next slot is available without relocating
         }
         Arch::X86_64 => {
             emit_load_length_and_capacity(emitter, "rdi", "r10", "r11");
-            emitter.instruction("cmp r10, r11");                              // check the old length against reserved slots
-            emitter.instruction(&format!("jb {spare}"));                       // the next slot is available without relocating
+            emitter.instruction("cmp r10, r11");                                // check the old length against reserved slots
+            emitter.instruction(&format!("jb {spare}"));                        // the next slot is available without relocating
         }
     }
     emit_grow(emitter);
