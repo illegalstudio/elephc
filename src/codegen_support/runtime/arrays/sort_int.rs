@@ -25,54 +25,58 @@ pub fn emit_sort_int(emitter: &mut Emitter, reverse: bool) {
     emitter.blank();
     emitter.comment(&format!("--- runtime: {} ---", label));
     emitter.label_global(label);
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("ldr x1, [x0]");                                // x1 = element count from the array header
-            emitter.instruction("lsl x1, x1, #3");                              // x1 = payload size in bytes (8-byte slots)
-            emitter.instruction("add x0, x0, #24");                             // x0 = first payload slot, past the array header
-            emitter.instruction("mov x2, #8");                                  // element size in bytes
-            abi::emit_symbol_address(emitter, "x3", thunk);
-            emitter.instruction("mov x4, #0");                                  // no user comparator for a plain sort
-            emitter.instruction("mov x5, #0");                                  // no capture environment either
-            emitter.instruction("b __rt_merge_sort");                           // tail-call the shared stable merge sort
-        }
-        Arch::X86_64 => {
-            emitter.instruction("mov rsi, QWORD PTR [rdi]");                    // rsi = element count from the array header
-            emitter.instruction("shl rsi, 3");                                  // rsi = payload size in bytes (8-byte slots)
-            emitter.instruction("add rdi, 24");                                 // rdi = first payload slot, past the array header
-            emitter.instruction("mov edx, 8");                                  // element size in bytes
-            abi::emit_symbol_address(emitter, "rcx", thunk);
-            emitter.instruction("xor r8d, r8d");                                // no user comparator for a plain sort
-            emitter.instruction("xor r9d, r9d");                                // no capture environment either
-            emitter.instruction("jmp __rt_merge_sort");                         // tail-jump into the shared stable merge sort
-        }
+
+    // -- load array metadata and set up outer loop --
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x1", "x0"); // x1 = array length from header
+    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x2", "x0");
+    // -- reverse-sorted fast path: a non-increasing payload becomes sorted by reversal --
+    emitter.instruction("cmp x1, #2");                                          // arrays shorter than two elements are already sorted
+    emitter.instruction(&format!("b.lt {done}"));                               // nothing to do for zero or one element
+    emitter.instruction("mov x3, #1");                                          // start the reverse-order precheck at the second element
+    emitter.label(&precheck);
+    emitter.instruction("cmp x3, x1");                                          // has the whole payload been checked?
+    emitter.instruction(&format!("b.ge {reverse_entry}"));                      // every adjacent pair was in reverse order
+    emitter.instruction("ldr x4, [x2, x3, lsl #3]");                            // current element
+    emitter.instruction("sub x5, x3, #1");                                      // previous-element index
+    emitter.instruction("ldr x5, [x2, x5, lsl #3]");                            // previous element
+    emitter.instruction("cmp x5, x4");                                          // compare the adjacent pair
+    if reverse {
+        emitter.instruction(&format!("b.gt {start}"));                          // ascending prefix needs the general sort
+    } else {
+        emitter.instruction(&format!("b.lt {start}"));                          // non-descending prefix needs the general sort
     }
 
     emitter.blank();
-    emitter.comment(&format!("--- runtime: {} ---", thunk));
-    emitter.label_global(thunk);
-    let (first, second) = if reverse { ("lt", "gt") } else { ("gt", "lt") };
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("ldr x9, [x0]");                                // x9 = left slot value
-            emitter.instruction("ldr x10, [x1]");                               // x10 = right slot value
-            emitter.instruction("cmp x9, x10");                                 // compare the two signed integers
-            emitter.instruction(&format!("cset x0, {}", first));                // x0 = 1 when the left slot must move behind the right one
-            emitter.instruction(&format!("cset x11, {}", second));              // x11 = 1 when the left slot is already ordered before it
-            emitter.instruction("sub x0, x0, x11");                             // x0 = +1, 0 or -1 as the three-way result
-            emitter.instruction("ret");                                         // return the comparison to the merge loop
-        }
-        Arch::X86_64 => {
-            let (set_first, set_second) = if reverse { ("setl", "setg") } else { ("setg", "setl") };
-            emitter.instruction("mov r8, QWORD PTR [rdi]");                     // r8 = left slot value
-            emitter.instruction("mov r9, QWORD PTR [rsi]");                     // r9 = right slot value
-            emitter.instruction("xor eax, eax");                                // clear the result before setcc writes its low byte
-            emitter.instruction("xor edx, edx");                                // clear the second flag register the same way
-            emitter.instruction("cmp r8, r9");                                  // compare the two signed integers
-            emitter.instruction(&format!("{} al", set_first));                  // al = 1 when the left slot must move behind the right one
-            emitter.instruction(&format!("{} dl", set_second));                 // dl = 1 when the left slot is already ordered before it
-            emitter.instruction("sub rax, rdx");                                // rax = +1, 0 or -1 as the three-way result
-            emitter.instruction("ret");                                         // return the comparison to the merge loop
-        }
+    emitter.comment(&format!("--- runtime: {} ---", label));
+    emitter.label_global(label);
+
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r8", "rdi"); // load the indexed-array logical length before starting the insertion-sort outer loop
+    elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(emitter, "r9", "rdi");
+
+    let outer = format!("{}_outer", label);
+    let inner = format!("{}_inner", label);
+    let insert = format!("{}_insert", label);
+    let done = format!("{}_done", label);
+    let start = format!("{}_start", label);
+    let precheck = format!("{}_precheck", label);
+    let reverse_entry = format!("{}_reverse_entry", label);
+    let reverse_loop = format!("{}_reverse_loop", label);
+
+    // -- reverse-sorted fast path: a non-increasing payload becomes sorted by reversal --
+    emitter.instruction("cmp r8, 2");                                           // arrays shorter than two elements are already sorted
+    emitter.instruction(&format!("jb {done}"));                                 // nothing to do for zero or one element
+    emitter.instruction("mov r10, 1");                                          // start the reverse-order precheck at the second element
+    emitter.label(&precheck);
+    emitter.instruction("cmp r10, r8");                                         // has the whole payload been checked?
+    emitter.instruction(&format!("jae {reverse_entry}"));                       // every adjacent pair was in reverse order
+    emitter.instruction("mov r11, QWORD PTR [r9 + r10 * 8]");                   // current element
+    emitter.instruction("mov rcx, r10");                                        // previous-element index
+    emitter.instruction("sub rcx, 1");                                          // step to the previous element
+    emitter.instruction("mov rcx, QWORD PTR [r9 + rcx * 8]");                   // previous element
+    emitter.instruction("cmp rcx, r11");                                        // compare the adjacent pair
+    if reverse {
+        emitter.instruction(&format!("jg {start}"));                            // ascending prefix needs the general sort
+    } else {
+        emitter.instruction(&format!("jl {start}"));                            // non-descending prefix needs the general sort
     }
 }
