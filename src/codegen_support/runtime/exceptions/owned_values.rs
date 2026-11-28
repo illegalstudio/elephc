@@ -10,7 +10,7 @@
 //! - Cleanup clears the transferred owner before invoking potentially reentrant destruction.
 //! - Failed construction marks the object so its destructor stays suppressed after escape.
 
-use crate::codegen_support::{abi, emit::Emitter};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::try_handlers::{EXCEPTION_GUARD_OWNER_OFFSET, TRY_HANDLER_SLOT_SIZE};
 use elephc_memoir::{FrameOffset, GuardLayout, RecordOffset};
 
