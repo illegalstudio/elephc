@@ -424,7 +424,8 @@ fn helper_function(label: &str, strict_php: bool) -> Function {
             },
             ownership: Ownership::Borrowed,
         },
-    ];
+    ]
+    .into();
     function.instructions.push(Instruction::new(
         Op::CallableDescriptorInvoke,
         vec![callback_value(), arg_container_value()],

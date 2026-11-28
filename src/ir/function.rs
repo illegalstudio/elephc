@@ -12,6 +12,7 @@
 //! - `inlined_scopes` keeps the PHP class scope of instructions spliced in from a method body.
 
 use crate::ir::block::{BasicBlock, BlockId};
+use crate::ir::guarded::GuardedVec;
 use crate::ir::instr::{Immediate, InstId, Instruction, Op};
 use crate::ir::types::IrType;
 use crate::ir::value::{Value, ValueId};
@@ -59,10 +60,10 @@ pub struct Function {
     pub params: Vec<FunctionParam>,
     pub return_type: IrType,
     pub return_php_type: PhpType,
-    pub locals: Vec<LocalSlot>,
-    pub blocks: Vec<BasicBlock>,
-    pub values: Vec<Value>,
-    pub instructions: Vec<Instruction>,
+    pub locals: GuardedVec<LocalSlot>,
+    pub blocks: GuardedVec<BasicBlock>,
+    pub values: GuardedVec<Value>,
+    pub instructions: GuardedVec<Instruction>,
     pub entry: BlockId,
     pub source_signature: Option<String>,
     pub signature: Option<FunctionSig>,
@@ -229,10 +230,10 @@ impl Function {
             params: Vec::new(),
             return_type,
             return_php_type,
-            locals: Vec::new(),
-            blocks: Vec::new(),
-            values: Vec::new(),
-            instructions: Vec::new(),
+            locals: GuardedVec::default(),
+            blocks: GuardedVec::default(),
+            values: GuardedVec::default(),
+            instructions: GuardedVec::default(),
             entry: BlockId::from_raw(0),
             source_signature: None,
             signature: None,

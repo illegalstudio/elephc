@@ -15,6 +15,7 @@ mod builder;
 mod dead_blocks;
 mod effects;
 mod function;
+pub(crate) mod guarded;
 pub(crate) mod function_variants;
 mod instr;
 mod module;
