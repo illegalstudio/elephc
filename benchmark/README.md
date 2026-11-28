@@ -70,6 +70,24 @@ The CLI cannot share OPcache memory between processes. Each PHP execution
 therefore compiles the script and warms the JIT inside its measured process
 time, like PHP startup itself.
 
+### Performance gate
+
+`benchmark/gate.py` turns a recorded run into a non-regression test. It checks
+Elephc's CPU medians against PHP+JIT (10% tolerance by default), against C (a
+regression bound, 200% by default), and against the latest recorded history point
+for the same suite (20% wall tolerance). The benchmark job runs it on `main`
+after every benchmark, and a Pull Request can run the same suite and gate with
+the `ci:benchmark` label:
+
+```bash
+python3 benchmark/gate.py benchmark-results/results.json --suite native \
+  --require-c --history benchmark/data/native.json \
+  --history benchmark/data/hot-path.json
+```
+
+The history files are the published per-day points; the gate compares only
+Elephc variants, never the moving PHP/C baselines.
+
 Samples recorded before this configuration ran with `opcache.enable_cli=0` and
 `opcache.jit=0`. Their environment says `php_mode: CLI; OPcache/JIT disabled`.
 The reports start a new line where the mode changes, and the SVG header names
