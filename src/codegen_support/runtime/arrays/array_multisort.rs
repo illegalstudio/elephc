@@ -339,7 +339,7 @@ mod tests {
             if name == "linux-x86_64" {
                 assert!(asm.contains("je __rt_array_multisort_swapped"), "{name}");
                 assert!(asm.contains("je __rt_array_multisort_boxed_swapped"), "{name}");
-                assert!(asm.contains("mov QWORD PTR [r11 + r10 * 8 + 24], rsi"), "{name}");
+                assert!(asm.contains("mov QWORD PTR [r11 + 24 + r10 * 8], rsi"), "{name}");
                 assert!(asm.contains("mov QWORD PTR [r11 + r10 * 8 + 32], rdi"), "{name}");
             } else {
                 assert!(asm.contains("b.eq __rt_array_multisort_swapped"), "{name}");
