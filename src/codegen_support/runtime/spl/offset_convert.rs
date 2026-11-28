@@ -305,8 +305,8 @@ fn emit_throw_aarch64(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, "x9", "_spl_type_error_class_id", 0);
     emitter.instruction("str x9, [x0]");                                        // stamp the TypeError class id
     emitter.instruction("ldp x10, x11, [sp]");                                  // recover the persisted message pair
-    emitter.instruction("str x10, [x0, #8]");                                   // message pointer
-    emitter.instruction("str x11, [x0, #16]");                                  // message byte length
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "x0", "x10");                                   // message pointer
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "x0", "x11");                                  // message byte length
     emitter.instruction("str xzr, [x0, #24]");                                  // code = 0
     emit_throwable_creation_line_unknown(emitter, "x0");
     // -- publish the error and unwind after retiring the construction frame --
@@ -540,8 +540,8 @@ fn emit_throw_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rax], r10");                            // stamp the TypeError class id
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // recover the message pointer
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // recover the message byte length
-    emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // message pointer
-    emitter.instruction("mov QWORD PTR [rax + 16], r11");                       // message byte length
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "rax", "r10");                        // message pointer
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "rax", "r11");                       // message byte length
     emitter.instruction("mov QWORD PTR [rax + 24], 0");                         // code = 0
     emit_throwable_creation_line_unknown(emitter, "rax");
     // -- publish the error and unwind after retiring the construction frame --

@@ -61,7 +61,7 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #48]");                                   // restore the selected exception class
     emitter.instruction("str x9, [x0]");                                        // initialize its class identity before exposing the object
     emitter.instruction("ldp x9, x10, [sp, #56]");                              // recover the native-owned binary message
-    emitter.instruction("stp x9, x10, [x0, #8]");                               // transfer message pointer and length into the Throwable
+    crate::codegen_support::throwable_layout::emit_throwable_message_pair_store(emitter, "x0", "x9", "x10");                               // transfer message pointer and length into the Throwable
     emitter.instruction("str xzr, [x0, #24]");                                  // initialize the exception code to zero
     crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, "x0");
     emitter.instruction("ldr x9, [sp, #16]");                                   // consume the previously completed chain
@@ -129,9 +129,9 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rsp + 48]");                       // restore the chosen per-program exception class
     emitter.instruction("mov QWORD PTR [rax], r10");                            // initialize class identity before publishing the object
     emitter.instruction("mov r10, QWORD PTR [rsp + 56]");                       // recover the native-owned binary message
-    emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // transfer its pointer into the Throwable
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "rax", "r10"); // transfer its pointer into the Throwable
     emitter.instruction("mov r10, QWORD PTR [rsp + 64]");                       // recover the exact message byte length
-    emitter.instruction("mov QWORD PTR [rax + 16], r10");                       // transfer complete binary message metadata
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "rax", "r10");                       // transfer complete binary message metadata
     emitter.instruction("mov QWORD PTR [rax + 24], 0");                         // initialize the exception code to zero
     crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, "rax");
     emitter.instruction("mov r10, QWORD PTR [rsp + 16]");                       // consume the earlier completed chain's sole owner

@@ -167,9 +167,9 @@ fn emit_aarch64(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, "x9", "_constant_error_class_id", 0);
     emitter.instruction("str x9, [x0]");                                        // store the \Error class id at the object header
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the owned message pointer
-    emitter.instruction("str x9, [x0, #8]");                                    // store the exception message pointer
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "x0", "x9");                                    // store the exception message pointer
     emitter.instruction("ldr x9, [sp, #8]");                                    // reload the owned message length
-    emitter.instruction("str x9, [x0, #16]");                                   // store the exception message length
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "x0", "x9");                                   // store the exception message length
     emitter.instruction("str xzr, [x0, #24]");                                  // exception code defaults to zero
     crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, "x0");
     emitter.instruction(&format!("str xzr, [x0, #{}]", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET)); // previous = null
@@ -305,9 +305,9 @@ fn emit_x86_64(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, "r10", "_constant_error_class_id", 0);
     emitter.instruction("mov QWORD PTR [rax], r10");                            // store the \Error class id at the object header
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the owned message pointer
-    emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // store the exception message pointer
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "rax", "r10");                        // store the exception message pointer
     emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the owned message length
-    emitter.instruction("mov QWORD PTR [rax + 16], r10");                       // store the exception message length
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "rax", "r10");                       // store the exception message length
     emitter.instruction("mov QWORD PTR [rax + 24], 0");                         // exception code defaults to zero
     crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, "rax");
     emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET)); // previous = null

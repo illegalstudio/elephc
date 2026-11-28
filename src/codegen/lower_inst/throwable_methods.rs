@@ -193,8 +193,8 @@ fn emit_box_throwable_method_result(emitter: &mut Emitter, method_key: &str, ret
 /// Loads `Throwable::getMessage()` from payload offsets 8/16 and returns a caller-owned string copy.
 pub(super) fn lower_throwable_get_message(ctx: &mut FunctionContext<'_>, object_reg: &str) -> Result<PhpType> {
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-    abi::emit_load_from_address(ctx.emitter, ptr_reg, object_reg, 8);
-    abi::emit_load_from_address(ctx.emitter, len_reg, object_reg, 16);
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_load(ctx.emitter, ptr_reg, object_reg);
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_load(ctx.emitter, len_reg, object_reg);
     abi::emit_call_label(ctx.emitter, "__rt_str_persist");
     Ok(PhpType::Str)
 }

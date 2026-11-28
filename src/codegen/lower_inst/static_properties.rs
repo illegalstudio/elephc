@@ -1688,9 +1688,9 @@ fn emit_uninitialized_static_property_fatal(
             ctx.emitter.instruction("ldr x9, [x9]");                            // load Error's runtime class id for this program
             ctx.emitter.instruction("str x9, [x0]");                            // store class id at the object header
             abi::emit_symbol_address(ctx.emitter, "x9", &message_label);          // materialize static Error message pointer
-            ctx.emitter.instruction("str x9, [x0, #8]");                        // store static Error message pointer
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(ctx.emitter, "x0", "x9");                        // store static Error message pointer
             ctx.emitter.instruction(&format!("mov x9, #{}", message_len));      // load Error message length
-            ctx.emitter.instruction("str x9, [x0, #16]");                       // store exception message length
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_store(ctx.emitter, "x0", "x9");                       // store exception message length
             ctx.emitter.instruction("str xzr, [x0, #24]");                      // exception code defaults to zero
             crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(ctx.emitter, "x0");
             ctx.emitter.instruction(&format!("str xzr, [x0, #{}]", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET)); // previous defaults to null
@@ -1711,7 +1711,7 @@ fn emit_uninitialized_static_property_fatal(
             abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_spl_error_class_id", 0); // load Error's runtime class id for this program
             ctx.emitter.instruction("mov QWORD PTR [rax], r10");                // store class id at the object header
             abi::emit_symbol_address(ctx.emitter, "r10", &message_label);          // materialize static Error message pointer
-            ctx.emitter.instruction("mov QWORD PTR [rax + 8], r10");            // store static Error message pointer
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(ctx.emitter, "rax", "r10");            // store static Error message pointer
             ctx.emitter.instruction(                                            // store Error message length
                 &format!("mov QWORD PTR [rax + 16], {}", message_len)
             );

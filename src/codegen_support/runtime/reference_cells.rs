@@ -497,9 +497,9 @@ fn emit_reference_error_allocator(
             abi::emit_load_symbol_to_reg(emitter, "x9", class_id, 0);
             emitter.instruction("str x9, [x0]");                                // store the selected per-program Throwable class id
             abi::emit_symbol_address(emitter, "x9", message);
-            emitter.instruction("str x9, [x0, #8]");                            // borrow the fixed diagnostic message
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "x0", "x9");                            // borrow the fixed diagnostic message
             abi::emit_load_int_immediate(emitter, "x9", length);
-            emitter.instruction("str x9, [x0, #16]");                           // publish the complete message pair
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "x0", "x9");                           // publish the complete message pair
             emitter.instruction("str xzr, [x0, #24]");                          // exception code defaults to zero
             emit_throwable_creation_line_unknown(emitter, "x0");
             emitter.instruction(&format!("str xzr, [x0, #{}]", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET));                          // previous defaults to null
@@ -511,8 +511,8 @@ fn emit_reference_error_allocator(
             abi::emit_load_symbol_to_reg(emitter, "r10", class_id, 0);
             emitter.instruction("mov QWORD PTR [rax], r10");                    // store the selected per-program Throwable class id
             abi::emit_symbol_address(emitter, "r10", message);
-            emitter.instruction("mov QWORD PTR [rax + 8], r10");                // borrow the fixed diagnostic message
-            emitter.instruction(&format!("mov QWORD PTR [rax + 16], {length}")); // publish the message byte length
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "rax", "r10");                // borrow the fixed diagnostic message
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "rax", &length.to_string()); // publish the message byte length
             emitter.instruction("mov QWORD PTR [rax + 24], 0");                 // exception code defaults to zero
             emit_throwable_creation_line_unknown(emitter, "rax");
             emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET));                 // previous defaults to null

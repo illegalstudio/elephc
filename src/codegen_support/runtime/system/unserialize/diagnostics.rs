@@ -145,9 +145,9 @@ pub(super) fn emit_unserialize_type_error_helper(emitter: &mut Emitter) {
             );
             emitter.instruction("str x9, [x0]");                                // store the built-in TypeError class id
             emitter.instruction("ldr x9, [sp, #56]");                           // recover the persisted TypeError message pointer
-            emitter.instruction("str x9, [x0, #8]");                            // store the dynamic TypeError message pointer
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "x0", "x9");                            // store the dynamic TypeError message pointer
             emitter.instruction("ldr x9, [sp, #64]");                           // recover the dynamic message byte length
-            emitter.instruction("str x9, [x0, #16]");                           // store the TypeError message byte length
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "x0", "x9");                           // store the TypeError message byte length
             emitter.instruction("str xzr, [x0, #24]");                          // exception code defaults to zero
             crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(
                 emitter, "x0",
@@ -296,9 +296,9 @@ pub(super) fn emit_unserialize_type_error_helper(emitter: &mut Emitter) {
             );
             emitter.instruction("mov QWORD PTR [rax], r10");                    // store the built-in TypeError class id
             emitter.instruction("mov r10, QWORD PTR [rbp - 40]");               // persisted TypeError message pointer
-            emitter.instruction("mov QWORD PTR [rax + 8], r10");                // store the dynamic TypeError message pointer
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "rax", "r10");                // store the dynamic TypeError message pointer
             emitter.instruction("mov r10, QWORD PTR [rbp - 48]");               // dynamic TypeError message byte length
-            emitter.instruction("mov QWORD PTR [rax + 16], r10");               // store the TypeError message byte length
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "rax", "r10");               // store the TypeError message byte length
             emitter.instruction("mov QWORD PTR [rax + 24], 0");                 // exception code defaults to zero
             crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(
                 emitter, "rax",
@@ -362,7 +362,7 @@ pub(super) fn emit_unserialize_object_string_error_helper(emitter: &mut Emitter)
             crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x9", "_spl_error_class_id", 0);
             emitter.instruction("str x9, [x0]");                                // store the built-in Error class id
             emitter.instruction("ldp x10, x11, [sp, #16]");                     // recover the persisted message pair
-            emitter.instruction("stp x10, x11, [x0, #8]");                      // store Error message pointer and length
+            crate::codegen_support::throwable_layout::emit_throwable_message_pair_store(emitter, "x0", "x10", "x11");                      // store Error message pointer and length
             emitter.instruction("str xzr, [x0, #24]");                          // exception code defaults to zero
             crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, "x0");
             emitter.instruction(&format!("str xzr, [x0, #{}]", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET)); // previous Throwable defaults to null
@@ -416,9 +416,9 @@ pub(super) fn emit_unserialize_object_string_error_helper(emitter: &mut Emitter)
             crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "r10", "_spl_error_class_id", 0);
             emitter.instruction("mov QWORD PTR [rax], r10");                    // store the built-in Error class id
             emitter.instruction("mov r10, QWORD PTR [rbp - 24]");               // recover persisted Error message pointer
-            emitter.instruction("mov QWORD PTR [rax + 8], r10");                // store message pointer
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "rax", "r10");                // store message pointer
             emitter.instruction("mov r10, QWORD PTR [rbp - 32]");               // recover persisted Error message length
-            emitter.instruction("mov QWORD PTR [rax + 16], r10");               // store message byte length
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "rax", "r10");               // store message byte length
             emitter.instruction("mov QWORD PTR [rax + 24], 0");                 // exception code defaults to zero
             crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, "rax");
             emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET)); // previous Throwable defaults to null

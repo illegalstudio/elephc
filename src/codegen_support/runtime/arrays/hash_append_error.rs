@@ -26,15 +26,19 @@ pub(super) fn emit(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, if arm { "x9" } else { "r10" }, "_spl_error_class_id", 0);
     emitter.instruction(if arm { "str x9, [x0]" } else { "mov QWORD PTR [rax], r10" }); // identify the catchable PHP Error class
     abi::emit_symbol_address(emitter, if arm { "x9" } else { "r10" }, "_hash_append_err_msg");
-    emitter.instruction(if arm { "str x9, [x0, #8]" } else { "mov QWORD PTR [rax + 8], r10" }); // borrow the immutable diagnostic bytes
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(
+        emitter,
+        if arm { "x0" } else { "rax" },
+        if arm { "x9" } else { "r10" },
+    ); // borrow the immutable diagnostic bytes
     let len = super::super::data::HASH_APPEND_ERROR_MSG.len();
     if arm {
         emitter.instruction(&format!("mov x9, #{len}"));                        // preserve the exact PHP diagnostic length
-        emitter.instruction("str x9, [x0, #16]");                               // publish message length beside its pointer
+        crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "x0", "x9");                               // publish message length beside its pointer
         emitter.instruction("str xzr, [x0, #24]");                              // default the exception code to zero
         emitter.instruction(&format!("str xzr, [x0, #{}]", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET));                              // initialize the previous exception to null
     } else {
-        emitter.instruction(&format!("mov QWORD PTR [rax + 16], {len}"));       // publish the exact PHP diagnostic length
+        crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "rax", &len.to_string());       // publish the exact PHP diagnostic length
         emitter.instruction("mov QWORD PTR [rax + 24], 0");                     // default the exception code to zero
         emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET));                     // initialize the previous exception to null
     }

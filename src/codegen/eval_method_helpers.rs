@@ -128,7 +128,7 @@ const BUILTIN_THROWABLE_GET_CODE_LABEL: &str = "__elephc_eval_builtin_throwable_
 /// location (an `ErrorException` override, a synthesized origin), which `__rt_throwable_get_file`
 /// and `__rt_throwable_get_line` resolve; see `emit_builtin_throwable_location_bodies`.
 const BUILTIN_THROWABLE_SCALAR_GETTERS: &[(&str, &str, usize, bool)] = &[
-    ("getmessage", BUILTIN_THROWABLE_GET_MESSAGE_LABEL, 8, true),
+    ("getmessage", BUILTIN_THROWABLE_GET_MESSAGE_LABEL, crate::codegen_support::throwable_layout::MESSAGE_OFFSET, true),
     ("getcode", BUILTIN_THROWABLE_GET_CODE_LABEL, 24, false),
 ];
 /// Builtin `Throwable` methods the bridge answers WITHOUT reading a payload field.
@@ -1460,10 +1460,11 @@ fn emit_aarch64_builtin_throwable_method_bodies(
             abi::emit_jump(emitter, done_label);
             continue;
         }
-        abi::emit_load_from_address(emitter, "x1", "x9", *offset);
         if *string_field {
-            abi::emit_load_from_address(emitter, "x2", "x9", offset + 8);
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_load(emitter, "x1", "x9");
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_load(emitter, "x2", "x9");
         } else {
+            abi::emit_load_from_address(emitter, "x1", "x9", *offset);
             abi::emit_load_int_immediate(emitter, "x2", 0);
         }
         abi::emit_load_int_immediate(emitter, abi::int_result_reg(emitter), i64::from(*string_field));
@@ -1589,10 +1590,11 @@ fn emit_x86_64_builtin_throwable_method_bodies(
             abi::emit_jump(emitter, done_label);
             continue;
         }
-        abi::emit_load_from_address(emitter, "rdi", "r10", *offset);
         if *string_field {
-            abi::emit_load_from_address(emitter, "rsi", "r10", offset + 8);
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_load(emitter, "rdi", "r10");
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_load(emitter, "rsi", "r10");
         } else {
+            abi::emit_load_from_address(emitter, "rdi", "r10", *offset);
             abi::emit_load_int_immediate(emitter, "rsi", 0);
         }
         abi::emit_load_int_immediate(emitter, abi::int_result_reg(emitter), i64::from(*string_field));

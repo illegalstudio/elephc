@@ -73,9 +73,9 @@ fn emit_error_aarch64(emitter: &mut Emitter, class_id: &str, message: &str, leng
     abi::emit_load_symbol_to_reg(emitter, "x9", class_id, 0);                  // load the runtime Throwable class id
     emitter.instruction("str x9, [x0]");                                        // store the class id at payload offset zero
     abi::emit_symbol_address(emitter, "x9", message);                          // load the static message pointer
-    emitter.instruction("str x9, [x0, #8]");                                    // store the message pointer
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "x0", "x9");                                    // store the message pointer
     abi::emit_load_int_immediate(emitter, "x9", length as i64);                // load the message byte length
-    emitter.instruction("str x9, [x0, #16]");                                   // store the message length
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "x0", "x9");                                   // store the message length
     emitter.instruction("str xzr, [x0, #24]");                                  // exception code defaults to zero
     emit_throwable_creation_line_unknown(emitter, "x0");                       // no user `new` location for this internal throwable
 }
@@ -120,9 +120,9 @@ fn emit_error_x86_64(emitter: &mut Emitter, class_id: &str, message: &str, lengt
     abi::emit_load_symbol_to_reg(emitter, "r10", class_id, 0);                 // load the runtime Throwable class id
     emitter.instruction("mov QWORD PTR [rax], r10");                            // store the class id at payload offset zero
     abi::emit_symbol_address(emitter, "r10", message);                         // load the static message pointer
-    emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // store the message pointer
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "rax", "r10");                        // store the message pointer
     abi::emit_load_int_immediate(emitter, "r10", length as i64);               // load the message byte length
-    emitter.instruction("mov QWORD PTR [rax + 16], r10");                       // store the message length
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "rax", "r10");                       // store the message length
     emitter.instruction("mov QWORD PTR [rax + 24], 0");                         // exception code defaults to zero
     emit_throwable_creation_line_unknown(emitter, "rax");                      // no user `new` location for this internal throwable
 }

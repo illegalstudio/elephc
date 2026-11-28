@@ -478,10 +478,10 @@ fn emit_throwable_message_fields_aarch64_with(
     }
     ctx.emitter.instruction("ldr x9, [sp]");                                    // reload the saved Throwable object for message initialization
     if release_old {
-        ctx.emitter.instruction("ldr x0, [x9, #8]");                            // the message string the object held until now
+        abi::emit_load_from_address(ctx.emitter, "x0", "x9", crate::codegen_support::throwable_layout::MESSAGE_OFFSET); // the message string the object held until now
     }
-    ctx.emitter.instruction("str x1, [x9, #8]");                                // store Throwable message pointer
-    ctx.emitter.instruction("str x2, [x9, #16]");                               // store Throwable message length
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(ctx.emitter, "x9", "x1");                                // store Throwable message pointer
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(ctx.emitter, "x9", "x2");                               // store Throwable message length
     if release_old {
         abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");               // release the displaced message after the replacement is published
     }
@@ -516,10 +516,10 @@ fn emit_throwable_message_fields_x86_64_with(
     }
     ctx.emitter.instruction("mov r11, QWORD PTR [rsp]");                        // reload the saved Throwable object for message initialization
     if release_old {
-        ctx.emitter.instruction("mov rdi, QWORD PTR [r11 + 8]");                // the message string the object held until now
+        abi::emit_load_from_address(ctx.emitter, "rdi", "r11", crate::codegen_support::throwable_layout::MESSAGE_OFFSET); // the message string the object held until now
     }
-    ctx.emitter.instruction("mov QWORD PTR [r11 + 8], rax");                    // store Throwable message pointer
-    ctx.emitter.instruction("mov QWORD PTR [r11 + 16], rdx");                   // store Throwable message length
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(ctx.emitter, "r11", "rax");                    // store Throwable message pointer
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(ctx.emitter, "r11", "rdx");                   // store Throwable message length
     if release_old {
         ctx.emitter.instruction("mov rax, rdi");                                // the release helper takes its pointer in the result register
         abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");               // release the displaced message after the replacement is published

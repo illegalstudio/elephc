@@ -481,9 +481,9 @@ fn emit_static_throwable_owner(
             abi::emit_load_symbol_to_reg(ctx.emitter, "x9", class_id_symbol, 0);
             ctx.emitter.instruction("str x9, [x0]");                            // store the built-in throwable class id
             abi::emit_symbol_address(ctx.emitter, "x9", &message_label);
-            ctx.emitter.instruction("str x9, [x0, #8]");                        // store the static exception message pointer
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(ctx.emitter, "x0", "x9");                        // store the static exception message pointer
             abi::emit_load_int_immediate(ctx.emitter, "x9", message_len as i64);
-            ctx.emitter.instruction("str x9, [x0, #16]");                       // store the exception message length
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_store(ctx.emitter, "x0", "x9");                       // store the exception message length
             ctx.emitter.instruction("str xzr, [x0, #24]");                      // exception code defaults to zero
             super::objects::throwable_new::emit_throwable_creation_line_aarch64(
                 ctx,
@@ -503,9 +503,9 @@ fn emit_static_throwable_owner(
             abi::emit_load_symbol_to_reg(ctx.emitter, "r10", class_id_symbol, 0);
             ctx.emitter.instruction("mov QWORD PTR [rax], r10");                // store the built-in throwable class id
             abi::emit_symbol_address(ctx.emitter, "r10", &message_label);
-            ctx.emitter.instruction("mov QWORD PTR [rax + 8], r10");            // store the static exception message pointer
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(ctx.emitter, "rax", "r10");            // store the static exception message pointer
             abi::emit_load_int_immediate(ctx.emitter, "r10", message_len as i64);
-            ctx.emitter.instruction("mov QWORD PTR [rax + 16], r10");           // store the exception message length
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_store(ctx.emitter, "rax", "r10");           // store the exception message length
             ctx.emitter.instruction("mov QWORD PTR [rax + 24], 0");             // exception code defaults to zero
             super::objects::throwable_new::emit_throwable_creation_line_x86_64(
                 ctx,
@@ -686,9 +686,9 @@ fn emit_dynamic_throwable_object(ctx: &mut FunctionContext<'_>, class_id_symbol:
             abi::emit_load_symbol_to_reg(ctx.emitter, "x9", class_id_symbol, 0);
             ctx.emitter.instruction("str x9, [x0]");                            // store the built-in throwable class id
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 0);
-            ctx.emitter.instruction("str x9, [x0, #8]");                        // store the runtime exception message pointer
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(ctx.emitter, "x0", "x9");                        // store the runtime exception message pointer
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 8);
-            ctx.emitter.instruction("str x9, [x0, #16]");                       // store the runtime exception message length
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_store(ctx.emitter, "x0", "x9");                       // store the runtime exception message length
             ctx.emitter.instruction("str xzr, [x0, #24]");                      // exception code defaults to zero
             if crate::codegen::shared_static_throw::raises_on_calling_site(ctx) {
                 // A shared helper has no PHP line of its own: the throwable takes the line of the
@@ -719,9 +719,9 @@ fn emit_dynamic_throwable_object(ctx: &mut FunctionContext<'_>, class_id_symbol:
             abi::emit_load_symbol_to_reg(ctx.emitter, "r10", class_id_symbol, 0);
             ctx.emitter.instruction("mov QWORD PTR [rax], r10");                // store the built-in throwable class id
             abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 0);
-            ctx.emitter.instruction("mov QWORD PTR [rax + 8], r10");            // store the runtime exception message pointer
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(ctx.emitter, "rax", "r10");            // store the runtime exception message pointer
             abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 8);
-            ctx.emitter.instruction("mov QWORD PTR [rax + 16], r10");           // store the runtime exception message length
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_store(ctx.emitter, "rax", "r10");           // store the runtime exception message length
             ctx.emitter.instruction("mov QWORD PTR [rax + 24], 0");             // exception code defaults to zero
             if crate::codegen::shared_static_throw::raises_on_calling_site(ctx) {
                 let site = abi::php_site_symbol(&ctx.emitter.target);

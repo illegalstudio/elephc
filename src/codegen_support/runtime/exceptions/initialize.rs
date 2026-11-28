@@ -116,10 +116,10 @@ fn emit_throwable_initialize_variant(emitter: &mut Emitter, label: &str, boxed_c
     abi::load_at_offset(emitter, length, MESSAGE_LEN);
     abi::emit_call_label(emitter, "__rt_str_persist");
     abi::load_at_offset(emitter, object, RECEIVER);
-    abi::emit_load_from_address(emitter, scratch, object, 8);
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_load(emitter, scratch, object);
     abi::store_at_offset(emitter, scratch, OLD_MESSAGE);
-    abi::emit_store_to_address(emitter, string, object, 8);
-    abi::emit_store_to_address(emitter, length, object, 16);
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, object, string);
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, object, length);
     emitter.label(&skip_message);
     abi::load_at_offset(emitter, object, RECEIVER);
     // A zero code keeps the receiver's own (php updates the property only `if (code)`).

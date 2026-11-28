@@ -246,8 +246,8 @@ pub(in crate::codegen) fn emit_throw_persisted_message(
             abi::emit_load_symbol_to_reg(emitter, "x9", class_id_symbol, 0);
             emitter.instruction("str x9, [x0]");                                // identify the TypeError class
             abi::emit_pop_reg_pair(emitter, ptr, len);
-            emitter.instruction("str x1, [x0, #8]");                            // transfer the persisted diagnostic pointer
-            emitter.instruction("str x2, [x0, #16]");                           // store the diagnostic byte length
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "x0", "x1"); // transfer the persisted diagnostic pointer
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "x0", "x2"); // store the diagnostic byte length
             emitter.instruction("str xzr, [x0, #24]");                          // initialize the exception code
             crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, "x0");
             emitter.instruction(&format!(
@@ -277,12 +277,8 @@ pub(in crate::codegen) fn emit_throw_persisted_message(
             let diagnostic_ptr = abi::symbol_scratch_reg(emitter);
             let diagnostic_len = abi::secondary_scratch_reg(emitter);
             abi::emit_pop_reg_pair(emitter, diagnostic_ptr, diagnostic_len);
-            emitter.instruction(&format!(
-                "mov QWORD PTR [rax + 8], {diagnostic_ptr}"
-            ));                                                                 // transfer the persisted diagnostic pointer
-            emitter.instruction(&format!(
-                "mov QWORD PTR [rax + 16], {diagnostic_len}"
-            ));                                                                 // store the diagnostic byte length
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "rax", diagnostic_ptr); // transfer the persisted diagnostic pointer
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "rax", diagnostic_len); // store the diagnostic byte length
             emitter.instruction("mov QWORD PTR [rax + 24], 0");                 // initialize the exception code
             crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, "rax");
             emitter.instruction(&format!(

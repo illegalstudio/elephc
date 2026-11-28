@@ -4262,9 +4262,9 @@ fn emit_invoker_throwable(
             abi::emit_load_symbol_to_reg(emitter, "x9", class_id_symbol, 0);
             emitter.instruction("str x9, [x0]");                                // identify the requested builtin throwable class
             abi::emit_symbol_address(emitter, "x9", &message_label);
-            emitter.instruction("str x9, [x0, #8]");                            // store the immutable diagnostic bytes
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "x0", "x9"); // store the immutable diagnostic bytes
             abi::emit_load_int_immediate(emitter, "x9", message_len as i64);
-            emitter.instruction("str x9, [x0, #16]");                           // store the diagnostic byte length
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "x0", "x9"); // store the diagnostic byte length
             emitter.instruction("str xzr, [x0, #24]");                          // exception code defaults to zero
             crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(
                 emitter, "x0",
@@ -4290,9 +4290,9 @@ fn emit_invoker_throwable(
             );
             emitter.instruction("mov QWORD PTR [rax], r10");                    // identify the requested builtin throwable class
             abi::emit_symbol_address(emitter, "r10", &message_label);
-            emitter.instruction("mov QWORD PTR [rax + 8], r10");                // store the immutable diagnostic bytes
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "rax", "r10"); // store the immutable diagnostic bytes
             abi::emit_load_int_immediate(emitter, "r10", message_len as i64);
-            emitter.instruction("mov QWORD PTR [rax + 16], r10");               // store the diagnostic byte length
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "rax", "r10"); // store the diagnostic byte length
             emitter.instruction("mov QWORD PTR [rax + 24], 0");                 // exception code defaults to zero
             crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(
                 emitter, "rax",

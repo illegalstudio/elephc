@@ -225,9 +225,9 @@ fn emit_static_throw_from_result(ctx: &mut FunctionContext<'_>) -> Result<()> {
             ctx.emitter.instruction("ldr x9, [x9]");                         // read the built-in throwable class id through its global
             ctx.emitter.instruction("str x9, [x0]");                         // store the built-in throwable class id
             abi::emit_load_from_address(ctx.emitter, "x9", record, field::MESSAGE);
-            ctx.emitter.instruction("str x9, [x0, #8]");                     // store the static exception message pointer
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(ctx.emitter, "x0", "x9");                     // store the static exception message pointer
             abi::emit_load_from_address(ctx.emitter, "x9", record, field::MESSAGE_LEN);
-            ctx.emitter.instruction("str x9, [x0, #16]");                    // store the exception message length
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_store(ctx.emitter, "x0", "x9");                    // store the exception message length
             ctx.emitter.instruction("str xzr, [x0, #24]");                   // exception code defaults to zero
             abi::emit_load_from_address(ctx.emitter, "x9", record, field::CREATION_LINE);
             ctx.emitter.instruction("mov w10, #-1");                         // the calling-site line sentinel, u32::MAX
@@ -289,9 +289,9 @@ fn emit_static_throw_from_result(ctx: &mut FunctionContext<'_>) -> Result<()> {
             ctx.emitter.instruction("mov r10, QWORD PTR [r10]");             // read the built-in throwable class id through its global
             ctx.emitter.instruction("mov QWORD PTR [rax], r10");             // store the built-in throwable class id
             abi::emit_load_from_address(ctx.emitter, "r10", record, field::MESSAGE);
-            ctx.emitter.instruction("mov QWORD PTR [rax + 8], r10");         // store the static exception message pointer
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(ctx.emitter, "rax", "r10");         // store the static exception message pointer
             abi::emit_load_from_address(ctx.emitter, "r10", record, field::MESSAGE_LEN);
-            ctx.emitter.instruction("mov QWORD PTR [rax + 16], r10");        // store the exception message length
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_store(ctx.emitter, "rax", "r10");        // store the exception message length
             ctx.emitter.instruction("mov QWORD PTR [rax + 24], 0");          // exception code defaults to zero
             abi::emit_load_from_address(ctx.emitter, "r10", record, field::CREATION_LINE);
             ctx.emitter.instruction("mov r11d, 0xffffffff");                 // the calling-site line sentinel, u32::MAX

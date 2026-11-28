@@ -174,8 +174,8 @@ fn emit_named_parameter_error_aarch64(
     abi::emit_load_symbol_to_reg(emitter, "x9", "_spl_error_class_id", 0);
     emitter.instruction("str x9, [x0]");                                        // stamp the per-program Error class id
     emitter.instruction("ldp x10, x11, [sp]");                                  // recover the persisted message pair
-    emitter.instruction("str x10, [x0, #8]");                                   // message pointer
-    emitter.instruction("str x11, [x0, #16]");                                  // message byte length
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "x0", "x10");                                   // message pointer
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "x0", "x11");                                  // message byte length
     // __rt_heap_alloc recycles blocks without zeroing, so every remaining slot is written here.
     emitter.instruction("str xzr, [x0, #24]");                                  // code = 0
     emit_throwable_creation_line_unknown(emitter, "x0");
@@ -243,8 +243,8 @@ fn emit_named_parameter_error_x86_64(
     emitter.instruction("mov QWORD PTR [rax], r10");                            // stamp the per-program Error class id
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // recover the message pointer
     emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                       // recover the message byte length
-    emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // message pointer
-    emitter.instruction("mov QWORD PTR [rax + 16], r11");                       // message byte length
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "rax", "r10");                        // message pointer
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "rax", "r11");                       // message byte length
     // __rt_heap_alloc recycles blocks without zeroing, so every remaining slot is written here.
     emitter.instruction("mov QWORD PTR [rax + 24], 0");                         // code = 0
     emit_throwable_creation_line_unknown(emitter, "rax");

@@ -78,8 +78,8 @@ pub(crate) fn emit_json_throw_error(emitter: &mut Emitter) {
     // Look up and optionally suffix the message for this error code.
     emitter.instruction("bl __rt_json_error_message");                          // format the JSON error message, including decode location when present
     emitter.instruction("ldr x0, [sp, #8]");                                    // restore the exception object after message formatting
-    emitter.instruction("str x1, [x0, #8]");                                    // obj.message_ptr (Exception's `message` property is the first slot)
-    emitter.instruction("str x2, [x0, #16]");                                   // obj.message_len
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "x0", "x1");                                    // obj.message_ptr (Exception's `message` property is the first slot)
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "x0", "x2");                                   // obj.message_len
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the saved error code for $code field
     emitter.instruction("str x10, [x0, #24]");                                  // obj.code (matches Exception's `code` property layout)
     crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, "x0");
@@ -234,8 +234,8 @@ fn emit_json_throw_error_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, rax");                                        // r10 = formatted message pointer
     emitter.instruction("mov r11, rdx");                                        // r11 = formatted message length
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // restore the exception object after message formatting
-    emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // obj.message_ptr
-    emitter.instruction("mov QWORD PTR [rax + 16], r11");                       // obj.message_len
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "rax", "r10");                        // obj.message_ptr
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "rax", "r11");                       // obj.message_len
     emitter.instruction("mov rcx, QWORD PTR [rbp - 8]");                        // reload the saved error code for $code field
     emitter.instruction("mov QWORD PTR [rax + 24], rcx");                       // obj.code (matches Exception's `code` property layout)
     crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, "rax");

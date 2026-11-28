@@ -745,8 +745,8 @@ fn emit_aarch64_builtin_throwable_constructor_body(
     emit_borrowed_string_arg(emitter, &PhpType::Str, 16, fail_label);
     abi::emit_call_label(emitter, "__rt_str_persist");
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the compact Throwable object for message initialization
-    emitter.instruction("str x1, [x9, #8]");                                    // transfer the owned message pointer into the compact Throwable payload
-    emitter.instruction("str x2, [x9, #16]");                                   // store the message length in the compact Throwable payload
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "x9", "x1");                                    // transfer the owned message pointer into the compact Throwable payload
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "x9", "x2");                                   // store the message length in the compact Throwable payload
     emitter.instruction("ldr x9, [sp, #40]");                                   // reload constructor argc before testing the code argument
     emitter.instruction("cmp x9, #1");                                          // did the eval call pass a code argument?
     emitter.instruction(&format!("b.le {}", success_label));                    // keep code zero when only the message was supplied
@@ -825,8 +825,8 @@ fn emit_x86_64_builtin_throwable_constructor_body(
     emit_borrowed_string_arg(emitter, &PhpType::Str, 40, fail_label);
     abi::emit_call_label(emitter, "__rt_str_persist");
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload the compact Throwable object for message initialization
-    emitter.instruction("mov QWORD PTR [r11 + 8], rax");                        // transfer the owned message pointer into the compact Throwable payload
-    emitter.instruction("mov QWORD PTR [r11 + 16], rdx");                       // store the message length in the compact Throwable payload
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "r11", "rax");                        // transfer the owned message pointer into the compact Throwable payload
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "r11", "rdx");                       // store the message length in the compact Throwable payload
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload constructor argc before testing the code argument
     emitter.instruction("cmp r11, 1");                                          // did the eval call pass a code argument?
     emitter.instruction(&format!("jle {}", success_label));                     // keep code zero when only the message was supplied
@@ -985,8 +985,8 @@ fn emit_aarch64_default_builtin_throwable_fields(emitter: &mut Emitter, boxed_co
     emit_release_builtin_throwable_defaults(emitter, boxed_code, keep_message, keep_code);
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the compact Throwable object for default initialization
     if !keep_message {
-        emitter.instruction("str xzr, [x9, #8]");                               // default the message pointer to an empty string payload
-        emitter.instruction("str xzr, [x9, #16]");                              // default the message length to zero
+        crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "x9", "xzr");                               // default the message pointer to an empty string payload
+        crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "x9", "xzr");                              // default the message length to zero
     }
     if !keep_code {
         emitter.instruction("str xzr, [x9, #24]");                              // default the exception code to zero
@@ -1021,8 +1021,8 @@ fn emit_x86_64_default_builtin_throwable_fields(emitter: &mut Emitter, boxed_cod
     emit_release_builtin_throwable_defaults(emitter, boxed_code, keep_message, keep_code);
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload the compact Throwable object for default initialization
     if !keep_message {
-        emitter.instruction("mov QWORD PTR [r11 + 8], 0");                      // default the message pointer to an empty string payload
-        emitter.instruction("mov QWORD PTR [r11 + 16], 0");                     // default the message length to zero
+        crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "r11", "0");                      // default the message pointer to an empty string payload
+        crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "r11", "0");                     // default the message length to zero
     }
     if !keep_code {
         emitter.instruction("mov QWORD PTR [r11 + 24], 0");                     // default the exception code to zero

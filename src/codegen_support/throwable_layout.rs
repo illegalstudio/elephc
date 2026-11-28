@@ -149,6 +149,59 @@ pub(crate) fn emit_store_static_file(emitter: &mut Emitter, object: &str, label:
 /// reflection, named arguments and arity checks never see it.
 pub(crate) const MESSAGE_GIVEN_PARAM: &str = "__elephc_message_given#gen";
 
+/// Offset of the declared `message` property inside a Throwable payload: the string pointer, with
+/// the byte length one word after it.
+pub(crate) const MESSAGE_OFFSET: usize = 8;
+
+/// Offset of the message string's byte length inside a Throwable payload.
+pub(crate) const MESSAGE_LEN_OFFSET: usize = MESSAGE_OFFSET + 8;
+
+/// Stores `value` (a register, or an immediate on x86-64) as the message pointer word of the
+/// Throwable at `object`.
+///
+/// Every native producer of a Throwable message goes through this one emitter (and
+/// [`emit_throwable_message_len_store`]) so the message slot's representation is decided in one
+/// place.
+pub(crate) fn emit_throwable_message_ptr_store(emitter: &mut Emitter, object: &str, value: &str) {
+    abi::emit_store_to_address(emitter, value, object, MESSAGE_OFFSET);
+}
+
+/// Stores `value` (a register, or an immediate on x86-64) as the message byte-length word of the
+/// Throwable at `object`.
+pub(crate) fn emit_throwable_message_len_store(emitter: &mut Emitter, object: &str, value: &str) {
+    abi::emit_store_to_address(emitter, value, object, MESSAGE_LEN_OFFSET);
+}
+
+/// Stores a message pointer/length register pair into the Throwable at `object` in one step.
+///
+/// AArch64 uses a single `stp` (the two words are adjacent); x86-64 stores them one by one.
+pub(crate) fn emit_throwable_message_pair_store(
+    emitter: &mut Emitter,
+    object: &str,
+    ptr: &str,
+    len: &str,
+) {
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("stp {}, {}, [{}, #{}]", ptr, len, object, MESSAGE_OFFSET)); // store the message pointer and length pair into the Throwable payload
+        }
+        Arch::X86_64 => {
+            emit_throwable_message_ptr_store(emitter, object, ptr);
+            emit_throwable_message_len_store(emitter, object, len);
+        }
+    }
+}
+
+/// Loads the message pointer word of the Throwable at `object` into `dest`.
+pub(crate) fn emit_throwable_message_ptr_load(emitter: &mut Emitter, dest: &str, object: &str) {
+    abi::emit_load_from_address(emitter, dest, object, MESSAGE_OFFSET);
+}
+
+/// Loads the message byte-length word of the Throwable at `object` into `dest`.
+pub(crate) fn emit_throwable_message_len_load(emitter: &mut Emitter, dest: &str, object: &str) {
+    abi::emit_load_from_address(emitter, dest, object, MESSAGE_LEN_OFFSET);
+}
+
 /// Offset of the declared `code` property inside a Throwable payload.
 pub(crate) const CODE_OFFSET: usize = 8 + 16;
 

@@ -461,9 +461,9 @@ pub(super) fn lower_acquire_ref_cell(ctx: &mut FunctionContext<'_>, inst: &Instr
     let throwable = abi::int_result_reg(ctx.emitter);
     let scratch = abi::symbol_scratch_reg(ctx.emitter);
     abi::emit_symbol_address(ctx.emitter, scratch, &message_label);
-    abi::emit_store_to_address(ctx.emitter, scratch, throwable, 8);
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(ctx.emitter, throwable, scratch);
     abi::emit_load_int_immediate(ctx.emitter, scratch, message_len as i64);
-    abi::emit_store_to_address(ctx.emitter, scratch, throwable, 16);
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(ctx.emitter, throwable, scratch);
     abi::emit_store_reg_to_symbol(ctx.emitter, throwable, "_exc_value", 0);
     abi::emit_jump(ctx.emitter, "__rt_throw_current");
     ctx.emitter.label(&borrowed);
