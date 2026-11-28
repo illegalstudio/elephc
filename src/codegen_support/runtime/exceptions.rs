@@ -28,6 +28,7 @@ mod class_name_is_a;
 mod dynamic_instanceof;
 mod destructor_throw;
 mod initialize;
+mod message_slot;
 mod matches;
 mod location;
 mod scanned_location;

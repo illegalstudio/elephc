@@ -91,6 +91,7 @@ pub(crate) fn inject_builtin_throwables(
     class_map: &mut HashMap<String, FlattenedClass>,
     wanted: &crate::fast_hash::FastSet<String>,
     throwable_code_mixed: bool,
+    throwable_message_mixed: bool,
 ) -> Result<(), CompileError> {
     for builtin_name in [
         "Throwable",
@@ -161,7 +162,7 @@ pub(crate) fn inject_builtin_throwables(
             methods: vec![
                 builtin_exception_constructor_method("Error"),
                 builtin_exception_wakeup_method(),
-                builtin_exception_get_message_method(),
+                builtin_exception_get_message_method(throwable_message_mixed),
                 builtin_exception_get_code_method(throwable_code_mixed),
                 builtin_exception_get_file_method(),
                 builtin_exception_get_line_method(),
@@ -198,7 +199,7 @@ pub(crate) fn inject_builtin_throwables(
             methods: vec![
                 builtin_exception_constructor_method("Exception"),
                 builtin_exception_wakeup_method(),
-                builtin_exception_get_message_method(),
+                builtin_exception_get_message_method(throwable_message_mixed),
                 builtin_exception_get_code_method(throwable_code_mixed),
                 builtin_exception_get_file_method(),
                 builtin_exception_get_line_method(),

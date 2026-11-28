@@ -416,6 +416,146 @@ pub(crate) fn program_stores_non_int_throwable_code(program: &[Stmt]) -> bool {
     stores
 }
 
+/// Returns whether `program` can store something that is not a string in a Throwable's
+/// `$message`, or take a reference to it.
+///
+/// php's `Exception::$message` is untyped (`protected $message = ""`): any value may be stored in
+/// it, directly or through a reference, and only `getMessage()` is nominally string-typed.
+/// elephc's compact Throwable payload keeps the message as a raw string (pointer and length), which
+/// is exact and cheap for every program that only stores strings, so the slot (and `getMessage()`)
+/// is widened to a boxed `mixed` only for a program this answers true for, exactly as `$code` is
+/// (`program_stores_non_int_throwable_code`).
+///
+/// The scan is syntactic, inside the methods of a class whose parent chain reaches a builtin
+/// Throwable. It answers true for:
+/// - a redeclaration `protected $message` whose default is not a string literal;
+/// - `$this->message = <value>` where the value is not obviously a string (a string literal, a
+///   concatenation, a `(string)` cast, or a parameter declared `string`);
+/// - `&$this->message` in an array literal and a `PropertyRefAssign` naming `message`;
+/// - `$this->message` passed as an argument of a call or a `new` while the program declares at
+///   least one by-reference parameter somewhere, since the callee may bind it by reference.
+///
+/// A write the scan cannot see (a dynamic property name, a bound closure, eval'd code) keeps the
+/// string-only behaviour.
+pub(crate) fn program_stores_non_string_throwable_message(program: &[Stmt]) -> bool {
+    use crate::parser::ast::visit::{walk_nodes, walk_stmts, Node};
+    use crate::parser::ast::{BinOp, CastType, ExprKind, StmtKind, TypeExpr};
+    let mut parents: crate::fast_hash::FastMap<String, String> = crate::fast_hash::FastMap::default();
+    let mut any_by_ref_parameter = false;
+    walk_nodes(program, &mut |node| match node {
+        Node::Stmt(stmt) => match &stmt.kind {
+            StmtKind::ClassDecl { name, extends, methods, .. } => {
+                if let Some(parent) = extends {
+                    parents.insert(
+                        php_symbol_key(name.trim_start_matches('\\')),
+                        php_symbol_key(parent.as_str().trim_start_matches('\\')),
+                    );
+                }
+                if methods.iter().any(|method| method.params.iter().any(|(_, _, _, by_ref)| *by_ref)) {
+                    any_by_ref_parameter = true;
+                }
+            }
+            StmtKind::FunctionDecl { params, .. } => {
+                if params.iter().any(|(_, _, _, by_ref)| *by_ref) {
+                    any_by_ref_parameter = true;
+                }
+            }
+            _ => {}
+        },
+        Node::Expr(expr) => {
+            if let ExprKind::Closure { params, .. } = &expr.kind {
+                if params.iter().any(|(_, _, _, by_ref)| *by_ref) {
+                    any_by_ref_parameter = true;
+                }
+            }
+        }
+    });
+    let is_throwable_class = |name: &str| {
+        let mut current = php_symbol_key(name.trim_start_matches('\\'));
+        for _ in 0..64 {
+            if is_builtin_throwable_class_name(&current) {
+                return true;
+            }
+            match parents.get(&current) {
+                Some(parent) => current = parent.clone(),
+                None => return false,
+            }
+        }
+        false
+    };
+    let is_message_of_this = |expr: &crate::parser::ast::Expr| {
+        matches!(
+            &expr.kind,
+            ExprKind::PropertyAccess { object, property }
+                if property == "message" && matches!(object.kind, ExprKind::This)
+        )
+    };
+    let obviously_string = |value: &crate::parser::ast::Expr, string_params: &[&str]| match &value.kind {
+        ExprKind::StringLiteral(_) => true,
+        ExprKind::Cast { target: CastType::String, .. } => true,
+        ExprKind::BinaryOp { op: BinOp::Concat, .. } => true,
+        ExprKind::Variable(variable) => string_params.contains(&variable.as_str()),
+        _ => false,
+    };
+    let mut stores = false;
+    walk_stmts(program, &mut |stmt| {
+        let StmtKind::ClassDecl { name, methods, properties, .. } = &stmt.kind else {
+            return;
+        };
+        if stores || !is_throwable_class(name) {
+            return;
+        }
+        if properties.iter().any(|property| {
+            property.name == "message"
+                && !matches!(property.default.as_ref().map(|default| &default.kind), Some(ExprKind::StringLiteral(_)))
+        }) {
+            stores = true;
+            return;
+        }
+        for method in methods {
+            let string_params: Vec<&str> = method
+                .params
+                .iter()
+                .filter(|(_, ty, _, by_ref)| !by_ref && matches!(ty, Some(TypeExpr::Str)))
+                .map(|(param, ..)| param.as_str())
+                .collect();
+            walk_nodes(&method.body, &mut |node| match node {
+                Node::Stmt(inner) => match &inner.kind {
+                    StmtKind::PropertyAssign { object, property, value }
+                        if property == "message" && matches!(object.kind, ExprKind::This) =>
+                    {
+                        if !obviously_string(value, &string_params) {
+                            stores = true;
+                        }
+                    }
+                    StmtKind::PropertyRefAssign { object, property, source }
+                        if (property == "message" && matches!(object.kind, ExprKind::This))
+                            || is_message_of_this(source) =>
+                    {
+                        stores = true;
+                    }
+                    _ => {}
+                },
+                Node::Expr(expr) => match &expr.kind {
+                    ExprKind::ArrayReference(inner) if is_message_of_this(inner) => stores = true,
+                    ExprKind::NewObject { args, .. }
+                    | ExprKind::FunctionCall { args, .. }
+                    | ExprKind::MethodCall { args, .. }
+                    | ExprKind::StaticMethodCall { args, .. }
+                    | ExprKind::ExprCall { args, .. }
+                    | ExprKind::ClosureCall { args, .. }
+                        if any_by_ref_parameter && args.iter().any(|arg| is_message_of_this(arg)) =>
+                    {
+                        stores = true;
+                    }
+                    _ => {}
+                },
+            });
+        }
+    });
+    stores
+}
+
 /// Returns whether a case-folded class name is one of the builtin Throwable classes.
 fn is_builtin_throwable_class_name(key: &str) -> bool {
     matches!(
@@ -453,6 +593,25 @@ mod tests {
     /// Computes required throwable names without enabling optional SPL or reflection surfaces.
     fn registered(source: &str) -> HashSet<String> {
         throwables_to_register(&parse(source), false, false)
+    }
+
+    /// A Throwable whose `$message` can hold a non-string, or be bound by reference, widens the
+    /// slot; a program that only ever stores strings keeps the raw one.
+    #[test]
+    fn a_non_string_message_store_widens_the_message_slot() {
+        let widens = |source: &str| program_stores_non_string_throwable_message(&parse(source));
+        assert!(widens("<?php class E extends Exception { function __construct($v) { $this->message = $v; } }"));
+        assert!(widens("<?php class E extends Exception { function __construct() { $this->message = 5; } }"));
+        assert!(widens("<?php class E extends Exception { protected $message; }"));
+        assert!(widens("<?php class E extends Exception { protected $message = 3; }"));
+        assert!(widens(
+            "<?php class E extends Exception { function __construct() { $h = new class($this->message) { function __construct(&$m) {} }; } }"
+        ));
+        assert!(!widens("<?php class E extends Exception { function __construct() { $this->message = 'a' . 'b'; } }"));
+        assert!(!widens("<?php class E extends Exception { function __construct(string $m) { $this->message = $m; } }"));
+        assert!(!widens("<?php class E extends Exception { protected $message = 'dflt'; }"));
+        assert!(!widens("<?php class P { public $message; function f() { $this->message = 5; } }"));
+        assert!(!widens("<?php echo 1;"));
     }
 
     /// The case the gate exists for. Nine survive; the other sixteen were being registered for a

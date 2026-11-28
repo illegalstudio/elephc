@@ -354,6 +354,19 @@ impl Checker {
         if !self.is_native_throwable_payload_property(&class, property) {
             return Ok(());
         }
+        // A boxed `$message` (`throwable_layout::message_slot_is_boxed`) is an ordinary Mixed
+        // property slot: it binds through the same place write-back every Mixed property does,
+        // and the native readers unbox it, so php's `new Holder($this->message)` with a `&$m`
+        // parameter keeps the callee's writes.
+        if property == "message"
+            && self.classes.get(class.trim_start_matches('\\')).is_some_and(|info| {
+                info.properties
+                    .iter()
+                    .any(|(name, ty)| name == "message" && *ty == PhpType::Mixed)
+            })
+        {
+            return Ok(());
+        }
         Err(CompileError::new(
             place.span,
             &format!(

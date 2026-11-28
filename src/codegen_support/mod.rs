@@ -53,12 +53,12 @@ mod wrappers;
 pub(crate) use arrays::{array_entry_runtime_tag, emit_array_value_type_stamp};
 pub(crate) use compilation_context::{
     compile_is_web_sapi, compile_php_version, linked_extensions, opcache_api_restricted,
-    opcache_manifest_len,
+    opcache_manifest_len, throwable_message_boxed,
 };
 pub use compilation_context::{
     autoload_rule_count, ini_bool, ini_overrides, set_autoload_rule_count, set_compile_profile,
     set_ini_overrides, set_linked_extensions, set_opcache_api_restricted,
-    set_opcache_manifest_len,
+    set_opcache_manifest_len, set_throwable_message_boxed,
 };
 pub(crate) use declaration_order::{
     declared_class_names, declared_interface_names, declared_trait_names,

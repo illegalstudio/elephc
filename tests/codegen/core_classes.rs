@@ -29,6 +29,7 @@ unset($map, $key);
 }
 
 mod review;
+mod throwable_message_slot;
 mod throwable_state;
 mod weak_map_places;
 

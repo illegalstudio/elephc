@@ -308,8 +308,7 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_sep");
     emitter.instruction(&format!("mov x1, #{}", UNCAUGHT_SEPARATOR_LEN));       // ": "
     emitter.instruction("bl __rt_stdout_write");                                // write the message separator
-    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_load(emitter, "x0", "x19");                                   // Throwable message pointer lives at payload offset 8
-    crate::codegen_support::throwable_layout::emit_throwable_message_len_load(emitter, "x1", "x19");                                  // and its length at offset 16
+    crate::codegen_support::throwable_layout::emit_throwable_message_load(emitter, "x0", "x1", "x19");                                   // message pointer and its length
     emitter.instruction("bl __rt_stdout_write");                                // write the throwable message
 
     emitter.label("__rt_uncaught_location");
@@ -399,8 +398,7 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     emitter.instruction("cmp x10, x11");                                        // exactly ArgumentCountError?
     emitter.instruction("b.ne __rt_uncaught_write_in_plain");                   // no other class gets the clause
     emitter.label("__rt_uncaught_write_in_check");
-    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_load(emitter, "x1", "x19");                                   // message pointer
-    crate::codegen_support::throwable_layout::emit_throwable_message_len_load(emitter, "x2", "x19");                                  // message length
+    crate::codegen_support::throwable_layout::emit_throwable_message_load(emitter, "x1", "x2", "x19");                                   // message pointer and length
     abi::emit_symbol_address(emitter, "x3", "_uncaught_exc_called_in");
     emitter.instruction("mov x4, #12");                                         // ", called in "
     emitter.instruction("bl __rt_strpos");                                      // is the call site named in the message?
@@ -734,8 +732,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_sep");
     emitter.instruction(&format!("mov esi, {}", UNCAUGHT_SEPARATOR_LEN));       // ": "
     emitter.instruction("call __rt_stdout_write");                              // write the message separator
-    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_load(emitter, "rdi", "r12");                        // Throwable message pointer lives at payload offset 8
-    crate::codegen_support::throwable_layout::emit_throwable_message_len_load(emitter, "rsi", "r12");                       // and its length at offset 16
+    crate::codegen_support::throwable_layout::emit_throwable_message_load(emitter, "rdi", "rsi", "r12");                        // message pointer and its length
     emitter.instruction("call __rt_stdout_write");                              // write the throwable message
 
     emitter.label("__rt_uncaught_location");
@@ -823,8 +820,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r10, r11");                                        // exactly ArgumentCountError?
     emitter.instruction("jne __rt_uncaught_write_in_plain");                    // no other class gets the clause
     emitter.label("__rt_uncaught_write_in_check");
-    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_load(emitter, "rdi", "r12");                        // message pointer
-    crate::codegen_support::throwable_layout::emit_throwable_message_len_load(emitter, "rsi", "r12");                       // message length
+    crate::codegen_support::throwable_layout::emit_throwable_message_load(emitter, "rdi", "rsi", "r12");                        // message pointer and length
     abi::emit_symbol_address(emitter, "rdx", "_uncaught_exc_called_in");
     emitter.instruction("mov ecx, 12");                                         // ", called in "
     emitter.instruction("call __rt_strpos");                                    // is the call site named in the message?

@@ -32,6 +32,7 @@ const GIVEN: usize = 96;
 pub fn emit_throwable_initialize(emitter: &mut Emitter) {
     emit_throwable_initialize_variant(emitter, "__rt_throwable_initialize", false);
     emit_throwable_initialize_variant(emitter, "__rt_throwable_initialize_boxed_code", true);
+    super::message_slot::emit_throwable_message_slot(emitter);
 }
 
 /// Emits one initializer under `label`; `boxed_code` boxes the integer code into the Mixed slot
@@ -116,7 +117,7 @@ fn emit_throwable_initialize_variant(emitter: &mut Emitter, label: &str, boxed_c
     abi::load_at_offset(emitter, length, MESSAGE_LEN);
     abi::emit_call_label(emitter, "__rt_str_persist");
     abi::load_at_offset(emitter, object, RECEIVER);
-    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_load(emitter, scratch, object);
+    crate::codegen_support::throwable_layout::emit_throwable_message_owner_take(emitter, scratch, object);
     abi::store_at_offset(emitter, scratch, OLD_MESSAGE);
     crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, object, string);
     crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, object, length);
@@ -140,7 +141,7 @@ fn emit_throwable_initialize_variant(emitter: &mut Emitter, label: &str, boxed_c
     abi::load_at_offset(emitter, result, NEW_PREVIOUS);
     abi::emit_store_to_address(emitter, result, object, 0);
     abi::load_at_offset(emitter, result, OLD_MESSAGE);
-    abi::emit_call_label(emitter, "__rt_heap_free_safe");
+    abi::emit_call_label(emitter, crate::codegen_support::throwable_layout::message_release_symbol());
     abi::load_at_offset(emitter, result, OLD_PREVIOUS);
     abi::emit_call_label(emitter, "__rt_decref_any");
     if boxed_code {

@@ -156,20 +156,71 @@ pub(crate) const MESSAGE_OFFSET: usize = 8;
 /// Offset of the message string's byte length inside a Throwable payload.
 pub(crate) const MESSAGE_LEN_OFFSET: usize = MESSAGE_OFFSET + 8;
 
+/// Returns whether the program declares the Throwable `$message` slot as a boxed `mixed`.
+///
+/// php's `$message` is untyped. The compact payload keeps it as a raw string (pointer at
+/// [`MESSAGE_OFFSET`], length one word after it), which is exact for a program that only stores
+/// strings; a program that stores anything else widens the declaration to `mixed`
+/// (`program_stores_non_string_throwable_message`, applied by the checker), and then the pointer
+/// word holds an owned Mixed box instead, with the zero word (what every native allocation leaves)
+/// reading as the empty string and the length word unused. Decided once per program by the
+/// checker; every native producer and reader of the message asks this one question.
+pub(crate) fn message_slot_is_boxed() -> bool {
+    super::throwable_message_boxed()
+}
+
+/// The runtime routine that releases the owner held in the message pointer word.
+///
+/// A raw string is freed with `__rt_heap_free_safe` (a static message is not on the heap, which
+/// that routine tolerates); a boxed slot holds a Mixed box, which `__rt_decref_any` releases.
+pub(crate) fn message_release_symbol() -> &'static str {
+    if message_slot_is_boxed() {
+        "__rt_decref_any"
+    } else {
+        "__rt_heap_free_safe"
+    }
+}
+
 /// Stores `value` (a register, or an immediate on x86-64) as the message pointer word of the
 /// Throwable at `object`.
 ///
-/// Every native producer of a Throwable message goes through this one emitter (and
-/// [`emit_throwable_message_len_store`]) so the message slot's representation is decided in one
-/// place.
+/// Every native producer of a Throwable message goes through this one emitter and
+/// [`emit_throwable_message_len_store`], in that order, so the message slot's representation is
+/// decided in one place. A boxed slot stages the raw pointer in the (unused) length word until the
+/// length store converts the pair into a Mixed string box.
 pub(crate) fn emit_throwable_message_ptr_store(emitter: &mut Emitter, object: &str, value: &str) {
+    if message_slot_is_boxed() {
+        abi::emit_store_to_address(emitter, value, object, MESSAGE_LEN_OFFSET);
+        return;
+    }
     abi::emit_store_to_address(emitter, value, object, MESSAGE_OFFSET);
 }
 
 /// Stores `value` (a register, or an immediate on x86-64) as the message byte-length word of the
 /// Throwable at `object`.
+///
+/// For a boxed slot this completes the pair staged by [`emit_throwable_message_ptr_store`]: the
+/// shared `__rt_throwable_message_box` routine persists the string, boxes it, installs the box in
+/// the pointer word and releases the box (or zero word) it displaces. It preserves every
+/// register but the link register and the flags, so the caller's sequence continues unchanged.
 pub(crate) fn emit_throwable_message_len_store(emitter: &mut Emitter, object: &str, value: &str) {
-    abi::emit_store_to_address(emitter, value, object, MESSAGE_LEN_OFFSET);
+    if !message_slot_is_boxed() {
+        abi::emit_store_to_address(emitter, value, object, MESSAGE_LEN_OFFSET);
+        return;
+    }
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("stp {}, {}, [sp, #-16]!", object, value)); // pass the Throwable and the message byte length to the boxing routine
+            emitter.instruction("bl __rt_throwable_message_box");               // box the staged message into the Mixed pointer word
+            emitter.instruction("add sp, sp, #16");                             // drop the two arguments
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("push {}", value));                    // pass the message byte length to the boxing routine
+            emitter.instruction(&format!("push {}", object));                   // pass the Throwable to the boxing routine
+            emitter.instruction("call __rt_throwable_message_box");             // box the staged message into the Mixed pointer word
+            emitter.instruction("add rsp, 16");                                 // drop the two arguments
+        }
+    }
 }
 
 /// Stores a message pointer/length register pair into the Throwable at `object` in one step.
@@ -192,14 +243,74 @@ pub(crate) fn emit_throwable_message_pair_store(
     }
 }
 
-/// Loads the message pointer word of the Throwable at `object` into `dest`.
+/// Loads the message pointer word of the Throwable at `object` into `dest`, as the bytes of the
+/// message string.
+///
+/// A boxed slot is converted to its string first (`__rt_throwable_message_string`), which is a
+/// call: the caller's caller-saved registers do not survive it. A reader that needs both words
+/// uses [`emit_throwable_message_load`] so the conversion runs once.
 pub(crate) fn emit_throwable_message_ptr_load(emitter: &mut Emitter, dest: &str, object: &str) {
+    if message_slot_is_boxed() {
+        emit_throwable_message_load(emitter, dest, "", object);
+        return;
+    }
     abi::emit_load_from_address(emitter, dest, object, MESSAGE_OFFSET);
 }
 
-/// Loads the message byte-length word of the Throwable at `object` into `dest`.
+/// Loads the message byte-length word of the Throwable at `object` into `dest`, as the length of
+/// the message string. See [`emit_throwable_message_ptr_load`] for the boxed slot's cost.
 pub(crate) fn emit_throwable_message_len_load(emitter: &mut Emitter, dest: &str, object: &str) {
+    if message_slot_is_boxed() {
+        emit_throwable_message_load(emitter, "", dest, object);
+        return;
+    }
     abi::emit_load_from_address(emitter, dest, object, MESSAGE_LEN_OFFSET);
+}
+
+/// Loads the message string of the Throwable at `object` into the registers `ptr_dest` and
+/// `len_dest` (either may be empty to skip it).
+///
+/// A raw slot is two loads. A boxed slot calls `__rt_throwable_message_string`, which casts the
+/// stored value to a string the way php's string conversion does; the result is borrowed (it lives
+/// in the box or the transient buffer), so a reader that keeps it persists it first.
+pub(crate) fn emit_throwable_message_load(
+    emitter: &mut Emitter,
+    ptr_dest: &str,
+    len_dest: &str,
+    object: &str,
+) {
+    if !message_slot_is_boxed() {
+        if !ptr_dest.is_empty() {
+            abi::emit_load_from_address(emitter, ptr_dest, object, MESSAGE_OFFSET);
+        }
+        if !len_dest.is_empty() {
+            abi::emit_load_from_address(emitter, len_dest, object, MESSAGE_LEN_OFFSET);
+        }
+        return;
+    }
+    let result = abi::int_result_reg(emitter);
+    let (ptr, len) = abi::string_result_regs(emitter);
+    abi::emit_reg_move(emitter, result, object);
+    abi::emit_call_label(emitter, "__rt_throwable_message_string");
+    if !ptr_dest.is_empty() && ptr_dest != ptr {
+        abi::emit_reg_move(emitter, ptr_dest, ptr);
+    }
+    if !len_dest.is_empty() && len_dest != len {
+        abi::emit_reg_move(emitter, len_dest, len);
+    }
+}
+
+/// Loads the raw word that owns the message storage (the string pointer, or the Mixed box of a
+/// boxed slot) into `dest`, for a caller about to replace and release it.
+///
+/// A boxed slot answers zero: its store ([`emit_throwable_message_len_store`]) releases the box it
+/// displaces itself, so the caller has nothing left to release.
+pub(crate) fn emit_throwable_message_owner_take(emitter: &mut Emitter, dest: &str, object: &str) {
+    if message_slot_is_boxed() {
+        abi::emit_load_int_immediate(emitter, dest, 0);
+        return;
+    }
+    abi::emit_load_from_address(emitter, dest, object, MESSAGE_OFFSET);
 }
 
 /// Offset of the declared `code` property inside a Throwable payload.

@@ -1461,8 +1461,7 @@ fn emit_aarch64_builtin_throwable_method_bodies(
             continue;
         }
         if *string_field {
-            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_load(emitter, "x1", "x9");
-            crate::codegen_support::throwable_layout::emit_throwable_message_len_load(emitter, "x2", "x9");
+            crate::codegen_support::throwable_layout::emit_throwable_message_load(emitter, "x1", "x2", "x9");
         } else {
             abi::emit_load_from_address(emitter, "x1", "x9", *offset);
             abi::emit_load_int_immediate(emitter, "x2", 0);
@@ -1591,8 +1590,7 @@ fn emit_x86_64_builtin_throwable_method_bodies(
             continue;
         }
         if *string_field {
-            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_load(emitter, "rdi", "r10");
-            crate::codegen_support::throwable_layout::emit_throwable_message_len_load(emitter, "rsi", "r10");
+            crate::codegen_support::throwable_layout::emit_throwable_message_load(emitter, "rdi", "rsi", "r10");
         } else {
             abi::emit_load_from_address(emitter, "rdi", "r10", *offset);
             abi::emit_load_int_immediate(emitter, "rsi", 0);

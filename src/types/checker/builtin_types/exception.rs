@@ -308,19 +308,29 @@ pub(super) fn builtin_exception_get_code_method(mixed: bool) -> ClassMethod {
 }
 
 /// Returns a synthetic `ClassMethod` for `Exception::getMessage()`.
-/// Body returns `$this->message` typed as `string`.
-pub(super) fn builtin_exception_get_message_method() -> ClassMethod {
-    concrete_throwable_method(
-        "getMessage",
-        TypeExpr::Str,
+/// Body returns `$this->message` as a `string`. php's method answers the string conversion of the
+/// untyped slot (`5` stores read back `"5"`, an array reads back `"Array"` with its warning), so a
+/// program whose slot is a boxed `mixed` (see `program_stores_non_string_throwable_message`) casts.
+pub(super) fn builtin_exception_get_message_method(mixed_message: bool) -> ClassMethod {
+    let read = Expr::new(
+        ExprKind::PropertyAccess {
+            object: Box::new(Expr::new(ExprKind::This, crate::span::Span::dummy())),
+            property: "message".to_string(),
+        },
+        crate::span::Span::dummy(),
+    );
+    let value = if mixed_message {
         Expr::new(
-            ExprKind::PropertyAccess {
-                object: Box::new(Expr::new(ExprKind::This, crate::span::Span::dummy())),
-                property: "message".to_string(),
+            ExprKind::Cast {
+                target: crate::parser::ast::CastType::String,
+                expr: Box::new(read),
             },
             crate::span::Span::dummy(),
-        ),
-    )
+        )
+    } else {
+        read
+    };
+    concrete_throwable_method("getMessage", TypeExpr::Str, value)
 }
 
 /// Returns a synthetic `ClassMethod` for `Exception::getFile()`.
@@ -514,15 +524,46 @@ fn widen_throwable_code_slots(checker: &mut Checker) {
     }
 }
 
+/// Widens the inherited `$message` slot of every Throwable class to a boxed `mixed`.
+///
+/// Same reasoning and mechanism as [`widen_throwable_code_slots`]: `Exception` and `Error` declare
+/// `message` as their first property, every subclass inherits that physical slot, and native
+/// producers and readers of the word consult `throwable_layout::message_slot_is_boxed`.
+fn widen_throwable_message_slots(checker: &mut Checker) {
+    const MESSAGE_SLOT: usize = 0;
+    let names: Vec<String> = checker
+        .classes
+        .keys()
+        .filter(|name| {
+            matches!(name.as_str(), "Exception" | "Error")
+                || checker.is_subclass_of(name, "Exception")
+                || checker.is_subclass_of(name, "Error")
+        })
+        .cloned()
+        .collect();
+    for name in names {
+        if let Some(info) = checker.classes.get_mut(&name) {
+            if let Some((property, ty)) = info.properties.get_mut(MESSAGE_SLOT) {
+                if property == "message" {
+                    *ty = PhpType::Mixed;
+                }
+            }
+        }
+    }
+}
+
 /// Patches the checker metadata for the Throwable interface and all builtin exception classes.
 /// Updates return types for getter methods and the `__construct` parameter types for Error, TypeError,
 /// ArgumentCountError, ValueError, ArithmeticError, DivisionByZeroError, AssertionError,
 /// UnhandledMatchError, Exception, RuntimeException, ReflectionException, JsonException,
 /// and FiberError.
-pub(crate) fn patch_builtin_exception_signatures(checker: &mut Checker, mixed_code: bool) {
+pub(crate) fn patch_builtin_exception_signatures(checker: &mut Checker, mixed_code: bool, mixed_message: bool) {
     let code_return = if mixed_code { PhpType::Mixed } else { PhpType::Int };
     if mixed_code {
         widen_throwable_code_slots(checker);
+    }
+    if mixed_message {
+        widen_throwable_message_slots(checker);
     }
     let nullable_throwable = checker.normalize_union_type(vec![
         PhpType::Object("Throwable".to_string()),

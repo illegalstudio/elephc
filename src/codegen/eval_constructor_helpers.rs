@@ -1040,7 +1040,7 @@ fn emit_release_builtin_throwable_defaults(emitter: &mut Emitter, boxed_code: bo
     let value = abi::int_result_reg(emitter);
     let mut owners = vec![(crate::codegen_support::throwable_layout::PREVIOUS_OFFSET, "__rt_decref_any")];
     if !keep_message {
-        owners.insert(0, (8, "__rt_heap_free_safe"));
+        owners.insert(0, (8, crate::codegen_support::throwable_layout::message_release_symbol()));
     }
     if boxed_code && !keep_code {
         // A program that declares `$code` as a boxed mixed seeds a default box in by-name allocation.

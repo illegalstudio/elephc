@@ -35,6 +35,7 @@ pub(crate) struct CompileThreadContext {
     strict_php: bool,
     compiling_for_web: bool,
     entry_script: String,
+    throwable_message_boxed: bool,
 }
 
 impl CompileThreadContext {
@@ -55,6 +56,7 @@ impl CompileThreadContext {
             strict_php: crate::strict_php::is_requested(),
             compiling_for_web: crate::superglobals::compiling_for_web(),
             entry_script: crate::superglobals::entry_script(),
+            throwable_message_boxed: compilation_context::throwable_message_boxed(),
         }
     }
 
@@ -75,6 +77,7 @@ impl CompileThreadContext {
         crate::strict_php::set_enabled(self.strict_php);
         crate::superglobals::set_compiling_for_web(self.compiling_for_web);
         crate::superglobals::set_entry_script(&self.entry_script);
+        compilation_context::set_throwable_message_boxed(self.throwable_message_boxed);
     }
 }
 

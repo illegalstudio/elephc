@@ -23,6 +23,21 @@ thread_local! {
     static OPCACHE_API_RESTRICTED: Cell<bool> = const { Cell::new(false) };
     /// How many scripts the compile-time OPcache manifest holds.
     static OPCACHE_MANIFEST_LEN: Cell<usize> = const { Cell::new(0) };
+    /// Whether this program declares the Throwable `$message` slot as a boxed `mixed`.
+    static THROWABLE_MESSAGE_BOXED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Records whether the checker widened the Throwable `$message` slot to a boxed `mixed`
+/// (`program_stores_non_string_throwable_message`). Decided once per program by the checker; every
+/// native producer and reader of the message words reads it through
+/// `throwable_layout::message_slot_is_boxed`.
+pub fn set_throwable_message_boxed(boxed: bool) {
+    THROWABLE_MESSAGE_BOXED.with(|cell| cell.set(boxed));
+}
+
+/// Whether this compilation's Throwable `$message` slot is a boxed `mixed`.
+pub(crate) fn throwable_message_boxed() -> bool {
+    THROWABLE_MESSAGE_BOXED.with(Cell::get)
 }
 
 /// Records how many scripts this binary's compile-time OPcache manifest holds.

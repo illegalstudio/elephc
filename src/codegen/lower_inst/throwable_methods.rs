@@ -191,7 +191,35 @@ fn emit_box_throwable_method_result(emitter: &mut Emitter, method_key: &str, ret
 }
 
 /// Loads `Throwable::getMessage()` from payload offsets 8/16 and returns a caller-owned string copy.
+///
+/// A program that stores a non-string in `$message` declares the slot as a boxed `mixed`: the
+/// getter then answers the string conversion of what the slot holds (php's `getMessage()` returns
+/// `"5"` for a stored `5`), and the zero word every native allocation leaves reads as `""`.
 pub(super) fn lower_throwable_get_message(ctx: &mut FunctionContext<'_>, object_reg: &str) -> Result<PhpType> {
+    if crate::codegen_support::throwable_layout::message_slot_is_boxed() {
+        let empty_label = ctx.next_label("throwable_message_empty");
+        let done_label = ctx.next_label("throwable_message_done");
+        // The Mixed helpers read their box from the integer RESULT register while the string
+        // persistence helper wants it in the first argument register: stage it in both.
+        let result_reg = abi::int_result_reg(ctx.emitter);
+        abi::emit_load_from_address(
+            ctx.emitter,
+            result_reg,
+            object_reg,
+            crate::codegen_support::throwable_layout::MESSAGE_OFFSET,
+        );
+        abi::emit_branch_if_zero_wide(ctx.emitter, result_reg, &empty_label);
+        super::call_operands::move_int_result_to_first_arg(ctx);
+        super::call_operands::emit_mixed_string_for_persistent_store(ctx);
+        abi::emit_jump(ctx.emitter, &done_label);
+        ctx.emitter.label(&empty_label);
+        let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+        abi::emit_load_int_immediate(ctx.emitter, ptr_reg, 0);
+        abi::emit_load_int_immediate(ctx.emitter, len_reg, 0);
+        abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+        ctx.emitter.label(&done_label);
+        return Ok(PhpType::Str);
+    }
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     crate::codegen_support::throwable_layout::emit_throwable_message_ptr_load(ctx.emitter, ptr_reg, object_reg);
     crate::codegen_support::throwable_layout::emit_throwable_message_len_load(ctx.emitter, len_reg, object_reg);
