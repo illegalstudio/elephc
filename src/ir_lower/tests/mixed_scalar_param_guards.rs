@@ -236,3 +236,28 @@ newMixed("A", "a"); newTyped("A", "a", 1);
     assert_eq!(ops_in(&module, "newMixed", Op::ObjectNew), 2, "C keeps the generic dispatch");
     assert_eq!(ops_in(&module, "newMixed", Op::DynamicObjectNewMixed), 1);
 }
+
+/// Verifies `new $class($v)` keeps a `Reflection*` subclass on the generic dynamic-new path.
+///
+/// Its fixed-class construction fills the reflection metadata from literal constructor
+/// operands, which a runtime-selected class never has: planning it for the scalar check made
+/// the backend reject the runtime library's `ReflectionParameter::getDefaultValue()`
+/// (`ReflectionClass reflection literal missing data id`) in any program declaring such a
+/// subclass with a `string` constructor parameter.
+#[test]
+fn dynamic_construction_leaves_reflection_subclasses_to_the_generic_path() {
+    let module = super::lower_source(
+        r#"<?php
+class Target {}
+class Plain { function __construct(string $s) {} }
+class Named extends ReflectionClass {
+    public function __construct(string $name) { parent::__construct($name); }
+}
+function newMixed(string $c, mixed $v) { return new $c($v); }
+echo (new Named(Target::class))->getName(), get_class(newMixed("Plain", "a"));
+"#,
+    );
+    assert_eq!(ops_in(&module, "newMixed", Op::ScalarParamGuard), 1, "Plain is still checked");
+    assert_eq!(ops_in(&module, "newMixed", Op::ObjectNew), 1, "Named keeps the generic dispatch");
+    assert_eq!(ops_in(&module, "newMixed", Op::DynamicObjectNewMixed), 1);
+}
