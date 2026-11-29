@@ -884,7 +884,7 @@ pub(crate) struct Checker {
     pub stdclass_by_ref_walk_sites: HashSet<Span>,
     /// By-reference `foreach` walks of a Traversable, checked and lowered as the run-time throw php
     /// raises when such a loop starts (`stdclass_by_ref_walk::iterator_rewrite`).
-    pub iterator_by_ref_foreach_sites: HashMap<Span, u8>,
+    pub iterator_by_ref_foreach_sites: HashMap<Span, (u8, Vec<String>)>,
     /// Names some `define()` call creates, as the call spells them without a leading `\`.
     ///
     /// Whether such a constant exists is a RUNTIME fact -- the call may sit in a branch, a

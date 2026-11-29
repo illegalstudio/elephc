@@ -546,6 +546,120 @@ append during: [1,9,9]
     );
 }
 
+/// php 8.5 deprecates `SplObjectStorage::attach()`, `detach()` and `contains()` in favour of
+/// `offsetSet()`, `offsetUnset()` and `offsetExists()` (the same implementations, silent), and the
+/// internal callers (`addAll()`, `removeAll()`, `removeAllExcept()`, `[]`) raise nothing. The notice
+/// carries the line of the call, also for a subclass instance. Expected output is `php -n` 8.5's.
+#[test]
+fn test_spl_object_storage_deprecates_attach_detach_and_contains_like_php_8_5() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function (int $no, string $str, string $file, int $line) { echo "[$no] $str @$line\n"; return true; });
+$s = new SplObjectStorage;
+$o = new stdClass;
+$p = new stdClass;
+$s->attach($o);
+$s->attach($p, 'data');
+var_dump($s->contains($o));
+$s->detach($o);
+var_dump(count($s));
+$s[$o] = 1;
+var_dump(isset($s[$o]), $s[$o]);
+unset($s[$o]);
+$other = new SplObjectStorage;
+$other[$o] = 'x';
+$s->addAll($other);
+var_dump(count($s));
+$s->removeAll($other);
+var_dump(count($s));
+$s->addAll($other);
+$s->removeAllExcept($other);
+var_dump(count($s));
+class MyStore extends SplObjectStorage {}
+$m = new MyStore;
+$m->attach($o);
+echo count($m), "\n";
+echo "done\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"[8192] Method SplObjectStorage::attach() is deprecated since 8.5, use method SplObjectStorage::offsetSet() instead @6
+[8192] Method SplObjectStorage::attach() is deprecated since 8.5, use method SplObjectStorage::offsetSet() instead @7
+[8192] Method SplObjectStorage::contains() is deprecated since 8.5, use method SplObjectStorage::offsetExists() instead @8
+bool(true)
+[8192] Method SplObjectStorage::detach() is deprecated since 8.5, use method SplObjectStorage::offsetUnset() instead @9
+int(1)
+bool(true)
+int(1)
+int(2)
+int(1)
+int(1)
+[8192] Method SplObjectStorage::attach() is deprecated since 8.5, use method SplObjectStorage::offsetSet() instead @25
+1
+done
+"#
+    );
+}
+
+/// A by-reference walk of an `ArrayIterator` subclass that overloads `rewind()`, `valid()`,
+/// `key()`, `current()` or `next()` throws `Error` (also for a subclass of such a subclass and for
+/// an aggregate handing one out); overloading anything else, or nothing, still walks the storage.
+/// Expected output is `php -n` 8.5's.
+#[test]
+fn test_foreach_by_reference_refuses_array_iterator_subclasses_that_overload_iteration() {
+    let out = compile_and_run(
+        r#"<?php
+class K extends ArrayIterator { #[\ReturnTypeWillChange] public function key(): mixed { return parent::key(); } }
+class N extends ArrayIterator { public function next(): void { parent::next(); } }
+class V extends ArrayIterator { public function valid(): bool { return parent::valid(); } }
+class R extends ArrayIterator { public function rewind(): void { parent::rewind(); } }
+class C extends ArrayIterator { public function current(): mixed { return parent::current(); } }
+class O extends ArrayIterator { public function offsetGet(mixed $k): mixed { return parent::offsetGet($k); } }
+class RA extends RecursiveArrayIterator { public function current(): mixed { return parent::current(); } }
+class RP extends RecursiveArrayIterator {}
+class Plain extends ArrayIterator {}
+class Child extends C {}
+class Agg implements IteratorAggregate { public function getIterator(): Iterator { return new C([1, 2]); } }
+function go(string $name, ArrayIterator $it) {
+    try {
+        foreach ($it as &$v) { $v = $v + 1; }
+        unset($v);
+        echo $name, ": ran ", json_encode($it->getArrayCopy()), "\n";
+    } catch (Error $e) {
+        echo $name, ": ", $e->getMessage(), "\n";
+    }
+}
+go('K', new K([1, 2]));
+go('N', new N([1, 2]));
+go('V', new V([1, 2]));
+go('R', new R([1, 2]));
+go('C', new C([1, 2]));
+go('O', new O([1, 2]));
+go('RA', new RA([1, 2]));
+go('RP', new RP([1, 2]));
+go('Plain', new Plain([1, 2]));
+go('Child', new Child([1, 2]));
+try { foreach (new Agg as &$v) { echo "never\n"; } } catch (Error $e) { echo "Agg: ", $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"K: An iterator cannot be used with foreach by reference
+N: An iterator cannot be used with foreach by reference
+V: An iterator cannot be used with foreach by reference
+R: An iterator cannot be used with foreach by reference
+C: An iterator cannot be used with foreach by reference
+O: ran [2,3]
+RA: An iterator cannot be used with foreach by reference
+RP: ran [2,3]
+Plain: ran [2,3]
+Child: An iterator cannot be used with foreach by reference
+Agg: An iterator cannot be used with foreach by reference
+"#
+    );
+}
+
 /// Every synthesized member call (Iterator and IteratorAggregate loops, ArrayAccess, __toString,
 /// __invoke, magic property access, Countable, JsonSerializable) reads the receiver class of the
 /// PROPERTY it is applied to, inside a class that implements the same interface itself. The

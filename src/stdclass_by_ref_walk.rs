@@ -48,13 +48,13 @@ pub(crate) fn set_sites(sites: HashSet<Span>) -> SitesGuard {
 
 thread_local! {
     /// The by-reference walks of a Traversable the checker rewrote to their run-time throw.
-    static ITERATOR_SITES: RefCell<crate::fast_hash::FastMap<Span, u8>> =
+    static ITERATOR_SITES: RefCell<crate::fast_hash::FastMap<Span, (u8, Vec<String>)>> =
         RefCell::new(crate::fast_hash::FastMap::default());
 }
 
 /// Restores the enclosing lowering invocation's iterator sites on drop.
 pub(crate) struct IteratorSitesGuard {
-    previous: crate::fast_hash::FastMap<Span, u8>,
+    previous: crate::fast_hash::FastMap<Span, (u8, Vec<String>)>,
 }
 
 impl Drop for IteratorSitesGuard {
@@ -66,7 +66,7 @@ impl Drop for IteratorSitesGuard {
 
 /// Publishes the checker's Traversable by-reference walks for one lowering invocation.
 pub(crate) fn set_iterator_sites(
-    sites: crate::fast_hash::FastMap<Span, u8>,
+    sites: crate::fast_hash::FastMap<Span, (u8, Vec<String>)>,
 ) -> IteratorSitesGuard {
     let previous = ITERATOR_SITES.with(|set| std::mem::replace(&mut *set.borrow_mut(), sites));
     IteratorSitesGuard { previous }
@@ -78,9 +78,10 @@ pub(crate) const SITE_ARRAY_OBJECT: u8 = 1;
 pub(crate) const SITE_ARRAY_ITERATOR: u8 = 2;
 
 /// The checker's rewrite of the by-reference `foreach` at `span`: the `SITE_*` classes the walk
-/// dispatches on, or `None` for a loop that was not rewritten.
-pub(crate) fn iterator_site(span: Span) -> Option<u8> {
-    ITERATOR_SITES.with(|sites| sites.borrow().get(&span).copied())
+/// dispatches on and the `ArrayIterator` subclasses that overload an iteration method (php
+/// refuses to walk those by reference), or `None` for a loop that was not rewritten.
+pub(crate) fn iterator_site(span: Span) -> Option<(u8, Vec<String>)> {
+    ITERATOR_SITES.with(|sites| sites.borrow().get(&span).cloned())
 }
 
 /// `foreach ($traversable as [$key =>] &$value)`, as php runs it.
@@ -106,6 +107,7 @@ pub(crate) fn iterator_rewrite(
     body: &[Stmt],
     span: Span,
     classes: u8,
+    overloaded: &[String],
 ) -> Stmt {
     use crate::synthetic_class::*;
 
@@ -162,8 +164,18 @@ pub(crate) fn iterator_rewrite(
         let key_prefix = key_var.map(|key| {
             s_assign(key, e_method_call(e_var(&traversable), "__elephc_key_at", vec![e_var(&index)]))
         });
+        // php refuses a walk by reference when a subclass overloads rewind(), valid(), key(),
+        // current() or next(): its own storage would no longer be what the loop sees.
+        let mut plain_iterator = e_instance_of(e_var(&traversable), "ArrayIterator");
+        for class in overloaded {
+            plain_iterator = e_binop(
+                plain_iterator,
+                BinOp::And,
+                e_not(e_instance_of(e_var(&traversable), &format!("\\{class}"))),
+            );
+        }
         arms.push((
-            e_instance_of(e_var(&traversable), "ArrayIterator"),
+            plain_iterator,
             vec![
                 s_assign(&source, e_method_call(e_var(&traversable), "__elephc_source", vec![])),
                 s_if(

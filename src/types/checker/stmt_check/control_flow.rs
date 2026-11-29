@@ -712,6 +712,23 @@ impl Checker {
                             self.reference_property_promotions
                                 .insert(("ArrayIterator".to_string(), "values".to_string()));
                         }
+                        let mut overloaded: Vec<String> = Vec::new();
+                        if classes & crate::stdclass_by_ref_walk::SITE_ARRAY_ITERATOR != 0 {
+                            for (name, info) in &self.classes {
+                                if name != "ArrayIterator"
+                                    && self.is_subclass_of(name, "ArrayIterator")
+                                    && !info.is_internal
+                                    && ["rewind", "valid", "key", "current", "next"].iter().any(|method| {
+                                        info.method_decls
+                                            .iter()
+                                            .any(|declared| declared.span.is_from_source() && declared.name.eq_ignore_ascii_case(method))
+                                    })
+                                {
+                                    overloaded.push(name.clone());
+                                }
+                            }
+                            overloaded.sort();
+                        }
                         let walk = crate::stdclass_by_ref_walk::iterator_rewrite(
                             array,
                             key_var.as_deref(),
@@ -719,8 +736,9 @@ impl Checker {
                             body,
                             stmt.span,
                             classes,
+                            &overloaded,
                         );
-                        self.iterator_by_ref_foreach_sites.insert(stmt.span, classes);
+                        self.iterator_by_ref_foreach_sites.insert(stmt.span, (classes, overloaded));
                         return self.check_stmt(&walk, env);
                     }
                     // An instantiation inferred THIS round is not in the class table yet; the
