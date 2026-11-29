@@ -911,3 +911,31 @@ echo fl(2), "\n";
     );
     assert_eq!(out, "h\nstr\nv\n42\n3\n");
 }
+
+/// The same untyped-parameter rule for instance methods, static methods and closures (php -n
+/// prints the expected text; the methods fataled `Return value must be of type O, string returned`).
+#[test]
+fn test_untyped_method_and_closure_parameters_take_another_type_in_the_body() {
+    let out = compile_and_run(
+        r#"<?php
+class O { public string $value = 'v'; }
+class K {
+    public function a($d) { if (is_object($d)) { $d = $d->value; } return $d; }
+    public static function b($d) { $d = $d->value; return $d; }
+    public function c($d) { $d = $d->value . "!"; return $d; }
+    public function e($d) { if ($d instanceof O) { $d = 5; } return $d; }
+}
+echo (new K)->a(new O), "\n";
+echo K::b(new O), "\n";
+echo (new K)->c(new O), "\n";
+echo (new K)->e(new O), "\n";
+$f = function ($d) { if (is_object($d)) { $d = $d->value; } return $d; };
+echo $f(new O), "\n";
+$g = static function ($d) { $d = $d->value; return $d; };
+echo $g(new O), "\n";
+$h = function ($d) use ($f) { if ($d instanceof O) { $d = 7; } return $d; };
+echo $h(new O), "\n";
+"#,
+    );
+    assert_eq!(out, "v\nv\nv!\n5\nv\nv\n7\n");
+}

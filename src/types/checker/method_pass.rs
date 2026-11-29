@@ -1139,7 +1139,7 @@ impl Checker {
     /// (`normalize_method_map_for_eir`), so the body and the signature must keep them too: a
     /// `mixed` parameter read the raw path pointer `fopen()` passed as a box and crashed in
     /// `stream_open($path, $mode, $options, &$opened)`.
-    fn is_runtime_contract_method(&self, class_name: &str, method_key: &str, is_static: bool) -> bool {
+    pub(crate) fn is_runtime_contract_method(&self, class_name: &str, method_key: &str, is_static: bool) -> bool {
         if is_static {
             return false;
         }

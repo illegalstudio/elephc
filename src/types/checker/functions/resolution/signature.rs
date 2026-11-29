@@ -137,12 +137,67 @@ impl Checker {
     /// Without it the slot stayed typed `Suit`, the stored string was converted back to it (a
     /// backend error) or read through the wrong representation (`Return value must be of type
     /// Suit, string returned`).
+    /// The method-body twin of [`Self::widen_untyped_param_for_store`]: the parameter's slot in
+    /// the class table's signature becomes `mixed`, and the method pass, which repeats while the
+    /// class table moves, walks the body again with it.
+    fn widen_untyped_method_param_for_store(
+        &mut self,
+        name: &str,
+        stored: &PhpType,
+        env: &TypeEnv,
+    ) -> bool {
+        let (Some(class_name), Some(method_key)) =
+            (self.current_class.clone(), self.current_method.clone())
+        else {
+            return false;
+        };
+        let is_static = self.current_method_is_static;
+        let Some(info) = self.classes.get(&class_name) else {
+            return false;
+        };
+        let table = if is_static { &info.static_methods } else { &info.methods };
+        let Some(sig) = table.get(&method_key) else {
+            return false;
+        };
+        let Some(index) = sig.params.iter().position(|(param, _)| param == name) else {
+            return false;
+        };
+        if sig.declared_params.get(index).copied().unwrap_or(true)
+            || sig.ref_params.get(index).copied().unwrap_or(false)
+            || self.is_runtime_contract_method(&class_name, &method_key, is_static)
+        {
+            return false;
+        }
+        let existing = self
+            .narrowed_local_origins
+            .get(name)
+            .map(|entry| entry.origin.clone())
+            .or_else(|| env.get(name).cloned())
+            .unwrap_or_else(|| sig.params[index].1.clone());
+        if !matches!(existing.codegen_repr(), PhpType::Object(_))
+            || matches!(stored, PhpType::Never | PhpType::Void)
+            || stored.codegen_repr() == existing.codegen_repr()
+        {
+            return false;
+        }
+        if let Some(info) = self.classes.get_mut(&class_name) {
+            let table = if is_static { &mut info.static_methods } else { &mut info.methods };
+            if let Some(sig) = table.get_mut(&method_key) {
+                sig.params[index].1 = PhpType::Mixed;
+            }
+        }
+        true
+    }
+
     pub(crate) fn widen_untyped_param_for_store(
         &mut self,
         name: &str,
         stored: &PhpType,
         env: &TypeEnv,
     ) -> bool {
+        if self.current_function.is_none() {
+            return self.widen_untyped_method_param_for_store(name, stored, env);
+        }
         let Some(function) = self.current_function.clone() else {
             return false;
         };
