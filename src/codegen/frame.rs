@@ -339,6 +339,18 @@ pub(super) fn module_uses_backtrace(module: &Module) -> bool {
     })
 }
 
+/// Answers every cached whole-module body fact the frame code asks, while the bodies are still in
+/// the module (see `block_emit::precompute_body_facts`).
+pub(super) fn precompute_body_facts(module: &Module) {
+    let _ = module_throws(module);
+    let _ = module_reads_a_throwable_trace(module);
+    let _ = module_uses_backtrace(module);
+    let _ = module_materializes_backtrace(module);
+    let _ = module_uses_gc_timing(module);
+    // One call fills the set of runtime functions every later question is answered from.
+    let _ = module_calls_runtime_fn(module, |_| false);
+}
+
 /// Returns whether any emitted body calls `getTrace()` or `getTraceAsString()`.
 fn module_reads_a_throwable_trace(module: &Module) -> bool {
     module.reads_throwable_trace_fact(|| {

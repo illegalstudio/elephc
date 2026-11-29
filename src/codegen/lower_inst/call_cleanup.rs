@@ -47,6 +47,22 @@ pub(super) fn plan_borrowed_stack_mixed_args(
 
 /// Returns true when a Mixed parameter is only loaded for boolean conversion.
 pub(super) fn callee_mixed_param_is_truthiness_only(callee: &Function, param_index: usize) -> bool {
+    // Answered up front (`compute_truthiness_only_params`) once the callee's body may be gone.
+    if let Some(answers) = &callee.callee_facts.truthiness_only_params {
+        return answers.get(param_index).copied().unwrap_or(false);
+    }
+    scan_mixed_param_is_truthiness_only(callee, param_index)
+}
+
+/// Computes [`callee_mixed_param_is_truthiness_only`] for every parameter of `function`.
+pub(in crate::codegen) fn compute_truthiness_only_params(function: &Function) -> Vec<bool> {
+    (0..function.params.len())
+        .map(|index| scan_mixed_param_is_truthiness_only(function, index))
+        .collect()
+}
+
+/// Scans the live body of `callee` for [`callee_mixed_param_is_truthiness_only`].
+fn scan_mixed_param_is_truthiness_only(callee: &Function, param_index: usize) -> bool {
     let slot = LocalSlotId::from_raw(param_index as u32);
     let mut loaded_values = Vec::new();
     for inst in &callee.instructions {

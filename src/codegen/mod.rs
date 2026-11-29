@@ -508,6 +508,14 @@ impl ModuleSlot<'_> {
         }
     }
 
+    /// The module, mutably: code generation takes its bodies out. Only an owned module has one.
+    fn get_mut(&mut self) -> &mut Module {
+        match self {
+            Self::Borrowed(_) => unreachable!("a borrowed module is copied into an owned one first"),
+            Self::Owned(module) => module.as_deref_mut().expect("the module is released only after its last read"),
+        }
+    }
+
     /// Drops an owned module (a borrowed one stays with its caller).
     fn release(&mut self) {
         if let Self::Owned(module) = self {
@@ -615,6 +623,12 @@ fn generate_user_asm_from_slot(
     web_isolation: WebIsolation,
     spill_path: Option<&std::path::Path>,
 ) -> Result<GeneratedUserAsm> {
+    // Emission owns the bodies (and drops each as it is emitted), which a caller that keeps its
+    // module cannot allow: it gets a copy (only tests and tools borrow; the compiler hands its
+    // module over).
+    if let ModuleSlot::Borrowed(borrowed) = &slot {
+        slot = ModuleSlot::Owned(Some(Box::new(Module::clone(borrowed))));
+    }
     let module = slot.get();
     let mut emitter = match emit {
         Emit::Cdylib | Emit::Phpext => Emitter::new_cdylib(module.target),
@@ -637,7 +651,7 @@ fn generate_user_asm_from_slot(
     }
     let mut data = DataSection::new();
     let shared = block_emit::emit_module(
-        module,
+        slot.get_mut(),
         &mut emitter,
         &mut data,
         gc_stats,
@@ -1140,16 +1154,17 @@ echo twice(3), "\n";
     }
 
     /// A counter, not a size: an owned module is freed once, before the late passes, a borrowed
-    /// one never is, and the assembly is byte-identical either way.
+    /// one through a private copy, and the assembly is byte-identical either way.
     #[test]
     fn an_owned_module_is_released_before_the_late_passes_without_changing_the_assembly() {
         let before = MODULES_RELEASED_EARLY.with(|count| count.get());
         // One lowering, cloned: two lowerings of the same source differ in generated label ids.
         let lowered = module();
         let reference = borrowed(&lowered);
-        assert_eq!(MODULES_RELEASED_EARLY.with(|count| count.get()), before, "a borrowed module stays");
+        // A borrowed module stays with its caller (the run releases a private copy of it).
+        assert_eq!(MODULES_RELEASED_EARLY.with(|count| count.get()), before + 1, "a borrowed module's copy goes once");
         let released = owned(lowered.clone());
-        assert_eq!(MODULES_RELEASED_EARLY.with(|count| count.get()), before + 1, "an owned module goes once");
+        assert_eq!(MODULES_RELEASED_EARLY.with(|count| count.get()), before + 2, "an owned module goes once");
         assert_eq!(reference, released, "releasing the module does not change the assembly");
     }
 }

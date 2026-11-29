@@ -143,16 +143,18 @@ fn scan_runtime_referenced_class_names(module: &Module) -> HashSet<String> {
 
 /// Returns whether a `Closure::bind()` / `bindTo()` takes its scope from a run-time value, which
 /// may be a class-name string that the class name table must resolve.
-fn module_binds_closure_to_runtime_scope(module: &Module) -> bool {
-    module.scan_bodies("runtime_metadata/classes.rs#1")
-        .flat_map(|function| function.instructions.iter())
-        .any(|instruction| {
-            instruction.op == Op::ClosureBind
-                && matches!(
-                    instruction.immediate,
-                    Some(crate::ir::Immediate::ClosureBindObjectScope(_))
-                )
-        })
+pub(in crate::codegen) fn module_binds_closure_to_runtime_scope(module: &Module) -> bool {
+    *module.scan_memo("classes::module_binds_closure_to_runtime_scope", || {
+        module.scan_bodies("runtime_metadata/classes.rs#1")
+            .flat_map(|function| function.instructions.iter())
+            .any(|instruction| {
+                instruction.op == Op::ClosureBind
+                    && matches!(
+                        instruction.immediate,
+                        Some(crate::ir::Immediate::ClosureBindObjectScope(_))
+                    )
+            })
+    })
 }
 
 /// Returns whether EIR needs name metadata for a runtime `$class::CONSTANT` lookup.
@@ -161,26 +163,28 @@ fn module_binds_closure_to_runtime_scope(module: &Module) -> bool {
 /// opcode, so ordinary reachability intentionally omits it. Once the class string feeds a
 /// dynamic constant access, however, every already-known class that declares constants must be
 /// addressable by the shared name-to-id table; no extra source files are introduced here.
-fn module_uses_dynamic_class_name_constant_lookup(module: &Module) -> bool {
-    module.scan_bodies("runtime_metadata/classes.rs#2")
-        .any(|function| {
-            function
-                .instructions
-                .iter()
-                .any(|instruction| {
-                    instruction.op == Op::ClassNameToId
-                        // `constant($name)` resolves a `Class::NAME` through the same table, to
-                        // tell `Undefined constant C::X` from `Class "C" not found`.
-                        || matches!(
-                            instruction.immediate,
-                            Some(crate::ir::Immediate::RuntimeCall(
-                                crate::ir::RuntimeCallTarget::Function(
-                                    crate::ir::RuntimeFnId::Constant
-                                )
-                            ))
-                        )
-                })
-        })
+pub(in crate::codegen) fn module_uses_dynamic_class_name_constant_lookup(module: &Module) -> bool {
+    *module.scan_memo("classes::module_uses_dynamic_class_name_constant_lookup", || {
+        module.scan_bodies("runtime_metadata/classes.rs#2")
+            .any(|function| {
+                function
+                    .instructions
+                    .iter()
+                    .any(|instruction| {
+                        instruction.op == Op::ClassNameToId
+                            // `constant($name)` resolves a `Class::NAME` through the same table, to
+                            // tell `Undefined constant C::X` from `Class "C" not found`.
+                            || matches!(
+                                instruction.immediate,
+                                Some(crate::ir::Immediate::RuntimeCall(
+                                    crate::ir::RuntimeCallTarget::Function(
+                                        crate::ir::RuntimeFnId::Constant
+                                    )
+                                ))
+                            )
+                    })
+            })
+    })
 }
 
 /// Returns whether emitted EIR can deserialize a runtime-selected declared class.
@@ -189,9 +193,11 @@ fn module_uses_dynamic_class_name_constant_lookup(module: &Module) -> bool {
 /// entries through dense class-id metadata, so its indirect runtime dispatch
 /// requires every declared class to remain represented in those tables.
 pub(in crate::codegen) fn module_uses_unserialize(module: &Module) -> bool {
-    module.scan_bodies("runtime_metadata/classes.rs#3")
-        .flat_map(|function| function.instructions.iter())
-        .any(|inst| typed_builtin_target(inst) == Some(crate::ir::RuntimeFnId::Unserialize))
+    *module.scan_memo("classes::module_uses_unserialize", || {
+        module.scan_bodies("runtime_metadata/classes.rs#3")
+            .flat_map(|function| function.instructions.iter())
+            .any(|inst| typed_builtin_target(inst) == Some(crate::ir::RuntimeFnId::Unserialize))
+    })
 }
 
 /// Returns enums whose singletons static property defaults materialize outside EIR.
@@ -374,8 +380,10 @@ pub(in crate::codegen) fn seed_builtin_reflection_class_names(module: &Module, n
 
 /// Returns true when any EIR function is emitted through the generator bridge.
 pub(in crate::codegen) fn module_contains_generator(module: &Module) -> bool {
-    module.scan_bodies("runtime_metadata/classes.rs#4")
-        .any(|function| function.flags.is_generator)
+    *module.scan_memo("classes::module_contains_generator", || {
+        module.scan_bodies("runtime_metadata/classes.rs#4")
+            .any(|function| function.flags.is_generator)
+    })
 }
 
 /// Returns interface metadata needed by named `instanceof` and emitted class metadata.
@@ -415,17 +423,19 @@ pub(in crate::codegen) fn runtime_referenced_interfaces(
 
 /// Returns whether any lowered EIR function uses dynamic `instanceof`.
 pub(in crate::codegen) fn module_uses_dynamic_instanceof(module: &Module) -> bool {
-    for function in module.scan_bodies("runtime_metadata/classes.rs#5")
-    {
-        if function
-            .instructions
-            .iter()
-            .any(|inst| matches!(inst.op, Op::InstanceOfDynamic))
+    *module.scan_memo("classes::module_uses_dynamic_instanceof", || {
+        for function in module.scan_bodies("runtime_metadata/classes.rs#5")
         {
-            return true;
+            if function
+                .instructions
+                .iter()
+                .any(|inst| matches!(inst.op, Op::InstanceOfDynamic))
+            {
+                return true;
+            }
         }
-    }
-    false
+        false
+    })
 }
 
 /// Returns class names safe to include in dynamic lookup metadata for the current EIR slice.

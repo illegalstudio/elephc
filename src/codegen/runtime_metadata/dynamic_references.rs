@@ -10,7 +10,7 @@
 use super::*;
 
 /// Returns class-name data entries attached to runtime object metadata opcodes.
-pub(in crate::codegen) fn referenced_class_data_names(module: &Module) -> HashSet<String> {
+fn scan_referenced_class_data_names(module: &Module) -> HashSet<String> {
     let mut names = HashSet::default();
     for function in module.scan_bodies("runtime_metadata/dynamic_references.rs#1")
     {
@@ -33,7 +33,7 @@ pub(in crate::codegen) fn referenced_class_data_names(module: &Module) -> HashSe
 }
 
 /// Returns class metadata needed by dynamic object factories.
-pub(in crate::codegen) fn referenced_dynamic_object_new_class_names(module: &Module) -> HashSet<String> {
+fn scan_referenced_dynamic_object_new_class_names(module: &Module) -> HashSet<String> {
     let mut names = HashSet::default();
     for function in module.scan_bodies("runtime_metadata/dynamic_references.rs#2")
     {
@@ -229,7 +229,7 @@ pub(in crate::codegen) fn dynamic_object_new_metadata_names<'a>(
 }
 
 /// Returns static class names that can feed `get_class()`/`get_parent_class()` lookups.
-pub(in crate::codegen) fn referenced_class_name_lookup_builtin_names(module: &Module) -> HashSet<String> {
+fn scan_referenced_class_name_lookup_builtin_names(module: &Module) -> HashSet<String> {
     let mut names = HashSet::default();
     for function in module.scan_bodies("runtime_metadata/dynamic_references.rs#3")
     {
@@ -262,7 +262,7 @@ pub(in crate::codegen) fn is_class_name_lookup_builtin(inst: &crate::ir::Instruc
 }
 
 /// Returns class names passed as literals to stream wrapper/filter registration builtins.
-pub(in crate::codegen) fn referenced_stream_registration_class_names(module: &Module) -> HashSet<String> {
+fn scan_referenced_stream_registration_class_names(module: &Module) -> HashSet<String> {
     let mut names = HashSet::default();
     for function in module.scan_bodies("runtime_metadata/dynamic_references.rs#4")
     {
@@ -331,7 +331,7 @@ pub(in crate::codegen) fn const_string_value<'a>(
 }
 
 /// Returns class-like receiver names encoded in scoped constant immediates.
-pub(in crate::codegen) fn referenced_scoped_constant_class_names(module: &Module) -> HashSet<String> {
+fn scan_referenced_scoped_constant_class_names(module: &Module) -> HashSet<String> {
     let mut names = HashSet::default();
     for function in module.scan_bodies("runtime_metadata/dynamic_references.rs#5")
     {
@@ -368,4 +368,29 @@ pub(in crate::codegen) fn instance_of_value_needs_runtime_metadata(
             PhpType::Object(_) | PhpType::Mixed | PhpType::Union(_)
         )
     })
+}
+
+/// Memoized: answered from the module while its bodies are live, served from the memo after.
+pub(in crate::codegen) fn referenced_class_data_names(module: &Module) -> HashSet<String> {
+    (*module.scan_memo("dynamic_references::referenced_class_data_names", || scan_referenced_class_data_names(module))).clone()
+}
+
+/// Memoized: answered from the module while its bodies are live, served from the memo after.
+pub(in crate::codegen) fn referenced_dynamic_object_new_class_names(module: &Module) -> HashSet<String> {
+    (*module.scan_memo("dynamic_references::referenced_dynamic_object_new_class_names", || scan_referenced_dynamic_object_new_class_names(module))).clone()
+}
+
+/// Memoized: answered from the module while its bodies are live, served from the memo after.
+pub(in crate::codegen) fn referenced_class_name_lookup_builtin_names(module: &Module) -> HashSet<String> {
+    (*module.scan_memo("dynamic_references::referenced_class_name_lookup_builtin_names", || scan_referenced_class_name_lookup_builtin_names(module))).clone()
+}
+
+/// Memoized: answered from the module while its bodies are live, served from the memo after.
+pub(in crate::codegen) fn referenced_stream_registration_class_names(module: &Module) -> HashSet<String> {
+    (*module.scan_memo("dynamic_references::referenced_stream_registration_class_names", || scan_referenced_stream_registration_class_names(module))).clone()
+}
+
+/// Memoized: answered from the module while its bodies are live, served from the memo after.
+pub(in crate::codegen) fn referenced_scoped_constant_class_names(module: &Module) -> HashSet<String> {
+    (*module.scan_memo("dynamic_references::referenced_scoped_constant_class_names", || scan_referenced_scoped_constant_class_names(module))).clone()
 }

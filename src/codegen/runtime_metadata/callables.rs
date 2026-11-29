@@ -72,8 +72,10 @@ pub(in crate::codegen) fn runtime_function_variant_groups(module: &Module) -> Ha
 
 /// Returns true when runtime callable helpers need broad user callable metadata.
 pub(in crate::codegen) fn module_uses_dynamic_callable_lookup(module: &Module) -> bool {
-    module.scan_bodies("runtime_metadata/callables.rs#1")
-        .any(function_uses_dynamic_callable_lookup)
+    *module.scan_memo("callables::module_uses_dynamic_callable_lookup", || {
+        module.scan_bodies("runtime_metadata/callables.rs#1")
+            .any(function_uses_dynamic_callable_lookup)
+    })
 }
 
 /// Returns true when one function calls `is_callable()` on a runtime-shaped value.

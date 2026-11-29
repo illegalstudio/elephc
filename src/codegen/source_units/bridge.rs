@@ -473,35 +473,18 @@ fn emit_source_activate(module: &Module, emitter: &mut Emitter, data: &mut DataS
 pub(super) fn preincluded_interface_activation_cells(module: &Module) -> Vec<(std::path::PathBuf, String)> {
     let Some(catalog) = module.source_catalog() else { return Vec::new() };
     let mut cells = std::collections::BTreeSet::new();
-    for function in module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .chain(module.fiber_wrappers.iter())
-        .chain(module.callback_wrappers.iter())
-        .chain(module.runtime_callable_invokers.iter())
-    {
-        for instruction in &function.instructions {
-            let Some(crate::ir::Immediate::ClassLikeActivation(activation)) =
-                &instruction.immediate
-            else {
-                continue;
-            };
-            let (source, kind, name) = (&activation.source, &activation.kind, &activation.name);
-            if *kind != crate::parser::ast::ClassLikeKind::Interface {
-                continue;
-            }
-            let Some(unit) = catalog.get(*source) else { continue };
-            if !module.preincluded_sources.contains(&unit.canonical_path) {
-                continue;
-            }
-            let Some(name) = module.data.strings.get(name.as_raw() as usize) else { continue };
-            cells.insert((
-                unit.canonical_path.clone(),
-                crate::names::classlike_activation_symbol(*kind, name),
-            ));
+    for event in crate::codegen::classlike_activation::activation_events(module).iter() {
+        if event.kind != crate::parser::ast::ClassLikeKind::Interface {
+            continue;
         }
+        let Some(unit) = catalog.get(event.source) else { continue };
+        if !module.preincluded_sources.contains(&unit.canonical_path) {
+            continue;
+        }
+        cells.insert((
+            unit.canonical_path.clone(),
+            crate::names::classlike_activation_symbol(event.kind, &event.name),
+        ));
     }
     cells.into_iter().collect()
 }

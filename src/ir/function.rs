@@ -113,6 +113,31 @@ pub struct Function {
     /// Where a closure literal sits, for php's `{closure:SCOPE:LINE}` name and its reflected
     /// line range. `None` for every non-closure body and for synthesized closures.
     pub closure_origin: Option<ClosureOrigin>,
+    /// What other functions' code generation asks about this body, answered while it is live.
+    pub callee_facts: CalleeFacts,
+}
+
+/// Answers about one function's body that its CALLERS' code generation reads.
+///
+/// A caller is emitted before or after its callee and the callee's body may already be released
+/// by then, so each question is answered once, up front (`codegen::block_emit`), and kept here;
+/// a [`Function::shell`] carries it. `None` means "not computed": the live body is scanned
+/// instead, and a released body panics.
+#[derive(Debug, Clone, Default)]
+pub struct CalleeFacts {
+    /// Per parameter: whether a Mixed parameter is only loaded for a boolean conversion.
+    pub truthiness_only_params: Option<Vec<bool>>,
+    /// Whether every returning path hands back an owned string (a descriptor invoker can then
+    /// skip its copy).
+    pub returns_owned_string: Option<bool>,
+    /// A closure body that can run without throwing, warning or mutating state (`array_filter`
+    /// over a raw integer predicate).
+    pub pure_predicate_body: Option<bool>,
+    /// A closure body that cannot mutate state, warn or output (`array_reduce` over integers).
+    pub safe_reducer_body: Option<bool>,
+    /// A constructor: per count of leading parameters, whether it forwards them unchanged to
+    /// `parent::__construct()` as its first action (the reflection-subclass check).
+    pub constructor_forwards: Option<Vec<bool>>,
 }
 
 /// Source position of a closure literal: the body that declared it and its line range.
@@ -249,6 +274,7 @@ impl Function {
             inlined_scopes: crate::fast_hash::FastMap::default(),
             by_ref_argument_param_slots: crate::fast_hash::FastSet::default(),
             closure_origin: None,
+            callee_facts: CalleeFacts::default(),
         }
     }
 
@@ -355,6 +381,51 @@ impl Function {
     /// off tail-call rebinding and force backtrace activations in every program.
     pub(crate) fn is_builtin_throwable_constructor(&self) -> bool {
         self.flags.is_method && matches!(self.name.as_str(), "Exception::__construct" | "Error::__construct")
+    }
+
+    /// This function without its body: every field that describes it (name, parameters, signature,
+    /// flags, attributes) is copied, while the instruction, block, value and local tables are
+    /// stripped, so reading one panics instead of answering from an empty body.
+    pub(crate) fn shell(&self) -> Function {
+        Function {
+            id: self.id,
+            name: self.name.clone(),
+            source_name: self.source_name.clone(),
+            params: self.params.clone(),
+            return_type: self.return_type.clone(),
+            return_php_type: self.return_php_type.clone(),
+            locals: GuardedVec::stripped(),
+            blocks: GuardedVec::stripped(),
+            values: GuardedVec::stripped(),
+            instructions: GuardedVec::stripped(),
+            entry: self.entry,
+            source_signature: self.source_signature.clone(),
+            signature: self.signature.clone(),
+            source_defaults: self.source_defaults.clone(),
+            attribute_names: self.attribute_names.clone(),
+            attribute_args: self.attribute_args.clone(),
+            lexical_class: self.lexical_class.clone(),
+            callable_default: self.callable_default.clone(),
+            generator_source: self.generator_source.clone(),
+            flags: self.flags.clone(),
+            display_name: self.display_name.clone(),
+            no_epilogue_cleanup_slots: Default::default(),
+            inlined_scopes: Default::default(),
+            by_ref_argument_param_slots: Default::default(),
+            closure_origin: self.closure_origin.clone(),
+            callee_facts: self.callee_facts.clone(),
+        }
+    }
+
+    /// Whether this function is a shell (its body was moved out or released).
+    pub(crate) fn is_shell(&self) -> bool {
+        self.instructions.is_stripped()
+    }
+
+    /// Moves the whole function (body included) out, leaving a [`Self::shell`] in its place.
+    pub(crate) fn take_body(&mut self) -> Function {
+        let shell = self.shell();
+        std::mem::replace(self, shell)
     }
 
     /// Assigns the module-local function identifier.

@@ -331,6 +331,35 @@ pub struct Module {
     /// Raised once code generation starts releasing function bodies: from then on a whole-module
     /// scan of the bodies would read a partial module, so [`Module::scan_bodies`] refuses it.
     bodies_stripped: StrippedFlag,
+    /// Answers of the whole-module body scans, by scan name (see [`Module::scan_memo`]).
+    scan_memo: ScanMemo,
+}
+
+/// The real bodies code generation owns while it emits (see [`Module::take_emission_bodies`]),
+/// in the table order of the module they came from. A slot is `None` once its body was emitted.
+#[derive(Debug, Default)]
+pub(crate) struct EmissionBodies {
+    pub(crate) functions: Vec<Option<Function>>,
+    pub(crate) class_methods: Vec<Option<Function>>,
+    pub(crate) closures: Vec<Option<Function>>,
+}
+
+/// The answer of one body scan and the body-table sizes it was computed for.
+type MemoEntry = ([usize; 7], std::sync::Arc<dyn std::any::Any + Send + Sync>);
+
+/// Memoized answers of whole-module body scans, keyed by the scan's name.
+///
+/// Every scan asks the same question of the same bodies many times (per body, per class, per
+/// site); each answer is computed once, before codegen releases any body, and served from here
+/// afterwards. A clone keeps the answers: the module copy a runtime wrapper interns data into
+/// never reads a body.
+#[derive(Debug, Default)]
+struct ScanMemo(std::sync::Mutex<HashMap<&'static str, MemoEntry>>);
+
+impl Clone for ScanMemo {
+    fn clone(&self) -> Self {
+        Self(std::sync::Mutex::new(self.0.lock().map(|memo| memo.clone()).unwrap_or_default()))
+    }
 }
 
 /// A clonable "bodies were released" switch (an `AtomicBool` is not `Clone`).
@@ -378,6 +407,8 @@ struct FactCache {
     reads_throwable_trace: FactCell<bool>,
     throws: FactCell<bool>,
     gc_timing: FactCell<bool>,
+    pcntl_async_signals: FactCell<bool>,
+    pcntl_signal: FactCell<bool>,
 }
 
 /// Folded name -> the first name, in iteration order, that folds to it.
@@ -566,7 +597,82 @@ impl Module {
             attribute_factory_ids: std::sync::OnceLock::new(),
             fact_cache: FactCache::default(),
             bodies_stripped: StrippedFlag::default(),
+            scan_memo: ScanMemo::default(),
         }
+    }
+
+    /// Moves the real bodies of the functions, methods and closures out of the module and leaves
+    /// shells (metadata only, body tables stripped) in their slots.
+    ///
+    /// Code generation owns the returned bodies and drops each one as soon as its assembly is
+    /// produced; everything that still reads the module sees names, signatures and flags, and
+    /// panics (see [`crate::ir::guarded::GuardedVec`]) on a body. The wrapper copy a runtime call
+    /// wrapper interns data into is cloned from the module afterwards, so it holds shells too.
+    pub(crate) fn take_emission_bodies(&mut self) -> EmissionBodies {
+        fn take(table: &mut SharedBodies) -> Vec<Option<Function>> {
+            table.iter_mut().map(|function| Some(function.take_body())).collect()
+        }
+        let bodies = EmissionBodies {
+            functions: take(&mut self.functions),
+            class_methods: take(&mut self.class_methods),
+            closures: take(&mut self.closures),
+        };
+        self.mark_bodies_stripped();
+        bodies
+    }
+
+    /// Copies the bodies instead of taking them, leaving the module whole (a debugging switch,
+    /// `ELEPHC_CODEGEN_KEEP_BODIES`: the reference output the released-bodies output is compared to).
+    pub(crate) fn clone_emission_bodies(&self) -> EmissionBodies {
+        fn copy(table: &SharedBodies) -> Vec<Option<Function>> {
+            table.iter().map(|function| Some(function.clone())).collect()
+        }
+        EmissionBodies {
+            functions: copy(&self.functions),
+            class_methods: copy(&self.class_methods),
+            closures: copy(&self.closures),
+        }
+    }
+
+    /// The sizes of the seven body tables: what a body scan's answer depends on.
+    fn body_shape(&self) -> [usize; 7] {
+        [
+            self.functions.len(),
+            self.class_methods.len(),
+            self.closures.len(),
+            self.fiber_wrappers.len(),
+            self.callback_wrappers.len(),
+            self.extern_callback_trampolines.len(),
+            self.runtime_callable_invokers.len(),
+        ]
+    }
+
+    /// The answer of the whole-module body scan `what`, computed by `build` on first use.
+    ///
+    /// `build` reads the bodies through [`Self::scan_bodies`], so a question that was not
+    /// answered before codegen released the bodies fails loudly instead of answering from a
+    /// partial module. Answered again when the body tables grew since.
+    pub(crate) fn scan_memo<T: Send + Sync + 'static>(
+        &self,
+        what: &'static str,
+        build: impl FnOnce() -> T,
+    ) -> std::sync::Arc<T> {
+        let shape = self.body_shape();
+        if let Ok(memo) = self.scan_memo.0.lock() {
+            if let Some((built_for, answer)) = memo.get(what) {
+                if *built_for == shape {
+                    if let Ok(answer) = std::sync::Arc::clone(answer).downcast::<T>() {
+                        return answer;
+                    }
+                }
+            }
+        }
+        // Built outside the lock: a scan may ask another one.
+        let answer = std::sync::Arc::new(build());
+        if let Ok(mut memo) = self.scan_memo.0.lock() {
+            memo.insert(what, (shape, answer.clone() as std::sync::Arc<dyn std::any::Any + Send + Sync>));
+        }
+        answer
     }
 
     /// Gives back the spare capacity of every function table once the optimizer is done with
@@ -628,6 +734,22 @@ impl Module {
             *cached = Some((shape, std::sync::Arc::clone(&value)));
         }
         value
+    }
+
+    /// Like [`Self::cached_fact`], for a fact derived from the bodies.
+    ///
+    /// Once the bodies were released the answer cannot be rebuilt, and growing the data pool or
+    /// the extern table (a runtime wrapper's module copy does) cannot change it, so a cached
+    /// answer is served whatever the module shape is now.
+    fn cached_body_fact<T>(&self, cell: &FactCell<T>, build: impl Fn() -> T) -> std::sync::Arc<T> {
+        if self.bodies_stripped.0.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Ok(cached) = cell.0.read() {
+                if let Some((_, value)) = cached.as_ref() {
+                    return std::sync::Arc::clone(value);
+                }
+            }
+        }
+        self.cached_fact(cell, build)
     }
 
     /// Folded public name -> include-variant dispatcher group name (codegen's
@@ -733,7 +855,7 @@ impl Module {
         &self,
         build: impl Fn() -> HashSet<String>,
     ) -> std::sync::Arc<HashSet<String>> {
-        self.cached_fact(&self.fact_cache.runtime_referenced_class_names, build)
+        self.cached_body_fact(&self.fact_cache.runtime_referenced_class_names, build)
     }
 
     /// The global names some body binds through a shared reference cell
@@ -742,34 +864,34 @@ impl Module {
         &self,
         build: impl Fn() -> crate::fast_hash::FastSet<String>,
     ) -> std::sync::Arc<crate::fast_hash::FastSet<String>> {
-        self.cached_fact(&self.fact_cache.shared_ref_cell_globals, build)
+        self.cached_body_fact(&self.fact_cache.shared_ref_cell_globals, build)
     }
 
     /// Whether emitted frames publish backtrace activations (codegen's
     /// `frame::module_uses_backtrace`), asked per emitted body and per function context.
     pub(crate) fn backtrace_frames(&self, build: impl Fn() -> bool) -> bool {
-        *self.cached_fact(&self.fact_cache.backtrace_frames, build)
+        *self.cached_body_fact(&self.fact_cache.backtrace_frames, build)
     }
 
     /// Whether a body can materialize a `debug_backtrace()` array (codegen's
     /// `frame::module_materializes_backtrace`), asked per Throwable construction site.
     pub(crate) fn materialized_backtrace(&self, build: impl Fn() -> bool) -> bool {
-        *self.cached_fact(&self.fact_cache.materialized_backtrace, build)
+        *self.cached_body_fact(&self.fact_cache.materialized_backtrace, build)
     }
 
     /// Whether any body throws or reads a Throwable's trace, per scanner (codegen's `frame`).
     pub(crate) fn throws_fact(&self, build: impl Fn() -> bool) -> bool {
-        *self.cached_fact(&self.fact_cache.throws, build)
+        *self.cached_body_fact(&self.fact_cache.throws, build)
     }
 
     /// Whether any body calls `getTrace()` / `getTraceAsString()` (codegen's `frame`).
     pub(crate) fn reads_throwable_trace_fact(&self, build: impl Fn() -> bool) -> bool {
-        *self.cached_fact(&self.fact_cache.reads_throwable_trace, build)
+        *self.cached_body_fact(&self.fact_cache.reads_throwable_trace, build)
     }
 
     /// Whether any body reads GC timing metrics (codegen's `frame`).
     pub(crate) fn gc_timing_fact(&self, build: impl Fn() -> bool) -> bool {
-        *self.cached_fact(&self.fact_cache.gc_timing, build)
+        *self.cached_body_fact(&self.fact_cache.gc_timing, build)
     }
 
     /// Every runtime function some body calls, built once by `build` (a scan of every body).
@@ -780,7 +902,7 @@ impl Module {
         &self,
         build: impl Fn() -> crate::fast_hash::FastSet<crate::ir::RuntimeFnId>,
     ) -> std::sync::Arc<crate::fast_hash::FastSet<crate::ir::RuntimeFnId>> {
-        self.cached_fact(&self.fact_cache.runtime_fns_called, build)
+        self.cached_body_fact(&self.fact_cache.runtime_fns_called, build)
     }
 
     /// Declares that code generation has started releasing function bodies.
@@ -818,7 +940,7 @@ impl Module {
 
     /// Whether any interface's visibility is selected by a request-time activation event.
     pub(crate) fn interface_activation_events(&self, build: impl Fn() -> bool) -> bool {
-        *self.cached_fact(&self.fact_cache.interface_activation_events, build)
+        *self.cached_body_fact(&self.fact_cache.interface_activation_events, build)
     }
 
     /// Instance-method key -> the classes whose `methods` table declares it, in `class_infos`
@@ -1004,6 +1126,21 @@ impl Module {
     /// instruction, so optimizations that assume no user code runs between two instructions
     /// must check it module-wide.
     pub(crate) fn uses_pcntl_runtime(&self, target: crate::ir::PcntlRuntime) -> bool {
+        // The two operations codegen asks after it released the bodies are cached facts.
+        match target {
+            crate::ir::PcntlRuntime::AsyncSignals => {
+                return *self.cached_body_fact(&self.fact_cache.pcntl_async_signals, || self.scan_pcntl_runtime(target));
+            }
+            crate::ir::PcntlRuntime::Signal => {
+                return *self.cached_body_fact(&self.fact_cache.pcntl_signal, || self.scan_pcntl_runtime(target));
+            }
+            _ => {}
+        }
+        self.scan_pcntl_runtime(target)
+    }
+
+    /// The scan behind [`Self::uses_pcntl_runtime`].
+    fn scan_pcntl_runtime(&self, target: crate::ir::PcntlRuntime) -> bool {
         self.scan_bodies("uses_pcntl_runtime").any(|function| {
             function.instructions.iter().any(|inst| {
                 matches!(

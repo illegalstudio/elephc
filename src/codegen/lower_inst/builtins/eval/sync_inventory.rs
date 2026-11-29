@@ -161,61 +161,96 @@ pub(super) fn push_eval_process_superglobal(
 
 /// Returns one unambiguous codegen type used for a program global, if available.
 pub(super) fn eval_sync_global_type(ctx: &FunctionContext<'_>, name: &str) -> Option<PhpType> {
-    ctx.shared
-        .eval_sync_global_type_memoized(name, || eval_sync_global_type_uncached(ctx, name))
+    ctx.shared.eval_sync_global_type_memoized(name, || {
+        eval_sync_global_types(ctx.module).get(name).cloned().flatten()
+    })
 }
 
-/// Answers `eval_sync_global_type` by walking every function and closure body.
-fn eval_sync_global_type_uncached(ctx: &FunctionContext<'_>, name: &str) -> Option<PhpType> {
-    let is_typed_superglobal = ctx.module.web && crate::superglobals::is_superglobal(name);
-    let cli_superglobal_unspelled =
-        !ctx.module.web && crate::superglobals::CLI_POPULATED_SUPERGLOBALS.contains(&name);
-    let mut inferred = None;
-    for function in ctx
-        .module
-        .functions
-        .iter()
-        .chain(ctx.module.closures.iter())
-    {
-        for inst in &function.instructions {
-            if global_instruction_name(ctx, inst) != Some(name) {
-                continue;
-            }
-            // Only real global storage instructions make a name a program
-            // global; eval scope ops reference names through the same data
-            // pool without any global storage behind them.
-            if !matches!(inst.op, Op::LoadGlobal | Op::StoreGlobal | Op::GlobalRefCell | Op::UnsetGlobal) {
-                continue;
-            }
-            // Off-web a CLI superglobal is created by whoever first names it: the compiled seed
-            // for a program that spells it, the interpreter for a fragment that names it (php's
-            // auto_globals_jit). The compiler's own prelude functions (the session API reads and
-            // writes `$_SERVER`/`$_ENV`) carry position-less spans and are not a spelling:
-            // flushing their never-initialized storage would publish an empty entry that stops
-            // the interpreter from creating the real one.
-            if cli_superglobal_unspelled && inst.span.is_none_or(|span| span.line == 0) {
-                continue;
-            }
-            if !is_typed_superglobal {
-                // Regular globals always hold one boxed Mixed word (see
-                // `lower_store_global`); store operands carry narrower source
-                // types, so per-instruction inference would reject globals
-                // written as scalars and read back as Mixed after a barrier.
-                return Some(PhpType::Mixed);
-            }
-            let candidate = global_instruction_value_type(function, inst)?;
-            let candidate = candidate.codegen_repr();
-            if !eval_sync_global_type_supported(&candidate) {
-                return None;
-            }
-            match &inferred {
-                Some(existing) if existing != &candidate => return None,
-                Some(_) => {}
-                None => inferred = Some(candidate),
+/// How far one global's type inference got while the bodies were walked.
+enum GlobalTypeState {
+    /// Every instruction seen so far agreed on this type.
+    Inferred(PhpType),
+    /// The answer is settled (`None`: unsupported or ambiguous).
+    Settled(Option<PhpType>),
+}
+
+/// Answers `eval_sync_global_type` for every global at once by walking every function and
+/// closure body once; a global no instruction names is absent (no type).
+///
+/// Memoized on the module: the first answer is computed before code generation releases the
+/// bodies (`block_emit::precompute_body_facts`).
+pub(in crate::codegen) fn eval_sync_global_types(
+    module: &crate::ir::Module,
+) -> std::sync::Arc<crate::fast_hash::FastMap<String, Option<PhpType>>> {
+    module.scan_memo("sync_inventory::eval_sync_global_types", || {
+        let mut states: crate::fast_hash::FastMap<String, GlobalTypeState> =
+            crate::fast_hash::FastMap::default();
+        for function in module.functions.iter().chain(module.closures.iter()) {
+            for inst in &function.instructions {
+                let Some(Immediate::GlobalName(data)) = inst.immediate else {
+                    continue;
+                };
+                let Some(name) = module.data.global_names.get(data.as_raw() as usize) else {
+                    continue;
+                };
+                // Only real global storage instructions make a name a program
+                // global; eval scope ops reference names through the same data
+                // pool without any global storage behind them.
+                if !matches!(inst.op, Op::LoadGlobal | Op::StoreGlobal | Op::GlobalRefCell | Op::UnsetGlobal) {
+                    continue;
+                }
+                if matches!(states.get(name), Some(GlobalTypeState::Settled(_))) {
+                    continue;
+                }
+                let is_typed_superglobal = module.web && crate::superglobals::is_superglobal(name);
+                let cli_superglobal_unspelled = !module.web
+                    && crate::superglobals::CLI_POPULATED_SUPERGLOBALS.contains(&name.as_str());
+                // Off-web a CLI superglobal is created by whoever first names it: the compiled seed
+                // for a program that spells it, the interpreter for a fragment that names it (php's
+                // auto_globals_jit). The compiler's own prelude functions (the session API reads and
+                // writes `$_SERVER`/`$_ENV`) carry position-less spans and are not a spelling:
+                // flushing their never-initialized storage would publish an empty entry that stops
+                // the interpreter from creating the real one.
+                if cli_superglobal_unspelled && inst.span.is_none_or(|span| span.line == 0) {
+                    continue;
+                }
+                if !is_typed_superglobal {
+                    // Regular globals always hold one boxed Mixed word (see
+                    // `lower_store_global`); store operands carry narrower source
+                    // types, so per-instruction inference would reject globals
+                    // written as scalars and read back as Mixed after a barrier.
+                    states.insert(name.clone(), GlobalTypeState::Settled(Some(PhpType::Mixed)));
+                    continue;
+                }
+                let candidate = global_instruction_value_type(function, inst)
+                    .map(|candidate| candidate.codegen_repr())
+                    .filter(eval_sync_global_type_supported);
+                let Some(candidate) = candidate else {
+                    states.insert(name.clone(), GlobalTypeState::Settled(None));
+                    continue;
+                };
+                match states.get(name) {
+                    Some(GlobalTypeState::Inferred(existing)) if existing != &candidate => {
+                        states.insert(name.clone(), GlobalTypeState::Settled(None));
+                    }
+                    Some(GlobalTypeState::Inferred(_)) => {}
+                    _ => {
+                        states.insert(name.clone(), GlobalTypeState::Inferred(candidate));
+                    }
+                }
             }
         }
-    }
-    inferred
+        states
+            .into_iter()
+            .map(|(name, state)| {
+                let answer = match state {
+                    GlobalTypeState::Inferred(ty) => Some(ty),
+                    GlobalTypeState::Settled(answer) => answer,
+                };
+                (name, answer)
+            })
+            .collect()
+    })
 }
 
 /// Returns the global name referenced by a load/store-global instruction.

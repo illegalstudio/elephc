@@ -45,6 +45,8 @@ mod boxed_merge;
 mod boxed_membership;
 mod boxed_aggregate;
 mod boxed_reduce;
+pub(in crate::codegen) use boxed_reduce::scan_safe_reducer_body;
+pub(in crate::codegen) use filter::scan_pure_predicate_body;
 mod boxed_predicates;
 mod boxed_set_comparator;
 mod boxed_walk;

@@ -44,6 +44,7 @@ mod string_return;
 mod tagged_args;
 
 pub(crate) use string_return::function_returns_owned_string;
+pub(in crate::codegen) use string_return::scan_function_returns_owned_string;
 pub(super) use string_return::method_returns_owned_string;
 
 use public_args::InvokerParamShape;

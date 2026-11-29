@@ -26,4 +26,4 @@ pub(super) use classes::*;
 pub(super) use dynamic_references::*;
 pub(super) use static_members::*;
 
-pub(super) use native_references::emit_native_reference_metadata;
+pub(super) use native_references::{emit_native_reference_metadata, validator_declarations};

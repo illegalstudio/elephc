@@ -44,7 +44,7 @@ pub(crate) use function::ValueUseCounts;
 #[cfg(test)]
 pub(crate) use function::VALUE_USE_COUNTINGS;
 pub use function::{
-    ClosureOrigin, Function, FunctionFlags, FunctionId, FunctionParam, LocalKind, LocalSlot,
+    CalleeFacts, ClosureOrigin, Function, FunctionFlags, FunctionId, FunctionParam, LocalKind, LocalSlot,
     LocalSlotId,
 };
 pub use instr::{
@@ -57,6 +57,7 @@ pub use module::{
     ConstScalar, DataId, DataPool, EnumTable, ExternDecl, ExternParamDecl, IncludeUnit,
     InterfaceTable, Module, PackedLayoutTable, SharedBodies, TraitMethodInfo,
 };
+pub(crate) use module::EmissionBodies;
 pub use pcntl_runtime::{PcntlRuntime, PcntlTargetSupport};
 pub use print::{print_function, print_module, write_module};
 pub use source_units::{SourceCatalog, SourceId};

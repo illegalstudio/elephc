@@ -64,6 +64,7 @@ mod offset_unset;
 mod closure_binding;
 mod iterators;
 mod objects;
+pub(in crate::codegen) use objects::{constructor_forwards_parent, CONSTRUCTOR_FORWARD_FACT_LIMIT};
 #[cfg(test)]
 pub(crate) use objects::MIXED_READ_SEARCHES;
 #[cfg(test)]
@@ -149,6 +150,7 @@ pub(crate) use throwable_methods::is_throwable_standard_method_call_in;
 
 use array_access_runtime::*;
 use call_cleanup::*;
+pub(in crate::codegen) use call_cleanup::compute_truthiness_only_params;
 use call_operands::*;
 use classlike_activation::*;
 use callable_descriptors::*;

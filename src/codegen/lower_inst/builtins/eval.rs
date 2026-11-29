@@ -428,6 +428,7 @@ use function_params::*;
 use scope_context::*;
 #[allow(unused_imports)]
 use sync_inventory::*;
+pub(in crate::codegen) use sync_inventory::eval_sync_global_types;
 #[allow(unused_imports)]
 use scope_io::*;
 #[allow(unused_imports)]

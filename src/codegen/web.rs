@@ -590,32 +590,13 @@ fn emit_native_classlike_activation_resets(
     data: &DataSection,
 ) {
     let mut cells = BTreeSet::new();
-    for function in module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .chain(module.fiber_wrappers.iter())
-        .chain(module.callback_wrappers.iter())
-        .chain(module.runtime_callable_invokers.iter())
-    {
-        for instruction in &function.instructions {
-            let Some(crate::ir::Immediate::ClassLikeActivation(activation)) =
-                &instruction.immediate
-            else {
-                continue;
-            };
-            let (kind, name) = (&activation.kind, &activation.name);
-            if *kind != crate::parser::ast::ClassLikeKind::Interface {
-                continue;
-            }
-            let Some(name) = module.data.strings.get(name.as_raw() as usize) else {
-                continue;
-            };
-            let cell = classlike_activation_symbol(*kind, name);
-            if data.has_comm(&cell) {
-                cells.insert(cell);
-            }
+    for event in super::classlike_activation::activation_events(module).iter() {
+        if event.kind != crate::parser::ast::ClassLikeKind::Interface {
+            continue;
+        }
+        let cell = classlike_activation_symbol(event.kind, &event.name);
+        if data.has_comm(&cell) {
+            cells.insert(cell);
         }
     }
     if cells.is_empty() {

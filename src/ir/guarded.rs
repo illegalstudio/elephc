@@ -30,6 +30,11 @@ impl<T> GuardedVec<T> {
         self.stripped = true;
     }
 
+    /// A table that was never filled and already refuses access (the body of a shell).
+    pub fn stripped() -> Self {
+        Self { items: Vec::new(), stripped: true }
+    }
+
     /// Whether [`Self::strip`] released this table.
     pub fn is_stripped(&self) -> bool {
         self.stripped

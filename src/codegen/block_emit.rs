@@ -27,7 +27,7 @@ use crate::codegen::Emit;
 use crate::codegen::WebIsolation;
 use crate::codegen::UNINITIALIZED_TYPED_PROPERTY_SENTINEL;
 use crate::codegen_support::DeferredFiberWrapper;
-use crate::ir::{BasicBlock, Function, InstId, Module, Op};
+use crate::ir::{BasicBlock, EmissionBodies, Function, InstId, Module, Op};
 use crate::names::{
     function_epilogue_symbol, function_symbol, method_symbol, php_symbol_key,
     static_method_symbol, static_property_symbol,
@@ -99,7 +99,7 @@ fn record_or_fail(
 /// exit-based main is emitted unchanged.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_module(
-    module: &Module,
+    module: &mut Module,
     emitter: &mut Emitter,
     data: &mut DataSection,
     gc_stats: bool,
@@ -264,6 +264,18 @@ pub(super) fn emit_module(
     };
     crate::mem_stats::mark("codegen: shared helpers + body aliases");
     let bodies = module_bodies(module, &body_aliases);
+    // Every whole-module answer a scan of the bodies gives is computed here, while the bodies are
+    // still in the module: from the next line on code generation owns them and drops each one
+    // as soon as it is emitted, and the module holds shells that refuse a read.
+    super::context::prefill_module_facts(module, &mut shared);
+    precompute_body_facts(module);
+    precompute_callee_facts(module);
+    let mut store = if std::env::var_os("ELEPHC_CODEGEN_KEEP_BODIES").is_some() {
+        module.clone_emission_bodies()
+    } else {
+        module.take_emission_bodies()
+    };
+    let module: &Module = &*module;
     // A body that needs nothing from `shared` can be emitted on any thread; one that reaches a
     // cache cannot, because the helper behind that cache belongs to the module exactly once.
     // The split is discovered by emitting and rolling back, so no predicate has to be kept in
@@ -306,13 +318,13 @@ pub(super) fn emit_module(
         && !instrumented
     {
         let worker_pass_started = Instant::now();
-        super::context::prefill_module_facts(module, &mut shared);
         let preset = shared.module_preset();
         let template = emitter.fresh();
         let mut data_index = data.merge_index();
         let data_base = data.base();
         let (mut kept, mut deferred_bytes) = (0usize, 0usize);
         let mut postponed_helpers = Vec::new();
+        let mut deferred_functions: Vec<(usize, Function)> = Vec::new();
         serial_bodies.clear();
         // Chunks arrive in any order and are merged in chunk order, each as soon as every earlier
         // one is in: the text reaches the spill file while the workers are still running, instead
@@ -320,6 +332,7 @@ pub(super) fn emit_module(
         emit_bodies_in_parallel(
             module,
             &bodies,
+            &mut store,
             &template,
             &preset,
             &data_base,
@@ -328,7 +341,11 @@ pub(super) fn emit_module(
             |chunk| {
                 kept += chunk.text.len() + chunk.out_of_line.len();
                 deferred_bytes += chunk.deferred_bytes;
-                serial_bodies.extend(chunk.deferred.iter().copied());
+                // A deferred body comes back with its function: the serial pass emits it.
+                for (index, function) in chunk.deferred {
+                    serial_bodies.push(index);
+                    deferred_functions.push((index, function));
+                }
                 postponed_helpers.extend(chunk.postponed_helpers);
                 // A helper reached by two chunks was emitted twice, spelling the same symbols
                 // both times. Keep the first copy and drop the rest, or the assembler sees a
@@ -347,6 +364,9 @@ pub(super) fn emit_module(
                 data.merge_indexed(chunk.data, &mut data_index);
             },
         )?;
+        for (index, function) in deferred_functions {
+            store.put(&bodies[index], function);
+        }
         for helper in postponed_helpers {
             shared.request_dynamic_prop_helper(
                 &helper.key,
@@ -386,17 +406,21 @@ pub(super) fn emit_module(
             crate::mem_stats::mark(&format!("codegen: serial body {emitted_count}"));
         }
         let body = bodies[index];
+        // Owned here and dropped at the end of the iteration: the body is freed as soon as its
+        // assembly exists.
+        let function = store.take(&body);
         let touches_before = shared.cache_touches();
         let body_started = emitter.checkpoint();
         let body_ool_started = emitter.out_of_line_len();
         let emitted = inventory.run_with_shared(
             emitter,
             &mut shared,
-            &body.function.name,
+            &function.name,
             |emitter, shared| {
-                emit_module_body(module, body, emitter, data, shared, regalloc_linear)
+                emit_module_body(module, body, &function, emitter, data, shared, regalloc_linear)
             },
         );
+        drop(function);
         record_or_fail(emitted, survey, &mut surveyed)?;
         if parallel_ran {
             // This body's shared state is empty of whatever the workers emitted, so it may have
@@ -471,11 +495,12 @@ pub(super) fn emit_module(
     if emit.is_library() {
         return Ok(shared);
     }
-    let main = module
+    let main_index = module
         .functions
         .iter()
-        .find(|function| is_main(module, function))
+        .position(|function| is_main(module, function))
         .ok_or_else(|| CodegenIrError::invalid_module("EIR module has no main function"))?;
+    let main = &store.take_main(main_index);
     let main_started = emitter.checkpoint();
     let main_ool_started = emitter.out_of_line_len();
     inventory.run_with_shared(emitter, &mut shared, &main.name, |emitter, shared| {
@@ -697,42 +722,76 @@ enum BodyKind {
     ClassMethod,
 }
 
-/// One body the module owns, paired with the lowering it takes.
+/// Which of the three body tables of the module a body came from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BodyTable {
+    Functions,
+    ClassMethods,
+    Closures,
+}
+
+/// One body the module owns, paired with the lowering it takes and where code generation finds
+/// its function (see [`crate::ir::Module::take_emission_bodies`]).
 #[derive(Clone, Copy)]
 struct ModuleBody<'a> {
     kind: BodyKind,
-    function: &'a Function,
+    table: BodyTable,
+    /// The body's slot in its table.
+    slot: usize,
     /// The survivor whose machine code this body shares, when the fold map names it.
     survivor: Option<&'a str>,
 }
 
+impl EmissionBodies {
+    /// Moves a body's function out; it is dropped by whoever emitted it.
+    fn take(&mut self, body: &ModuleBody<'_>) -> Function {
+        self.slot_mut(body)
+            .take()
+            .expect("a body is emitted once: its function was already taken")
+    }
+
+    /// Hands a function back to its slot (a body a worker deferred to the serial pass).
+    fn put(&mut self, body: &ModuleBody<'_>, function: Function) {
+        *self.slot_mut(body) = Some(function);
+    }
+
+    /// The process entry's function.
+    fn take_main(&mut self, index: usize) -> Function {
+        self.functions[index].take().expect("main is emitted once")
+    }
+
+    fn slot_mut(&mut self, body: &ModuleBody<'_>) -> &mut Option<Function> {
+        match body.table {
+            BodyTable::Functions => &mut self.functions[body.slot],
+            BodyTable::ClassMethods => &mut self.class_methods[body.slot],
+            BodyTable::Closures => &mut self.closures[body.slot],
+        }
+    }
+}
+
 /// Lists every body `emit_module` lowers, in the order a serial build emits them.
 fn module_bodies<'a>(
-    module: &'a Module,
+    module: &Module,
     aliases: &'a crate::fast_hash::FastMap<String, String>,
 ) -> Vec<ModuleBody<'a>> {
-    let body = |kind, function: &'a Function| ModuleBody {
+    let body = |kind, table, slot, function: &Function| ModuleBody {
         kind,
-        function,
+        table,
+        slot,
         survivor: aliases.get(&function.name).map(String::as_str),
     };
     module
         .functions
         .iter()
-        .filter(|function| !is_main(module, function))
-        .map(|function| body(BodyKind::UserFunction, function))
-        .chain(
-            module
-                .class_methods
-                .iter()
-                .map(|function| body(BodyKind::ClassMethod, function)),
-        )
-        .chain(
-            module
-                .closures
-                .iter()
-                .map(|function| body(BodyKind::UserFunction, function)),
-        )
+        .enumerate()
+        .filter(|(_, function)| !is_main(module, function))
+        .map(|(slot, function)| body(BodyKind::UserFunction, BodyTable::Functions, slot, function))
+        .chain(module.class_methods.iter().enumerate().map(|(slot, function)| {
+            body(BodyKind::ClassMethod, BodyTable::ClassMethods, slot, function)
+        }))
+        .chain(module.closures.iter().enumerate().map(|(slot, function)| {
+            body(BodyKind::UserFunction, BodyTable::Closures, slot, function)
+        }))
         .collect()
 }
 
@@ -740,6 +799,7 @@ fn module_bodies<'a>(
 fn emit_module_body(
     module: &Module,
     body: ModuleBody<'_>,
+    function: &Function,
     emitter: &mut Emitter,
     data: &mut DataSection,
     shared: &mut SharedCodegenState,
@@ -747,14 +807,14 @@ fn emit_module_body(
 ) -> Result<()> {
     // A folded candidate keeps its EIR function but emits a jump to the survivor's body.
     if let Some(survivor) = body.survivor {
-        return emit_folded_body(body.function, survivor, emitter);
+        return emit_folded_body(function, survivor, emitter);
     }
     match body.kind {
         BodyKind::UserFunction => {
-            emit_user_function(module, body.function, emitter, data, shared, regalloc_linear)?
+            emit_user_function(module, function, emitter, data, shared, regalloc_linear)?
         }
         BodyKind::ClassMethod => {
-            emit_class_method(module, body.function, emitter, data, shared, regalloc_linear)?
+            emit_class_method(module, function, emitter, data, shared, regalloc_linear)?
         }
     }
     // A typed-property guard this body asked for is emitted right behind it, never inside it.
@@ -795,8 +855,9 @@ struct ChunkOutput {
     out_of_line: String,
     /// Bytes emitted for bodies that were then deferred; see `ELEPHC_CODEGEN_SHARED_TOUCHES`.
     deferred_bytes: usize,
-    /// Body indexes that reached a shared cache, in module order.
-    deferred: Vec<usize>,
+    /// Bodies that reached a shared cache, in module order, with their functions: the serial pass
+    /// emits them.
+    deferred: Vec<(usize, Function)>,
     /// The chunk's data-section shard.
     data: DataSection,
 }
@@ -811,6 +872,7 @@ struct ChunkOutput {
 fn emit_bodies_in_parallel<'a>(
     module: &'a Module,
     bodies: &[ModuleBody<'a>],
+    store: &mut EmissionBodies,
     template: &Emitter,
     preset: &std::sync::Arc<super::shared_state::ModulePreset>,
     data_base: &std::sync::Arc<crate::codegen::data_section::DataBase>,
@@ -819,7 +881,15 @@ fn emit_bodies_in_parallel<'a>(
     mut merge: impl FnMut(ChunkOutput),
 ) -> Result<()> {
     let chunk_len = bodies.len().div_ceil(CODEGEN_CHUNKS).max(1);
-    let chunks: Vec<&[ModuleBody<'a>]> = bodies.chunks(chunk_len).collect();
+    // Each chunk owns its functions outright (a worker takes its chunk out of the slot): the
+    // worker drops every one right after emitting it.
+    let chunks: Vec<std::sync::Mutex<Option<Vec<(ModuleBody<'a>, Function)>>>> = bodies
+        .chunks(chunk_len)
+        .map(|chunk| {
+            let owned = chunk.iter().map(|body| (*body, store.take(body))).collect();
+            std::sync::Mutex::new(Some(owned))
+        })
+        .collect();
     let next_chunk = std::sync::atomic::AtomicUsize::new(0);
     // The compile's thread-local facts, which a new thread would otherwise read as defaults.
     let context = crate::compile_thread_context::CompileThreadContext::capture();
@@ -832,7 +902,10 @@ fn emit_bodies_in_parallel<'a>(
                 context.install();
                 loop {
                 let index = next_chunk.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some(chunk) = chunks.get(index) else {
+                let Some(slot) = chunks.get(index) else {
+                    break;
+                };
+                let Some(chunk) = slot.lock().ok().and_then(|mut owned| owned.take()) else {
                     break;
                 };
                 let output = emit_chunk(
@@ -882,7 +955,7 @@ fn emit_bodies_in_parallel<'a>(
 /// Emits one chunk of bodies from a fresh state; see `emit_bodies_in_parallel`.
 fn emit_chunk<'a>(
     module: &'a Module,
-    chunk: &[ModuleBody<'a>],
+    chunk: Vec<(ModuleBody<'a>, Function)>,
     base: usize,
     shard: usize,
     template: &Emitter,
@@ -899,7 +972,7 @@ fn emit_chunk<'a>(
     // While refusals are being collected, a failing body is left to the serial pass, which
     // records it in the inventory; failing the whole pass here would lose every other refusal.
     let collect_refusals = BackendInventory::from_env().is_enabled();
-    for (offset, body) in chunk.iter().enumerate() {
+    for (offset, (body, function)) in chunk.into_iter().enumerate() {
         let start = emitter.checkpoint();
         // Data is rolled back with the text: a callable descriptor is a data entry that points
         // at a text label this body defines, so keeping one without the other hands the
@@ -914,14 +987,22 @@ fn emit_chunk<'a>(
         // discarded text from 2 101 439 143 bytes to 29 397 554 561 and the worker pass from 40 s
         // to 121 s.
         shared.arm_deferral_watch();
-        let outcome =
-            emit_module_body(module, *body, &mut emitter, &mut data, &mut shared, regalloc_linear);
+        let outcome = emit_module_body(
+            module,
+            body,
+            &function,
+            &mut emitter,
+            &mut data,
+            &mut shared,
+            regalloc_linear,
+        );
         shared.disarm_deferral_watch();
         match outcome {
-            Ok(()) => {}
+            // The body is freed here, as soon as its assembly exists.
+            Ok(()) => drop(function),
             Err(error) if error.is_deferred_body() || collect_refusals => {
                 deferred_bytes += emitter.text_from(start).len();
-                deferred.push(base + offset);
+                deferred.push((base + offset, function));
                 data.rollback_to(data_start);
                 // The body's out-of-line functions (invokers, wrappers) leave with it, and so do
                 // the cache entries naming them: the serial pass emits the body again with the
@@ -1118,24 +1199,101 @@ fn emit_eir_fiber_wrappers(module: &Module, emitter: &mut Emitter) {
     }
 }
 
-/// Collects unique Fiber wrappers needed by this module.
-fn required_eir_fiber_wrappers(module: &Module) -> Vec<fibers::FiberWrapper> {
-    let mut wrappers = Vec::new();
-    for function in all_module_functions(module) {
-        for inst in &function.instructions {
-            let Some(wrapper) = fibers::wrapper_for_fiber_new(module, function, inst) else {
-                continue;
-            };
-            if wrappers
-                .iter()
-                .any(|existing: &fibers::FiberWrapper| existing.label == wrapper.label)
-            {
-                continue;
-            }
-            wrappers.push(wrapper);
+/// Answers, while the bodies are still in the module, every whole-module question that later
+/// code generation (the tail helpers, the metadata the final passes write) asks of them.
+///
+/// Each answer is cached on the module (a memoized scan or a cached fact), so the question is
+/// served after code generation took the bodies and left shells; a question missing from this
+/// list is a loud panic there, never a silent answer from a partial module.
+fn precompute_body_facts(module: &Module) {
+    frame::precompute_body_facts(module);
+    let _ = module.uses_pcntl_runtime(crate::ir::PcntlRuntime::AsyncSignals);
+    let _ = module.uses_pcntl_runtime(crate::ir::PcntlRuntime::Signal);
+    let _ = super::runtime_referenced_class_names(module);
+    let _ = super::module_uses_unserialize(module);
+    let _ = super::module_contains_generator(module);
+    let _ = super::module_uses_dynamic_instanceof(module);
+    let _ = super::module_uses_dynamic_callable_lookup(module);
+    let _ = super::module_binds_closure_to_runtime_scope(module);
+    let _ = super::module_uses_dynamic_class_name_constant_lookup(module);
+    let _ = super::referenced_class_data_names(module);
+    let _ = super::referenced_dynamic_object_new_class_names(module);
+    let _ = super::referenced_class_name_lookup_builtin_names(module);
+    let _ = super::referenced_stream_registration_class_names(module);
+    let _ = super::referenced_scoped_constant_class_names(module);
+    let _ = super::referenced_static_property_class_names(module);
+    let _ = super::referenced_static_method_class_names(module);
+    let _ = required_eir_fiber_wrappers(module);
+    let _ = crate::superglobals::shared_ref_cell_globals(module);
+    let _ = crate::superglobals::uses_shared_ref_cell(module, "");
+    let _ = super::lower_inst::builtins::eval::eval_sync_global_types(module);
+    let _ = super::classlike_activation::activation_events(module);
+    let _ = super::validator_declarations(module, "");
+    let _ = super::eval_value_helpers::native_method_returns_owned_value(module, "", "", false);
+}
+
+/// Computes, for every body, the answers its CALLERS' code generation reads from it (see
+/// [`crate::ir::CalleeFacts`]): a caller can be emitted after its callee's body was released.
+fn precompute_callee_facts(module: &mut Module) {
+    // Constructors are read through other classes' `new` sites (the reflection forwarding check).
+    // Computed against a read-only view of the data pool, which no body here grows.
+    let constructor_answers: Vec<(usize, Vec<bool>)> = module
+        .class_methods
+        .iter()
+        .enumerate()
+        .filter(|(_, function)| {
+            function.name.rsplit_once("::").is_some_and(|(_, method)| {
+                method.eq_ignore_ascii_case("__construct")
+            })
+        })
+        .map(|(slot, function)| {
+            let answers = (0..super::lower_inst::CONSTRUCTOR_FORWARD_FACT_LIMIT)
+                .map(|required| super::lower_inst::constructor_forwards_parent(module, function, required))
+                .collect();
+            (slot, answers)
+        })
+        .collect();
+    for (slot, answers) in constructor_answers {
+        module.class_methods[slot].callee_facts.constructor_forwards = Some(answers);
+    }
+    for function in module.closures.iter_mut() {
+        function.callee_facts.pure_predicate_body =
+            Some(super::lower_inst::builtins::arrays::scan_pure_predicate_body(function));
+        function.callee_facts.safe_reducer_body =
+            Some(super::lower_inst::builtins::arrays::scan_safe_reducer_body(function));
+    }
+    for table in [&mut module.functions, &mut module.class_methods, &mut module.closures] {
+        for function in table.iter_mut() {
+            function.callee_facts.truthiness_only_params =
+                Some(super::lower_inst::compute_truthiness_only_params(function));
+            function.callee_facts.returns_owned_string = Some(
+                super::runtime_callable_invoker::scan_function_returns_owned_string(function),
+            );
         }
     }
-    wrappers
+}
+
+/// Collects unique Fiber wrappers needed by this module.
+pub(super) fn required_eir_fiber_wrappers(module: &Module) -> Vec<fibers::FiberWrapper> {
+    (*module.scan_memo("block_emit::required_eir_fiber_wrappers", || {
+        let mut wrappers = Vec::new();
+        for function in all_module_functions(module) {
+            for inst in &function.instructions {
+                let Some(wrapper) = fibers::wrapper_for_fiber_new(module, function, inst) else {
+                    continue;
+                };
+                if wrappers
+                    .iter()
+                    .any(|existing: &fibers::FiberWrapper| existing.label == wrapper.label)
+                {
+                    continue;
+                }
+                wrappers.push(wrapper);
+            }
+        }
+        wrappers
+    }))
+    .clone()
 }
 
 /// Iterates every function-like body owned by the EIR module.

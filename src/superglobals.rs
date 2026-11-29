@@ -120,6 +120,14 @@ pub fn superglobal_type() -> PhpType {
 /// `store_missing_scope_entry_to_global` -> here — holding the single heaviest iterator in the
 /// phase. Callers that hold a `SharedCodegenState` ask it instead, and it computes this set once.
 pub(crate) fn shared_ref_cell_globals(module: &Module) -> crate::fast_hash::FastSet<String> {
+    // Memoized on the module: codegen asks after it released the bodies, and the first answer is
+    // computed before (`block_emit::precompute_body_facts`).
+    (*module.scan_memo("superglobals::shared_ref_cell_globals", || scan_shared_ref_cell_globals(module)))
+        .clone()
+}
+
+/// The walk behind [`shared_ref_cell_globals`].
+fn scan_shared_ref_cell_globals(module: &Module) -> crate::fast_hash::FastSet<String> {
     let mut names = crate::fast_hash::FastSet::default();
     for function in module
         .functions

@@ -43,7 +43,7 @@ fn owning_static_properties(module: &Module, keep: impl Fn(&str) -> bool) -> Vec
 }
 
 /// Returns class names encoded in static property load/store immediates.
-pub(in crate::codegen) fn referenced_static_property_class_names(module: &Module) -> HashSet<String> {
+fn scan_referenced_static_property_class_names(module: &Module) -> HashSet<String> {
     let mut names = HashSet::default();
     for function in module.scan_bodies("runtime_metadata/static_members.rs#1")
     {
@@ -152,7 +152,7 @@ pub(in crate::codegen) fn redeclared_late_static_property_classes(
 }
 
 /// Returns class names encoded in static-method call immediates.
-pub(in crate::codegen) fn referenced_static_method_class_names(module: &Module) -> HashSet<String> {
+fn scan_referenced_static_method_class_names(module: &Module) -> HashSet<String> {
     let mut names = HashSet::default();
     for function in module.scan_bodies("runtime_metadata/static_members.rs#2")
     {
@@ -217,4 +217,14 @@ pub(in crate::codegen) fn current_function_class(function: &Function) -> Option<
         .name
         .rsplit_once("::")
         .map(|(class_name, _)| class_name)
+}
+
+/// Memoized: answered from the module while its bodies are live, served from the memo after.
+pub(in crate::codegen) fn referenced_static_property_class_names(module: &Module) -> HashSet<String> {
+    (*module.scan_memo("static_members::referenced_static_property_class_names", || scan_referenced_static_property_class_names(module))).clone()
+}
+
+/// Memoized: answered from the module while its bodies are live, served from the memo after.
+pub(in crate::codegen) fn referenced_static_method_class_names(module: &Module) -> HashSet<String> {
+    (*module.scan_memo("static_members::referenced_static_method_class_names", || scan_referenced_static_method_class_names(module))).clone()
 }

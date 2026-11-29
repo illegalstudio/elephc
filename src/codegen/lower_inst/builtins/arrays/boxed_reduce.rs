@@ -120,6 +120,15 @@ fn try_lower_direct_int_reduce(
 
 /// Returns whether a typed reducer cannot mutate state, warn, or throw through user code.
 fn safe_reducer_body(closure: &crate::ir::Function) -> bool {
+    // Answered up front once the closure's body may be gone (see `crate::ir::CalleeFacts`).
+    closure
+        .callee_facts
+        .safe_reducer_body
+        .unwrap_or_else(|| scan_safe_reducer_body(closure))
+}
+
+/// Scans the live body of `closure` for [`safe_reducer_body`].
+pub(in crate::codegen) fn scan_safe_reducer_body(closure: &crate::ir::Function) -> bool {
     closure.instructions.iter().all(|inst| {
         inst.effects
             .intersection(

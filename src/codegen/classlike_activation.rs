@@ -24,6 +24,15 @@ pub(super) struct ActivationRegistryNames {
 /// Collects the sorted lookup keys of every interface and class-like whose metadata needs a
 /// runtime activation binding, from source spans that survive dead-code elimination.
 pub(super) fn collect_activation_registry_names(module: &Module) -> ActivationRegistryNames {
+    // Memoized: asked once the bodies were released, answered before (`precompute_body_facts`).
+    let interfaces = module.scan_memo("classlike_activation::registry_names", || {
+        scan_activation_registry_interfaces(module)
+    });
+    ActivationRegistryNames { interfaces: (*interfaces).clone() }
+}
+
+/// Walks the module for [`collect_activation_registry_names`].
+fn scan_activation_registry_interfaces(module: &Module) -> Vec<String> {
     let mut interfaces = BTreeSet::new();
     // Source spans are retained after AST/EIR dead-code elimination. A
     // declaration after `throw` still needs an inactive cell; otherwise an
@@ -37,30 +46,45 @@ pub(super) fn collect_activation_registry_names(module: &Module) -> ActivationRe
         let key = php_symbol_key(name.trim_start_matches('\\'));
         interfaces.insert(key);
     }
-    for function in module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .chain(module.fiber_wrappers.iter())
-        .chain(module.callback_wrappers.iter())
-        .chain(module.runtime_callable_invokers.iter())
-    {
-        for instruction in &function.instructions {
-            let Some(Immediate::ClassLikeActivation(activation)) = &instruction.immediate else {
-                continue;
-            };
-            let (kind, name) = (&activation.kind, &activation.name);
-            if *kind == ClassLikeKind::Interface {
-                if let Some(name) = module.data.strings.get(name.as_raw() as usize) {
-                    interfaces.insert(php_symbol_key(name));
-                }
-            }
+    for event in activation_events(module).iter() {
+        if event.kind == ClassLikeKind::Interface {
+            interfaces.insert(php_symbol_key(&event.name));
         }
     }
-    ActivationRegistryNames {
-        interfaces: interfaces.into_iter().collect(),
-    }
+    interfaces.into_iter().collect()
+}
+
+/// One `ClassLikeActivation` instruction of the module: the source that declares the class-like,
+/// its kind, and its name.
+#[derive(Debug, Clone)]
+pub(super) struct ActivationEvent {
+    pub(super) source: crate::ir::SourceId,
+    pub(super) kind: ClassLikeKind,
+    pub(super) name: String,
+}
+
+/// Every activation event of every body, in table order, scanned once (the bodies are gone by the
+/// time the final passes ask; `precompute_body_facts` answers it first).
+pub(super) fn activation_events(module: &Module) -> std::sync::Arc<Vec<ActivationEvent>> {
+    module.scan_memo("classlike_activation::events", || {
+        let mut events = Vec::new();
+        for function in module.scan_bodies("classlike_activation::events") {
+            for instruction in &function.instructions {
+                let Some(Immediate::ClassLikeActivation(activation)) = &instruction.immediate else {
+                    continue;
+                };
+                let Some(name) = module.data.strings.get(activation.name.as_raw() as usize) else {
+                    continue;
+                };
+                events.push(ActivationEvent {
+                    source: activation.source,
+                    kind: activation.kind,
+                    name: name.clone(),
+                });
+            }
+        }
+        events
+    })
 }
 
 #[cfg(test)]
