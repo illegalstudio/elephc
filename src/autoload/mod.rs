@@ -610,6 +610,14 @@ pub fn record_compile_time_inclusions(
             }
         }
     });
+    // Two facts, kept apart: the guard is not primed at entry, but the compiler still carries the
+    // file, so a run-time include of it (Composer's `require $file` loop) must not be refused.
+    module.carried_unprimed_sources = module
+        .preincluded_sources
+        .iter()
+        .filter(|path| binds_when_run.contains(*path))
+        .cloned()
+        .collect();
     module.preincluded_sources.retain(|path| !binds_when_run.contains(path));
     let probe_only: crate::fast_hash::FastSet<String> = probe_only_class_names(program)
         .into_iter()

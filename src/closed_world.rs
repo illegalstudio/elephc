@@ -313,7 +313,9 @@ pub fn include_table(module: &crate::ir::Module) -> Vec<crate::ir::ClosedInclude
         .map(|(_, source)| {
             let kind = if let Some(function) = units.get(source.canonical_path.as_path()) {
                 ClosedIncludeKind::Unit((*function).to_string())
-            } else if module.preincluded_sources.contains(&source.canonical_path) {
+            } else if module.preincluded_sources.contains(&source.canonical_path)
+                || module.carried_unprimed_sources.contains(&source.canonical_path)
+            {
                 ClosedIncludeKind::Declarations
             } else {
                 ClosedIncludeKind::NotCompiled

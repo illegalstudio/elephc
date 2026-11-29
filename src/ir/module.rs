@@ -205,6 +205,12 @@ pub struct Module {
     /// included" at runtime; a statically-resolved `include` is deliberately NOT in it, because
     /// its body is emitted inline and its guard is set when that code actually runs.
     pub preincluded_sources: std::collections::BTreeSet<std::path::PathBuf>,
+    /// Files the compiler carries whole but whose inlined body still binds functions when it RUNS
+    /// (`if (!function_exists('f')) { function f() {} }`). They are NOT in `preincluded_sources`:
+    /// their `_once` guard must stay down until that body executes. They are still part of the
+    /// compiled program, so a runtime include of one is answered like a declaration file's
+    /// (nothing left to run) instead of being refused as not compiled.
+    pub carried_unprimed_sources: std::collections::BTreeSet<std::path::PathBuf>,
     /// Files the closed world compiled as callable units (`opcache_compile_file()` in the preload
     /// script), so a runtime `include` of one calls compiled code instead of interpreting it.
     pub include_units: Vec<IncludeUnit>,
@@ -475,6 +481,7 @@ impl Module {
         Self {
             source_catalog: None,
             preincluded_sources: Default::default(),
+            carried_unprimed_sources: Default::default(),
             include_units: Vec::new(),
             closed_world: false,
             closed_includes: None,

@@ -2815,3 +2815,61 @@ fn closed_world_strict_cli_compiles_passing_mode_query_shapes_with_simplexml() {
         assert!(!links_interpreter(&dir), "{prefix}: the by-reference query is answered from the descriptor");
     }
 }
+
+/// Composer's `autoload.files` shape: `autoload_real.php` binds a closure and `require`s every
+/// `ComposerStaticInit::$files` entry through a computed path. The entry is a guarded function
+/// declaration (`symfony/deprecation-contracts/function.php`). In a closed world the file is
+/// carried by the compiler, so the run-time `require` of it must behave like php's (the function
+/// declared exactly once), not fatal because its top level "cannot be run from an include".
+fn composer_files_fixture(prefix: &str, main: &str) -> PathBuf {
+    let dir = make_test_dir(prefix);
+    fs::create_dir_all(dir.join("vendor/composer")).unwrap();
+    fs::create_dir_all(dir.join("vendor/sym/contracts")).unwrap();
+    fs::write(
+        dir.join("composer.json"),
+        r#"{"autoload":{"files":["vendor/sym/contracts/function.php"]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("vendor/sym/contracts/function.php"),
+        "<?php\nif (!function_exists('cw_trigger')) {\n    function cw_trigger(string $package, string $message): string { return $package . ':' . $message; }\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("vendor/composer/autoload_static.php"),
+        "<?php\nnamespace Composer\\Autoload;\nclass ComposerStaticInitCw\n{\n    public static $files = array (\n        'abc123' => __DIR__ . '/..' . '/sym/contracts/function.php',\n    );\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("vendor/composer/autoload_real.php"),
+        "<?php\nclass ComposerAutoloaderInitCw\n{\n    public static function getLoader()\n    {\n        require __DIR__ . '/autoload_static.php';\n        $filesToLoad = \\Composer\\Autoload\\ComposerStaticInitCw::$files;\n        $requireFile = \\Closure::bind(static function ($fileIdentifier, $file) {\n            if (empty($GLOBALS['__composer_autoload_files'][$fileIdentifier])) {\n                $GLOBALS['__composer_autoload_files'][$fileIdentifier] = true;\n\n                require $file;\n            }\n        }, null, null);\n        foreach ($filesToLoad as $fileIdentifier => $file) {\n            $requireFile($fileIdentifier, $file);\n        }\n    }\n}\n",
+    )
+    .unwrap();
+    fs::write(dir.join("main.php"), main).unwrap();
+    dir
+}
+
+/// Compiles the fixture strictly closed and compares its stdout with php's.
+fn assert_composer_files_like_php(prefix: &str, main: &str) {
+    let dir = composer_files_fixture(prefix, main);
+    compile_ok(&dir, &["--closed-world"]);
+    let ours = run(&dir);
+    assert_eq!(text(&ours.stdout), php_stdout(&dir), "{}", text(&ours.stderr));
+    assert!(ours.status.success(), "{}", text(&ours.stderr));
+}
+
+#[test]
+fn closed_world_composer_files_entry_runs_its_guarded_function_once() {
+    assert_composer_files_like_php(
+        "cw_composer_files",
+        "<?php\nrequire __DIR__ . '/vendor/composer/autoload_real.php';\nComposerAutoloaderInitCw::getLoader();\necho cw_trigger('pkg', 'msg'), \"\\n\";\n",
+    );
+}
+
+#[test]
+fn closed_world_composer_files_entry_survives_a_second_require_and_require_once() {
+    assert_composer_files_like_php(
+        "cw_composer_files_again",
+        "<?php\nrequire __DIR__ . '/vendor/composer/autoload_real.php';\nComposerAutoloaderInitCw::getLoader();\n$file = __DIR__ . '/vendor/sym/contracts/function.php';\nrequire $file;\nvar_dump(require_once $file);\nvar_dump(require $file);\necho cw_trigger('pkg', 'again'), \"\\n\";\n",
+    );
+}
