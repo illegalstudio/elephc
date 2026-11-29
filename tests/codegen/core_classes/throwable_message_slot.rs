@@ -164,12 +164,12 @@ foreach ([new Exception("a"), new Sub("b"), new Error("c"), new TypeError("d")] 
 }
 
 /// `Exception::__wakeup()` drops an unserialized `$message` that is neither a string nor null, so
-/// php reads it back as the empty string (and warns `Undefined property`, which elephc does not
-/// reproduce: its `getMessage()` is an intrinsic that never reads the unset marker).
+/// php reads it back as the empty string and warns `Undefined property` (null is kept, no warning).
 #[test]
 fn test_unserialized_throwable_drops_a_non_string_message() {
     let source = r#"<?php
 class Odd extends Exception { public function __construct($v) { $this->message = $v; } }
+set_error_handler(function ($no, $msg) { echo "W:", $msg, "\n"; return true; });
 foreach ([42, "str", 1.5, null] as $v) {
     $u = unserialize(serialize(new Odd($v)));
     echo "[", var_export($u->getMessage(), true), "]\n";
@@ -178,7 +178,10 @@ $u = unserialize(serialize(new Exception("plain")));
 echo "[", var_export($u->getMessage(), true), "]\n";
 "#;
     let out = compile_and_run(source);
-    assert_eq!(out, "['']\n['str']\n['']\n['']\n['plain']\n");
+    assert_eq!(
+        out,
+        "[W:Undefined property: Odd::$message\n'']\n['str']\n[W:Undefined property: Odd::$message\n'']\n['']\n['plain']\n"
+    );
 }
 
 /// `var_dump` and `print_r` list a Throwable's properties in php's order: the private `string`

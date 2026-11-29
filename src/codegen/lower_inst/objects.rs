@@ -237,6 +237,7 @@ mod reflection_constructor;
 // The one stderr-and-exit sequence for the whole lowering tree. Every caller names it rather than
 // open-coding the platform split, so `Emitter::syscall`'s macOS-to-Linux mapping has a single site.
 pub(super) use dynamic_factory::emit_fatal_message;
+pub(in crate::codegen::lower_inst) use mixed_property_reads::emit_undefined_property_warning_for_loaded_object;
 mod dynamic_pdo;
 mod dynamic_class_flags;
 mod property_defaults;

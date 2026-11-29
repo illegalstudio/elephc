@@ -2233,7 +2233,7 @@ fn emit_static_property_warning(ctx: &mut FunctionContext<'_>, message: &str) {
 }
 
 /// Emits `Warning: Undefined property: Class::$name` for an object already in the result register.
-pub(super) fn emit_undefined_property_warning_for_loaded_object(
+pub(in crate::codegen::lower_inst) fn emit_undefined_property_warning_for_loaded_object(
     ctx: &mut FunctionContext<'_>,
     property: &str,
 ) {

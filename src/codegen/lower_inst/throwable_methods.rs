@@ -199,9 +199,30 @@ pub(super) fn lower_throwable_get_message(ctx: &mut FunctionContext<'_>, object_
     if crate::codegen_support::throwable_layout::message_slot_is_boxed() {
         let empty_label = ctx.next_label("throwable_message_empty");
         let done_label = ctx.next_label("throwable_message_done");
+        let result_reg = abi::int_result_reg(ctx.emitter);
+        // An unserialized message php's `__wakeup` dropped is an unset property: the read warns
+        // `Undefined property` and answers the empty string. The marker word is the (otherwise
+        // unused) length word, so a program whose slot is boxed pays one compare, and an unboxed
+        // program none.
+        let present_label = ctx.next_label("throwable_message_present");
+        let marker_reg = abi::secondary_scratch_reg(ctx.emitter);
+        let sentinel_reg = abi::tertiary_scratch_reg(ctx.emitter);
+        abi::emit_load_from_address(
+            ctx.emitter,
+            marker_reg,
+            object_reg,
+            crate::codegen_support::throwable_layout::MESSAGE_LEN_OFFSET,
+        );
+        abi::emit_load_int_immediate(ctx.emitter, sentinel_reg, crate::codegen::UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
+        ctx.emitter.instruction(&format!("cmp {}, {}", marker_reg, sentinel_reg)); // is the message property unset?
+        let branch = if ctx.emitter.target.arch == crate::codegen_support::platform::Arch::AArch64 { "b.ne" } else { "jne" };
+        ctx.emitter.instruction(&format!("{} {}", branch, present_label));      // a stored message reads normally
+        abi::emit_reg_move(ctx.emitter, result_reg, object_reg);
+        super::objects::emit_undefined_property_warning_for_loaded_object(ctx, "message");
+        abi::emit_jump(ctx.emitter, &empty_label);
+        ctx.emitter.label(&present_label);
         // The Mixed helpers read their box from the integer RESULT register while the string
         // persistence helper wants it in the first argument register: stage it in both.
-        let result_reg = abi::int_result_reg(ctx.emitter);
         abi::emit_load_from_address(
             ctx.emitter,
             result_reg,

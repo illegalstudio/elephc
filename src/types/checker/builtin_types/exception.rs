@@ -273,12 +273,11 @@ pub(super) fn builtin_exception_previous_property() -> ClassProperty {
 /// php's `__wakeup` drops an unserialized property whose type is wrong (`$message` must be a
 /// string or null, ...): a later read warns `Undefined property` and answers the empty string.
 /// Only a program whose `$message` slot is a boxed `mixed` can hold such a value, so only that
-/// program's body checks. The body resets the property to the empty string; the warning itself is
-/// not reproduced, because `getMessage()` is lowered as an intrinsic that never consults the
-/// unset-property marker.
+/// program's body checks. The body unsets the property; `getMessage()`'s boxed lowering reads the
+/// unset marker, warns and answers the empty string.
 pub(super) fn builtin_exception_wakeup_method(mixed_message: bool) -> ClassMethod {
     use crate::parser::ast::BinOp;
-    use crate::synthetic_class::{e_binop, e_call, e_not, e_prop, e_str, e_this, s_if, s_prop_assign};
+    use crate::synthetic_class::{e_binop, e_call, e_not, e_prop, e_this, s_expr, s_if};
     let body = if mixed_message {
         let message = || e_prop(e_this(), "message");
         vec![s_if(
@@ -287,7 +286,7 @@ pub(super) fn builtin_exception_wakeup_method(mixed_message: bool) -> ClassMetho
                 BinOp::And,
                 e_not(e_call("is_string", vec![message()])),
             ),
-            vec![s_prop_assign(e_this(), "message", e_str(""))],
+            vec![s_expr(e_call("unset", vec![message()]))],
             Vec::new(),
             None,
         )]
