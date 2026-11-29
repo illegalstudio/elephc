@@ -516,6 +516,12 @@ impl Checker {
         let Some(given) = self.definite_param_mismatch_given(expected, actual, arg) else {
             return false;
         };
+        // A method call binds inside whichever override runs, and php lets an override widen a
+        // parameter (`f(int $a)` in an interface, `f(mixed $a)` in an implementer): a mismatch
+        // against the declared signature is only definite when nothing can override it.
+        if self.method_parameter_may_be_widened(&callee) {
+            return false;
+        }
         let callee = self.declaring_callee_label(callee);
         let internal_callee = self.callee_is_php_internal(&callee);
         let message = format!(
@@ -573,6 +579,51 @@ impl Checker {
     /// Rewrites `Receiver::method` to `Declaring::method`: php names the class that DECLARES the
     /// method in a binding `TypeError`, so an inherited method called on a subclass says
     /// `Parent::m()`. A name this checker cannot resolve to a class method is returned unchanged.
+    /// Whether the method named by a `Class::method` callee label has an implementation or
+    /// override, somewhere in the program, whose parameter types differ from the declaration's:
+    /// an interface method always may (any implementer), a class method when a descendant
+    /// redeclares it differently. A plain function never does.
+    fn method_parameter_may_be_widened(&self, callee: &str) -> bool {
+        let Some((class_name, method)) = callee.split_once("::") else {
+            return false;
+        };
+        let key = crate::names::php_symbol_key(method);
+        let class_key = crate::names::php_symbol_key(class_name.trim_start_matches('\\'));
+        let is_interface = self.interfaces.keys().any(|name| crate::names::php_symbol_key(name) == class_key);
+        if is_interface {
+            return true;
+        }
+        let Some(base) = self.classes.get(class_name.trim_start_matches('\\')) else {
+            return false;
+        };
+        let base_sig = base.methods.get(&key).or_else(|| base.static_methods.get(&key));
+        self.classes.iter().any(|(name, info)| {
+            if crate::names::php_symbol_key(name) == class_key {
+                return false;
+            }
+            let mut ancestor = info.parent.as_deref();
+            let mut descends = false;
+            while let Some(parent) = ancestor {
+                if crate::names::php_symbol_key(parent) == class_key {
+                    descends = true;
+                    break;
+                }
+                ancestor = self.classes.get(parent).and_then(|parent| parent.parent.as_deref());
+            }
+            if !descends {
+                return false;
+            }
+            let own = info.methods.get(&key).or_else(|| info.static_methods.get(&key));
+            match (own, base_sig) {
+                (Some(own), Some(base)) => {
+                    own.params.iter().map(|(_, ty)| ty).ne(base.params.iter().map(|(_, ty)| ty))
+                }
+                (Some(_), None) => true,
+                _ => false,
+            }
+        })
+    }
+
     fn declaring_callee_label(&self, callee: String) -> String {
         let Some((class_name, method)) = callee.split_once("::") else {
             return callee;
