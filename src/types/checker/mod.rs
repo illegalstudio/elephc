@@ -882,6 +882,9 @@ pub(crate) struct Checker {
     /// By-reference `foreach` walks of a `stdClass` the checker checked as their property-name
     /// loop; the lowering lowers exactly these the same way (`stdclass_by_ref_walk`).
     pub stdclass_by_ref_walk_sites: HashSet<Span>,
+    /// By-reference `foreach` walks of a Traversable, checked and lowered as the run-time throw php
+    /// raises when such a loop starts (`stdclass_by_ref_walk::iterator_rewrite`).
+    pub iterator_by_ref_foreach_sites: HashMap<Span, bool>,
     /// Names some `define()` call creates, as the call spells them without a leading `\`.
     ///
     /// Whether such a constant exists is a RUNTIME fact -- the call may sit in a branch, a
@@ -2433,6 +2436,7 @@ fn check_types_on_compiler_stack(
         by_ref_call_result_sites: checker.by_ref_call_result_sites,
         bcmath_operator_sites: checker.bcmath_operator_sites,
         stdclass_by_ref_walk_sites: checker.stdclass_by_ref_walk_sites,
+        iterator_by_ref_foreach_sites: checker.iterator_by_ref_foreach_sites,
         runtime_define_names: checker.runtime_define_names,
         runtime_define_values: checker.runtime_define_values,
         undefined_constant_reads: checker.undefined_constant_reads,

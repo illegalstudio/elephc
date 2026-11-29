@@ -174,6 +174,7 @@ fn dummy_check_result() -> CheckResult {
         by_ref_call_result_sites: Default::default(),
         bcmath_operator_sites: Default::default(),
         stdclass_by_ref_walk_sites: Default::default(),
+        iterator_by_ref_foreach_sites: Default::default(),
         runtime_define_names: Default::default(),
         runtime_define_values: Default::default(),
         undefined_constant_reads: Default::default(),

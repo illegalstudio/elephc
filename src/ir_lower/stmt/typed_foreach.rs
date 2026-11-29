@@ -371,6 +371,16 @@ pub(super) fn lower_foreach(
             return;
         }
     }
+    // A by-reference walk of a Traversable, which php throws at when the loop starts.
+    if let Some(generator) =
+        crate::stdclass_by_ref_walk::iterator_site(loop_span).filter(|_| value_by_ref)
+    {
+        let walk = crate::stdclass_by_ref_walk::iterator_rewrite(
+            array, key_var, value_var, body, loop_span, generator,
+        );
+        super::lower_stmt(ctx, &walk);
+        return;
+    }
     if value_by_ref {
         if let ExprKind::Variable(name) = &array.kind {
             if super::native_reference_mutations::lower(ctx, name, loop_span,

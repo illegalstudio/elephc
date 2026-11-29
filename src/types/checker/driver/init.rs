@@ -229,6 +229,7 @@ impl Checker {
             by_ref_call_result_sites: HashSet::default(),
             bcmath_operator_sites: HashSet::default(),
             stdclass_by_ref_walk_sites: HashSet::default(),
+            iterator_by_ref_foreach_sites: HashMap::default(),
             runtime_define_names: HashSet::default(),
             runtime_define_values: Default::default(),
             undefined_constant_reads: HashSet::default(),

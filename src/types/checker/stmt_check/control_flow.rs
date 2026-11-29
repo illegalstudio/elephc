@@ -689,6 +689,29 @@ impl Checker {
                         .trim_start_matches('\\')
                         .eq_ignore_ascii_case("Traversable")
                         || self.interface_extends_interface(class_name, "Traversable");
+                    // php compiles a by-reference walk of a Traversable and throws when the loop
+                    // starts ("An iterator cannot be used with foreach by reference"), so the
+                    // function must still build and only run the throw if the loop does.
+                    if *value_by_ref
+                        && (is_iter
+                            || is_iter_agg
+                            || is_traversable_marker
+                            || self.object_type_implements_iterable(class_name))
+                    {
+                        let generator = class_name
+                            .trim_start_matches('\\')
+                            .eq_ignore_ascii_case("Generator");
+                        let walk = crate::stdclass_by_ref_walk::iterator_rewrite(
+                            array,
+                            key_var.as_deref(),
+                            value_var,
+                            body,
+                            stmt.span,
+                            generator,
+                        );
+                        self.iterator_by_ref_foreach_sites.insert(stmt.span, generator);
+                        return self.check_stmt(&walk, env);
+                    }
                     // An instantiation inferred THIS round is not in the class table yet; the
                     // next monomorphization round checks the loop against the spliced class.
                     let pending = self.awaits_generic_instantiation(class_name);

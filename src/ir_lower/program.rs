@@ -232,6 +232,9 @@ fn lower_on_compiler_stack(
     let _stdclass_by_ref_walk_sites = crate::stdclass_by_ref_walk::set_sites(
         check_result.stdclass_by_ref_walk_sites.clone(),
     );
+    let _iterator_by_ref_foreach_sites = crate::stdclass_by_ref_walk::set_iterator_sites(
+        check_result.iterator_by_ref_foreach_sites.clone(),
+    );
     let constants = crate::codegen::collect_constants(program, target);
     let builtin_constants = crate::codegen::collect_constants(&Vec::new(), target);
     module.user_defined_constants = constants

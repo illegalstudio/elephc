@@ -439,6 +439,51 @@ echo implode(",", $c), "\n";
     );
 }
 
+/// A by-reference `foreach` over a Traversable compiles and throws when the loop starts, as php
+/// does: `Error` for an Iterator, `Exception` for a plain generator, after the source expression
+/// was evaluated. A function holding such a loop that never runs must still build and run.
+#[test]
+fn test_foreach_by_reference_over_a_traversable_throws_when_the_loop_starts() {
+    let out = compile_and_run(
+        r#"<?php
+class Bag implements IteratorAggregate {
+    public function getIterator(): Iterator { return new ArrayIterator([1, 2]); }
+}
+class It implements Iterator {
+    private int $i = 0;
+    public function current(): mixed { return $this->i; }
+    public function key(): mixed { return $this->i; }
+    public function next(): void { $this->i++; }
+    public function rewind(): void { $this->i = 0; }
+    public function valid(): bool { return $this->i < 2; }
+}
+function walk(Traversable $t, bool $run): string {
+    $seen = "none";
+    if ($run) {
+        foreach ($t as $k => &$v) { $seen = "never"; $v = 1; }
+    }
+    return "skipped:" . $seen;
+}
+function gen(): Generator { yield 1; }
+function aggregate(Bag $b, bool $run): string {
+    if ($run) { foreach ($b as &$v) { return "ran"; } }
+    return "not-run";
+}
+echo walk(new It, false), "|", aggregate(new Bag, false), "\n";
+try { foreach (new It as &$v) { echo "never\n"; } } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { walk(new It, true); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+function source(): It { echo "source evaluated\n"; return new It; }
+try { foreach (source() as $k => &$v) { echo "never\n"; } } catch (Error $e) { echo "after source: ", $e->getMessage(), "\n"; }
+try { foreach (gen() as &$g) { echo "never\n"; } } catch (Exception $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+echo "end\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "skipped:none|not-run\nError: An iterator cannot be used with foreach by reference\nAn iterator cannot be used with foreach by reference\nsource evaluated\nafter source: An iterator cannot be used with foreach by reference\nException: You can only iterate a generator by-reference if it declared that it yields by-reference\nend\n"
+    );
+}
+
 /// Every synthesized member call (Iterator and IteratorAggregate loops, ArrayAccess, __toString,
 /// __invoke, magic property access, Countable, JsonSerializable) reads the receiver class of the
 /// PROPERTY it is applied to, inside a class that implements the same interface itself. The

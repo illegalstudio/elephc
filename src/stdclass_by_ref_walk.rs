@@ -46,6 +46,87 @@ pub(crate) fn set_sites(sites: HashSet<Span>) -> SitesGuard {
     SitesGuard { previous }
 }
 
+thread_local! {
+    /// The by-reference walks of a Traversable the checker rewrote to their run-time throw.
+    static ITERATOR_SITES: RefCell<crate::fast_hash::FastMap<Span, bool>> =
+        RefCell::new(crate::fast_hash::FastMap::default());
+}
+
+/// Restores the enclosing lowering invocation's iterator sites on drop.
+pub(crate) struct IteratorSitesGuard {
+    previous: crate::fast_hash::FastMap<Span, bool>,
+}
+
+impl Drop for IteratorSitesGuard {
+    fn drop(&mut self) {
+        let previous = std::mem::take(&mut self.previous);
+        ITERATOR_SITES.with(|sites| *sites.borrow_mut() = previous);
+    }
+}
+
+/// Publishes the checker's Traversable by-reference walks for one lowering invocation.
+pub(crate) fn set_iterator_sites(
+    sites: crate::fast_hash::FastMap<Span, bool>,
+) -> IteratorSitesGuard {
+    let previous = ITERATOR_SITES.with(|set| std::mem::replace(&mut *set.borrow_mut(), sites));
+    IteratorSitesGuard { previous }
+}
+
+/// The checker's rewrite of the by-reference `foreach` at `span` to the Traversable throw:
+/// `Some(true)` when the source is a `Generator`, which php answers with an `Exception` of its
+/// own, `Some(false)` for every other Traversable, `None` for a loop that was not rewritten.
+pub(crate) fn iterator_site(span: Span) -> Option<bool> {
+    ITERATOR_SITES.with(|sites| sites.borrow().get(&span).copied())
+}
+
+/// `foreach ($iterator as &$value)`: php evaluates the source, then throws
+/// `Error: An iterator cannot be used with foreach by reference` when the loop starts; the body
+/// never runs. The rewrite evaluates the source, throws, and keeps the body as a by-value loop
+/// behind the throw so it is still checked and its variables exist. The inner loop carries the
+/// SOURCE expression's span, so it is not itself a recorded site.
+pub(crate) fn iterator_rewrite(
+    array: &Expr,
+    key_var: Option<&str>,
+    value_var: &str,
+    body: &[Stmt],
+    span: Span,
+    generator: bool,
+) -> Stmt {
+    let (class, text) = if generator {
+        (
+            "Exception",
+            "You can only iterate a generator by-reference if it declared that it yields by-reference",
+        )
+    } else {
+        ("Error", "An iterator cannot be used with foreach by reference")
+    };
+    let message = Expr::new(ExprKind::StringLiteral(text.to_string()), Span::dummy());
+    let error = Expr::new(
+        ExprKind::NewObject {
+            class_name: Name::from_parts(NameKind::FullyQualified, vec![class.to_string()]),
+            args: vec![message],
+        },
+        Span::dummy(),
+    );
+    Stmt::new(
+        StmtKind::Synthetic(vec![
+            Stmt::new(StmtKind::ExprStmt(array.clone()), array.span),
+            Stmt::new(StmtKind::Throw(error), span),
+            Stmt::new(
+                StmtKind::Foreach {
+                    array: array.clone(),
+                    key_var: key_var.map(str::to_string),
+                    value_var: value_var.to_string(),
+                    value_by_ref: false,
+                    body: body.to_vec(),
+                },
+                array.span,
+            ),
+        ]),
+        span,
+    )
+}
+
 /// Whether the checker rewrote the `foreach` at `span`.
 pub(crate) fn is_site(span: Span) -> bool {
     SITES.with(|sites| sites.borrow().contains(&span))
