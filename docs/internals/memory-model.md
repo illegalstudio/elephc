@@ -497,7 +497,10 @@ This is a bounds check, not an optimization. A producer that skips it writes str
 .comm _heap_consolidated_frees, 8 ; _gc_frees at the end of the last allocator consolidation
 .comm _heap_debug_enabled, 8 ; heap-debug toggle
 .comm _gc_collecting, 8     ; cycle collector re-entry guard
-.comm _gc_release_suppressed, 8 ; suppress nested collection during deep free
+.comm _gc_release_suppressed, 8 ; suppress nested collection during deep free (bit 0); bits 1-2 track parked releases
+.comm _free_pending, 8      ; head of the dead containers parked for the enclosing cleanup frame
+.comm _gc_mark_active, 8    ; an outermost marking call is visiting the worklist
+.comm _gc_mark_stack, 8     ; off-heap marking worklist (plus _count and _capacity)
 .comm _gc_allocs, 8         ; allocation counter
 .comm _gc_frees, 8          ; free counter
 .comm _gc_live, 8           ; current live heap footprint in bytes

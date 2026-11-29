@@ -1180,13 +1180,31 @@ See [Memory Model](memory-model.md) for the hash table memory layout.
 | `__rt_decref_mixed` | Decrement refcount, deep-free mixed cell if zero | `x0` = mixed pointer | — |
 | `__rt_decref_object` | Decrement refcount, free object if zero | `x0` = object pointer | — |
 | `__rt_gc_note_child_ref` | Add one transient incoming edge to a heap child during cycle counting | `x0` = child pointer | — |
-| `__rt_gc_mark_reachable` | Recursively mark array/hash/object blocks reachable from external roots | `x0` = pointer | — |
+| `__rt_gc_mark_reachable` | Mark array/hash/object blocks reachable from external roots; the outermost call visits a worklist, so the native stack does not grow with the graph | `x0` = pointer | — |
+| `__rt_gc_mark_push` | Queue a freshly marked node for the outermost marking call (off-heap worklist, grown with `realloc`) | `x0` = pointer | — |
+| `__rt_gc_mark_pop` | Take the most recently queued node, or zero when the worklist is empty | — | `x0` = pointer or 0 |
+| `__rt_free_defer` | Park a dead container on the pending-release list when the stack is nearly exhausted | `x0` = pointer | — |
+| `__rt_free_drain` | Free every parked container in a loop, behind the same exception boundary as a direct child | `x0` = address of the caller's pending-Throwable slot | — |
+| `__rt_free_deferred_dispatch` | Free one parked container through the deep-free routine for its heap kind | `x0` = pointer | — |
 | `__rt_gc_collect_cycles` | Run the targeted cycle collector over heap-backed arrays/hashes/objects | — | — |
 | `__rt_gc_collect_cycles_budgeted` | Automatic unset safe point: collect once the saved per-safe-point scan credit covers `_heap_off` or live bytes reach `_gc_safe_point_live_limit` (always in candidate mode) | — | — |
 | `__rt_mixed_free_deep` | Free a mixed cell and release any nested heap-backed payload; for tag-9 resources, dispatch the kind-specific destructor (kind 1 `close`, kind 2 `__rt_hash_ctx_free`, kind 3 `__rt_pclose`, kind 4 `__rt_closedir`) | `x0` = mixed pointer | — |
 | `__rt_object_free_deep` | Free an object and release heap-backed properties using runtime/class metadata | `x0` = object pointer | — |
 
 Refcounts are stored as a 32-bit value in the uniform 16-byte heap header, at `[user_ptr - 12]`. Each heap allocation starts with refcount 1. When a reference is shared (e.g., assigned to another variable or passed to a function), `__rt_incref` bumps it. When the reference goes away, `__rt_decref_any` can dispatch through the uniform heap-kind tag to the concrete string/array/hash/object/mixed release path. Runtime-thrown Throwable payloads carry the dedicated heap kind `6`, which `__rt_decref_any` and `__rt_object_free_deep` accept and route through the same object release path (issue #448). Arrays, hashes, objects, and boxed mixed cells still use ordinary reference counting first, but when a decref sees a container/object graph that can contain nested heap-backed values, the runtime can invoke `__rt_gc_collect_cycles` to clear transient metadata, count heap-only incoming edges, mark externally reachable blocks, and deep-free the remaining unreachable array/hash/object/mixed island.
+
+### Deeply nested values
+
+**Files:** `arrays/deferred_free.rs`, `arrays/gc_mark_stack.rs`
+
+Releasing a container releases its children, and a child is released through a protected cleanup frame, so a plain recursive release costs about 500 bytes of native stack per nesting level. Two mechanisms keep that bounded:
+
+- **Parked releases.** When a container's refcount reaches zero beneath a deep-cleanup frame and the stack pointer is within 64 KiB of `_stack_limit`, `__rt_decref_array`, `__rt_decref_hash`, `__rt_decref_object`, and `__rt_decref_mixed` jump to `__rt_free_defer` instead of the deep-free routine. The container is dead, so its refcount field holds the link to the next parked container as a heap offset. The enclosing frame calls `__rt_free_drain` before it returns, which frees the parked containers one at a time; containers parked meanwhile join the same list. A chain released from its head keeps PHP's head-to-tail destructor order, because every parent drains its child before returning. Away from the stack floor nothing is parked and the order is exactly the recursive one.
+- **Iterative marking.** `__rt_gc_mark_reachable` sets a node's reachable bit and, when a marking pass is already running, pushes the node onto an off-heap worklist and returns. The outermost call visits the worklist until it is empty, so callers still observe a complete transitive marking.
+
+`_gc_release_suppressed` carries the state of the first mechanism per stack: bit 0 suppresses the collector, bit 1 says a frame that drains the pending list is live, bit 2 says it is already draining. The word is saved and restored whole across fiber switches and protected calls. `gc_status()` reports it as a boolean.
+
+Shapes that cannot be parked (a closure capturing a closure, for instance) still recurse; `__rt_cleanup_invoke` checks `_stack_limit` on entry and ends in the controlled call-stack fatal instead of a raw `SIGSEGV`.
 
 ## Loose-equality routines
 
