@@ -687,3 +687,57 @@ echo $a[0] . "," . $a[1] . "," . $a[2] . "," . $a[3];
     );
     assert_eq!(out, "date,cherry,banana,apple");
 }
+
+/// `sort()`/`rsort()` over random integer data use the stable merge path and keep every value.
+///
+/// The generated literal keeps the receiver `array<int>` so the native integer helper runs. The
+/// expected output is computed from the same sequence, so a boundary error in the merge passes
+/// fails loudly: 257 is not a power of two and the sequence contains duplicates and negatives.
+#[test]
+fn test_int_sort_merge_sort_handles_random_non_power_of_two_data() {
+    let values: Vec<i64> = (0..257).map(|i| (i * 37 + 11) % 101 - 50).collect();
+    let literal = values
+        .iter()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!(
+        "<?php $values = [{literal}]; $asc = $values; sort($asc); $desc = $values; rsort($desc); \
+         echo implode(\",\", $asc), \"|\", implode(\",\", $desc), \"\\n\";"
+    );
+    let mut asc = values.clone();
+    asc.sort();
+    let mut desc = values;
+    desc.sort();
+    desc.reverse();
+    let expected = format!(
+        "{}|{}\n",
+        asc.iter()
+            .map(|value| value.to_string())
+            .collect::<Vec<_>>()
+            .join(","),
+        desc.iter()
+            .map(|value| value.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    assert_eq!(compile_and_run(&source), expected);
+}
+
+/// Empty, one-element, two-element, and duplicate integer sort boundaries stay exact.
+#[test]
+fn test_int_sort_merge_sort_small_boundaries() {
+    let out = compile_and_run(
+        r#"<?php
+$empty = []; sort($empty); echo "[", implode(",", $empty), "]|";
+$emptyDesc = []; rsort($emptyDesc); echo "[", implode(",", $emptyDesc), "]";
+$one = [7]; sort($one); echo "|", implode(",", $one);
+$two = [2, 1]; sort($two); echo "|", implode(",", $two);
+$twoDesc = [2, 1]; rsort($twoDesc); echo "|", implode(",", $twoDesc);
+$dups = [3, 1, 3, 2, 1, 2, 3, 1]; sort($dups); echo "|", implode(",", $dups);
+$dupsDesc = [3, 1, 3, 2, 1, 2, 3, 1]; rsort($dupsDesc); echo "|", implode(",", $dupsDesc);
+echo "\n";
+"#,
+    );
+    assert_eq!(out, "[]|[]|7|1,2|2,1|1,1,1,2,2,3,3,3|3,3,3,2,2,1,1,1\n");
+}
