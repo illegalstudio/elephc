@@ -57,7 +57,7 @@ pub fn emit_array_diff(emitter: &mut Emitter) {
 
     emitter.label("__rt_array_diff_outer");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload arr1 pointer
-    emitter.instruction("ldr x3, [x0]");                                        // x3 = arr1 length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x3", "x0");
     emitter.instruction("ldr x4, [sp, #24]");                                   // x4 = i
     emitter.instruction("cmp x4, x3");                                          // compare i with arr1 length
     emitter.instruction("b.ge __rt_array_diff_done");                           // if i >= length, we're done
@@ -68,7 +68,7 @@ pub fn emit_array_diff(emitter: &mut Emitter) {
 
     // -- inner loop: scan arr2 for this element --
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload arr2 pointer
-    emitter.instruction("ldr x7, [x1]");                                        // x7 = arr2 length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x7", "x1");
     elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x8", "x1");
     emitter.instruction("mov x9, #0");                                          // j = 0
 

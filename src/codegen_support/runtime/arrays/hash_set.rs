@@ -111,7 +111,7 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     emitter.instruction("b.ne __rt_hash_set_check_reference");                  // concrete entries cannot contain the boxed marker shape
     hash_layout::emit_load_entry_field(emitter, "x14", "x12", EntryField::ValueLow);
     emitter.instruction("cbz x14, __rt_hash_set_check_reference");              // a null Mixed handle is an ordinary overwrite
-    emitter.instruction("ldr x15, [x14]");                                      // inspect the boxed Mixed runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x15", "x14");
     emitter.instruction(&format!("cmp x15, #{}", INVOKER_ARG_REF_CELL_TAG));    // does this box alias caller storage for a ref argument?
     emitter.instruction("b.eq __rt_hash_set_invoker_reference_write");          // preserve the marker and write through to its caller local
     persistent_references::emit_probe(emitter);
@@ -374,8 +374,8 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     hash_layout::emit_load_entry_field(emitter, "r14", "r12", EntryField::ValueLow);
     emitter.instruction("test r14, r14");                                       // guard the boxed marker dereference
     emitter.instruction("jz __rt_hash_set_check_reference_x");                  // a null Mixed handle is an ordinary overwrite
-    let boxed_marker_compare = format!("cmp QWORD PTR [r14], {}", INVOKER_ARG_REF_CELL_TAG);
-    emitter.instruction(&boxed_marker_compare);                                 // does this box alias caller storage for a ref argument?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "r14");
+    emitter.instruction(&format!("cmp r11, {}", INVOKER_ARG_REF_CELL_TAG));     // does this box alias caller storage for a ref argument?
     emitter.instruction("je __rt_hash_set_invoker_reference_write_x");          // preserve the marker and write through to its caller local
     persistent_references::emit_probe(emitter);
     emitter.label("__rt_hash_set_check_reference_x");

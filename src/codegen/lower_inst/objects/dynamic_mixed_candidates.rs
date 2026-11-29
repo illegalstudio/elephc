@@ -874,7 +874,7 @@ fn emit_dynamic_new_mixed_constructor_container_call_at_offset(
 
     let result_reg = abi::int_result_reg(ctx.emitter).to_string();
     let descriptor_reg = abi::nested_call_reg(ctx.emitter).to_string();
-    let total_bytes = callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + 16;
+    let total_bytes = elephc_memoir::callables::layout::runtime_descriptor_bytes(1);
     abi::emit_load_temporary_stack_slot(ctx.emitter, &result_reg, object_stack_offset);
     abi::emit_incref_if_refcounted(ctx.emitter, &receiver_ty);
     abi::emit_push_reg(ctx.emitter, &result_reg);

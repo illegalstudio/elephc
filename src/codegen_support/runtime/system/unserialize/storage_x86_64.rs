@@ -87,7 +87,7 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
         HydrationField::AcceptedTags,
     );
     emitter.instruction("mov r9, QWORD PTR [rbp - 32]");                        // boxed value
-    emitter.instruction("mov rax, QWORD PTR [r9]");                             // boxed value tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "rax", "r9");
     emitter.instruction("mov rcx, rax");                                        // variable shift count = boxed tag
     emitter.instruction("mov r8, 1");                                           // probe bit for the boxed tag
     emitter.instruction("shl r8, cl");                                          // tag bit
@@ -97,7 +97,8 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_obj_store_prop_type_error");                   // no false member: raise PHP's hydration TypeError
     emitter.instruction("cmp rax, 3");                                          // is the boxed value a bool?
     emitter.instruction("jne __rt_obj_store_prop_type_error");                  // only a bool can satisfy a declared `false`
-    emitter.instruction("cmp QWORD PTR [r9 + 8], 0");                           // boxed payload (0 = false, 1 = true)
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rcx", "r9");
+    emitter.instruction("cmp rcx, 0");                                          // boxed payload (0 = false, 1 = true)
     emitter.instruction("jne __rt_obj_store_prop_type_error");                  // `true` is not a `false`
     emitter.label("__rt_obj_store_prop_accepted");
     // -- PHP widens an accepted int into a `float`/`?float` slot; retag the owned box --
@@ -111,11 +112,15 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("je __rt_obj_store_prop_no_widen");                     // most slots keep the parsed type
     emitter.instruction("test rax, rax");                                       // is the boxed value an int?
     emitter.instruction("jnz __rt_obj_store_prop_no_widen");                    // only an int widens
-    emitter.instruction("mov r8, QWORD PTR [r9 + 8]");                          // integer payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r8", "r9");
     emitter.instruction("cvtsi2sd xmm0, r8");                                   // convert to the PHP float value
     emitter.instruction("movq r8, xmm0");                                       // move the double bits into a GPR
-    emitter.instruction("mov QWORD PTR [r9 + 8], r8");                          // store the widened payload
-    emitter.instruction("mov QWORD PTR [r9], 2");                               // retag the owned box as a float
+    elephc_memoir::layout::emit_store_mixed_low(emitter, "r8", "r9");
+    elephc_memoir::layout::emit_store_mixed_tag_immediate(
+        emitter,
+        elephc_memoir::ValueTag::FLOAT,
+        "r9",
+    );
     emitter.label("__rt_obj_store_prop_no_widen");
     emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // reload the row pointer
     property_descriptor::emit_load_serialized_field(
@@ -198,9 +203,10 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.label("__rt_obj_store_prop_tagged");
     // Only an int or null reaches this arm; the declared-type check above already raised the
     // TypeError for a mismatch. See the AArch64 variant.
-    emitter.instruction(&format!("cmp QWORD PTR [rcx], {}", TAGGED_SCALAR_TAG_INT)); // is the boxed value an int?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "rax", "rcx");
+    emitter.instruction(&format!("cmp rax, {}", TAGGED_SCALAR_TAG_INT));        // is the boxed value an int?
     emitter.instruction("jne __rt_obj_store_prop_tagged_null");                 // null or a mismatched type: store the canonical tagged null pair
-    emitter.instruction("mov rax, QWORD PTR [rcx + 8]");                        // unbox the integer payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "rcx");
     emitter.instruction("mov QWORD PTR [r10], rax");                            // payload word of the tagged slot
     emitter.instruction(&format!("mov QWORD PTR [r10 + 8], {}", TAGGED_SCALAR_TAG_INT)); // tag word: a non-null tagged int
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // hand the parsed box to the post-store finisher
@@ -215,7 +221,7 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_obj_store_prop_ret");                         // property stored
     emitter.label("__rt_obj_store_prop_arr");
     emitter.instruction("mov QWORD PTR [rbp - 64], r8");                        // save the property byte offset across the call
-    emitter.instruction("mov rdi, QWORD PTR [rcx + 8]");                        // parsed hash pointer (box low word)
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rdi", "rcx");
     emitter.instruction("call __rt_hash_to_indexed_array");                     // materialize a native indexed array
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // object pointer
     emitter.instruction("add r10, QWORD PTR [rbp - 64]");                       // slot = object + byte offset
@@ -225,9 +231,9 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("call __rt_decref_mixed");                              // retire the source hash box now the slot owns the new array
     emitter.instruction("jmp __rt_obj_store_prop_ret");                         // property stored
     emitter.label("__rt_obj_store_prop_str");
-    emitter.instruction("mov rax, QWORD PTR [rcx + 8]");                        // string pointer from the box
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "rcx");
     emitter.instruction("mov QWORD PTR [r10], rax");                            // store the string pointer
-    emitter.instruction("mov rax, QWORD PTR [rcx + 16]");                       // string length from the box
+    elephc_memoir::layout::emit_load_mixed_high(emitter, "rax", "rcx");
     emitter.instruction("mov QWORD PTR [r10 + 8], rax");                        // store the string length
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // hand the parsed box to the post-store finisher
     emitter.instruction("call __rt_unser_finish_stored_prop");                  // transfer the string owner and free the box shell
@@ -266,7 +272,7 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 80], r10");                       // keep the class id until message construction
     emitter.instruction("mov r9, QWORD PTR [rbp - 32]");                        // rejected value box
     emitter.instruction("mov rdi, QWORD PTR [r9 + 8]");                         // rejected value payload (object class resolution)
-    emitter.instruction("mov rax, QWORD PTR [r9]");                             // rejected value runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "rax", "r9");
     emitter.instruction("mov r10, QWORD PTR [rbp - 80]");                       // class id, from the still-owned object
     emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // row index
     emitter.instruction("lea r11, [rip + _class_serpdiag_ptrs]");               // diagnostic pointer table

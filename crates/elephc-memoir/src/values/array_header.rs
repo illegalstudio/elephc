@@ -81,7 +81,7 @@ fn emit_value_type_stamp_x86_64(
 
 /// Allocates an owned array of Mixed slots with its count already in the first C argument register.
 pub fn emit_allocate_mixed_slots(emitter: &mut impl Emitter) {
-    let mixed_tag = ValueTag::new(7);
+    let mixed_tag = ValueTag::MIXED;
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction("mov x1, #8");                                  // allocate one pointer word per boxed argument

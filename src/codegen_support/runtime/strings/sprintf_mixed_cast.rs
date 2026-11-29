@@ -92,7 +92,7 @@ fn emit_sprintf_mixed_to_int_aarch64(emitter: &mut Emitter) {
 
     emitter.label("__rt_sprintf_mixed_int_array");
     emitter.instruction("cbz x1, __rt_sprintf_mixed_int_zero");                 // null container pointers behave like empty arrays
-    emitter.instruction("ldr x9, [x1]");                                        // read the live element count from the container header
+    elephc_memoir::values::container_header::emit_load_count(emitter, "x9", "x1");
     emitter.instruction("cmp x9, #0");                                          // is the array empty?
     emitter.instruction("cset x0, ne");                                         // PHP casts empty arrays to 0 and non-empty arrays to 1
     emitter.instruction("b __rt_sprintf_mixed_int_done");                       // return the normalized boolean-sized integer
@@ -365,7 +365,8 @@ fn emit_sprintf_mixed_to_int_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_sprintf_mixed_int_array_x64");
     emitter.instruction("test rdi, rdi");                                       // null container pointers behave like empty arrays
     emitter.instruction("jz __rt_sprintf_mixed_int_zero_x64");                  // skip the header load for a null container
-    emitter.instruction("cmp QWORD PTR [rdi], 0");                              // is the live container element count zero?
+    elephc_memoir::values::container_header::emit_load_count(emitter, "r9", "rdi");
+    emitter.instruction("cmp r9, 0");                                           // is the live container element count zero?
     emitter.instruction("setne al");                                            // non-empty arrays cast to one
     emitter.instruction("movzx rax, al");                                       // normalize the boolean byte to a full integer result
     emitter.instruction("jmp __rt_sprintf_mixed_int_done_x64");                 // share the frame teardown

@@ -53,7 +53,9 @@ fn emit_aarch64_descriptor_callback_wrapper(
 
     let env_reg = incoming_env_reg(emitter, &wrapper.visible_arg_types);
     emitter.instruction(&format!("mov x20, {}", env_reg));                      // keep the descriptor callback environment pointer across nested calls
-    emitter.instruction("ldr x19, [x20]");                                      // load the selected callable descriptor from env slot zero
+    elephc_memoir::callables::layout::emit_load_callback_environment_word(
+        emitter, "x19", "x20", 0, 0,
+    );
 
     spill_visible_args(emitter, &wrapper.visible_arg_types);
     emit_build_descriptor_invoker_arg_array(emitter, wrapper, frame_size, "x20");
@@ -97,7 +99,9 @@ fn emit_x86_64_descriptor_callback_wrapper(
 
     let env_reg = incoming_env_reg(emitter, &wrapper.visible_arg_types);
     emitter.instruction(&format!("mov r13, {}", env_reg));                      // keep the descriptor callback environment pointer across nested calls
-    emitter.instruction("mov r12, QWORD PTR [r13]");                            // load the selected callable descriptor from env slot zero
+    elephc_memoir::callables::layout::emit_load_callback_environment_word(
+        emitter, "r12", "r13", 0, 0,
+    );
 
     spill_visible_args(emitter, &wrapper.visible_arg_types);
     emit_build_descriptor_invoker_arg_array(emitter, wrapper, frame_size, "r13");
@@ -266,28 +270,34 @@ fn load_descriptor_prefix_arg_to_result(
     idx: usize,
     ty: &PhpType,
 ) {
-    let slot_offset = (idx + 1) * 16;
+    let slot = idx + 1;
     match ty.codegen_repr() {
         PhpType::Float => {
-            abi::emit_load_from_address(
+            elephc_memoir::callables::layout::emit_load_callback_environment_word(
                 emitter,
                 abi::float_result_reg(emitter),
                 env_reg,
-                slot_offset,
+                slot,
+                0,
             );
         }
         PhpType::Str => {
             let (ptr_reg, len_reg) = abi::string_result_regs(emitter);
-            abi::emit_load_from_address(emitter, ptr_reg, env_reg, slot_offset);
-            abi::emit_load_from_address(emitter, len_reg, env_reg, slot_offset + 8);
+            elephc_memoir::callables::layout::emit_load_callback_environment_word(
+                emitter, ptr_reg, env_reg, slot, 0,
+            );
+            elephc_memoir::callables::layout::emit_load_callback_environment_word(
+                emitter, len_reg, env_reg, slot, 1,
+            );
         }
         PhpType::Void | PhpType::Never => {}
         _ => {
-            abi::emit_load_from_address(
+            elephc_memoir::callables::layout::emit_load_callback_environment_word(
                 emitter,
                 abi::int_result_reg(emitter),
                 env_reg,
-                slot_offset,
+                slot,
+                0,
             );
         }
     }

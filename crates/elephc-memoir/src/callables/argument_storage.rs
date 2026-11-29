@@ -17,7 +17,7 @@ pub fn emit_allocate_mixed_array(emitter: &mut impl Emitter) {
     abi::emit_load_int_immediate(emitter, element_size, 8);
     abi::emit_call_label(emitter, "__rt_array_new");
     let result = abi::int_result_reg(emitter);
-    array_header::emit_array_value_type_stamp(emitter, result, ValueTag::new(7));
+    array_header::emit_array_value_type_stamp(emitter, result, ValueTag::MIXED);
 }
 
 /// Boxes one owned argument container and retires its independent raw owner.
@@ -105,7 +105,7 @@ pub fn emit_box_arguments(emitter: &mut impl Emitter, array: usize, boxed: usize
         emitter,
         result,
         result,
-        ValueTag::new(4),
+        ValueTag::INDEXED_ARRAY,
         |emitter| abi::emit_call_label(emitter, "__rt_decref_any"),
     );
     emit_save_owner(emitter, boxed);

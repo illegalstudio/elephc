@@ -944,7 +944,7 @@ fn emit_typed_array_ref_writeback_payload(ctx: &mut FunctionContext<'_>, element
     let convertible = *element != PhpType::Mixed;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("ldr x9, [x0]");                            // load the written-back array's element count
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x9", "x0");
             ctx.emitter.instruction(&format!("cbz x9, {}_empty", converted));   // an empty array only needs the element layout
             elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x9", "x0");
             ctx.emitter.instruction("lsr x9, x9, #8");                          // shift the runtime value_type tag into the low bits
@@ -962,7 +962,7 @@ fn emit_typed_array_ref_writeback_payload(ctx: &mut FunctionContext<'_>, element
             }
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                // load the written-back array's element count
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r10", "rax");
             ctx.emitter.instruction("test r10, r10");                           // is the written-back array empty?
             ctx.emitter.instruction(&format!("je {}_empty", converted));        // an empty array only needs the element layout
             elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "r10", "rax");
@@ -1277,7 +1277,7 @@ fn emit_array_elements_writeback_guard(ctx: &mut FunctionContext<'_>, element: &
             ctx.emitter.label(&lp);
             ctx.emitter.instruction("ldr x9, [sp, #8]");                        // reload the element index
             ctx.emitter.instruction("ldr x10, [sp]");                           // reload the array
-            ctx.emitter.instruction("ldr x11, [x10]");                          // load the element count
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x11", "x10");
             ctx.emitter.instruction("cmp x9, x11");                             // has every element been checked?
             ctx.emitter.instruction(&format!("b.ge {}", done));                 // yes: the array fits the typed contract
             packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x10");
@@ -1322,7 +1322,7 @@ fn emit_array_elements_writeback_guard(ctx: &mut FunctionContext<'_>, element: &
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
                 let nonempty = ctx.next_label("ref_writeback_nested_nonempty");
-                ctx.emitter.instruction("ldr x9, [x0]");                        // load the nested array's element count
+                elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x9", "x0");
                 ctx.emitter.instruction(&format!("cbnz x9, {}", nonempty));     // a non-empty nested array is checked below
                 elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x9", "x0");
                 ctx.emitter.instruction("lsr x9, x9, #8");                      // shift the runtime value_type tag into the low bits

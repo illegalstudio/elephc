@@ -71,8 +71,8 @@ fn emit_array_strict_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x20, x1");                                         // x20 = right array/hash pointer
     emitter.instruction("cmp x0, x1");                                          // identical heap pointers are trivially strictly equal
     emitter.instruction("b.eq __rt_array_strict_eq_true");                      // short-circuit copy-on-write shared arrays
-    emitter.instruction("ldr x9, [x0]");                                        // x9 = left element count (header word 0)
-    emitter.instruction("ldr x10, [x1]");                                       // x10 = right element count (header word 0)
+    elephc_memoir::values::container_header::emit_load_count(emitter, "x9", "x0");
+    elephc_memoir::values::container_header::emit_load_count(emitter, "x10", "x1");
     emitter.instruction("cmp x9, x10");                                         // arrays of different length are never strictly equal
     emitter.instruction("b.ne __rt_array_strict_eq_false");                     // reject on count mismatch
     emitter.instruction("cbz x9, __rt_array_strict_eq_true");                   // two empty arrays are strictly equal
@@ -86,8 +86,8 @@ fn emit_array_strict_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_array_iter_next");                             // x0=next, x1=key_lo, x2=key_hi, x3=tag, x4=lo, x5=hi
     emitter.instruction("str x0, [sp, #64]");                                   // spill the left next cursor across the right iteration
     emitter.instruction("stp x1, x2, [sp, #48]");                               // spill the left key (lo, hi) for the key comparison
-    emitter.instruction("str x3, [sp, #0]");                                    // build the left Mixed cell: value tag
-    emitter.instruction("stp x4, x5, [sp, #8]");                                // build the left Mixed cell: value low/high words
+    elephc_memoir::layout::emit_temporary_mixed_cell_address(emitter, "x9", 0);
+    elephc_memoir::layout::emit_store_mixed_triple(emitter, "x3", "x4", "x5", "x9");
     emitter.instruction("mov x0, x20");                                         // iterate the right operand
     emitter.instruction("mov x1, x22");                                         // from the right cursor
     emitter.instruction("bl __rt_array_iter_next");                             // x0=next, x1=key_lo, x2=key_hi, x3=tag, x4=lo, x5=hi
@@ -97,15 +97,15 @@ fn emit_array_strict_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmn x0, #1");                                          // the right operand ended before the left one?
     emitter.instruction("b.eq __rt_array_strict_eq_false");                     // unequal length despite the count pre-check
     emitter.instruction("str x0, [sp, #72]");                                   // spill the right next cursor
-    emitter.instruction("str x3, [sp, #24]");                                   // build the right Mixed cell: value tag
-    emitter.instruction("stp x4, x5, [sp, #32]");                               // build the right Mixed cell: value low/high words
+    elephc_memoir::layout::emit_temporary_mixed_cell_address(emitter, "x9", 1);
+    elephc_memoir::layout::emit_store_mixed_triple(emitter, "x3", "x4", "x5", "x9");
     emitter.instruction("mov x3, x1");                                          // right key low word into the key-eq third argument
     emitter.instruction("mov x4, x2");                                          // right key high word into the key-eq fourth argument
     emitter.instruction("ldp x1, x2, [sp, #48]");                               // reload the left key (lo, hi) into the first two arguments
     emitter.instruction("bl __rt_hash_key_eq");                                 // strict key comparison (int keys never equal string keys)
     emitter.instruction("cbz x0, __rt_array_strict_eq_false");                  // reject on differing keys
-    emitter.instruction("add x0, sp, #0");                                      // left Mixed cell address
-    emitter.instruction("add x1, sp, #24");                                     // right Mixed cell address
+    elephc_memoir::layout::emit_temporary_mixed_cell_address(emitter, "x0", 0);
+    elephc_memoir::layout::emit_temporary_mixed_cell_address(emitter, "x1", 1);
     emitter.instruction("bl __rt_mixed_strict_eq");                             // deep value comparison (recurses here for nested arrays)
     emitter.instruction("cbz x0, __rt_array_strict_eq_false");                  // reject on differing values
     emitter.instruction("ldr x21, [sp, #64]");                                  // advance the left cursor
@@ -144,7 +144,7 @@ fn emit_array_iter_next_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_array_iter_next_hash");                      // hashes delegate to the ordered hash iterator
 
     // -- packed indexed array: keys are the sequential indices 0..len-1 --
-    emitter.instruction("ldr x10, [x0]");                                       // x10 = packed length (header word 0)
+    packed_slots::emit_load_length(emitter, "x10", "x0");
     emitter.instruction("cmp x1, x10");                                         // has the cursor walked past the last element?
     emitter.instruction("b.ge __rt_array_iter_next_done");                      // exhausted packed arrays report the done sentinel
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x11", "x0");
@@ -229,7 +229,7 @@ fn emit_array_strict_eq_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r13, rsi");                                        // r13 = right array/hash pointer
     emitter.instruction("cmp rdi, rsi");                                        // identical heap pointers are trivially strictly equal
     emitter.instruction("je __rt_array_strict_eq_true");                        // short-circuit copy-on-write shared arrays
-    emitter.instruction("mov rax, QWORD PTR [rdi]");                            // rax = left element count (header word 0)
+    elephc_memoir::values::container_header::emit_load_count(emitter, "rax", "rdi");
     elephc_memoir::values::packed_slots::emit_compare_index_to_length(emitter, "rax", "rsi"); // arrays of different length are never strictly equal
     emitter.instruction("jne __rt_array_strict_eq_false");                      // reject on count mismatch
     emitter.instruction("test rax, rax");                                       // are both operands empty?
@@ -246,9 +246,8 @@ fn emit_array_strict_eq_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rsp + 64], rax");                       // spill the left next cursor
     emitter.instruction("mov QWORD PTR [rsp + 48], rcx");                       // spill the left key low word
     emitter.instruction("mov QWORD PTR [rsp + 56], rdx");                       // spill the left key high word
-    emitter.instruction("mov QWORD PTR [rsp + 0], r8");                         // build the left Mixed cell: value tag
-    emitter.instruction("mov QWORD PTR [rsp + 8], r9");                         // build the left Mixed cell: value low word
-    emitter.instruction("mov QWORD PTR [rsp + 16], r10");                       // build the left Mixed cell: value high word
+    elephc_memoir::layout::emit_temporary_mixed_cell_address(emitter, "r11", 0);
+    elephc_memoir::layout::emit_store_mixed_triple(emitter, "r8", "r9", "r10", "r11");
     emitter.instruction("mov rdi, r13");                                        // iterate the right operand
     emitter.instruction("mov rsi, r15");                                        // from the right cursor
     emitter.instruction("call __rt_array_iter_next");                           // rax=next, rcx=key_lo, rdx=key_hi, r8=tag, r9=lo, r10=hi
@@ -258,17 +257,16 @@ fn emit_array_strict_eq_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, -1");                                         // the right operand ended before the left one?
     emitter.instruction("je __rt_array_strict_eq_false");                       // unequal length despite the count pre-check
     emitter.instruction("mov QWORD PTR [rsp + 72], rax");                       // spill the right next cursor
-    emitter.instruction("mov QWORD PTR [rsp + 24], r8");                        // build the right Mixed cell: value tag
-    emitter.instruction("mov QWORD PTR [rsp + 32], r9");                        // build the right Mixed cell: value low word
-    emitter.instruction("mov QWORD PTR [rsp + 40], r10");                       // build the right Mixed cell: value high word
+    elephc_memoir::layout::emit_temporary_mixed_cell_address(emitter, "r11", 1);
+    elephc_memoir::layout::emit_store_mixed_triple(emitter, "r8", "r9", "r10", "r11");
     emitter.instruction("xchg rcx, rdx");                                       // swap so rdx = right key low, rcx = right key high
     emitter.instruction("mov rdi, QWORD PTR [rsp + 48]");                       // key-eq first argument = left key low word
     emitter.instruction("mov rsi, QWORD PTR [rsp + 56]");                       // key-eq second argument = left key high word
     emitter.instruction("call __rt_hash_key_eq");                               // strict key comparison (int keys never equal string keys)
     emitter.instruction("test rax, rax");                                       // did the keys differ?
     emitter.instruction("je __rt_array_strict_eq_false");                       // reject on differing keys
-    emitter.instruction("lea rdi, [rsp + 0]");                                  // left Mixed cell address
-    emitter.instruction("lea rsi, [rsp + 24]");                                 // right Mixed cell address
+    elephc_memoir::layout::emit_temporary_mixed_cell_address(emitter, "rdi", 0);
+    elephc_memoir::layout::emit_temporary_mixed_cell_address(emitter, "rsi", 1);
     emitter.instruction("call __rt_mixed_strict_eq");                           // deep value comparison (recurses here for nested arrays)
     emitter.instruction("test rax, rax");                                       // did the values differ?
     emitter.instruction("je __rt_array_strict_eq_false");                       // reject on differing values
@@ -307,7 +305,7 @@ fn emit_array_strict_eq_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, 3");                                          // is the operand a hash (associative) container?
     emitter.instruction("je __rt_array_iter_next_hash");                        // hashes delegate to the ordered hash iterator
 
-    emitter.instruction("mov rax, QWORD PTR [rdi]");                            // rax = packed length (header word 0)
+    packed_slots::emit_load_length(emitter, "rax", "rdi");
     emitter.instruction("cmp rsi, rax");                                        // has the cursor walked past the last element?
     emitter.instruction("jge __rt_array_iter_next_done");                       // exhausted packed arrays report the done sentinel
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "r11", "rdi");

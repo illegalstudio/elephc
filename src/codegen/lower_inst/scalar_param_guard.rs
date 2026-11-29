@@ -312,24 +312,36 @@ fn emit_numeric_hot_check(
         Arch::AArch64 => {
             // -- hot path: read the boxed tag and load an accepted payload inline --
             ctx.emitter.instruction("cbz x0, 1f");                              // a null cell pointer is PHP null: reject out of line
-            ctx.emitter.instruction("ldr x9, [x0]");                            // read the boxed value's runtime tag
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x0");
             if target == Numeric::Float {
-                ctx.emitter.instruction("cmp x9, #2");                          // is the payload already a float?
+                elephc_memoir::emit_compare_value_tag(
+                    ctx.emitter,
+                    "x9",
+                    elephc_memoir::ValueTag::FLOAT,
+                );
                 ctx.emitter.instruction("b.ne 3f");                             // other tags convert or reject below
-                ctx.emitter.instruction("ldr x9, [x0, #8]");                    // load the float payload bits
+                elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x9", "x0");
                 ctx.emitter.instruction("fmov d0, x9");                         // move the float payload into the float result
                 ctx.emitter.instruction(&format!("b {done}"));                  // the float binds unchanged
                 ctx.emitter.label("3");
             }
-            ctx.emitter.instruction("cmp x9, #0");                              // is the payload an int?
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                "x9",
+                elephc_memoir::ValueTag::INT,
+            );
             ctx.emitter.instruction("b.eq 2f");                                 // an int binds (and widens for float)
             if !strict {
-                ctx.emitter.instruction("cmp x9, #3");                          // is the payload a bool?
+                elephc_memoir::emit_compare_value_tag(
+                    ctx.emitter,
+                    "x9",
+                    elephc_memoir::ValueTag::BOOL,
+                );
                 ctx.emitter.instruction("b.eq 2f");                             // a bool binds coercively as 0 or 1
             }
             ctx.emitter.instruction("b 1f");                                    // every other tag needs the cold path
             ctx.emitter.label("2");
-            ctx.emitter.instruction("ldr x0, [x0, #8]");                        // load the integer payload
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x0", "x0");
             if target == Numeric::Float {
                 ctx.emitter.instruction("scvtf d0, x0");                        // widen the integer to the float parameter
             }
@@ -343,25 +355,41 @@ fn emit_numeric_hot_check(
             // -- hot path: read the boxed tag and load an accepted payload inline --
             ctx.emitter.instruction("test rax, rax");                           // is the boxed cell pointer null?
             ctx.emitter.instruction(&format!("jz {cold}"));                     // a null cell pointer is PHP null: reject out of line
-            ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                // read the boxed value's runtime tag
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r10", "rax");
             if target == Numeric::Float {
                 let not_float = ctx.next_label("scalar_param_guard_not_float");
-                ctx.emitter.instruction("cmp r10, 2");                          // is the payload already a float?
+                elephc_memoir::emit_compare_value_tag(
+                    ctx.emitter,
+                    "r10",
+                    elephc_memoir::ValueTag::FLOAT,
+                );
                 ctx.emitter.instruction(&format!("jne {not_float}"));           // other tags convert or reject below
-                ctx.emitter.instruction("movq xmm0, QWORD PTR [rax + 8]");      // load the float payload into the float result
+                elephc_memoir::layout::emit_load_mixed_float_payload(
+                    ctx.emitter,
+                    "xmm0",
+                    "rax",
+                );
                 ctx.emitter.instruction(&format!("jmp {done}"));                // the float binds unchanged
                 ctx.emitter.label(&not_float);
             }
-            ctx.emitter.instruction("test r10, r10");                           // is the payload an int?
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                "r10",
+                elephc_memoir::ValueTag::INT,
+            );
             ctx.emitter.instruction(&format!("je {int_label}"));                // an int binds (and widens for float)
             if !strict {
-                ctx.emitter.instruction("cmp r10, 3");                          // is the payload a bool?
+                elephc_memoir::emit_compare_value_tag(
+                    ctx.emitter,
+                    "r10",
+                    elephc_memoir::ValueTag::BOOL,
+                );
                 ctx.emitter.instruction(&format!("je {int_label}"));            // a bool binds coercively as 0 or 1
             }
             // -- every refused or converting shape leaves for the cold section --
             ctx.emitter.instruction(&format!("jmp {cold}"));                    // enter the out-of-line conversion path
             ctx.emitter.label(&int_label);
-            ctx.emitter.instruction("mov rax, QWORD PTR [rax + 8]");            // load the integer payload
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rax", "rax");
             if target == Numeric::Float {
                 ctx.emitter.instruction("cvtsi2sd xmm0, rax");                  // widen the integer to the float parameter
             }
@@ -407,13 +435,13 @@ fn emit_numeric_cold_check(
     // A null cell is refused through `refuse`, which unlinks the owners and names it `null`.
     emit_branch_if_null_cell(ctx, if protected.is_empty() { &null_label } else { &refuse });
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    super::enums::emit_mixed_tag_branch(ctx, tag, 0, &int_label);
+    super::enums::emit_mixed_tag_branch(ctx, tag, elephc_memoir::ValueTag::INT, &int_label);
     if !strict {
-        super::enums::emit_mixed_tag_branch(ctx, tag, 3, &int_label);
-        super::enums::emit_mixed_tag_branch(ctx, tag, 1, &string_label);
+        super::enums::emit_mixed_tag_branch(ctx, tag, elephc_memoir::ValueTag::BOOL, &int_label);
+        super::enums::emit_mixed_tag_branch(ctx, tag, elephc_memoir::ValueTag::STRING, &string_label);
     }
     if target == Numeric::Float || !strict {
-        super::enums::emit_mixed_tag_branch(ctx, tag, 2, &float_label);
+        super::enums::emit_mixed_tag_branch(ctx, tag, elephc_memoir::ValueTag::FLOAT, &float_label);
     }
     abi::emit_jump(ctx.emitter, &refuse);
 
@@ -504,7 +532,7 @@ fn emit_hot_check(ctx: &mut FunctionContext<'_>, rule: Rule, cold: &str, done: &
         Arch::AArch64 => {
             // -- hot path: read the boxed tag and accept the declared scalar inline --
             ctx.emitter.instruction("cbz x0, 1f");                              // a null cell pointer is PHP null: reject out of line
-            ctx.emitter.instruction("ldr x9, [x0]");                            // read the boxed value's runtime tag
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x0");
             match rule {
                 Rule::Coercive { .. } => {
                     ctx.emitter.instruction("cmp x9, #3");                      // tags 0..3 are int, string, float and bool
@@ -527,7 +555,7 @@ fn emit_hot_check(ctx: &mut FunctionContext<'_>, rule: Rule, cold: &str, done: &
             // -- hot path: read the boxed tag and accept the declared scalar inline --
             ctx.emitter.instruction("test rax, rax");                           // is the boxed cell pointer null?
             ctx.emitter.instruction(&format!("jz {cold}"));                     // a null cell pointer is PHP null: reject out of line
-            ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                // read the boxed value's runtime tag
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r10", "rax");
             match rule {
                 Rule::Coercive { .. } => {
                     ctx.emitter.instruction("cmp r10, 3");                      // tags 0..3 are int, string, float and bool
@@ -681,9 +709,16 @@ pub(in crate::codegen::lower_inst) fn emit_rejected_type_name(
     let joined = ctx.next_label("scalar_param_guard_named");
     let object = ctx.next_label("scalar_param_guard_object");
     let boolean = ctx.next_label("scalar_param_guard_bool");
-    let words: [(i64, &[u8]); 9] = [
-        (0, b"int"), (1, b"string"), (2, b"float"), (4, b"array"), (5, b"array"),
-        (8, b"null"), (9, b"resource"), (10, b"Closure"), (-1, b"object"),
+    let words: [(Option<elephc_memoir::ValueTag>, &[u8]); 9] = [
+        (Some(elephc_memoir::ValueTag::INT), b"int"),
+        (Some(elephc_memoir::ValueTag::STRING), b"string"),
+        (Some(elephc_memoir::ValueTag::FLOAT), b"float"),
+        (Some(elephc_memoir::ValueTag::INDEXED_ARRAY), b"array"),
+        (Some(elephc_memoir::ValueTag::ASSOC_ARRAY), b"array"),
+        (Some(elephc_memoir::ValueTag::NULL), b"null"),
+        (Some(elephc_memoir::ValueTag::RESOURCE), b"resource"),
+        (Some(elephc_memoir::ValueTag::CALLABLE), b"Closure"),
+        (None, b"object"),
     ];
     let word_labels: Vec<String> =
         words.iter().map(|_| ctx.next_label("scalar_param_guard_word")).collect();
@@ -691,11 +726,26 @@ pub(in crate::codegen::lower_inst) fn emit_rejected_type_name(
     ctx.load_value_to_result(value)?;
     emit_branch_if_null_cell(ctx, null_label);
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    super::enums::emit_mixed_tag_branch(ctx, abi::int_result_reg(ctx.emitter), 6, &object);
-    super::enums::emit_mixed_tag_branch(ctx, abi::int_result_reg(ctx.emitter), 3, &boolean);
+    super::enums::emit_mixed_tag_branch(
+        ctx,
+        abi::int_result_reg(ctx.emitter),
+        elephc_memoir::ValueTag::OBJECT,
+        &object,
+    );
+    super::enums::emit_mixed_tag_branch(
+        ctx,
+        abi::int_result_reg(ctx.emitter),
+        elephc_memoir::ValueTag::BOOL,
+        &boolean,
+    );
     for ((tag, _), label) in words.iter().zip(&word_labels) {
-        if *tag >= 0 {
-            super::enums::emit_mixed_tag_branch(ctx, abi::int_result_reg(ctx.emitter), *tag, label);
+        if let Some(tag) = tag {
+            super::enums::emit_mixed_tag_branch(
+                ctx,
+                abi::int_result_reg(ctx.emitter),
+                *tag,
+                label,
+            );
         }
     }
     abi::emit_jump(ctx.emitter, word_labels.last().expect("fallback word"));
@@ -868,10 +918,10 @@ fn emit_invoker_numeric_param_helper(ctx: &mut FunctionContext<'_>, target: Nume
     abi::emit_frame_prologue(ctx.emitter, 16);
     // -- peel the boxed argument and dispatch on its concrete tag --
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    super::enums::emit_mixed_tag_branch(ctx, tag, 0, &int_label);
-    super::enums::emit_mixed_tag_branch(ctx, tag, 3, &int_label);
-    super::enums::emit_mixed_tag_branch(ctx, tag, 2, &float_label);
-    super::enums::emit_mixed_tag_branch(ctx, tag, 1, &string_label);
+    super::enums::emit_mixed_tag_branch(ctx, tag, elephc_memoir::ValueTag::INT, &int_label);
+    super::enums::emit_mixed_tag_branch(ctx, tag, elephc_memoir::ValueTag::BOOL, &int_label);
+    super::enums::emit_mixed_tag_branch(ctx, tag, elephc_memoir::ValueTag::FLOAT, &float_label);
+    super::enums::emit_mixed_tag_branch(ctx, tag, elephc_memoir::ValueTag::STRING, &string_label);
     abi::emit_jump(ctx.emitter, &refuse);
 
     // -- an int or bool payload binds directly (widened for float) --

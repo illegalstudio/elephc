@@ -72,7 +72,7 @@ pub fn emit_var_dump_array_int(emitter: &mut Emitter) {
 
     emitter.label("__rt_vd_arr_int_loop");
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the array pointer
-    emitter.instruction("ldr x10, [x9]");                                       // load the element count from header offset 0
+    elephc_memoir::values::container_header::emit_load_count(emitter, "x10", "x9");
     emitter.instruction("ldr x11, [sp, #8]");                                   // reload the current index
     emitter.instruction("cmp x11, x10");                                        // processed every element?
     emitter.instruction("b.ge __rt_vd_arr_int_done");                           // walk complete
@@ -115,7 +115,7 @@ fn emit_var_dump_array_int_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_vd_arr_int_loop_x86");
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the array pointer
-    emitter.instruction("mov r10, QWORD PTR [r9]");                             // load the element count
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r10", "r9");
     emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                       // reload the current index
     emitter.instruction("cmp r11, r10");                                        // processed every element?
     emitter.instruction("jge __rt_vd_arr_int_done_x86");                        // walk complete
@@ -165,7 +165,7 @@ pub fn emit_var_dump_array_str(emitter: &mut Emitter) {
 
     emitter.label("__rt_vd_arr_str_loop");
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the array pointer
-    emitter.instruction("ldr x10, [x9]");                                       // load the element count
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x10", "x9");
     emitter.instruction("ldr x11, [sp, #8]");                                   // reload the current index
     emitter.instruction("cmp x11, x10");                                        // processed every element?
     emitter.instruction("b.ge __rt_vd_arr_str_done");                           // walk complete
@@ -209,7 +209,7 @@ fn emit_var_dump_array_str_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_vd_arr_str_loop_x86");
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the array pointer
-    emitter.instruction("mov r10, QWORD PTR [r9]");                             // load the element count
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r10", "r9");
     emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                       // reload the current index
     emitter.instruction("cmp r11, r10");                                        // processed every element?
     emitter.instruction("jge __rt_vd_arr_str_done_x86");                        // walk complete
@@ -551,7 +551,7 @@ pub fn emit_var_dump_array_bool(emitter: &mut Emitter) {
 
     emitter.label("__rt_vd_arr_bool_loop");
     emitter.instruction("ldr x9, [sp, #0]");                                    // load runtime value
-    emitter.instruction("ldr x10, [x9]");                                       // element count
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x10", "x9");
     emitter.instruction("ldr x11, [sp, #8]");                                   // load runtime value
     emitter.instruction("cmp x11, x10");                                        // compare runtime values for the next branch
     emitter.instruction("b.ge __rt_vd_arr_bool_done");                          // branch when comparison is at least target
@@ -1010,7 +1010,7 @@ pub fn emit_var_dump_open_container(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #6");                                          // len("array(") = 6
     emitter.instruction("bl __rt_vd_write");                                    // write `array(`
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the container pointer
-    emitter.instruction("ldr x0, [x9]");                                        // element count from header offset 0
+    elephc_memoir::values::container_header::emit_load_count(emitter, "x0", "x9");
     emitter.instruction("bl __rt_itoa");                                        // x1=digits ptr, x2=digits len
     emitter.instruction("bl __rt_vd_write");                                    // write the count digits
     abi::emit_symbol_address(emitter, "x1", "_vd_brace_open");                  // load the `) {\n` opener
@@ -1038,7 +1038,7 @@ fn emit_var_dump_open_container_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov edx, 6");                                          // len("array(") = 6
     emitter.instruction("call __rt_vd_write");                                  // write `array(`
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the container pointer
-    emitter.instruction("mov rax, QWORD PTR [rax]");                            // element count from header offset 0
+    elephc_memoir::values::container_header::emit_load_count(emitter, "rax", "rax");
     emitter.instruction("call __rt_itoa");                                      // rax=digits ptr, rdx=digits len
     emitter.instruction("mov rsi, rax");                                        // digits ptr → write buffer
     emitter.instruction("call __rt_vd_write");                                  // write the count digits
@@ -1427,7 +1427,7 @@ pub fn emit_var_dump_indexed(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #48");                                    // establish the walk frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the array pointer
     emitter.instruction("str xzr, [sp, #8]");                                   // index = 0
-    emitter.instruction("ldr x9, [x0]");                                        // load the element count from the header
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x0");
     emitter.instruction("str x9, [sp, #16]");                                   // save the element count
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
     emitter.instruction("lsr x9, x9, #8");                                      // shift the value_type stamp into the low byte
@@ -1474,8 +1474,7 @@ pub fn emit_var_dump_indexed(emitter: &mut Emitter) {
     emitter.instruction("ldr x15, [x13, x15, lsl #3]");                         // load the Mixed cell pointer
     emitter.instruction("cbz x15, __rt_vd_idx_mixed_null");                     // a null cell renders NULL
     emitter.instruction("ldr x0, [x15]");                                       // cell tag → value tag
-    emitter.instruction("ldr x1, [x15, #8]");                                   // cell low word → value low
-    emitter.instruction("ldr x2, [x15, #16]");                                  // cell high word → value high
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "x1", "x2", "x15");
     emitter.instruction("bl __rt_var_dump_value");                              // render the element line
     emitter.instruction("b __rt_vd_idx_next");                                  // advance to the next element
 
@@ -1516,7 +1515,7 @@ fn emit_var_dump_indexed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 48");                                         // allocate the indexed-walk frame
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the array pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], 0");                         // index = 0
-    emitter.instruction("mov rax, QWORD PTR [rdi]");                            // load the element count from the header
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "rax", "rdi");
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the element count
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "rax", "rdi");
     emitter.instruction("shr rax, 8");                                          // shift the value_type stamp into the low byte
@@ -1567,8 +1566,7 @@ fn emit_var_dump_indexed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // null cell?
     emitter.instruction("jz __rt_vd_idx_mixed_null_x86");                       // a null cell renders NULL
     emitter.instruction("mov rdi, QWORD PTR [rax]");                            // cell tag → value tag
-    emitter.instruction("mov rsi, QWORD PTR [rax + 8]");                        // cell low word → value low
-    emitter.instruction("mov rdx, QWORD PTR [rax + 16]");                       // cell high word → value high
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "rsi", "rdx", "rax");
     emitter.instruction("call __rt_var_dump_value");                            // render the element line
     emitter.instruction("jmp __rt_vd_idx_next_x86");                            // advance to the next element
 

@@ -333,7 +333,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("cmp BYTE PTR [r9 + r8], 125");                         // exact `}`
     emitter.instruction("jne __rt_unser_at_array_fail");                        // anything but '}' fails the array
     owned_payload::emit_owned_pointer_from_x86_frame_before_kind(
-        emitter, ValueTag::new(5), FrameOffset::new(32),
+        emitter, ValueTag::ASSOC_ARRAY, FrameOffset::new(32),
     );
     emitter.instruction("mov rdi, rax");                                        // pass the completed array box to registry publication
     emitter.instruction("mov rsi, QWORD PTR [rbp - 88]");                       // pass this array's reserved zero-based index
@@ -396,7 +396,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     incomplete_object::emit_new(emitter, 32, 48, 56);
     emitter.label("__rt_unser_obj_allocated_x");
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the new object pointer
-    owned_payload::emit_owned_pointer_from_slot(emitter, ValueTag::new(6), "QWORD PTR [rbp - 32]");
+    owned_payload::emit_owned_pointer_from_slot(emitter, ValueTag::OBJECT, "QWORD PTR [rbp - 32]");
     emitter.instruction("mov QWORD PTR [rbp - 96], rax");                       // retain the stable result box through hooks and parsing
     emitter.instruction("mov r10, QWORD PTR [rbp - 88]");                       // reserved value index for this object
     emitter.instruction("cmp r10, 65536");                                      // is the reserved slot inside the registry?

@@ -519,7 +519,7 @@ pub fn emit_print_r_indexed(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #8]");                                    // save the paren base indent
     emitter.instruction("add x9, x1, #4");                                      // entry indent = base + 4
     emitter.instruction("str x9, [sp, #16]");                                   // save the entry indent
-    emitter.instruction("ldr x10, [x0]");                                       // load the element count from the header
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x10", "x0");
     emitter.instruction("str x10, [sp, #24]");                                  // save the element count
     emitter.instruction("str xzr, [sp, #32]");                                  // index = 0
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x11", "x0");
@@ -574,8 +574,7 @@ pub fn emit_print_r_indexed(emitter: &mut Emitter) {
     emitter.instruction("add x15, x14, #3");                                    // skip the 24-byte (3-quad) header
     emitter.instruction("ldr x15, [x13, x15, lsl #3]");                         // load the Mixed cell pointer
     emitter.instruction("ldr x0, [x15]");                                       // cell tag → value tag
-    emitter.instruction("ldr x1, [x15, #8]");                                   // cell low word → value low
-    emitter.instruction("ldr x2, [x15, #16]");                                  // cell high word → value high
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "x1", "x2", "x15");
     emitter.instruction("ldr x3, [sp, #16]");                                   // entry indent
     emitter.instruction("add x3, x3, #4");                                      // nested base = entry indent + 4
     emitter.instruction("bl __rt_print_r_value");                               // render the element
@@ -623,7 +622,7 @@ fn emit_print_r_indexed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, rsi");                                        // copy the base indent
     emitter.instruction("add rax, 4");                                          // entry indent = base + 4
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the entry indent
-    emitter.instruction("mov rax, QWORD PTR [rdi]");                            // load the element count from the header
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "rax", "rdi");
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the element count
     emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // index = 0
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "rax", "rdi");
@@ -681,8 +680,7 @@ fn emit_print_r_indexed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rax, 3");                                          // skip the 24-byte (3-quad) header
     emitter.instruction("mov rax, QWORD PTR [r9 + rax * 8]");                   // load the Mixed cell pointer
     emitter.instruction("mov rdi, QWORD PTR [rax]");                            // cell tag → value tag
-    emitter.instruction("mov rsi, QWORD PTR [rax + 8]");                        // cell low word → value low
-    emitter.instruction("mov rdx, QWORD PTR [rax + 16]");                       // cell high word → value high
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "rsi", "rdx", "rax");
     emitter.instruction("mov rcx, QWORD PTR [rbp - 24]");                       // entry indent
     emitter.instruction("add rcx, 4");                                          // nested base = entry indent + 4
     emitter.instruction("call __rt_print_r_value");                             // render the element

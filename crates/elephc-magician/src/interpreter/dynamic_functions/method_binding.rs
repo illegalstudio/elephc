@@ -114,7 +114,7 @@ pub(in crate::interpreter) fn bind_evaluated_function_args_with_ref_mode(
                 frame: EvalFunctionArgsFrame::new(
                     regular_params,
                     actual_count,
-                    surplus.take_all().transfer(),
+                    surplus.take_all(),
                 ),
             })
         })();

@@ -19,8 +19,8 @@ use elephc_memoir::values::spl_storage;
 
 use super::offset_convert::SPL_OFFSET_MODE_FIXED;
 
-const INT_TAG: i64 = 0;
-const NULL_TAG: i64 = 8;
+const INT_TAG: i64 = elephc_memoir::ValueTag::INT.raw() as i64;
+const NULL_TAG: i64 = elephc_memoir::ValueTag::NULL.raw() as i64;
 const SPL_FIXED_CONSTRUCT_SIZE_MSG_LEN: usize =
     "SplFixedArray::__construct(): Argument #1 ($size) must be greater than or equal to 0".len();
 const SPL_FIXED_SET_SIZE_MSG_LEN: usize =

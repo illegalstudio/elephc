@@ -60,12 +60,13 @@ pub(in crate::interpreter) fn bind_method_scope_args(
 ) -> Result<(), EvalStatus> {
     for (position, (name, bound_arg)) in params.iter().zip(bound_args.iter()).enumerate() {
         if parameter_is_by_ref.get(position).copied().unwrap_or(false) {
-            method_scope.set_reference(
+            let replaced = method_scope.set_reference(
                 name.clone(),
                 name.clone(),
                 bound_arg.value,
                 ScopeCellOwnership::Borrowed,
             );
+            retire_replaced_scope_cells(replaced, context, values)?;
             if let Some(target) = bound_arg.ref_target.clone() {
                 method_scope.set_reference_target(name.clone(), target);
             }

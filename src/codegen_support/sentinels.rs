@@ -73,11 +73,11 @@ pub(crate) const UNINITIALIZED_TYPED_PROPERTY_SENTINEL: i64 = 0x7fff_ffff_ffff_f
 
 /// Runtime value tag carried by a tagged scalar holding a PHP int (matches
 /// `runtime_value_tag(PhpType::Int)`).
-pub(crate) const TAGGED_SCALAR_TAG_INT: i64 = 0;
+pub(crate) const TAGGED_SCALAR_TAG_INT: i64 = elephc_memoir::ValueTag::INT.raw() as i64;
 
 /// Runtime value tag carried by a tagged scalar holding PHP null (matches
 /// `runtime_value_tag(PhpType::Void)`).
-pub(crate) const TAGGED_SCALAR_TAG_NULL: i64 = 8;
+pub(crate) const TAGGED_SCALAR_TAG_NULL: i64 = elephc_memoir::ValueTag::NULL.raw() as i64;
 
 /// Indexed-array header value_type for inline `{payload, tag}` tagged-scalar slots.
 pub(crate) use elephc_memoir::layout::TAGGED_SCALAR_ARRAY_VALUE_TYPE;
@@ -134,7 +134,8 @@ pub(crate) fn emit_normalize_pointer_word_tag(
 /// the slot's high word before dispatching, via [`emit_resolve_tagged_scalar_property_tag`].
 /// It is deliberately outside the runtime value tag range (0-10), and the GC descriptor never
 /// carries it: there a tagged slot is `0`, since it owns no heap reference.
-pub(crate) const TAGGED_SCALAR_PROPERTY_TAG: u64 = 12;
+pub(crate) const TAGGED_SCALAR_PROPERTY_TAG: u64 =
+    elephc_memoir::owner_layout::INVOKER_ARG_TAGGED_SCALAR_SOURCE;
 
 /// Accepted-tag mask bit that admits a `false` member's boxed tag-3 payload only when it is zero.
 ///

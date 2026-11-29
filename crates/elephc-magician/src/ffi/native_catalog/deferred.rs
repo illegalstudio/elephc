@@ -227,7 +227,7 @@ mod tests {
             "if(true){$sum=3;}", "function f(){}", "$r=&$sum;"] {
             assert!(!accepts(code, &scope, Some(EVAL_TAG_INT)), "{code}");
         }
-        scope.set_reference("alias", "sum", RuntimeCellHandle::from_raw(1usize as *mut _), ScopeCellOwnership::Borrowed);
+        assert!(scope.set_reference("alias", "sum", RuntimeCellHandle::from_raw(1usize as *mut _), ScopeCellOwnership::Borrowed).is_empty());
         assert!(!accepts("$sum+=3;", &scope, Some(0)));
         let mut scope = super::tests::scope();
         scope.mark_global_alias("sum");
@@ -249,7 +249,7 @@ mod tests {
             assert!(!trivial_scope_replacement(&scope, |_| Some(tag)), "callback tag {tag}");
         }
         assert!(!trivial_scope_replacement(&scope, |_| None));
-        scope.set_reference("alias", "sum", RuntimeCellHandle::from_raw(1usize as *mut _), ScopeCellOwnership::Borrowed);
+        assert!(scope.set_reference("alias", "sum", RuntimeCellHandle::from_raw(1usize as *mut _), ScopeCellOwnership::Borrowed).is_empty());
         assert!(!trivial_scope_replacement(&scope, |_| Some(EVAL_TAG_INT)));
     }
 

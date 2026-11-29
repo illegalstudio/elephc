@@ -69,8 +69,8 @@ fn lower_mixed_container_key_exists(
             ctx.load_value_to_reg(array, "x9")?;
             ctx.emitter
                 .instruction(&format!("cbz x9, {}", missing_label)); // null Mixed containers hold no keys
-            ctx.emitter.instruction("ldr x10, [x9]");                           // load the container runtime tag
-            ctx.emitter.instruction("ldr x0, [x9, #8]");                        // load the boxed payload pointer
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x10", "x9");
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x0", "x9");
             ctx.emitter
                 .instruction(&format!("cbz x0, {}", missing_label)); // defensive payload null guard
             ctx.emitter.instruction("cmp x10, #5");                             // tag 5 = associative hash
@@ -107,8 +107,8 @@ fn lower_mixed_container_key_exists(
             ctx.emitter.instruction("test r10, r10");                           // null Mixed containers hold no keys
             ctx.emitter
                 .instruction(&format!("jz {}", missing_label));
-            ctx.emitter.instruction("mov r11, QWORD PTR [r10]");                // load the container runtime tag
-            ctx.emitter.instruction("mov rdi, QWORD PTR [r10 + 8]");            // load the boxed payload pointer
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r11", "r10");
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rdi", "r10");
             ctx.emitter.instruction("test rdi, rdi");                           // defensive payload null guard
             ctx.emitter
                 .instruction(&format!("jz {}", missing_label));

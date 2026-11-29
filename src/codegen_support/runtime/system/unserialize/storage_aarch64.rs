@@ -72,7 +72,7 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
         "x10",
         HydrationField::AcceptedTags,
     );
-    emitter.instruction("ldr x11, [x3]");                                       // boxed value tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x11", "x3");
     emitter.instruction("mov x15, #1");                                         // probe bit for the boxed tag
     emitter.instruction("lsl x15, x15, x11");                                   // tag bit
     emitter.instruction("tst x12, x15");                                        // is the tag accepted for this property?
@@ -81,7 +81,7 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_obj_store_prop_type_error");                 // no false member: raise PHP's hydration TypeError
     emitter.instruction("cmp x11, #3");                                         // is the boxed value a bool?
     emitter.instruction("b.ne __rt_obj_store_prop_type_error");                 // only a bool can satisfy a declared `false`
-    emitter.instruction("ldr x15, [x3, #8]");                                   // boxed payload (0 = false, 1 = true)
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x15", "x3");
     emitter.instruction("cbnz x15, __rt_obj_store_prop_type_error");            // `true` is not a `false`
     emitter.label("__rt_obj_store_prop_accepted");
     // -- PHP widens an accepted int into a `float`/`?float` slot; retag the owned box --
@@ -94,12 +94,12 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("cbz x12, __rt_obj_store_prop_no_widen");               // most slots keep the parsed type
     emitter.instruction("cmp x11, #0");                                         // is the boxed value an int?
     emitter.instruction("b.ne __rt_obj_store_prop_no_widen");                   // only an int widens
-    emitter.instruction("ldr x9, [x3, #8]");                                    // integer payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x3");
     emitter.instruction("scvtf d0, x9");                                        // convert to the PHP float value
     emitter.instruction("fmov x9, d0");                                         // move the double bits into a GPR
-    emitter.instruction("str x9, [x3, #8]");                                    // store the widened payload
+    elephc_memoir::layout::emit_store_mixed_low(emitter, "x9", "x3");
     emitter.instruction("mov x9, #2");                                          // runtime tag 2 = float
-    emitter.instruction("str x9, [x3]");                                        // retag the owned box as a float
+    elephc_memoir::layout::emit_store_mixed_tag(emitter, "x9", "x3");
     emitter.label("__rt_obj_store_prop_no_widen");
     property_descriptor::emit_load_serialized_field(
         emitter,
@@ -169,10 +169,10 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.label("__rt_obj_store_prop_tagged");
     // Only an int or null reaches this arm: the declared-type check above already raised the
     // TypeError for a string, float, bool or array, so a non-int tag here is the canonical null.
-    emitter.instruction("ldr x9, [x3]");                                        // boxed value tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x3");
     emitter.instruction(&format!("cmp x9, #{}", TAGGED_SCALAR_TAG_INT));        // is the boxed value an int?
     emitter.instruction("b.ne __rt_obj_store_prop_tagged_null");                // null or a mismatched type: store the canonical tagged null pair
-    emitter.instruction("ldr x9, [x3, #8]");                                    // unbox the integer payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x3");
     emitter.instruction("str x9, [x8]");                                        // payload word of the tagged slot
     emitter.instruction(&format!("mov x9, #{}", TAGGED_SCALAR_TAG_INT));        // runtime tag of a non-null tagged int
     emitter.instruction("str x9, [x8, #8]");                                    // tag word of the tagged slot
@@ -189,7 +189,7 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("sub sp, sp, #32");                                     // reserve slot, box, and return-address spills
     emitter.instruction("stp x8, x30, [sp, #16]");                              // save the slot address and return address
     emitter.instruction("str x3, [sp, #8]");                                    // preserve the parsed box across the conversion
-    emitter.instruction("ldr x0, [x3, #8]");                                    // parsed hash pointer (box low word)
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x3");
     emitter.instruction("bl __rt_hash_to_indexed_array");                       // materialize a native indexed array
     emitter.instruction("ldr x3, [sp, #8]");                                    // recover the parsed box after the conversion
     emitter.instruction("ldp x8, x30, [sp, #16]");                              // restore the slot address and return address
@@ -199,9 +199,9 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x3");                                          // hand the parsed box to the parse-owner release
     emitter.instruction("b __rt_decref_mixed");                                 // retire the source hash box now the slot owns the new array
     emitter.label("__rt_obj_store_prop_str");
-    emitter.instruction("ldr x9, [x3, #8]");                                    // string pointer from the box
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x3");
     emitter.instruction("str x9, [x8]");                                        // store the string pointer
-    emitter.instruction("ldr x9, [x3, #16]");                                   // string length from the box
+    elephc_memoir::layout::emit_load_mixed_high(emitter, "x9", "x3");
     emitter.instruction("str x9, [x8, #8]");                                    // store the string length
     emitter.instruction("mov x0, x3");                                          // hand the parsed box to the post-store finisher
     emitter.instruction("b __rt_unser_finish_stored_prop");                     // tail-call the finisher so the decoder return address stays intact
@@ -254,7 +254,7 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
         HydrationField::Suffix,
     );
     emitter.instruction("ldr x1, [x3, #8]");                                    // rejected value payload (object class resolution)
-    emitter.instruction("ldr x0, [x3]");                                        // rejected value runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x0", "x3");
     crate::codegen_support::abi::emit_symbol_address(emitter, "x2", "_unser_property_assign_prefix");
     emitter.instruction("mov x7, x3");                                          // hand the rejected value box to the helper for release
     emitter.instruction(&format!("mov x3, #{}", UNSER_PROPERTY_ASSIGN_PREFIX.len())); // "Cannot assign " byte length
