@@ -395,3 +395,104 @@ foreach ($n as $k => $v) { echo $k, "\n"; }
     );
     assert_eq!(out, "b(c()),a()\nb\na\n");
 }
+
+/// Every synthesized member call (Iterator and IteratorAggregate loops, ArrayAccess, __toString,
+/// __invoke, magic property access, Countable, JsonSerializable) reads the receiver class of the
+/// PROPERTY it is applied to, inside a class that implements the same interface itself. The
+/// span-keyed receiver refinement once re-typed such a receiver to the enclosing class.
+#[test]
+fn test_synthesized_member_calls_keep_the_property_receiver_class_inside_the_same_interface() {
+    let out = compile_and_run(
+        r#"<?php
+class InIter implements Iterator {
+    private int $i = 0;
+    public function current(): mixed { return "in" . $this->i; }
+    public function key(): mixed { return "k" . $this->i; }
+    public function next(): void { $this->i++; }
+    public function rewind(): void { $this->i = 0; }
+    public function valid(): bool { return $this->i < 2; }
+}
+class OutIter implements Iterator {
+    private int $i = 0;
+    public function __construct(private InIter $inner) {}
+    public function current(): mixed { return "OUT"; }
+    public function key(): mixed { return "OK"; }
+    public function next(): void { $this->i++; }
+    public function rewind(): void { $this->i = 0; }
+    public function valid(): bool { return $this->i < 1; }
+    public function run(): string { $o = []; foreach ($this->inner as $k => $v) { $o[] = "$k=$v"; } return implode(",", $o); }
+}
+echo (new OutIter(new InIter))->run(), "\n";
+class InArr implements ArrayAccess {
+    private array $d = ['a' => 'inner-a'];
+    public function offsetExists(mixed $o): bool { return isset($this->d[$o]); }
+    public function offsetGet(mixed $o): mixed { return $this->d[$o] ?? 'inner-none'; }
+    public function offsetSet(mixed $o, mixed $v): void { $this->d[$o] = $v; }
+    public function offsetUnset(mixed $o): void { unset($this->d[$o]); }
+}
+class OutArr implements ArrayAccess {
+    public function __construct(private InArr $inner) {}
+    public function offsetExists(mixed $o): bool { return false; }
+    public function offsetGet(mixed $o): mixed { return 'OUTER'; }
+    public function offsetSet(mixed $o, mixed $v): void { }
+    public function offsetUnset(mixed $o): void { }
+    public function run(): string {
+        $this->inner['b'] = 'set';
+        unset($this->inner['zz']);
+        return $this->inner['a'] . "|" . $this->inner['b'] . "|" . (isset($this->inner['a']) ? "isset" : "no") . "|" . ($this->inner['q'] ?? 'dflt');
+    }
+}
+echo (new OutArr(new InArr))->run(), "\n";
+class InStr { public function __toString(): string { return "inner-str"; } }
+class OutStr {
+    public function __construct(private InStr $inner) {}
+    public function __toString(): string { return "OUTER"; }
+    public function run(): string { return $this->inner . "|" . "x{$this->inner}y" . "|" . strval($this->inner) . "|" . (string) $this->inner; }
+}
+echo (new OutStr(new InStr))->run(), "\n";
+class InInv { public function __invoke($a = 1) { return "inner-inv$a"; } }
+class OutInv {
+    public function __construct(private InInv $inner) {}
+    public function __invoke($a = 1) { return "OUTER"; }
+    public function run(): string { return ($this->inner)(7) . "|" . call_user_func($this->inner, 8); }
+}
+echo (new OutInv(new InInv))->run(), "\n";
+class InMagic { private array $d = []; public function __get($n) { return "inner-get-$n"; } public function __set($n, $v) { $this->d[$n] = $v; echo "inner-set-$n;"; } public function __isset($n) { return true; } public function __unset($n) { echo "inner-unset-$n;"; } }
+class OutMagic {
+    public function __construct(private InMagic $inner) {}
+    public function __get($n) { return "OUTER-get"; }
+    public function __set($n, $v) { echo "OUTER-set;"; }
+    public function __isset($n) { return false; }
+    public function __unset($n) { echo "OUTER-unset;"; }
+    public function run(): string { $this->inner->p = 1; unset($this->inner->q); return $this->inner->p . "|" . (isset($this->inner->z) ? "isset" : "no"); }
+}
+echo (new OutMagic(new InMagic))->run(), "\n";
+class InCnt implements Countable { public function count(): int { return 3; } }
+class OutCnt implements Countable {
+    public function __construct(private InCnt $inner) {}
+    public function count(): int { return 99; }
+    public function run(): string { return count($this->inner) . "|" . $this->inner->count(); }
+}
+echo (new OutCnt(new InCnt))->run(), "\n";
+class InAgg implements IteratorAggregate { public function getIterator(): Iterator { return new ArrayIterator(['x' => 1, 'y' => 2]); } }
+class OutAgg implements IteratorAggregate {
+    public function __construct(private InAgg $inner) {}
+    public function getIterator(): Iterator { return new ArrayIterator(['OUT' => 0]); }
+    public function run(): string { $o = []; foreach ($this->inner as $k => $v) { $o[] = "$k$v"; } return implode(",", $o) . "|" . implode(",", iterator_to_array($this->inner)) . "|" . iterator_count($this->inner); }
+}
+echo (new OutAgg(new InAgg))->run(), "\n";
+class InJson implements JsonSerializable, Stringable { public function jsonSerialize(): mixed { return ['in' => 1]; } public function __toString(): string { return "in-s"; } }
+class OutJson implements JsonSerializable, Stringable {
+    public function __construct(private InJson $inner) {}
+    public function jsonSerialize(): mixed { return ['OUT' => 1]; }
+    public function __toString(): string { return "OUT-s"; }
+    public function run(): string { return json_encode($this->inner) . "|" . json_encode([$this->inner]) . "|" . $this->inner; }
+}
+echo (new OutJson(new InJson))->run(), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "k0=in0,k1=in1\ninner-a|set|isset|dflt\ninner-str|xinner-stry|inner-str|inner-str\ninner-inv7|inner-inv8\ninner-set-p;inner-unset-q;inner-get-p|isset\n3|3\nx1,y2|1,2|2\n{\"in\":1}|[{\"in\":1}]|in-s\n"
+    );
+}
