@@ -600,6 +600,12 @@ pub(super) fn check_types_impl(
     lap("declarations", &mut mark);
     checker.scan_widened_ref_params(program, &flattened_classes);
     lap("widened_ref_scan", &mut mark);
+    {
+        let usage = crate::prelude_prune::usage::collect_shared(program);
+        checker.program_names_array_iterators = ["arrayobject", "arrayiterator"]
+            .iter()
+            .any(|name| usage.classes.iter().any(|used| used.trim_start_matches('\\').eq_ignore_ascii_case(name)));
+    }
 
     // Exception summaries need valid inheritance, and still precede all callable bodies.
     // Schema errors retain conservative exception flow rather than analyzing invalid cycles.

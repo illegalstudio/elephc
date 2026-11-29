@@ -693,6 +693,69 @@ f5:Leaf
     );
 }
 
+/// A by-reference walk of a variable whose static type does not say whether it holds an array or
+/// an object (`mixed`, `iterable`, `array|ArrayObject`, a dynamic `new $class`) dispatches on the
+/// value at run time: arrays and plain objects keep their ordinary by-reference walk, an
+/// `ArrayObject` / `ArrayIterator` (and what an aggregate hands out as one) is walked over its
+/// storage, anything else throws php's Error or generator Exception. Expected output is
+/// `php -n` 8.5's.
+#[test]
+fn test_foreach_by_reference_over_a_mixed_variable_dispatches_on_the_value() {
+    let out = compile_and_run(
+        r#"<?php
+class Plain extends ArrayIterator {}
+class Over extends ArrayIterator { public function current(): mixed { return parent::current(); } }
+class Bag implements IteratorAggregate {
+    public function __construct(private array $items) {}
+    public function getIterator(): Iterator { return new ArrayIterator($this->items); }
+}
+class Props { public $a = 1; public $b = 2; }
+function bump(mixed $src): string {
+    try {
+        foreach ($src as $k => &$v) { $v = $v + 10; }
+        unset($v);
+    } catch (Throwable $e) {
+        return get_class($e) . ": " . $e->getMessage();
+    }
+    if ($src instanceof ArrayObject || $src instanceof ArrayIterator) { return "walked " . json_encode($src->getArrayCopy()); }
+    if (is_array($src)) { return "array " . json_encode($src); }
+    if ($src instanceof Props) { return "props " . json_encode(get_object_vars($src)); }
+    return "done " . get_class($src);
+}
+$list = [1, 2];
+echo bump($list), "|", json_encode($list), "\n";
+echo bump(['x' => 1]), "\n";
+echo bump(new ArrayObject([1, 2])), "\n";
+echo bump(new ArrayIterator(['a' => 1])), "\n";
+echo bump(new Plain([5])), "\n";
+echo bump(new Over([5])), "\n";
+echo bump(new Bag([7])), "\n";
+echo bump((function () { yield 1; })()), "\n";
+function bumpVar(array|ArrayObject $src) { foreach ($src as &$v) { $v = $v * 2; } unset($v); return $src instanceof ArrayObject ? json_encode($src->getArrayCopy()) : json_encode($src); }
+echo bumpVar([1, 2]), bumpVar(new ArrayObject([3, 4])), "\n";
+$dyn = 'ArrayObject';
+$o = new $dyn([1, 2, 3]);
+foreach ($o as $k => &$ref) { $ref = $ref + $k; }
+unset($ref);
+echo json_encode($o->getArrayCopy()), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"array [11,12]|[1,2]
+array {"x":11}
+walked [11,12]
+walked {"a":11}
+walked [15]
+Error: An iterator cannot be used with foreach by reference
+done Bag
+Exception: You can only iterate a generator by-reference if it declared that it yields by-reference
+[2,4][6,8]
+[1,3,5]
+"#
+    );
+}
+
 /// Every synthesized member call (Iterator and IteratorAggregate loops, ArrayAccess, __toString,
 /// __invoke, magic property access, Countable, JsonSerializable) reads the receiver class of the
 /// PROPERTY it is applied to, inside a class that implements the same interface itself. The

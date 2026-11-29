@@ -885,6 +885,13 @@ pub(crate) struct Checker {
     /// By-reference `foreach` walks of a Traversable, checked and lowered as the run-time throw php
     /// raises when such a loop starts (`stdclass_by_ref_walk::iterator_rewrite`).
     pub iterator_by_ref_foreach_sites: HashMap<Span, (u8, Vec<String>)>,
+    /// The by-reference loops over a mixed variable that the rewrite keeps for non-iterator
+    /// values (arrays, plain objects): checked as they are, never rewritten again.
+    pub iterator_by_ref_inner_spans: HashSet<Span>,
+    /// Whether the program (vendor code included) names `ArrayObject` or `ArrayIterator`: only
+    /// then can a variable of unknown type hold one, and a by-reference loop over such a variable
+    /// is worth the run-time dispatch of `stdclass_by_ref_walk`.
+    pub program_names_array_iterators: bool,
     /// Names some `define()` call creates, as the call spells them without a leading `\`.
     ///
     /// Whether such a constant exists is a RUNTIME fact -- the call may sit in a branch, a

@@ -607,6 +607,28 @@ impl Checker {
                     self.by_ref_capture_boxed_locals.remove(value_var);
                 }
                 let arr_ty = arr_ty?;
+                // A by-reference walk of a variable that may hold an iterator object: dispatch on
+                // the value at run time (array / ArrayObject / ArrayIterator / anything else).
+                // Only worth the code when the program has the SPL classes the walk can reach.
+                if *value_by_ref
+                    && matches!(array.kind, ExprKind::Variable(_))
+                    && !self.iterator_by_ref_inner_spans.contains(&stmt.span)
+                    && match &arr_ty {
+                        PhpType::Mixed | PhpType::Iterable => true,
+                        PhpType::Union(members) => members
+                            .iter()
+                            .any(|member| matches!(member, PhpType::Object(_) | PhpType::Mixed)),
+                        _ => false,
+                    }
+                    && self.program_names_array_iterators
+                    && (self.classes.contains_key("ArrayObject")
+                        || self.classes.contains_key("ArrayIterator"))
+                {
+                    let walk = self.by_ref_iterator_walk(
+                        array, key_var.as_deref(), value_var, body, stmt.span, true,
+                    );
+                    return self.check_stmt(&walk, env);
+                }
                 let warning_site = (self.current_loop_storage_scope.clone(), stmt.span);
                 self.foreach_warnings.remove(&warning_site);
                 self.record_foreach_entry_exception_flow(stmt, &arr_ty, env);
@@ -698,47 +720,9 @@ impl Checker {
                             || is_traversable_marker
                             || self.object_type_implements_iterable(class_name))
                     {
-                        let mut classes = 0u8;
-                        // The hidden accessors the walk reads hand the storage out BY REFERENCE; a
-                        // builtin class's bodies are not checked, so the property promotion a
-                        // `function &f() { return $this->prop; }` records is made here.
-                        if self.classes.contains_key("ArrayObject") {
-                            classes |= crate::stdclass_by_ref_walk::SITE_ARRAY_OBJECT;
-                            self.reference_property_promotions
-                                .insert(("ArrayObject".to_string(), "storage".to_string()));
-                        }
-                        if self.classes.contains_key("ArrayIterator") {
-                            classes |= crate::stdclass_by_ref_walk::SITE_ARRAY_ITERATOR;
-                            self.reference_property_promotions
-                                .insert(("ArrayIterator".to_string(), "values".to_string()));
-                        }
-                        let mut overloaded: Vec<String> = Vec::new();
-                        if classes & crate::stdclass_by_ref_walk::SITE_ARRAY_ITERATOR != 0 {
-                            for (name, info) in &self.classes {
-                                if name != "ArrayIterator"
-                                    && self.is_subclass_of(name, "ArrayIterator")
-                                    && !info.is_internal
-                                    && ["rewind", "valid", "key", "current", "next"].iter().any(|method| {
-                                        info.method_decls
-                                            .iter()
-                                            .any(|declared| declared.span.is_from_source() && declared.name.eq_ignore_ascii_case(method))
-                                    })
-                                {
-                                    overloaded.push(name.clone());
-                                }
-                            }
-                            overloaded.sort();
-                        }
-                        let walk = crate::stdclass_by_ref_walk::iterator_rewrite(
-                            array,
-                            key_var.as_deref(),
-                            value_var,
-                            body,
-                            stmt.span,
-                            classes,
-                            &overloaded,
+                        let walk = self.by_ref_iterator_walk(
+                            array, key_var.as_deref(), value_var, body, stmt.span, false,
                         );
-                        self.iterator_by_ref_foreach_sites.insert(stmt.span, (classes, overloaded));
                         return self.check_stmt(&walk, env);
                     }
                     // An instantiation inferred THIS round is not in the class table yet; the
@@ -1668,6 +1652,57 @@ impl Checker {
     }
 
     /// Checks the condition, body, and update in PHP execution order.
+    /// Builds (and records for the lowering) the run-time walk of a by-reference `foreach` over a
+    /// Traversable, see `stdclass_by_ref_walk::iterator_rewrite`. `mixed_source` is a variable
+    /// whose static type does not say whether it holds an array or an object: the loop then
+    /// dispatches on the value, arrays keeping their ordinary by-reference walk.
+    fn by_ref_iterator_walk(
+        &mut self, array: &Expr, key_var: Option<&str>, value_var: &str, body: &[Stmt],
+        span: crate::span::Span, mixed_source: bool,
+    ) -> Stmt {
+        let mut classes = 0u8;
+        // The hidden accessors the walk reads hand the storage out BY REFERENCE; a builtin
+        // class's bodies are not checked, so the property promotion a
+        // `function &f() { return $this->prop; }` records is made here.
+        if self.classes.contains_key("ArrayObject") {
+            classes |= crate::stdclass_by_ref_walk::SITE_ARRAY_OBJECT;
+            self.reference_property_promotions
+                .insert(("ArrayObject".to_string(), "storage".to_string()));
+        }
+        if self.classes.contains_key("ArrayIterator") {
+            classes |= crate::stdclass_by_ref_walk::SITE_ARRAY_ITERATOR;
+            self.reference_property_promotions
+                .insert(("ArrayIterator".to_string(), "values".to_string()));
+        }
+        let mut overloaded: Vec<String> = Vec::new();
+        if classes & crate::stdclass_by_ref_walk::SITE_ARRAY_ITERATOR != 0 {
+            for (name, info) in &self.classes {
+                if name != "ArrayIterator"
+                    && self.is_subclass_of(name, "ArrayIterator")
+                    && !info.is_internal
+                    && ["rewind", "valid", "key", "current", "next"].iter().any(|method| {
+                        info.method_decls.iter().any(|declared| {
+                            declared.span.is_from_source() && declared.name.eq_ignore_ascii_case(method)
+                        })
+                    })
+                {
+                    overloaded.push(name.clone());
+                }
+            }
+            overloaded.sort();
+        }
+        if mixed_source {
+            classes |= crate::stdclass_by_ref_walk::SITE_MIXED_SOURCE;
+            self.iterator_by_ref_inner_spans
+                .insert(crate::stdclass_by_ref_walk::mixed_source_inner_span(span));
+        }
+        let walk = crate::stdclass_by_ref_walk::iterator_rewrite(
+            array, key_var, value_var, body, span, classes, &overloaded,
+        );
+        self.iterator_by_ref_foreach_sites.insert(span, (classes, overloaded));
+        walk
+    }
+
     /// Records that a loop writes another class into an object local: the lowering retypes the
     /// local at loop entry from this contract, so the header (and a folded `instanceof`) never
     /// claims the class it held on entry, and the exit reads the wider one.

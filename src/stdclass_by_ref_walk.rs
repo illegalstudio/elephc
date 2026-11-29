@@ -76,6 +76,14 @@ pub(crate) fn set_iterator_sites(
 /// records which of them the program declares, and the lowering rebuilds the same rewrite.
 pub(crate) const SITE_ARRAY_OBJECT: u8 = 1;
 pub(crate) const SITE_ARRAY_ITERATOR: u8 = 2;
+/// The source is a variable of unknown static type: arrays and plain objects keep the ordinary
+/// by-reference walk, which is the loop kept under `mixed_source_inner_span`.
+pub(crate) const SITE_MIXED_SOURCE: u8 = 4;
+
+/// The span of the ordinary by-reference loop a mixed source falls back to.
+pub(crate) fn mixed_source_inner_span(span: Span) -> Span {
+    Span { col: span.col.wrapping_add(40_009), ..span }
+}
 
 /// The checker's rewrite of the by-reference `foreach` at `span`: the `SITE_*` classes the walk
 /// dispatches on and the `ArrayIterator` subclasses that overload an iteration method (php
@@ -232,7 +240,29 @@ pub(crate) fn iterator_rewrite(
         ));
     }
     statements.push(s_else_if(arms, Some(fallback)));
-    Stmt::new(StmtKind::Synthetic(statements), span)
+    let iterator_walk = Stmt::new(StmtKind::Synthetic(statements), span);
+    if classes & SITE_MIXED_SOURCE == 0 {
+        return iterator_walk;
+    }
+    let ordinary = Stmt::new(
+        StmtKind::Foreach {
+            array: array.clone(),
+            key_var: key_var.map(str::to_string),
+            value_var: value_var.to_string(),
+            value_by_ref: true,
+            body: body.to_vec(),
+        },
+        mixed_source_inner_span(span),
+    );
+    Stmt::new(
+        StmtKind::Synthetic(vec![s_if(
+            e_instance_of(array.clone(), "Traversable"),
+            vec![iterator_walk],
+            vec![],
+            Some(vec![ordinary]),
+        )]),
+        span,
+    )
 }
 
 /// Whether the checker rewrote the `foreach` at `span`.
