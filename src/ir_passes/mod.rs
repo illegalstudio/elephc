@@ -106,7 +106,7 @@ mod pure_mbstring_calls;
 mod regalloc;
 pub(crate) mod rematerialize;
 mod rewrite;
-mod temp_slot_coalesce;
+pub(crate) mod temp_slot_coalesce;
 mod tail_call;
 
 #[cfg(test)]

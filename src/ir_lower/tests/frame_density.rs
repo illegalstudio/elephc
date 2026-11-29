@@ -219,6 +219,60 @@ fn throw_sites(sites: usize) -> String {
     body
 }
 
+/// Work units the slot-sharing finalizer spends compiling `source` (all functions of the module).
+fn coalesce_work(source: &str) -> u64 {
+    let mut module = super::lower_source_at_for_target(
+        source,
+        std::path::Path::new("main.php"),
+        std::path::Path::new("."),
+        crate::codegen::platform::Target::parse("macos-aarch64").unwrap(),
+    );
+    crate::ir_passes::temp_slot_coalesce::COALESCE_WORK.with(|work| work.set(0));
+    crate::ir_passes::optimize_module(&mut module);
+    crate::ir_passes::temp_slot_coalesce::COALESCE_WORK.with(|work| work.get())
+}
+
+/// The finalizer runs over every function of a framework build, so its work must grow linearly
+/// with the temporaries: the work of 100 and of 1000 disjoint throw sites, each net of the
+/// fixed cost of the runtime functions, stays in a ratio of 10 (a quadratic pass gives 100).
+#[test]
+fn slot_sharing_work_grows_linearly_with_the_throw_sites() {
+    let base = coalesce_work(&throw_sites(1));
+    let hundred = coalesce_work(&throw_sites(100)) - base;
+    let thousand = coalesce_work(&throw_sites(1000)) - base;
+    assert!(hundred > 0, "the pass did no work for 100 sites");
+    let ratio = thousand as f64 / hundred as f64;
+    assert!(
+        (8.0..=12.0).contains(&ratio),
+        "work for 1000 sites is {ratio:.1}x the work for 100, not ~10x"
+    );
+}
+
+/// Source of a function whose `count` call results are all live at once (each is a rooted
+/// operand of the one outer call), the shape of a dumped container.
+fn overlapping_temporaries(count: usize) -> String {
+    let arguments: Vec<String> = (0..count).map(|index| format!("id(\"v{index}\" . $argc)")).collect();
+    format!(
+        "<?php\nfunction id(string $s): string {{ return $s; }}\nfunction sink(string ...$all): int {{ return count($all); }}\nfunction wide(): int {{ return sink({}); }}\necho wide();\n",
+        arguments.join(", ")
+    )
+}
+
+/// The same bound for temporaries that are live together: colouring many overlapping lifetimes
+/// must not scan the active ones per temporary.
+#[test]
+fn slot_sharing_work_grows_linearly_with_overlapping_temporaries() {
+    let base = coalesce_work(&overlapping_temporaries(1));
+    let small = coalesce_work(&overlapping_temporaries(100)) - base;
+    let large = coalesce_work(&overlapping_temporaries(1000)) - base;
+    assert!(small > 0, "the pass did no work for 100 overlapping temporaries");
+    let ratio = large as f64 / small as f64;
+    assert!(
+        (8.0..=12.0).contains(&ratio),
+        "work for 1000 overlapping temporaries is {ratio:.1}x the work for 100, not ~10x"
+    );
+}
+
 /// Hidden call-operand temporaries of disjoint throw sites share frame slots, so the frame (and the
 /// epilogue cleanup walked on every call) holds the most one site needs, not the sum of all sites.
 #[test]
