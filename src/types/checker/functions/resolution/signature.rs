@@ -109,15 +109,78 @@ impl Checker {
         // against a widening that oscillates.
         const MAX_RECURSIVE_WIDENING_ROUNDS: usize = 8;
         let mut param_types = param_types;
+        let outer_param_types = std::mem::take(&mut self.resolving_param_types);
         for _ in 0..MAX_RECURSIVE_WIDENING_ROUNDS {
             self.recursive_param_widenings.remove(name);
+            self.resolving_param_types = param_types.clone();
             let result = self.resolve_function_signature_cells(name, decl, param_types.clone());
             match self.recursive_param_widenings.remove(name) {
                 Some(widened) if widened != param_types => param_types = widened,
-                _ => return result,
+                _ => {
+                    self.resolving_param_types = outer_param_types;
+                    return result;
+                }
             }
         }
-        self.resolve_function_signature_cells(name, decl, param_types)
+        self.resolving_param_types = param_types.clone();
+        let result = self.resolve_function_signature_cells(name, decl, param_types);
+        self.resolving_param_types = outer_param_types;
+        result
+    }
+
+    /// An untyped by-value parameter the call sites specialized to one type (`Suit`, `int`) and
+    /// the body then assigns a value of another representation (`$d = $d->value`) cannot keep the
+    /// specialized storage: php lets any value arrive and any value be stored. Asks the rounds
+    /// loop above to walk the body again with the parameter `mixed`, the way a recursive call that
+    /// passes another type does. Returns whether it asked.
+    ///
+    /// Without it the slot stayed typed `Suit`, the stored string was converted back to it (a
+    /// backend error) or read through the wrong representation (`Return value must be of type
+    /// Suit, string returned`).
+    pub(crate) fn widen_untyped_param_for_store(
+        &mut self,
+        name: &str,
+        stored: &PhpType,
+        env: &TypeEnv,
+    ) -> bool {
+        let Some(function) = self.current_function.clone() else {
+            return false;
+        };
+        let Some(decl) = self.fn_decls.get(&function) else {
+            return false;
+        };
+        let Some(index) = decl.params.iter().position(|param| param == name) else {
+            return false;
+        };
+        if decl.param_types.get(index).is_some_and(Option::is_some)
+            || decl.ref_params.get(index).copied().unwrap_or(false)
+            || self.resolving_param_types.get(index).map(|(param, _)| param.as_str()) != Some(name)
+        {
+            return false;
+        }
+        let param_ty = self.resolving_param_types[index].1.clone();
+        // The flow view may be narrower than the storage (a guard): the storage is the parameter's.
+        let existing = self
+            .narrowed_local_origins
+            .get(name)
+            .map(|entry| entry.origin.clone())
+            .or_else(|| env.get(name).cloned())
+            .unwrap_or_else(|| param_ty.clone());
+        let cell = existing.codegen_repr();
+        // Scalars and arrays re-type their slot on a store of another kind (the retype sites
+        // lowering rebinds); an object slot has no such path.
+        if !matches!(cell, PhpType::Object(_)) || matches!(stored, PhpType::Never | PhpType::Void) {
+            return false;
+        }
+        let representable = stored.codegen_repr() == cell
+            || (cell == PhpType::Float && *stored == PhpType::Int);
+        if representable {
+            return false;
+        }
+        let mut widened = self.resolving_param_types.clone();
+        widened[index].1 = PhpType::Mixed;
+        self.recursive_param_widenings.insert(function, widened);
+        true
     }
 
     /// One body check of `resolve_function_signature`, walked again while a store into a shared

@@ -1789,6 +1789,7 @@ fn merge_local_assignment_type(
     // runs it. Re-asserting `mixed` is not a widening -- the cell already is one.
     // A `static $uid = null;` cache is the fourth: ramsey/uuid's `SystemDceSecurityProvider`
     // stores the system uid string, then `$uid = new IntegerObject($uid)`, into the same cell.
+    checker.widen_untyped_param_for_store(name, ty, env);
     if checker.mixed_storage_locals.contains(name)
         || checker.mixed_static_locals.contains(name)
         || checker.ref_param_is_widened(&checker.current_loop_storage_scope, name)

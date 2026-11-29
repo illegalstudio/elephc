@@ -634,6 +634,9 @@ pub(crate) struct Checker {
     pub(crate) effect_assignment_types: HashMap<Span, PhpType>,
     /// Nesting depth of `infer_type_with_assignment_effects`.
     pub(crate) effect_pass_depth: u32,
+    /// The parameter types the function body being resolved is walked with, for
+    /// `Checker::widen_untyped_param_for_store`.
+    pub(crate) resolving_param_types: Vec<(String, PhpType)>,
     /// Whether the statements being checked belong to the top-level (global) scope rather than a
     /// function, method, or closure body. `with_local_storage_context` clears it for every local
     /// scope, so `null_probe` only records deferred roots for the scope whose environment

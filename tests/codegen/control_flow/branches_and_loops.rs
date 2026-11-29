@@ -886,3 +886,28 @@ echo name(Suit::H), name('x'), "\n";
     );
     assert_eq!(out, "hx\n");
 }
+
+/// An untyped parameter every call passes one class to, which the body then overwrites with a
+/// value of another representation, keeps php's untyped storage: the call-site specialization
+/// used to type the slot with the class and the stored string failed `Return value must be of
+/// type Suit, string returned` (or a backend conversion error). php -n prints the expected text.
+#[test]
+fn test_untyped_parameter_specialized_to_one_class_takes_another_type_in_the_body() {
+    let out = compile_and_run(
+        r#"<?php
+enum Suit: string { case H = 'h'; }
+class O { public string $value = 'v'; }
+function a($d = null) { if ($d instanceof BackedEnum) { $d = $d->value; } return $d; }
+echo a(Suit::H), "\n";
+function b($d) { if ($d instanceof O) { $d = 'str'; } return $d; }
+echo b(new O), "\n";
+function c($d) { if (is_object($d)) { $d = $d->value; } return $d; }
+echo c(new O), "\n";
+function inc($n) { $n = $n + 1; return $n; }
+echo inc(41), "\n";
+function fl($x) { $x = $x * 1.5; return $x; }
+echo fl(2), "\n";
+"#,
+    );
+    assert_eq!(out, "h\nstr\nv\n42\n3\n");
+}

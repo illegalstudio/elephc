@@ -172,6 +172,7 @@ impl Checker {
             flow_typed_property_accesses: HashMap::default(),
             effect_assignment_types: HashMap::default(),
             effect_pass_depth: 0,
+            resolving_param_types: Vec::new(),
             null_probe_scope_is_top_level: false,
             pending_null_probe_roots: Vec::new(),
             null_probe_depth: 0,
