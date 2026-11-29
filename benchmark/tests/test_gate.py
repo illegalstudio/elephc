@@ -96,6 +96,23 @@ class GateTests(unittest.TestCase):
             _, failing = gate.check_history(results([case("sum_loop", variant(1.5))]), path, 0.20)
             self.assertTrue(any("history" in failure for failure in failing))
 
+    def test_history_compares_the_fastest_wall_sample(self):
+        history = {
+            "suite": "native",
+            "series": [
+                {"cases": [case("sum_loop", {"median_ms": 3.0, "samples_ms": [3.0], "skipped": False})]}
+            ],
+        }
+        current = results([
+            case("sum_loop", {"median_ms": 5.0, "samples_ms": [9.0, 4.0, 5.0], "skipped": False})
+        ])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "native.json"
+            path.write_text(json.dumps(history))
+            rows, failures = gate.check_history(current, path, 1.0)
+        self.assertEqual(failures, [])
+        self.assertEqual(rows[0]["current"], 4.0)
+
     def test_history_ignores_php_and_c_baselines(self):
         history = {
             "suite": "native",
