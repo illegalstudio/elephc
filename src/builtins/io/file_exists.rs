@@ -6,6 +6,7 @@
 //!   `crate::builtins::registry`.
 //!
 //! Key details:
+//! - `path_args` makes a NUL byte in the path argument answer `false` (php's null-byte refusal for read-only queries), through the shared registry lowering.
 //! - No `check` hook is needed: `file_exists` is a pure-data builtin whose return
 //!   type (`Bool`) is fully determined by its declaration. The registry common path
 //!   infers the argument and enforces arity before falling back to `returns`.
@@ -16,4 +17,5 @@ builtin! {
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::FileExists,
     ),
+    path_args: crate::builtins::semantics::FALSE_ARG_0,
 }

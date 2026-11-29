@@ -51,8 +51,12 @@ macro_rules! eir_runtime_lowering {
 /// Registers a PHP builtin descriptor into the `inventory`-based registry.
 ///
 /// Production fields are `contract`, optional `check`, optional `lazy_check`,
-/// `semantics`, and optional source-dependent `requirements`, in that order.
-/// Surface metadata comes from `elephc-builtin-contract`.
+/// `semantics`, optional `path_args`, and optional source-dependent `requirements`, in that
+/// order. Surface metadata comes from `elephc-builtin-contract`.
+///
+/// `path_args` (optional `&'static [PathArgument]`, default empty) lists the string arguments
+/// that must not contain a NUL byte; the shared registry lowering guards them (see
+/// `crate::builtins::semantics::PathArgument`).
 ///
 /// `lazy_check` (optional `bool`, default `false`) skips the registry's standard pre-inference
 /// loop before calling the `check` hook. Use when the check hook must control argument
@@ -70,6 +74,7 @@ macro_rules! builtin {
         $(check: $check:expr,)?
         $(lazy_check: $lazy_check:expr,)?
         semantics: $semantics:expr,
+        $(path_args: $path_args:expr,)?
         $(requirements: $requirements:expr)?
         $(,)?) => {
         inventory::submit! {
@@ -77,6 +82,7 @@ macro_rules! builtin {
                 contract: $crate::builtins::spec::BuiltinContractRef::Shared(
                     elephc_builtin_contract::BuiltinId::from_canonical_name($name),
                 ),
+                path_arguments: builtin!(@opt_path_args $($path_args)?),
                 semantics: $crate::builtins::semantics::with_registry_requirement_resolver(
                     $crate::builtins::semantics::with_registry_checker_contract(
                         $semantics,
@@ -155,6 +161,7 @@ macro_rules! builtin {
                     ),
                     builtin!(@opt_requirements_fn $($requirements)?),
                 ),
+                path_arguments: &[],
             }
         }
     };
@@ -266,6 +273,10 @@ macro_rules! builtin {
     // Helper: optional source-dependent requirement resolver.
     (@opt_requirements_fn $val:expr) => { Some($val) };
     (@opt_requirements_fn) => { None };
+
+    // Helper: optional NUL-byte path arguments — present yields the slice, absent yields empty.
+    (@opt_path_args $val:expr) => { $val };
+    (@opt_path_args) => { &[] };
 
     // Helper: optional examples slice — present yields the value, absent yields empty slice.
     (@opt_examples $val:expr) => { $val };

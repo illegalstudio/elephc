@@ -34,6 +34,8 @@ mod stat_ext;
 mod paths;
 #[path = "io/modify.rs"]
 mod modify;
+#[path = "io/nul_byte_paths.rs"]
+mod nul_byte_paths;
 #[path = "io/streams_ext.rs"]
 mod streams_ext;
 #[path = "io/symlinks.rs"]
