@@ -65,6 +65,7 @@ pub fn emit_sort_int(emitter: &mut Emitter, reverse: bool) {
     let small_insert = format!("{label}_small_insert");
     let sorted_loop = format!("{label}_sorted_loop");
     let not_sorted = format!("{label}_not_sorted");
+    let allocation_ready = format!("{label}_allocation_ready");
 
     emitter.blank();
     emitter.comment(&format!("--- runtime: {label} ---"));
@@ -157,7 +158,9 @@ pub fn emit_sort_int(emitter: &mut Emitter, reverse: bool) {
     emitter.label(&start);
     emitter.instruction("lsl x0, x20, #3");                                     // request one 8-byte slot per source element
     emitter.bl_c("malloc");                                                     // allocate the merge scratch block
-    emitter.instruction("cbz x0, __rt_heap_allocation_failed");                 // report allocation failure through the shared fatal
+    emitter.instruction(&format!("cbnz x0, {allocation_ready}"));               // did the scratch allocation succeed?
+    emitter.instruction("b __rt_heap_allocation_failed");                       // report allocation failure through the shared fatal
+    emitter.label(&allocation_ready);
     emitter.instruction("mov x21, x0");                                         // x21 = scratch block base (freed before return)
     emitter.instruction("mov x22, x19");                                        // src starts at the array payload
     emitter.instruction("mov x23, x21");                                        // dst starts at the scratch block
@@ -288,6 +291,7 @@ fn emit_sort_int_linux_x86_64(emitter: &mut Emitter, reverse: bool) {
     let small_insert = format!("{label}_small_insert");
     let sorted_loop = format!("{label}_sorted_loop");
     let not_sorted = format!("{label}_not_sorted");
+    let allocation_ready = format!("{label}_allocation_ready");
 
     emitter.blank();
     emitter.comment(&format!("--- runtime: {label} ---"));
@@ -388,7 +392,9 @@ fn emit_sort_int_linux_x86_64(emitter: &mut Emitter, reverse: bool) {
     emitter.instruction("shl rdi, 3");                                          // scale the slot count to bytes
     emitter.bl_c("malloc");                                                     // allocate the merge scratch block
     emitter.instruction("test rax, rax");                                       // did the allocation succeed?
-    emitter.instruction("jz __rt_heap_allocation_failed");                      // report allocation failure through the shared fatal
+    emitter.instruction(&format!("jnz {allocation_ready}"));                    // continue once the scratch block is available
+    emitter.instruction("jmp __rt_heap_allocation_failed");                     // report allocation failure through the shared fatal
+    emitter.label(&allocation_ready);
     emitter.instruction("mov r14, rax");                                        // r14 = scratch block base (freed before return)
     emitter.instruction("mov r15, r12");                                        // src starts at the array payload
     emitter.instruction("mov rbx, rax");                                        // dst starts at the scratch block
@@ -514,6 +520,15 @@ mod tests {
             assert!(asm.contains("__rt_sort_int_outer"), "{name}");
             assert!(asm.contains("__rt_rsort_int_outer"), "{name}");
             assert!(asm.contains("__rt_heap_allocation_failed"), "{name}");
+            // Apple's assembler rejects a conditional branch to an external symbol, so the
+            // allocation-failure path must go through a local trampoline.
+            assert!(
+                !asm.contains("cbz x0, __rt_heap_allocation_failed")
+                    && !asm.contains("jz __rt_heap_allocation_failed"),
+                "{name}: conditional branch to the external allocation fatal: {asm}"
+            );
+            assert!(asm.contains("__rt_sort_int_allocation_ready"), "{name}");
+            assert!(asm.contains("__rt_rsort_int_allocation_ready"), "{name}");
         }
     }
 }
