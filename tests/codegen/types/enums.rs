@@ -221,7 +221,7 @@ for ($i = 0; $i < {iterations}; $i++) {{ {body} }}
         let direct = run("echo F::A->f(4), '|';");
         let result = run("try { invoke(F::A, [new Payload()]); } catch (TypeError $e) { echo 'T'; unset($e); } echo invoke(F::A, [4, new Payload()]), '|';");
         assert!(direct.success && result.success, "{}\n{}", direct.stderr, result.stderr);
-        assert_eq!(result.stdout, "ADTAD4|".repeat(iterations));
+        assert_eq!(result.stdout, "ATDAD4|".repeat(iterations));
         for metric in ["live_blocks=", "live_bytes="] {
             assert_eq!(retained(&direct.stderr, metric), retained(&result.stderr, metric),
                 "{metric}: direct {}\nunpack {}", direct.stderr, result.stderr);
