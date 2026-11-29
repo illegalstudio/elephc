@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import statistics
 import sys
 from pathlib import Path
 
@@ -50,6 +51,10 @@ def wall(variant: dict | None) -> float | None:
     if not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
         return None
     return float(value)
+
+
+# Number of recent recorded points whose median forms the history baseline.
+HISTORY_WINDOW = 5
 
 
 def ratio(left: float, right: float) -> float:
@@ -99,7 +104,13 @@ def check_php_c(results: dict, suite: str, php_tolerance: float, c_tolerance: fl
 
 
 def check_history(results: dict, history_path: Path, tolerance: float) -> tuple[list[dict], list[str]]:
-    """Compare the new fastest wall samples with the latest history point for the same suite."""
+    """Compare the new fastest wall samples with the recent history for the same suite.
+
+    A single previous point is too noisy: shared-runner wall time for the same unchanged case
+    spans more than 3x across days. The baseline is the median of the last
+    ``HISTORY_WINDOW`` recorded points, which tracks a sustained regression without turning
+    one fast or slow day into a failure.
+    """
     failures: list[str] = []
     rows: list[dict] = []
     if not history_path.exists():
@@ -109,35 +120,41 @@ def check_history(results: dict, history_path: Path, tolerance: float) -> tuple[
     if not series:
         return rows, [f"history: {history_path} has no recorded points"]
     suite = history.get("suite")
-    latest = series[-1]
-    previous = {case.get("case"): case.get("variants", {}) for case in latest.get("cases", [])}
+    recent = series[-HISTORY_WINDOW:]
     cases = results.get("suites", {}).get(suite, {}).get("cases", [])
     if not cases:
         return rows, [f"history: results have no {suite} cases"]
     for case in cases:
         name = case.get("case", "?")
         variants = case.get("variants", {})
-        prior = previous.get(name)
-        if prior is None:
-            continue
         for label, value in variants.items():
-            if label not in prior:
-                continue
             # Only Elephc variants participate in the history gate: PHP and C baselines move
             # with the host image, and comparing them would turn their noise into a regression.
             if label != "elephc" and not label.startswith("elephc-") and suite != "hot-path":
                 continue
-            current_wall = wall(value)
-            prior_wall = wall(prior.get(label))
-            if current_wall is None or prior_wall is None:
+            prior_walls = []
+            for point in recent:
+                for prior_case in point.get("cases", []):
+                    if prior_case.get("case") == name:
+                        prior_wall = wall(prior_case.get("variants", {}).get(label))
+                        if prior_wall is not None:
+                            prior_walls.append(prior_wall)
+                        break
+            if not prior_walls:
                 continue
+            current_wall = wall(value)
+            if current_wall is None:
+                continue
+            prior_wall = statistics.median(prior_walls)
             current = ratio(current_wall, prior_wall)
             rows.append({"suite": suite, "case": name, "variant": label,
-                         "current": current_wall, "previous": prior_wall, "ratio": current})
+                         "current": current_wall, "previous": prior_wall, "ratio": current,
+                         "points": len(prior_walls)})
             if current > 1.0 + tolerance:
                 failures.append(
                     f"history/{suite}/{name}/{label}: {current_wall:.3f} ms vs "
-                    f"{prior_wall:.3f} ms ({current:.2f}x, tolerance {tolerance:.0%})"
+                    f"{prior_wall:.3f} ms median of the last {len(prior_walls)} points "
+                    f"({current:.2f}x, tolerance {tolerance:.0%})"
                 )
     return rows, failures
 

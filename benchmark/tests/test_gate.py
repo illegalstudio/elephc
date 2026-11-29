@@ -113,6 +113,27 @@ class GateTests(unittest.TestCase):
         self.assertEqual(failures, [])
         self.assertEqual(rows[0]["current"], 4.0)
 
+    def test_history_baseline_uses_a_recent_median(self):
+        series = [
+            {"cases": [case("sum_loop", variant(3.0))]},
+            {"cases": [case("sum_loop", variant(3.2))]},
+            {"cases": [case("sum_loop", variant(1.0))]},
+            {"cases": [case("sum_loop", variant(3.1))]},
+            {"cases": [case("sum_loop", variant(2.9))]},
+        ]
+        history = {"suite": "native", "series": series}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "native.json"
+            path.write_text(json.dumps(history))
+            _, passing = gate.check_history(
+                results([case("sum_loop", variant(3.5))]), path, 1.0
+            )
+            self.assertEqual(passing, [])
+            _, failing = gate.check_history(
+                results([case("sum_loop", variant(7.0))]), path, 1.0
+            )
+            self.assertTrue(any("median of the last 5 points" in failure for failure in failing))
+
     def test_history_ignores_php_and_c_baselines(self):
         history = {
             "suite": "native",
