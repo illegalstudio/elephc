@@ -212,3 +212,41 @@ fn test_require_as_binary_operand_parses_as_include_value() {
         other => panic!("Expected Assign, got {:?}", other),
     }
 }
+
+/// `require (expr) . 'x'` takes the whole expression as its operand, as php does: the
+/// parenthesised group is the left side of the concatenation, not the include's argument.
+#[test]
+fn test_require_with_a_parenthesised_prefix_takes_the_whole_expression() {
+    for keyword in ["include", "include_once", "require", "require_once"] {
+        let stmts = parse_source(&format!("<?php {keyword} ($d ?: 'x') . '/f.php';"));
+        assert_eq!(stmts.len(), 1, "{keyword}");
+        let StmtKind::Include { path, .. } = &stmts[0].kind else {
+            panic!("expected Include for {keyword}");
+        };
+        assert!(
+            matches!(&path.kind, ExprKind::BinaryOp { op: BinOp::Concat, .. }),
+            "{keyword}: {:?}",
+            path.kind
+        );
+    }
+    // The value form takes the same operand.
+    let stmts = parse_source("<?php $r = require ($d) . '/f.php';");
+    let StmtKind::Assign { value, .. } = &stmts[0].kind else {
+        panic!("expected Assign");
+    };
+    let ExprKind::IncludeValue { path, .. } = &value.kind else {
+        panic!("expected IncludeValue, got {:?}", value.kind);
+    };
+    assert!(matches!(&path.kind, ExprKind::BinaryOp { op: BinOp::Concat, .. }));
+}
+
+/// `include('f.php')` stays a parenthesised operand.
+#[test]
+fn test_include_with_parentheses_around_the_whole_path_still_parses() {
+    let stmts = parse_source("<?php include('file.php'); require_once ('a' . 'b');");
+    assert_eq!(stmts.len(), 2);
+    let StmtKind::Include { path, .. } = &stmts[0].kind else {
+        panic!("expected Include");
+    };
+    assert_path_string_literal(path, "file.php");
+}

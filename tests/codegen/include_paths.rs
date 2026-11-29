@@ -1169,3 +1169,20 @@ echo "after\n";
     );
     assert_eq!(out, "Error: ok\nfinally\nafter\n");
 }
+
+/// A parenthesised prefix of a require operand belongs to the operand, not to the construct:
+/// `require ($dir ?: __DIR__) . '/piece.php'` includes the concatenation, as php does.
+#[test]
+fn test_require_with_a_parenthesised_prefix_includes_the_whole_expression() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                "<?php $dir = ''; $r = require ($dir ?: __DIR__) . '/piece.php'; echo $r, \"\\n\"; include ($dir ?: __DIR__) . '/piece.php'; echo \"done\\n\";",
+            ),
+            ("piece.php", "<?php echo \"piece\\n\"; return 7;"),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "piece\n7\npiece\ndone\n");
+}
