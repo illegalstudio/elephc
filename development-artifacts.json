@@ -1,21 +1,8 @@
 {
   "schema": 1,
   "checkpoint": "f355c379efc2311e3df37a517c2036b95271265a",
-  "pending": {
-    "f355c379efc2311e3df37a517c2036b95271265a": {
-      "first_seen": 1795908477,
-      "attempts": 1,
-      "last_observed": 1795908477,
-      "runs": [],
-      "last_dispatch": 1795908477
-    }
-  },
+  "pending": {},
   "completed": [
-    {
-      "sha": "f6d5c65a0847f4b4139b6ace2aa2c8590ab6dd3f",
-      "run_id": 44763897785,
-      "observed_at": 1795191943
-    },
     {
       "sha": "1b77269ecc4bc1d4f5cfbb845e8024833d1ca686",
       "run_id": 44799296312,
@@ -260,6 +247,11 @@
       "sha": "151d0b78d0c5edc0d61e25a6bb4762865999e437",
       "run_id": 46153538363,
       "observed_at": 1795879552
+    },
+    {
+      "sha": "f355c379efc2311e3df37a517c2036b95271265a",
+      "run_id": 46201732090,
+      "observed_at": 1795913270
     }
   ]
 }
