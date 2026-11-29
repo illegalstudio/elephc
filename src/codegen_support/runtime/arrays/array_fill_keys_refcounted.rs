@@ -104,7 +104,7 @@ fn emit_array_fill_keys_refcounted_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the indexed array of keys across hash allocation, incref, and repeated insert helper calls
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // preserve the borrowed heap payload across hash allocation, incref, and repeated insert helper calls
     emitter.instruction("mov QWORD PTR [rbp - 40], rdx");                       // preserve the requested associative-array value_type tag across hash allocation, incref, and repeated insert helper calls
-    emitter.instruction("mov rdi, QWORD PTR [rdi]");                            // load the indexed array key count and place it in the first x86_64 hash-constructor argument register
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "rdi", "rdi");
     emitter.instruction("shl rdi, 1");                                          // double the indexed array key count to provide the associative-array constructor some insertion headroom
     emitter.instruction("cmp rdi, 16");                                         // clamp the requested associative-array capacity to the minimum bucket count expected by the hash runtime
     emitter.instruction("jge __rt_array_fill_keys_ref_capacity_x86");           // keep the doubled key-count capacity when it already meets the minimum bucket count

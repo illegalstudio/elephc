@@ -250,7 +250,7 @@ fn lower_strip_tags_allow_from_array(
     };
     // The normalized dense payload starts with its element count. Empty rendered
     // strings still contribute a tag, so preserve this independently of join length.
-    abi::emit_load_from_address(ctx.emitter, count_reg, array_reg, 0);
+    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, count_reg, array_reg);
     abi::emit_push_reg(ctx.emitter, count_reg);
     super::implode_owners::emit_owned_implode(ctx, runtime_label, hash_copy);
     abi::emit_pop_reg(ctx.emitter, count_reg);

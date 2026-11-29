@@ -120,7 +120,7 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #0]");                                    // save the concrete receiver for later dispatch
 
     emitter.instruction("cbz x0, __rt_mixed_array_get_null_container");         // null Mixed pointers behave as PHP null receivers
-    emitter.instruction("ldr x9, [x0]");                                        // load tag from mixed[0]
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
     emitter.instruction("cmp x9, #1");                                          // tag = 1 (string)?
     emitter.instruction("b.eq __rt_mixed_array_get_string");                    // read one byte through PHP's string-offset rules
     emitter.instruction("cmp x9, #4");                                          // tag = 4 (indexed array)?
@@ -147,8 +147,7 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_get_string_index");
     emitter.instruction("ldr x12, [sp, #8]");                                   // x12 = requested integer offset
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the concrete Mixed string cell
-    emitter.instruction("ldr x1, [x10, #8]");                                   // x1 = string byte pointer
-    emitter.instruction("ldr x2, [x10, #16]");                                  // x2 = string byte length
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "x1", "x2", "x10");
     emitter.instruction("cmp x12, #0");                                         // check whether the requested string offset is negative
     emitter.instruction("b.ge __rt_mixed_array_get_string_non_negative");       // keep non-negative offsets unchanged
     emitter.instruction("add x12, x2, x12");                                    // convert negative offsets to length plus offset
@@ -190,7 +189,7 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
 
     // Indexed array: integer key only. key_hi == -1 marks int keys.
     emitter.label("__rt_mixed_array_get_indexed");
-    emitter.instruction("ldr x10, [x0, #8]");                                   // x10 = array pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x0");
     // treat a null or in-band null-container sentinel payload as an absent container (issue #585)
     emit_branch_if_null_container(
         emitter,
@@ -264,7 +263,7 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
 
     // Associative array: hash_get with normalized key.
     emitter.label("__rt_mixed_array_get_assoc");
-    emitter.instruction("ldr x10, [x0, #8]");                                   // x10 = hash pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x0");
     // treat a null or in-band null-container sentinel payload as an absent container (issue #585)
     emit_branch_if_null_container(
         emitter,
@@ -315,7 +314,7 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
 
     // Object: SPL ArrayAccess containers or stdClass with string key.
     emitter.label("__rt_mixed_array_get_object");
-    emitter.instruction("ldr x10, [x0, #8]");                                   // x10 = obj pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x0");
     // treat a null or in-band null-container sentinel payload as an absent container (issue #585)
     emit_branch_if_null_container(
         emitter,
@@ -488,7 +487,7 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("test rdi, rdi");                                       // null Mixed → null
     emitter.instruction("je __rt_mixed_array_get_null_container");              // null Mixed pointers behave as PHP null receivers
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load tag from mixed[0]
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
     emitter.instruction("cmp r10, 1");                                          // tag = 1 (string)?
     emitter.instruction("je __rt_mixed_array_get_string");                      // read one byte through PHP's string-offset rules
     emitter.instruction("cmp r10, 4");                                          // tag = 4 (indexed array)?
@@ -516,8 +515,7 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_get_string_index");
     emitter.instruction("mov r8, QWORD PTR [rbp - 16]");                        // r8 = requested integer offset
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the concrete Mixed string cell
-    emitter.instruction("mov rdi, QWORD PTR [r10 + 8]");                        // rdi = string byte pointer
-    emitter.instruction("mov rsi, QWORD PTR [r10 + 16]");                       // rsi = string byte length
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "rdi", "rsi", "r10");
     emitter.instruction("cmp r8, 0");                                           // check whether the requested string offset is negative
     emitter.instruction("jge __rt_mixed_array_get_string_non_negative");        // keep non-negative offsets unchanged
     emitter.instruction("add r8, rsi");                                         // convert negative offsets to length plus offset
@@ -558,7 +556,7 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     );
 
     emitter.label("__rt_mixed_array_get_indexed");
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // r10 = array pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emit_branch_if_null_container(
         emitter,
         "r10",
@@ -633,7 +631,7 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_mixed_array_get_null");                       // return boxed Mixed(null) after the warning
 
     emitter.label("__rt_mixed_array_get_assoc");
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // r10 = hash pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emit_branch_if_null_container(
         emitter,
         "r10",
@@ -683,7 +681,7 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return Mixed* in rax
 
     emitter.label("__rt_mixed_array_get_object");
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // r10 = obj pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emit_branch_if_null_container(
         emitter,
         "r10",

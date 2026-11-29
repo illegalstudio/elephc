@@ -26,7 +26,7 @@ fn direct_strlen_retires_temporary_and_borrowed_string_leases() {
         let returned = execute_program_with_context(&mut context, &program, &mut scope, &mut values).unwrap();
         values.release(returned).unwrap();
         crate::interpreter::scope_cells::retire_replaced_scope_cells(
-            scope.drain_owned_cells().transfer(), &mut context, &mut values,
+            scope.drain_owned_cells(), &mut context, &mut values,
         ).unwrap();
         for (id, value) in &values.values {
             if matches!(value, FakeValue::String(_)) {
@@ -53,7 +53,7 @@ fn nested_eval_retires_owned_and_borrowed_sources_even_when_parsing_fails() {
         assert_eq!(result.is_err(), fails, "{source}");
         if let Ok(returned) = result { values.release(returned).unwrap(); }
         crate::interpreter::scope_cells::retire_replaced_scope_cells(
-            scope.drain_owned_cells().transfer(), &mut context, &mut values,
+            scope.drain_owned_cells(), &mut context, &mut values,
         ).unwrap();
         for (id, value) in &values.values {
             if matches!(value, FakeValue::String(_)) {

@@ -39,8 +39,8 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x1");                                          // move the boxed source into mixed_deref's input
     emitter.instruction("bl __rt_mixed_deref");                                 // follow nested Mixed and reference wrappers
     emitter.instruction("cbz x0, __rt_call_argument_validate_null");            // an absent cell is the canonical null rejection
-    emitter.instruction("ldr x1, [x0]");                                        // load the concrete runtime source tag for validation
-    emitter.instruction("ldr x2, [x0, #8]");                                    // load the low payload for bool wording or array traversal
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x1", "x0");
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x2", "x0");
     emitter.instruction("cmp x1, #4");                                          // packed arrays contain only positional keys
     emitter.instruction("b.eq __rt_call_argument_validate_packed");             // reject them only after an earlier source contributed names
     emitter.instruction("cmp x1, #5");                                          // hashes may mix positional and named keys
@@ -88,7 +88,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_call_argument_validate_done");                  // return before either collector can mutate state
 
     emitter.label("__rt_call_argument_validate_packed");
-    emitter.instruction("ldr x9, [x2]");                                        // load the packed source length before considering cross-source ordering
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x2");
     emitter.instruction("cbz x9, __rt_call_argument_validate_ok");              // an empty source contributes no positional argument after earlier names
     emitter.instruction("ldr x9, [sp, #0]");                                    // inspect names accumulated by earlier unpack sources
     emitter.instruction("ldr x9, [x9]");                                        // load the number of earlier named arguments
@@ -124,7 +124,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x2, [sp, #24]");                                   // save positional or named collection mode
     emitter.instruction("mov x0, x1");                                          // move the boxed source into mixed_deref's input
     emitter.instruction("bl __rt_mixed_deref");                                 // follow nested Mixed and reference wrappers
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load the validated packed or hash payload pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emitter.instruction("str x9, [sp, #8]");                                    // preserve the borrowed source payload
     emitter.instruction("str xzr, [sp, #16]");                                  // initialize the uniform insertion-order cursor
 
@@ -198,8 +198,8 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_deref");                               // follow nested Mixed and reference wrappers
     emitter.instruction("test rax, rax");                                       // did dereference produce an absent cell?
     emitter.instruction("jz __rt_call_argument_validate_null");                 // an absent cell is the canonical null rejection
-    emitter.instruction("mov rdi, QWORD PTR [rax]");                            // load the concrete runtime source tag
-    emitter.instruction("mov rsi, QWORD PTR [rax + 8]");                        // load the low payload for bool wording or traversal
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "rdi", "rax");
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rsi", "rax");
     emitter.instruction("cmp rdi, 4");                                          // packed arrays contain only positional keys
     emitter.instruction("je __rt_call_argument_validate_packed");               // reject them only after an earlier source contributed names
     emitter.instruction("cmp rdi, 5");                                          // hashes may mix positional and named keys
@@ -251,7 +251,8 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_call_argument_validate_done");                // return before either collector can mutate state
 
     emitter.label("__rt_call_argument_validate_packed");
-    emitter.instruction("cmp QWORD PTR [rsi], 0");                              // inspect the packed source length before cross-source ordering
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r11", "rsi");
+    emitter.instruction("cmp r11, 0");                                          // inspect the packed source length before cross-source ordering
     emitter.instruction("je __rt_call_argument_validate_ok");                   // an empty source contributes no positional argument after earlier names
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // inspect names accumulated by earlier unpack sources
     emitter.instruction("cmp QWORD PTR [r11], 0");                              // does the named accumulator already contain an entry?
@@ -284,7 +285,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], rdx");                       // save positional or named collection mode
     emitter.instruction("mov rax, rsi");                                        // move the boxed source into mixed_deref's input
     emitter.instruction("call __rt_mixed_deref");                               // follow nested Mixed and reference wrappers
-    emitter.instruction("mov r11, QWORD PTR [rax + 8]");                        // load the validated packed or hash payload pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r11", "rax");
     emitter.instruction("mov QWORD PTR [rbp - 16], r11");                       // preserve the borrowed source payload
     emitter.instruction("mov QWORD PTR [rbp - 24], 0");                         // initialize the uniform insertion-order cursor
 

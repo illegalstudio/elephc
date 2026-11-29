@@ -175,7 +175,7 @@ fn emit_range_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_range_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the destination integer range array pointer before publishing the final logical length
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the computed integer range element count before publishing the final logical length
-    emitter.instruction("mov QWORD PTR [rax], r10");                            // publish the final logical length in the destination integer range array header
+    elephc_memoir::values::packed_slots::emit_publish_length(emitter, "rax", "r10");
     emitter.instruction("add rsp, 48");                                         // release the range-construction spill slots before returning
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning
     emitter.instruction("ret");                                                 // return the constructed integer range array pointer in rax

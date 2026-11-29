@@ -89,7 +89,7 @@ pub fn emit_array_map_mixed(emitter: &mut Emitter) {
     emitter.label("__rt_array_map_mixed_done");
     emitter.instruction("mov x0, x20");                                         // return destination array pointer
     emitter.instruction("ldr x9, [sp, #16]");                                   // load source length for destination length publication
-    emitter.instruction("str x9, [x0]");                                        // publish mapped destination length
+    elephc_memoir::values::packed_slots::emit_publish_length(emitter, "x0", "x9");
     emitter.instruction("ldr x21, [sp, #40]");                                  // restore descriptor callback environment register
     emitter.instruction("ldp x19, x20, [sp, #48]");                             // restore callback and destination callee-saved registers
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address

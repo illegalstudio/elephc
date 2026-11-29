@@ -25,6 +25,12 @@ pub struct RuntimeOwnerBatch {
     cells: Vec<RuntimeOwnerSlot>,
 }
 
+/// A persistent LIFO operand inventory whose live fields remain visible to the collector.
+#[derive(Default)]
+pub struct RuntimeOwnerStack {
+    cells: Vec<RuntimeOwnerSlot>,
+}
+
 impl RuntimeOwnerBatch {
     /// Creates an empty detached batch.
     pub const fn empty() -> Self {
@@ -56,6 +62,11 @@ impl RuntimeOwnerBatch {
             .filter(|cell| !cell.is_null())
     }
 
+    /// Reports whether this detached inventory already carries the same cell obligation.
+    pub fn contains(&self, cell: &RuntimeCellHandle) -> bool {
+        self.cells.iter().any(|owner| owner.borrowed() == *cell)
+    }
+
     /// Appends another detached inventory without releasing between batches.
     pub fn extend(&mut self, cells: impl IntoIterator<Item = RuntimeCellHandle>) {
         self.cells
@@ -75,6 +86,11 @@ impl RuntimeOwnerBatch {
             }
         }
         None
+    }
+
+    /// Detaches one indexed owner while preserving the batch's stable inventory shape.
+    pub fn take_at(&self, index: usize) -> Option<RuntimeCellHandle> {
+        self.cells.get(index).and_then(RuntimeOwnerSlot::take_optional)
     }
 
     /// Appends another detached batch without exposing either inventory as raw handles.
@@ -122,6 +138,40 @@ impl RuntimeOwnerBatch {
     }
 }
 
+impl RuntimeOwnerStack {
+    /// Creates an empty persistent owner stack.
+    pub const fn empty() -> Self { Self { cells: Vec::new() } }
+
+    /// Returns the number of operand slots currently on the stack.
+    pub fn len(&self) -> usize { self.cells.len() }
+
+    /// Reports whether the operand stack contains no slots.
+    pub fn is_empty(&self) -> bool { self.cells.is_empty() }
+
+    /// Pushes one owned operand onto the collector-visible stack.
+    pub fn push(&mut self, cell: RuntimeCellHandle) {
+        self.cells.push(RuntimeOwnerSlot::new(cell));
+    }
+
+    /// Detaches and removes the newest owned operand.
+    pub fn pop(&mut self) -> Option<RuntimeCellHandle> {
+        self.cells.pop().and_then(|slot| slot.take_optional())
+    }
+
+    /// Borrows the newest operand without transferring its cleanup obligation.
+    pub fn last(&self) -> Option<RuntimeCellHandle> {
+        self.cells.last().and_then(|slot| {
+            let cell = slot.borrowed();
+            (!cell.is_null()).then_some(cell)
+        })
+    }
+
+    /// Detaches a suffix as one rooted cleanup or argument-transfer batch.
+    pub fn split_off(&mut self, at: usize) -> RuntimeOwnerBatch {
+        RuntimeOwnerBatch { cells: self.cells.split_off(at) }
+    }
+}
+
 impl From<Vec<RuntimeCellHandle>> for RuntimeOwnerBatch {
     /// Wraps an existing detached inventory without copying its owner handles.
     fn from(cells: Vec<RuntimeCellHandle>) -> Self {
@@ -148,6 +198,13 @@ impl IntoIterator for RuntimeOwnerBatch {
 
 impl RuntimeOwners for RuntimeOwnerBatch {
     /// Visits outstanding slot fields so callback-driven collection sees every unretired owner.
+    fn visit_owned_slots(&self, visit: &mut dyn FnMut(*const *mut RuntimeCell)) {
+        self.cells.visit_owned_slots(visit);
+    }
+}
+
+impl RuntimeOwners for RuntimeOwnerStack {
+    /// Visits the actual operand slots while the VM stack shape is frozen.
     fn visit_owned_slots(&self, visit: &mut dyn FnMut(*const *mut RuntimeCell)) {
         self.cells.visit_owned_slots(visit);
     }
@@ -618,9 +675,9 @@ pub struct RuntimeOwnerList {
 
 impl RuntimeOwnerList {
     /// Creates the one activation record responsible for retiring these cells.
-    pub fn new(cells: Vec<RuntimeCellHandle>) -> Self {
+    pub fn new(owners: RuntimeOwnerBatch) -> Self {
         Self {
-            cells,
+            cells: owners.transfer(),
             owns_cells: true,
         }
     }
@@ -1153,6 +1210,8 @@ mod tests {
         owners.push(second);
         owners.append(RuntimeOwnerBatch::new([third]));
         assert_eq!(owners.iter().collect::<Vec<_>>(), [first, second, third]);
+        assert!(owners.contains(&second.borrowed()));
+        assert!(!owners.contains(&RuntimeCellHandle::from_raw(32usize as *mut RuntimeCell)));
 
         let mut released = Vec::new();
         let result: Result<(), std::convert::Infallible> = owners.release(
@@ -1168,6 +1227,27 @@ mod tests {
         );
         assert_eq!(result, Ok(()));
         assert_eq!(released, [third, second, first]);
+    }
+
+    /// A persistent owner stack transfers suffixes without exposing raw VM storage.
+    #[test]
+    fn runtime_owner_stack_centralizes_lifo_and_suffix_transfer() {
+        let first = RuntimeCellHandle::from_raw(8usize as *mut RuntimeCell);
+        let second = RuntimeCellHandle::from_raw(16usize as *mut RuntimeCell);
+        let third = RuntimeCellHandle::from_raw(24usize as *mut RuntimeCell);
+        let mut stack = RuntimeOwnerStack::empty();
+        stack.push(first);
+        stack.push(second);
+        stack.push(third);
+
+        assert_eq!(stack.len(), 3);
+        assert_eq!(stack.last().map(|cell| cell.as_ptr()), Some(third.as_ptr()));
+        let suffix = stack.split_off(1);
+        assert_eq!(suffix.iter().collect::<Vec<_>>(), [second, third]);
+        assert_eq!(stack.pop(), Some(first));
+        assert!(stack.is_empty());
+        assert_eq!(suffix.take_at(0), Some(second));
+        assert_eq!(suffix.iter().collect::<Vec<_>>(), [third]);
     }
 
     /// Batch completion retains the last cleanup error and discards its rooted result.
@@ -1212,7 +1292,7 @@ mod tests {
     fn memoir_transfer_owner_list_clones_do_not_duplicate_cleanup() {
         let first = RuntimeCellHandle::from_raw(8usize as *mut RuntimeCell);
         let second = RuntimeCellHandle::from_raw(16usize as *mut RuntimeCell);
-        let owners = RuntimeOwnerList::new(vec![first, second]);
+        let owners = RuntimeOwnerList::new(RuntimeOwnerBatch::new([first, second]));
         let snapshot = owners.clone();
         assert_eq!(snapshot.get(0), Some(first.borrowed()));
         assert!(snapshot.into_owned().is_empty());

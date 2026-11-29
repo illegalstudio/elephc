@@ -476,7 +476,7 @@ fn emit_indexed_int_array_from_stack(
             ctx.emitter.instruction("add x13, x13, #1");                        // advance the copy index
             ctx.emitter.instruction(&format!("b {copy_loop}"));                 // copy the next signal number
             ctx.emitter.label(&copy_done);
-            ctx.emitter.instruction("str x10, [x0]");                           // publish logical length
+            elephc_memoir::values::packed_slots::emit_publish_length(ctx.emitter, "x0", "x10");
         }
         Arch::X86_64 => {
             abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", count_offset);
@@ -494,7 +494,7 @@ fn emit_indexed_int_array_from_stack(
             ctx.emitter.instruction("add rcx, 1");                              // advance the copy index
             ctx.emitter.instruction(&format!("jmp {copy_loop}"));               // copy the next signal number
             ctx.emitter.label(&copy_done);
-            ctx.emitter.instruction("mov QWORD PTR [rax], r10");                // publish logical length
+            elephc_memoir::values::packed_slots::emit_publish_length(ctx.emitter, "rax", "r10");
         }
     }
 }

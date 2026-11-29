@@ -554,16 +554,16 @@ fn emit_exec_assoc_mixed_string(ctx: &mut FunctionContext<'_>, value: ValueId) -
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_temporary_stack_address(ctx.emitter, "x9", EXEC_MIXED_CELL_OFFSET);
-            ctx.emitter.instruction("str x5, [x9]");                            // stage the hash iterator's runtime tag
-            ctx.emitter.instruction("str x3, [x9, #8]");                        // stage the hash iterator's low payload word
-            ctx.emitter.instruction("str x4, [x9, #16]");                       // stage the hash iterator's high payload word
+            elephc_memoir::layout::emit_store_mixed_tag(ctx.emitter, "x5", "x9");
+            elephc_memoir::layout::emit_store_mixed_low(ctx.emitter, "x3", "x9");
+            elephc_memoir::layout::emit_store_mixed_high(ctx.emitter, "x4", "x9");
             ctx.emitter.instruction("mov x0, x9");                              // pass the borrowed Mixed-shaped cell to shared dispatch
         }
         Arch::X86_64 => {
             abi::emit_temporary_stack_address(ctx.emitter, "r10", EXEC_MIXED_CELL_OFFSET);
-            ctx.emitter.instruction("mov QWORD PTR [r10], r9");                 // stage the hash iterator's runtime tag
-            ctx.emitter.instruction("mov QWORD PTR [r10 + 8], rcx");            // stage the hash iterator's low payload word
-            ctx.emitter.instruction("mov QWORD PTR [r10 + 16], r8");            // stage the hash iterator's high payload word
+            elephc_memoir::layout::emit_store_mixed_tag(ctx.emitter, "r9", "r10");
+            elephc_memoir::layout::emit_store_mixed_low(ctx.emitter, "rcx", "r10");
+            elephc_memoir::layout::emit_store_mixed_high(ctx.emitter, "r8", "r10");
             ctx.emitter.instruction("mov rax, r10");                            // pass the borrowed Mixed-shaped cell to shared dispatch
         }
     }
@@ -581,17 +581,22 @@ fn emit_exec_object_string(ctx: &mut FunctionContext<'_>, value: ValueId) -> Res
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_temporary_stack_address(ctx.emitter, "x9", EXEC_MIXED_CELL_OFFSET);
-            ctx.emitter.instruction("mov x10, #6");                             // runtime tag 6 = object
-            ctx.emitter.instruction("str x10, [x9]");                           // stage the borrowed object tag
-            ctx.emitter.instruction("str x3, [x9, #8]");                        // stage the borrowed object pointer
-            ctx.emitter.instruction("str xzr, [x9, #16]");                      // objects have no high payload word
+            elephc_memoir::layout::emit_publish_mixed_pointer(
+                ctx.emitter,
+                "x9",
+                elephc_memoir::ValueTag::OBJECT,
+                "x3",
+            );
             ctx.emitter.instruction("mov x0, x9");                              // pass the borrowed Mixed-shaped cell to string dispatch
         }
         Arch::X86_64 => {
             abi::emit_temporary_stack_address(ctx.emitter, "r10", EXEC_MIXED_CELL_OFFSET);
-            ctx.emitter.instruction("mov QWORD PTR [r10], 6");                  // runtime tag 6 = object
-            ctx.emitter.instruction("mov QWORD PTR [r10 + 8], rcx");            // stage the borrowed object pointer
-            ctx.emitter.instruction("mov QWORD PTR [r10 + 16], 0");             // objects have no high payload word
+            elephc_memoir::layout::emit_publish_mixed_pointer(
+                ctx.emitter,
+                "r10",
+                elephc_memoir::ValueTag::OBJECT,
+                "rcx",
+            );
             ctx.emitter.instruction("mov rax, r10");                            // pass the borrowed Mixed-shaped cell to string dispatch
         }
     }

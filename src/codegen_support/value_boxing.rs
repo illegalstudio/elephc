@@ -18,13 +18,14 @@
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::{abi, platform::Arch};
 use crate::types::PhpType;
+use elephc_memoir::ValueTag;
 
 /// Runtime value tag marking a hash-entry payload that is a managed reference cell.
 ///
 /// This is not a [`PhpType`] tag: PHP reference entries store the cell pointer in the low
 /// payload word and must be dereferenced by every value reader. It lives beside the other
 /// runtime value tags so hash writers and reference-cell helpers name the same number.
-pub(crate) const REFERENCE_CELL_VALUE_TAG: u8 = 11;
+pub(crate) const REFERENCE_CELL_VALUE_TAG: u8 = ValueTag::REFERENCE_CELL.raw();
 
 /// Names the register `__rt_mixed_unbox` returns its payload LOW word in, per target.
 ///
@@ -44,20 +45,20 @@ pub(crate) fn mixed_unbox_payload_reg(target: crate::codegen_support::platform::
 /// Returns the runtime value tag byte for a PhpType.
 pub(crate) fn runtime_value_tag(ty: &PhpType) -> u8 {
     match ty {
-        PhpType::Int => 0,
-        PhpType::Str => 1,
-        PhpType::Float => 2,
-        PhpType::Bool | PhpType::False => 3,
-        PhpType::Array(_) => 4,
-        PhpType::AssocArray { .. } => 5,
-        PhpType::Object(_) => 6,
-        PhpType::Mixed | PhpType::DeclaredCallable => 7,
-        PhpType::Union(_) => 7,
-        PhpType::Iterable => 7,
-        PhpType::Void => 8,
-        PhpType::Resource(_) => 9,
-        PhpType::Callable => 10,
-        PhpType::Pointer(_) | PhpType::Buffer(_) | PhpType::Packed(_) | PhpType::Never | PhpType::Narrow(_) => 0,
+        PhpType::Int => ValueTag::INT.raw(),
+        PhpType::Str => ValueTag::STRING.raw(),
+        PhpType::Float => ValueTag::FLOAT.raw(),
+        PhpType::Bool | PhpType::False => ValueTag::BOOL.raw(),
+        PhpType::Array(_) => ValueTag::INDEXED_ARRAY.raw(),
+        PhpType::AssocArray { .. } => ValueTag::ASSOC_ARRAY.raw(),
+        PhpType::Object(_) => ValueTag::OBJECT.raw(),
+        PhpType::Mixed | PhpType::DeclaredCallable => ValueTag::MIXED.raw(),
+        PhpType::Union(_) => ValueTag::MIXED.raw(),
+        PhpType::Iterable => ValueTag::MIXED.raw(),
+        PhpType::Void => ValueTag::NULL.raw(),
+        PhpType::Resource(_) => ValueTag::RESOURCE.raw(),
+        PhpType::Callable => ValueTag::CALLABLE.raw(),
+        PhpType::Pointer(_) | PhpType::Buffer(_) | PhpType::Packed(_) | PhpType::Never | PhpType::Narrow(_) => ValueTag::INT.raw(),
         PhpType::TaggedScalar => {
             unreachable!("TaggedScalar carries its runtime tag in the tag register, not a static tag")
         }

@@ -96,7 +96,7 @@ fn emit_mixed_array_get_for_write_aarch64(emitter: &mut Emitter) {
     elephc_memoir::values::boxed_array::emit_pending_append_mode(emitter);
 
     emitter.instruction("cbz x0, __rt_mixed_array_gfw_detached_null");          // null receivers yield a detached Mixed(null); the set drops the write
-    emitter.instruction("ldr x9, [x0]");                                        // load the boxed payload tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
     emitter.instruction("cmp x9, #4");                                          // is the payload an indexed array?
     emitter.instruction("b.eq __rt_mixed_array_gfw_indexed");                   // route indexed payloads to the slot-based write-context lookup
     emitter.instruction("cmp x9, #5");                                          // is the payload an associative array?
@@ -115,7 +115,7 @@ fn emit_mixed_array_get_for_write_aarch64(emitter: &mut Emitter) {
 
     // Indexed array payload: integer keys mutate slots, string keys promote.
     emitter.label("__rt_mixed_array_gfw_indexed");
-    emitter.instruction("ldr x10, [x0, #8]");                                   // load the indexed-array pointer from the cell payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x0");
     emit_branch_if_null_container(
         emitter,
         "x10",
@@ -141,7 +141,7 @@ fn emit_mixed_array_get_for_write_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #24]");                                   // save the unique array pointer
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the receiver cell after the helper call
     elephc_memoir::layout::emit_store_mixed_low(emitter, "x0", "x10");
-    emitter.instruction("ldr x11, [x0]");                                       // load the post-conversion logical length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x11", "x0");
     emitter.instruction("str x11, [sp, #40]");                                  // preserve the original length for the extension path
     emitter.instruction("ldr x9, [sp, #8]");                                    // reload the requested integer index
     emitter.instruction("str x9, [sp, #32]");                                   // preserve the target index across helper calls
@@ -150,7 +150,7 @@ fn emit_mixed_array_get_for_write_aarch64(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x13", "x0");
     emitter.instruction("ldr x0, [x13, x9, lsl #3]");                           // load the stored boxed cell from the slot
     emitter.instruction("cbz x0, __rt_mixed_array_gfw_fill_slot");              // null gap slots autovivify in place
-    emitter.instruction("ldr x11, [x0]");                                       // load the stored cell's payload tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x11", "x0");
     emitter.instruction("cmp x11, #8");                                         // does the slot hold a boxed Mixed(null)?
     emitter.instruction("b.eq __rt_mixed_array_gfw_replace_null");              // PHP autovivifies null elements: replace the slot cell
     let selection = AttachedPackedSlots { array: 24, index: 32, owner: 0 };
@@ -184,7 +184,7 @@ fn emit_mixed_array_get_for_write_aarch64(emitter: &mut Emitter) {
 
     // Associative array payload: hash lookup with write-context semantics.
     emitter.label("__rt_mixed_array_gfw_assoc");
-    emitter.instruction("ldr x10, [x0, #8]");                                   // load the hash pointer from the cell payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x0");
     emit_branch_if_null_container(
         emitter,
         "x10",
@@ -205,7 +205,7 @@ fn emit_mixed_array_get_for_write_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmp x3, #7");                                          // is the entry already a boxed Mixed cell?
     emitter.instruction("b.ne __rt_mixed_array_gfw_assoc_box");                 // typed entries must be boxed and installed before mutation
     emitter.instruction("cbz x1, __rt_mixed_array_gfw_assoc_create");           // defensive: boxed entries without a cell are treated as missing
-    emitter.instruction("ldr x9, [x1]");                                        // load the stored cell's payload tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x1");
     emitter.instruction("cmp x9, #8");                                          // does the entry hold a boxed Mixed(null)?
     emitter.instruction("b.eq __rt_mixed_array_gfw_assoc_create");              // PHP autovivifies null elements: overwrite (hash_set releases it)
     emitter.instruction("mov x0, x1");                                          // pass the existing boxed child to value cloning
@@ -315,7 +315,7 @@ fn emit_mixed_array_get_for_write_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("test rdi, rdi");                                       // null receivers yield a detached Mixed(null); the set drops the write
     emitter.instruction("je __rt_mixed_array_gfw_detached_null");               // branch to the detached-null fallback
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the boxed payload tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
     emitter.instruction("cmp r10, 4");                                          // is the payload an indexed array?
     emitter.instruction("je __rt_mixed_array_gfw_indexed");                     // route indexed payloads to the slot-based write-context lookup
     emitter.instruction("cmp r10, 5");                                          // is the payload an associative array?
@@ -332,7 +332,7 @@ fn emit_mixed_array_get_for_write_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_mixed_array_get");                            // delegate non-container receivers to the plain reader
 
     emitter.label("__rt_mixed_array_gfw_indexed");
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // load the indexed-array pointer from the cell payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emit_branch_if_null_container(
         emitter,
         "r10",
@@ -359,7 +359,7 @@ fn emit_mixed_array_get_for_write_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the unique array pointer
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the receiver cell after the helper call
     elephc_memoir::layout::emit_store_mixed_low(emitter, "rax", "r10");
-    emitter.instruction("mov r11, QWORD PTR [rax]");                            // load the post-conversion logical length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r11", "rax");
     emitter.instruction("mov QWORD PTR [rbp - 48], r11");                       // preserve the original length for the extension path
     emitter.instruction("mov r9, QWORD PTR [rbp - 16]");                        // reload the requested integer index
     emitter.instruction("mov QWORD PTR [rbp - 40], r9");                        // preserve the target index across helper calls
@@ -369,7 +369,7 @@ fn emit_mixed_array_get_for_write_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r10", "r9", "rax", "r11");
     emitter.instruction("test rax, rax");                                       // null gap slots autovivify in place
     emitter.instruction("je __rt_mixed_array_gfw_fill_slot");                   // branch to the slot-install path
-    emitter.instruction("mov r11, QWORD PTR [rax]");                            // load the stored cell's payload tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "rax");
     emitter.instruction("cmp r11, 8");                                          // does the slot hold a boxed Mixed(null)?
     emitter.instruction("je __rt_mixed_array_gfw_replace_null");                // PHP autovivifies null elements: replace the slot cell
     let selection = AttachedPackedSlots { array: 32, index: 40, owner: 8 };
@@ -401,7 +401,7 @@ fn emit_mixed_array_get_for_write_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_mixed_array_gfw_assoc");                      // continue with the associative write-context lookup
 
     emitter.label("__rt_mixed_array_gfw_assoc");
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // load the hash pointer from the cell payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emit_branch_if_null_container(
         emitter,
         "r10",
@@ -426,7 +426,7 @@ fn emit_mixed_array_get_for_write_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_mixed_array_gfw_assoc_box");                  // typed entries must be boxed and installed before mutation
     emitter.instruction("test rdi, rdi");                                       // defensive: boxed entries without a cell are treated as missing
     emitter.instruction("je __rt_mixed_array_gfw_assoc_create");                // branch to the autovivify path
-    emitter.instruction("mov r11, QWORD PTR [rdi]");                            // load the stored cell's payload tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "rdi");
     emitter.instruction("cmp r11, 8");                                          // does the entry hold a boxed Mixed(null)?
     emitter.instruction("je __rt_mixed_array_gfw_assoc_create");                // PHP autovivifies null elements: overwrite (hash_set releases it)
     emitter.instruction("mov rax, rdi");                                        // pass the existing boxed child to value cloning

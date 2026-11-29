@@ -42,7 +42,7 @@ pub fn emit_parse_url(emitter: &mut Emitter) {
     };
     let boxed_string = render_staged_box(arch, StagedBox::StringPair(176));
     let boxed_hash = render_staged_box(
-        arch, StagedBox::Pointer { slot: hash_slot, tag: elephc_memoir::ValueTag::new(5) },
+        arch, StagedBox::Pointer { slot: hash_slot, tag: elephc_memoir::ValueTag::ASSOC_ARRAY },
     );
     emitter.raw(&template.replace("{{OWNED_STRING_BOX}}", &boxed_string)
         .replace("{{OWNED_HASH_BOX}}", &boxed_hash));

@@ -114,7 +114,7 @@ impl EvalFunctionArgsFrame {
     pub(crate) fn new(
         regular_params: Vec<String>,
         actual_count: usize,
-        surplus: Vec<RuntimeCellHandle>,
+        surplus: RuntimeOwnerBatch,
     ) -> Self {
         Self {
             regular_params,

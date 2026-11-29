@@ -376,7 +376,7 @@ fn emit_int_reduce_aarch64(
     let exit_label = ctx.next_label("min_max_array_exit");
     let condition = if want_max { "gt" } else { "lt" };
     // -- seed the reduction with the first payload slot --
-    ctx.emitter.instruction("ldr x9, [x0]");                                    // x9 = the array's logical element count from its header
+    packed_slots::emit_load_length(ctx.emitter, "x9", "x0");
     ctx.emitter.instruction(&format!("cbz x9, {}", empty_label));               // an empty array is PHP's ValueError, not a reduction
     packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x0");
     ctx.emitter.instruction("ldr x11, [x10]");                                  // x11 = running result seeded with element 0
@@ -406,7 +406,7 @@ fn emit_float_reduce_aarch64(
     let exit_label = ctx.next_label("min_max_array_exit");
     let select = if want_max { "fmax" } else { "fmin" };
     // -- seed the reduction with the first payload slot --
-    ctx.emitter.instruction("ldr x9, [x0]");                                    // x9 = the array's logical element count from its header
+    packed_slots::emit_load_length(ctx.emitter, "x9", "x0");
     ctx.emitter.instruction(&format!("cbz x9, {}", empty_label));               // an empty array is PHP's ValueError, not a reduction
     packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x0");
     ctx.emitter.instruction("ldr d0, [x10]");                                   // d0 = running result seeded with element 0
@@ -434,7 +434,7 @@ fn emit_int_reduce_x86_64(
     let exit_label = ctx.next_label("min_max_array_exit");
     let select = if want_max { "cmovg" } else { "cmovl" };
     // -- seed the reduction with the first payload slot --
-    ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                        // r10 = the array's logical element count from its header
+    packed_slots::emit_load_length(ctx.emitter, "r10", "rax");
     ctx.emitter.instruction("test r10, r10");                                   // check whether the array holds any element at all
     ctx.emitter.instruction(&format!("jz {}", empty_label));                    // an empty array is PHP's ValueError, not a reduction
     packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r11", "rax");
@@ -464,7 +464,7 @@ fn emit_float_reduce_x86_64(
     let exit_label = ctx.next_label("min_max_array_exit");
     let select = if want_max { "maxsd" } else { "minsd" };
     // -- seed the reduction with the first payload slot --
-    ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                        // r10 = the array's logical element count from its header
+    packed_slots::emit_load_length(ctx.emitter, "r10", "rax");
     ctx.emitter.instruction("test r10, r10");                                   // check whether the array holds any element at all
     ctx.emitter.instruction(&format!("jz {}", empty_label));                    // an empty array is PHP's ValueError, not a reduction
     packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r11", "rax");

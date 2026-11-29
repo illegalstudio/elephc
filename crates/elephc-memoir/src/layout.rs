@@ -83,7 +83,7 @@ pub fn emit_branch_if_null_container(
 /// Bytes in a Mixed cell: one tag word and two payload words.
 pub const MIXED_CELL_SIZE: usize = 24;
 /// Descriptor tag for a reference cell owning a string pair.
-pub const STRING_REFERENCE_PAYLOAD_TAG: i64 = 1;
+pub const STRING_REFERENCE_PAYLOAD_TAG: i64 = crate::ValueTag::STRING.raw() as i64;
 
 /// Bytes in the payload of a managed native reference cell.
 pub const REFERENCE_CELL_SIZE: usize = 16;
@@ -116,6 +116,38 @@ pub fn emit_load_mixed_low(emitter: &mut impl crate::TargetAbi, dest: &str, cell
 /// Loads the second payload word from an already selected raw Mixed cell.
 pub fn emit_load_mixed_high(emitter: &mut impl crate::TargetAbi, dest: &str, cell: &str) {
     emitter.emit_load_from_address(dest, cell, 16);
+}
+
+/// Loads both payload words from an already selected raw Mixed cell.
+pub fn emit_load_mixed_pair(
+    emitter: &mut impl crate::TargetAbi,
+    low: &str,
+    high: &str,
+    cell: &str,
+) {
+    if low == cell {
+        emit_load_mixed_high(emitter, high, cell);
+        emit_load_mixed_low(emitter, low, cell);
+    } else {
+        emit_load_mixed_low(emitter, low, cell);
+        emit_load_mixed_high(emitter, high, cell);
+    }
+}
+
+/// Loads the first Mixed payload word directly into a target floating-point register.
+pub fn emit_load_mixed_float_payload(
+    emitter: &mut impl crate::Emitter,
+    destination: &str,
+    cell: &str,
+) {
+    match emitter.arch() {
+        crate::Arch::AArch64 => {
+            emitter.instruction(&format!("ldr {destination}, [{cell}, #8]"));   // load the Mixed float payload through its canonical offset
+        }
+        crate::Arch::X86_64 => {
+            emitter.instruction(&format!("movq {destination}, QWORD PTR [{cell} + 8]")); // load the Mixed float payload through its canonical offset
+        }
+    }
 }
 
 /// Projects the address of the first payload word inside a raw Mixed cell.
@@ -152,10 +184,42 @@ pub fn emit_store_mixed_high(emitter: &mut impl crate::TargetAbi, value: &str, c
     emitter.emit_store_to_address(value, cell, 16);
 }
 
+/// Stores both payload words into an already selected raw Mixed cell.
+pub fn emit_store_mixed_pair(
+    emitter: &mut impl crate::TargetAbi,
+    low: &str,
+    high: &str,
+    cell: &str,
+) {
+    emit_store_mixed_low(emitter, low, cell);
+    emit_store_mixed_high(emitter, high, cell);
+}
+
+/// Stores a complete borrowed Mixed triple without exposing its word offsets.
+pub fn emit_store_mixed_triple(
+    emitter: &mut impl crate::TargetAbi,
+    tag: &str,
+    low: &str,
+    high: &str,
+    cell: &str,
+) {
+    emit_store_mixed_tag(emitter, tag, cell);
+    emit_store_mixed_pair(emitter, low, high, cell);
+}
+
+/// Addresses one Mixed cell in a temporary stack array owned by the caller.
+pub fn emit_temporary_mixed_cell_address(
+    emitter: &mut impl crate::TargetAbi,
+    destination: &str,
+    index: usize,
+) {
+    emitter.emit_temporary_stack_address(destination, index * MIXED_CELL_SIZE);
+}
+
 /// Stores an immediate tag without exposing target-specific Mixed layout instructions.
 pub fn emit_store_mixed_tag_immediate(
     emitter: &mut impl crate::TargetAbi,
-    tag: i64,
+    tag: crate::ValueTag,
     cell: &str,
 ) {
     let scratch = [
@@ -166,7 +230,7 @@ pub fn emit_store_mixed_tag_immediate(
     .into_iter()
     .find(|register| *register != cell)
     .expect("the target ABI must expose a tag scratch register");
-    emitter.emit_load_int_immediate(scratch, tag);
+    emitter.emit_load_int_immediate(scratch, i64::from(tag.raw()));
     emit_store_mixed_tag(emitter, scratch, cell);
 }
 
@@ -175,11 +239,22 @@ pub fn emit_clear_mixed_high(emitter: &mut impl crate::TargetAbi, cell: &str) {
     emitter.emit_store_zero_to_address(cell, 16);
 }
 
+/// Clears the first payload word of a Mixed value without exposing its offset.
+pub fn emit_clear_mixed_low(emitter: &mut impl crate::TargetAbi, cell: &str) {
+    emitter.emit_store_zero_to_address(cell, 8);
+}
+
+/// Clears both payload words of a scalar or null Mixed value.
+pub fn emit_clear_mixed_payload(emitter: &mut impl crate::TargetAbi, cell: &str) {
+    emit_clear_mixed_low(emitter, cell);
+    emit_clear_mixed_high(emitter, cell);
+}
+
 /// Publishes a complete pointer-backed Mixed value with its unused high word cleared.
 pub fn emit_publish_mixed_pointer(
     emitter: &mut impl crate::TargetAbi,
     cell: &str,
-    tag: i64,
+    tag: crate::ValueTag,
     payload: &str,
 ) {
     let scratch = [
@@ -190,7 +265,7 @@ pub fn emit_publish_mixed_pointer(
     .into_iter()
     .find(|register| *register != cell && *register != payload)
     .expect("the target ABI must expose a publication scratch register");
-    emitter.emit_load_int_immediate(scratch, tag);
+    emitter.emit_load_int_immediate(scratch, i64::from(tag.raw()));
     emit_store_mixed_tag(emitter, scratch, cell);
     emit_store_mixed_low(emitter, payload, cell);
     emit_clear_mixed_high(emitter, cell);

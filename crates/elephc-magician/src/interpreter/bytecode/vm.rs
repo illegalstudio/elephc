@@ -28,7 +28,7 @@ use crate::interpreter::{
     warn_eval_discarded_function_call,
 };
 use crate::runtime_hooks::owner_frames::{
-    RuntimeOwners, with_mutable_runtime_owners, with_runtime_owners,
+    RuntimeOwnerStack, RuntimeOwners, with_mutable_runtime_owners, with_runtime_owners,
     with_runtime_scope_owners,
 };
 use crate::scope::ElephcEvalScope;
@@ -68,7 +68,7 @@ struct Frame {
 struct Vm {
     frames: Vec<Frame>,
     scopes: Vec<Box<ElephcEvalScope>>,
-    stack: Vec<RuntimeCellHandle>,
+    stack: RuntimeOwnerStack,
     /// Callees selected before evaluating nested argument calls.
     prepared_calls: Vec<Arc<CompiledBody>>,
     max_frames: usize,
@@ -81,7 +81,7 @@ impl Vm {
         Self {
             frames: Vec::new(),
             scopes: Vec::new(),
-            stack: Vec::new(),
+            stack: RuntimeOwnerStack::empty(),
             prepared_calls: Vec::new(),
             max_frames: 0,
             result: None,
@@ -241,7 +241,7 @@ fn step(
             })?;
         }
         Op::Dup => {
-            let top = *vm.stack.last().ok_or(EvalStatus::RuntimeFatal)?;
+            let top = vm.stack.last().ok_or(EvalStatus::RuntimeFatal)?;
             vm.stack.push(values.retain(top)?);
         }
         Op::Binary(op) => {
@@ -313,38 +313,28 @@ fn step(
 
 /// Releases every stacked temporary at and above `from`.
 fn release_span(
-    stack: &mut Vec<RuntimeCellHandle>,
+    stack: &mut RuntimeOwnerStack,
     from: usize,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    let cells = stack.split_off(from);
-    release_owner_batch(cells, elephc_memoir::runtime_owners::ReleaseOrder::Reverse, context, values)
-}
-
-/// Releases cells and keeps the first release error.
-fn release_cells(
-    cells: &[RuntimeCellHandle],
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(), EvalStatus> {
-    release_owner_batch(
-        cells.iter().copied(),
-        elephc_memoir::runtime_owners::ReleaseOrder::Forward,
+    let owners = stack.split_off(from);
+    release_runtime_owner_batch(
+        owners,
+        elephc_memoir::runtime_owners::ReleaseOrder::Reverse,
         context,
         values,
     )
 }
 
-/// Keeps the unreleased VM cells rooted and preserves the first cleanup failure.
-fn release_owner_batch(
-    cells: impl IntoIterator<Item = RuntimeCellHandle>,
+/// Keeps one already-centralized owner batch rooted while applying cleanup policy.
+fn release_runtime_owner_batch(
+    owners: elephc_memoir::runtime_owners::RuntimeOwnerBatch,
     order: elephc_memoir::runtime_owners::ReleaseOrder,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    use elephc_memoir::runtime_owners::{CleanupErrorPolicy, RuntimeOwnerBatch};
-    let owners = RuntimeOwnerBatch::new(cells);
+    use elephc_memoir::runtime_owners::CleanupErrorPolicy;
     with_runtime_owners(&owners, || {
         owners.release(order, CleanupErrorPolicy::First, |cell| {
             eval_release_value(context, values, cell)
@@ -353,7 +343,7 @@ fn release_owner_batch(
 }
 
 /// Pops one owned operand.
-fn pop(stack: &mut Vec<RuntimeCellHandle>) -> Result<RuntimeCellHandle, EvalStatus> {
+fn pop(stack: &mut RuntimeOwnerStack) -> Result<RuntimeCellHandle, EvalStatus> {
     stack.pop().ok_or(EvalStatus::RuntimeFatal)
 }
 

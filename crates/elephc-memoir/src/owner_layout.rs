@@ -11,7 +11,7 @@
 use core::mem::{offset_of, size_of};
 
 /// Internal Mixed tag identifying an invoker's reference marker.
-pub const INVOKER_ARG_REF_CELL_TAG: u64 = 11;
+pub const INVOKER_ARG_REF_CELL_TAG: u64 = crate::ValueTag::REFERENCE_CELL.raw() as u64;
 /// Source representation of an inline nullable integer.
 pub const INVOKER_ARG_TAGGED_SCALAR_SOURCE: u64 = 12;
 

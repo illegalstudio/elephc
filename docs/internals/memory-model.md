@@ -28,6 +28,18 @@ addresses. The logical-count word shared by indexed arrays and hashes, plus
 the indexed-array element stride, are exposed through Memoir layout helpers so
 consumers do not repeat physical offsets. Hash algorithms and PHP key/value
 policy remain compiler-owned.
+The canonical `ValueTag` type owns the numeric identities shared by AOT and
+eval. Mixed cells, packed-container headers, callable descriptor captures,
+callback environments, callable-binding tags and compact Throwable payload fields are accessed through
+Memoir geometry helpers. The compiler still chooses PHP semantics and target
+ABI frame placement. Magician uses Memoir owner slots, detached batches and an
+owner-aware operand stack, while retaining evaluation order and error policy.
+Displaced scope owners and temporary call receivers remain detached Memoir
+batches until their explicit retirement, so those cleanup inventories never
+fall back to generic value vectors.
+The process-wide object-child registry follows the same rule at its public
+boundary, while its mutex-protected Memoir implementation alone erases cells to
+Send-safe addresses.
 It also owns fixed heap/GC/buffer state, handle tables and string-scratch
 declarations. Output-buffer slots and control words, stream-context owner slots,
 fixed stream side tables and the active serializer stream are addressed only

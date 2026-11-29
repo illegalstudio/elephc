@@ -369,7 +369,7 @@ pub fn emit_user_wrapper_url_stat_field(emitter: &mut Emitter) {
     emitter.instruction("mov x2, x3");                                          // url_stat flags chosen by the calling builtin, not a fixed 0
     emitter.instruction("bl __rt_user_wrapper_url_stat");                       // x0 = boxed Mixed stat array (sets _url_stat_matched)
     emitter.instruction("cbz x0, __rt_uusf_fail");                              // scheme not matched / null → sentinel (caller ignores when unmatched)
-    emitter.instruction("ldr x9, [x0]");                                        // boxed Mixed runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
     emitter.instruction("cmp x9, #3");                                          // wrapper reported the path absent (boxed false)?
     emitter.instruction("b.eq __rt_uusf_fail_box");                             // → release the false box and return the sentinel
     emitter.instruction("str x0, [sp, #24]");                                   // save the stat-array Mixed across the key lookups
@@ -477,8 +477,8 @@ pub fn emit_user_wrapper_url_stat_field(emitter: &mut Emitter) {
     emitter.instruction("mov x3, xzr");                                         // optional stat fields are probed without PHP undefined-key warnings
     emitter.instruction("bl __rt_mixed_array_get");                             // x0 = boxed Mixed value at the key (Mixed null on miss)
     emitter.instruction("mov x10, x0");                                         // keep the value box for release
-    emitter.instruction("ldr x9, [x0]");                                        // value runtime tag
-    emitter.instruction("ldr x11, [x0, #8]");                                   // integer payload (only meaningful for tag 0)
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x11", "x0");
     emitter.instruction("str x9, [sp, #24]");                                   // stash the tag across the release
     emitter.instruction("str x11, [sp, #32]");                                  // stash the payload across the release
     emitter.instruction("mov x0, x10");                                         // value box
@@ -510,7 +510,7 @@ fn emit_user_wrapper_url_stat_field_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_user_wrapper_url_stat");                     // rax = boxed Mixed stat array (sets _url_stat_matched)
     emitter.instruction("test rax, rax");                                       // scheme not matched / null?
     emitter.instruction("jz __rt_uusf_fail_x86");                               // → sentinel (caller ignores when unmatched)
-    emitter.instruction("mov r9, QWORD PTR [rax]");                             // boxed Mixed runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r9", "rax");
     emitter.instruction("cmp r9, 3");                                           // wrapper reported the path absent (boxed false)?
     emitter.instruction("je __rt_uusf_fail_box_x86");                           // → release the false box and return the sentinel
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the stat-array Mixed across the key lookups
@@ -618,8 +618,8 @@ fn emit_user_wrapper_url_stat_field_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor ecx, ecx");                                        // optional stat fields are probed without PHP undefined-key warnings
     emitter.instruction("call __rt_mixed_array_get");                           // rax = boxed Mixed value at the key (Mixed null on miss)
     emitter.instruction("mov r10, rax");                                        // keep the value box for release
-    emitter.instruction("mov r9, QWORD PTR [rax]");                             // value runtime tag
-    emitter.instruction("mov r11, QWORD PTR [rax + 8]");                        // integer payload (only meaningful for tag 0)
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r9", "rax");
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r11", "rax");
     emitter.instruction("mov QWORD PTR [rbp - 16], r9");                        // stash the tag across the release
     emitter.instruction("mov QWORD PTR [rbp - 24], r11");                       // stash the payload across the release
     emitter.instruction("mov rax, r10");                                        // value box

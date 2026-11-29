@@ -249,7 +249,7 @@ pub(super) fn store_guarded(ctx: &mut FunctionContext<'_>, inst: &Instruction, o
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cbz {payload}, {owned}"));        // a null cell is materialized as PHP null on the heap
-            ctx.emitter.instruction(&format!("ldr {tag}, [{payload}]"));        // load the winner's runtime tag
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, tag, payload);
             ctx.emitter.instruction(&format!("cbz {tag}, {numeric}"));          // an integer winner fits the frame cell
             ctx.emitter.instruction(&format!("cmp {tag}, #2"));                 // is the winner a float?
             ctx.emitter.instruction(&format!("b.eq {numeric}"));                // a float winner fits the frame cell
@@ -257,7 +257,7 @@ pub(super) fn store_guarded(ctx: &mut FunctionContext<'_>, inst: &Instruction, o
         Arch::X86_64 => {
             ctx.emitter.instruction(&format!("test {payload}, {payload}"));     // is the winner a null cell pointer?
             ctx.emitter.instruction(&format!("jz {owned}"));                    // a null cell is materialized as PHP null on the heap
-            ctx.emitter.instruction(&format!("mov {tag}, QWORD PTR [{payload}]")); // load the winner's runtime tag
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, tag, payload);
             ctx.emitter.instruction(&format!("test {tag}, {tag}"));             // is the winner an integer?
             ctx.emitter.instruction(&format!("jz {numeric}"));                  // an integer winner fits the frame cell
             ctx.emitter.instruction(&format!("cmp {tag}, 2"));                  // is the winner a float?

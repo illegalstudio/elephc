@@ -56,7 +56,7 @@ pub fn emit_array_column_mixed(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x9");                                          // result capacity matches the outer row count
     emitter.instruction("mov x1, #8");                                          // boxed Mixed slots store one pointer each
     emitter.instruction("bl __rt_array_new");                                   // allocate the result indexed array
-    elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::new(7));
+    elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::MIXED);
     emitter.instruction("str x0, [sp, #32]");                                   // save result array pointer across hash lookups
 
     // -- iterate outer array --
@@ -127,7 +127,7 @@ fn emit_array_column_mixed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, r10");                                        // pass result capacity equal to the outer row count
     emitter.instruction("mov rsi, 8");                                          // boxed Mixed slots store one pointer each
     emitter.instruction("call __rt_array_new");                                 // allocate the result indexed array
-    elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::new(7));
+    elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::MIXED);
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save result array pointer across hash lookups
     emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // initialize outer loop index to zero
 

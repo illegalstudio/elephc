@@ -11,8 +11,9 @@
 //!   owned capture slots before returning the descriptor block to the allocator.
 
 use super::layout::{
-    BINDING_BYTES, BINDING_REF_OFFSET, BINDING_SHIFT, BINDING_TAG_OFFSET, CAPTURE_COUNT_OFFSET,
-    CAPTURE_TABLE_OFFSET, ENVIRONMENT_OFFSET, HEADER_BYTES,
+    BINDING_BYTES, BINDING_REF_OFFSET, BINDING_SHIFT, BINDING_TAG_OFFSET, BindingTag,
+    CAPTURE_COUNT_OFFSET, CAPTURE_TABLE_OFFSET, ENVIRONMENT_OFFSET, HEADER_BYTES,
+    emit_compare_binding_tag,
 };
 use super::storage::{CAPTURE_BYTES, CAPTURE_SHIFT};
 
@@ -103,19 +104,19 @@ pub fn emit_callable_descriptor_release(emitter: &mut impl Emitter) {
     emitter.instruction(&format!("add x10, x10, #{HEADER_BYTES}"));             // skip the 64-byte static descriptor header
     emitter.instruction("ldr x0, [x9, x10]");                                   // x0 = capture slot low word, usually a heap pointer
     emitter.instruction("cbnz x16, __rt_callable_descriptor_release_reference"); // managed reference captures own their cell instead of its payload
-    emitter.instruction("cmp x15, #1");                                         // is this a string capture?
+    emit_compare_binding_tag(emitter, "x15", BindingTag::STRING);
     emitter.instruction("b.eq __rt_callable_descriptor_release_string");        // strings release their owned copied payload directly
-    emitter.instruction("cmp x15, #4");                                         // is this an indexed-array capture?
+    emit_compare_binding_tag(emitter, "x15", BindingTag::INDEXED_ARRAY);
     emitter.instruction("b.eq __rt_callable_descriptor_release_any");           // arrays release through the uniform heap dispatcher
-    emitter.instruction("cmp x15, #5");                                         // is this an associative-array capture?
+    emit_compare_binding_tag(emitter, "x15", BindingTag::ASSOC_ARRAY);
     emitter.instruction("b.eq __rt_callable_descriptor_release_any");           // hashes release through the uniform heap dispatcher
-    emitter.instruction("cmp x15, #6");                                         // is this an object capture?
+    emit_compare_binding_tag(emitter, "x15", BindingTag::OBJECT);
     emitter.instruction("b.eq __rt_callable_descriptor_release_any");           // objects release through the uniform heap dispatcher
-    emitter.instruction("cmp x15, #7");                                         // is this a mixed or union capture?
+    emit_compare_binding_tag(emitter, "x15", BindingTag::MIXED);
     emitter.instruction("b.eq __rt_callable_descriptor_release_any");           // mixed boxes release through the uniform heap dispatcher
-    emitter.instruction("cmp x15, #10");                                        // is this a nested callable descriptor capture?
+    emit_compare_binding_tag(emitter, "x15", BindingTag::CALLABLE);
     emitter.instruction("b.eq __rt_callable_descriptor_release_callable");      // nested callable descriptors recurse through this helper
-    emitter.instruction("cmp x15, #12");                                        // is this an iterable capture?
+    emit_compare_binding_tag(emitter, "x15", BindingTag::ITERABLE);
     emitter.instruction("b.eq __rt_callable_descriptor_release_any");           // erased iterables release by inspecting their runtime heap kind
     emitter.instruction("b __rt_callable_descriptor_release_next");             // scalar captures have no heap ownership to release
 
@@ -231,19 +232,19 @@ fn emit_callable_descriptor_release_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction(&format!("mov rax, QWORD PTR [rax + rcx + {HEADER_BYTES}]"));                 // rax = capture slot low word, usually a heap pointer
     emitter.instruction("test r8, r8");                                         // distinguish a cell address from an ordinary captured value
     emitter.instruction("jnz __rt_callable_descriptor_release_reference");      // managed reference captures own their cell instead of its payload
-    emitter.instruction("cmp rdx, 1");                                          // is this a string capture?
+    emit_compare_binding_tag(emitter, "rdx", BindingTag::STRING);
     emitter.instruction("je __rt_callable_descriptor_release_string");          // strings release their owned copied payload directly
-    emitter.instruction("cmp rdx, 4");                                          // is this an indexed-array capture?
+    emit_compare_binding_tag(emitter, "rdx", BindingTag::INDEXED_ARRAY);
     emitter.instruction("je __rt_callable_descriptor_release_any");             // arrays release through the uniform heap dispatcher
-    emitter.instruction("cmp rdx, 5");                                          // is this an associative-array capture?
+    emit_compare_binding_tag(emitter, "rdx", BindingTag::ASSOC_ARRAY);
     emitter.instruction("je __rt_callable_descriptor_release_any");             // hashes release through the uniform heap dispatcher
-    emitter.instruction("cmp rdx, 6");                                          // is this an object capture?
+    emit_compare_binding_tag(emitter, "rdx", BindingTag::OBJECT);
     emitter.instruction("je __rt_callable_descriptor_release_any");             // objects release through the uniform heap dispatcher
-    emitter.instruction("cmp rdx, 7");                                          // is this a mixed or union capture?
+    emit_compare_binding_tag(emitter, "rdx", BindingTag::MIXED);
     emitter.instruction("je __rt_callable_descriptor_release_any");             // mixed boxes release through the uniform heap dispatcher
-    emitter.instruction("cmp rdx, 10");                                         // is this a nested callable descriptor capture?
+    emit_compare_binding_tag(emitter, "rdx", BindingTag::CALLABLE);
     emitter.instruction("je __rt_callable_descriptor_release_callable");        // nested callable descriptors recurse through this helper
-    emitter.instruction("cmp rdx, 12");                                         // is this an iterable capture?
+    emit_compare_binding_tag(emitter, "rdx", BindingTag::ITERABLE);
     emitter.instruction("je __rt_callable_descriptor_release_any");             // erased iterables release by inspecting their runtime heap kind
     emitter.instruction("jmp __rt_callable_descriptor_release_next");           // scalar captures have no heap ownership to release
 

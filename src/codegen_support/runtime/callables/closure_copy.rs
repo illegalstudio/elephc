@@ -21,19 +21,17 @@
 
 use crate::codegen_support::callable_descriptor::{
     CALLABLE_DESC_KIND_INSTANCE_METHOD, CALLABLE_DESC_KIND_MASK, CALLABLE_DESC_KIND_OBJECT_INVOKE,
-    CALLABLE_DESC_ORIGIN_ARRAY, CALLABLE_DESC_ORIGIN_STRING, CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET,
+    CALLABLE_DESC_ORIGIN_ARRAY, CALLABLE_DESC_ORIGIN_STRING,
 };
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use elephc_memoir::callables::layout::{
-    self as callable_layout, BindingField, DescriptorField, EnvironmentField,
+    self as callable_layout, BindingField, BindingTag, DescriptorField, EnvironmentField,
 };
 use elephc_memoir::callables::storage::{
     ObjectHandle, emit_allocate_initialized_descriptor_from_result_size,
+    emit_copy_runtime_header,
 };
-
-/// Capture binding tags whose payload is a refcounted heap value, as descriptor release treats them.
-const HEAP_CAPTURE_TAGS: [u64; 6] = [4, 5, 6, 7, 10, 12];
 
 /// Emits `__rt_callable_closure_copy` for the active target.
 ///
@@ -44,7 +42,7 @@ pub(crate) fn emit_callable_closure_copy(emitter: &mut Emitter) {
         emit_callable_closure_copy_x86_64(emitter);
         return;
     }
-    let capture = CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET;
+    let capture = callable_layout::RUNTIME_CAPTURE_OFFSET;
     let origin = CALLABLE_DESC_ORIGIN_STRING | CALLABLE_DESC_ORIGIN_ARRAY;
     emitter.blank();
     emitter.comment("--- runtime: callable closure copy ---");
@@ -97,7 +95,7 @@ pub(crate) fn emit_callable_closure_copy(emitter: &mut Emitter) {
     callable_layout::emit_load_binding_field(emitter, "x15", "x14", BindingField::ByRef);
     emitter.instruction("cbnz x15, __rt_callable_closure_copy_retain");         // a reference capture owns a cell lease
     callable_layout::emit_load_binding_field(emitter, "x15", "x14", BindingField::Tag);
-    emitter.instruction("cmp x15, #1");                                         // is it an owned string copy?
+    callable_layout::emit_compare_binding_tag(emitter, "x15", BindingTag::STRING);
     emitter.instruction("b.eq __rt_callable_closure_copy_retain");              // a string capture would need its own copy
     emitter.instruction("add x13, x13, #1");                                    // check the next capture
     emitter.instruction("b __rt_callable_closure_copy_check");                  // continue the shape check
@@ -105,18 +103,14 @@ pub(crate) fn emit_callable_closure_copy(emitter: &mut Emitter) {
     // -- allocate the Closure with its own object handle --
     emitter.label("__rt_callable_closure_copy_alloc");
     emitter.instruction("ldr x10, [sp, #8]");                                   // reload the capture count
-    emitter.instruction(&format!("mov x0, #{capture}"));                        // the fixed descriptor header
-    emitter.instruction("add x0, x0, x10, lsl #4");                             // plus one 16-byte slot per capture
+    callable_layout::emit_runtime_descriptor_size(emitter, "x0", "x10");
     emit_allocate_initialized_descriptor_from_result_size(emitter, ObjectHandle::Public);
     emitter.instruction("str x0, [sp, #16]");                                   // save the new descriptor
     emitter.instruction("ldr x1, [sp, #0]");                                    // x1 = source descriptor
-    for offset in (0..capture).step_by(16) {
-        emitter.instruction(&format!("ldp x2, x3, [x1, #{offset}]"));           // copy two header words
-        emitter.instruction(&format!("stp x2, x3, [x0, #{offset}]"));           // store them into the Closure
-    }
+    emit_copy_runtime_header(emitter, "x0", "x1", "x2");
 
     // -- the Closure is no string, array or invokable object --
-    emitter.instruction("ldr x2, [x0]");                                        // load the copied kind word
+    callable_layout::emit_load_kind(emitter, "x2", "x0");
     emitter.instruction(&format!("mov x4, #{origin}"));                         // the string and array origin flags
     emitter.instruction("bic x2, x2, x4");                                      // drop the recorded string or array origin
     emitter.instruction(&format!("and x3, x2, #{CALLABLE_DESC_KIND_MASK}"));    // x3 = descriptor kind
@@ -125,12 +119,17 @@ pub(crate) fn emit_callable_closure_copy(emitter: &mut Emitter) {
     emitter.instruction("sub x2, x2, x3");                                      // clear the invokable-object kind
     emitter.instruction(&format!("add x2, x2, #{CALLABLE_DESC_KIND_INSTANCE_METHOD}")); // the Closure calls the receiver's __invoke method
     emitter.label("__rt_callable_closure_copy_kind");
-    emitter.instruction("str x2, [x0]");                                        // store the Closure's kind word
+    callable_layout::emit_store_descriptor_field(
+        emitter,
+        "x2",
+        "x0",
+        DescriptorField::Kind,
+    );
 
     // -- copy every capture slot --
     emitter.instruction("ldr x10, [sp, #8]");                                   // reload the capture count
     emitter.instruction(&format!("mov x14, #{capture}"));                       // offset of the first capture slot
-    emitter.instruction("add x15, x14, x10, lsl #4");                           // offset past the last capture slot
+    callable_layout::emit_runtime_descriptor_size(emitter, "x15", "x10");
     emitter.label("__rt_callable_closure_copy_slot");
     emitter.instruction("cmp x14, x15");                                        // has every slot been copied?
     emitter.instruction("b.hs __rt_callable_closure_copy_slots_done");          // continue with the capture owners
@@ -162,15 +161,14 @@ pub(crate) fn emit_callable_closure_copy(emitter: &mut Emitter) {
     );
     callable_layout::emit_binding_row_address(emitter, "x14", "x12", "x13", "x15");
     callable_layout::emit_load_binding_field(emitter, "x15", "x14", BindingField::Tag);
-    for tag in HEAP_CAPTURE_TAGS {
-        emitter.instruction(&format!("cmp x15, #{tag}"));                       // is the capture a refcounted heap value?
+    for tag in BindingTag::HEAP_OWNING {
+        callable_layout::emit_compare_binding_tag(emitter, "x15", tag);
         emitter.instruction("b.eq __rt_callable_closure_copy_owned");           // retain it
     }
     emitter.instruction("b __rt_callable_closure_copy_next");                   // scalars and borrowed words own nothing
     emitter.label("__rt_callable_closure_copy_owned");
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the new Closure
-    emitter.instruction(&format!("add x0, x0, #{capture}"));                    // address its first capture slot
-    emitter.instruction("add x0, x0, x13, lsl #4");                             // address this capture slot
+    callable_layout::emit_runtime_capture_address(emitter, "x0", "x0", "x13", "x14");
     emitter.instruction("ldr x0, [x0]");                                        // pass the captured heap value to the incref helper
     emitter.instruction("bl __rt_incref");                                      // the Closure owns its own reference to the capture
     emitter.label("__rt_callable_closure_copy_next");
@@ -189,7 +187,7 @@ pub(crate) fn emit_callable_closure_copy(emitter: &mut Emitter) {
 
 /// Emits the Linux x86_64 `__rt_callable_closure_copy` helper (mirror of the AArch64 path).
 fn emit_callable_closure_copy_x86_64(emitter: &mut Emitter) {
-    let capture = CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET;
+    let capture = callable_layout::RUNTIME_CAPTURE_OFFSET;
     let origin = CALLABLE_DESC_ORIGIN_STRING | CALLABLE_DESC_ORIGIN_ARRAY;
     emitter.blank();
     emitter.comment("--- runtime: callable closure copy (x86_64) ---");
@@ -247,26 +245,22 @@ fn emit_callable_closure_copy_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, 0");                                          // is it a reference capture?
     emitter.instruction("jne __rt_callable_closure_copy_retain");               // a reference capture owns a cell lease
     callable_layout::emit_load_binding_field(emitter, "rax", "rdx", BindingField::Tag);
-    emitter.instruction("cmp rax, 1");                                          // is it an owned string copy?
+    callable_layout::emit_compare_binding_tag(emitter, "rax", BindingTag::STRING);
     emitter.instruction("je __rt_callable_closure_copy_retain");                // a string capture would need its own copy
     emitter.instruction("inc rcx");                                             // check the next capture
     emitter.instruction("jmp __rt_callable_closure_copy_check");                // continue the shape check
 
     // -- allocate the Closure with its own object handle --
     emitter.label("__rt_callable_closure_copy_alloc");
-    emitter.instruction("mov rax, [rsp+8]");                                    // reload the capture count
-    emitter.instruction("shl rax, 4");                                          // one 16-byte slot per capture
-    emitter.instruction(&format!("add rax, {capture}"));                        // plus the fixed descriptor header
+    emitter.instruction("mov r10, [rsp+8]");                                    // reload the capture count
+    callable_layout::emit_runtime_descriptor_size(emitter, "rax", "r10");
     emit_allocate_initialized_descriptor_from_result_size(emitter, ObjectHandle::Public);
     emitter.instruction("mov [rsp+16], rax");                                   // save the new descriptor
     emitter.instruction("mov r9, [rsp]");                                       // r9 = source descriptor
-    for offset in (0..capture).step_by(8) {
-        emitter.instruction(&format!("mov rdx, [r9+{offset}]"));                // copy one header word
-        emitter.instruction(&format!("mov [rax+{offset}], rdx"));               // store it into the Closure
-    }
+    emit_copy_runtime_header(emitter, "rax", "r9", "rdx");
 
     // -- the Closure is no string, array or invokable object --
-    emitter.instruction("mov rdx, [rax]");                                      // load the copied kind word
+    callable_layout::emit_load_kind(emitter, "rdx", "rax");
     emitter.instruction(&format!("and rdx, {}", !origin as i64));               // drop the recorded string or array origin
     emitter.instruction("mov rcx, rdx");                                        // copy the kind word
     emitter.instruction(&format!("and rcx, {CALLABLE_DESC_KIND_MASK}"));        // rcx = descriptor kind
@@ -275,12 +269,16 @@ fn emit_callable_closure_copy_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rdx, rcx");                                        // clear the invokable-object kind
     emitter.instruction(&format!("add rdx, {CALLABLE_DESC_KIND_INSTANCE_METHOD}")); // the Closure calls the receiver's __invoke method
     emitter.label("__rt_callable_closure_copy_kind");
-    emitter.instruction("mov [rax], rdx");                                      // store the Closure's kind word
+    callable_layout::emit_store_descriptor_field(
+        emitter,
+        "rdx",
+        "rax",
+        DescriptorField::Kind,
+    );
 
     // -- copy every capture slot --
     emitter.instruction("mov rcx, [rsp+8]");                                    // reload the capture count
-    emitter.instruction("shl rcx, 4");                                          // bytes of capture storage
-    emitter.instruction(&format!("add rcx, {capture}"));                        // offset past the last capture slot
+    callable_layout::emit_runtime_descriptor_size(emitter, "rcx", "rcx");
     emitter.instruction(&format!("mov rdx, {capture}"));                        // offset of the first capture slot
     emitter.label("__rt_callable_closure_copy_slot");
     emitter.instruction("cmp rdx, rcx");                                        // has every slot been copied?
@@ -312,15 +310,15 @@ fn emit_callable_closure_copy_x86_64(emitter: &mut Emitter) {
     );
     callable_layout::emit_binding_row_address(emitter, "rdx", "r10", "rcx", "rax");
     callable_layout::emit_load_binding_field(emitter, "rdx", "rdx", BindingField::Tag);
-    for tag in HEAP_CAPTURE_TAGS {
-        emitter.instruction(&format!("cmp rdx, {tag}"));                        // is the capture a refcounted heap value?
+    for tag in BindingTag::HEAP_OWNING {
+        callable_layout::emit_compare_binding_tag(emitter, "rdx", tag);
         emitter.instruction("je __rt_callable_closure_copy_owned");             // retain it
     }
     emitter.instruction("jmp __rt_callable_closure_copy_next");                 // scalars and borrowed words own nothing
     emitter.label("__rt_callable_closure_copy_owned");
     emitter.instruction("mov rax, [rsp+16]");                                   // reload the new Closure
-    emitter.instruction("shl rcx, 4");                                          // byte offset of this capture slot
-    emitter.instruction(&format!("mov rax, [rax+rcx+{capture}]"));              // pass the captured heap value to the incref helper
+    callable_layout::emit_runtime_capture_address(emitter, "rax", "rax", "rcx", "r10");
+    emitter.instruction("mov rax, [rax]");                                      // pass the captured heap value to the incref helper
     emitter.instruction("call __rt_incref");                                    // the Closure owns its own reference to the capture
     emitter.label("__rt_callable_closure_copy_next");
     emitter.instruction("inc QWORD PTR [rsp+24]");                              // advance to the next capture

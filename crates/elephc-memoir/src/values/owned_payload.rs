@@ -11,7 +11,7 @@
 use crate::layout::{MIXED_CELL_SIZE, MIXED_HEAP_KIND};
 use crate::{Arch, AssemblyEmitter, Emitter, FrameOffset, HeapKind, TargetAbi, ValueTag, abi};
 
-const STRING_TAG: ValueTag = ValueTag::new(1);
+const STRING_TAG: ValueTag = ValueTag::STRING;
 
 /// Adopts the owned string return pair using the expression-result spill sequence.
 pub fn emit_owned_string(emitter: &mut (impl AssemblyEmitter + TargetAbi)) {

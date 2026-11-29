@@ -101,7 +101,7 @@ pub fn emit_array_get_mixed_key(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the warning/fetch mode flags
     emitter.instruction("tbnz x9, #1, __rt_array_get_mixed_key_detach_indexed"); // split the selected zval after outer-array COW
     emitter.label("__rt_array_get_mixed_key_clone_boxed");
-    emitter.instruction("ldr x9, [x0]");                                        // inspect the stored Mixed tag before cloning the cell
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
     emitter.instruction(&format!("cmp x9, #{}", INVOKER_ARG_REF_CELL_TAG));     // is this slot a by-reference variadic marker?
     emitter.instruction("b.eq __rt_array_get_mixed_key_clone_ref_cell");        // dereference marker slots instead of returning the marker itself
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the warning/fetch mode flags
@@ -114,8 +114,7 @@ pub fn emit_array_get_mixed_key(emitter: &mut Emitter) {
     emitter.instruction("b __rt_array_get_mixed_key_clone_done");               // return through the shared epilogue
 
     emitter.label("__rt_array_get_mixed_key_clone_ref_cell");
-    emitter.instruction("ldr x10, [x0, #8]");                                   // load the caller storage address carried by the marker
-    emitter.instruction("ldr x9, [x0, #16]");                                   // load the runtime tag of the referenced value
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "x10", "x9", "x0");
     emitter.instruction("ldr x1, [x10]");                                       // load the referenced low payload word
     emitter.instruction("mov x2, #0");                                          // scalar ref-cells have no high payload word
     crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_source(
@@ -310,7 +309,7 @@ fn emit_array_get_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test QWORD PTR [rbp - 32], 2");                        // does this read feed an imminent nested write?
     emitter.instruction("jnz __rt_array_get_mixed_key_detach_indexed");         // split the selected zval after outer-array COW
     emitter.label("__rt_array_get_mixed_key_clone_boxed");
-    emitter.instruction("mov r11, QWORD PTR [rax]");                            // inspect the stored Mixed tag before cloning the cell
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "rax");
     emitter.instruction(&format!("cmp r11, {}", INVOKER_ARG_REF_CELL_TAG));     // is this slot a by-reference variadic marker?
     emitter.instruction("je __rt_array_get_mixed_key_clone_ref_cell");          // dereference marker slots instead of returning the marker itself
     emitter.instruction("test QWORD PTR [rbp - 32], 2");                        // does this read feed an imminent nested write?
@@ -323,8 +322,7 @@ fn emit_array_get_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_array_get_mixed_key_clone_done");             // return through the shared epilogue
 
     emitter.label("__rt_array_get_mixed_key_clone_ref_cell");
-    emitter.instruction("mov r10, QWORD PTR [rax + 8]");                        // load the caller storage address carried by the marker
-    emitter.instruction("mov r11, QWORD PTR [rax + 16]");                       // load the runtime tag of the referenced value
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "r10", "r11", "rax");
     emitter.instruction("mov rdi, QWORD PTR [r10]");                            // load the referenced low payload word
     emitter.instruction("xor rsi, rsi");                                        // scalar ref-cells have no high payload word
     crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_source(

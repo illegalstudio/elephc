@@ -74,7 +74,7 @@ fn program_return_retains_borrowed_scope_storage() {
     assert!(!returned.is_borrowed());
     assert_eq!(values.cell_owners[&(stored.as_ptr() as usize)], 2);
     crate::interpreter::scope_cells::retire_replaced_scope_cells(
-        scope.drain_owned_cells().transfer(), &mut context, &mut values,
+        scope.drain_owned_cells(), &mut context, &mut values,
     ).unwrap();
     assert_eq!(values.cell_owners[&(returned.as_ptr() as usize)], 1);
     values.release(returned).unwrap();
@@ -126,7 +126,7 @@ fn pending_return_survives_finally_storage_mutations_and_overrides() {
         assert_eq!(returned == original, kept, "{source}");
         assert!(!returned.is_borrowed(), "{source}");
         crate::interpreter::scope_cells::retire_replaced_scope_cells(
-            scope.drain_owned_cells().transfer(), &mut context, &mut values,
+            scope.drain_owned_cells(), &mut context, &mut values,
         ).unwrap();
         assert_eq!(values.cell_owners[&(original.as_ptr() as usize)], usize::from(kept), "{source}");
         assert_eq!(values.cell_owners[&(returned.as_ptr() as usize)], 1, "{source}");
@@ -157,7 +157,7 @@ fn thrown_storage_values_keep_an_independent_control_owner() {
         assert_eq!(thrown, original, "{source}");
         assert!(!thrown.is_borrowed(), "{source}");
         crate::interpreter::scope_cells::retire_replaced_scope_cells(
-            scope.drain_owned_cells().transfer(), &mut context, &mut values,
+            scope.drain_owned_cells(), &mut context, &mut values,
         ).unwrap();
         assert_eq!(values.cell_owners[&(original.as_ptr() as usize)], 1, "{source}");
         values.release(thrown).unwrap();
@@ -821,7 +821,9 @@ fn owned_assignments_balance_identical_reference_cells() {
         let source = values.int(2).unwrap();
         scope.set("source", source, ScopeCellOwnership::Owned);
         let name = if reference {
-            scope.set_reference("alias", "source", source, ScopeCellOwnership::Borrowed);
+            assert!(scope
+                .set_reference("alias", "source", source, ScopeCellOwnership::Borrowed)
+                .is_empty());
             "alias"
         } else { "source" };
         let program = parse_fragment(format!("${name} = ${name}; ${name} = ${name};").as_bytes()).unwrap();
@@ -1004,7 +1006,9 @@ fn returned_reference_parameter_retains_an_independent_result_lease() {
     let mut values = FakeOps::default();
     let mut scope = ElephcEvalScope::new();
     let cell = values.int(25).unwrap();
-    scope.set_reference("value", "value", cell, ScopeCellOwnership::Owned);
+    assert!(scope
+        .set_reference("value", "value", cell, ScopeCellOwnership::Owned)
+        .is_empty());
     let result = retain_static_local_return(Ok(cell.borrowed()), &[], &scope, &mut values).unwrap();
     assert_eq!(result, cell);
     assert!(!result.is_borrowed());

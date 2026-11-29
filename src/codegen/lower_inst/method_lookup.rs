@@ -150,7 +150,12 @@ fn load_dynamic_method_name(ctx: &mut FunctionContext<'_>, method: ValueId, done
             ctx.load_value_to_result(method)?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
             let string = ctx.next_label("dynamic_abstract_method_lookup_string");
-            enums::emit_mixed_tag_branch(ctx, abi::int_result_reg(ctx.emitter), 1, &string);
+            enums::emit_mixed_tag_branch(
+                ctx,
+                abi::int_result_reg(ctx.emitter),
+                elephc_memoir::ValueTag::STRING,
+                &string,
+            );
             abi::emit_jump(ctx.emitter, done);
             ctx.emitter.label(&string);
             if ctx.emitter.target.arch == Arch::X86_64 {

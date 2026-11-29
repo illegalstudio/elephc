@@ -18,10 +18,10 @@ use elephc_memoir::values::spl_storage;
 
 use super::offset_convert::{SPL_OFFSET_MODE_LIST, SPL_OFFSET_MODE_LIST_NULLABLE};
 
-const NULL_TAG: i64 = 8;
-const INT_TAG: i64 = 0;
-const STR_TAG: i64 = 1;
-const BOOL_TAG: i64 = 3;
+const NULL_TAG: i64 = elephc_memoir::ValueTag::NULL.raw() as i64;
+const INT_TAG: i64 = elephc_memoir::ValueTag::INT.raw() as i64;
+const STR_TAG: i64 = elephc_memoir::ValueTag::STRING.raw() as i64;
+const BOOL_TAG: i64 = elephc_memoir::ValueTag::BOOL.raw() as i64;
 const ITER_MODE_DELETE: i64 = 1;
 /// The linked-list offset TypeError reads `<method prefix><type> given`.
 const SPL_DLL_OFFSET_TYPE_GIVEN_SUFFIX_LEN: usize = " given".len();
@@ -348,7 +348,7 @@ fn emit_serialize_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, #0");                                          // empty properties array capacity
     emitter.instruction("mov x1, #8");                                          // properties array stores boxed Mixed slots
     emitter.instruction("bl __rt_array_new");                                   // allocate empty serialized properties array
-    elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::new(7));
+    elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::MIXED);
     emitter.instruction("mov x1, x0");                                          // pass properties array pointer as mixed payload
     emitter.instruction("mov x0, #4");                                          // runtime tag 4 = indexed array
     emitter.instruction("mov x2, xzr");                                         // array mixed payload uses one word
@@ -363,7 +363,7 @@ fn emit_serialize_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, #3");                                          // serialized state has flags, dllist, and properties
     emitter.instruction("mov x1, #8");                                          // outer serialized array stores boxed Mixed slots
     emitter.instruction("bl __rt_array_new");                                   // allocate outer serialized state array
-    elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::new(7));
+    elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::MIXED);
     emitter.instruction("mov x9, #3");                                          // outer serialized state length
     packed_slots::emit_publish_length(emitter, "x0", "x9");                                        // publish exact serialized state length
     emitter.instruction("ldr x9, [sp, #56]");                                   // reload boxed flags value
@@ -1464,7 +1464,7 @@ fn emit_serialize_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor edi, edi");                                        // empty properties array capacity
     emitter.instruction("mov rsi, 8");                                          // properties array stores boxed Mixed slots
     emitter.instruction("call __rt_array_new");                                 // allocate empty serialized properties array
-    elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::new(7));
+    elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::MIXED);
     emitter.instruction("mov rdi, rax");                                        // pass properties array pointer as mixed payload
     emitter.instruction("mov rax, 4");                                          // runtime tag 4 = indexed array
     emitter.instruction("xor rsi, rsi");                                        // array mixed payload uses one word
@@ -1479,7 +1479,7 @@ fn emit_serialize_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, 3");                                          // serialized state has flags, dllist, and properties
     emitter.instruction("mov rsi, 8");                                          // outer serialized array stores boxed Mixed slots
     emitter.instruction("call __rt_array_new");                                 // allocate outer serialized state array
-    elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::new(7));
+    elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::MIXED);
     packed_slots::emit_publish_length_immediate(emitter, "rax", 3);                              // publish exact serialized state length
     emitter.instruction("mov r10, QWORD PTR [rbp - 64]");                       // reload boxed flags value
     packed_slots::emit_store_packed_word(emitter, "rax", "r10", 0);            // state[0] = flags

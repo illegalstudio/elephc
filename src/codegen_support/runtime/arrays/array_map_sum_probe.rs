@@ -14,6 +14,7 @@
 //! - The probe never allocates or warns.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use elephc_memoir::values::packed_slots;
 
 /// Emits the fused map+sum probe for the active target.
 pub fn emit_array_map_sum_probe_int(emitter: &mut Emitter) {
@@ -29,7 +30,7 @@ fn emit_aarch64(e: &mut Emitter) {
     e.blank();
     e.comment("--- runtime: array_map_sum_probe_int ---");
     e.label_global("__rt_array_map_sum_probe_int");
-    e.instruction("ldr x9, [x0]");                                              // load the packed element count
+    packed_slots::emit_load_length(e, "x9", "x0");
     e.instruction("cbz x9, __rt_array_map_sum_probe_zero");                     // an empty map+sum is integer zero
     elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(e, "x10", "x0");
     e.instruction("mov x11, xzr");                                              // start the integer accumulator at zero
@@ -59,7 +60,7 @@ fn emit_x86_64(e: &mut Emitter) {
     e.blank();
     e.comment("--- runtime: array_map_sum_probe_int ---");
     e.label_global("__rt_array_map_sum_probe_int");
-    e.instruction("mov r8, QWORD PTR [rdi]");                                   // load the packed element count
+    packed_slots::emit_load_length(e, "r8", "rdi");
     e.instruction("test r8, r8");                                               // is the range empty?
     e.instruction("jz __rt_array_map_sum_probe_zero_x86");                      // an empty map+sum is integer zero
     elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(e, "r9", "rdi");

@@ -155,10 +155,10 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     // the returned box acquires its own reference; after that retain is balanced,
     // the box owns the receiver through the property walk and any final destructor.
     emitter.instruction("cbz x0, __rt_json_obj_jsonserialize_mixed");           // null returns retain the ordinary mixed encoder
-    emitter.instruction("ldr x9, [x0]");                                        // inspect the boxed result tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
     emitter.instruction("cmp x9, #6");                                          // only object results can be the receiver
     emitter.instruction("b.ne __rt_json_obj_jsonserialize_mixed");              // other values retain recursive encoding
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load the returned object identity
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emitter.instruction("ldr x10, [sp, #0]");                                   // load the original receiver identity
     emitter.instruction("cmp x9, x10");                                         // did jsonSerialize return its own receiver?
     emitter.instruction("b.ne __rt_json_obj_jsonserialize_mixed");              // distinct objects retain recursive encoding
@@ -643,9 +643,10 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     // the box owns the receiver through the property walk and any final destructor.
     emitter.instruction("test rax, rax");                                       // null returns retain the ordinary mixed encoder
     emitter.instruction("je __rt_json_obj_jsonserialize_mixed_x");              // skip object inspection for a null result
-    emitter.instruction("cmp QWORD PTR [rax], 6");                              // only object results can be the receiver
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rax");
+    emitter.instruction("cmp r10, 6");                                          // only object results can be the receiver
     emitter.instruction("jne __rt_json_obj_jsonserialize_mixed_x");             // other values retain recursive encoding
-    emitter.instruction("mov rcx, QWORD PTR [rax + 8]");                        // load the returned object identity
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rcx", "rax");
     emitter.instruction("cmp rcx, QWORD PTR [rbp - 8]");                        // compare against the original receiver identity
     emitter.instruction("jne __rt_json_obj_jsonserialize_mixed_x");             // distinct objects retain recursive encoding
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "rcx", "rcx");

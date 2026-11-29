@@ -202,7 +202,11 @@ fn load_accepted_property_store_value_to_result(
 }
 
 /// The `__rt_mixed_unbox` tags an `iterable` slot can hold: both array shapes and an object.
-const ITERABLE_MIXED_TAGS: [u8; 3] = [4, 5, 6];
+const ITERABLE_MIXED_TAGS: [elephc_memoir::ValueTag; 3] = [
+    elephc_memoir::ValueTag::INDEXED_ARRAY,
+    elephc_memoir::ValueTag::ASSOC_ARRAY,
+    elephc_memoir::ValueTag::OBJECT,
+];
 
 /// Promotes the array or `Traversable` payload of a boxed `Mixed` into `iterable` storage.
 ///
@@ -222,7 +226,12 @@ pub(in crate::codegen::lower_inst) fn emit_mixed_iterable_for_property_store(
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     let result_reg = abi::int_result_reg(ctx.emitter);
     for tag in ITERABLE_MIXED_TAGS {
-        super::super::enums::emit_mixed_tag_branch(ctx, result_reg, i64::from(tag), &payload_label);
+        super::super::enums::emit_mixed_tag_branch(
+            ctx,
+            result_reg,
+            tag,
+            &payload_label,
+        );
     }
     abi::emit_load_int_immediate(ctx.emitter, result_reg, 0); // normalize a payload `iterable` cannot hold to a null pointer
     abi::emit_jump(ctx.emitter, &done);
@@ -441,15 +450,15 @@ pub(in crate::codegen::lower_inst) fn lower_packed_field_mixed_to_int(
     let l_callable = ctx.next_label("packed_mixed_to_int_callable");
     // Tag values: 0 int, 1 string, 2 float, 3 bool, 4 indexed array, 5 hash, 6 object,
     // 8 null, 9 resource, 10 callable (7 nested is peeled by `__rt_mixed_unbox`).
-    emit_mixed_tag_branch(ctx, tag_reg, 0, &l_int);
-    emit_mixed_tag_branch(ctx, tag_reg, 1, &l_string);
-    emit_mixed_tag_branch(ctx, tag_reg, 2, &l_float);
-    emit_mixed_tag_branch(ctx, tag_reg, 3, &l_bool);
-    emit_mixed_tag_branch(ctx, tag_reg, 4, &l_array);
-    emit_mixed_tag_branch(ctx, tag_reg, 5, &l_array);
-    emit_mixed_tag_branch(ctx, tag_reg, 8, &l_null);
-    emit_mixed_tag_branch(ctx, tag_reg, 9, &l_resource);
-    emit_mixed_tag_branch(ctx, tag_reg, 10, &l_callable);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::INT, &l_int);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::STRING, &l_string);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::FLOAT, &l_float);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::BOOL, &l_bool);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::INDEXED_ARRAY, &l_array);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::ASSOC_ARRAY, &l_array);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::NULL, &l_null);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::RESOURCE, &l_resource);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::CALLABLE, &l_callable);
     // Any other tag is an object-like value; each arm throws and never falls through.
     emit_throw_int_arg_type_error(ctx, &prefix_label, prefix_len, "object given");
     ctx.emitter.label(&l_string);

@@ -36,7 +36,7 @@ pub fn emit_array_filter_int_direct(emitter: &mut Emitter) {
     emitter.instruction("str x23, [sp, #32]");                                  // save the source length
     emitter.instruction("mov x19, x0");                                         // keep the predicate entry across hash calls
     emitter.instruction("mov x22, x1");                                         // keep the packed source array
-    emitter.instruction("ldr x23, [x1]");                                       // read the source length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x23", "x1");
     emitter.instruction("mov x0, #4");                                          // start with a small hash capacity
     emitter.instruction("bl __rt_hash_new");                                    // allocate the key-preserving result hash
     emitter.instruction("mov x21, x0");                                         // keep the hash across predicate calls
@@ -88,7 +88,7 @@ fn emit_array_filter_int_direct_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 8");                                          // align the stack before helper calls
     emitter.instruction("mov r12, rdi");                                        // keep the predicate entry across hash calls
     emitter.instruction("mov r13, rsi");                                        // keep the packed source array
-    emitter.instruction("mov r15, QWORD PTR [rsi]");                            // read the source length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r15", "rsi");
     emitter.instruction("mov rdi, 4");                                          // start with a small hash capacity
     emitter.instruction("call __rt_hash_new");                                  // allocate the key-preserving result hash
     emitter.instruction("mov r14, rax");                                        // keep the hash across predicate calls

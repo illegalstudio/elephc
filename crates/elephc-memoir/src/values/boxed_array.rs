@@ -93,7 +93,7 @@ pub fn emit_promote_unique_indexed_payload(emitter: &mut impl Emitter, failed: &
         emitter.instruction("str x9, [x0, #16]");                               // declare heterogeneous hash payloads
         emitter.instruction("ldr x9, [sp]");                                    // recover the existing terminal Mixed cell
         crate::layout::emit_store_mixed_low(emitter, "x0", "x9");
-        crate::layout::emit_store_mixed_tag_immediate(emitter, 5, "x9");
+        crate::layout::emit_store_mixed_tag_immediate(emitter, crate::ValueTag::ASSOC_ARRAY, "x9");
         crate::layout::emit_clear_mixed_high(emitter, "x9");
         emitter.instruction("ldr x0, [sp, #8]");                                // consume the old container after all children acquired new owners
     } else {
@@ -101,7 +101,7 @@ pub fn emit_promote_unique_indexed_payload(emitter: &mut impl Emitter, failed: &
         emitter.instruction("mov QWORD PTR [rax + 16], 7");                     // subsequent captures use heterogeneous entry tags
         emitter.instruction("mov r10, QWORD PTR [rsp]");                        // recover the existing terminal Mixed cell
         crate::layout::emit_store_mixed_low(emitter, "rax", "r10");
-        crate::layout::emit_store_mixed_tag_immediate(emitter, 5, "r10");
+        crate::layout::emit_store_mixed_tag_immediate(emitter, crate::ValueTag::ASSOC_ARRAY, "r10");
         crate::layout::emit_clear_mixed_high(emitter, "r10");
         emitter.instruction("mov rax, QWORD PTR [rsp + 8]");                    // consume the old indexed owner after every child was retained
     }

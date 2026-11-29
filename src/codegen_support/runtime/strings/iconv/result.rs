@@ -81,7 +81,7 @@ fn emit_materialize_aarch64(emitter: &mut Emitter) {
 
     emitter.label("__rt_iconv_materialize_array");
     emitter.instruction("bl __rt_iconv_build_array");                           // decode the packed entries into a runtime hash
-    owned_payload::emit_owned_pointer_with_reload(emitter, ValueTag::new(5), "x9");
+    owned_payload::emit_owned_pointer_with_reload(emitter, ValueTag::ASSOC_ARRAY, "x9");
 
     emitter.label("__rt_iconv_materialize_done");
     emitter.instruction("ldp x29, x30, [sp], #16");                             // restore the caller frame pointer and return address
@@ -240,7 +240,7 @@ fn emit_materialize_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_iconv_materialize_array_linux_x86_64");
     emitter.instruction("call __rt_iconv_build_array");                         // decode the packed entries into a runtime hash
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // hold the owned hash across the allocation
-    owned_payload::emit_owned_pointer_from_slot(emitter, ValueTag::new(5), "QWORD PTR [rbp - 8]");
+    owned_payload::emit_owned_pointer_from_slot(emitter, ValueTag::ASSOC_ARRAY, "QWORD PTR [rbp - 8]");
 
     emitter.label("__rt_iconv_materialize_done_linux_x86_64");
     emitter.instruction("mov rsp, rbp");                                        // release the materializer frame

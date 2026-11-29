@@ -116,7 +116,7 @@ fn emit_array_count_values_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #0]");                                    // preserve the source array across helper calls
     emitter.instruction("str x1, [sp, #24]");                                   // preserve the compile-time element tag
 
-    emitter.instruction("ldr x0, [x0]");                                        // x0 = source element count
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x0", "x0");
     emitter.instruction("lsl x0, x0, #1");                                      // double it so the destination has insertion headroom
     emitter.instruction("mov x9, #16");                                         // x9 = minimum destination bucket count
     emitter.instruction("cmp x0, x9");                                          // compare the derived capacity against the runtime minimum
@@ -128,7 +128,7 @@ fn emit_array_count_values_aarch64(emitter: &mut Emitter) {
 
     emitter.label("__rt_array_count_values_loop");
     emitter.instruction("ldr x0, [sp, #0]");                                    // x0 = source array pointer
-    emitter.instruction("ldr x9, [x0]");                                        // x9 = source element count
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x0");
     emitter.instruction("ldr x10, [sp, #16]");                                  // x10 = current source index
     emitter.instruction("cmp x10, x9");                                         // has every source element been tallied?
     emitter.instruction("b.ge __rt_array_count_values_done");                   // yes - the destination hash is complete
@@ -330,7 +330,7 @@ fn emit_array_count_values_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the source array across helper calls
     emitter.instruction("mov QWORD PTR [rbp - 32], rsi");                       // preserve the compile-time element tag
 
-    emitter.instruction("mov rax, QWORD PTR [rdi]");                            // rax = source element count
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "rax", "rdi");
     emitter.instruction("shl rax, 1");                                          // double it so the destination has insertion headroom
     emitter.instruction("cmp rax, 16");                                         // compare the derived capacity against the runtime minimum
     emitter.instruction("jge __rt_array_count_values_capacity_x86");            // keep the doubled count when it already meets the minimum

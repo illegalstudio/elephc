@@ -56,7 +56,7 @@ fn emit_array_type_check_aarch64(emitter: &mut Emitter) {
     elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x11", "x9");
     emitter.instruction("cmp x11, #7");                                         // are the slots boxed Mixed pointers?
     emitter.instruction(&format!("b.ne {fallback}"));                           // typed slots and inline tagged scalars use the generic read
-    emitter.instruction("ldr x12, [x0]");                                       // load the packed element count
+    packed_slots::emit_load_length(emitter, "x12", "x0");
     emitter.instruction("cmp x1, #0");                                          // is the integer index negative?
     emitter.instruction(&format!("b.lt {fallback}"));                           // a negative key follows the generic missing-key path
     emitter.instruction("cmp x1, x12");                                         // is the integer index past the packed payload?
@@ -64,7 +64,7 @@ fn emit_array_type_check_aarch64(emitter: &mut Emitter) {
     packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
     emitter.instruction("ldr x13, [x10, x1, lsl #3]");                          // load the stored boxed Mixed cell pointer
     emitter.instruction(&format!("cbz x13, {miss_null}"));                      // an empty slot reads as PHP null
-    emitter.instruction("ldr x14, [x13]");                                      // load the stored runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x14", "x13");
     emitter.instruction("cmp x14, #7");                                         // is the slot a nested Mixed wrapper?
     emitter.instruction(&format!("b.eq {fallback}"));                           // nested wrappers need the unboxing helper
     emitter.instruction(&format!("cmp x14, #{INVOKER_ARG_REF_CELL_TAG}"));      // is the slot a by-reference invoker marker?
@@ -133,7 +133,7 @@ fn emit_array_type_check_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "r10", "r10d");
     emitter.instruction("cmp r10, 7");                                          // are the slots boxed Mixed pointers?
     emitter.instruction(&format!("jne {fallback}"));                            // typed slots and inline tagged scalars use the generic read
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the packed element count
+    packed_slots::emit_load_length(emitter, "r10", "rdi");
     emitter.instruction("cmp rsi, 0");                                          // is the integer index negative?
     emitter.instruction(&format!("jl {fallback}"));                             // a negative key follows the generic missing-key path
     emitter.instruction("cmp rsi, r10");                                        // is the integer index past the packed payload?
@@ -142,7 +142,7 @@ fn emit_array_type_check_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r11, QWORD PTR [r10 + rsi * 8]");                  // load the stored boxed Mixed cell pointer
     emitter.instruction(&format!("test r11, r11"));                             // an empty slot reads as PHP null
     emitter.instruction(&format!("jz {miss_null}"));                            // answer from the null mask bit
-    emitter.instruction("mov rax, QWORD PTR [r11]");                            // load the stored runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "rax", "r11");
     emitter.instruction("cmp rax, 7");                                          // is the slot a nested Mixed wrapper?
     emitter.instruction(&format!("je {fallback}"));                             // nested wrappers need the unboxing helper
     emitter.instruction(&format!("cmp rax, {INVOKER_ARG_REF_CELL_TAG}"));       // is the slot a by-reference invoker marker?

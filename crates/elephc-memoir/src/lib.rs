@@ -12,6 +12,13 @@
 #![deny(unsafe_code)]
 
 #[cfg(any(feature = "codegen", feature = "runtime"))]
+mod value_tags;
+#[cfg(any(feature = "codegen", feature = "runtime"))]
+pub use value_tags::ValueTag;
+#[cfg(feature = "codegen")]
+pub use value_tags::{emit_compare_value_tag, emit_load_value_tag};
+
+#[cfg(any(feature = "codegen", feature = "runtime"))]
 pub mod owner_layout;
 
 #[cfg(feature = "codegen")]

@@ -19,7 +19,7 @@ pub(super) fn emit_x86_64_casts(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, rax");                                        // keep the existing leaf checks on the unwrapped receiver
     emitter.instruction("test rdi, rdi");                                       // null handles cannot be indexed as arrays
     emitter.instruction("jz __elephc_eval_value_is_array_like_false");          // report false for null runtime cells
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the boxed Mixed runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
     emitter.instruction("cmp r10, 4");                                          // tag 4 = indexed array
     emitter.instruction("je __elephc_eval_value_is_array_like_true");           // indexed arrays are valid eval array-write receivers
     emitter.instruction("cmp r10, 5");                                          // tag 5 = associative array

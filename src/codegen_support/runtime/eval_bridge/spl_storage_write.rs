@@ -48,10 +48,10 @@ fn body_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x0, [sp, #{}]", TRY_HANDLER_SLOT_SIZE + 8));  // borrow the boxed receiver for validation
     emitter.instruction("bl __rt_mixed_deref");                                 // inspect the current cell behind any PHP reference
     emitter.instruction(&format!("cbz x0, {unsupported}"));                     // absent cells cannot expose attached SPL storage
-    emitter.instruction("ldr x9, [x0]");                                        // load the concrete receiver tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
     emitter.instruction("cmp x9, #6");                                          // runtime tag 6 denotes an object payload
     emitter.instruction(&format!("b.ne {unsupported}"));                        // only object receivers can use the private selector
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load the native object payload pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emit_branch_if_null_container(emitter, "x9", "x10", unsupported);
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x11", "x9");
     abi::emit_symbol_address(emitter, "x10", "_class_gc_desc_count");
@@ -79,14 +79,17 @@ fn body_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_deref");                                 // follow any PHP reference before false autovivification
     emitter.instruction(&format!("cbz x0, {set_value}"));                       // absent cells retain the setter's ordinary drop behavior
     emitter.instruction(&format!("str x0, [sp, #{}]", TRY_HANDLER_SLOT_SIZE + 8));  // retain the concrete writable cell for the setter
-    emitter.instruction("ldr x9, [x0]");                                        // inspect the attached cell's runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
     emitter.instruction("cmp x9, #3");                                          // runtime tag 3 denotes boolean
     emitter.instruction(&format!("b.ne {set_value}"));                          // arrays, null, and strings need no bridge conversion
-    emitter.instruction("ldr x9, [x0, #8]");                                    // distinguish deprecated false from invalid true
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emitter.instruction(&format!("cbnz x9, {set_value}"));                      // Rust rejects true before reaching this bridge
-    emitter.instruction("mov x9, #8");                                          // canonical runtime tag 8 denotes null
-    emitter.instruction("str x9, [x0]");                                        // make the existing attached cell autovivifiable in place
-    emitter.instruction("stp xzr, xzr, [x0, #8]");                              // clear the non-owning boolean payload words
+    elephc_memoir::layout::emit_store_mixed_tag_immediate(
+        emitter,
+        elephc_memoir::ValueTag::NULL,
+        "x0",
+    );
+    elephc_memoir::layout::emit_clear_mixed_payload(emitter, "x0");
     emitter.label(set_value);
     emitter.instruction(&format!("ldr x0, [sp, #{}]", TRY_HANDLER_SLOT_SIZE + 24));  // recover the boxed value for its storage retain
     emitter.instruction("bl __rt_incref");                                      // give the Mixed setter the owner it consumes
@@ -126,9 +129,10 @@ fn body_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_deref");                               // inspect the current cell behind any PHP reference
     emitter.instruction("test rax, rax");                                       // absent cells cannot expose attached SPL storage
     emitter.instruction(&format!("jz {unsupported}"));                          // reject the absent receiver before metadata reads
-    emitter.instruction("cmp QWORD PTR [rax], 6");                              // runtime tag 6 denotes an object payload
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r9", "rax");
+    emitter.instruction("cmp r9, 6");                                           // runtime tag 6 denotes an object payload
     emitter.instruction(&format!("jne {unsupported}"));                         // only object receivers can use the private selector
-    emitter.instruction("mov r9, QWORD PTR [rax + 8]");                         // load the native object payload pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r9", "rax");
     emit_branch_if_null_container(emitter, "r9", "r10", unsupported);
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "r9");
     abi::emit_load_symbol_to_reg(emitter, "r10", "_class_gc_desc_count", 0);
@@ -158,13 +162,18 @@ fn body_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // absent cells retain the setter's ordinary drop behavior
     emitter.instruction(&format!("jz {set_value}"));                            // leave the original nullable receiver slot unchanged
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", TRY_HANDLER_SLOT_SIZE + 8));  // retain the concrete writable cell for the setter
-    emitter.instruction("cmp QWORD PTR [rax], 3");                              // runtime tag 3 denotes boolean
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r9", "rax");
+    emitter.instruction("cmp r9, 3");                                           // runtime tag 3 denotes boolean
     emitter.instruction(&format!("jne {set_value}"));                           // arrays, null, and strings need no bridge conversion
-    emitter.instruction("cmp QWORD PTR [rax + 8], 0");                          // distinguish deprecated false from invalid true
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r9", "rax");
+    emitter.instruction("cmp r9, 0");                                           // distinguish deprecated false from invalid true
     emitter.instruction(&format!("jne {set_value}"));                           // Rust rejects true before reaching this bridge
-    emitter.instruction("mov QWORD PTR [rax], 8");                              // canonical runtime tag 8 denotes null
-    emitter.instruction("mov QWORD PTR [rax + 8], 0");                          // clear the non-owning boolean low payload
-    emitter.instruction("mov QWORD PTR [rax + 16], 0");                         // clear the non-owning boolean high payload
+    elephc_memoir::layout::emit_store_mixed_tag_immediate(
+        emitter,
+        elephc_memoir::ValueTag::NULL,
+        "rax",
+    );
+    elephc_memoir::layout::emit_clear_mixed_payload(emitter, "rax");
     emitter.label(set_value);
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", TRY_HANDLER_SLOT_SIZE + 24));  // recover the boxed value for its storage retain
     emitter.instruction("call __rt_incref");                                    // give the Mixed setter the owner it consumes

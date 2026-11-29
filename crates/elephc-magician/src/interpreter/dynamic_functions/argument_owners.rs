@@ -25,7 +25,7 @@ pub(in crate::interpreter) fn eval_owned_call_arg_values(
     context: &mut ElephcEvalContext,
     caller_scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
-) -> Result<(Vec<EvaluatedCallArg>, Vec<RuntimeCellHandle>), EvalStatus> {
+) -> Result<(Vec<EvaluatedCallArg>, RuntimeOwnerBatch), EvalStatus> {
     let mut inventory = (
         Vec::with_capacity(args.len()),
         RuntimeOwnerBatch::empty(),
@@ -118,7 +118,7 @@ pub(in crate::interpreter) fn eval_owned_call_arg_values(
         let mut abandoned = RuntimeOwnerBatch::new(
             evaluated_args.into_iter().map(|argument| argument.value),
         );
-        abandoned.append(RuntimeOwnerBatch::new(receiver_owners.transfer().into_iter().rev()));
+        abandoned.append(receiver_owners.into_iter().rev().collect());
         let _ = retire_eval_owner_batch(
             abandoned,
             ReleaseOrder::Forward,
@@ -128,7 +128,7 @@ pub(in crate::interpreter) fn eval_owned_call_arg_values(
         );
         return Err(status);
     }
-    Ok((evaluated_args, receiver_owners.transfer()))
+    Ok((evaluated_args, receiver_owners))
 }
 
 /// Captures a retaining native boxed argument without changing legacy or intermediate receivers.

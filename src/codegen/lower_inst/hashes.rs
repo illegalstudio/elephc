@@ -1368,8 +1368,8 @@ fn materialize_numeric_cell_key_aarch64(
 ) -> Result<()> {
     let integer = ctx.next_label("numeric_key_int");
     ctx.load_value_to_reg(key, "x0")?;
-    ctx.emitter.instruction("ldr x1, [x0, #8]");                                // load the numeric payload word as the candidate key
-    ctx.emitter.instruction("ldr x9, [x0]");                                    // load the cell's int-or-float runtime tag
+    elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x1", "x0");
+    elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x0");
     ctx.emitter.instruction("cmp x9, #2");                                      // runtime tag 2 = float, which PHP truncates to an int key
     ctx.emitter.instruction(&format!("b.ne {}", integer));                      // an int payload is already the key
     ctx.emitter.instruction("fmov d0, x1");                                     // move the raw IEEE-754 payload bits into an FP register
@@ -1395,8 +1395,9 @@ fn materialize_numeric_cell_key_x86_64(
 ) -> Result<()> {
     let integer = ctx.next_label("numeric_key_int");
     ctx.load_value_to_reg(key, "rax")?;
-    ctx.emitter.instruction("mov rsi, QWORD PTR [rax + 8]");                    // load the numeric payload word as the candidate key
-    ctx.emitter.instruction("cmp QWORD PTR [rax], 2");                          // runtime tag 2 = float, which PHP truncates to an int key
+    elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rsi", "rax");
+    elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r9", "rax");
+    ctx.emitter.instruction("cmp r9, 2");                                       // runtime tag 2 = float, which PHP truncates to an int key
     ctx.emitter.instruction(&format!("jne {}", integer));                       // an int payload is already the key
     ctx.emitter.instruction("movq xmm0, rsi");                                  // move the raw IEEE-754 payload bits into an FP register
     if normalization == HashKeyNormalization::PhpAlreadyDiagnosed {
