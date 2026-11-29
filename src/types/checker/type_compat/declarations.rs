@@ -409,6 +409,31 @@ impl Checker {
             // the parent's physical property or dimension storage.
             return Ok(());
         }
+        // A name whose storage is one cell shared with its `=&` partners cannot be boxed for this
+        // call alone: the callee may store any type through a `mixed` reference, and the partner
+        // would then read the box as its raw word (`$b = &$a; one($b)` echoed a pointer). Ask for
+        // the whole alias group to be boxed, exactly as a store of another type through the
+        // partner does (`$b = &$a; $b = "x"`). The cell's own birth type decides, because the
+        // environment may already read the name as `mixed` while the raw word stays int.
+        if expected_ty.codegen_repr() == PhpType::Mixed {
+            let mut inner = arg;
+            while let ExprKind::NamedArg { value, .. } | ExprKind::ErrorSuppress(value) =
+                &inner.kind
+            {
+                inner = value;
+            }
+            if let ExprKind::Variable(name) = &inner.kind {
+                let raw_cell = self
+                    .cell_birth_types
+                    .get(&(self.current_loop_storage_scope.clone(), name.to_string()))
+                    .is_some_and(|born| {
+                        !matches!(born.codegen_repr(), PhpType::Mixed | PhpType::Never)
+                    });
+                if raw_cell && self.cell_can_widen(name) {
+                    self.request_cell_widening(name);
+                }
+            }
+        }
         // Guards refine the current value, while a reference still addresses the original
         // slot. Coalescing assignments likewise keep nullable parameter storage alive.
         let storage_ty = self.guarded_local_storage_type(arg, env).unwrap_or(actual_ty).clone();

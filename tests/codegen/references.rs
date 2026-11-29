@@ -1617,6 +1617,37 @@ echo Box::$number, ",", count(Box::$items), "\n";
     assert_eq!(out, "2,2\n");
 }
 
+/// A local bound with `=&` shares one cell with its partner, so a by-reference call that stores
+/// another type through either name boxes the whole group: the partner reads the new value
+/// instead of the box pointer (php prints each pair as written).
+#[test]
+fn test_alias_group_is_boxed_when_a_by_reference_parameter_stores_another_type() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function one(&$r) { $r = "w"; }
+function many(&...$rs) { $rs[0] = "v"; }
+class K {
+    public function m(&$r) { $r = "m"; }
+    public static function s(&$r) { $r = "s"; }
+}
+$a = 0; $b = &$a; one($b); echo $a, $b, "\n";
+$c = 1; $d = &$c; many($d); echo $c, $d, "\n";
+$e = 2; $f = &$e; (new K)->m($f); echo $e, $f, "\n";
+$g = 3; $h = &$g; K::s($h); echo $g, $h, "\n";
+$cl = function (&$r) { $r = "c"; };
+$i = 4; $j = &$i; $cl($j); echo $i, $j, "\n";
+$k = 5; $l = &$k; one($k); echo $k, $l, "\n";
+$n = 6; $o = &$n; call_user_func_array('one', [&$o]); echo $n, $o, "\n";
+function inner() { $x = 7; $y = &$x; one($y); echo $x, $y, "\n"; }
+inner();
+$p = 8; $q = &$p; one($p); $p = $p . "!"; echo $p, $q, "\n";
+"#,
+    );
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "ww\nvv\nmm\nss\ncc\nww\nww\nww\nw!w!\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// A property that another call promoted to a reference property is handed to a by-reference
 /// variadic as its own cell: the callee's write reaches the property (php prints "x" / "y").
 #[test]
