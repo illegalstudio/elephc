@@ -3444,6 +3444,36 @@ fn decl_fn_elephc_simplexml_import_child() -> Stmt {
                     e_binop(e_var("kind"), BinOp::StrictEq, e_int(1)),
                     vec![
                         s_assign("xmlns", e_prop(e_var("node"), "__elephc_dom_xmlns")),
+                        s_assign("bound", e_prop(e_var("node"), "__elephc_simplexml")),
+                        // A node bound to the native tree keeps neither its attributes nor its
+                        // default namespace declaration in the free-standing slots: read them
+                        // from the bound view, as the XML writer does. The declaration is
+                        // written where the namespace first appears, as libxml2 serializes it.
+                        s_if(
+                            e_call("is_object", vec![e_var("bound")]),
+                            vec![
+                                s_assign("xmlns", e_null()),
+                                s_assign("namespace", e_prop(e_var("node"), "namespaceURI")),
+                                s_if(
+                                    e_binop(
+                                        e_binop(e_binop(e_var("namespace"), BinOp::StrictNotEq, e_null()), BinOp::And, e_binop(e_var("namespace"), BinOp::StrictNotEq, e_str(""))),
+                                        BinOp::And,
+                                        e_binop(e_binop(e_cast(CastType::String, e_prop(e_var("node"), "prefix")), BinOp::StrictEq, e_str("")),
+                                            BinOp::And,
+                                            e_binop(e_binop(e_prop(e_var("node"), "parentNode"), BinOp::StrictEq, e_null()), BinOp::Or,
+                                                e_binop(e_prop(e_prop(e_var("node"), "parentNode"), "namespaceURI"), BinOp::StrictNotEq, e_var("namespace")))),
+                                    ),
+                                    vec![
+                                        s_assign("xmlns", e_var("namespace")),
+                                    ],
+                                    vec![],
+                                    None,
+                                ),
+                            ],
+                            vec![],
+                            None,
+                        ),
+                        s_assign("pairs", e_ternary(e_call("is_object", vec![e_var("bound")]), e_method_call(e_var("bound"), "__elephc_dom_attributes", vec![]), e_prop(e_var("node"), "__attrs"))),
                         s_if(
                             e_binop(e_binop(e_var("xmlns"), BinOp::StrictNotEq, e_null()), BinOp::And, e_binop(e_call("elephc_xml_sx_mutate", vec![e_var("handle"), e_int(25), e_str("xmlns"), e_cast(CastType::String, e_var("xmlns")), e_str(""), e_int(0), e_int(0)]), BinOp::StrictEq, e_int(0))),
                             vec![
@@ -3452,7 +3482,7 @@ fn decl_fn_elephc_simplexml_import_child() -> Stmt {
                             vec![],
                             None,
                         ),
-                        s_foreach(e_prop(e_var("node"), "__attrs"), None, "pair", vec![
+                        s_foreach(e_var("pairs"), None, "pair", vec![
                             s_assign("attribute", e_call("elephc_xml_sx_html_append", vec![e_var("handle"), e_ternary(e_binop(e_call("isset", vec![e_index(e_var("pair"), e_int(2))]), BinOp::And, e_binop(e_index(e_var("pair"), e_int(2)), BinOp::StrictEq, e_bool(true))), e_int(8), e_int(2)), e_cast(CastType::String, e_index(e_var("pair"), e_int(0))), e_cast(CastType::String, e_index(e_var("pair"), e_int(1)))])),
                             s_if(
                                 e_binop(e_var("attribute"), BinOp::StrictEq, e_int(0)),

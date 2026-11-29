@@ -48,6 +48,13 @@ fn test_dom_p7_save_html() {
     check("t4", include_str!("dom_p7/t4.php"), include_str!("dom_p7/t4.out"));
 }
 
+/// `saveHTML` of a node of a `loadXML` document keeps its attributes and default namespace
+/// (the import into the HTML serializer used to read only the free-standing attribute slots).
+#[test]
+fn test_dom_p7_save_html_of_a_loaded_xml_node() {
+    check("t6", include_str!("dom_p7/t6.php"), include_str!("dom_p7/t6.out"));
+}
+
 /// `saveHTML` of a parsed document: the serializer is native, the tree comes from `loadHTML`, whose
 /// current parser (replaced by package P6) does not build libxml2's html/body structure.
 #[test]
