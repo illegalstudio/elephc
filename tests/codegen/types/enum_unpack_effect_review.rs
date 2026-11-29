@@ -11,13 +11,13 @@
 
 use crate::support::*;
 
-/// Allows only the two persistent enum singleton objects after argument cleanup.
+/// Requires a clean heap after argument cleanup: the enum case singletons are retired at shutdown.
 fn assert_heap_baseline(out: &ProgramOutput, expected: &str) {
     assert!(out.success, "{}", out.stderr);
     assert_eq!(out.stdout, expected);
     let summary = out.stderr.lines().next().expect("heap debug summary");
-    assert!(summary.split_whitespace().any(|field| field == "live_blocks=2"), "{}", out.stderr);
-    assert!(summary.split_whitespace().any(|field| field == "live_bytes=80"), "{}", out.stderr);
+    assert!(summary.split_whitespace().any(|field| field == "live_blocks=0"), "{}", out.stderr);
+    assert!(summary.split_whitespace().any(|field| field == "live_bytes=0"), "{}", out.stderr);
 }
 
 /// Keeps both concrete signatures reachable through the same interface call.

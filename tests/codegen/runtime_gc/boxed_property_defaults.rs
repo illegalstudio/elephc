@@ -43,7 +43,7 @@ for ($i = 0; $i < ITERATIONS; $i++) {
         let out = compile_and_run_with_heap_debug(&source.replace("ITERATIONS", &iterations.to_string()));
         assert!(out.success, "{}", out.stderr);
         assert_eq!(out.stdout, "bool(true)\n".repeat(2 * (iterations + 1)), "{}", out.stderr);
-        assert!(out.stderr.contains("HEAP DEBUG: leak summary: live_blocks=2 live_bytes=80"),
+        assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"),
             "{}", out.stderr);
     }
 }
@@ -260,8 +260,8 @@ echo Level::Low->name, ':', Level::High->name;
         let out = compile_and_run_with_heap_debug(&source.replace("ITERATIONS", &iterations.to_string()));
         assert!(out.success, "{}", out.stderr);
         assert_eq!(out.stdout, "Low:High", "{}", out.stderr);
-        // As in the existing enum GC fixtures, the two cached singleton objects stay live.
-        assert!(out.stderr.contains("HEAP DEBUG: leak summary: live_blocks=2 live_bytes=80"),
+        // The enum case singletons are retired at shutdown, so the heap ends clean.
+        assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"),
             "{}", out.stderr);
     }
 }

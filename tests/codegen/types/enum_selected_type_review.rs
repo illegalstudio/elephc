@@ -10,11 +10,11 @@
 
 use crate::support::*;
 
-/// Allows only the two persistent native enum singletons, not argument or exception leaks.
+/// Requires a clean heap: the enum case singletons are retired at shutdown, so no argument or exception leak hides behind them.
 fn assert_enum_heap_baseline(stderr: &str) {
     let summary = stderr.lines().next().expect("heap debug summary");
-    assert!(summary.split_whitespace().any(|field| field == "live_blocks=2"), "{stderr}");
-    assert!(summary.split_whitespace().any(|field| field == "live_bytes=80"), "{stderr}");
+    assert!(summary.split_whitespace().any(|field| field == "live_blocks=0"), "{stderr}");
+    assert!(summary.split_whitespace().any(|field| field == "live_bytes=0"), "{stderr}");
 }
 
 /// Checks selected parameter types after positional, named and static-unpack source effects.
