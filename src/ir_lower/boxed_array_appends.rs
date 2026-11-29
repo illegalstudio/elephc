@@ -67,7 +67,7 @@ fn normalize_function(function: &mut Function) {
 
             let load = &mut function.instructions[load_id.as_raw() as usize];
             load.result_type = IrType::Heap(IrHeapKind::Mixed);
-            load.result_php_type = PhpType::Mixed;
+            load.result_php_type = (PhpType::Mixed).into();
             load.result_ownership = Ownership::Borrowed;
             let value = &mut function.values[receiver.as_raw() as usize];
             value.ir_type = IrType::Heap(IrHeapKind::Mixed);

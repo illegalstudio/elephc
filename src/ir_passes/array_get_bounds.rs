@@ -318,7 +318,7 @@ fn rewrite_read(function: &mut Function, read: InstId, result: ValueId) -> bool 
     };
     inst.op = Op::ArrayGetUnchecked;
     inst.result_type = IrType::I64;
-    inst.result_php_type = PhpType::Int;
+    inst.result_php_type = (PhpType::Int).into();
     inst.result_ownership = Ownership::NonHeap;
     inst.effects = Op::ArrayGetUnchecked.default_effects();
     inst.origin = Some(PassOrigin::ArrayGetBounds);

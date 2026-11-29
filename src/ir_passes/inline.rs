@@ -1128,10 +1128,10 @@ fn apply_inline_at_site(
             if let Some(v) = host.value(rid) {
                 (v.ir_type, v.php_type.clone(), v.ownership)
             } else {
-                (call_inst.result_type, call_inst.result_php_type.clone(), call_inst.result_ownership)
+                (call_inst.result_type, call_inst.result_php_type.to_php(), call_inst.result_ownership)
             }
         } else {
-            (call_inst.result_type, call_inst.result_php_type.clone(), call_inst.result_ownership)
+            (call_inst.result_type, call_inst.result_php_type.to_php(), call_inst.result_ownership)
         };
         host.values.push(Value {
             ir_type: ir_t,

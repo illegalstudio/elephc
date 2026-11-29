@@ -340,7 +340,7 @@ fn reserve_array_new(function: &mut Function, array_new: InstId, capacity: i64) 
         return false;
     };
     inst.immediate = Some(Immediate::Capacity(capacity as u32));
-    inst.result_php_type = PhpType::Array(Box::new(PhpType::Int));
+    inst.result_php_type = (PhpType::Array(Box::new(PhpType::Int))).into();
     if let Some(value) = function.value_mut(result) {
         value.php_type = PhpType::Array(Box::new(PhpType::Int));
     }

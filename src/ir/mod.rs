@@ -24,6 +24,7 @@ mod pcntl_runtime;
 pub(crate) mod parameter_roots;
 mod print;
 mod runtime_call;
+mod type_ref;
 mod types;
 mod validator;
 mod value;
@@ -32,6 +33,7 @@ mod value;
 mod tests;
 
 pub use block::{BasicBlock, BlockId, SwitchCase, Terminator};
+pub use type_ref::TypeRef;
 pub use runtime_fn::{
     ResourceCleanupKind, RuntimeFnBackendMapping, RuntimeFnDescriptor, RuntimeFnId,
     RuntimeFnTargetSupport,

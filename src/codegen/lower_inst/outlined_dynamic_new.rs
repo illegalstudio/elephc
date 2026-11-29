@@ -195,7 +195,7 @@ pub(in crate::codegen::lower_inst) fn emit_outlined_dynamic_new_call(
             immediate: inst.immediate.clone(),
             operands: operands.clone(),
             result_type: inst.result_type.clone(),
-            result_php_type: inst.result_php_type.clone(),
+            result_php_type: inst.result_php_type.to_php(),
             result_ownership: Ownership::Owned,
         });
 

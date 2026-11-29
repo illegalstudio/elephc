@@ -750,7 +750,7 @@ pub(super) fn materialize_loaded_property_result(
 /// Emits a PHP null value for a dynamic property lookup that matched no declared slot.
 pub(super) fn emit_dynamic_property_miss_result(ctx: &mut FunctionContext<'_>, inst: &Instruction) {
     if crate::types::is_nullable_pointer_type(&inst.result_php_type)
-        || matches!(inst.result_php_type, PhpType::Buffer(_))
+        || matches!(*inst.result_php_type, PhpType::Buffer(_))
     {
         abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
         return;

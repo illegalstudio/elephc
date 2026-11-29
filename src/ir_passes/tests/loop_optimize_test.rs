@@ -372,7 +372,7 @@ fn equivalent_counter_tests_fold() {
     let inst = f.instruction_mut(compare).unwrap();
     inst.op = Op::ICmp;
     inst.immediate = Some(Immediate::CmpPredicate(CmpPredicate::Ne));
-    inst.result_php_type = PhpType::Bool;
+    inst.result_php_type = PhpType::Bool.into();
     let result = inst.result.unwrap();
     f.values[result.as_raw() as usize].php_type = PhpType::Bool;
     assert!(run(&LoopOptimize, &mut f));

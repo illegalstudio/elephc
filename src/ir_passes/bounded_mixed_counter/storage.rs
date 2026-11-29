@@ -298,7 +298,7 @@ mod tests {
             if metadata.php_type == PhpType::Int { metadata.php_type = PhpType::Bool; }
         }
         for inst in &mut function.instructions {
-            if inst.result_php_type == PhpType::Int { inst.result_php_type = PhpType::Bool; }
+            if inst.result_php_type == PhpType::Int { inst.result_php_type = PhpType::Bool.into(); }
             if inst.op == Op::ConstI64 {
                 inst.op = Op::ConstBool; inst.immediate = Some(Immediate::Bool(true));
             }

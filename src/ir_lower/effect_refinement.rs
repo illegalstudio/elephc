@@ -849,7 +849,7 @@ mod tests {
             immediate: mode.map(Immediate::PropertyFetchMode),
             result: None,
             result_type: crate::ir::IrType::Void,
-            result_php_type: PhpType::Mixed,
+            result_php_type: PhpType::Mixed.into(),
             result_ownership: crate::ir::Ownership::Borrowed,
             effects: Op::DynamicPropGet.default_effects(),
             span: None,

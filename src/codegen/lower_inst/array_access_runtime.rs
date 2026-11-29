@@ -726,7 +726,7 @@ fn lower_gradual_object_nominal_guard(
     let object_label = ctx.next_label("gradual_object_boundary_object");
     let wrong_tag_label = ctx.next_label("gradual_object_boundary_wrong_tag");
     let accepted_label = ctx.next_label("gradual_object_boundary_accepted");
-    let accepts_null = match &inst.result_php_type {
+    let accepts_null = match &*inst.result_php_type {
         PhpType::Union(members) => members
             .iter()
             .any(|member| matches!(member, PhpType::Void | PhpType::Never)),

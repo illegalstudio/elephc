@@ -391,7 +391,7 @@ fn specialize(function: &mut Function, candidate: InstId) -> bool {
         RuntimeFnId::JsonDecodeCount,
     )));
     decode.result_type = IrType::I64;
-    decode.result_php_type = PhpType::Int;
+    decode.result_php_type = (PhpType::Int).into();
     decode.result_ownership = Ownership::NonHeap;
     decode.effects = RuntimeFnId::JsonDecodeCount.intrinsic_effects();
     if let Some(value) = function.value_mut(decoded) {

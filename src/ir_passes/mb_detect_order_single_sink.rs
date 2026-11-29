@@ -291,7 +291,7 @@ fn specialize(function: &mut Function, call_id: InstId, data: &DataPool) -> bool
     call.effects = RuntimeFnId::MbDetectOrderSingle.intrinsic_effects();
     if let Some((cast_id, cast_result)) = cast {
         call.result_type = crate::ir::IrType::I64;
-        call.result_php_type = crate::types::PhpType::Int;
+        call.result_php_type = (crate::types::PhpType::Int).into();
         call.result_ownership = crate::ir::Ownership::NonHeap;
         if let Some(value) = function.value_mut(call_result) {
             value.ir_type = crate::ir::IrType::I64;

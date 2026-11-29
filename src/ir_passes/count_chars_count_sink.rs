@@ -112,7 +112,7 @@ fn specialize(function: &mut Function, count_id: InstId) -> bool {
     )));
     count.operands = operands;
     count.result_type = IrType::I64;
-    count.result_php_type = PhpType::Int;
+    count.result_php_type = (PhpType::Int).into();
     count.result_ownership = Ownership::NonHeap;
     count.effects = RuntimeFnId::CountCharsDistinct.intrinsic_effects();
     for id in std::iter::once(chars_id).chain(removable) {

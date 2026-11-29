@@ -742,7 +742,7 @@ fn scalar_observation(inst: &crate::ir::Instruction) -> bool {
         && inst.result_type == IrType::I64 && inst.result_php_type == PhpType::Int)
         || (inst.op == Op::Cast
         && matches!(
-            (&inst.immediate, &inst.result_php_type),
+            (&inst.immediate, &*inst.result_php_type),
             (Some(Immediate::CastTarget(IrType::I64)), PhpType::Int)
                 | (Some(Immediate::CastTarget(IrType::F64)), PhpType::Float)
                 | (Some(Immediate::CastTarget(IrType::Str)), PhpType::Str)

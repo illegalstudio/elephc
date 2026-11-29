@@ -137,11 +137,11 @@ pub(super) fn stable_payload_types(
                     candidates
                         .get(second)
                         .cloned()
-                        .or_else(|| Some(inst.result_php_type.clone()))
+                        .or_else(|| Some(inst.result_php_type.to_php()))
                 }
             }
             (Op::BindRefCellPtr | Op::AdoptRefCellPtr, _) => {
-                Some(inst.result_php_type.clone())
+                Some(inst.result_php_type.to_php())
             }
             // Capturing an existing cell adds an owner without changing its payload ABI. Iterator
             // bindings expose external element storage, but their void instruction metadata does

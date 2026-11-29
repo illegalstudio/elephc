@@ -580,7 +580,7 @@ impl CounterProof {
             if let ValueDef::Instruction { inst, .. } = metadata.def {
                 let inst = &mut function.instructions[inst.as_raw() as usize];
                 inst.result_type = IrType::I64;
-                inst.result_php_type = PhpType::Int;
+                inst.result_php_type = (PhpType::Int).into();
                 inst.result_ownership = Ownership::NonHeap;
                 if matches!(inst.op, Op::Acquire | Op::Borrow | Op::MixedClone) {
                     inst.op = Op::Move;
@@ -598,7 +598,7 @@ impl CounterProof {
             inst.op = op;
             inst.immediate = None;
             inst.result_type = IrType::I64;
-            inst.result_php_type = PhpType::Int;
+            inst.result_php_type = (PhpType::Int).into();
             inst.result_ownership = Ownership::NonHeap;
             inst.effects = op.default_effects();
             if let Some(result) = inst.result {
@@ -975,7 +975,7 @@ fn checked_bound(function: &Function, value: ValueId) -> bool {
 fn observational_cast(inst: &Instruction) -> bool {
     inst.op == Op::Cast
         && matches!(
-            (&inst.immediate, &inst.result_php_type),
+            (&inst.immediate, &*inst.result_php_type),
             (Some(Immediate::CastTarget(IrType::I64)), PhpType::Int)
                 | (Some(Immediate::CastTarget(IrType::F64)), PhpType::Float)
                 | (Some(Immediate::CastTarget(IrType::Str)), PhpType::Str)

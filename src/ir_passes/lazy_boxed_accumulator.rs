@@ -942,7 +942,7 @@ fn rewrite_update(function: &mut Function, local: Companions, site: &Site) {
             vec![],
             Some(Immediate::LocalSlot(local.slot)),
             load_inst.result_type,
-            load_inst.result_php_type.clone(),
+            load_inst.result_php_type.to_php(),
             load_inst.result_ownership,
         )
         .expect("local load produces a value");
@@ -994,7 +994,7 @@ fn rewrite_compare(function: &mut Function, local: Companions, site: &Compare) {
     let original = builder.create_named_block("lazy.generic.compare", vec![]);
     let join = builder.create_named_block(
         "lazy.join",
-        vec![(compare_inst.result_type, compare_inst.result_php_type.clone())],
+        vec![(compare_inst.result_type, compare_inst.result_php_type.to_php())],
     );
     let joined = builder.block_param(join, 0);
 
@@ -1044,7 +1044,7 @@ fn rewrite_compare(function: &mut Function, local: Companions, site: &Compare) {
         pair,
         Some(Immediate::CmpPredicate(site.predicate)),
         compare_inst.result_type,
-        compare_inst.result_php_type.clone(),
+        compare_inst.result_php_type.to_php(),
     );
     builder.terminate(Terminator::Br { target: join, args: vec![fast] });
 
@@ -1057,7 +1057,7 @@ fn rewrite_compare(function: &mut Function, local: Companions, site: &Compare) {
             vec![],
             Some(Immediate::LocalSlot(local.slot)),
             load_inst.result_type,
-            load_inst.result_php_type.clone(),
+            load_inst.result_php_type.to_php(),
             load_inst.result_ownership,
         )
         .expect("local load produces a value");

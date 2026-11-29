@@ -125,7 +125,7 @@ fn specialize(function: &mut Function, length_id: InstId) -> bool {
     )) = &mut call.immediate else { return false; };
     *target = length_target;
     call.result_type = IrType::I64;
-    call.result_php_type = PhpType::Int;
+    call.result_php_type = (PhpType::Int).into();
     call.result_ownership = Ownership::NonHeap;
     call.effects = length_target.intrinsic_effects();
     if let Some(value) = function.value_mut(string_value) {

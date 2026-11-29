@@ -287,7 +287,7 @@ fn apply_rewrite(function: &mut Function, sink: InstId, rewrite: ChainRewrite) {
             CheckedNumericChainImmediate::new(rewrite.operations),
         )));
         inst.result_type = IrType::I64;
-        inst.result_php_type = PhpType::Int;
+        inst.result_php_type = (PhpType::Int).into();
         inst.result_ownership = Ownership::NonHeap;
         inst.effects = Op::ICheckedNumericChainToInt.default_effects();
     }

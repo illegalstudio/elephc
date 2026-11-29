@@ -238,7 +238,7 @@ fn make_key(
     Key {
         op: inst.op,
         result_type: inst.result_type,
-        php_type: inst.result_php_type.clone(),
+        php_type: inst.result_php_type.to_php(),
         ownership: inst.result_ownership,
         immediate: immediate_key(inst.immediate.as_ref()),
         operands,

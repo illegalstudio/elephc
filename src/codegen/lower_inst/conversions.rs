@@ -91,7 +91,7 @@ pub(super) fn lower_cast(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> R
 /// (`stmt::typed_foreach`).
 fn lower_hash_cast(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     if matches!(
-        &inst.result_php_type,
+        &*inst.result_php_type,
         PhpType::AssocArray { key, .. } if key.codegen_repr() == PhpType::Mixed
     ) {
         return lower_object_to_foreach_array(ctx, inst);

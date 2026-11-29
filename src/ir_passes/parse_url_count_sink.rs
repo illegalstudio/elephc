@@ -105,7 +105,7 @@ fn specialize(function: &mut Function, count_id: InstId) -> bool {
     )));
     count.operands = vec![url];
     count.result_type = IrType::I64;
-    count.result_php_type = PhpType::Int;
+    count.result_php_type = (PhpType::Int).into();
     count.result_ownership = Ownership::NonHeap;
     count.effects = RuntimeFnId::ParseUrlCount.intrinsic_effects();
     removable.push(parse_id);

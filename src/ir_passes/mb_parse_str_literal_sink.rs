@@ -192,7 +192,7 @@ fn fold(function: &mut Function, data: &mut DataPool, call_id: InstId) -> bool {
         read.operands = vec![literal];
         read.immediate = None;
         read.result_type = IrType::Heap(IrHeapKind::Mixed);
-        read.result_php_type = PhpType::Mixed;
+        read.result_php_type = (PhpType::Mixed).into();
         read.result_ownership = Ownership::Owned;
         read.effects = Op::MixedBox.default_effects();
         if let Some(value) = function.value_mut(result) {
@@ -211,7 +211,7 @@ fn fold(function: &mut Function, data: &mut DataPool, call_id: InstId) -> bool {
         call.operands.clear();
         call.immediate = Some(Immediate::Bool(true));
         call.result_type = IrType::I64;
-        call.result_php_type = PhpType::Bool;
+        call.result_php_type = (PhpType::Bool).into();
         call.result_ownership = Ownership::NonHeap;
         call.effects = Op::ConstBool.default_effects();
     }

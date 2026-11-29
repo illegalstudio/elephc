@@ -226,7 +226,7 @@ fn count_property_reads(function: &Function) -> usize {
         .iter()
         .flat_map(|block| block.instructions.iter())
         .map(|&inst| &function.instructions[inst.as_raw() as usize])
-        .filter(|inst| inst.op == Op::PropGet && matches!(inst.result_php_type, PhpType::Buffer(_)))
+        .filter(|inst| inst.op == Op::PropGet && matches!(*inst.result_php_type, PhpType::Buffer(_)))
         .count()
 }
 

@@ -202,7 +202,7 @@ fn plan_loop(
             Some(SourceLoad {
                 slot,
                 ir_type: load.result_type,
-                php_type: load.result_php_type.clone(),
+                php_type: load.result_php_type.to_php(),
                 ownership: load.result_ownership,
             })
         }

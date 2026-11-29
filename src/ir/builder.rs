@@ -390,7 +390,7 @@ impl<'f> Builder<'f> {
             value.php_type = php_type.clone();
             let instruction = &mut self.func.instructions[inst_id.as_raw() as usize];
             instruction.result_type = ir_type;
-            instruction.result_php_type = php_type;
+            instruction.result_php_type = (php_type).into();
         }
     }
 
@@ -604,7 +604,7 @@ impl<'f> Builder<'f> {
             self.func.values[value_index].php_type = storage_type.clone();
             self.func.values[value_index].ir_type = ir_type;
             let load = &mut self.func.instructions[load_inst.as_raw() as usize];
-            load.result_php_type = storage_type;
+            load.result_php_type = (storage_type).into();
             load.result_type = ir_type;
         }
     }
@@ -752,7 +752,7 @@ impl<'f> Builder<'f> {
         let php_type = PhpType::Object(class);
         entry.php_type = php_type.clone();
         if let ValueDef::Instruction { inst, .. } = entry.def {
-            self.func.instructions[inst.as_raw() as usize].result_php_type = php_type;
+            self.func.instructions[inst.as_raw() as usize].result_php_type = (php_type).into();
         }
     }
 

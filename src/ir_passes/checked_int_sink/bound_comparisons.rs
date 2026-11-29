@@ -125,7 +125,7 @@ fn apply(function: &mut Function, producer: InstId, bound: ValueId, plan: Plan) 
         // Cast mode: an overflow yields PHP's `(int)` of the promoted double, PHP_INT_MIN here.
         inst.immediate = Some(Immediate::Bool(true));
         inst.result_type = IrType::I64;
-        inst.result_php_type = PhpType::Int;
+        inst.result_php_type = (PhpType::Int).into();
         inst.result_ownership = Ownership::NonHeap;
         inst.effects = Op::ICheckedSubToInt.default_effects();
     }

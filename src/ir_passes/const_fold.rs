@@ -385,12 +385,12 @@ fn apply_type_narrowing(inst: &mut Instruction, narrowing: TypeNarrowing) {
     match narrowing {
         TypeNarrowing::ToInt => {
             inst.result_type = IrType::I64;
-            inst.result_php_type = crate::types::PhpType::Int;
+            inst.result_php_type = (crate::types::PhpType::Int).into();
             inst.result_ownership = Ownership::NonHeap;
         }
         TypeNarrowing::ToFloat => {
             inst.result_type = IrType::F64;
-            inst.result_php_type = crate::types::PhpType::Float;
+            inst.result_php_type = (crate::types::PhpType::Float).into();
             inst.result_ownership = Ownership::NonHeap;
         }
         TypeNarrowing::None => {}

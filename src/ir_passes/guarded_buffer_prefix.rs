@@ -62,7 +62,7 @@ pub(super) fn hoist(function: &mut Function, loop_ref: &NaturalLoop) -> bool {
         for id in part.instructions {
             let inst = &function.instructions[id.as_raw() as usize];
             let original = inst.result;
-            if inst.op == Op::LoadLocal && matches!(inst.result_php_type, PhpType::Object(_)) {
+            if inst.op == Op::LoadLocal && matches!(*inst.result_php_type, PhpType::Object(_)) {
                 if let Some(Immediate::LocalSlot(slot)) = inst.immediate {
                     if let Some(&value) = receiver_loads.get(&slot) {
                         replacements.insert(original.unwrap(), value);
@@ -76,7 +76,7 @@ pub(super) fn hoist(function: &mut Function, loop_ref: &NaturalLoop) -> bool {
             if let (Some(original), Some(value)) = (original, value) {
                 let inst = &function.instructions[id.as_raw() as usize];
                 if invariant { cached.insert(original, value); }
-                if inst.op == Op::LoadLocal && matches!(inst.result_php_type, PhpType::Object(_)) {
+                if inst.op == Op::LoadLocal && matches!(*inst.result_php_type, PhpType::Object(_)) {
                     if let Some(Immediate::LocalSlot(slot)) = inst.immediate { receiver_loads.insert(slot, value); }
                 }
             }
@@ -159,7 +159,7 @@ fn collect_prefix(function: &Function, loop_ref: &NaturalLoop, body: BlockId, pr
             { return None; }
             instructions.push(id);
             available.extend(inst.result);
-            if property && matches!(inst.result_php_type, PhpType::Buffer(_)) {
+            if property && matches!(*inst.result_php_type, PhpType::Buffer(_)) {
                 prefix.push(Prefix { instructions, next: None });
                 return Some(prefix);
             }

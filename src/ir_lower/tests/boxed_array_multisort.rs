@@ -86,7 +86,7 @@ sortWidenedTwice('return null; // ' . $argc);
     for value in &call.operands {
         let load = function.instructions.iter().find(|inst| inst.result == Some(*value)).unwrap();
         assert_eq!(load.op, crate::ir::Op::LoadLocal, "{name}");
-        assert!(matches!(load.result_php_type, crate::types::PhpType::Array(_)), "{name}");
+        assert!(matches!(*load.result_php_type, crate::types::PhpType::Array(_)), "{name}");
         let Some(Immediate::LocalSlot(slot)) = load.immediate else { panic!("receiver slot"); };
         assert_eq!(function.locals[slot.as_raw() as usize].php_type.codegen_repr(), crate::types::PhpType::Mixed);
         slots.push(slot);

@@ -82,7 +82,7 @@ fn verify_native_nullable_object_reference_returns_preserve_the_named_cell(targe
         let function = module.functions.iter().find(|function| function.name == name).unwrap();
         let guard = function.instructions.iter().position(|inst| inst.op == crate::ir::Op::IsNull).unwrap();
         let promotion = function.instructions.iter().position(|inst| inst.op == crate::ir::Op::PromoteLocalRefCell
-            && matches!(&inst.result_php_type, crate::types::PhpType::Object(class) if class == "SimpleXMLElement"))
+            && matches!(&*inst.result_php_type, crate::types::PhpType::Object(class) if class == "SimpleXMLElement"))
             .unwrap_or_else(|| panic!("{target}: {name} must promote an object payload rather than its nullable box"));
         assert!(guard < promotion, "{target}: {name} must reject null before changing representation");
         assert!(function.instructions.iter().any(|inst| inst.op == crate::ir::Op::AliasLocalRefCell),
@@ -92,7 +92,7 @@ fn verify_native_nullable_object_reference_returns_preserve_the_named_cell(targe
                 .collect::<Vec<_>>();
             assert!(!writes.is_empty(), "{target}: {name} must update the returned cell");
             for write in writes {
-                assert!(matches!(write.result_php_type,
+                assert!(matches!(*write.result_php_type,
                     crate::types::PhpType::Mixed | crate::types::PhpType::Object(_)),
                     "{target}: {name} must preserve the promoted object or fallback boxed ABI");
                 assert_eq!(function.value(write.operands[0]).unwrap().php_type,

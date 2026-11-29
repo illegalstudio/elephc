@@ -167,7 +167,7 @@ fn specialize(function: &mut Function, candidate: InstId) -> bool {
         RuntimeFnId::JsonEncodeStr,
     )));
     call.result_type = IrType::Str;
-    call.result_php_type = PhpType::Str;
+    call.result_php_type = (PhpType::Str).into();
     call.result_ownership = Ownership::Owned;
     call.effects = RuntimeFnId::JsonEncodeStr.intrinsic_effects();
     if let Some(value) = function.value_mut(result) {

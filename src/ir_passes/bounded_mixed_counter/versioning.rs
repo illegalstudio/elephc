@@ -263,7 +263,7 @@ fn apply(function: &mut Function, plan: &Plan) {
             } else {
                 let load = defining_instruction(builder.function(), plan.bound).unwrap();
                 let immediate = load.immediate.clone();
-                let ty = load.result_type; let php = load.result_php_type.clone();
+                let ty = load.result_type; let php = load.result_php_type.to_php();
                 let ownership = if ty == IrType::I64 { Ownership::NonHeap } else { Ownership::Borrowed };
                 builder.emit(Op::LoadLocal, vec![], immediate, ty, php, ownership).unwrap()
             }

@@ -45,7 +45,7 @@ pub struct Instruction {
     pub immediate: Option<Immediate>,
     pub result: Option<ValueId>,
     pub result_type: IrType,
-    pub result_php_type: PhpType,
+    pub result_php_type: crate::ir::TypeRef,
     pub result_ownership: Ownership,
     pub effects: Effects,
     pub span: Option<Span>,
@@ -61,7 +61,7 @@ pub struct Instruction {
 // `Instruction` is passed by value through recursive AST-to-EIR lowering. Keep this assertion in
 // production builds so ordinary `cargo check --lib` catches metadata changes that would exhaust
 // the smaller stacks used by test threads on linux-aarch64.
-const _: () = assert!(std::mem::size_of::<Instruction>() <= 112);
+const _: () = assert!(std::mem::size_of::<Instruction>() <= 88);
 
 /// Optimization pass recorded as an instruction's provenance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,7 +171,7 @@ impl Instruction {
             immediate,
             result,
             result_type,
-            result_php_type,
+            result_php_type: result_php_type.into(),
             result_ownership,
             effects,
             span,

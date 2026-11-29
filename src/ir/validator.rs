@@ -1132,7 +1132,7 @@ fn validate_opcode_rules(
             check_count(inst_id, inst, 1, "1")?;
             let result = inst.result.ok_or(ValidationError::InstructionResultMissing(inst_id))?;
             if inst.result_type != IrType::I64
-                || !matches!(inst.result_php_type, PhpType::Pointer(_))
+                || !matches!(*inst.result_php_type, PhpType::Pointer(_))
             {
                 return Err(ValidationError::ResultTypeMismatch(result));
             }

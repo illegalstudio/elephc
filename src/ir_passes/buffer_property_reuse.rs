@@ -689,7 +689,7 @@ pub(super) fn is_inlined_scalar_property_read(function: &Function, inst: &Instru
     inst.op == Op::PropGet && is_plain_property_read(inst)
         && !function.is_packed_field_access(inst)
         && inst.result_ownership == crate::ir::Ownership::NonHeap
-        && matches!(inst.result_php_type, PhpType::Int | PhpType::Float | PhpType::Bool)
+        && matches!(*inst.result_php_type, PhpType::Int | PhpType::Float | PhpType::Bool)
         && inst.result.and_then(|value| function.value(value))
             .is_some_and(|value| matches!(value.def,
                 ValueDef::Instruction { inst, .. } if function.inlined_scopes.contains_key(&inst)))

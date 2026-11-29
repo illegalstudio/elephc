@@ -41,7 +41,7 @@ impl IrPass for BorrowedReceiverRoots {
     /// Avoids analysis when interpreted scope writes or the absence of leases rules it out.
     fn is_applicable(&self, function: &Function) -> bool {
         self.enabled && function.instructions.iter().any(|inst| {
-            inst.op == Op::Acquire && matches!(inst.result_php_type, PhpType::Object(_))
+            inst.op == Op::Acquire && matches!(*inst.result_php_type, PhpType::Object(_))
         })
     }
 

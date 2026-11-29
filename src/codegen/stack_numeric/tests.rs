@@ -305,7 +305,7 @@ fn stack_numeric_shared_arithmetic_dag_has_bounded_analysis() {
     assert_eq!(candidates(&function), expected);
     let crate::ir::ValueDef::Instruction { inst, .. } = function.value(one).unwrap().def else { panic!("seed"); };
     let seed = &mut function.instructions[inst.as_raw() as usize];
-    seed.op = Op::ConstNull; seed.immediate = None; seed.result_php_type = PhpType::Void;
+    seed.op = Op::ConstNull; seed.immediate = None; seed.result_php_type = PhpType::Void.into();
     function.values[one.as_raw() as usize].php_type = PhpType::Void;
     crate::ir::validate_function(&function).unwrap();
     assert!(candidates(&function).is_empty(), "a cached subgraph cannot erase a nonnumeric input");
@@ -327,7 +327,7 @@ fn stack_numeric_increment_requires_closed_numeric_domain() {
     let ValueDef::Instruction { inst, .. } = function.values[zero.as_raw() as usize].def else { panic!("seed"); };
     let seed = &mut function.instructions[inst.as_raw() as usize];
     seed.op = Op::ConstBool; seed.immediate = Some(Immediate::Bool(false));
-    seed.result_php_type = PhpType::Bool;
+    seed.result_php_type = PhpType::Bool.into();
     crate::ir::validate_function(&function).unwrap();
     assert!(candidates(&function).is_empty(), "a nonnumeric seed must fail closed");
 }
@@ -424,7 +424,7 @@ fn stack_numeric_typed_return_keeps_the_borrowed_read_epoch() {
         function.values[result.as_raw() as usize].php_type = PhpType::Mixed;
         function.values[result.as_raw() as usize].ownership = Ownership::MaybeOwned;
         let load = &mut function.instructions[id.as_raw() as usize];
-        load.result_type = IrType::Heap(IrHeapKind::Mixed); load.result_php_type = PhpType::Mixed;
+        load.result_type = IrType::Heap(IrHeapKind::Mixed); load.result_php_type = PhpType::Mixed.into();
         load.result_ownership = Ownership::MaybeOwned;
         let mut builder = Builder::new(&mut function);
         builder.position_at_end(crate::ir::BlockId::from_raw(0));

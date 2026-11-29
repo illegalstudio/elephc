@@ -107,7 +107,7 @@ fn specialize(function: &mut Function, candidate: InstId) -> bool {
         RuntimeFnId::Base64DecodedLen,
     )));
     call.result_type = IrType::I64;
-    call.result_php_type = PhpType::Int;
+    call.result_php_type = (PhpType::Int).into();
     call.result_ownership = Ownership::NonHeap;
     call.effects = RuntimeFnId::Base64DecodedLen.intrinsic_effects();
     if let Some(value) = function.value_mut(result) {

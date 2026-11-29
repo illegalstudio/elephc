@@ -40,7 +40,7 @@ fn load_types(function: &Function, slot: LocalSlotId) -> Vec<PhpType> {
         .instructions
         .iter()
         .filter(|inst| inst.op == Op::LoadLocal && inst.immediate == Some(Immediate::LocalSlot(slot)))
-        .map(|inst| inst.result_php_type.clone())
+        .map(|inst| inst.result_php_type.to_php())
         .collect()
 }
 

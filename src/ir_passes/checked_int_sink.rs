@@ -367,7 +367,7 @@ fn specialize_checked_producer(
         // `SinkRewrite::saw_boundary_sink`.
         inst.immediate = throw_message.or(Some(Immediate::Bool(cast_justified)));
         inst.result_type = IrType::I64;
-        inst.result_php_type = PhpType::Int;
+        inst.result_php_type = (PhpType::Int).into();
         inst.result_ownership = Ownership::NonHeap;
         inst.effects = replacement_op.default_effects();
         if matches!(inst.immediate, Some(Immediate::Data(_))) {

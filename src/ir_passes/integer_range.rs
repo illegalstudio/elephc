@@ -1174,7 +1174,7 @@ fn rewrite_candidate(function: &mut Function, candidate: InstId) {
     if let Some(inst) = function.instruction_mut(candidate) {
         inst.op = replacement;
         inst.result_type = IrType::I64;
-        inst.result_php_type = PhpType::Int;
+        inst.result_php_type = (PhpType::Int).into();
         inst.result_ownership = Ownership::NonHeap;
         inst.effects = replacement.default_effects();
         inst.origin = Some(PassOrigin::IntegerRange);
