@@ -781,6 +781,12 @@ impl Checker {
         if !decl.is_from_source() {
             return;
         }
+        // A synthesized argument carries no span of its own, so no record can be keyed by it
+        // without attaching to every node that shares the dummy span; such a binding keeps the
+        // call-site line.
+        if arg.span.line == 0 {
+            return;
+        }
         let key = (self.current_loop_storage_scope.clone(), arg.span);
         if self.throw_access_sites.contains_key(&key) {
             return;
