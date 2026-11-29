@@ -2867,3 +2867,50 @@ echo array_reduce([1, 2, 3], $offset_sum, 0), "\n";
     );
     let _ = fs::remove_dir_all(dir);
 }
+
+/// A closure that returns by reference must keep the descriptor callback path.
+///
+/// The returned reference-cell pointer is not the value the array callback ABI expects, so the
+/// direct wrapper would map every element to the reference word. The descriptor invoker
+/// dereferences the reference exactly like a PHP call, and this fixture pins the values.
+#[test]
+fn test_array_map_byref_return_closure_keeps_values() {
+    let source = r#"<?php
+$byRef = function &($value) { $slot = $value; return $slot; };
+$mapped = array_map($byRef, [1, 2, 3]);
+echo implode(",", $mapped), "\n";
+"#;
+    assert_eq!(compile_and_run(source), "1,2,3\n");
+
+    let dir = make_cli_test_dir("elephc_array_map_byref_return_closure");
+    let (user_asm, _runtime_asm, _required_libraries) =
+        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
+    assert!(
+        user_asm.contains("array_map_descriptor_callback_wrapper"),
+        "a by-reference-returning closure should use the descriptor wrapper:\n{user_asm}"
+    );
+    assert!(
+        !user_asm.contains("array_map_direct_closure"),
+        "a by-reference-returning closure must not use the direct value wrapper:\n{user_asm}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A by-reference-returning reducer keeps the descriptor path and its dereferenced carry.
+#[test]
+fn test_array_reduce_byref_return_closure_keeps_carry_values() {
+    let source = r#"<?php
+$byRef = function &($carry, $value) { $next = $carry + $value; return $next; };
+echo array_reduce([1, 2, 3], $byRef, 0), "\n";
+"#;
+    assert_eq!(compile_and_run(source), "6\n");
+
+    let dir = make_cli_test_dir("elephc_array_reduce_byref_return_closure");
+    let (user_asm, _runtime_asm, _required_libraries) =
+        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
+    assert!(
+        !user_asm.contains("array_reduce_direct_closure"),
+        "a by-reference-returning reducer must not use the direct value wrapper:\n{user_asm}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}

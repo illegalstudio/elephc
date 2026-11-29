@@ -100,6 +100,7 @@ fn try_lower_direct_int_reduce(
         || closure.return_php_type.codegen_repr() != PhpType::Int
         || closure.flags.is_generator
         || closure.flags.is_fiber_wrapper
+        || closure.flags.by_ref_return
         || !safe_reducer_body(closure)
     {
         return Ok(false);
@@ -160,6 +161,7 @@ fn try_lower_direct_boxed_reduce(
     if closure.params.len() != 2
         || closure.flags.is_generator
         || closure.flags.is_fiber_wrapper
+        || closure.flags.by_ref_return
     {
         return Ok(false);
     }

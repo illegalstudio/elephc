@@ -726,6 +726,7 @@ fn try_emit_direct_sort_closure(
     if closure.params.len() != 2
         || closure.flags.is_generator
         || closure.flags.is_fiber_wrapper
+        || closure.flags.by_ref_return
     {
         return Ok(None);
     }

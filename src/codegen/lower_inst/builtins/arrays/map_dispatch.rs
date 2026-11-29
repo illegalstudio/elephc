@@ -339,6 +339,7 @@ fn try_direct_plain_closure(
     if closure.params.len() > 1
         || closure.flags.is_generator
         || closure.flags.is_fiber_wrapper
+        || closure.flags.by_ref_return
         || closure.return_php_type.codegen_repr() != element
     {
         return Ok(None);
@@ -375,6 +376,7 @@ fn try_emit_direct_closure_wrapper(
         || closure.params[0].variadic
         || closure.flags.is_generator
         || closure.flags.is_fiber_wrapper
+        || closure.flags.by_ref_return
     {
         return Ok(None);
     }
