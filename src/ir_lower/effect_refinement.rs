@@ -845,7 +845,7 @@ mod tests {
     fn dynamic_prop_get(mode: Option<PropertyFetchMode>) -> crate::ir::Instruction {
         crate::ir::Instruction {
             op: Op::DynamicPropGet,
-            operands: Vec::new(),
+            operands: Vec::new().into(),
             immediate: mode.map(Immediate::PropertyFetchMode),
             result: None,
             result_type: crate::ir::IrType::Void,
@@ -990,7 +990,7 @@ mod tests {
         };
         for mode in [PropertyFetchMode::Read, PropertyFetchMode::Probe] {
             let mut instruction = dynamic_prop_get(Some(mode));
-            instruction.operands = vec![receiver];
+            instruction.operands = vec![receiver].into();
             let effects = refined_instruction_effects(&function, &instruction, &context);
             assert!(
                 effects.contains(Effects::MAY_THROW),

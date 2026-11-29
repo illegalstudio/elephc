@@ -318,7 +318,7 @@ fn stack_numeric_increment_requires_closed_numeric_domain() {
     let (id, _) = definition(&function, result).unwrap();
     let old = function.instructions.iter().find(|inst| inst.op == Op::LoadLocal).unwrap().result.unwrap();
     let inst = &mut function.instructions[id.as_raw() as usize];
-    inst.op = Op::StrIncDec; inst.operands = vec![old]; inst.immediate = Some(Immediate::I64(1));
+    inst.op = Op::StrIncDec; inst.operands = vec![old].into(); inst.immediate = Some(Immediate::I64(1));
     inst.effects = Op::StrIncDec.default_effects();
     crate::ir::validate_function(&function).unwrap();
     assert_eq!(candidates(&function), vec![result]);

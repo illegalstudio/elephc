@@ -26,7 +26,7 @@ pub(super) fn lower_static_method_call(ctx: &mut FunctionContext<'_>, inst: &Ins
             CodegenIrError::invalid_module("object static method call without a receiver")
         })?;
         let mut adjusted_inst = inst.clone();
-        adjusted_inst.operands = inst.operands[1..].to_vec();
+        adjusted_inst.operands = inst.operands[1..].to_vec().into();
         adjusted = adjusted_inst;
         (&adjusted, Some(object))
     } else {

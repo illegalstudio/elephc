@@ -70,7 +70,7 @@ fn lower_eval_owned_array_get(
     done_label: &str,
 ) -> Result<()> {
     let mut call = inst.clone();
-    call.operands = vec![receiver, key];
+    call.operands = vec![receiver, key].into();
     let quiet = value_is_const_int(ctx, warn_on_missing, 0)?;
     if !quiet {
         return builtins::lower_eval_owned_method_call(
@@ -305,7 +305,7 @@ fn lower_mixed_array_object_key_get(
         emit_branch_unless_object_key(ctx, key, &other_label)?;
     }
     let mut call = inst.clone();
-    call.operands = vec![receiver, key];
+    call.operands = vec![receiver, key].into();
     if quiet {
         let absent_label = ctx.next_label("mixed_object_key_absent");
         array_access_runtime::lower_boxed_array_access_interface_call(ctx, &call, "offsetExists")?;

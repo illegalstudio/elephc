@@ -189,7 +189,7 @@ fn fold(function: &mut Function, data: &mut DataPool, call_id: InstId) -> bool {
             return false;
         };
         read.op = Op::MixedBox;
-        read.operands = vec![literal];
+        read.operands = vec![literal].into();
         read.immediate = None;
         read.result_type = IrType::Heap(IrHeapKind::Mixed);
         read.result_php_type = (PhpType::Mixed).into();

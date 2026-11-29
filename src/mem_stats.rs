@@ -435,10 +435,10 @@ impl EirTally {
         self.spare_instruction_capacity +=
             (function.instructions.capacity() - function.instructions.len()) * std::mem::size_of::<Instruction>();
         for inst in &function.instructions {
-            if inst.operands.capacity() > 0 {
+            if inst.operands.heap_capacity() > 0 {
                 self.operand_vecs += 1;
                 self.operand_slots += inst.operands.len();
-                self.operand_heap += inst.operands.capacity() * 4;
+                self.operand_heap += inst.operands.heap_capacity() * 4;
             }
             let heap = php_type_heap(&inst.result_php_type);
             if heap > 0 {

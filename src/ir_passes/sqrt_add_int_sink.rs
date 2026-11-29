@@ -155,7 +155,7 @@ fn specialize(function: &mut Function, candidate: InstId) -> bool {
     let Some(call) = function.instruction_mut(candidate) else {
         return false;
     };
-    call.operands = vec![lhs, rhs];
+    call.operands = vec![lhs, rhs].into();
     call.immediate = Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(
         RuntimeFnId::SqrtAddInt,
     )));

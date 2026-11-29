@@ -885,7 +885,7 @@ pub(super) fn try_lower_array_access_runtime_call(
     let read_without_warning_flag;
     let inst = if is_read && inst.operands.len() == 3 {
         read_without_warning_flag = Instruction {
-            operands: inst.operands[..2].to_vec(),
+            operands: inst.operands[..2].to_vec().into(),
             ..inst.clone()
         };
         &read_without_warning_flag

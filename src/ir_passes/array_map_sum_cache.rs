@@ -255,7 +255,7 @@ fn apply(function: &mut Function, plan: Plan) -> bool {
     let Some(call) = function.instruction_mut(plan.call) else {
         return false;
     };
-    call.operands = vec![plan.source, plan.offset, probe];
+    call.operands = vec![plan.source, plan.offset, probe].into();
     call.immediate = Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(
         RuntimeFnId::ArrayMapSumAddIntCached,
     )));

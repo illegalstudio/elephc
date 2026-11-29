@@ -282,7 +282,7 @@ fn apply_rewrite(function: &mut Function, sink: InstId, rewrite: ChainRewrite) {
     let result = function.instruction(sink).and_then(|inst| inst.result);
     if let Some(inst) = function.instruction_mut(sink) {
         inst.op = Op::ICheckedNumericChainToInt;
-        inst.operands = rewrite.operands;
+        inst.operands = rewrite.operands.into();
         inst.immediate = Some(Immediate::CheckedNumericChain(Box::new(
             CheckedNumericChainImmediate::new(rewrite.operations),
         )));

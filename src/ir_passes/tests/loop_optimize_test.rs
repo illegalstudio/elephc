@@ -266,7 +266,7 @@ fn licm_orders_relocated_dependencies_before_uses() {
     let first = f.blocks[2].instructions[0];
     let later = f.blocks[3].instructions[0];
     let dependency = f.instruction(later).unwrap().result.unwrap();
-    f.instruction_mut(first).unwrap().operands = vec![value, dependency];
+    f.instruction_mut(first).unwrap().operands = vec![value, dependency].into();
     // Move the later-created definition into the dominating header.
     f.blocks[3].instructions.remove(0);
     f.blocks[1].instructions.insert(0, later);

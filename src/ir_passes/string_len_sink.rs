@@ -468,7 +468,7 @@ fn specialize(function: &mut Function, candidate: InstId, data: &DataPool) -> bo
             return false;
         };
         length.op = Op::RuntimeCall;
-        length.operands = vec![source];
+        length.operands = vec![source].into();
         length.immediate = Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(
             RuntimeFnId::Bin2HexLen,
         )));
@@ -503,7 +503,7 @@ fn specialize(function: &mut Function, candidate: InstId, data: &DataPool) -> bo
             return false;
         };
         length.op = Op::StrLen;
-        length.operands = vec![source];
+        length.operands = vec![source].into();
         length.immediate = None;
         length.result_type = IrType::I64;
         length.result_php_type = (PhpType::Int).into();
@@ -514,7 +514,7 @@ fn specialize(function: &mut Function, candidate: InstId, data: &DataPool) -> bo
             return false;
         };
         length.op = Op::RuntimeCall;
-        length.operands = vec![operand];
+        length.operands = vec![operand].into();
         length.immediate = Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(
             RuntimeFnId::Base64EncodedLen,
         )));

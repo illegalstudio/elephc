@@ -287,7 +287,7 @@ fn specialize(function: &mut Function, call_id: InstId, data: &DataPool) -> bool
         | RuntimeCallTarget::ProfiledFunction { target, .. },
     )) = &mut call.immediate else { return false; };
     *target = RuntimeFnId::MbDetectOrderSingle;
-    call.operands = vec![element];
+    call.operands = vec![element].into();
     call.effects = RuntimeFnId::MbDetectOrderSingle.intrinsic_effects();
     if let Some((cast_id, cast_result)) = cast {
         call.result_type = crate::ir::IrType::I64;

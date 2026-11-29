@@ -69,7 +69,7 @@ fn by_ref_closure_walk_target(
             .skip(1)
             .map(|param| param.php_type.codegen_repr())
             .collect(),
-        capture_values: inst.operands.clone(),
+        capture_values: inst.operands.to_vec(),
         capture_by_ref: closure.params.iter().skip(1).map(|param| param.by_ref).collect(),
     })
 }

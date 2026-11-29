@@ -41,7 +41,7 @@ impl InstId {
 #[derive(Debug, Clone)]
 pub struct Instruction {
     pub op: Op,
-    pub operands: Vec<ValueId>,
+    pub operands: crate::ir::Operands,
     pub immediate: Option<Immediate>,
     pub result: Option<ValueId>,
     pub result_type: IrType,
@@ -61,7 +61,7 @@ pub struct Instruction {
 // `Instruction` is passed by value through recursive AST-to-EIR lowering. Keep this assertion in
 // production builds so ordinary `cargo check --lib` catches metadata changes that would exhaust
 // the smaller stacks used by test threads on linux-aarch64.
-const _: () = assert!(std::mem::size_of::<Instruction>() <= 88);
+const _: () = assert!(std::mem::size_of::<Instruction>() <= 80);
 
 /// Optimization pass recorded as an instruction's provenance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,7 +156,7 @@ impl Instruction {
     /// Creates a new instruction payload with all semantic metadata attached.
     pub fn new(
         op: Op,
-        operands: Vec<ValueId>,
+        operands: impl Into<crate::ir::Operands>,
         immediate: Option<Immediate>,
         result: Option<ValueId>,
         result_type: IrType,
@@ -167,7 +167,7 @@ impl Instruction {
     ) -> Self {
         Self {
             op,
-            operands,
+            operands: operands.into(),
             immediate,
             result,
             result_type,

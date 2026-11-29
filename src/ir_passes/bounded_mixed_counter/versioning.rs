@@ -177,7 +177,7 @@ fn analyze(function: &Function, lp: &NaturalLoop, data: &DataPool, pass: &Bounde
     builder.emit_store_local(slot, bound_placeholder);
     builder.terminate(Terminator::Unreachable);
     let compare = &mut scalarized.instructions[comparison.as_raw() as usize];
-    compare.operands = vec![counter, bound_placeholder];
+    compare.operands = vec![counter, bound_placeholder].into();
     compare.immediate = Some(Immediate::CmpPredicate(predicate));
     let proof = committed_proof(&scalarized, slot, pass, data)?;
     if proof.updates.len() != 1 { return None; }

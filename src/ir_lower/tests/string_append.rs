@@ -90,7 +90,7 @@ fn consuming_string_append_validator_rejects_invalid_transfers() {
             _ => {
                 let mut observer = function.instructions.iter().find(|inst| inst.op == Op::EchoValue)
                     .expect("string echo observer").clone();
-                observer.operands = vec![append.operands[0]];
+                observer.operands = vec![append.operands[0]].into();
                 let id = crate::ir::InstId::from_raw(function.instructions.len() as u32);
                 function.instructions.push(observer);
                 let block = function.blocks.iter_mut().find(|block| block.instructions

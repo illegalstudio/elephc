@@ -173,7 +173,7 @@ pub(super) fn lower_component(
                 neutralize_to_nop(&mut host.instructions[map.instructions[id].as_raw() as usize]);
             }
             host.blocks[map.blocks[&site.block].as_raw() as usize].terminator =
-                Some(Terminator::Br { target, args });
+                Some(Terminator::Br { target, args: args.to_vec() });
         }
     }
     for inst in &mut host.instructions {
