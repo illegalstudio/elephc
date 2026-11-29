@@ -78,7 +78,7 @@ pub(super) fn required_builtin_spl_metadata_methods(class_name: &str) -> &'stati
     match class_name {
         // Every Throwable can be stringified through a dynamic `__toString()` dispatch (an
         // `echo $e` on a boxed value), and those slots used to stay empty.
-        "Exception" | "Error" => &["__toString", "getTraceAsString", "__clone"],
+        "Exception" | "Error" => &["__toString", "getTraceAsString"],
         "EmptyIterator" => &["current", "key", "next", "rewind", "valid"],
         "ArrayIterator" => &[
             "__elephcFollow",

@@ -233,8 +233,12 @@ pub(crate) fn emit_throwable_message_pair_store(
     len: &str,
 ) {
     match emitter.target.arch {
-        Arch::AArch64 => {
+        Arch::AArch64 if !message_slot_is_boxed() => {
             emitter.instruction(&format!("stp {}, {}, [{}, #{}]", ptr, len, object, MESSAGE_OFFSET)); // store the message pointer and length pair into the Throwable payload
+        }
+        Arch::AArch64 => {
+            emit_throwable_message_ptr_store(emitter, object, ptr);
+            emit_throwable_message_len_store(emitter, object, len);
         }
         Arch::X86_64 => {
             emit_throwable_message_ptr_store(emitter, object, ptr);

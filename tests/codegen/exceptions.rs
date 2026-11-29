@@ -280,9 +280,9 @@ fn test_builtin_throwable_catch_exposes_standard_api() {
 #[test]
 fn test_user_subclass_and_error_exception_report_file_and_line() {
     let out = compile_and_run(
-        "<?php\nclass MyEx extends RuntimeException {\n    public function __construct(string $m) { parent::__construct($m, 7); }\n}\n$a = new MyEx('x');\necho $a->getFile() === __FILE__ ? 'file' : 'BAD(' . $a->getFile() . ')', '|', $a->getLine(), '|', $a->getCode(), \"\\n\";\n$b = new ErrorException('err', 1, E_WARNING, 'some/file.php', 42);\necho $b->getFile(), '|', $b->getLine(), \"\\n\";\n$c = clone $a;\necho $c->getLine(), \"\\n\";\ntry { throw new MyEx('y'); } catch (MyEx $e) { echo $e->getLine(), \"\\n\"; }\n",
+        "<?php\nclass MyEx extends RuntimeException {\n    public function __construct(string $m) { parent::__construct($m, 7); }\n}\n$a = new MyEx('x');\necho $a->getFile() === __FILE__ ? 'file' : 'BAD(' . $a->getFile() . ')', '|', $a->getLine(), '|', $a->getCode(), \"\\n\";\n$b = new ErrorException('err', 1, E_WARNING, 'some/file.php', 42);\necho $b->getFile(), '|', $b->getLine(), \"\\n\";\ntry { throw new MyEx('y'); } catch (MyEx $e) { echo $e->getLine(), \"\\n\"; }\n",
     );
-    assert_eq!(out, "file|5|7\nsome/file.php|42\n5\n11\n");
+    assert_eq!(out, "file|5|7\nsome/file.php|42\n9\n");
 }
 
 /// Tests a user-defined interface (AppThrowable) that extends Throwable and an

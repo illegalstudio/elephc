@@ -1134,6 +1134,11 @@ fn emit_branch_if_tag_is_object(ctx: &mut FunctionContext<'_>, tag_reg: &str, la
 /// Returns whether the active lexical class may invoke this runtime class's clone hook.
 fn clone_hook_is_visible(ctx: &FunctionContext<'_>, candidate: &CloneHookCandidate) -> bool {
     let declaring = candidate.declaring_class.as_str();
+    // A Throwable's private `__clone()` only raises php's uncloneable-object `Error`, whatever the
+    // scope of the `clone`.
+    if matches!(declaring, "Exception" | "Error") {
+        return true;
+    }
     match candidate.visibility {
         Visibility::Public => true,
         Visibility::Private => ctx.lexical_class() == Some(declaring),

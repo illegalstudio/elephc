@@ -443,6 +443,10 @@ pub(super) fn builtin_exception_to_string_method() -> ClassMethod {
 pub(super) fn builtin_exception_clone_method() -> ClassMethod {
     use crate::synthetic_class::{e_call, e_concat, e_new_fq, e_str, e_this, s_throw};
     let mut method = concrete_throwable_method("__clone", TypeExpr::Void, e_str(""));
+    // php declares it `private`, so `get_class_methods()` outside the class does not list it; the
+    // clone hook dispatch treats a Throwable's hook as reachable from anywhere, because php's
+    // answer to `clone $e` is the uncloneable `Error`, not a visibility `Error`.
+    method.visibility = Visibility::Private;
     method.body = vec![s_throw(e_new_fq(
         "Error",
         vec![e_concat(

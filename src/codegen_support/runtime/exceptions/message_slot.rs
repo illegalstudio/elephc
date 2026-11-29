@@ -131,8 +131,13 @@ fn emit_message_string(emitter: &mut Emitter) {
             emitter.instruction("str x0, [sp, #0]");                            // keep the Throwable for the empty-slot answer
             emitter.instruction("ldr x9, [x0, #8]");                            // the stored Mixed box, or zero for the empty string
             emitter.instruction("cbz x9, __rt_throwable_message_string_empty"); // a native allocation that never stored a message
-            emitter.instruction("mov x0, x9");                                  // cast the stored value to a string
-            emitter.instruction("bl __rt_mixed_cast_string");                   // php's string conversion of the stored value
+            emitter.instruction("str x9, [sp, #8]");                            // keep the box for the conversion
+            emitter.instruction("mov x0, x9");                                  // probe the stored value's tag
+            emitter.instruction("bl __rt_mixed_unbox");                         // x0 = tag, x1/x2 = payload words
+            emitter.instruction("cmp x0, #1");                                  // a string is answered as it lies in the box (borrowed): the cast would copy it
+            emitter.instruction("b.eq __rt_throwable_message_string_done");     // x1/x2 already hold the string
+            emitter.instruction("ldr x0, [sp, #8]");                            // any other value goes through php's string conversion
+            emitter.instruction("bl __rt_mixed_cast_string");                   // scratch result, never an owned copy
             emitter.instruction("b __rt_throwable_message_string_done");        // the cast answered the string registers
             emitter.label("__rt_throwable_message_string_empty");
             emitter.instruction("ldr x1, [sp, #0]");                            // any readable address serves an empty string
@@ -150,7 +155,15 @@ fn emit_message_string(emitter: &mut Emitter) {
             emitter.instruction("mov rax, QWORD PTR [rax + 8]");                // the stored Mixed box, or zero for the empty string
             emitter.instruction("test rax, rax");                               // an empty slot?
             emitter.instruction("jz __rt_throwable_message_string_empty");      // a native allocation that never stored a message
-            emitter.instruction("call __rt_mixed_cast_string");                 // php's string conversion of the stored value
+            emitter.instruction("mov QWORD PTR [rsp + 8], rax");                // keep the box for the conversion
+            emitter.instruction("call __rt_mixed_unbox");                       // rax = tag, rdi/rdx = payload words
+            emitter.instruction("cmp rax, 1");                                  // a string is answered as it lies in the box (borrowed): the cast would copy it
+            emitter.instruction("jne __rt_throwable_message_string_convert");   // any other value goes through php's string conversion
+            emitter.instruction("mov rax, rdi");                                // the string pointer; rdx already holds its length
+            emitter.instruction("jmp __rt_throwable_message_string_done");      // answered
+            emitter.label("__rt_throwable_message_string_convert");
+            emitter.instruction("mov rax, QWORD PTR [rsp + 8]");                // reload the box
+            emitter.instruction("call __rt_mixed_cast_string");                 // scratch result, never an owned copy
             emitter.instruction("jmp __rt_throwable_message_string_done");      // the cast answered the string registers
             emitter.label("__rt_throwable_message_string_empty");
             emitter.instruction("mov rax, QWORD PTR [rsp]");                    // any readable address serves an empty string
