@@ -2200,3 +2200,16 @@ echo $s->getSize(), "\n";
 "#);
     assert_eq!(out, "[8192] ArrayObject::__construct(): Passing null to parameter #2 ($flags) of type int is deprecated @3\n1\n[8192] SplFixedArray::__construct(): Passing null to parameter #1 ($size) of type int is deprecated @5\n0\n");
 }
+
+/// An empty or whitespace-only string is "now" for the DateTime and DateTimeImmutable constructors and date_create(), as in php. Expected output taken from `php -n`.
+#[test]
+fn test_datetime_empty_string_is_now_like_php() {
+    let out = compile_and_run(r#"<?php
+foreach (['', ' ', "\t"] as $s) {
+  try { $d = new DateTime($s); echo "ok DateTime\n"; } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+  try { $d = new DateTimeImmutable($s); echo "ok Immutable\n"; } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+  try { $d = date_create($s); echo $d === false ? "false\n" : "ok create\n"; } catch (Throwable $e) { echo get_class($e), "\n"; }
+}
+"#);
+    assert_eq!(out, "ok DateTime\nok Immutable\nok create\nok DateTime\nok Immutable\nok create\nok DateTime\nok Immutable\nok create\n");
+}

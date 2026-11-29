@@ -16,6 +16,10 @@ use super::*;
 /// and the zone becomes the display zone. `"now"` is the current instant regardless of zone.
 #[cfg(test)]
 pub(super) const CONSTRUCT_SRC: &str = r#"<?php
+// php reads an empty or whitespace-only string as "now".
+if (trim($datetime) === "") {
+    $datetime = "now";
+}
 // Capture a trailing fractional second (HH:MM:SS.ffffff) into the microsecond
 // component and strip it before strtotime() (which does not accept it). The
 // parsing lives in static helpers so the constructor body stays small (adding

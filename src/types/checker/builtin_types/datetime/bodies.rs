@@ -54,6 +54,12 @@ use crate::synthetic_class::{
 /// Reproduces `CONSTRUCT_SRC`.
 pub(super) fn construct() -> Vec<Stmt> {
     vec![
+        s_if(
+            e_binop(e_call("trim", vec![e_var("datetime")]), BinOp::StrictEq, e_str("")),
+            vec![s_assign("datetime", e_str("now"))],
+            vec![],
+            None,
+        ),
         s_prop_assign(e_this(), "microsecond", e_static_call("DateTime", "__elephc_extract_micros", vec![e_var("datetime")])),
         s_assign("datetime", e_static_call("DateTime", "__elephc_strip_micros", vec![e_var("datetime")])),
         s_assign("__clock", e_call("microtime", vec![e_bool(false)])),
