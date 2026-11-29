@@ -273,18 +273,53 @@ fn dynamic_new_class_is_planning_candidate(
             && !crate::func_args::sig_has_hidden_argc_param(sig)
             && !crate::types::call_args::has_named_args(args)
             && !args.iter().any(is_spread_arg)
-            && dynamic_new_args_need_scalar_guard(ctx, sig, args)
-            && dynamic_new_constructor_is_accessible(ctx, class_name)
+            && dynamic_new_scalar_guard_is_planned(ctx, class_name, sig, args)
             && crate::types::call_args::plan_call_args(sig, args, args[0].span, false, false).is_ok();
     }
     if !dynamic_new_args_need_planning(sig, args)
         && !owns_promoted_references
-        && !(dynamic_new_args_need_scalar_guard(ctx, sig, args)
-            && dynamic_new_constructor_is_accessible(ctx, class_name))
+        && !dynamic_new_scalar_guard_is_planned(ctx, class_name, sig, args)
     {
         return false;
     }
     dynamic_new_args_lower_to_exact_arity(ctx, sig, args)
+}
+
+/// Returns true when `class_name` is constructed through a fixed-class branch so that its
+/// constructor checks a runtime-typed scalar argument.
+///
+/// Only an accessible constructor is planned (see [`dynamic_new_constructor_is_accessible`]).
+/// A `Reflection*` owner subclass is not: its fixed-class `ObjectNew` fills the reflection
+/// metadata from literal constructor operands at compile time, which a runtime-selected
+/// construction never has (the runtime library's `ReflectionParameter::getDefaultValue()`
+/// builds `new $class(...)` from stored values), so it keeps the generic dynamic-new path.
+fn dynamic_new_scalar_guard_is_planned(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    sig: &FunctionSig,
+    args: &[Expr],
+) -> bool {
+    dynamic_new_args_need_scalar_guard(ctx, sig, args)
+        && dynamic_new_constructor_is_accessible(ctx, class_name)
+        && !class_has_reflection_owner_ancestor(ctx, class_name)
+}
+
+/// Returns true when `class_name` is a builtin `Reflection*` owner class or extends one.
+fn class_has_reflection_owner_ancestor(ctx: &LoweringContext<'_, '_>, class_name: &str) -> bool {
+    [
+        "ReflectionClass",
+        "ReflectionObject",
+        "ReflectionEnum",
+        "ReflectionFunction",
+        "ReflectionMethod",
+        "ReflectionProperty",
+        "ReflectionParameter",
+        "ReflectionClassConstant",
+        "ReflectionEnumUnitCase",
+        "ReflectionEnumBackedCase",
+    ]
+    .iter()
+    .any(|owner| class_extends_class(ctx, class_name, owner))
 }
 
 /// Returns true when a positional argument the checker recorded as runtime-typed binds a
