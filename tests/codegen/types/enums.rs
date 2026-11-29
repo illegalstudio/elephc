@@ -1826,6 +1826,20 @@ fn test_enum_name_in_interpolation() {
     assert_eq!(out, "name=High value=9");
 }
 
+/// Two interpolated reads of one object in a single string stay distinct: they used to share the
+/// string's span, so the checker's type for the second filed over the first's.
+#[test]
+fn test_interpolated_property_reads_of_one_object_keep_their_own_types() {
+    let out = compile_and_run(
+        "<?php
+        enum Level: int { case Low = 1; case High = 9; }
+        $l = Level::High;
+        echo \"$l->name|{$l->value}|{$l->name}|$l->value\";
+        ",
+    );
+    assert_eq!(out, "High|9|High|9");
+}
+
 /// Regression for #349: an int-backed enum's `from()` accepts a PHP numeric string
 /// (e.g. `"1"`), coercing it to the integer backing value and returning the matching
 /// case — instead of rejecting the string argument at compile time.

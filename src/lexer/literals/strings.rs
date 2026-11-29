@@ -124,6 +124,12 @@ fn interpolate(
     let mut tokens: Vec<SpannedToken> = Vec::new();
     let mut current = String::new();
     let mut has_interpolation = false;
+    // Characters of interpolated source consumed so far. Each interpolated expression's tokens
+    // are placed this far past the string's own position, so two parts of one string never
+    // share a span: spans are map keys (`flow_typed_property_accesses` is read back for EVERY
+    // property access carrying the span), and `"{$e->name} {$e->value}"` read `name` as the
+    // int `value` filed last, printing an address.
+    let mut offset: u32 = 0;
 
     loop {
         match input.peek_escape() {
@@ -146,7 +152,8 @@ fn interpolate(
             Some('{') if input.peek_nth(1) == Some('$') => {
                 input.advance_escape(); // consume '{'
                 let inner = capture_braced_expr(input, span)?;
-                let fragment = tokenize_fragment(&inner, span)?;
+                let fragment = tokenize_fragment(&inner, span, offset)?;
+                offset = offset.saturating_add(inner.len() as u32 + 2);
                 has_interpolation = true;
                 let mut part = vec![spanned(Token::LParen, span)];
                 part.extend(fragment);
@@ -163,7 +170,8 @@ fn interpolate(
                     let inner_raw = capture_braced_expr(input, span)?;
                     // Re-prepend the $ so the expression is valid PHP ($a['x'] not a['x'])
                     let inner = format!("${}", inner_raw);
-                    let fragment = tokenize_fragment(&inner, span)?;
+                    let fragment = tokenize_fragment(&inner, span, offset)?;
+                    offset = offset.saturating_add(inner.len() as u32 + 3);
                     has_interpolation = true;
                     let mut part = vec![spanned(Token::LParen, span)];
                     part.extend(fragment);
@@ -189,8 +197,10 @@ fn interpolate(
                     current.push('$');
                 } else {
                     has_interpolation = true;
-                    let mut part = vec![spanned(Token::Variable(name), span)];
-                    append_simple_access(input, &mut part, span)?;
+                    let part_span = shifted_span(span, offset);
+                    offset = offset.saturating_add(name.len() as u32 + 2);
+                    let mut part = vec![spanned(Token::Variable(name), part_span)];
+                    append_simple_access(input, &mut part, part_span)?;
                     push_interp_part(&mut tokens, &mut current, part, span);
                 }
             }
@@ -428,14 +438,32 @@ fn copy_line_comment(input: &mut impl EscapeInput, inner: &mut String) {
 /// a synthetic `<?php` tag, then dropping the open tag and EOF and re-spanning the tokens
 /// to the enclosing string's span. Reuses the full lexer so nested strings, calls, and
 /// array/property access inside the braces are handled like any other expression.
-fn tokenize_fragment(inner: &str, span: Span) -> Result<Vec<SpannedToken>, CompileError> {
+fn tokenize_fragment(
+    inner: &str,
+    span: Span,
+    offset: u32,
+) -> Result<Vec<SpannedToken>, CompileError> {
     let source = format!("<?php {}", inner);
     let tokens = crate::lexer::tokenize(&source)?;
     Ok(tokens
         .into_iter()
         .filter(|(token, _)| !matches!(token, Token::OpenTag | Token::Eof))
-        .map(|(token, metadata)| (token, metadata.with_span(span)))
+        .map(|(token, metadata)| {
+            // The fragment's own columns start after the `<?php ` prefix (column 7).
+            let within = metadata.span.col.saturating_sub(7);
+            let token_span = shifted_span(span, offset.saturating_add(within));
+            (token, metadata.with_span(token_span))
+        })
         .collect())
+}
+
+/// A point span `by` columns past `span`, keeping its source identity, so the pieces of one
+/// interpolated string stay distinct span keys without leaving the string's own extent.
+fn shifted_span(span: Span, by: u32) -> Span {
+    if by == 0 {
+        return span;
+    }
+    Span::new_in_source(span.line, span.col.saturating_add(by), span.source_id())
 }
 
 /// Scans a single-quoted PHP string, handling `\'` and `\\` escape sequences.
