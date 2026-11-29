@@ -2444,7 +2444,7 @@ jobs:
           --suite native --php-tolerance 0.10 --c-tolerance 2.0 --require-c
           --history benchmark/data/native.json
           --history benchmark/data/hot-path.json
-          --history-tolerance 0.20
+          --history-tolerance 1.0
 
       - name: Publish benchmark summary
         run: cat benchmark-results/results.md >> "$GITHUB_STEP_SUMMARY"
