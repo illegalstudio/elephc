@@ -1356,6 +1356,11 @@ pub(super) fn apply_loop_storage_contracts(
                     crate::ir_lower::ownership::release_if_owned(ctx, source, span);
                 }
             }
+            // Two classes are one pointer: the loop writes another class into the slot, so the
+            // header and the exit read it as the contract's (wider) class, never the entry one.
+            (PhpType::Object(_), PhpType::Object(_)) => {
+                ctx.set_local_type(&name, target_ty);
+            }
             // A local that enters holding `null` (or a packed record address) and is assigned
             // pointers in the loop is one pointer word (`pointer_word_storage` in
             // `crate::ir::builder`): the retype widens its slot to that word, where the `null`

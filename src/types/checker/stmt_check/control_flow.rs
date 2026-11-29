@@ -1281,13 +1281,33 @@ impl Checker {
                 }
                 let can_exit = !crate::termination::expr_is_truthy_literal(condition);
                 self.begin_loop_flow(flow, can_exit, can_exit);
+                let entry_env = env.clone();
                 let errors = self.check_loop_body(body, env);
+                let after_body_env = env.clone();
                 let frame = self.pop_loop_flow();
                 for saved_origin in saved_origins.into_iter().rev() {
                     self.exit_flow_narrowing(saved_origin);
                 }
                 for (var, previous) in &saved {
                     restore_narrowed_var(env, var, previous);
+                }
+                // A variable the body REASSIGNED with another class carries what the body stored
+                // into it back to the header and out of the loop: `$t = $b; while ($t instanceof
+                // Wrap) { $t = $t->inner(); }` leaves `$t` whatever `inner()` returns, not the
+                // `Wrap` it held on entry. Restoring the pre-loop type alone dropped the
+                // loop-carried write, and the read after the loop (and the guard itself) took the
+                // stale class.
+                for (var, before) in &entry_env {
+                    let Some(after) = after_body_env.get(var) else { continue };
+                    if after != before
+                        && matches!(before, PhpType::Object(_))
+                        && matches!(after, PhpType::Object(_) | PhpType::Union(_))
+                        && !guards.iter().any(|guard| &guard.var == var && &guard.then_ty == after)
+                    {
+                        let joined = self.join_flow_views(before, after);
+                        self.record_loop_object_widening(stmt.span, var, before, &joined);
+                        env.insert(var.clone(), joined);
+                    }
                 }
                 self.publish_loop_flow(frame, env);
                 self.callable_array_targets.clear();
@@ -1359,7 +1379,7 @@ impl Checker {
                 // The rest of the arm re-walks this same body, so the counter stays registered
                 // through it — the storage decision must not come out differently on the second
                 // walk than on the first — and is restored on every exit, error paths included.
-                let outcome = self.check_for_tail(condition.as_ref(), update.as_deref(), body, env);
+                let outcome = self.check_for_tail(condition.as_ref(), update.as_deref(), body, env, stmt.span);
                 self.callable_array_targets.clear();
                 self.callable_array_target_versions.clear();
                 self.packed_loop_counter = saved_packed_counter;
@@ -1648,10 +1668,30 @@ impl Checker {
     }
 
     /// Checks the condition, body, and update in PHP execution order.
+    /// Records that a loop writes another class into an object local: the lowering retypes the
+    /// local at loop entry from this contract, so the header (and a folded `instanceof`) never
+    /// claims the class it held on entry, and the exit reads the wider one.
+    fn record_loop_object_widening(
+        &mut self, loop_span: crate::span::Span, var: &str, before: &PhpType, joined: &PhpType,
+    ) {
+        if !matches!(before, PhpType::Object(_))
+            || !matches!(joined, PhpType::Object(_) | PhpType::Union(_))
+            || joined == before
+        {
+            return;
+        }
+        let key = (self.current_loop_storage_scope.clone(), loop_span);
+        if !self.loop_storage_types.contains_key(&key) {
+            self.loop_storage_scope_spans.entry(key.0.clone()).or_default().push(loop_span);
+        }
+        self.loop_storage_types.entry(key).or_default().insert(var.to_string(), joined.clone());
+    }
+
     fn check_for_tail(
         &mut self, condition: Option<&Expr>, update: Option<&Stmt>,
-        body: &[Stmt], env: &mut TypeEnv,
+        body: &[Stmt], env: &mut TypeEnv, loop_span: crate::span::Span,
     ) -> Result<(), CompileError> {
+        let entry_env = env.clone();
         if let Some(condition) = condition {
             self.infer_type_with_assignment_effects(condition, env)?;
         }
@@ -1671,6 +1711,18 @@ impl Checker {
         }
         self.record_loop_tail_end(&tail_env, backedge.is_some());
         if backedge.is_some() { *env = tail_env; }
+        for (var, before) in &entry_env {
+            if let Some(after) = env.get(var).cloned() {
+                if &after != before
+                    && matches!(before, PhpType::Object(_))
+                    && matches!(after, PhpType::Object(_) | PhpType::Union(_))
+                {
+                    let joined = self.join_flow_views(before, &after);
+                    self.record_loop_object_widening(loop_span, var, before, &joined);
+                    env.insert(var.clone(), joined);
+                }
+            }
+        }
         let frame = self.pop_loop_flow();
         self.publish_loop_flow(frame, env);
         if errors.is_empty() { Ok(()) } else { Err(CompileError::from_many(errors)) }

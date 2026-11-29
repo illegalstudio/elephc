@@ -376,6 +376,15 @@ impl Checker {
 
     /// Joins PHP value alternatives while retaining an existing object supertype.
     pub(in crate::types::checker) fn join_flow_views(&self, left: &PhpType, right: &PhpType) -> PhpType {
+        // The generic `object` is the common supertype of every class: `type_accepts` is lenient
+        // towards it (an `object` value may be handed to a class-typed parameter), and answering
+        // with the class made a loop-carried `$t = $t->inner()` (declared `: object`) read as the
+        // `Wrap` it held on entry.
+        if let (PhpType::Object(l), PhpType::Object(r)) = (left, right) {
+            if l != r && (l.is_empty() || r.is_empty()) {
+                return PhpType::Object(String::new());
+            }
+        }
         if left == right || (matches!((left, right), (PhpType::Object(_), PhpType::Object(_)))
             && self.type_accepts(left, right)) { left.clone() }
         else if matches!((left, right), (PhpType::Object(_), PhpType::Object(_)))

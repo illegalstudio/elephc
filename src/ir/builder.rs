@@ -1145,6 +1145,14 @@ fn widened_local_storage_type(current: &PhpType, incoming: &PhpType) -> PhpType 
         (PhpType::Array(_), PhpType::Array(_)) => incoming,
         (PhpType::AssocArray { .. }, PhpType::AssocArray { .. }) => incoming,
         (PhpType::Void | PhpType::Never, PhpType::Int | PhpType::Bool) => incoming,
+        // Two objects of different classes are one pointer word: the slot keeps raw object
+        // storage under the generic `object` class (every load names its own class as a view of
+        // the same pointer, see `local_load_types_share_storage`). Boxing the slot here instead
+        // disagreed with the checker's storage scan, which only boxes locals of different
+        // REPRESENTATIONS: `$t = $wrap; while ($t instanceof Wrap) { $t = $t->inner(); }`
+        // stored raw object pointers on both sides of a store that widened the slot to boxed
+        // `Mixed` afterwards, and the read after the loop took the pointer for a box.
+        (PhpType::Object(_), PhpType::Object(_)) => PhpType::Object(String::new()),
         _ => PhpType::Mixed,
     }
 }

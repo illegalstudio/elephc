@@ -216,21 +216,20 @@ pub(crate) fn iterator_rewrite(
     let mut statements = vec![s_assign(&traversable, array.clone())];
     if classes & SITE_ARRAY_OBJECT != 0 || classes & SITE_ARRAY_ITERATOR != 0 {
         // An aggregate hands out the iterator the walk is decided on (and that one may be an
-        // aggregate itself); ArrayObject is an aggregate too, but php walks it directly. The
-        // chain is unrolled rather than looped: a `while` re-assigning one variable to the
-        // iterator its aggregate returns changes the variable's type inside a loop.
-        for _ in 0..8 {
-            statements.push(s_if(
-                e_binop(
+        // aggregate itself); ArrayObject is an aggregate too, but php walks it directly.
+        // Its own deterministic span: a loop span keys the checker's loop contracts, and the
+        // lowering rebuilds this statement.
+        statements.push(Stmt::new(
+            StmtKind::While {
+                condition: e_binop(
                     e_instance_of(e_var(&traversable), "IteratorAggregate"),
                     BinOp::And,
                     e_not(e_instance_of(e_var(&traversable), "ArrayObject")),
                 ),
-                vec![s_assign(&traversable, e_method_call(e_var(&traversable), "getIterator", vec![]))],
-                vec![],
-                None,
-            ));
-        }
+                body: vec![s_assign(&traversable, e_method_call(e_var(&traversable), "getIterator", vec![]))],
+            },
+            loop_span(0),
+        ));
     }
     statements.push(s_else_if(arms, Some(fallback)));
     Stmt::new(StmtKind::Synthetic(statements), span)

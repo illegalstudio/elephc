@@ -660,6 +660,39 @@ Agg: An iterator cannot be used with foreach by reference
     );
 }
 
+/// A loop whose guard names the class a variable holds on entry and whose body reassigns the
+/// variable with another class (`$t = $b; while ($t instanceof Wrap) { $t = $t->inner(); }`): the
+/// header and the code after the loop read the wider class, not the entry one. The loop used to
+/// read the exit value as a boxed `mixed` from a raw object slot (a TypeError / null), and later a
+/// folded `instanceof` kept it running. `while`, `for` and the unguarded shapes alike. Expected
+/// output is `php -n` 8.5's.
+#[test]
+fn test_loop_carried_object_variable_widens_to_what_the_body_assigns() {
+    let out = compile_and_run(
+        r#"<?php
+interface Wrap { public function inner(): object; }
+class Leaf { }
+class Box implements Wrap { public function __construct(private object $o) {} public function inner(): object { return $this->o; } }
+function f1(Wrap $b) { $t = $b; $n = 0; while ($n < 2) { $t = $t instanceof Wrap ? $t->inner() : $t; $n++; } return get_class($t); }
+function f2(Wrap $b) { $t = $b; $n = 0; while ($n < 1) { $t = $t->inner(); $n++; } return get_class($t); }
+function f3(Wrap $b) { $t = $b; while ($t instanceof Wrap) { $t = $t->inner(); } return get_class($t); }
+function f4(Wrap $b) { $t = $b; do { $t = $t->inner(); } while ($t instanceof Wrap); return get_class($t); }
+function f5(Wrap $b) { $t = $b; for (;$t instanceof Wrap;) { $t = $t->inner(); } return get_class($t); }
+$x = new Box(new Box(new Leaf));
+foreach (['f1', 'f2', 'f3', 'f4', 'f5'] as $f) { try { echo $f, ":", $f($x), "\n"; } catch (Throwable $e) { echo $f, ": ", get_class($e), "\n"; } }
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"f1:Leaf
+f2:Box
+f3:Leaf
+f4:Leaf
+f5:Leaf
+"#
+    );
+}
+
 /// Every synthesized member call (Iterator and IteratorAggregate loops, ArrayAccess, __toString,
 /// __invoke, magic property access, Countable, JsonSerializable) reads the receiver class of the
 /// PROPERTY it is applied to, inside a class that implements the same interface itself. The
