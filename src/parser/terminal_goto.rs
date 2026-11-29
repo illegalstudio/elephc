@@ -67,11 +67,35 @@ pub(super) fn parse_label(
 /// 3. A FORWARD jump to a label whose tail always returns or throws becomes a clone of that tail
 ///    at the jump site (see [`collect_labels`]).
 pub(super) fn desugar_scope(statements: &mut Vec<Stmt>) -> Result<(), CompileError> {
+    // Almost every scope has no `goto` at all. `collect_labels` copies the whole continuation of
+    // every statement, which is quadratic in the scope's length, so a function of a few thousand
+    // statements spent most of its parse time there with nothing to rewrite.
+    if !scope_has_goto_marker(statements) {
+        return Ok(());
+    }
     desugar_restart_loops(statements);
     desugar_forward_segments(statements);
     let mut labels = HashMap::default();
     collect_labels(statements, &[], &mut labels)?;
     rewrite_gotos(statements, &labels, &mut Vec::new())
+}
+
+/// Returns whether any statement of this scope, at any depth, is a `goto` or label marker.
+///
+/// One linear walk. A marker inside a nested closure body also answers true, which only costs the
+/// full desugaring a scope that has nothing to do.
+fn scope_has_goto_marker(statements: &[Stmt]) -> bool {
+    let mut found = false;
+    crate::parser::ast::visit::walk_nodes(statements, &mut |node| {
+        if found {
+            return;
+        }
+        if let crate::parser::ast::visit::Node::Stmt(statement) = node {
+            found = marker_name(statement, GOTO_MARKER_PREFIX).is_some()
+                || marker_name(statement, LABEL_MARKER_PREFIX).is_some();
+        }
+    });
+    found
 }
 
 /// Turns each backward `goto` into the loop it actually is.

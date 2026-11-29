@@ -1728,6 +1728,8 @@ fn main_cleanup_locals(ctx: &FunctionContext<'_>) -> Vec<(String, LocalSlotId, P
         .iter()
         .map(|param| param.name.as_str())
         .collect::<crate::fast_hash::FastSet<_>>();
+    // Answered once: asking per local rescanned every local for each one (quadratic in the slots).
+    let has_eval_scope = function_has_eval_scope(ctx.function);
     let mut locals = ctx
         .function
         .locals
@@ -1749,7 +1751,7 @@ fn main_cleanup_locals(ctx: &FunctionContext<'_>) -> Vec<(String, LocalSlotId, P
         })
         .filter(|local| {
             ctx.local_slot_needs_lifetime_tracking(local.id)
-                || function_has_eval_scope(ctx.function)
+                || has_eval_scope
                 || matches!(local.name.as_deref(), Some("argc" | "argv"))
         })
         .filter_map(|local| {
@@ -2213,6 +2215,8 @@ fn function_cleanup_locals(
     ctx: &FunctionContext<'_>,
     skip_return_slot: Option<LocalSlotId>,
 ) -> Vec<(String, LocalSlotId, PhpType, usize)> {
+    // Answered once: asking per local rescanned every local for each one (quadratic in the slots).
+    let has_eval_scope = function_has_eval_scope(ctx.function);
     let mut locals = ctx
         .function
         .locals
@@ -2235,7 +2239,7 @@ fn function_cleanup_locals(
         .filter(|local| {
             ctx.local_slot_needs_lifetime_tracking(local.id)
                 || ctx.owns_parameter_slot(local.id)
-                || function_has_eval_scope(ctx.function)
+                || has_eval_scope
         })
         .filter_map(|local| {
             let ty = local.php_type.codegen_repr();
