@@ -251,11 +251,11 @@ fn emit_hash_spread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r8, r11");                                         // has every destination slot been inspected?
     emitter.instruction("jge __rt_hash_spread_x86_key_scan_done");              // finish scanning once the cursor reaches capacity
     hash_layout::emit_entry_address(emitter, "rcx", "r10", "r8");
-    hash_layout::emit_load_entry_field(emitter, "rax", "rcx", EntryField::Occupied);
-    emitter.instruction("cmp rax, 1");                                          // is this slot a live entry?
+    hash_layout::emit_load_entry_field(emitter, "rdx", "rcx", EntryField::Occupied);
+    emitter.instruction("cmp rdx, 1");                                          // is this slot a live entry?
     emitter.instruction("jne __rt_hash_spread_x86_key_scan_next");              // ignore empty or tombstone slots while deriving the next key
-    hash_layout::emit_load_entry_field(emitter, "rax", "rcx", EntryField::KeyHigh);
-    emitter.instruction("cmp rax, -1");                                         // is the normalized key an integer key?
+    hash_layout::emit_load_entry_field(emitter, "rdx", "rcx", EntryField::KeyHigh);
+    emitter.instruction("cmp rdx, -1");                                         // is the normalized key an integer key?
     emitter.instruction("jne __rt_hash_spread_x86_key_scan_next");              // string keys do not affect PHP's next automatic integer key
     hash_layout::emit_load_entry_field(emitter, "rdx", "rcx", EntryField::KeyLow);
     emitter.instruction("test r9, r9");                                         // has any integer key seeded the maximum tracker?
