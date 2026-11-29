@@ -9,7 +9,7 @@
 
 use std::mem::{offset_of, size_of};
 
-use crate::{Arch, Emitter};
+use crate::{Arch, Emitter, ValueTag};
 
 /// Named word fields of the native header record.
 #[repr(C)]
@@ -315,6 +315,46 @@ impl BindingField {
     }
 }
 
+/// Physical representation tag stored in callable capture and hidden-binding metadata.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct BindingTag(u64);
+
+impl BindingTag {
+    /// Converts one canonical runtime value tag into its callable-binding representation.
+    pub const fn from_value(tag: ValueTag) -> Self { Self(tag.raw() as u64) }
+
+    /// Owned string payload.
+    pub const STRING: Self = Self::from_value(ValueTag::STRING);
+    /// Owned indexed-array payload.
+    pub const INDEXED_ARRAY: Self = Self::from_value(ValueTag::INDEXED_ARRAY);
+    /// Owned associative-array payload.
+    pub const ASSOC_ARRAY: Self = Self::from_value(ValueTag::ASSOC_ARRAY);
+    /// Owned object payload.
+    pub const OBJECT: Self = Self::from_value(ValueTag::OBJECT);
+    /// Owned nested Mixed cell.
+    pub const MIXED: Self = Self::from_value(ValueTag::MIXED);
+    /// Owned nested callable descriptor.
+    pub const CALLABLE: Self = Self::from_value(ValueTag::CALLABLE);
+    /// Erased iterable payload selected by compiler type lowering.
+    pub const ITERABLE: Self = Self(12);
+    /// Inline tagged scalar pair selected by compiler type lowering.
+    pub const TAGGED_SCALAR: Self = Self(16);
+
+    /// Binding tags whose low word owns a refcounted heap payload.
+    pub const HEAP_OWNING: [Self; 6] = [
+        Self::INDEXED_ARRAY,
+        Self::ASSOC_ARRAY,
+        Self::OBJECT,
+        Self::MIXED,
+        Self::CALLABLE,
+        Self::ITERABLE,
+    ];
+
+    /// Returns the native metadata word stored in a callable binding record.
+    pub const fn raw(self) -> u64 { self.0 }
+}
+
 /// Selects one word from a callable-name selector row.
 #[derive(Clone, Copy)]
 pub enum NameSelectorField {
@@ -469,6 +509,12 @@ pub const BINDING_REF_OFFSET: usize = offset_of!(DescriptorBinding<u64>, by_ref)
 pub const HEADER_BYTES: usize = size_of::<DescriptorHeader<u64>>();
 /// Byte offset of the first runtime capture following the fixed descriptor header.
 pub const RUNTIME_CAPTURE_OFFSET: usize = HEADER_BYTES;
+/// Bytes reserved for each inline runtime capture pair.
+pub const RUNTIME_CAPTURE_BYTES: usize = 2 * size_of::<u64>();
+/// Shift from an inline runtime capture index to its byte displacement.
+pub const RUNTIME_CAPTURE_SHIFT: u32 = RUNTIME_CAPTURE_BYTES.trailing_zeros();
+/// Bytes reserved for each callback-environment entry or capture pair.
+pub const CALLBACK_ENVIRONMENT_SLOT_BYTES: usize = 2 * size_of::<u64>();
 /// Words in a parameter-name row.
 pub const PARAM_NAME_WORDS: usize = 2;
 /// Words in a parameter type, size and register-count row.
@@ -494,6 +540,104 @@ pub const BINDING_SHIFT: u32 = BINDING_BYTES.trailing_zeros();
 /// Signature marker for a nonvariadic callable.
 pub const NO_VARIADIC_PARAMETER: u64 = u64::MAX;
 
+/// Returns the total bytes needed by a descriptor with inline runtime captures.
+pub const fn runtime_descriptor_bytes(capture_count: usize) -> usize {
+    RUNTIME_CAPTURE_OFFSET + capture_count * RUNTIME_CAPTURE_BYTES
+}
+
+/// Returns one word offset inside an inline runtime capture pair.
+pub const fn runtime_capture_word_offset(index: usize, word: usize) -> usize {
+    debug_assert!(word < 2);
+    RUNTIME_CAPTURE_OFFSET + index * RUNTIME_CAPTURE_BYTES + word * size_of::<u64>()
+}
+
+/// Materializes the descriptor byte size for a capture count held in a register.
+pub fn emit_runtime_descriptor_size(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    capture_count: &str,
+) {
+    match emitter.arch() {
+        crate::Arch::AArch64 => {
+            emitter.instruction(&format!("mov {destination}, #{RUNTIME_CAPTURE_OFFSET}")); // start with the fixed descriptor header size
+            emitter.instruction(&format!(
+                "add {destination}, {destination}, {capture_count}, lsl #{RUNTIME_CAPTURE_SHIFT}"
+            ));                                                                 // add the inline capture bytes
+        }
+        crate::Arch::X86_64 => {
+            emitter.emit_reg_move(destination, capture_count);
+            emitter.instruction(&format!("shl {destination}, {RUNTIME_CAPTURE_SHIFT}")); // scale the capture count to bytes
+            emitter.instruction(&format!("add {destination}, {RUNTIME_CAPTURE_OFFSET}")); // include the fixed descriptor header
+        }
+    }
+}
+
+/// Forms the address of one inline runtime capture selected by a register index.
+pub fn emit_runtime_capture_address(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    descriptor: &str,
+    index: &str,
+    scratch: &str,
+) {
+    emit_indexed_row_address(
+        emitter,
+        destination,
+        descriptor,
+        index,
+        scratch,
+        RUNTIME_CAPTURE_OFFSET,
+        RUNTIME_CAPTURE_BYTES,
+    );
+}
+
+/// Loads one word from an inline runtime capture pair.
+pub fn emit_load_runtime_capture_word(
+    emitter: &mut impl crate::TargetAbi,
+    destination: &str,
+    descriptor: &str,
+    index: usize,
+    word: usize,
+) {
+    emitter.emit_load_from_address(
+        destination,
+        descriptor,
+        runtime_capture_word_offset(index, word),
+    );
+}
+
+/// Stores one word into an inline runtime capture pair.
+pub fn emit_store_runtime_capture_word(
+    emitter: &mut impl crate::TargetAbi,
+    value: &str,
+    descriptor: &str,
+    index: usize,
+    word: usize,
+) {
+    emitter.emit_store_to_address(value, descriptor, runtime_capture_word_offset(index, word));
+}
+
+/// Returns one word offset in a callback environment whose slot zero owns the entry target.
+pub const fn callback_environment_word_offset(slot: usize, word: usize) -> usize {
+    debug_assert!(word < 2);
+    slot * CALLBACK_ENVIRONMENT_SLOT_BYTES + word * size_of::<u64>()
+}
+
+/// Loads one typed word from a callback environment slot.
+pub fn emit_load_callback_environment_word(
+    emitter: &mut impl crate::TargetAbi,
+    destination: &str,
+    environment: &str,
+    slot: usize,
+    word: usize,
+) {
+    emitter.emit_load_from_address(
+        destination,
+        environment,
+        callback_environment_word_offset(slot, word),
+    );
+}
+
 const _: () = assert!(NAME_SELECTOR_ROW_BYTES == 24);
 const _: () = assert!(INSTANCE_SELECTOR_ROW_BYTES == 32);
 const _: () = assert!(METHOD_NAME_COUNT_BYTES == 8);
@@ -518,6 +662,16 @@ pub fn emit_load_descriptor_field(
     field: DescriptorField,
 ) {
     emitter.emit_load_from_address(destination, descriptor, field.offset());
+}
+
+/// Stores one typed word in a callable descriptor header.
+pub fn emit_store_descriptor_field(
+    emitter: &mut impl crate::TargetAbi,
+    value: &str,
+    descriptor: &str,
+    field: DescriptorField,
+) {
+    emitter.emit_store_to_address(value, descriptor, field.offset());
 }
 
 /// Loads one typed word from a callable environment record.
@@ -557,6 +711,37 @@ pub fn emit_load_binding_field(
     field: BindingField,
 ) {
     emitter.emit_load_from_address(destination, binding, field.offset());
+}
+
+/// Compares a loaded callable-binding representation with one canonical tag.
+pub fn emit_compare_binding_tag(
+    emitter: &mut impl Emitter,
+    register: &str,
+    tag: BindingTag,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("cmp {register}, #{}", tag.raw()));    // compare the binding representation with its canonical tag
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("cmp {register}, {}", tag.raw()));     // compare the binding representation with its canonical tag
+        }
+    }
+}
+
+/// Loads one typed word from a constant-index callable binding row.
+pub fn emit_load_binding_field_at(
+    emitter: &mut impl crate::TargetAbi,
+    destination: &str,
+    table: &str,
+    index: usize,
+    field: BindingField,
+) {
+    emitter.emit_load_from_address(
+        destination,
+        table,
+        index * BINDING_BYTES + field.offset(),
+    );
 }
 
 /// Loads one typed word from a callable-name selector row.
@@ -688,24 +873,43 @@ fn emit_indexed_row_address(
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.emit_load_int_immediate(scratch, row_bytes as i64);
-            emitter.instruction(&format!("mul {scratch}, {index}, {scratch}"));
-            emitter.instruction(&format!("add {destination}, {table}, {scratch}"));
+            emitter.instruction(&format!("mul {scratch}, {index}, {scratch}")); // scale the row index to bytes
+            emitter.instruction(&format!("add {destination}, {table}, {scratch}")); // add the scaled row offset to the table base
             if prefix_bytes != 0 {
-                emitter.instruction(&format!("add {destination}, {destination}, #{prefix_bytes}"));
+                emitter.instruction(&format!("add {destination}, {destination}, #{prefix_bytes}")); // skip the table prefix
             }
         }
         Arch::X86_64 => {
             let offset = if destination == table { scratch } else { destination };
             emitter.emit_reg_move(offset, index);
-            emitter.instruction(&format!("imul {offset}, {offset}, {row_bytes}"));
+            emitter.instruction(&format!("imul {offset}, {offset}, {row_bytes}")); // scale the row index to bytes
             if destination == table {
-                emitter.instruction(&format!("add {destination}, {offset}"));
+                emitter.instruction(&format!("add {destination}, {offset}"));   // add the row offset without clobbering the table base
             } else {
-                emitter.instruction(&format!("add {destination}, {table}"));
+                emitter.instruction(&format!("add {destination}, {table}"));    // add the table base to the scaled row offset
             }
             if prefix_bytes != 0 {
-                emitter.instruction(&format!("add {destination}, {prefix_bytes}"));
+                emitter.instruction(&format!("add {destination}, {prefix_bytes}")); // skip the table prefix
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BindingTag;
+
+    /// Callable binding tags preserve value identities plus their two callable-only forms.
+    #[test]
+    fn callable_binding_tags_keep_their_native_identities() {
+        assert_eq!(BindingTag::STRING.raw(), 1);
+        assert_eq!(BindingTag::INDEXED_ARRAY.raw(), 4);
+        assert_eq!(BindingTag::ASSOC_ARRAY.raw(), 5);
+        assert_eq!(BindingTag::OBJECT.raw(), 6);
+        assert_eq!(BindingTag::MIXED.raw(), 7);
+        assert_eq!(BindingTag::CALLABLE.raw(), 10);
+        assert_eq!(BindingTag::ITERABLE.raw(), 12);
+        assert_eq!(BindingTag::TAGGED_SCALAR.raw(), 16);
+        assert_eq!(BindingTag::HEAP_OWNING.len(), 6);
     }
 }

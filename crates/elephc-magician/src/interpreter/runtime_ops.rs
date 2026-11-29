@@ -1270,17 +1270,17 @@ pub trait RuntimeValueOps {
     fn ob_implicit_flush(&mut self, enable: bool) -> Result<(), EvalStatus>;
 }
 
-pub(crate) const EVAL_TAG_INT: u64 = 0;
-pub(crate) const EVAL_TAG_STRING: u64 = 1;
-pub(crate) const EVAL_TAG_FLOAT: u64 = 2;
-pub(crate) const EVAL_TAG_BOOL: u64 = 3;
-pub(super) const EVAL_TAG_ARRAY: u64 = 4;
-pub(super) const EVAL_TAG_ASSOC: u64 = 5;
-pub(super) const EVAL_TAG_OBJECT: u64 = 6;
-pub(super) const EVAL_TAG_MIXED: u64 = 7;
-pub(crate) const EVAL_TAG_NULL: u64 = 8;
-pub(super) const EVAL_TAG_RESOURCE: u64 = 9;
-pub(super) const EVAL_TAG_CALLABLE: u64 = 10;
+pub(crate) const EVAL_TAG_INT: u64 = elephc_memoir::ValueTag::INT.raw() as u64;
+pub(crate) const EVAL_TAG_STRING: u64 = elephc_memoir::ValueTag::STRING.raw() as u64;
+pub(crate) const EVAL_TAG_FLOAT: u64 = elephc_memoir::ValueTag::FLOAT.raw() as u64;
+pub(crate) const EVAL_TAG_BOOL: u64 = elephc_memoir::ValueTag::BOOL.raw() as u64;
+pub(super) const EVAL_TAG_ARRAY: u64 = elephc_memoir::ValueTag::INDEXED_ARRAY.raw() as u64;
+pub(super) const EVAL_TAG_ASSOC: u64 = elephc_memoir::ValueTag::ASSOC_ARRAY.raw() as u64;
+pub(super) const EVAL_TAG_OBJECT: u64 = elephc_memoir::ValueTag::OBJECT.raw() as u64;
+pub(super) const EVAL_TAG_MIXED: u64 = elephc_memoir::ValueTag::MIXED.raw() as u64;
+pub(crate) const EVAL_TAG_NULL: u64 = elephc_memoir::ValueTag::NULL.raw() as u64;
+pub(super) const EVAL_TAG_RESOURCE: u64 = elephc_memoir::ValueTag::RESOURCE.raw() as u64;
+pub(super) const EVAL_TAG_CALLABLE: u64 = elephc_memoir::ValueTag::CALLABLE.raw() as u64;
 pub(super) use elephc_memoir::owner_layout::{
     INVOKER_ARG_REF_CELL_TAG as EVAL_TAG_INVOKER_REF_CELL,
     INVOKER_ARG_TAGGED_SCALAR_SOURCE as EVAL_INVOKER_TAGGED_SCALAR_SOURCE,

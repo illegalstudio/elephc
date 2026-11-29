@@ -156,7 +156,7 @@ fn emit_push_descriptor_handler_triple(ctx: &mut FunctionContext<'_>) {
     let name_ready = ctx.next_label("ob_start_name_ready");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("ldr x4, [x0]");                            // load the descriptor kind
+            callable_layout::emit_load_kind(ctx.emitter, "x4", "x0");
             ctx.emitter.instruction("cmp x4, #4");                              // closure/first-class/adapter kinds (1..3)?
             ctx.emitter.instruction(&format!("b.lo {}", closure_name));         // closure-shaped handlers report Closure::__invoke like PHP
             callable_layout::emit_load_descriptor_field(
@@ -182,7 +182,7 @@ fn emit_push_descriptor_handler_triple(ctx: &mut FunctionContext<'_>) {
             abi::emit_push_reg_pair(ctx.emitter, "x4", "x0");
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov r8, QWORD PTR [rax]");                 // load the descriptor kind
+            callable_layout::emit_load_kind(ctx.emitter, "r8", "rax");
             ctx.emitter.instruction("cmp r8, 4");                               // closure/first-class/adapter kinds (1..3)?
             ctx.emitter.instruction(&format!("jb {}", closure_name));           // closure-shaped handlers report Closure::__invoke like PHP
             callable_layout::emit_load_descriptor_field(

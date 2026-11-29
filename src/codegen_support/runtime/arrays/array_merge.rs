@@ -41,9 +41,9 @@ pub fn emit_array_merge(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #48");                                    // set up new frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save arr1 pointer
     emitter.instruction("str x1, [sp, #8]");                                    // save arr2 pointer
-    emitter.instruction("ldr x9, [x0]");                                        // x9 = arr1 length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x0");
     emitter.instruction("str x9, [sp, #16]");                                   // save arr1 length
-    emitter.instruction("ldr x10, [x1]");                                       // x10 = arr2 length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x10", "x1");
     emitter.instruction("str x10, [sp, #24]");                                  // save arr2 length
 
     // -- create new array with combined capacity --

@@ -96,7 +96,7 @@ pub(super) fn box_stream_string_or_false_on_empty_result(
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
             abi::emit_push_reg(ctx.emitter, "x0");
-            ctx.emitter.instruction("ldr x9, [x0, #8]");                        // recover the persisted string pointer or the false payload
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x9", "x0");
             ctx.emitter.instruction("ldr x0, [sp, #16]");                       // recover the stream's original output buffer
             ctx.emitter.instruction("cmp x0, x9");                              // persistence can adopt a transient buffer without copying
             ctx.emitter.instruction(&format!("b.eq {}", adopted_label));        // the Mixed cell owns an adopted buffer already
@@ -121,7 +121,7 @@ pub(super) fn box_stream_string_or_false_on_empty_result(
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
             abi::emit_push_reg(ctx.emitter, "rax");
-            ctx.emitter.instruction("mov r9, QWORD PTR [rax + 8]");             // recover the persisted string pointer or the false payload
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "r9", "rax");
             ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 16]");           // recover the stream's original output buffer
             ctx.emitter.instruction("cmp rax, r9");                             // persistence can adopt a transient buffer without copying
             ctx.emitter.instruction(&format!("je {}", adopted_label));          // the Mixed cell owns an adopted buffer already
@@ -428,9 +428,9 @@ pub(super) fn box_stat_int_or_false_result(ctx: &mut FunctionContext<'_>) {
 }
 
 /// Runtime Mixed tag for a packed indexed array payload.
-const MIXED_TAG_INDEXED_ARRAY: ValueTag = ValueTag::new(4);
+const MIXED_TAG_INDEXED_ARRAY: ValueTag = ValueTag::INDEXED_ARRAY;
 /// Runtime Mixed tag for an associative-array (hash) payload.
-const MIXED_TAG_ASSOC_ARRAY: ValueTag = ValueTag::new(5);
+const MIXED_TAG_ASSOC_ARRAY: ValueTag = ValueTag::ASSOC_ARRAY;
 
 /// Boxes the raw stat hash payload into PHP `array|false` Mixed form.
 pub(super) fn box_stat_array_or_false_result(ctx: &mut FunctionContext<'_>) {

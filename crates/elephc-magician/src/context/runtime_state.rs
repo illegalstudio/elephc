@@ -403,7 +403,11 @@ impl ElephcEvalContext {
     pub(crate) fn push_eval_backtrace_boundary(&mut self) {
         let (file, _, line, _) = self.call_site();
         let frame = EvalBacktraceFrame::new("eval".to_string(),
-            EvalFunctionArgsFrame::new(Vec::new(), 0, Vec::new()), file, line,
+            EvalFunctionArgsFrame::new(
+                Vec::new(),
+                0,
+                elephc_memoir::runtime_owners::RuntimeOwnerBatch::empty(),
+            ), file, line,
             None, None, None);
         self.eval_backtrace_boundaries.push((self.function_args_stack.len(), frame));
     }

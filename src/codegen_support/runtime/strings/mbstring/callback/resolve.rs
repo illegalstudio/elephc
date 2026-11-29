@@ -29,11 +29,12 @@ pub(super) fn emit(emitter: &mut Emitter, eval: bool) {
     emitter.label("__rt_mbstring_callback_resolve_native");
     load_result(emitter, 8);
     if arm(emitter) {
-        emitter.instruction("ldr x9, [x0]");                                    // inspect the concrete copied callback tag
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
         emitter.instruction("cmp x9, #1");                                      // string names use the program's case-insensitive descriptor table
         emitter.instruction("b.eq __rt_mbstring_callback_resolve_ready");       // let descriptor resolution diagnose missing string targets
     } else {
-        emitter.instruction("cmp QWORD PTR [rax], 1");                          // route string names through the authoritative descriptor table
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rax");
+        emitter.instruction("cmp r10, 1");                                      // route string names through the authoritative descriptor table
         emitter.instruction("je __rt_mbstring_callback_resolve_ready");         // preserve case-insensitive function-name matching
     }
     load_arg(emitter, 0, 8);
@@ -44,11 +45,12 @@ pub(super) fn emit(emitter: &mut Emitter, eval: bool) {
     save_result(emitter, 24);
     load_result(emitter, 8);
     if arm(emitter) {
-        emitter.instruction("ldr x9, [x0]");                                    // distinguish an associative callable pair
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
         emitter.instruction("cmp x9, #5");                                      // the descriptor selector consumes indexed method pairs
         emitter.instruction("b.ne __rt_mbstring_callback_resolve_guard");       // ordinary strings, objects, and descriptors need no array copy
     } else {
-        emitter.instruction("cmp QWORD PTR [rax], 5");                          // identify an associative method pair
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rax");
+        emitter.instruction("cmp r10, 5");                                      // identify an associative method pair
         emitter.instruction("jne __rt_mbstring_callback_resolve_guard");        // preserve every other callable representation
     }
     load_arg(emitter, 0, 8);

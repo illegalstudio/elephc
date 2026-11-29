@@ -92,15 +92,15 @@ pub(in crate::codegen::lower_inst) fn lower_return_boundary_mixed_to_int(
     let l_callable = ctx.next_label("ret_boundary_int_callable");
     // Tag values: 0 int, 1 string, 2 float, 3 bool, 4 indexed array, 5 hash, 6 object,
     // 8 null, 9 resource, 10 callable (7 nested is peeled by `__rt_mixed_unbox`).
-    emit_mixed_tag_branch(ctx, tag_reg, 0, &l_scalar);
-    emit_mixed_tag_branch(ctx, tag_reg, 3, &l_scalar);
-    emit_mixed_tag_branch(ctx, tag_reg, 2, &l_float);
-    emit_mixed_tag_branch(ctx, tag_reg, 1, &l_string);
-    emit_mixed_tag_branch(ctx, tag_reg, 8, &l_null);
-    emit_mixed_tag_branch(ctx, tag_reg, 4, &l_array);
-    emit_mixed_tag_branch(ctx, tag_reg, 5, &l_array);
-    emit_mixed_tag_branch(ctx, tag_reg, 9, &l_resource);
-    emit_mixed_tag_branch(ctx, tag_reg, 10, &l_callable);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::INT, &l_scalar);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::BOOL, &l_scalar);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::FLOAT, &l_float);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::STRING, &l_string);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::NULL, &l_null);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::INDEXED_ARRAY, &l_array);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::ASSOC_ARRAY, &l_array);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::RESOURCE, &l_resource);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::CALLABLE, &l_callable);
     // Any other tag is an object-like value; each arm throws and never falls through.
     emit_throw_int_arg_type_error(ctx, &prefix_label, prefix_len, "object returned");
     // int / bool: the payload is already the integer value.
@@ -235,8 +235,8 @@ pub(in crate::codegen::lower_inst) fn lower_property_boundary_checked_to_int(
             };
             let l_int = ctx.next_label("prop_boundary_int_int");
             let l_float = ctx.next_label("prop_boundary_int_float");
-            emit_mixed_tag_branch(ctx, tag_reg, 0, &l_int);
-            emit_mixed_tag_branch(ctx, tag_reg, 2, &l_float);
+            emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::INT, &l_int);
+            emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::FLOAT, &l_float);
             abi::emit_jump(ctx.emitter, &l_fail);
             ctx.emitter.label(&l_int);
             emit_move_reg(ctx, tag_reg, lo_reg);
@@ -270,16 +270,16 @@ pub(in crate::codegen::lower_inst) enum FixedFieldScalar {
 
 /// The runtime tags `__rt_mixed_unbox` reports and the word a refused one names in the
 /// `TypeError`. Tag 7 (nested) is peeled by the helper; a tag outside the table is an object.
-const FIXED_FIELD_TAGS: [(i64, &str); 9] = [
-    (0, "int given"),
-    (1, "string given"),
-    (2, "float given"),
-    (3, "bool given"),
-    (4, "array given"),
-    (5, "array given"),
-    (8, "null given"),
-    (9, "resource given"),
-    (10, "Closure given"),
+const FIXED_FIELD_TAGS: [(elephc_memoir::ValueTag, &str); 9] = [
+    (elephc_memoir::ValueTag::INT, "int given"),
+    (elephc_memoir::ValueTag::STRING, "string given"),
+    (elephc_memoir::ValueTag::FLOAT, "float given"),
+    (elephc_memoir::ValueTag::BOOL, "bool given"),
+    (elephc_memoir::ValueTag::INDEXED_ARRAY, "array given"),
+    (elephc_memoir::ValueTag::ASSOC_ARRAY, "array given"),
+    (elephc_memoir::ValueTag::NULL, "null given"),
+    (elephc_memoir::ValueTag::RESOURCE, "resource given"),
+    (elephc_memoir::ValueTag::CALLABLE, "Closure given"),
 ];
 
 /// Lowers `Op::PackedFieldMixedToFloat` and `Op::PackedFieldMixedToBool`: narrows a boxed
@@ -316,7 +316,7 @@ pub(in crate::codegen::lower_inst) fn lower_fixed_field_mixed_narrowing(
     let tag_reg = abi::int_result_reg(ctx.emitter);
     let payload_reg = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
     let done = ctx.next_label("fixed_field_narrow_done");
-    let arms: Vec<(i64, &str, String)> = FIXED_FIELD_TAGS
+    let arms: Vec<(elephc_memoir::ValueTag, &str, String)> = FIXED_FIELD_TAGS
         .iter()
         .map(|&(tag, refused)| (tag, refused, ctx.next_label("fixed_field_narrow_tag")))
         .collect();
@@ -327,7 +327,7 @@ pub(in crate::codegen::lower_inst) fn lower_fixed_field_mixed_narrowing(
     emit_throw_int_arg_type_error(ctx, &prefix_label, prefix_len, "object given");
     for (tag, refused, label) in &arms {
         ctx.emitter.label(label);
-        if emit_accepted_fixed_field_payload(ctx, target, *tag, payload_reg) {
+        if emit_accepted_fixed_field_payload(ctx, target, i64::from(tag.raw()), payload_reg) {
             abi::emit_jump(ctx.emitter, &done);
         } else {
             emit_throw_int_arg_type_error(ctx, &prefix_label, prefix_len, refused);

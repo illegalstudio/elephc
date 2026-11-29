@@ -99,7 +99,7 @@ pub(super) fn emit_file_exists_wrapper_dispatch(ctx: &mut FunctionContext<'_>) {
             abi::emit_symbol_address(ctx.emitter, "x9", "_url_stat_matched");
             ctx.emitter.instruction("ldrb w9, [x9]");                           // read whether a registered wrapper scheme matched
             ctx.emitter.instruction(&format!("cbz w9, {}", fallback));          // fall back to filesystem stat when no wrapper matched
-            ctx.emitter.instruction("ldr x10, [x0]");                           // load the boxed url_stat result tag
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x10", "x0");
             ctx.emitter.instruction("cmp x10, #3");                             // tag 3 means PHP false from url_stat
             ctx.emitter.instruction("cset x10, ne");                            // file exists when url_stat returned a non-false value
             ctx.emitter.instruction("str x10, [sp, #0]");                       // preserve the boolean result across boxed-result release
@@ -126,7 +126,7 @@ pub(super) fn emit_file_exists_wrapper_dispatch(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("movzx r9d, BYTE PTR [r9]");                // read whether a registered wrapper scheme matched
             ctx.emitter.instruction("test r9d, r9d");                           // test the url_stat matched flag
             ctx.emitter.instruction(&format!("jz {}", fallback));               // fall back to filesystem stat when no wrapper matched
-            ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                // load the boxed url_stat result tag
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r10", "rax");
             ctx.emitter.instruction("mov rdi, rax");                            // preserve the boxed result pointer across boolean materialization
             ctx.emitter.instruction("cmp r10, 3");                              // tag 3 means PHP false from url_stat
             ctx.emitter.instruction("setne al");                                // file exists when url_stat returned a non-false value

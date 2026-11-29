@@ -261,11 +261,14 @@ fn update_scope_cell(
     context: &ElephcEvalContext,
     scope: &mut ElephcEvalScope,
     name: String,
-    update: impl FnOnce(&mut ElephcEvalScope, String) -> Vec<RuntimeCellHandle>,
+    update: impl FnOnce(
+        &mut ElephcEvalScope,
+        String,
+    ) -> elephc_memoir::runtime_owners::RuntimeOwnerBatch,
 ) -> Result<elephc_memoir::runtime_owners::RuntimeOwnerBatch, EvalStatus> {
     if let Some(global) = eval_superglobal_scope(context, scope, &name) {
         let global = unsafe { global.as_mut() }.ok_or(EvalStatus::RuntimeFatal)?;
-        return Ok(elephc_memoir::runtime_owners::RuntimeOwnerBatch::new(update(global, name)));
+        return Ok(update(global, name));
     }
     if let Some(global_name) = scope.global_alias_target(&name).map(str::to_string) {
         let Some(global_scope) = context.global_scope_ptr() else {
@@ -273,14 +276,14 @@ fn update_scope_cell(
         };
         let current_scope = scope as *mut ElephcEvalScope;
         if global_scope == current_scope {
-            return Ok(elephc_memoir::runtime_owners::RuntimeOwnerBatch::new(update(scope, global_name)));
+            return Ok(update(scope, global_name));
         }
         let Some(global_scope) = (unsafe { global_scope.as_mut() }) else {
             return Err(EvalStatus::RuntimeFatal);
         };
-        return Ok(elephc_memoir::runtime_owners::RuntimeOwnerBatch::new(update(global_scope, global_name)));
+        return Ok(update(global_scope, global_name));
     }
-    Ok(elephc_memoir::runtime_owners::RuntimeOwnerBatch::new(update(scope, name)))
+    Ok(update(scope, name))
 }
 
 /// Creates a PHP reference alias between two eval-visible variable names.
@@ -324,8 +327,11 @@ pub(in crate::interpreter) fn set_reference_alias(
             |entry| Ok((entry.cell(), entry.flags().ownership)),
         )?;
     if values.is_reference(cell)? { context.bind_local_reference_types(cell, &types); }
-    Ok(elephc_memoir::runtime_owners::RuntimeOwnerBatch::new(
-        scope.set_reference(target.to_string(), source.to_string(), cell, ownership),
+    Ok(scope.set_reference(
+        target.to_string(),
+        source.to_string(),
+        cell,
+        ownership,
     ))
 }
 

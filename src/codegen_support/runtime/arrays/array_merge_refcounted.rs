@@ -88,7 +88,7 @@ pub fn emit_array_merge_refcounted(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload first array length
     emitter.instruction("ldr x10, [sp, #24]");                                  // reload second array length
     emitter.instruction("add x9, x9, x10");                                     // compute merged length
-    emitter.instruction("str x9, [x0]");                                        // store merged length into destination header
+    elephc_memoir::values::packed_slots::emit_publish_length(emitter, "x0", "x9");
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // deallocate stack frame
     emitter.instruction("ret");                                                 // return merged array in x0

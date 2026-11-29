@@ -11,7 +11,9 @@
 //! - Native exception boundaries return through Rust before this record is detached.
 
 use crate::value::{RuntimeCell, RuntimeCellHandle};
-pub(crate) use elephc_memoir::runtime_owners::{RuntimeOwnerSlot, RuntimeOwners, StagedRuntimeOwners};
+pub(crate) use elephc_memoir::runtime_owners::{
+    RuntimeOwnerBatch, RuntimeOwnerSlot, RuntimeOwnerStack, RuntimeOwners, StagedRuntimeOwners,
+};
 #[cfg(not(test))]
 use std::ffi::c_void;
 #[cfg(not(test))]

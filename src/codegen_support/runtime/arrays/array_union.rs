@@ -36,8 +36,8 @@ pub fn emit_array_union(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #64");                                    // establish a stable frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the left indexed-array pointer
     emitter.instruction("str x1, [sp, #8]");                                    // save the right indexed-array pointer
-    emitter.instruction("ldr x9, [x0]");                                        // load the number of numeric keys already present on the left
-    emitter.instruction("ldr x10, [x1]");                                       // load the number of numeric keys present on the right
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x0");
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x10", "x1");
     emitter.instruction("str x9, [sp, #24]");                                   // save the first right index that may be missing on the left
     emitter.instruction("str x10, [sp, #32]");                                  // save the right indexed-array length
 
@@ -122,8 +122,8 @@ fn emit_array_union_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 48");                                         // reserve local storage for the result pointer, cursor, length, and value tag
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the left indexed-array pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the right indexed-array pointer
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the number of numeric keys already present on the left
-    emitter.instruction("mov r11, QWORD PTR [rsi]");                            // load the number of numeric keys present on the right
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r10", "rdi");
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r11", "rsi");
     emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // save the first right index that may be missing on the left
     emitter.instruction("mov QWORD PTR [rbp - 40], r11");                       // save the right indexed-array length
     emitter.instruction("test r10, r10");                                       // is the left indexed array empty?

@@ -26,7 +26,7 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_deref");                                 // iterate the current array inside a reference wrapper
     emitter.instruction("str x0, [sp, #0]");                                    // save the concrete receiver before inspecting its tag
     emitter.instruction("cbz x0, __elephc_eval_value_array_iter_value_null");   // null handles produce a null value
-    emitter.instruction("ldr x9, [x0]");                                        // load the boxed Mixed runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
     emitter.instruction("cmp x9, #4");                                          // tag 4 = indexed array
     emitter.instruction("b.eq __elephc_eval_value_array_iter_value_indexed");   // indexed arrays expose integer positions as foreach values
     emitter.instruction("cmp x9, #5");                                          // tag 5 = associative array
@@ -39,7 +39,7 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_array_get");                             // acquire an independent indexed element value
     emitter.instruction("b __elephc_eval_value_array_iter_value_done");         // restore linkage with the owned element
     emitter.label("__elephc_eval_value_array_iter_value_assoc");
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load the hash payload pointer from the Mixed cell
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emit_branch_if_null_container(
         emitter,
         "x9",
@@ -100,7 +100,7 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the concrete receiver for positional lookup
     emitter.instruction("test rdi, rdi");                                       // null handles produce a null value
     emitter.instruction("jz __elephc_eval_value_array_iter_value_null");        // branch to boxed null for null runtime cells
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the boxed Mixed runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
     emitter.instruction("cmp r10, 4");                                          // tag 4 = indexed array
     emitter.instruction("je __elephc_eval_value_array_iter_value_indexed");     // indexed arrays expose integer positions as foreach values
     emitter.instruction("cmp r10, 5");                                          // tag 5 = associative array
@@ -113,7 +113,7 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_array_get");                           // acquire an independent indexed element value
     emitter.instruction("jmp __elephc_eval_value_array_iter_value_done");       // restore linkage with the owned element
     emitter.label("__elephc_eval_value_array_iter_value_assoc");
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // load the hash payload pointer from the Mixed cell
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emit_branch_if_null_container(
         emitter,
         "r10",

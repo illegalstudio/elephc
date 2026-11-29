@@ -38,7 +38,7 @@ fn emit_mixed_array_append_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #0]");                                    // save the target Mixed cell
     emitter.instruction("str x1, [sp, #8]");                                    // save the owned boxed value consumed by the append
     emitter.instruction("cbz x0, __rt_mixed_array_append_drop");                // absent receivers cannot be mutated
-    emitter.instruction("ldr x9, [x0]");                                        // load the receiver's runtime payload tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
     emitter.instruction("cmp x9, #4");                                          // is the receiver an indexed array?
     emitter.instruction("b.eq __rt_mixed_array_append_indexed");                // derive the dense-array append index
     emitter.instruction("cmp x9, #5");                                          // is the receiver an associative array?
@@ -50,7 +50,7 @@ fn emit_mixed_array_append_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_mixed_array_append_drop");                      // incompatible scalar receivers drop this write
 
     emitter.label("__rt_mixed_array_append_indexed");
-    emitter.instruction("ldr x10, [x0, #8]");                                   // load the indexed-array payload pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x0");
     emitter.instruction("cbz x10, __rt_mixed_array_append_autovivify");         // legacy null payloads autovivify before any header read
     abi::emit_load_int_immediate(emitter, "x11", NULL_SENTINEL);
     emitter.instruction("cmp x10, x11");                                        // does the payload carry the in-band null-container sentinel?
@@ -59,7 +59,7 @@ fn emit_mixed_array_append_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_mixed_array_append_set");                       // delegate conversion, COW, growth, and ownership transfer
 
     emitter.label("__rt_mixed_array_append_assoc");
-    emitter.instruction("ldr x10, [x0, #8]");                                   // load the associative-array hash pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x0");
     emitter.instruction("cbz x10, __rt_mixed_array_append_autovivify");         // legacy null hash payloads autovivify to indexed storage
     abi::emit_load_int_immediate(emitter, "x11", NULL_SENTINEL);
     emitter.instruction("cmp x10, x11");                                        // does the hash payload carry the null-container sentinel?
@@ -67,7 +67,11 @@ fn emit_mixed_array_append_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x10");                                         // pass the real hash table to the append helper
     emitter.instruction("ldr x1, [sp, #8]");                                    // pass the owned boxed Mixed value as value_lo
     emitter.instruction("mov x2, xzr");                                         // boxed Mixed hash values have no high payload word
-    emitter.instruction("mov x3, #7");                                          // runtime value tag 7 = boxed Mixed
+    elephc_memoir::emit_load_value_tag(
+        emitter,
+        "x3",
+        elephc_memoir::ValueTag::MIXED,
+    );
     emitter.instruction("bl __rt_hash_append");                                 // insert at PHP's next automatic integer key
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the owning Mixed cell
     elephc_memoir::layout::emit_store_mixed_low(emitter, "x0", "x9");
@@ -118,7 +122,7 @@ fn emit_mixed_array_append_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the owned boxed value consumed by the append
     emitter.instruction("test rdi, rdi");                                       // absent receivers cannot be mutated
     emitter.instruction("je __rt_mixed_array_append_drop");                     // release the value for a missing receiver
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the receiver's runtime payload tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
     emitter.instruction("cmp r10, 4");                                          // is the receiver an indexed array?
     emitter.instruction("je __rt_mixed_array_append_indexed");                  // derive the dense-array append index
     emitter.instruction("cmp r10, 5");                                          // is the receiver an associative array?
@@ -130,7 +134,7 @@ fn emit_mixed_array_append_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_mixed_array_append_drop");                    // incompatible scalar receivers drop this write
 
     emitter.label("__rt_mixed_array_append_indexed");
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // load the indexed-array payload pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emitter.instruction("test r10, r10");                                       // legacy null payloads are not dereferenceable arrays
     emitter.instruction("je __rt_mixed_array_append_autovivify");               // autovivify null payloads before any header read
     abi::emit_load_int_immediate(emitter, "r11", NULL_SENTINEL);
@@ -140,7 +144,7 @@ fn emit_mixed_array_append_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_mixed_array_append_set");                     // delegate conversion, COW, growth, and ownership transfer
 
     emitter.label("__rt_mixed_array_append_assoc");
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // load the associative-array hash pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emitter.instruction("test r10, r10");                                       // legacy null hash payloads need autovivification
     emitter.instruction("je __rt_mixed_array_append_autovivify");               // autovivify null hashes to indexed storage
     abi::emit_load_int_immediate(emitter, "r11", NULL_SENTINEL);
@@ -149,7 +153,11 @@ fn emit_mixed_array_append_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, r10");                                        // pass the real hash table to the append helper
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // pass the owned boxed Mixed value as value_lo
     emitter.instruction("xor edx, edx");                                        // boxed Mixed hash values have no high payload word
-    emitter.instruction("mov rcx, 7");                                          // runtime value tag 7 = boxed Mixed
+    elephc_memoir::emit_load_value_tag(
+        emitter,
+        "rcx",
+        elephc_memoir::ValueTag::MIXED,
+    );
     emitter.instruction("call __rt_hash_append");                               // insert at PHP's next automatic integer key
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the owning Mixed cell
     elephc_memoir::layout::emit_store_mixed_low(emitter, "rax", "r10");

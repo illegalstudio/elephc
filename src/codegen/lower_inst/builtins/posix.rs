@@ -29,11 +29,11 @@ use super::strings::load_as_int;
 use super::{ensure_arg_count, expect_operand, store_if_result};
 
 /// Runtime `Mixed` tag carried by boxed resource values.
-const MIXED_TAG_RESOURCE: i64 = 9;
+const MIXED_TAG_RESOURCE: i64 = elephc_memoir::ValueTag::RESOURCE.raw() as i64;
 /// Runtime `Mixed` tag carried by boxed string values.
-const MIXED_TAG_STRING: u8 = 1;
+const MIXED_TAG_STRING: u8 = elephc_memoir::ValueTag::STRING.raw();
 /// Runtime `Mixed` tag carried by boxed float values.
-const MIXED_TAG_FLOAT: i64 = 2;
+const MIXED_TAG_FLOAT: i64 = elephc_memoir::ValueTag::FLOAT.raw() as i64;
 /// `posix_isatty()`'s refusal message up to the runtime type word.
 const ISATTY_PARAM_PREFIX: &str = "posix_isatty(): Argument #1 ($file_descriptor) must be of type int|resource, ";
 
@@ -297,7 +297,12 @@ fn emit_boxed_int_param_guard(
                 label
             }
         };
-        crate::codegen::lower_inst::enums::emit_mixed_tag_branch(ctx, tag_reg, i64::from(tag), &target);
+        crate::codegen::lower_inst::enums::emit_mixed_tag_branch(
+            ctx,
+            tag_reg,
+            elephc_memoir::ValueTag::new(tag),
+            &target,
+        );
     }
     // `__rt_mixed_unbox` peels nested boxes, so no other tag reaches this fall-through.
     emit_int_param_rejection(ctx, prefix, "mixed", rejection);

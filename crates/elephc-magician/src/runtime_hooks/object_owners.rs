@@ -12,7 +12,7 @@
 use super::{ElephcRuntimeOps, EvalStatus, RuntimeCell, RuntimeCellHandle};
 use crate::interpreter::RuntimeValueOps;
 use elephc_memoir::object_owners;
-use elephc_memoir::runtime_owners::{RuntimeOwnerBatch, StagedRuntimeOwners};
+use elephc_memoir::runtime_owners::StagedRuntimeOwners;
 use super::owner_frames::with_runtime_owners;
 
 /// Acquires one owner for every child and transfers those owners into the native object's lifetime.
@@ -34,17 +34,16 @@ pub(super) fn retain_object_children(
                 }
             }
         }
-        let retained = retained.take_all().transfer().into_iter()
-            .map(|cell| cell.as_ptr() as usize).collect();
+        let retained = retained.take_all();
         let previous = match object_owners::replace(identity, retained) {
             Ok(previous) => previous,
             Err(retained) => {
-                values.release_owner_batch(RuntimeOwnerBatch::new(owned_children(retained)))?;
+                values.release_owner_batch(retained)?;
                 return Err(EvalStatus::RuntimeFatal);
             }
         };
         if let Some(previous) = previous {
-            values.release_owner_batch(RuntimeOwnerBatch::new(owned_children(previous)))?;
+            values.release_owner_batch(previous)?;
         }
         Ok(())
     })
@@ -54,7 +53,7 @@ pub(super) fn retain_object_children(
 pub(super) extern "C" fn object_gc_child(identity: u64, index: u64) -> usize {
     std::panic::catch_unwind(|| {
         let index = usize::try_from(index).ok()?;
-        object_owners::child(identity, index)
+        object_owners::child(identity, index).map(|child| child.as_ptr() as usize)
     }).ok().flatten().unwrap_or(0)
 }
 
@@ -63,15 +62,10 @@ pub(super) extern "C" fn release_object_children(identity: u64) -> *mut RuntimeC
     std::panic::catch_unwind(|| {
         let children = object_owners::take(identity);
         let thrown = super::release::release_native_owner_batch(
-            RuntimeOwnerBatch::new(owned_children(children.unwrap_or_default())),
+            children.unwrap_or_default(),
             None,
         );
         crate::ffi::dynamic_destructors::forget_released_object(identity);
         thrown.map_or(std::ptr::null_mut(), RuntimeCellHandle::as_ptr)
     }).unwrap_or(std::ptr::null_mut())
-}
-
-/// Converts a detached registry vector into owned handles without keeping the registry locked.
-fn owned_children(children: Vec<usize>) -> impl Iterator<Item = RuntimeCellHandle> {
-    children.into_iter().map(|child| RuntimeCellHandle::from_raw(child as *mut RuntimeCell))
 }

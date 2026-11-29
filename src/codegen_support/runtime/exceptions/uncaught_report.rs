@@ -316,13 +316,16 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_stdout_write");                                // write the throwable class name
 
     emitter.label("__rt_uncaught_no_name");
-    emitter.instruction("ldr x1, [x19, #16]");                                  // Throwable message length lives at payload offset 16
+    elephc_memoir::values::throwable_storage::emit_load_message_pair(
+        emitter, "x0", "x1", "x19",
+    );
     emitter.instruction("cbz x1, __rt_uncaught_location");                      // an EMPTY message drops the ": " separator, matching reference PHP -- but keeps the location
     abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_sep");
     emitter.instruction(&format!("mov x1, #{}", UNCAUGHT_SEPARATOR_LEN));       // ": "
     emitter.instruction("bl __rt_stdout_write");                                // write the message separator
-    emitter.instruction("ldr x0, [x19, #8]");                                   // Throwable message pointer lives at payload offset 8
-    emitter.instruction("ldr x1, [x19, #16]");                                  // and its length at offset 16
+    elephc_memoir::values::throwable_storage::emit_load_message_pair(
+        emitter, "x0", "x1", "x19",
+    );
     emitter.instruction("bl __rt_stdout_write");                                // write the throwable message
 
     emitter.label("__rt_uncaught_location");
@@ -704,14 +707,17 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_stdout_write");                              // write the throwable class name
 
     emitter.label("__rt_uncaught_no_name");
-    emitter.instruction("mov rdx, QWORD PTR [r12 + 16]");                       // Throwable message length lives at payload offset 16
+    elephc_memoir::values::throwable_storage::emit_load_message_pair(
+        emitter, "rdi", "rdx", "r12",
+    );
     emitter.instruction("test rdx, rdx");                                       // an EMPTY message drops the ": " separator, matching reference PHP
     emitter.instruction("jz __rt_uncaught_location");                           // an EMPTY message keeps the location suffix, only the ": " separator goes
     abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_sep");
     emitter.instruction(&format!("mov esi, {}", UNCAUGHT_SEPARATOR_LEN));       // ": "
     emitter.instruction("call __rt_stdout_write");                              // write the message separator
-    emitter.instruction("mov rdi, QWORD PTR [r12 + 8]");                        // Throwable message pointer lives at payload offset 8
-    emitter.instruction("mov rsi, QWORD PTR [r12 + 16]");                       // and its length at offset 16
+    elephc_memoir::values::throwable_storage::emit_load_message_pair(
+        emitter, "rdi", "rsi", "r12",
+    );
     emitter.instruction("call __rt_stdout_write");                              // write the throwable message
 
     emitter.label("__rt_uncaught_location");

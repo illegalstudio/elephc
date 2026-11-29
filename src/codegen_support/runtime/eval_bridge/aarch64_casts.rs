@@ -16,7 +16,7 @@ pub(super) fn emit_aarch64_casts(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_deref");                                 // inspect the current array or object behind any reference wrappers
     emitter.instruction("ldp x29, x30, [sp], #16");                             // restore linkage before the leaf predicate branches
     emitter.instruction("cbz x0, __elephc_eval_value_is_array_like_false");     // null handles cannot be indexed as arrays
-    emitter.instruction("ldr x9, [x0]");                                        // load the boxed Mixed runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
     emitter.instruction("cmp x9, #4");                                          // tag 4 = indexed array
     emitter.instruction("b.eq __elephc_eval_value_is_array_like_true");         // indexed arrays are valid eval array-write receivers
     emitter.instruction("cmp x9, #5");                                          // tag 5 = associative array

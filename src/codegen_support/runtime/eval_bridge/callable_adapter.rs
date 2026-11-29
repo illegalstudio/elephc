@@ -127,7 +127,12 @@ fn invoke_body(emitter: &mut Emitter) {
             emitter.instruction("cmp x0, #10");                                 // only a native Callable box carries a descriptor address
             emitter.instruction(&format!("b.ne {unsupported}"));                // other callable representations need interpreter normalization
             emitter.instruction(&format!("cbz x1, {unsupported}"));             // a missing descriptor cannot expose an invocation entry
-            emitter.instruction("ldr x9, [x1, #56]");                           // select the uniform descriptor invoker rather than its typed native entry
+            elephc_memoir::callables::layout::emit_load_descriptor_field(
+                emitter,
+                "x9",
+                "x1",
+                elephc_memoir::callables::layout::DescriptorField::Invoker,
+            );
             emitter.instruction(&format!("cbz x9, {unsupported}"));             // optional invokers report an unsupported bridge explicitly
             emitter.instruction("mov x0, x1");                                  // argument zero is the descriptor, including its persistent captures
             emitter.instruction("ldr x1, [sp, #232]");                          // argument one contains only the PHP arguments supplied by the caller
@@ -139,7 +144,12 @@ fn invoke_body(emitter: &mut Emitter) {
             emitter.instruction(&format!("jne {unsupported}"));                 // ordinary strings and arrays remain the interpreter's responsibility
             emitter.instruction("test rdi, rdi");                               // the native unboxer returns the descriptor in its low-payload register
             emitter.instruction(&format!("jz {unsupported}"));                  // reject an absent descriptor before reading its side records
-            emitter.instruction("mov r10, QWORD PTR [rdi + 56]");               // preserve the uniform invoker while materializing its three ABI arguments
+            elephc_memoir::callables::layout::emit_load_descriptor_field(
+                emitter,
+                "r10",
+                "rdi",
+                elephc_memoir::callables::layout::DescriptorField::Invoker,
+            );
             emitter.instruction("test r10, r10");                               // some descriptor forms have no dynamic invocation adapter
             emitter.instruction(&format!("jz {unsupported}"));                  // report unsupported without unwinding into Rust
             emitter.instruction("mov rsi, QWORD PTR [rsp + 232]");              // pass the borrowed supplied-argument container after the descriptor in rdi

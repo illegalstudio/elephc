@@ -110,7 +110,7 @@ pub(super) fn emit_resource_release_sentinel(emitter: &mut crate::codegen::emit:
             abi::emit_call_label(emitter, "__rt_resource_id_of");               // resolve the id this handle keeps for the rest of the request
             abi::emit_call_label(emitter, "__rt_resource_inventory_close");     // retain the closed incarnation for get_resources("Unknown")
             emitter.instruction("neg x10, x0");                                 // a negative payload encodes "closed, PHP id = -payload"
-            emitter.instruction("str x10, [x9, #8]");                           // overwrite the low payload word so scope cleanup skips it
+            elephc_memoir::layout::emit_store_mixed_low(emitter, "x10", "x9");
             emitter.instruction("mov x0, x11");                                 // restore the native handle for the caller's close dispatch
         }
         Arch::X86_64 => {
@@ -120,7 +120,7 @@ pub(super) fn emit_resource_release_sentinel(emitter: &mut crate::codegen::emit:
             abi::emit_call_label(emitter, "__rt_resource_id_of");               // resolve the id this handle keeps for the rest of the request
             abi::emit_call_label(emitter, "__rt_resource_inventory_close");     // retain the closed incarnation for get_resources("Unknown")
             emitter.instruction("neg rax");                                     // a negative payload encodes "closed, PHP id = -payload"
-            emitter.instruction("mov QWORD PTR [r11 + 8], rax");                // overwrite the low payload word so scope cleanup skips it
+            elephc_memoir::layout::emit_store_mixed_low(emitter, "rax", "r11");
             emitter.instruction("mov rax, r10");                                // restore the native handle for the caller's close dispatch
         }
     }

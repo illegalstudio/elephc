@@ -79,8 +79,8 @@ fn emit_array_sum_int_aarch64(emitter: &mut Emitter, raw_seed: bool, raw_result:
         }
         emitter.instruction("mov x10, #0");                                     // the raw seed starts in integer mode
     } else {
-        emitter.instruction("ldr x10, [x3]");                                   // load the seed Mixed tag
-        emitter.instruction("ldr x11, [x3, #8]");                               // load the seed payload word
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "x10", "x3");
+        elephc_memoir::layout::emit_load_mixed_low(emitter, "x11", "x3");
     }
     packed_slots::emit_packed_payload_aarch64(emitter, "x12", "x0");
     emitter.instruction("add x12, x12, x1, lsl #3");                            // address the first element in the requested range
@@ -254,8 +254,8 @@ fn emit_array_sum_int_x86_64(emitter: &mut Emitter, raw_seed: bool, raw_result: 
         }
         emitter.instruction("xor r11d, r11d");                                  // the raw seed starts in integer mode
     } else {
-        emitter.instruction("mov r11, QWORD PTR [rcx]");                        // load the seed Mixed tag
-        emitter.instruction("mov r8, QWORD PTR [rcx + 8]");                     // load the seed payload word
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "rcx");
+        elephc_memoir::layout::emit_load_mixed_low(emitter, "r8", "rcx");
     }
     packed_slots::emit_packed_payload_x86_64(emitter, "r9", "rdi");
     emitter.instruction("lea r9, [r9 + rsi * 8]");                              // address the first element in the requested range

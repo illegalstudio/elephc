@@ -36,40 +36,39 @@ pub fn emit_mixed_write_stdout(emitter: &mut Emitter) {
     emitter.instruction("str x30, [sp]");                                       // save the caller return address before any nested bl instructions
     emitter.instruction("bl __rt_mixed_deref");                                 // print the current value held by a reference wrapper
     emitter.instruction("cbz x0, __rt_mixed_write_stdout_done");                // null mixed pointers print nothing
-    emitter.instruction("ldr x9, [x0]");                                        // load the boxed runtime payload tag
-    emitter.instruction("cmp x9, #8");                                          // is the boxed value null?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::NULL);
     emitter.instruction("b.eq __rt_mixed_write_stdout_done");                   // null prints nothing
-    emitter.instruction("cmp x9, #3");                                          // is the boxed value a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::BOOL);
     emitter.instruction("b.eq __rt_mixed_write_stdout_bool");                   // booleans need PHP echo semantics
-    emitter.instruction("cmp x9, #0");                                          // is the boxed value an integer?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INT);
     emitter.instruction("b.eq __rt_mixed_write_stdout_int");                    // integers print via itoa
-    emitter.instruction("cmp x9, #9");                                          // is the boxed value a resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::RESOURCE);
     emitter.instruction("b.eq __rt_mixed_write_stdout_resource");               // resources print with PHP's Resource id marker
-    emitter.instruction("cmp x9, #2");                                          // is the boxed value a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT);
     emitter.instruction("b.eq __rt_mixed_write_stdout_float");                  // floats print via ftoa
-    emitter.instruction("cmp x9, #4");                                          // is the boxed value an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);
     emitter.instruction("b.eq __rt_mixed_write_stdout_array");                  // arrays warn and print PHP's fixed Array text
-    emitter.instruction("cmp x9, #5");                                          // is the boxed value an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);
     emitter.instruction("b.eq __rt_mixed_write_stdout_array");                  // hashes share PHP's array stringification
-    emitter.instruction("cmp x9, #1");                                          // is the boxed value a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING);
     emitter.instruction("b.ne __rt_mixed_write_stdout_done");                   // non-scalar boxed payloads print nothing for echo
-    emitter.instruction("ldr x1, [x0, #8]");                                    // load the boxed string pointer
-    emitter.instruction("ldr x2, [x0, #16]");                                   // load the boxed string length
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "x1", "x2", "x0");
     emitter.instruction("b __rt_mixed_write_stdout_emit");                      // emit the boxed string through the capture-aware tail
 
     emitter.label("__rt_mixed_write_stdout_bool");
-    emitter.instruction("ldr x0, [x0, #8]");                                    // load the boxed bool payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
     emitter.instruction("cbz x0, __rt_mixed_write_stdout_done");                // false prints an empty string
     emitter.instruction("bl __rt_itoa");                                        // true prints as integer 1 (string in x1/x2)
     emitter.instruction("b __rt_mixed_write_stdout_emit");                      // emit the converted bool through the capture-aware tail
 
     emitter.label("__rt_mixed_write_stdout_int");
-    emitter.instruction("ldr x0, [x0, #8]");                                    // load the boxed integer payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
     emitter.instruction("bl __rt_itoa");                                        // convert the boxed integer to a decimal string (x1/x2)
     emitter.instruction("b __rt_mixed_write_stdout_emit");                      // emit the converted integer through the capture-aware tail
 
     emitter.label("__rt_mixed_write_stdout_resource");
-    emitter.instruction("ldr x0, [x0, #8]");                                    // load the boxed native resource payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
     emitter.instruction("bl __rt_resource_write_stdout");                       // print the resource marker through the shared (capture-aware) helper
     emitter.instruction("b __rt_mixed_write_stdout_done");                      // restore x30 and return after printing the boxed resource
 
@@ -80,7 +79,7 @@ pub fn emit_mixed_write_stdout(emitter: &mut Emitter) {
     emitter.instruction("b __rt_mixed_write_stdout_emit");                      // print the fixed Array text through capture-aware output
 
     emitter.label("__rt_mixed_write_stdout_float");
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load the boxed float bits
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emitter.instruction("fmov d0, x9");                                         // move the boxed float bits into the FP return register
     super::emit_nan_string_coercion_probe(emitter, "__rt_mixed_write_stdout_float_no_nan");
     emitter.instruction("bl __rt_ftoa");                                        // convert the boxed float to a printable string (x1/x2)
@@ -113,41 +112,40 @@ fn emit_mixed_write_stdout_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_deref");                               // print the current value held by a reference wrapper
     emitter.instruction("test rax, rax");                                       // null mixed pointers print nothing
     emitter.instruction("je __rt_mixed_write_stdout_done");                     // skip printing when the mixed value is absent
-    emitter.instruction("mov r10, QWORD PTR [rax]");                            // load the boxed runtime payload tag from the mixed cell header
-    emitter.instruction("cmp r10, 8");                                          // is the boxed value null?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rax");
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::NULL);
     emitter.instruction("je __rt_mixed_write_stdout_done");                     // null prints nothing
-    emitter.instruction("cmp r10, 3");                                          // is the boxed value a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::BOOL);
     emitter.instruction("je __rt_mixed_write_stdout_bool");                     // booleans need PHP echo semantics
-    emitter.instruction("cmp r10, 0");                                          // is the boxed value an integer?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INT);
     emitter.instruction("je __rt_mixed_write_stdout_int");                      // integers print through the shared integer-to-string helper
-    emitter.instruction("cmp r10, 9");                                          // is the boxed value a resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::RESOURCE);
     emitter.instruction("je __rt_mixed_write_stdout_resource");                 // resources print with PHP's Resource id marker
-    emitter.instruction("cmp r10, 2");                                          // is the boxed value a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::FLOAT);
     emitter.instruction("je __rt_mixed_write_stdout_float");                    // floats print through the shared float-to-string helper
-    emitter.instruction("cmp r10, 4");                                          // is the boxed value an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);
     emitter.instruction("je __rt_mixed_write_stdout_array");                    // arrays warn and print PHP's fixed Array text
-    emitter.instruction("cmp r10, 5");                                          // is the boxed value an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::ASSOC_ARRAY);
     emitter.instruction("je __rt_mixed_write_stdout_array");                    // hashes share PHP's array stringification
-    emitter.instruction("cmp r10, 1");                                          // is the boxed value a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING);
     emitter.instruction("jne __rt_mixed_write_stdout_done");                    // non-scalar boxed payloads print nothing for echo
-    emitter.instruction("mov rdx, QWORD PTR [rax + 16]");                       // load the boxed string length into the length register
-    emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // load the boxed string pointer into the pointer register
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "rax", "rdx", "rax");
     emitter.instruction("jmp __rt_mixed_write_stdout_emit");                    // emit the boxed string through the capture-aware tail
 
     emitter.label("__rt_mixed_write_stdout_bool");
-    emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // load the boxed bool payload into the integer conversion register
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "rax");
     emitter.instruction("test rax, rax");                                       // false prints an empty string under PHP echo semantics
     emitter.instruction("je __rt_mixed_write_stdout_done");                     // skip output entirely when the boxed bool is false
     emitter.instruction("call __rt_itoa");                                      // true prints as integer 1 (pointer in rax, length in rdx)
     emitter.instruction("jmp __rt_mixed_write_stdout_emit");                    // emit the converted bool through the capture-aware tail
 
     emitter.label("__rt_mixed_write_stdout_int");
-    emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // load the boxed integer payload into the conversion register
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "rax");
     emitter.instruction("call __rt_itoa");                                      // convert the boxed integer to a decimal string (pointer rax, length rdx)
     emitter.instruction("jmp __rt_mixed_write_stdout_emit");                    // emit the converted integer through the capture-aware tail
 
     emitter.label("__rt_mixed_write_stdout_resource");
-    emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // load the boxed native resource payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "rax");
     emitter.instruction("call __rt_resource_write_stdout");                     // print the resource marker through the shared (capture-aware) helper
     emitter.instruction("jmp __rt_mixed_write_stdout_done");                    // return after printing the boxed resource payload
 
@@ -158,7 +156,7 @@ fn emit_mixed_write_stdout_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_mixed_write_stdout_emit");                    // print the fixed Array text through capture-aware output
 
     emitter.label("__rt_mixed_write_stdout_float");
-    emitter.instruction("mov r10, QWORD PTR [rax + 8]");                        // load the boxed float bits into a scratch register before the conversion call
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rax");
     emitter.instruction("movq xmm0, r10");                                      // move the boxed float bits into the standard x86_64 float argument register
     super::emit_nan_string_coercion_probe(emitter, "__rt_mixed_write_stdout_float_no_nan_linux_x86_64");
     emitter.instruction("call __rt_ftoa");                                      // convert the boxed float to a printable string (pointer rax, length rdx)

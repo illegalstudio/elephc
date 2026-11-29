@@ -477,7 +477,12 @@ fn eval_closure_with_optional_binding(
         mut frame,
     } = bound_call;
     let mut function_scope = ElephcEvalScope::new();
-    bind_closure_captures(&mut function_scope, closure.captures());
+    let capture_result = bind_closure_captures(
+        &mut function_scope,
+        closure.captures(),
+        context,
+        values,
+    );
     let backtrace_class = binding
         .as_ref()
         .map(|binding| binding.class_scope.clone());
@@ -487,14 +492,16 @@ fn eval_closure_with_optional_binding(
     }
     let scope_parameter_is_by_ref =
         method_scope_parameter_ref_flags(&binding_by_ref, &evaluated_args, by_ref_mode);
-    let binding_result = bind_method_scope_args(
-        &mut function_scope,
-        &binding_params,
-        &scope_parameter_is_by_ref,
-        &evaluated_args,
-        context,
-        values,
-    );
+    let binding_result = capture_result.and_then(|()| {
+        bind_method_scope_args(
+            &mut function_scope,
+            &binding_params,
+            &scope_parameter_is_by_ref,
+            &evaluated_args,
+            context,
+            values,
+        )
+    });
     frame.bind_scope(&function_scope);
     frame.set_sensitive_parameters(function.parameter_attributes(), function.parameter_is_variadic());
     context.push_function_args_with_backtrace(
@@ -608,15 +615,18 @@ pub(in crate::interpreter) fn eval_closure_bound_object_class_name(
 fn bind_closure_captures(
     function_scope: &mut ElephcEvalScope,
     captures: &[EvalClosureCaptureBinding],
-) {
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
     for capture in captures {
         if let Some(target) = capture.by_ref_target().cloned() {
-            function_scope.set_reference(
+            let replaced = function_scope.set_reference(
                 capture.name().to_string(),
                 capture.name().to_string(),
                 capture.value(),
                 ScopeCellOwnership::Borrowed,
             );
+            super::super::scope_cells::retire_replaced_scope_cells(replaced, context, values)?;
             function_scope.set_reference_target(capture.name().to_string(), target);
         } else {
             function_scope.set(
@@ -626,6 +636,7 @@ fn bind_closure_captures(
             );
         }
     }
+    Ok(())
 }
 
 /// Writes modified by-reference closure captures back to their defining caller targets.

@@ -15,10 +15,10 @@ pub(super) fn emit_php_filter_table_stamps(ctx: &mut FunctionContext<'_>, mode_b
     let done_label = ctx.next_label("php_filter_done");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("ldr x9, [x0]");                            // load the boxed fopen result tag
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x0");
             ctx.emitter.instruction("cmp x9, #9");                              // test whether fopen returned a resource
             ctx.emitter.instruction(&format!("b.ne {}", done_label));           // leave false results unmodified
-            ctx.emitter.instruction("ldr x1, [x0, #8]");                        // load the descriptor payload from the boxed resource
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x1", "x0");
             if mode_bits & 1 != 0 {
                 ctx.emitter.instruction(&format!("mov w10, #{}", filter_id));   // materialize the php://filter read filter id
                 stream_tables::READ_FILTERS.emit_store_indexed_byte(ctx.emitter, "w10", "x1", "x9");
@@ -30,10 +30,10 @@ pub(super) fn emit_php_filter_table_stamps(ctx: &mut FunctionContext<'_>, mode_b
             ctx.emitter.label(&done_label);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov r9, QWORD PTR [rax]");                 // load the boxed fopen result tag
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r9", "rax");
             ctx.emitter.instruction("cmp r9, 9");                               // test whether fopen returned a resource
             ctx.emitter.instruction(&format!("jne {}", done_label));            // leave false results unmodified
-            ctx.emitter.instruction("mov rcx, QWORD PTR [rax + 8]");            // load the descriptor payload from the boxed resource
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rcx", "rax");
             if mode_bits & 1 != 0 {
                 stream_tables::READ_FILTERS.emit_store_indexed_byte(
                     ctx.emitter, &filter_id.to_string(), "rcx", "r8",

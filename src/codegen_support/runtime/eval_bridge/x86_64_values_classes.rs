@@ -234,10 +234,10 @@ pub(super) fn emit_x86_64_values_classes(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, rax");                                        // inspect the concrete object cell
     emitter.instruction("test rdi, rdi");                                       // reject null boxed handles before reading their tag
     emitter.instruction("jz __elephc_eval_value_object_class_name_miss_x86");   // null handles cannot provide a class name
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the boxed eval value runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
     emitter.instruction("cmp r10, 6");                                          // tag 6 is an object payload
     emitter.instruction("jne __elephc_eval_value_object_class_name_miss_x86");  // non-objects cannot provide a class name
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // load the object payload pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emit_branch_if_null_container(
         emitter,
         "r10",

@@ -53,11 +53,11 @@ pub(in crate::codegen) use shared_selector::{emit_pending_callable_selectors, Sh
 use shared_selector::SelectorPolicy;
 
 use elephc_memoir::callables::storage::{MIXED_METHOD_TAG_OFFSET, MIXED_METHOD_PAYLOAD_OFFSET, MIXED_RECEIVER_TAG_OFFSET, MIXED_RECEIVER_PAYLOAD_OFFSET, MIXED_SELECTOR_BYTES, MIXED_VALUE_BYTES, MIXED_VALUE_PAYLOAD_OFFSET, STRING_CLASS_OFFSET, STRING_METHOD_OFFSET, STRING_SELECTOR_BYTES};
-const MIXED_TAG_STRING: i64 = 1;
-const MIXED_TAG_OBJECT: i64 = 6;
-const MIXED_TAG_CALLABLE: i64 = 10;
+const MIXED_TAG_STRING: i64 = elephc_memoir::ValueTag::STRING.raw() as i64;
+const MIXED_TAG_OBJECT: i64 = elephc_memoir::ValueTag::OBJECT.raw() as i64;
+const MIXED_TAG_CALLABLE: i64 = elephc_memoir::ValueTag::CALLABLE.raw() as i64;
 /// Runtime Mixed tag for a boxed indexed (list) array; payload-low holds the array pointer.
-const MIXED_TAG_INDEXED_ARRAY: i64 = 4;
+const MIXED_TAG_INDEXED_ARRAY: i64 = elephc_memoir::ValueTag::INDEXED_ARRAY.raw() as i64;
 
 /// Resolved user function candidate for a runtime string callable.
 struct RuntimeStringFunctionTarget {
@@ -2663,14 +2663,14 @@ fn emit_require_callable_array_pair_in_reg(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cbz {}, {}", array_reg, invalid_label)); // reject a null callable-array pointer before reading its header
-            ctx.emitter.instruction(&format!("ldr x10, [{}]", array_reg));      // load the callable-array element count
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x10", array_reg);
             ctx.emitter.instruction("cmp x10, #2");                             // require exactly [receiver, method]
             ctx.emitter.instruction(&format!("b.eq {}", valid_label));          // read selectors only for a valid pair
         }
         Arch::X86_64 => {
             ctx.emitter.instruction(&format!("test {}, {}", array_reg, array_reg)); // reject a null callable-array pointer before reading its header
             ctx.emitter.instruction(&format!("je {}", invalid_label));          // avoid dereferencing a null callable-array pointer
-            ctx.emitter.instruction(&format!("mov r10, QWORD PTR [{}]", array_reg)); // load the callable-array element count
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r10", array_reg);
             ctx.emitter.instruction("cmp r10, 2");                              // require exactly [receiver, method]
             ctx.emitter.instruction(&format!("je {}", valid_label));            // read selectors only for a valid pair
         }
@@ -3052,7 +3052,7 @@ fn emit_runtime_receiver_descriptor(
 ) {
     let result_reg = abi::int_result_reg(ctx.emitter);
     let descriptor_reg = abi::nested_call_reg(ctx.emitter);
-    let total_bytes = callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + 16;
+    let total_bytes = elephc_memoir::callables::layout::runtime_descriptor_bytes(1);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, receiver_payload_offset);
     abi::emit_incref_if_refcounted(ctx.emitter, receiver_ty);
     abi::emit_push_reg(ctx.emitter, result_reg);

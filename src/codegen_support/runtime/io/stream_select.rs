@@ -109,7 +109,7 @@ fn emit_build_fdset_aarch64(emitter: &mut Emitter, arr_off: i64, fds_off: i64, s
     emitter.instruction(&format!("b {}", after_unbox_l));                       // raw-int array: x13 already holds the fd
     emitter.label(&unbox_l);
     emitter.instruction(&format!("cbz x13, {}", next_l));                       // null Mixed cell → skip the descriptor
-    emitter.instruction("ldr x13, [x13, #8]");                                  // payload_lo of the Mixed cell is the fd
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x13", "x13");
     emitter.label(&after_unbox_l);
     // -- resolve synthetic user-wrapper fds to a real selectable fd via stream_cast --
     let cast_skip_l = format!("__rt_stream_select_build_{}_castskip", suffix);
@@ -178,7 +178,7 @@ fn emit_compact_aarch64(emitter: &mut Emitter, arr_off: i64, fds_off: i64, suffi
     emitter.instruction(&format!("b {}", after_unbox_l));                       // raw-int array: x16 already holds the fd
     emitter.label(&unbox_l);
     emitter.instruction(&format!("cbz x16, {}", next_l));                       // null Mixed cell → drop the slot
-    emitter.instruction("ldr x16, [x16, #8]");                                  // payload_lo of the Mixed cell is the fd
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x16", "x16");
     emitter.label(&after_unbox_l);
     // -- resolve synthetic user-wrapper fds to the same real fd used at build --
     let cast_skip_l = format!("__rt_stream_select_keep_{}_castskip", suffix);
@@ -299,7 +299,7 @@ fn emit_build_fdset_x86(emitter: &mut Emitter, arr_off: i64, fds_off: i64, suffi
     emitter.label(&unbox_l);
     emitter.instruction("test rdx, rdx");                                       // null Mixed cell?
     emitter.instruction(&format!("jz {}", next_l));                             // null Mixed cell → skip the descriptor
-    emitter.instruction("mov rdx, QWORD PTR [rdx + 8]");                        // payload_lo of the Mixed cell is the fd
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rdx", "rdx");
     emitter.label(&after_unbox_l);
     // -- resolve synthetic user-wrapper fds to a real selectable fd via stream_cast --
     let cast_skip_l = format!("__rt_stream_select_build_{}_castskip_x86", suffix);
@@ -359,7 +359,7 @@ fn emit_compact_x86(emitter: &mut Emitter, arr_off: i64, fds_off: i64, suffix: &
     emitter.label(&unbox_l);
     emitter.instruction("test rdx, rdx");                                       // null Mixed cell?
     emitter.instruction(&format!("jz {}", next_l));                             // null Mixed cell → drop the slot
-    emitter.instruction("mov rdx, QWORD PTR [rdx + 8]");                        // payload_lo of the Mixed cell is the fd
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rdx", "rdx");
     emitter.label(&after_unbox_l);
     // -- resolve synthetic user-wrapper fds to the same real fd used at build --
     let cast_skip_l = format!("__rt_stream_select_keep_{}_castskip_x86", suffix);

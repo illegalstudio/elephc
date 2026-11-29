@@ -173,7 +173,7 @@ fn emit_uncaught_exception_handler_aarch64(emitter: &mut Emitter) {
         emitter,
         "x21",
         "x20",
-        elephc_memoir::ValueTag::new(4),
+        elephc_memoir::ValueTag::INDEXED_ARRAY,
         |emitter| abi::emit_call_label(emitter, "__rt_decref_any"),
     );
 
@@ -224,7 +224,7 @@ fn emit_uncaught_exception_handler_x86_64(emitter: &mut Emitter) {
         emitter,
         "r15",
         "r14",
-        elephc_memoir::ValueTag::new(4),
+        elephc_memoir::ValueTag::INDEXED_ARRAY,
         |emitter| abi::emit_call_label(emitter, "__rt_decref_any"),
     );
 

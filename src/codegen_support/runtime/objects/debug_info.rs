@@ -459,7 +459,7 @@ pub(crate) fn emit_vd_debuginfo_object(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, result, TAG);
     branch_if_result_eq(emitter, TAG_EMPTY, "__rt_vd_debuginfo_empty");
     abi::load_at_offset(emitter, arg1, CONT);
-    abi::emit_load_from_address(emitter, arg1, arg1, 0);                        // entry count at offset 0 of an indexed array or hash
+    elephc_memoir::values::container_header::emit_load_count(emitter, arg1, arg1);
     abi::emit_jump(emitter, "__rt_vd_debuginfo_header");
     emitter.label("__rt_vd_debuginfo_empty");
     abi::emit_load_int_immediate(emitter, arg1, 0);

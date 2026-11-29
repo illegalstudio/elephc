@@ -261,10 +261,10 @@ fn emit_mixed_splice_replacement_insert(
     ctx.load_value_to_reg(array, cell_reg)?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("ldr x0, [x10, #8]");                       // read the converted indexed array out of the Mixed cell
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x0", "x10");
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov rdi, QWORD PTR [r10 + 8]");            // read the converted indexed array out of the Mixed cell
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rdi", "r10");
         }
     }
     splice_storage::emit_load_replacement_args(ctx.emitter);
