@@ -109,7 +109,7 @@ pub fn emit_user_filter_brigade_invoke(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_array_new");
     OWNERS.emit_save(emitter, ARRAY);
     // The array consumes Mixed pointers and must retain that element shape during GC.
-    elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::new(7));
+    elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::MIXED);
     load(emitter, OWNERS.owner_offset(ARRAY), arg0);
     load(emitter, OWNERS.owner_offset(BOXED_BUCKET), arg1);
     abi::emit_call_label(emitter, "__rt_array_push_int");
@@ -185,10 +185,18 @@ pub fn emit_user_filter_brigade_invoke(emitter: &mut Emitter) {
     abi::emit_store_zero_to_address(emitter, frame(emitter), 72);
     emitter.instruction(if arm { "cbz x0, __rt_ufbi_done" } else { "test rax, rax" });// absent output leaves an empty result
     if !arm { emitter.instruction("jz __rt_ufbi_done"); }                       // skip an absent output cell
-    emitter.instruction(if arm { "ldr x9, [x0]" } else { "mov r9, QWORD PTR [rax]" });// inspect the output property's PHP tag
+    elephc_memoir::layout::emit_load_mixed_tag(
+        emitter,
+        if arm { "x9" } else { "r9" },
+        ret,
+    );
     emitter.instruction(if arm { "cmp x9, #4" } else { "cmp r9, 4" });          // bucket brigades carry indexed arrays
     emitter.instruction(if arm { "b.ne __rt_ufbi_done" } else { "jne __rt_ufbi_done" });// ignore malformed output properties
-    emitter.instruction(if arm { "ldr x9, [x0, #8]" } else { "mov r9, QWORD PTR [rax + 8]" });// borrow the retained bucket array
+    elephc_memoir::layout::emit_load_mixed_low(
+        emitter,
+        if arm { "x9" } else { "r9" },
+        ret,
+    );
     emit_branch_if_null_container(emitter, if arm { "x9" } else { "r9" }, if arm { "x10" } else { "r10" }, "__rt_ufbi_done");
     save(emitter, 32, if arm { "x9" } else { "r9" });
     let (length, array) = if arm { ("x10", "x9") } else { ("r10", "r9") };
@@ -205,22 +213,34 @@ pub fn emit_user_filter_brigade_invoke(emitter: &mut Emitter) {
     emitter.instruction(if arm { "ldr x0, [x9, x10, lsl #3]" } else { "mov rax, QWORD PTR [r9 + r10 * 8]" });// borrow the next boxed bucket
     emitter.instruction(if arm { "cbz x0, __rt_ufbi_next" } else { "test rax, rax" });// empty array slots carry no bucket
     if !arm { emitter.instruction("jz __rt_ufbi_next"); }                       // skip an empty bucket slot
-    emitter.instruction(if arm { "ldr x9, [x0]" } else { "mov r9, QWORD PTR [rax]" });// inspect the boxed bucket tag
+    elephc_memoir::layout::emit_load_mixed_tag(
+        emitter,
+        if arm { "x9" } else { "r9" },
+        ret,
+    );
     emitter.instruction(if arm { "cmp x9, #6" } else { "cmp r9, 6" });          // every usable bucket is an object
     emitter.instruction(if arm { "b.ne __rt_ufbi_next" } else { "jne __rt_ufbi_next" });// ignore non-object slots
-    emitter.instruction(if arm { "ldr x0, [x0, #8]" } else { "mov rdi, QWORD PTR [rax + 8]" });// borrow the bucket receiver
+    elephc_memoir::layout::emit_load_mixed_low(emitter, arg0, ret);
     emit_branch_if_null_container(emitter, arg0, if arm { "x9" } else { "r9" }, "__rt_ufbi_next");
     abi::emit_symbol_address(emitter, arg1, "_brigade_data_key");
     abi::emit_load_int_immediate(emitter, arg2, 4);
     abi::emit_call_label(emitter, "__rt_stdclass_get");
     OWNERS.emit_save(emitter, DATA);
-    emitter.instruction(if arm { "ldr x9, [x0]" } else { "mov r9, QWORD PTR [rax]" });// getters return an owned Mixed cell, including null
+    elephc_memoir::layout::emit_load_mixed_tag(
+        emitter,
+        if arm { "x9" } else { "r9" },
+        ret,
+    );
     emitter.instruction(if arm { "cmp x9, #1" } else { "cmp r9, 1" });          // concatenate string payloads only
     emitter.instruction(if arm { "b.ne __rt_ufbi_data_done" } else { "jne __rt_ufbi_data_done" });// malformed values still retire their getter owner
-    for (field, offset) in [(8, 80), (16, 88)] {
-        abi::emit_load_from_address(emitter, if arm { "x9" } else { "r9" }, ret, field);
-        save(emitter, offset, if arm { "x9" } else { "r9" });
-    }
+    elephc_memoir::layout::emit_load_mixed_pair(
+        emitter,
+        if arm { "x9" } else { "r9" },
+        if arm { "x10" } else { "r10" },
+        ret,
+    );
+    save(emitter, 80, if arm { "x9" } else { "r9" });
+    save(emitter, 88, if arm { "x10" } else { "r10" });
     load(emitter, 56, if arm { "x9" } else { "r9" });
     load(emitter, 88, if arm { "x10" } else { "r10" });
     emitter.instruction(if arm { "add x9, x9, x10" } else { "add r9, r10" });   // compute the total bytes needed after this bucket

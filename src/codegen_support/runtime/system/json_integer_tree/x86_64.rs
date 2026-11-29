@@ -179,16 +179,16 @@ fn emit_probe(emitter: &mut Emitter) {
     emitter.instruction("and r11, 0xff");                                       // isolate the uniform kind byte
     emitter.instruction("cmp r11, 5");                                          // accepted boxed elements must be real Mixed cells
     emitter.instruction("jne __rt_json_integer_tree_probe_unsupported_x86");    // reference cells and other owners keep general semantics
-    emitter.instruction("mov r11, QWORD PTR [r8]");                             // load the Mixed runtime value tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "r8");
     emitter.instruction("test r11, r11");                                       // boxed integers are eligible
     emitter.instruction("jz __rt_json_integer_tree_probe_mixed_int_x86");       // boxed integers are eligible
     emitter.instruction("cmp r11, 4");                                          // boxed indexed arrays are eligible
     emitter.instruction("jne __rt_json_integer_tree_probe_unsupported_x86");    // strings, floats, bools, nulls and objects fall back
-    emitter.instruction("mov r8, QWORD PTR [r8 + 8]");                          // load the boxed nested-array pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r8", "r8");
     emitter.instruction("jmp __rt_json_integer_tree_probe_array_x86");          // reuse the nested-array probe path for the boxed payload
 
     emitter.label("__rt_json_integer_tree_probe_mixed_int_x86");
-    emitter.instruction("mov rax, QWORD PTR [r8 + 8]");                         // load the boxed integer payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "r8");
     emitter.instruction("call __rt_json_integer_width");                        // compute its exact decimal byte width
     emitter.instruction("jmp __rt_json_integer_tree_probe_add_x86");            // add the boxed integer width to the parent total
 
@@ -266,12 +266,13 @@ fn emit_writer(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_json_integer_tree_write_int_x86");             // direct integer slots format in place
     emitter.instruction("cmp r9, 4");                                           // direct nested arrays recurse into the same destination
     emitter.instruction("je __rt_json_integer_tree_write_array_x86");           // direct nested arrays recurse into the same destination
-    emitter.instruction("cmp QWORD PTR [r8], 0");                               // distinguish the two already-probed Mixed tags
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "r8");
+    emitter.instruction("cmp r11, 0");                                          // distinguish the two already-probed Mixed tags
     emitter.instruction("jne __rt_json_integer_tree_write_mixed_array_x86");    // the only other accepted Mixed tag is indexed array 4
-    emitter.instruction("mov r8, QWORD PTR [r8 + 8]");                          // load the boxed integer payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r8", "r8");
     emitter.instruction("jmp __rt_json_integer_tree_write_int_x86");            // format the boxed integer through the shared path
     emitter.label("__rt_json_integer_tree_write_mixed_array_x86");
-    emitter.instruction("mov r8, QWORD PTR [r8 + 8]");                          // load the boxed nested-array pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r8", "r8");
 
     emitter.label("__rt_json_integer_tree_write_array_x86");
     emitter.instruction("mov rdi, r8");                                         // pass the nested indexed-array pointer

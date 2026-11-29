@@ -11,6 +11,7 @@
 
 use super::*;
 use elephc_memoir::runtime_argument_owner::RuntimeArgumentOwner;
+use elephc_memoir::runtime_owners::RuntimeOwnerBatch;
 use crate::runtime_hooks::owner_frames::{RuntimeOwners, RuntimeOwnerSlot};
 use crate::value::RuntimeCell;
 
@@ -114,7 +115,7 @@ pub(super) fn own_evaluated_call_arguments(
 
 /// Associates extracted array argument leases with their descriptors in linear time.
 pub(super) fn own_unpacked_call_argument_owners(
-    arguments: &mut [EvaluatedCallArg], values: Vec<RuntimeCellHandle>,
+    arguments: &mut [EvaluatedCallArg], values: RuntimeOwnerBatch,
 ) -> Vec<ArgumentCleanupOwner> {
     let candidates = arguments.iter().filter(|arg| arg.ref_target.is_some())
         .map(|arg| arg.value.as_ptr() as usize).collect::<std::collections::HashSet<_>>();

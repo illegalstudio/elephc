@@ -284,10 +284,10 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_object_to_hash_shared_reference");              // acquire the projected owner's reference to that wrapper
     emitter.label("__rt_object_to_hash_wrapper_owners");
     emit_branch_if_null_container(emitter, "x1", "x9", "__rt_object_to_hash_null_slot");
-    emitter.instruction("ldr x9, [x1]");                                        // inspect the existing Mixed box before selecting copy semantics
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x1");
     emitter.instruction("cmp x9, #7");                                          // persistent references carry the nested Mixed tag
     emitter.instruction("b.ne __rt_object_to_hash_copy_value");                 // ordinary values get independent zval storage
-    emitter.instruction("ldr x9, [x1, #16]");                                   // inspect the reference identity marker
+    elephc_memoir::layout::emit_load_mixed_high(emitter, "x9", "x1");
     emitter.instruction("cmp x9, #1");                                          // only a persistent PHP reference preserves its binding
     emitter.instruction("b.ne __rt_object_to_hash_copy_value");                 // nested value boxes remain ordinary copies
     elephc_memoir::heap_refcount::emit_load_logical_reference_owners(
@@ -589,9 +589,11 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_object_to_hash_shared_reference_x");          // acquire the projected owner's reference to that wrapper
     emitter.label("__rt_object_to_hash_wrapper_owners_x");
     emit_branch_if_null_container(emitter, "rdi", "r11", "__rt_object_to_hash_null_slot_x");
-    emitter.instruction("cmp QWORD PTR [rdi], 7");                              // persistent references carry the nested Mixed tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "rdi");
+    emitter.instruction("cmp r11, 7");                                          // persistent references carry the nested Mixed tag
     emitter.instruction("jne __rt_object_to_hash_copy_value_x");                // ordinary values get independent zval storage
-    emitter.instruction("cmp QWORD PTR [rdi + 16], 1");                         // inspect the reference identity marker
+    elephc_memoir::layout::emit_load_mixed_high(emitter, "r11", "rdi");
+    emitter.instruction("cmp r11, 1");                                          // inspect the reference identity marker
     emitter.instruction("jne __rt_object_to_hash_copy_value_x");                // nested value boxes remain ordinary copies
     elephc_memoir::heap_refcount::emit_load_logical_reference_owners(
         emitter, "rdi", ("r9", "r9d"), ("r11", "r11d"), ("r10", "r11"), "__rt_object_to_hash_wrapper",

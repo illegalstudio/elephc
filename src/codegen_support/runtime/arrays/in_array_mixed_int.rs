@@ -148,7 +148,9 @@ fn emit_in_array_mixed_int_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rcx, QWORD PTR [rbp - 16]");                       // check whether every boxed slot has been visited
     emitter.instruction("jge __rt_in_array_mixed_int_false_x86");               // return false after exhausting the source array
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the source indexed-array pointer
-    emitter.instruction("mov rax, QWORD PTR [rax + rcx * 8 + 24]");             // load the borrowed Mixed-cell pointer at the current index
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "rax", "rcx", "rax", "r10",
+    );
     emitter.instruction("call __rt_mixed_unbox");                               // unbox the cell into runtime tag rax and payload words rdi/rdx
     emitter.instruction("cmp QWORD PTR [rbp - 40], 0");                         // was PHP strict comparison requested?
     emitter.instruction("jne __rt_in_array_mixed_int_strict_x86");              // strict membership requires an integer tag and identical payload

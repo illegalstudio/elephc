@@ -1255,23 +1255,43 @@ fn emit_implicit_callable_class_lookup_errors(
 pub(super) fn emit_branch_to_invokable_receiver(ctx: &mut FunctionContext<'_>, descriptor_reg: &str, receiver_label: &str) {
     use crate::codegen_support::callable_descriptor as desc;
     let invoke = desc::CALLABLE_DESC_KIND_OBJECT_INVOKE;
-    let receiver = desc::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET;
     let skip = ctx.next_label("get_class_not_invokable");
     // A missed read leaves no descriptor whose kind could be read.
     desc::emit_branch_if_missing_descriptor(ctx.emitter, descriptor_reg, &skip);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("ldr x9, [{descriptor_reg}]"));    // load the callable descriptor kind
+            elephc_memoir::callables::layout::emit_load_kind(
+                ctx.emitter,
+                "x9",
+                descriptor_reg,
+            );
             ctx.emitter.instruction(&format!("cmp x9, #{invoke}"));             // is this an invokable object's descriptor?
             ctx.emitter.instruction(&format!("b.ne {skip}"));                   // any other callable reports Closure
-            ctx.emitter.instruction(&format!("ldr x1, [{descriptor_reg}, #{receiver}]")); // load the captured receiver object
+            elephc_memoir::callables::layout::emit_load_runtime_capture_word(
+                ctx.emitter,
+                "x1",
+                descriptor_reg,
+                0,
+                0,
+            );
             ctx.emitter.instruction(&format!("b {receiver_label}"));            // report the receiver object's class
             ctx.emitter.label(&skip);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp QWORD PTR [{descriptor_reg}], {invoke}")); // is this an invokable object's descriptor?
+            elephc_memoir::callables::layout::emit_load_kind(
+                ctx.emitter,
+                "r10",
+                descriptor_reg,
+            );
+            ctx.emitter.instruction(&format!("cmp r10, {invoke}"));             // is this an invokable object's descriptor?
             ctx.emitter.instruction(&format!("jne {skip}"));                    // any other callable reports Closure
-            ctx.emitter.instruction(&format!("mov rdi, QWORD PTR [{descriptor_reg} + {receiver}]")); // load the captured receiver object
+            elephc_memoir::callables::layout::emit_load_runtime_capture_word(
+                ctx.emitter,
+                "rdi",
+                descriptor_reg,
+                0,
+                0,
+            );
             ctx.emitter.instruction(&format!("jmp {receiver_label}"));          // report the receiver object's class
             ctx.emitter.label(&skip);
         }

@@ -11,31 +11,50 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-static OBJECT_OWNERS: OnceLock<Mutex<HashMap<u64, Vec<usize>>>> = OnceLock::new();
+use crate::runtime_owners::{RuntimeAddressOwner, RuntimeCellHandle, RuntimeOwnerBatch};
+
+static OBJECT_OWNERS: OnceLock<Mutex<HashMap<u64, Vec<RuntimeAddressOwner>>>> = OnceLock::new();
 
 /// Returns the process-local registry of independently retained child cells.
-fn owners() -> &'static Mutex<HashMap<u64, Vec<usize>>> {
+fn owners() -> &'static Mutex<HashMap<u64, Vec<RuntimeAddressOwner>>> {
     OBJECT_OWNERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Erases detached cell owners for Send-safe storage behind the process mutex.
+fn erase(retained: RuntimeOwnerBatch) -> Vec<RuntimeAddressOwner> {
+    retained.into_iter().map(RuntimeAddressOwner::new).collect()
+}
+
+/// Restores detached cleanup obligations after removing them from the process mutex.
+fn restore(retained: Vec<RuntimeAddressOwner>) -> RuntimeOwnerBatch {
+    retained
+        .into_iter()
+        .map(RuntimeAddressOwner::into_owned)
+        .collect()
 }
 
 /// Publishes already-retained children, transferring displaced owners to the caller.
 ///
 /// If publication fails, returns the input owners instead so the caller can retire them.
-pub fn replace(identity: u64, retained: Vec<usize>) -> Result<Option<Vec<usize>>, Vec<usize>> {
+pub fn replace(
+    identity: u64,
+    retained: RuntimeOwnerBatch,
+) -> Result<Option<RuntimeOwnerBatch>, RuntimeOwnerBatch> {
+    let retained = erase(retained);
     match owners().lock() {
-        Ok(mut owners) => Ok(owners.insert(identity, retained)),
-        Err(_) => Err(retained),
+        Ok(mut owners) => Ok(owners.insert(identity, retained).map(restore)),
+        Err(_) => Err(restore(retained)),
     }
 }
 
 /// Borrows one GC edge from a live object without changing its refcount.
-pub fn child(identity: u64, index: usize) -> Option<usize> {
-    owners().lock().ok()?.get(&identity)?.get(index).copied()
+pub fn child(identity: u64, index: usize) -> Option<RuntimeCellHandle> {
+    owners().lock().ok()?.get(&identity)?.get(index).map(RuntimeAddressOwner::borrowed)
 }
 
 /// Detaches the object's children so any recursive retirement runs outside the lock.
-pub fn take(identity: u64) -> Option<Vec<usize>> {
-    owners().lock().ok()?.remove(&identity)
+pub fn take(identity: u64) -> Option<RuntimeOwnerBatch> {
+    owners().lock().ok()?.remove(&identity).map(restore)
 }
 
 /// Tracks the context to notify when a native identity is retired.
@@ -71,5 +90,33 @@ impl WeakIdentityOwners {
     /// Untracks a context before the caller reclaims its storage.
     pub fn untrack_context(&mut self, context: usize) {
         self.0.retain(|_, owner| *owner != context);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime_owners::RuntimeCell;
+
+    /// Typed registry replacement keeps raw addresses internal and transfers each batch once.
+    #[test]
+    fn object_owner_registry_transfers_typed_batches() {
+        let identity = 0x6f62_6a65_6374_0001;
+        let _ = take(identity);
+        let first = RuntimeCellHandle::from_raw(8usize as *mut RuntimeCell);
+        let second = RuntimeCellHandle::from_raw(16usize as *mut RuntimeCell);
+
+        assert!(matches!(
+            replace(identity, RuntimeOwnerBatch::new([first])),
+            Ok(None)
+        ));
+        assert_eq!(child(identity, 0), Some(first.borrowed()));
+        let displaced = match replace(identity, RuntimeOwnerBatch::new([second])) {
+            Ok(Some(displaced)) => displaced,
+            Ok(None) => panic!("replacement must displace the first owner batch"),
+            Err(_) => panic!("registry lock must remain available"),
+        };
+        assert_eq!(displaced.iter().collect::<Vec<_>>(), [first]);
+        assert_eq!(take(identity).expect("active owner batch").iter().collect::<Vec<_>>(), [second]);
     }
 }

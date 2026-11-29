@@ -35,7 +35,7 @@ pub(in crate::codegen) fn emit_runtime_descriptor_with_receiver_capture(
 ) -> Result<()> {
     let result_reg = abi::int_result_reg(ctx.emitter);
     let descriptor_reg = abi::nested_call_reg(ctx.emitter);
-    let total_bytes = callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + 16;
+    let total_bytes = elephc_memoir::callables::layout::runtime_descriptor_bytes(1);
     ctx.load_value_to_result(receiver)?;
     if !ctx.value_can_transfer_ownership_to_consumer(receiver)? {
         abi::emit_incref_if_refcounted(ctx.emitter, receiver_ty);
@@ -66,7 +66,7 @@ pub(super) fn emit_runtime_descriptor_with_called_class_capture(
 ) -> Result<()> {
     let result_reg = abi::int_result_reg(ctx.emitter);
     let descriptor_reg = abi::nested_call_reg(ctx.emitter);
-    let total_bytes = callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + 16;
+    let total_bytes = elephc_memoir::callables::layout::runtime_descriptor_bytes(1);
     materialize_called_class_id(ctx, called_class_id)?;
     abi::emit_push_reg(ctx.emitter, result_reg);
     elephc_memoir::callables::storage::emit_new_from_static(

@@ -37,9 +37,8 @@ pub fn emit_zval_pack(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: zval_pack ---");
     emitter.label_global("__rt_zval_pack");
-    emitter.instruction("ldr x2, [x0, #16]");                                   // load the high payload word from the Mixed cell
-    emitter.instruction("ldr x1, [x0, #8]");                                    // load the low payload word from the Mixed cell
-    emitter.instruction("ldr x0, [x0]");                                        // load the runtime value tag from the Mixed cell
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "x1", "x2", "x0");
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x0", "x0");
     emitter.instruction("b __rt_zval_pack_element");                            // tail-call the shared dispatch core
 
     emit_zval_pack_element_aarch64(emitter);
@@ -202,9 +201,8 @@ fn emit_zval_pack_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: zval_pack ---");
     emitter.label_global("__rt_zval_pack");
-    emitter.instruction("mov rcx, QWORD PTR [rax + 16]");                       // load the high payload word from the Mixed cell
-    emitter.instruction("mov rdx, QWORD PTR [rax + 8]");                        // load the low payload word from the Mixed cell
-    emitter.instruction("mov rax, QWORD PTR [rax]");                            // load the runtime value tag from the Mixed cell
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "rdx", "rcx", "rax");
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "rax", "rax");
     emitter.instruction("mov rsi, rcx");                                        // place the high payload word in the element hi register
     emitter.instruction("mov rdi, rdx");                                        // place the low payload word in the element lo register
     emitter.instruction("jmp __rt_zval_pack_element");                          // tail-call the shared dispatch core

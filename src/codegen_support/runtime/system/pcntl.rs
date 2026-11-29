@@ -8,7 +8,10 @@
 //! - The resource-usage input is the 17-word `ElephcPcntlRUsage` C ABI, not libc's
 //!   target-specific `rusage` layout.
 
-use elephc_memoir::callables::argument_storage;
+use elephc_memoir::callables::{
+    argument_storage,
+    layout::{self as callable_layout, DescriptorField},
+};
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
@@ -269,7 +272,7 @@ fn emit_pcntl_invoke_descriptor_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x11, sp, #48");                                    // address the boxed arguments before reserving their unwind record
     abi::emit_push_call_operand_owner(emitter, "x11", false);
     emitter.instruction("ldr x9, [sp, #48]");                                   // reload the descriptor above the 48-byte unwind record
-    emitter.instruction("ldr x10, [x9, #56]");                                  // load its uniform invocation entry point
+    callable_layout::emit_load_descriptor_field(emitter, "x10", "x9", DescriptorField::Invoker);
     emitter.instruction("cbz x10, __rt_pcntl_invoke_cleanup");                  // tolerate descriptors without an invoker
     emitter.instruction("mov x0, x9");                                          // invocation arg0 = callable descriptor
     emitter.instruction("ldr x1, [sp, #96]");                                   // invocation arg1 = boxed arguments above the unwind record
@@ -325,7 +328,7 @@ fn emit_pcntl_invoke_descriptor_x86_64(emitter: &mut Emitter) {
     emitter.instruction("lea r11, [rbp - 56]");                                 // address the boxed callback argument owner
     abi::emit_push_call_operand_owner(emitter, "r11", false);
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the callable descriptor
-    emitter.instruction("mov r11, QWORD PTR [r10 + 56]");                       // load its uniform invocation entry point
+    callable_layout::emit_load_descriptor_field(emitter, "r11", "r10", DescriptorField::Invoker);
     emitter.instruction("test r11, r11");                                       // does the descriptor provide an invoker?
     emitter.instruction("jz __rt_pcntl_invoke_cleanup_x86");                    // tolerate an absent invoker defensively
     emitter.instruction("mov rdi, r10");                                        // invocation arg0 = callable descriptor

@@ -28,7 +28,7 @@ fn emit_aarch64(e: &mut Emitter) {
     e.blank();
     e.comment("--- runtime: array_sum_probe_small ---");
     e.label_global("__rt_array_sum_probe_small");
-    e.instruction("ldr x9, [x0]");                                              // load the packed element count
+    elephc_memoir::values::packed_slots::emit_load_length(e, "x9", "x0");
     e.instruction("mov x10, #0x7fffffff");                                      // largest count whose total fits below 2^63
     e.instruction("cmp x9, x10");                                               // does the count fit the bound?
     e.instruction("b.hi __rt_array_sum_probe_small_no");                        // larger arrays keep the exact reducer
@@ -70,7 +70,7 @@ fn emit_x86_64(e: &mut Emitter) {
     e.blank();
     e.comment("--- runtime: array_sum_probe_small ---");
     e.label_global("__rt_array_sum_probe_small");
-    e.instruction("mov r8, QWORD PTR [rdi]");                                   // load the packed element count
+    elephc_memoir::values::packed_slots::emit_load_length(e, "r8", "rdi");
     e.instruction("mov r9, 0x7fffffff");                                        // largest count whose total fits below 2^63
     e.instruction("cmp r8, r9");                                                // does the count fit the bound?
     e.instruction("ja __rt_array_sum_probe_small_no_x86");                      // larger arrays keep the exact reducer

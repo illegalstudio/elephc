@@ -43,7 +43,6 @@ pub fn emit_array_is_list(emitter: &mut Emitter) {
     emitter.label("__rt_array_is_list_loop");
     emitter.instruction("cmn x11, #1");                                         // has the insertion chain reached its end (slot == -1)?
     emitter.instruction("b.eq __rt_array_is_list_one");                         // all keys matched 0..n-1 in order, including the empty hash
-    emitter.instruction("mov x12, #64");                                        // hash entry stride in bytes
     hash_layout::emit_entry_address(emitter, "x12", "x0", "x11");
     hash_layout::emit_load_entry_field(emitter, "x13", "x12", hash_layout::EntryField::KeyHigh);
     emitter.instruction("cmn x13, #1");                                         // is this entry keyed by an integer?
@@ -55,14 +54,14 @@ pub fn emit_array_is_list(emitter: &mut Emitter) {
     hash_layout::emit_load_entry_field(emitter, "x11", "x12", hash_layout::EntryField::Next);
     emitter.instruction("b __rt_array_is_list_loop");                           // continue checking the next entry
     emitter.label("__rt_array_is_list_mixed");
-    emitter.instruction("ldr x9, [x0]");                                        // load the boxed mixed value tag
-    emitter.instruction("cmp x9, #4");                                          // does the cell box an indexed array?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);
     emitter.instruction("b.eq __rt_array_is_list_unwrap");                      // unwrap indexed array payloads
-    emitter.instruction("cmp x9, #5");                                          // does the cell box an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);
     emitter.instruction("b.eq __rt_array_is_list_unwrap");                      // unwrap associative array payloads
     emitter.instruction("b __rt_array_is_list_zero");                           // non-array mixed payloads are not lists
     emitter.label("__rt_array_is_list_unwrap");
-    emitter.instruction("ldr x0, [x0, #8]");                                    // unbox the container pointer from mixed[8]
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
     emit_branch_if_null_container(emitter, "x0", "x9", "__rt_array_is_list_zero");
     emitter.instruction("b __rt_array_is_list");                                // re-dispatch on the unboxed container
     emitter.label("__rt_array_is_list_one");
@@ -104,14 +103,14 @@ fn emit_array_is_list_linux_x86_64(emitter: &mut Emitter) {
     hash_layout::emit_load_entry_field(emitter, "r11", "rcx", hash_layout::EntryField::Next);
     emitter.instruction("jmp __rt_array_is_list_loop");                         // continue checking the next entry
     emitter.label("__rt_array_is_list_mixed");
-    emitter.instruction("mov rax, QWORD PTR [rdi]");                            // load the boxed mixed value tag
-    emitter.instruction("cmp rax, 4");                                          // does the cell box an indexed array?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "rax", "rdi");
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);
     emitter.instruction("je __rt_array_is_list_unwrap");                        // unwrap indexed array payloads
-    emitter.instruction("cmp rax, 5");                                          // does the cell box an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);
     emitter.instruction("je __rt_array_is_list_unwrap");                        // unwrap associative array payloads
     emitter.instruction("jmp __rt_array_is_list_zero");                         // non-array mixed payloads are not lists
     emitter.label("__rt_array_is_list_unwrap");
-    emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                        // unbox the container pointer from mixed[8]
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rdi", "rdi");
     emit_branch_if_null_container(emitter, "rdi", "r10", "__rt_array_is_list_zero");
     emitter.instruction("jmp __rt_array_is_list");                              // re-dispatch on the unboxed container
     emitter.label("__rt_array_is_list_one");

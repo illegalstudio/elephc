@@ -39,11 +39,9 @@ pub(super) fn emit_throw_state_error(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, "x9", "_fiber_error_class_id", 0);    // x9 = runtime class id of FiberError
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "x9", "x0");
 
-    emitter.instruction("str x19, [x0, #8]");                                   // message property low half = bytes pointer (matches Exception's message slot layout)
-    emitter.instruction("str x20, [x0, #16]");                                  // message property high half = byte length
-    emitter.instruction("str xzr, [x0, #24]");                                  // exception code defaults to zero
-    emitter.instruction("str xzr, [x0, #40]");                                  // previous exception defaults to null
-    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "x0");
+    elephc_memoir::values::throwable_storage::emit_store_message_pair(
+        emitter, "x0", "x19", "x20",
+    );
 
     abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);              // _exc_value = the freshly built FiberError, matching the standard `throw` runtime contract
     emitter.instruction("bl __rt_throw_current");                               // unwind into the active try/catch chain (no return)

@@ -47,28 +47,28 @@ use crate::types::diagnostic_names::php_union_type_name;
 /// Runtime tags `__rt_mixed_unbox` can report, with the PHP type name each carries into a
 /// `TypeError` message. Tag 7 never reaches here: the unbox helper peels nested boxes.
 pub(in crate::codegen) const RUNTIME_TAGS: [(u8, &str); 10] = [
-    (0, "int"),
-    (1, "string"),
-    (2, "float"),
-    (3, "bool"),
-    (4, "array"),
-    (5, "array"),
-    (6, "object"),
-    (8, "null"),
-    (9, "resource"),
-    (10, "Closure"),
+    (elephc_memoir::ValueTag::INT.raw(), "int"),
+    (elephc_memoir::ValueTag::STRING.raw(), "string"),
+    (elephc_memoir::ValueTag::FLOAT.raw(), "float"),
+    (elephc_memoir::ValueTag::BOOL.raw(), "bool"),
+    (elephc_memoir::ValueTag::INDEXED_ARRAY.raw(), "array"),
+    (elephc_memoir::ValueTag::ASSOC_ARRAY.raw(), "array"),
+    (elephc_memoir::ValueTag::OBJECT.raw(), "object"),
+    (elephc_memoir::ValueTag::NULL.raw(), "null"),
+    (elephc_memoir::ValueTag::RESOURCE.raw(), "resource"),
+    (elephc_memoir::ValueTag::CALLABLE.raw(), "Closure"),
 ];
 
 /// The runtime tag carrying a PHP string payload.
-const STRING_TAG: u8 = 1;
+const STRING_TAG: u8 = elephc_memoir::ValueTag::STRING.raw();
 /// The runtime tag carrying a PHP float payload.
-const FLOAT_TAG: u8 = 2;
+const FLOAT_TAG: u8 = elephc_memoir::ValueTag::FLOAT.raw();
 /// The runtime tag carrying a PHP object payload.
-pub(in crate::codegen) const OBJECT_TAG: u8 = 6;
+pub(in crate::codegen) const OBJECT_TAG: u8 = elephc_memoir::ValueTag::OBJECT.raw();
 /// The runtime tag carrying a PHP bool payload.
-pub(in crate::codegen) const BOOL_TAG: u8 = 3;
+pub(in crate::codegen) const BOOL_TAG: u8 = elephc_memoir::ValueTag::BOOL.raw();
 /// The runtime tag carrying a PHP Closure descriptor.
-const CLOSURE_TAG: u8 = 10;
+const CLOSURE_TAG: u8 = elephc_memoir::ValueTag::CALLABLE.raw();
 
 /// Stack layout of the string-to-int diagnostic frame.
 const STRING_TO_INT_PTR_OFFSET: usize = 0;
@@ -206,9 +206,19 @@ pub(super) fn emit_false_slot_mixed_guard(
         ));
     }
     for (tag, _, label) in &refuse_arms {
-        super::super::enums::emit_mixed_tag_branch(ctx, tag_reg, i64::from(*tag), label);
+        super::super::enums::emit_mixed_tag_branch(
+            ctx,
+            tag_reg,
+            elephc_memoir::ValueTag::new(*tag),
+            label,
+        );
     }
-    super::super::enums::emit_mixed_tag_branch(ctx, tag_reg, i64::from(BOOL_TAG), &bool_arm);
+    super::super::enums::emit_mixed_tag_branch(
+        ctx,
+        tag_reg,
+        elephc_memoir::ValueTag::BOOL,
+        &bool_arm,
+    );
     // A tag outside the table never reaches the unbox helper (tag 7 is a nested box it peels),
     // so this fall-through is a defensive refusal rather than a live path.
     refuse(ctx, "mixed");
@@ -268,7 +278,12 @@ fn emit_guard_for_actions(
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     let tag_reg = abi::int_result_reg(ctx.emitter);
     for ((tag, _), label) in RUNTIME_TAGS.iter().zip(arm_labels.iter()) {
-        super::super::enums::emit_mixed_tag_branch(ctx, tag_reg, i64::from(*tag), label);
+        super::super::enums::emit_mixed_tag_branch(
+            ctx,
+            tag_reg,
+            elephc_memoir::ValueTag::new(*tag),
+            label,
+        );
     }
     abi::emit_jump(ctx.emitter, &unknown_label);
 

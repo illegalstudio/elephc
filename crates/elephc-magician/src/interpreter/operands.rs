@@ -178,11 +178,18 @@ pub(in crate::interpreter) fn with_eval_call_arguments_with_modes<V: RuntimeValu
     let (arguments, receiver_owners) = eval_owned_call_arg_values(args, modes, context, scope, values)?;
     let (borrowed_arguments, argument_owners) = own_evaluated_call_arguments(arguments,
         |argument, index| modes.by_reference(argument.name.as_deref(), index));
-    let receiver_owners = receiver_owners.into_iter().map(RuntimeOwnerSlot::new).collect::<Vec<_>>();
     with_runtime_owners(&(&argument_owners, &receiver_owners), || {
         let result = consume(borrowed_arguments, context, scope, values);
         let result = finish_eval_argument_owners(result, &argument_owners, context, values);
-        finish_synthesized_method_arguments(result, receiver_owners.iter().map(RuntimeOwnerSlot::take), context, values)
+        let result = result.and_then(|value| promote_borrowed_result(value, values));
+        super::scope_cells::finish_eval_owner_batch(
+            &receiver_owners,
+            result,
+            elephc_memoir::runtime_owners::ReleaseOrder::Reverse,
+            elephc_memoir::runtime_owners::CleanupErrorPolicy::First,
+            context,
+            values,
+        )
     })
 }
 

@@ -67,12 +67,17 @@ pub(super) fn emit_mixed_non_object_method_fatal(
         ));
     }
     for (tag, _, label) in &arms {
-        super::enums::emit_mixed_tag_branch(ctx, tag_reg, i64::from(*tag), label);
+        super::enums::emit_mixed_tag_branch(
+            ctx,
+            tag_reg,
+            elephc_memoir::ValueTag::new(*tag),
+            label,
+        );
     }
     super::enums::emit_mixed_tag_branch(
         ctx,
         tag_reg,
-        i64::from(super::objects::BOOL_TAG),
+        elephc_memoir::ValueTag::BOOL,
         &bool_arm,
     );
     // A tag outside the table is not produced by the unbox helper. Name it as null.

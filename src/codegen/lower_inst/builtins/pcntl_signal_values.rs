@@ -230,12 +230,12 @@ fn finish_normalized_signal_array(ctx: &mut FunctionContext<'_>) {
         Arch::AArch64 => {
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", NORMALIZE_DEST_OFFSET);
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", NORMALIZE_INDEX_OFFSET);
-            ctx.emitter.instruction("str x9, [x0]");                            // publish the normalized logical length
+            elephc_memoir::values::packed_slots::emit_publish_length(ctx.emitter, "x0", "x9");
         }
         Arch::X86_64 => {
             abi::emit_load_temporary_stack_slot(ctx.emitter, "rax", NORMALIZE_DEST_OFFSET);
             abi::emit_load_temporary_stack_slot(ctx.emitter, "r9", NORMALIZE_INDEX_OFFSET);
-            ctx.emitter.instruction("mov QWORD PTR [rax], r9");                 // publish the normalized logical length
+            elephc_memoir::values::packed_slots::emit_publish_length(ctx.emitter, "rax", "r9");
         }
     }
     abi::emit_release_temporary_stack(ctx.emitter, NORMALIZE_FRAME_BYTES);

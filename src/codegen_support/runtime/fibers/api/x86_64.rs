@@ -39,11 +39,9 @@ pub(super) fn emit_throw_state_error_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_allocate_object(emitter);
     abi::emit_load_symbol_to_reg(emitter, "r10", "_fiber_error_class_id", 0);   // r10 = runtime class id of FiberError
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "r10", "rax");
-    emitter.instruction("mov QWORD PTR [rax + 8], r12");                        // message property low half = bytes pointer
-    emitter.instruction("mov QWORD PTR [rax + 16], r13");                       // message property high half = byte length
-    emitter.instruction("mov QWORD PTR [rax + 24], 0");                         // exception code defaults to zero
-    emitter.instruction("mov QWORD PTR [rax + 40], 0");                         // previous exception defaults to null
-    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "rax");
+    elephc_memoir::values::throwable_storage::emit_store_message_pair(
+        emitter, "rax", "r12", "r13",
+    );
     abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);             // _exc_value = the freshly built FiberError
     emitter.instruction("call __rt_throw_current");                             // unwind into the active try/catch chain (no return)
     emitter.instruction("ud2");                                                 // defensive trap: __rt_throw_current must not return here

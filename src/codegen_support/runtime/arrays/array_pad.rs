@@ -259,7 +259,7 @@ fn emit_array_pad_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_array_pad_finish_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // reload the padded indexed-array pointer before publishing its final logical length
     emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // reload the final target padded length before storing it into the array header
-    emitter.instruction("mov QWORD PTR [rax], r11");                            // store the final target padded length as the logical length of the padded indexed array
+    elephc_memoir::values::packed_slots::emit_publish_length(emitter, "rax", "r11");
     emitter.instruction("add rsp, 48");                                         // release the scalar pad spill slots before returning to the caller
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer after the scalar pad helper completes
     emitter.instruction("ret");                                                 // return the padded indexed-array pointer in rax

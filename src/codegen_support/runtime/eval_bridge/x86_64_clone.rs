@@ -24,7 +24,7 @@ pub(super) fn emit_x86_64_object_clone_shallow_wrapper(emitter: &mut Emitter, na
     emitter.instruction("sub rsp, 64");                                         // reserve source, clone, descriptor, counters, and payload slots
     emitter.instruction("test rdi, rdi");                                       // null handles cannot be cloned as objects
     emitter.instruction("jz __rt_object_clone_shallow_boxed_null_x86");         // branch to the null sentinel for null handles
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the boxed Mixed runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
     emitter.instruction("cmp r10, 6");                                          // tag 6 = object
     emitter.instruction("jne __rt_object_clone_shallow_boxed_null_x86");        // non-object values cannot be cloned by this bridge
     emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // load the object payload pointer
@@ -106,7 +106,7 @@ pub(super) fn emit_x86_64_object_clone_shallow_wrapper(emitter: &mut Emitter, na
         emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                   // register the completed clone before exposing its owning box
         abi::emit_call_label(emitter, "__rt_reference_sources_bind_object");
     }
-    owned_payload::emit_owned_pointer_from_slot(emitter, ValueTag::new(6), "QWORD PTR [rbp - 16]");
+    owned_payload::emit_owned_pointer_from_slot(emitter, ValueTag::OBJECT, "QWORD PTR [rbp - 16]");
     emitter.instruction("jmp __rt_object_clone_shallow_boxed_done_x86");        // skip the null sentinel after a successful clone
 
     emitter.label("__rt_object_clone_shallow_boxed_null_x86");

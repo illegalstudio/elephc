@@ -23,7 +23,7 @@ pub(super) fn emit_aarch64_object_clone_shallow_wrapper(emitter: &mut Emitter, n
     emitter.instruction("stp x29, x30, [sp, #64]");                             // save frame pointer and return address across clone helper calls
     emitter.instruction("add x29, sp, #64");                                    // establish a stable clone wrapper frame pointer
     emitter.instruction("cbz x0, __rt_object_clone_shallow_boxed_null");        // null handles cannot be cloned as objects
-    emitter.instruction("ldr x9, [x0]");                                        // load the boxed Mixed runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
     emitter.instruction("cmp x9, #6");                                          // tag 6 = object
     emitter.instruction("b.ne __rt_object_clone_shallow_boxed_null");           // non-object values cannot be cloned by this bridge
     emitter.instruction("ldr x9, [x0, #8]");                                    // load the object payload pointer
@@ -105,7 +105,7 @@ pub(super) fn emit_aarch64_object_clone_shallow_wrapper(emitter: &mut Emitter, n
         emitter.instruction("ldr x0, [sp, #8]");                                // register the completed clone before a PHP-visible box owns it
         abi::emit_call_label(emitter, "__rt_reference_sources_bind_object");
     }
-    owned_payload::emit_owned_pointer_from_slot_with_scratch(emitter, ValueTag::new(6), "[sp, #8]", ["x9", "x9"]);
+    owned_payload::emit_owned_pointer_from_slot_with_scratch(emitter, ValueTag::OBJECT, "[sp, #8]", ["x9", "x9"]);
     emitter.instruction("b __rt_object_clone_shallow_boxed_done");              // skip the null sentinel after a successful clone
 
     emitter.label("__rt_object_clone_shallow_boxed_null");

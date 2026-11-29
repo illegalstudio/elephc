@@ -13,6 +13,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::values::packed_slots;
 
 /// Emits runtime helper for PHP `implode()` with integer array elements.
 /// Dispatches to x86_64 variant; ARM64 uses the main implementation below.
@@ -41,7 +42,7 @@ pub fn emit_implode_int(emitter: &mut Emitter) {
     emitter.instruction("mov x23, x1");                                         // keep the glue pointer in a callee-saved register
     emitter.instruction("mov x24, x2");                                         // keep the glue length in a callee-saved register
     elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x20", "x3");
-    emitter.instruction("ldr x21, [x3]");                                       // load the packed element count once
+    packed_slots::emit_load_length(emitter, "x21", "x3");
     emitter.instruction("mov x22, xzr");                                        // start at the first element
     elephc_memoir::strings::implode_buffer::emit_open_integer_aarch64(emitter);
 

@@ -23,8 +23,8 @@ use super::super::predicates;
 use super::strings::load_as_int;
 use super::{ensure_arg_count_between, expect_operand, store_if_result};
 
-const MIXED_TAG_INT: i64 = 0;
-const MIXED_TAG_BOOL: i64 = 3;
+const MIXED_TAG_INT: i64 = elephc_memoir::ValueTag::INT.raw() as i64;
+const MIXED_TAG_BOOL: i64 = elephc_memoir::ValueTag::BOOL.raw() as i64;
 const SIGALRM: i64 = 14;
 
 /// Lowers `pcntl_signal()` and transfers one descriptor retain to the handler table on success.

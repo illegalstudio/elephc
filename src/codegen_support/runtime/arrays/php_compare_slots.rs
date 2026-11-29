@@ -53,23 +53,23 @@ fn emit_mixed_sort_scalar_guard(emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
             // -- scan every boxed Mixed slot before the sorter can mutate the array --
-            emitter.instruction("ldr x9, [x0]");                                // load the indexed-array element count
+            packed_slots::emit_load_length(emitter, "x9", "x0");
             emitter.instruction("mov x10, #0");                                 // start at the first Mixed slot
             packed_slots::emit_packed_payload_aarch64(emitter, "x11", "x0");
             emitter.label("__rt_mixed_sort_scalar_scan");
             emitter.instruction("cmp x10, x9");                                 // have all live Mixed slots been validated?
             emitter.instruction("b.hs __rt_mixed_sort_scalar_done");            // return once every runtime tag is supported
             emitter.instruction("ldr x12, [x11, x10, lsl #3]");                 // load the boxed Mixed cell pointer for this slot
-            emitter.instruction("ldr x12, [x12]");                              // read the cell's runtime value tag
-            emitter.instruction("cmp x12, #3");                                 // are int, string, float, or bool semantics sufficient?
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, "x12", "x12");
+            elephc_memoir::emit_compare_value_tag(emitter, "x12", elephc_memoir::ValueTag::BOOL);
             emitter.instruction("b.ls __rt_mixed_sort_scalar_next");            // accept runtime scalar tags 0 through 3
-            emitter.instruction("cmp x12, #8");                                 // is this value PHP null?
+            elephc_memoir::emit_compare_value_tag(emitter, "x12", elephc_memoir::ValueTag::NULL);
             emitter.instruction("b.eq __rt_mixed_sort_scalar_next");            // null is a supported scalar comparison operand
-            emitter.instruction("cmp x12, #6");                                 // is this value an object?
+            elephc_memoir::emit_compare_value_tag(emitter, "x12", elephc_memoir::ValueTag::OBJECT);
             emitter.instruction("b.ne __rt_mixed_sort_non_scalar");             // reject containers, resources, and callables
             // -- objects sort only through a reviewed internal comparison adapter --
             emitter.instruction("ldr x12, [x11, x10, lsl #3]");                 // reload this slot's boxed Mixed cell
-            emitter.instruction("ldr x12, [x12, #8]");                          // load the object pointer from the cell payload
+            elephc_memoir::layout::emit_load_mixed_low(emitter, "x12", "x12");
             elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x12", "x12");
             abi::emit_symbol_address(emitter, "x13", "_class_compare_ptrs");    // resolve the per-class comparison adapter table
             emitter.instruction("ldr x13, [x13, x12, lsl #3]");                 // read this class's comparison adapter
@@ -96,23 +96,23 @@ fn emit_mixed_sort_scalar_guard(emitter: &mut Emitter) {
             // -- scan every boxed Mixed slot before the sorter can mutate the array --
             emitter.instruction("sub rsp, 8");                                  // align the stack for the fatal path's output-buffer flush
             emitter.instruction("mov rax, rdi");                                // preserve the array pointer as the helper result
-            emitter.instruction("mov rcx, QWORD PTR [rax]");                    // load the indexed-array element count
+            packed_slots::emit_load_length(emitter, "rcx", "rax");
             emitter.instruction("xor edx, edx");                                // start at the first Mixed slot
             packed_slots::emit_packed_payload_x86_64(emitter, "r8", "rax");
             emitter.label("__rt_mixed_sort_scalar_scan_x86");
             emitter.instruction("cmp rdx, rcx");                                // have all live Mixed slots been validated?
             emitter.instruction("jae __rt_mixed_sort_scalar_done_x86");         // return once every runtime tag is supported
             emitter.instruction("mov r9, QWORD PTR [r8 + rdx * 8]");            // load the boxed Mixed cell pointer for this slot
-            emitter.instruction("mov r9, QWORD PTR [r9]");                      // read the cell's runtime value tag
-            emitter.instruction("cmp r9, 3");                                   // are int, string, float, or bool semantics sufficient?
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, "r9", "r9");
+            elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::BOOL);
             emitter.instruction("jbe __rt_mixed_sort_scalar_next_x86");         // accept runtime scalar tags 0 through 3
-            emitter.instruction("cmp r9, 8");                                   // is this value PHP null?
+            elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::NULL);
             emitter.instruction("je __rt_mixed_sort_scalar_next_x86");          // null is a supported scalar comparison operand
-            emitter.instruction("cmp r9, 6");                                   // is this value an object?
+            elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::OBJECT);
             emitter.instruction("jne __rt_mixed_sort_non_scalar_x86");          // reject containers, resources, and callables
             // -- objects sort only through a reviewed internal comparison adapter --
             emitter.instruction("mov r9, QWORD PTR [r8 + rdx * 8]");            // reload this slot's boxed Mixed cell
-            emitter.instruction("mov r9, QWORD PTR [r9 + 8]");                  // load the object pointer from the cell payload
+            elephc_memoir::layout::emit_load_mixed_low(emitter, "r9", "r9");
             elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "r9");
             abi::emit_symbol_address(emitter, "r10", "_class_compare_ptrs");    // resolve the per-class comparison adapter table
             emitter.instruction("cmp QWORD PTR [r10 + r9 * 8], 0");             // does this class declare a comparison adapter?
@@ -235,28 +235,28 @@ pub fn emit_hash_sort_require_scalars(emitter: &mut Emitter) {
             emitter.instruction("b.ne __rt_hash_sort_scalar_next");             // skip empty and tombstone slots
             emitter.instruction("mov x16, #0");                                 // inline payloads have no boxed Mixed pointer
             hash_layout::emit_load_entry_field(emitter, "x15", "x13", EntryField::ValueTag);
-            emitter.instruction("cmp x15, #11");                                // does this entry belong to a PHP reference set?
+            elephc_memoir::emit_compare_value_tag(emitter, "x15", elephc_memoir::ValueTag::REFERENCE_CELL);
             emitter.instruction("b.eq __rt_hash_sort_scalar_reference");        // the managed cell owns the comparable value
-            emitter.instruction("cmp x15, #7");                                 // does this entry hold a boxed Mixed cell?
+            elephc_memoir::emit_compare_value_tag(emitter, "x15", elephc_memoir::ValueTag::MIXED);
             emitter.instruction("b.eq __rt_hash_sort_scalar_boxed");            // the box carries the comparable tag
             emitter.instruction("b __rt_hash_sort_scalar_classify");            // inline scalar and object payloads are ready
             emitter.label("__rt_hash_sort_scalar_reference");
             hash_layout::emit_load_entry_field(emitter, "x16", "x13", EntryField::ValueLow);
-            emitter.instruction("ldr x16, [x16]");                              // read the boxed Mixed value the cell owns
-            emitter.instruction("ldr x15, [x16]");                              // read the comparable runtime tag
+            elephc_memoir::reference_cells::emit_load_low(emitter, "x16", "x16");
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, "x15", "x16");
             emitter.instruction("b __rt_hash_sort_scalar_classify");            // classify the dereferenced value
             emitter.label("__rt_hash_sort_scalar_boxed");
             hash_layout::emit_load_entry_field(emitter, "x16", "x13", EntryField::ValueLow);
-            emitter.instruction("ldr x15, [x16]");                              // read the comparison tag from the cell
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, "x15", "x16");
             emitter.label("__rt_hash_sort_scalar_classify");
-            emitter.instruction("cmp x15, #3");                                 // are int, string, float, or bool semantics sufficient?
+            elephc_memoir::emit_compare_value_tag(emitter, "x15", elephc_memoir::ValueTag::BOOL);
             emitter.instruction("b.ls __rt_hash_sort_scalar_next");             // accept runtime scalar tags 0 through 3
-            emitter.instruction("cmp x15, #8");                                 // is this value PHP null?
+            elephc_memoir::emit_compare_value_tag(emitter, "x15", elephc_memoir::ValueTag::NULL);
             emitter.instruction("b.eq __rt_hash_sort_scalar_next");             // null is a supported scalar comparison operand
-            emitter.instruction("cmp x15, #6");                                 // is this value an object?
+            elephc_memoir::emit_compare_value_tag(emitter, "x15", elephc_memoir::ValueTag::OBJECT);
             emitter.instruction("b.ne __rt_hash_sort_scalar_non_scalar");       // reject containers, resources, and callables
             emitter.instruction("cbz x16, __rt_hash_sort_scalar_inline_object"); // an inline object pointer lives in the entry
-            emitter.instruction("ldr x14, [x16, #8]");                          // load the object pointer from the box payload
+            elephc_memoir::layout::emit_load_mixed_low(emitter, "x14", "x16");
             emitter.instruction("b __rt_hash_sort_scalar_object_class");        // resolve the object's comparison adapter
             emitter.label("__rt_hash_sort_scalar_inline_object");
             hash_layout::emit_load_entry_field(emitter, "x14", "x13", EntryField::ValueLow);
@@ -291,29 +291,29 @@ pub fn emit_hash_sort_require_scalars(emitter: &mut Emitter) {
             emitter.instruction("jne __rt_hash_sort_scalar_next_x86");          // skip empty and tombstone slots
             emitter.instruction("xor edx, edx");                                // inline payloads have no boxed Mixed pointer
             hash_layout::emit_load_entry_field(emitter, "r11", "r10", EntryField::ValueTag);
-            emitter.instruction("cmp r11, 11");                                 // does this entry belong to a PHP reference set?
+            elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::REFERENCE_CELL);
             emitter.instruction("je __rt_hash_sort_scalar_reference_x86");      // the managed cell owns the comparable value
-            emitter.instruction("cmp r11, 7");                                  // does this entry hold a boxed Mixed cell?
+            elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::MIXED);
             emitter.instruction("je __rt_hash_sort_scalar_boxed_x86");          // the box carries the comparable tag
             emitter.instruction("jmp __rt_hash_sort_scalar_classify_x86");      // inline scalar and object payloads are ready
             emitter.label("__rt_hash_sort_scalar_reference_x86");
             hash_layout::emit_load_entry_field(emitter, "rdx", "r10", EntryField::ValueLow);
-            emitter.instruction("mov rdx, QWORD PTR [rdx]");                    // read the boxed Mixed value the cell owns
-            emitter.instruction("mov r11, QWORD PTR [rdx]");                    // read the comparable runtime tag
+            elephc_memoir::reference_cells::emit_load_low(emitter, "rdx", "rdx");
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "rdx");
             emitter.instruction("jmp __rt_hash_sort_scalar_classify_x86");      // classify the dereferenced value
             emitter.label("__rt_hash_sort_scalar_boxed_x86");
             hash_layout::emit_load_entry_field(emitter, "rdx", "r10", EntryField::ValueLow);
-            emitter.instruction("mov r11, QWORD PTR [rdx]");                    // read the comparison tag from the cell
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "rdx");
             emitter.label("__rt_hash_sort_scalar_classify_x86");
-            emitter.instruction("cmp r11, 3");                                  // are int, string, float, or bool semantics sufficient?
+            elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::BOOL);
             emitter.instruction("jbe __rt_hash_sort_scalar_next_x86");          // accept runtime scalar tags 0 through 3
-            emitter.instruction("cmp r11, 8");                                  // is this value PHP null?
+            elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::NULL);
             emitter.instruction("je __rt_hash_sort_scalar_next_x86");           // null is a supported scalar comparison operand
-            emitter.instruction("cmp r11, 6");                                  // is this value an object?
+            elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::OBJECT);
             emitter.instruction("jne __rt_hash_sort_scalar_non_scalar_x86");    // reject containers, resources, and callables
             emitter.instruction("test rdx, rdx");                               // does a box carry this object value?
             emitter.instruction("jz __rt_hash_sort_scalar_inline_object_x86");  // an inline object pointer lives in the entry
-            emitter.instruction("mov rax, QWORD PTR [rdx + 8]");                // load the object pointer from the box payload
+            elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "rdx");
             emitter.instruction("jmp __rt_hash_sort_scalar_object_class_x86");  // resolve the object's comparison adapter
             emitter.label("__rt_hash_sort_scalar_inline_object_x86");
             hash_layout::emit_load_entry_field(emitter, "rax", "r10", EntryField::ValueLow);

@@ -196,29 +196,47 @@ fn emit_peel_nested_mixed_operands(emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.label("__rt_male_peel_left");
-            emitter.instruction("ldr x9, [x0]");                                // inspect the left operand cell tag
-            emitter.instruction("cmp x9, #7");                                  // does the left cell wrap another Mixed cell?
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+            elephc_memoir::emit_compare_value_tag(
+                emitter,
+                "x9",
+                elephc_memoir::ValueTag::MIXED,
+            );
             emitter.instruction("b.ne __rt_male_peel_right");                   // a concrete left cell is ready for the walk
-            emitter.instruction("ldr x0, [x0, #8]");                            // follow the wrapped left cell pointer
+            elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
             emitter.instruction("b __rt_male_peel_left");                       // keep peeling nested left wrappers
             emitter.label("__rt_male_peel_right");
-            emitter.instruction("ldr x9, [x1]");                                // inspect the right operand cell tag
-            emitter.instruction("cmp x9, #7");                                  // does the right cell wrap another Mixed cell?
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x1");
+            elephc_memoir::emit_compare_value_tag(
+                emitter,
+                "x9",
+                elephc_memoir::ValueTag::MIXED,
+            );
             emitter.instruction("b.ne __rt_male_peeled");                       // a concrete right cell is ready for the walk
-            emitter.instruction("ldr x1, [x1, #8]");                            // follow the wrapped right cell pointer
+            elephc_memoir::layout::emit_load_mixed_low(emitter, "x1", "x1");
             emitter.instruction("b __rt_male_peel_right");                      // keep peeling nested right wrappers
             emitter.label("__rt_male_peeled");
         }
         Arch::X86_64 => {
             emitter.label("__rt_male_peel_left");
-            emitter.instruction("cmp QWORD PTR [rdi], 7");                      // does the left cell wrap another Mixed cell?
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
+            elephc_memoir::emit_compare_value_tag(
+                emitter,
+                "r10",
+                elephc_memoir::ValueTag::MIXED,
+            );
             emitter.instruction("jne __rt_male_peel_right");                    // a concrete left cell is ready for the walk
-            emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                // follow the wrapped left cell pointer
+            elephc_memoir::layout::emit_load_mixed_low(emitter, "rdi", "rdi");
             emitter.instruction("jmp __rt_male_peel_left");                     // keep peeling nested left wrappers
             emitter.label("__rt_male_peel_right");
-            emitter.instruction("cmp QWORD PTR [rsi], 7");                      // does the right cell wrap another Mixed cell?
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rsi");
+            elephc_memoir::emit_compare_value_tag(
+                emitter,
+                "r10",
+                elephc_memoir::ValueTag::MIXED,
+            );
             emitter.instruction("jne __rt_male_peeled");                        // a concrete right cell is ready for the walk
-            emitter.instruction("mov rsi, QWORD PTR [rsi + 8]");                // follow the wrapped right cell pointer
+            elephc_memoir::layout::emit_load_mixed_low(emitter, "rsi", "rsi");
             emitter.instruction("jmp __rt_male_peel_right");                    // keep peeling nested right wrappers
             emitter.label("__rt_male_peeled");
         }

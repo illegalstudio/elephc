@@ -185,7 +185,7 @@ fn emit_json_encode_stdclass_aarch64(emitter: &mut Emitter) {
     emitter.label_global("__rt_json_encode_stdclass");
 
     // x0 = hash pointer. The hash count lives at offset 0 in the header.
-    emitter.instruction("ldr x9, [x0]");                                        // x9 = entry count
+    elephc_memoir::values::container_header::emit_load_count(emitter, "x9", "x0");
     emitter.instruction("cbz x9, __rt_json_encode_stdclass_empty");             // empty hash → emit "{}" directly
     emitter.instruction("b __rt_json_encode_assoc");                            // non-empty stdClass → defer to the assoc encoder, which emits {"k":v,...}
 
@@ -382,12 +382,12 @@ fn emit_mixed_property_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_deref");                                 // resolve the current object behind a persistent reference
     emitter.instruction("str x0, [sp, #0]");                                    // retain the concrete receiver for property lookup
     emitter.instruction("cbz x0, __rt_mixed_property_get_null");                // null Mixed → null result
-    emitter.instruction("ldr x9, [x0]");                                        // load tag from mixed[0]
-    emitter.instruction("cmp x9, #6");                                          // tag = 6 (object)?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT);
     emitter.instruction("b.ne __rt_mixed_property_get_null");                   // non-object payload → null result
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load obj pointer from mixed[8]
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emit_branch_if_null_container(emitter, "x9", "x10", "__rt_mixed_property_get_null");
-    emitter.instruction("ldr x10, [x9]");                                       // load class_id from obj[0]
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x10", "x9");
     abi::emit_symbol_address(emitter, "x11", "_stdclass_class_id");
     emitter.instruction("ldr x11, [x11]");                                      // load the compile-time stdClass class_id sentinel
     emitter.instruction("cmp x10, x11");                                        // is the receiver a stdClass instance?
@@ -402,7 +402,7 @@ fn emit_mixed_property_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return Mixed* in x0
 
     emitter.label("__rt_mixed_property_get_null");
-    emitter.instruction("mov x0, #8");                                          // tag = 8 (null)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);
     emitter.instruction("mov x1, #0");                                          // value_lo = 0
     emitter.instruction("mov x2, #0");                                          // value_hi = 0
     emitter.instruction("bl __rt_mixed_from_value");                            // box null into a fresh Mixed cell
@@ -434,12 +434,12 @@ fn emit_mixed_property_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_deref");                                 // resolve the current object behind a persistent reference
     emitter.instruction("str x0, [sp, #0]");                                    // retain the concrete receiver for property lookup
     emitter.instruction("cbz x0, __rt_mixed_property_set_drop");                // null Mixed → drop the write
-    emitter.instruction("ldr x9, [x0]");                                        // load tag from mixed[0]
-    emitter.instruction("cmp x9, #6");                                          // tag = 6 (object)?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT);
     emitter.instruction("b.ne __rt_mixed_property_set_drop");                   // non-object payload → drop the write
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load obj pointer from mixed[8]
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emit_branch_if_null_container(emitter, "x9", "x10", "__rt_mixed_property_set_drop");
-    emitter.instruction("ldr x10, [x9]");                                       // load class_id from obj[0]
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x10", "x9");
     abi::emit_symbol_address(emitter, "x11", "_stdclass_class_id");
     emitter.instruction("ldr x11, [x11]");                                      // load the compile-time stdClass class_id sentinel
     emitter.instruction("cmp x10, x11");                                        // is the receiver a stdClass instance?
@@ -479,7 +479,7 @@ fn emit_json_encode_stdclass_x86_64(emitter: &mut Emitter) {
 
     // rax = hash pointer (string-result ABI on x86_64 in this codebase).
     // The hash count lives at offset 0 in the header.
-    emitter.instruction("mov r10, QWORD PTR [rax]");                            // r10 = entry count
+    elephc_memoir::values::container_header::emit_load_count(emitter, "r10", "rax");
     emitter.instruction("test r10, r10");                                       // empty hash?
     emitter.instruction("jne __rt_json_encode_assoc");                          // non-empty → defer to the assoc encoder
 
@@ -629,12 +629,12 @@ fn emit_mixed_property_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // retain the concrete receiver for later property access
     emitter.instruction("test rdi, rdi");                                       // null Mixed → null result
     emitter.instruction("je __rt_mixed_property_get_null");                     // branch on the current JSON object encoder condition
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load tag from mixed[0]
-    emitter.instruction("cmp r10, 6");                                          // tag = 6 (object)?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::OBJECT);
     emitter.instruction("jne __rt_mixed_property_get_null");                    // non-object payload → null result
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // load obj pointer from mixed[8]
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emit_branch_if_null_container(emitter, "r10", "r11", "__rt_mixed_property_get_null");
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // load class_id from obj[0]
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "r10");
     abi::emit_load_symbol_to_reg(emitter, "r9", "_stdclass_class_id", 0);       // load the stdClass class_id sentinel (r9: r12 is callee-saved)
     emitter.instruction("cmp r11, r9");                                         // is the receiver a stdClass instance?
     emitter.instruction("jne __rt_mixed_property_get_null");                    // unrelated class → null result
@@ -648,7 +648,7 @@ fn emit_mixed_property_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return Mixed* in rax
 
     emitter.label("__rt_mixed_property_get_null");
-    emitter.instruction("mov rax, 8");                                          // tag = 8 (null)
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);
     emitter.instruction("mov rdi, 0");                                          // value_lo = 0
     emitter.instruction("mov rsi, 0");                                          // value_hi = 0
     emitter.instruction("call __rt_mixed_from_value");                          // box null into a fresh Mixed cell
@@ -684,12 +684,12 @@ fn emit_mixed_property_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // retain the concrete receiver for later property access
     emitter.instruction("test rdi, rdi");                                       // null Mixed → drop write
     emitter.instruction("je __rt_mixed_property_set_drop");                     // null Mixed → drop the write
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load tag from mixed[0]
-    emitter.instruction("cmp r10, 6");                                          // tag = 6 (object)?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::OBJECT);
     emitter.instruction("jne __rt_mixed_property_set_drop");                    // non-object payload → drop the write
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // load obj pointer from mixed[8]
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emit_branch_if_null_container(emitter, "r10", "r11", "__rt_mixed_property_set_drop");
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // load class_id from obj[0]
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "r10");
     abi::emit_load_symbol_to_reg(emitter, "r9", "_stdclass_class_id", 0);       // load the stdClass class_id sentinel (r9: r12 is callee-saved)
     emitter.instruction("cmp r11, r9");                                         // is the receiver a stdClass instance?
     emitter.instruction("jne __rt_mixed_property_set_drop");                    // unrelated class → drop the write

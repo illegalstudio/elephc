@@ -53,11 +53,21 @@ pub(super) fn emit(emitter: &mut Emitter, eval: bool) {
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
     if arm(emitter) {
         emitter.instruction("mov x0, x1");                                      // pass the resolved native descriptor as the first invoker input
-        emitter.instruction("ldr x9, [x0, #56]");                               // load the uniform boxed-array invoker
+        elephc_memoir::callables::layout::emit_load_descriptor_field(
+            emitter,
+            "x9",
+            "x0",
+            elephc_memoir::callables::layout::DescriptorField::Invoker,
+        );
         load_arg(emitter, 1, 40);
         emitter.instruction("blr x9");                                          // execute the PHP callback inside the enclosing handler
     } else {
-        emitter.instruction("mov r10, QWORD PTR [rdi + 56]");                   // load the descriptor's uniform invoker address
+        elephc_memoir::callables::layout::emit_load_descriptor_field(
+            emitter,
+            "r10",
+            "rdi",
+            elephc_memoir::callables::layout::DescriptorField::Invoker,
+        );
         load_arg(emitter, 1, 40);
         emitter.instruction("call r10");                                        // call with descriptor and owned boxed argument container
     }

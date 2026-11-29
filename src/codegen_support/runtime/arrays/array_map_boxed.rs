@@ -181,7 +181,7 @@ fn read_aarch64_entry(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, "x9", LAYOUT);
     emitter.instruction("cmp x9, #4");                                          // choose packed indexing or live hash traversal
     emitter.instruction("b.ne __rt_array_map_boxed_hash");                      // a hash cursor names a bucket instead of a dense slot
-    emitter.instruction("ldr x9, [x11]");                                       // packed length bounds every read
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x11");
     emitter.instruction("cmp x10, x9");                                         // stop before reading the last slot's successor
     emitter.instruction("b.hs __rt_array_map_boxed_cleanup");                   // return after finishing all packed entries
     abi::store_at_offset(emitter, "x10", KEY_LO);
@@ -219,7 +219,8 @@ fn read_x86_64_entry(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, "rax", LAYOUT);
     emitter.instruction("cmp rax, 4");                                          // select packed or associative traversal
     emitter.instruction("jne __rt_array_map_boxed_hash");                       // hash cursors identify buckets
-    emitter.instruction("cmp r10, QWORD PTR [r11]");                            // bound packed reads by the saved payload's length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r9", "r11");
+    emitter.instruction("cmp r10, r9");                                         // bound packed reads by the saved payload's length
     emitter.instruction("jae __rt_array_map_boxed_cleanup");                    // finish after the last live packed slot
     abi::store_at_offset(emitter, "r10", KEY_LO);
     emitter.instruction("lea r9, [r10 + 1]");                                   // advance before callback invocation

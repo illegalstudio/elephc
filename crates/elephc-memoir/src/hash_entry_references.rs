@@ -11,10 +11,10 @@
 use crate::{Arch, AssemblyEmitter, TargetAbi, ValueTag};
 
 /// Runtime value tag marking a payload word that owns a managed reference cell.
-pub const REFERENCE_CELL_VALUE_TAG: ValueTag = ValueTag::new(11);
+pub const REFERENCE_CELL_VALUE_TAG: ValueTag = ValueTag::REFERENCE_CELL;
 
 /// Payload descriptor selecting the boxed Mixed value owned by an entry reference cell.
-const REFERENCE_CELL_PAYLOAD_TAG: ValueTag = ValueTag::new(7);
+const REFERENCE_CELL_PAYLOAD_TAG: ValueTag = ValueTag::MIXED;
 
 /// Emits entry promotion and borrowed reads in the compiler's existing helper order.
 pub fn emit<E: AssemblyEmitter + TargetAbi>(emitter: &mut E) {

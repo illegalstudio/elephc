@@ -38,29 +38,29 @@ pub fn emit_hash_may_have_cyclic_values(emitter: &mut Emitter) {
         emitter.instruction("cmp r13, 1");                                      // is this slot currently occupied by a live hash entry?
         emitter.instruction("jne __rt_hash_may_have_cyclic_values_next");       // skip empty and tombstone slots during the cycle-capability scan
         hash_layout::emit_load_entry_field(emitter, "r14", "r12", EntryField::ValueTag);
-        emitter.instruction("cmp r14, 4");                                      // does the entry hold an indexed array directly?
+        elephc_memoir::emit_compare_value_tag(emitter, "r14", elephc_memoir::ValueTag::INDEXED_ARRAY);
         emitter.instruction("je __rt_hash_may_have_cyclic_values_yes");         // indexed arrays can participate in reference cycles
-        emitter.instruction("cmp r14, 5");                                      // does the entry hold an associative array directly?
+        elephc_memoir::emit_compare_value_tag(emitter, "r14", elephc_memoir::ValueTag::ASSOC_ARRAY);
         emitter.instruction("je __rt_hash_may_have_cyclic_values_yes");         // associative arrays can participate in reference cycles
-        emitter.instruction("cmp r14, 6");                                      // does the entry hold an object directly?
+        elephc_memoir::emit_compare_value_tag(emitter, "r14", elephc_memoir::ValueTag::OBJECT);
         emitter.instruction("je __rt_hash_may_have_cyclic_values_yes");         // objects can participate in reference cycles
-        emitter.instruction("cmp r14, 7");                                      // does the entry hold a boxed mixed value?
+        elephc_memoir::emit_compare_value_tag(emitter, "r14", elephc_memoir::ValueTag::MIXED);
         emitter.instruction("jne __rt_hash_may_have_cyclic_values_next");       // scalars and strings cannot form cycles through this helper
         hash_layout::emit_load_entry_field(emitter, "r15", "r12", EntryField::ValueLow);
         emitter.instruction("test r15, r15");                                   // does the mixed entry actually carry a boxed payload?
         emitter.instruction("jz __rt_hash_may_have_cyclic_values_next");        // null mixed boxes behave like null scalars here
 
         emitter.label("__rt_hash_may_have_cyclic_values_mixed_loop");
-        emitter.instruction("mov r14, QWORD PTR [r15]");                        // load the current boxed mixed payload tag while unwrapping nested mixed cells
-        emitter.instruction("cmp r14, 4");                                      // does the boxed payload hold an indexed array?
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "r14", "r15");
+        elephc_memoir::emit_compare_value_tag(emitter, "r14", elephc_memoir::ValueTag::INDEXED_ARRAY);
         emitter.instruction("je __rt_hash_may_have_cyclic_values_yes");         // boxed arrays can participate in reference cycles
-        emitter.instruction("cmp r14, 5");                                      // does the boxed payload hold an associative array?
+        elephc_memoir::emit_compare_value_tag(emitter, "r14", elephc_memoir::ValueTag::ASSOC_ARRAY);
         emitter.instruction("je __rt_hash_may_have_cyclic_values_yes");         // boxed hashes can participate in reference cycles
-        emitter.instruction("cmp r14, 6");                                      // does the boxed payload hold an object?
+        elephc_memoir::emit_compare_value_tag(emitter, "r14", elephc_memoir::ValueTag::OBJECT);
         emitter.instruction("je __rt_hash_may_have_cyclic_values_yes");         // boxed objects can participate in reference cycles
-        emitter.instruction("cmp r14, 7");                                      // does the boxed payload wrap another mixed cell?
+        elephc_memoir::emit_compare_value_tag(emitter, "r14", elephc_memoir::ValueTag::MIXED);
         emitter.instruction("jne __rt_hash_may_have_cyclic_values_next");       // scalar and string payloads do not need cycle collection
-        emitter.instruction("mov r15, QWORD PTR [r15 + 8]");                    // follow the nested mixed pointer stored in value_lo
+        elephc_memoir::layout::emit_load_mixed_low(emitter, "r15", "r15");
         emitter.instruction("test r15, r15");                                   // did the nested mixed chain terminate with a null payload?
         emitter.instruction("jz __rt_hash_may_have_cyclic_values_next");        // yes — terminate the nested mixed scan safely
         emitter.instruction("jmp __rt_hash_may_have_cyclic_values_mixed_loop"); // continue unboxing nested mixed wrappers until a real payload appears
@@ -110,29 +110,29 @@ pub fn emit_hash_may_have_cyclic_values(emitter: &mut Emitter) {
 
     // -- direct array/hash/object payloads can obviously participate in cycles --
     hash_layout::emit_load_entry_field(emitter, "x14", "x12", EntryField::ValueTag);
-    emitter.instruction("cmp x14, #4");                                         // is the entry an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x14", elephc_memoir::ValueTag::INDEXED_ARRAY);
     emitter.instruction("b.eq __rt_hash_may_have_cyclic_values_yes");           // arrays can participate in reference cycles
-    emitter.instruction("cmp x14, #5");                                         // is the entry an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x14", elephc_memoir::ValueTag::ASSOC_ARRAY);
     emitter.instruction("b.eq __rt_hash_may_have_cyclic_values_yes");           // hashes can participate in reference cycles
-    emitter.instruction("cmp x14, #6");                                         // is the entry an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x14", elephc_memoir::ValueTag::OBJECT);
     emitter.instruction("b.eq __rt_hash_may_have_cyclic_values_yes");           // objects can participate in reference cycles
-    emitter.instruction("cmp x14, #7");                                         // is the entry a boxed mixed value?
+    elephc_memoir::emit_compare_value_tag(emitter, "x14", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("b.ne __rt_hash_may_have_cyclic_values_next");          // plain scalars and strings cannot form cycles
 
     // -- mixed payloads only need GC if their nested payload graph can cycle --
     hash_layout::emit_load_entry_field(emitter, "x15", "x12", EntryField::ValueLow);
     emitter.instruction("cbz x15, __rt_hash_may_have_cyclic_values_next");      // null mixed boxes behave like null scalars
     emitter.label("__rt_hash_may_have_cyclic_values_mixed_loop");
-    emitter.instruction("ldr x14, [x15]");                                      // load the boxed mixed payload tag
-    emitter.instruction("cmp x14, #4");                                         // does the mixed payload hold an indexed array?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x14", "x15");
+    elephc_memoir::emit_compare_value_tag(emitter, "x14", elephc_memoir::ValueTag::INDEXED_ARRAY);
     emitter.instruction("b.eq __rt_hash_may_have_cyclic_values_yes");           // boxed arrays can participate in reference cycles
-    emitter.instruction("cmp x14, #5");                                         // does the mixed payload hold an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x14", elephc_memoir::ValueTag::ASSOC_ARRAY);
     emitter.instruction("b.eq __rt_hash_may_have_cyclic_values_yes");           // boxed hashes can participate in reference cycles
-    emitter.instruction("cmp x14, #6");                                         // does the mixed payload hold an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x14", elephc_memoir::ValueTag::OBJECT);
     emitter.instruction("b.eq __rt_hash_may_have_cyclic_values_yes");           // boxed objects can participate in reference cycles
-    emitter.instruction("cmp x14, #7");                                         // does the mixed payload wrap another mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x14", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("b.ne __rt_hash_may_have_cyclic_values_next");          // scalar and string payloads do not need cycle collection
-    emitter.instruction("ldr x15, [x15, #8]");                                  // follow the nested mixed pointer stored in value_lo
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x15", "x15");
     emitter.instruction("cbz x15, __rt_hash_may_have_cyclic_values_next");      // null nested boxes terminate the scan safely
     emitter.instruction("b __rt_hash_may_have_cyclic_values_mixed_loop");       // continue unboxing nested mixed wrappers
 

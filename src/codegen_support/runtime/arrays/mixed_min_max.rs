@@ -69,12 +69,12 @@ fn emit_mixed_min_max_select_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [x0]");                                        // load the first operand cell
     emitter.instruction("str x0, [sp, #40]");                                   // the first operand is the initial result
     emitter.instruction("cbz x0, __rt_mmx_slow_first");                         // a null cell unboxes to PHP null through the shared helper
-    emitter.instruction("ldr x9, [x0]");                                        // load the operand's runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
     emitter.instruction("cbz x9, __rt_mmx_fast_first");                         // an integer cell needs no peeling
     emitter.instruction("cmp x9, #2");                                          // is the operand a float cell?
     emitter.instruction("b.ne __rt_mmx_slow_first");                            // every other tag goes through the unboxing helper
     emitter.label("__rt_mmx_fast_first");
-    emitter.instruction("ldr x1, [x0, #8]");                                    // load the numeric payload word
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x1", "x0");
     emitter.instruction("mov x2, #0");                                          // numbers carry no high payload word
     emitter.instruction("mov x0, x9");                                          // return the numeric tag
     emitter.instruction("b __rt_mmx_peeled_first");                             // skip the unboxing helper
@@ -106,12 +106,12 @@ fn emit_mixed_min_max_select_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [x10, x9, lsl #3]");                           // load the candidate cell
     emitter.instruction("str x0, [sp, #72]");                                   // save the candidate cell
     emitter.instruction("cbz x0, __rt_mmx_slow_next");                          // a null cell unboxes to PHP null through the shared helper
-    emitter.instruction("ldr x9, [x0]");                                        // load the operand's runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
     emitter.instruction("cbz x9, __rt_mmx_fast_next");                          // an integer cell needs no peeling
     emitter.instruction("cmp x9, #2");                                          // is the operand a float cell?
     emitter.instruction("b.ne __rt_mmx_slow_next");                             // every other tag goes through the unboxing helper
     emitter.label("__rt_mmx_fast_next");
-    emitter.instruction("ldr x1, [x0, #8]");                                    // load the numeric payload word
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x1", "x0");
     emitter.instruction("mov x2, #0");                                          // numbers carry no high payload word
     emitter.instruction("mov x0, x9");                                          // return the numeric tag
     emitter.instruction("b __rt_mmx_peeled_next");                              // skip the unboxing helper
@@ -280,13 +280,13 @@ fn emit_mixed_min_max_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // the first operand is the initial result
     emitter.instruction("test rax, rax");                                       // a null cell unboxes to PHP null through the shared helper
     emitter.instruction("jz __rt_mmx_slow_first_x86");                          // take the unboxing helper for a null cell
-    emitter.instruction("mov rcx, QWORD PTR [rax]");                            // load the operand's runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "rcx", "rax");
     emitter.instruction("test rcx, rcx");                                       // is the operand an integer cell?
     emitter.instruction("jz __rt_mmx_fast_first_x86");                          // an integer cell needs no peeling
     emitter.instruction("cmp rcx, 2");                                          // is the operand a float cell?
     emitter.instruction("jne __rt_mmx_slow_first_x86");                         // every other tag goes through the unboxing helper
     emitter.label("__rt_mmx_fast_first_x86");
-    emitter.instruction("mov rdi, QWORD PTR [rax + 8]");                        // load the numeric payload word
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rdi", "rax");
     emitter.instruction("xor edx, edx");                                        // numbers carry no high payload word
     emitter.instruction("mov rax, rcx");                                        // return the numeric tag
     emitter.instruction("jmp __rt_mmx_peeled_first_x86");                       // skip the unboxing helper
@@ -319,13 +319,13 @@ fn emit_mixed_min_max_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 80], rax");                       // save the candidate cell
     emitter.instruction("test rax, rax");                                       // a null cell unboxes to PHP null through the shared helper
     emitter.instruction("jz __rt_mmx_slow_next_x86");                           // take the unboxing helper for a null cell
-    emitter.instruction("mov rcx, QWORD PTR [rax]");                            // load the operand's runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "rcx", "rax");
     emitter.instruction("test rcx, rcx");                                       // is the operand an integer cell?
     emitter.instruction("jz __rt_mmx_fast_next_x86");                           // an integer cell needs no peeling
     emitter.instruction("cmp rcx, 2");                                          // is the operand a float cell?
     emitter.instruction("jne __rt_mmx_slow_next_x86");                          // every other tag goes through the unboxing helper
     emitter.label("__rt_mmx_fast_next_x86");
-    emitter.instruction("mov rdi, QWORD PTR [rax + 8]");                        // load the numeric payload word
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rdi", "rax");
     emitter.instruction("xor edx, edx");                                        // numbers carry no high payload word
     emitter.instruction("mov rax, rcx");                                        // return the numeric tag
     emitter.instruction("jmp __rt_mmx_peeled_next_x86");                        // skip the unboxing helper

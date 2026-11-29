@@ -58,7 +58,7 @@ fn emit_map_sum_add_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x16, #0");                                         // boxed result mode
     emitter.instruction("b __rt_array_map_sum_add_body");                       // share the kernel body with the raw entry
     emitter.label_global("__rt_array_map_sum_add_body");
-    emitter.instruction("ldr x9, [x0]");                                        // load the packed element count
+    packed_slots::emit_load_length(emitter, "x9", "x0");
     packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
     emitter.instruction("mov x11, xzr");                                        // start the integer accumulator at zero
     emitter.instruction("mov x12, xzr");                                        // integer mode: promote to double on the first overflow
@@ -128,7 +128,7 @@ fn emit_map_sum_add_aarch64(emitter: &mut Emitter) {
 
     emitter.label(vector_restart);
     elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
-    emitter.instruction("ldr x9, [x0]");                                        // rebuild the exact element count after the failed gate
+    packed_slots::emit_load_length(emitter, "x9", "x0");
     emitter.instruction("mov x11, xzr");                                        // restart the integer accumulator at zero
     emitter.instruction("mov x12, xzr");                                        // restart in integer mode
 
@@ -219,7 +219,7 @@ fn emit_map_sum_add_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_array_map_sum_add");
     emitter.instruction("pxor xmm7, xmm7");                                     // boxed result mode
     emitter.label_global("__rt_array_map_sum_add_body");
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the packed element count
+    packed_slots::emit_load_length(emitter, "r10", "rdi");
     packed_slots::emit_packed_payload_x86_64(emitter, "r9", "rdi");
     emitter.instruction("xor r8d, r8d");                                        // start the integer accumulator at zero
     emitter.instruction("xor r11d, r11d");                                      // integer mode: promote to double on the first overflow
@@ -305,7 +305,7 @@ fn emit_map_sum_add_x86_64(emitter: &mut Emitter) {
 
     emitter.label(vector_restart);
     elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(emitter, "r9", "rdi");
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // rebuild the exact element count after the failed gate
+    packed_slots::emit_load_length(emitter, "r10", "rdi");
     emitter.instruction("xor r8d, r8d");                                        // restart the integer accumulator at zero
     emitter.instruction("xor r11d, r11d");                                      // restart in integer mode
 
@@ -389,7 +389,7 @@ fn emit_map_sum_add_safe_aarch64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: array_map_sum_add_safe (declared-int preflight) ---");
     emitter.label_global("__rt_array_map_sum_add_safe");
-    emitter.instruction("ldr x9, [x0]");                                        // load the packed element count
+    packed_slots::emit_load_length(emitter, "x9", "x0");
     packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
 
     emitter.label(loop_label);
@@ -425,7 +425,7 @@ fn emit_filter_count_mod_aarch64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: array_filter_count_mod (fused int kernel) ---");
     emitter.label_global("__rt_array_filter_count_mod");
-    emitter.instruction("ldr x9, [x0]");                                        // load the packed element count
+    packed_slots::emit_load_length(emitter, "x9", "x0");
     packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
     emitter.instruction("mov x11, xzr");                                        // count elements divisible by the literal divisor
     emitter.instruction(&format!("cbz x9, {done}"));                            // an empty array counts zero matches
@@ -512,7 +512,7 @@ fn emit_map_sum_add_safe_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: array_map_sum_add_safe (declared-int preflight) ---");
     emitter.label_global("__rt_array_map_sum_add_safe");
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the packed element count
+    packed_slots::emit_load_length(emitter, "r10", "rdi");
     packed_slots::emit_packed_payload_x86_64(emitter, "r9", "rdi");
 
     emitter.label(loop_label);
@@ -549,7 +549,7 @@ fn emit_filter_count_mod_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: array_filter_count_mod (fused int kernel) ---");
     emitter.label_global("__rt_array_filter_count_mod");
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the packed element count
+    packed_slots::emit_load_length(emitter, "r10", "rdi");
     packed_slots::emit_packed_payload_x86_64(emitter, "r9", "rdi");
     emitter.instruction("xor r8d, r8d");                                        // count elements divisible by the literal divisor
     emitter.instruction("mov r11, rsi");                                        // copy the divisor before normalizing its sign

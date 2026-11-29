@@ -57,14 +57,9 @@ pub(crate) use elephc_memoir::callables::layout::{
     NAME_OFFSET as CALLABLE_DESC_NAME_OFFSET,
 };
 use elephc_memoir::callables::layout::{
-    DescriptorBinding, DescriptorEnvironment, DescriptorHeader, DescriptorSignature,
+    BindingTag, DescriptorBinding, DescriptorEnvironment, DescriptorHeader, DescriptorSignature,
     BINDING_WORDS, NO_VARIADIC_PARAMETER, PARAM_NAME_WORDS, PARAM_TYPE_WORDS,
 };
-
-pub(crate) use elephc_memoir::callables::layout::RUNTIME_CAPTURE_OFFSET as CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET;
-
-/// Inline scalar pairs own no heap child, unlike the boxed Mixed binding tag 7.
-const CALLABLE_BINDING_TAG_TAGGED_SCALAR: u64 = 16;
 
 const CALLABLE_DESC_DEFAULT_NONE: u64 = 0;
 const CALLABLE_DESC_DEFAULT_INT: u64 = 1;
@@ -571,7 +566,7 @@ fn binding_table(
     for (name, ty, by_ref) in bindings {
         let (name_word, name_len) = optional_string_word(data, Some(name));
         let tag = if ty.codegen_repr() == PhpType::TaggedScalar {
-            CALLABLE_BINDING_TAG_TAGGED_SCALAR
+            BindingTag::TAGGED_SCALAR.raw()
         } else { type_tag(&ty.codegen_repr()) };
         let binding = DescriptorBinding {
             name: name_word,

@@ -38,7 +38,7 @@ pub fn emit_array_reduce_int_direct(emitter: &mut Emitter) {
     emitter.instruction("mov x19, x0");                                         // keep the reducer entry across calls
     emitter.instruction("mov x20, x1");                                         // keep the packed source array
     emitter.instruction("mov x23, x2");                                         // seed the raw integer accumulator
-    emitter.instruction("ldr x22, [x1]");                                       // read the source length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x22", "x1");
     emitter.instruction("mov x21, #0");                                         // start at the first source element
 
     emitter.label("__rt_array_reduce_int_direct_loop");
@@ -78,7 +78,7 @@ fn emit_array_reduce_int_direct_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r12, rdi");                                        // keep the reducer entry
     emitter.instruction("mov r13, rsi");                                        // keep the packed source array
     emitter.instruction("mov rbx, rdx");                                        // seed the raw integer accumulator
-    emitter.instruction("mov r15, QWORD PTR [rsi]");                            // read the source length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r15", "rsi");
     emitter.instruction("xor r14d, r14d");                                      // start at the first source element
 
     emitter.label("__rt_array_reduce_int_direct_loop_x86_64");

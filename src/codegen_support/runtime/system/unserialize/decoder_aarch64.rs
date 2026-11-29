@@ -352,7 +352,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("ldrb w11, [x10, x9]");                                 // bounded closing delimiter
     emitter.instruction("cmp w11, #125");                                       // exact `}`
     emitter.instruction("b.ne __rt_unser_at_array_fail");                       // anything but '}' fails the array
-    owned_payload::emit_owned_pointer_from_slot_with_scratch(emitter, ValueTag::new(5), "[sp, #24]", ["x9", "x9"]);
+    owned_payload::emit_owned_pointer_from_slot_with_scratch(emitter, ValueTag::ASSOC_ARRAY, "[sp, #24]", ["x9", "x9"]);
     emitter.instruction("ldr x1, [sp, #88]");                                   // pass this array's reserved zero-based index beside its box
     emitter.instruction("bl __rt_unserialize_register_array");                  // retain a context lease for references after hydration
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload position (at the closing '}')
@@ -412,7 +412,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     incomplete_object::emit_new(emitter, 24, 40, 72);
     emitter.label("__rt_unser_obj_allocated");
     emitter.instruction("str x0, [sp, #24]");                                   // save the new object pointer
-    owned_payload::emit_owned_pointer_from_slot_with_scratch(emitter, ValueTag::new(6), "[sp, #24]", ["x9", "x9"]);
+    owned_payload::emit_owned_pointer_from_slot_with_scratch(emitter, ValueTag::OBJECT, "[sp, #24]", ["x9", "x9"]);
     emitter.instruction("str x0, [sp, #96]");                                   // retain the stable result box through hooks and parsing
     emitter.instruction("ldr x9, [sp, #88]");                                   // reserved value index for this object
     emitter.instruction("mov x10, #65536");                                     // value-registry capacity

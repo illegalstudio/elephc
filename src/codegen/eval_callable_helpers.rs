@@ -42,8 +42,8 @@ pub(super) use shared_cast::{emit_aarch64_cast_eval_callable_arg, emit_x86_64_ca
 const EVAL_RECEIVER_CAPTURE_PARAM: &str = "__elephc_eval_callable_receiver";
 use elephc_memoir::callables::storage::{MIXED_METHOD_TAG_OFFSET, MIXED_METHOD_PAYLOAD_OFFSET, MIXED_RECEIVER_TAG_OFFSET, MIXED_RECEIVER_PAYLOAD_OFFSET, MIXED_SELECTOR_BYTES};
 const SAVED_OBJECT_RECEIVER_BYTES: usize = 16;
-const MIXED_TAG_STRING: i64 = 1;
-const MIXED_TAG_OBJECT: i64 = 6;
+const MIXED_TAG_STRING: i64 = elephc_memoir::ValueTag::STRING.raw() as i64;
+const MIXED_TAG_OBJECT: i64 = elephc_memoir::ValueTag::OBJECT.raw() as i64;
 const EVAL_DYNAMIC_CALLABLE_INVOKER_LABEL: &str = "__elephc_eval_dynamic_callable_invoker";
 const EVAL_DYNAMIC_CALLABLE_ENTRY_LABEL: &str = "__elephc_eval_dynamic_callable_entry";
 /// Global wrapper that turns `(context, boxed callback)` into an owned adapter descriptor.

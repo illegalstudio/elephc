@@ -224,7 +224,7 @@ fn bind_string(emitter: &mut Emitter, boxed: bool) {
         emitter.instruction(&format!("cbz x2, {done}"));                        // non-string values have no identity to acquire
         if boxed {
             emitter.instruction("mov x12, x0");                                 // preserve the completed Mixed cell across identity argument setup
-            emitter.instruction("ldp x0, x1, [x12, #8]");                       // bind the owned string payload and exact byte length inside the cell
+            elephc_memoir::layout::emit_load_mixed_pair(emitter, "x0", "x1", "x12");
         } else { emitter.instruction("ldp x0, x1, [sp, #48]"); }                // bind the acquired hash value before insertion transfers ownership
         abi::emit_call_label(emitter, "__rt_mbstring_ini_bind");
         if boxed { emitter.instruction("mov x0, x12"); }                        // restore the Mixed cell for transfer into indexed storage
@@ -238,8 +238,7 @@ fn bind_string(emitter: &mut Emitter, boxed: bool) {
         emitter.instruction(&format!("jz {done}"));                             // skip identity binding for scalars and completed children
         if boxed {
             emitter.instruction("mov r10, rax");                                // preserve the Mixed cell across native bind argument setup
-            emitter.instruction("mov rax, QWORD PTR [r10 + 8]");                // bind the copied string payload inside the completed cell
-            emitter.instruction("mov rdx, QWORD PTR [r10 + 16]");               // preserve its exact binary byte length
+            elephc_memoir::layout::emit_load_mixed_pair(emitter, "rax", "rdx", "r10");
         } else {
             emitter.instruction("mov rax, QWORD PTR [rsp + 48]");               // load the acquired hash string before insertion transfers ownership
             emitter.instruction("mov rdx, QWORD PTR [rsp + 56]");               // bind only its complete logical byte range

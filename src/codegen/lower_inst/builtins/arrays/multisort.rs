@@ -249,14 +249,7 @@ fn load_boxed_array_payload(
 ) -> Result<()> {
     let register = abi::int_arg_reg_name(ctx.emitter.target, argument);
     ctx.load_value_to_reg(array, register)?;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("ldr {register}, [{register}, #8]")); // borrow the normalized packed payload from its unique cell
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("mov {register}, QWORD PTR [{register} + 8]")); // borrow the normalized packed payload from its unique cell
-        }
-    }
+    elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, register, register);
     Ok(())
 }
 

@@ -100,7 +100,7 @@ pub(super) fn emit_runtime_closure_descriptor_with_captures(
     let result_reg = abi::int_result_reg(ctx.emitter);
     let descriptor_reg = abi::nested_call_reg(ctx.emitter);
     let total_bytes =
-        callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + captures.len() * 16;
+        elephc_memoir::callables::layout::runtime_descriptor_bytes(captures.len());
     elephc_memoir::callables::storage::emit_new_from_static(
         ctx.emitter, total_bytes, descriptor_reg, descriptor_label, elephc_memoir::callables::storage::ObjectHandle::Public,
     );
@@ -124,9 +124,9 @@ pub(super) fn emit_runtime_closure_descriptor_with_captures(
                 idx,
                 &PhpType::Int,
             );
-            abi::emit_load_from_address(
+            elephc_memoir::callables::layout::emit_load_runtime_capture_word(
                 ctx.emitter, result_reg, descriptor_reg,
-                callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + idx * 16,
+                idx, 0,
             );
             abi::emit_call_label(ctx.emitter, "__rt_reference_cell_owner");
             abi::emit_call_label(ctx.emitter, "__rt_incref");

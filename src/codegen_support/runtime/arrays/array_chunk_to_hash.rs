@@ -49,7 +49,7 @@ pub fn emit_array_chunk_to_hash(emitter: &mut Emitter) {
     emitter.instruction("str xzr, [sp, #24]");                                  // window cursor i = 0
     emitter.label("__rt_array_chunk_to_hash_loop");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the source indexed array pointer
-    emitter.instruction("ldr x3, [x0]");                                        // reload the source logical length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x3", "x0");
     emitter.instruction("ldr x4, [sp, #24]");                                   // reload the window cursor
     emitter.instruction("cmp x4, x3");                                          // has every source element been assigned to a chunk?
     emitter.instruction("b.ge __rt_array_chunk_to_hash_done");                  // finish once the source is exhausted
