@@ -148,6 +148,9 @@ pub(crate) struct FunctionContext<'a> {
     local_analysis: LocalSlotAnalysis,
     /// Release/store positions of this body, indexed on first use (see `value_uses`).
     value_uses: std::cell::OnceCell<value_uses::ValueUseIndex>,
+    /// Slots an `openssl_encrypt()` tag or a typed PCNTL output writes without an EIR store,
+    /// indexed on first use (see `external_local_writes`).
+    external_local_writes: std::cell::OnceCell<HashSet<LocalSlotId>>,
     /// The stored operand of every `StoreLocal`, by slot, in body order, indexed on first use
     /// (see `local_store_operands`).
     local_store_operands: std::cell::OnceCell<HashMap<LocalSlotId, Vec<Option<ValueId>>>>,
@@ -338,6 +341,7 @@ impl<'a> FunctionContext<'a> {
             ref_cell_state_offsets: layout.ref_cell_state_offsets,
             local_analysis: layout.local_analysis,
             value_uses: std::cell::OnceCell::new(),
+            external_local_writes: std::cell::OnceCell::new(),
             local_store_operands: std::cell::OnceCell::new(),
             numeric_proof: std::cell::OnceCell::new(),
             use_counts: std::cell::OnceCell::new(),
@@ -783,61 +787,53 @@ impl<'a> FunctionContext<'a> {
 
     /// Returns whether this slot receives an EIR store or a typed runtime writeback.
     pub(super) fn local_slot_has_store(&self, slot: LocalSlotId) -> bool {
-        self.local_analysis.has_store(slot)
-            || self.openssl_encrypt_writes_local(slot)
-            || self.pcntl_writes_local(slot)
+        self.local_analysis.has_store(slot) || self.external_local_writes().contains(&slot)
     }
 
-    /// Returns whether an `openssl_encrypt()` call writes its GCM tag into this local.
-    fn openssl_encrypt_writes_local(&self, slot: LocalSlotId) -> bool {
-        self.function.instructions.iter().any(|inst| {
-            let is_encrypt = matches!(
-                inst.immediate,
-                Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(
-                    RuntimeFnId::OpensslEncrypt
-                )))
+    /// The slots a typed runtime call writes without an EIR store: the GCM tag of
+    /// `openssl_encrypt()` and the outputs of the PCNTL wait and signal calls.
+    ///
+    /// Indexed once per body. Asking per slot rescanned every instruction for each slot that has
+    /// no store, which is quadratic in a function with many unused slots.
+    fn external_local_writes(&self) -> &HashSet<LocalSlotId> {
+        self.external_local_writes.get_or_init(|| {
+            let mut slots = HashSet::default();
+            for inst in &self.function.instructions {
+                let output_indices: &[usize] = match inst.immediate {
+                    Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(
+                        RuntimeFnId::OpensslEncrypt,
+                    )))
                     | Some(Immediate::RuntimeCall(RuntimeCallTarget::ProfiledFunction {
                         target: RuntimeFnId::OpensslEncrypt,
                         ..
-                    }))
-            );
-            is_encrypt
-                && inst
-                    .operands
-                    .get(5)
-                    .and_then(|value| self.loaded_local_slot(*value))
-                    == Some(slot)
-        })
-    }
-
-    /// Returns whether a typed PCNTL wait or signal operation writes an output to `slot`.
-    fn pcntl_writes_local(&self, slot: LocalSlotId) -> bool {
-        self.function.instructions.iter().any(|inst| {
-            let output_indices: &[usize] = match inst.immediate {
-                Some(Immediate::RuntimeCall(RuntimeCallTarget::Pcntl(
-                    crate::ir::PcntlRuntime::Wait,
-                ))) => &[0, 2],
-                Some(Immediate::RuntimeCall(RuntimeCallTarget::Pcntl(
-                    crate::ir::PcntlRuntime::WaitPid,
-                ))) => &[1, 3],
-                Some(Immediate::RuntimeCall(RuntimeCallTarget::Pcntl(
-                    crate::ir::PcntlRuntime::WaitId,
-                ))) => &[2, 4],
-                Some(Immediate::RuntimeCall(RuntimeCallTarget::Pcntl(
-                    crate::ir::PcntlRuntime::SignalMask,
-                ))) => &[2],
-                Some(Immediate::RuntimeCall(RuntimeCallTarget::Pcntl(
-                    crate::ir::PcntlRuntime::SignalTimedWait
-                    | crate::ir::PcntlRuntime::SignalWaitInfo,
-                ))) => &[1],
-                _ => return false,
-            };
-            output_indices.iter().copied().any(|index| {
-                inst.operands
-                    .get(index)
-                    .and_then(|value| self.loaded_local_slot(*value))
-                    == Some(slot)
-            })
+                    })) => &[5],
+                    Some(Immediate::RuntimeCall(RuntimeCallTarget::Pcntl(
+                        crate::ir::PcntlRuntime::Wait,
+                    ))) => &[0, 2],
+                    Some(Immediate::RuntimeCall(RuntimeCallTarget::Pcntl(
+                        crate::ir::PcntlRuntime::WaitPid,
+                    ))) => &[1, 3],
+                    Some(Immediate::RuntimeCall(RuntimeCallTarget::Pcntl(
+                        crate::ir::PcntlRuntime::WaitId,
+                    ))) => &[2, 4],
+                    Some(Immediate::RuntimeCall(RuntimeCallTarget::Pcntl(
+                        crate::ir::PcntlRuntime::SignalMask,
+                    ))) => &[2],
+                    Some(Immediate::RuntimeCall(RuntimeCallTarget::Pcntl(
+                        crate::ir::PcntlRuntime::SignalTimedWait
+                        | crate::ir::PcntlRuntime::SignalWaitInfo,
+                    ))) => &[1],
+                    _ => continue,
+                };
+                for &index in output_indices {
+                    if let Some(slot) =
+                        inst.operands.get(index).and_then(|value| self.loaded_local_slot(*value))
+                    {
+                        slots.insert(slot);
+                    }
+                }
+            }
+            slots
         })
     }
 
