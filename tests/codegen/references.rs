@@ -1617,6 +1617,50 @@ echo Box::$number, ",", count(Box::$items), "\n";
     assert_eq!(out, "2,2\n");
 }
 
+/// Fixture for a reference assignment from an interface call whose enum implementations differ
+/// (one adds a reference return, one copies): the previous binding of the target has another type.
+const ENUM_INTERFACE_REFERENCE_FIXTURE: &str = r#"<?php
+error_reporting(0);
+class P { public function __construct(public string $label) {} public function __destruct() { echo $this->label; } }
+class S { public P $value; public function __construct() { $this->value = new P('H'); } }
+class Q { public function __destruct() { echo 'q'; } }
+interface R { public function f(S $s): P; }
+enum Added implements R { case A; public function &f(S $s): P { return $s->value; } }
+enum Plain implements R { case A; public function f(S $s): P { return new P('N'); } }
+function objectBefore(R $t, S $s): void { $result = new Q(); $result = &$t->f($s); echo 'T:', $result->label, '|'; }
+function intBefore(R $t, S $s): void { $result = 5; $result = &$t->f($s); echo 'T:', $result->label, '|'; }
+function nullBefore(R $t, S $s): void { $result = null; $result = &$t->f($s); echo 'T:', $result->label, '|'; }
+function warm(R $t): void { echo get_class($t), ':'; }
+WARM$s = new S();
+objectBefore(Plain::A, $s); echo "\n";
+intBefore(Plain::A, $s); echo "\n";
+nullBefore(Plain::A, $s); echo "\n";
+objectBefore(Added::A, $s); echo "\n";
+unset($s);
+echo "\n";
+"#;
+
+/// A copied enum result bound by reference over a differently typed local keeps one owner: the
+/// copy's destructor runs when the function returns and the heap ends clean (php prints `N`).
+#[test]
+fn test_enum_interface_reference_assignment_releases_the_copied_cell() {
+    let source = ENUM_INTERFACE_REFERENCE_FIXTURE.replace("WARM", "warm(Added::A); warm(Plain::A); echo '|';\n");
+    let out = compile_and_run_with_heap_debug(&source);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "Added:Plain:|qT:N|N\nT:N|N\nT:N|N\nqT:H|\nH\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// The same fixture without any case materialized first lowers the same calls as plain values.
+#[test]
+fn test_enum_interface_reference_assignment_without_a_warmed_case() {
+    let source = ENUM_INTERFACE_REFERENCE_FIXTURE.replace("WARM", "");
+    let out = compile_and_run_with_heap_debug(&source);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "qT:N|N\nT:N|N\nT:N|N\nqT:H|\nH\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// A `foreach ($refs as &$r)` over a by-reference variadic writes through to a property place,
 /// whether or not another call promoted the property (php prints "v0" for each).
 #[test]

@@ -282,7 +282,15 @@ fn load_ref_cell_content_as(
     slot: LocalSlotId,
     result_ty: &PhpType,
 ) -> Result<()> {
+    // A cell that holds a raw object pointer (its owner is typed as that object) is read as the
+    // object directly. Reading it as Mixed first boxed the pointer into a fresh owned box that
+    // the unwrap below never released, which kept the payload alive for good.
+    let cell_holds_raw_object = matches!(
+        ctx.ref_cell_payload_type(slot)?.codegen_repr(),
+        PhpType::Object(_)
+    );
     if matches!(result_ty.codegen_repr(), PhpType::Object(_))
+        && !cell_holds_raw_object
         && matches!(
             ctx.local_php_type(slot)?.codegen_repr(),
             PhpType::Mixed | PhpType::Union(_)
