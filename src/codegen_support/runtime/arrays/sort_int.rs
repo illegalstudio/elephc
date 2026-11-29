@@ -391,3 +391,32 @@ fn emit_sort_int_linux_x86_64(emitter: &mut Emitter, reverse: bool) {
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return after sorting the array in place
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codegen_support::platform::Target;
+
+    /// Both integer sort directions emit the scratch-guarded merge and free it on all targets.
+    #[test]
+    fn integer_sort_emits_a_freed_merge_scratch_on_every_target() {
+        for name in [
+            "macos-aarch64",
+            "ios-arm64",
+            "ios-sim-arm64",
+            "linux-aarch64",
+            "linux-x86_64",
+        ] {
+            let target = Target::parse(name).unwrap();
+            let mut emitter = Emitter::new(target);
+            emit_sort_int(&mut emitter, false);
+            emit_sort_int(&mut emitter, true);
+            let asm = emitter.output();
+            assert!(asm.contains(&target.extern_symbol("malloc")), "{name}: {asm}");
+            assert!(asm.contains(&target.extern_symbol("free")), "{name}: {asm}");
+            assert!(asm.contains("__rt_sort_int_outer"), "{name}");
+            assert!(asm.contains("__rt_rsort_int_outer"), "{name}");
+            assert!(asm.contains("__rt_heap_allocation_failed"), "{name}");
+        }
+    }
+}
