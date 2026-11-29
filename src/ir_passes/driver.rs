@@ -95,6 +95,7 @@ use super::licm::Licm;
 use super::loop_optimize::LoopOptimize;
 use super::mem2reg::Mem2Reg;
 use super::peephole::Peephole;
+use super::temp_slot_coalesce::TempSlotCoalesce;
 
 /// Maximum fixed-point sweeps before the driver gives up on a function. Real
 /// passes are idempotent and converge in a couple of sweeps; exceeding this cap
@@ -275,6 +276,7 @@ fn default_passes(module: &Module) -> Vec<Box<dyn IrPass>> {
         Box::new(ConcatResetHoist),
         Box::new(FreshMixedTransfer),
         Box::new(super::peephole::OwnerTransfer),
+        Box::new(TempSlotCoalesce),
     ]
 }
 

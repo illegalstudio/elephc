@@ -190,3 +190,57 @@ echo many("q", true), many("q", false), "\n";
         "the same-kind run form is back:\n{body}"
     );
 }
+
+/// The frame slots a function publishes as call-operand owners, counted by distinct frame offset.
+fn published_owner_slots(body: &str) -> std::collections::BTreeSet<String> {
+    let lines: Vec<&str> = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with(';'))
+        .collect();
+    lines
+        .windows(2)
+        .filter(|pair| pair[1] == "bl __rt_call_operand_push_owner")
+        .filter_map(|pair| pair[0].strip_prefix("sub x1, x29, #").map(str::to_string))
+        .collect()
+}
+
+/// Source of a function with `sites` disjoint throw sites.
+fn throw_sites(sites: usize) -> String {
+    let mut body = String::from("<?php\nfunction guarded(int $i): int {\n");
+    for site in 0..sites {
+        body.push_str(&format!(
+            "    if ($i > {}) {{ throw new TypeError(\"site {}\"); }}\n",
+            site * 10 + 10,
+            site
+        ));
+    }
+    body.push_str("    return $i + 1;\n}\necho guarded($argc);\n");
+    body
+}
+
+/// Hidden call-operand temporaries of disjoint throw sites share frame slots, so the frame (and the
+/// epilogue cleanup walked on every call) holds the most one site needs, not the sum of all sites.
+#[test]
+fn disjoint_throw_sites_share_their_operand_slots() {
+    let optimized = |source: &str| {
+        let mut module = super::lower_source_at_for_target(
+            source,
+            std::path::Path::new("main.php"),
+            std::path::Path::new("."),
+            crate::codegen::platform::Target::parse("macos-aarch64").unwrap(),
+        );
+        crate::ir_passes::optimize_module(&mut module);
+        crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap()
+    };
+    let few = optimized(&throw_sites(2));
+    let many = optimized(&throw_sites(12));
+    let few_slots = published_owner_slots(function_asm(&few, "_fn_guarded"));
+    let many_slots = published_owner_slots(function_asm(&many, "_fn_guarded"));
+    assert!(!few_slots.is_empty(), "the fixture publishes no call-operand owner");
+    assert_eq!(
+        few_slots.len(),
+        many_slots.len(),
+        "twelve throw sites need no more owner slots than two: {few_slots:?} vs {many_slots:?}"
+    );
+}
