@@ -27,7 +27,13 @@ pub(crate) fn expand_enum_interfaces(
     // Direct names are already registered, but marking them seen would skip their parents.
     state.interfaces.clear();
     interfaces::collect_interfaces(&mut state, enum_unit, &HashMap::default(), checker)?;
-    for name in implicit {
+    // php lists the declared interfaces, then the implicit `UnitEnum`/`BackedEnum`, then what
+    // their parents add: the schema already built that order, so it leads and the collected
+    // walk only contributes interfaces it missed (`class_implements()` printed a backed enum's
+    // `BackedMarker,BackedEnum,UnitEnum` where php prints `BackedMarker,UnitEnum,BackedEnum`).
+    let collected = std::mem::take(&mut state.interfaces);
+    state.interfaces = implicit;
+    for name in collected {
         if !state.interfaces.contains(&name) { state.interfaces.push(name); }
     }
     checker.classes.get_mut(&enum_unit.name).expect("enum metadata exists").interfaces = state.interfaces;
