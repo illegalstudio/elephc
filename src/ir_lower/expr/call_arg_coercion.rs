@@ -1010,7 +1010,7 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
     // `TypeError` instead of the silent cast the boxed value would otherwise get.
     if bindable
         && !ctx.php_strict_types
-        && matches!(*declared_param_ty, PhpType::Int | PhpType::Float)
+        && numeric_scalar_target(declared_param_ty).is_some()
         && matches!(
             source_ty,
             PhpType::Mixed | PhpType::Union(_) | PhpType::TaggedScalar
@@ -1022,10 +1022,17 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
             argument_static_type(ctx, arg).map(|ty| ty.codegen_repr()),
             Some(PhpType::Int | PhpType::Bool)
         )
-        && !(*declared_param_ty == PhpType::Float
+        && !(numeric_scalar_target(declared_param_ty).is_some_and(|(target, _)| target == PhpType::Float)
             && matches!(argument_static_type(ctx, arg).map(|ty| ty.codegen_repr()), Some(PhpType::Float)))
     {
-        return bind_boxed_value_to_scalar_param(ctx, value, declared_param_ty, sig, index, arg);
+        let (target, nullable) = numeric_scalar_target(declared_param_ty)
+            .expect("the guard above selected a numeric scalar target");
+        if nullable {
+            return bind_nullable_boxed_value_to_scalar_param(
+                ctx, value, declared_param_ty, &target, sig, index, arg,
+            );
+        }
+        return bind_boxed_value_to_scalar_param(ctx, value, &target, declared_param_ty, sig, index, arg);
     }
     // An object that only the weak `string` arm of the declaration accepts (`Stringable` passed
     // to `string|iterable`) must convert before boxing; boxing it first hands the callee the
@@ -1483,6 +1490,7 @@ fn coerce_nullable_int_to_string_param(
 fn bind_boxed_value_to_scalar_param(
     ctx: &mut LoweringContext<'_, '_>,
     value: LoweredValue,
+    target: &PhpType,
     declared_param_ty: &PhpType,
     sig: &FunctionSig,
     index: usize,
@@ -1506,7 +1514,7 @@ fn bind_boxed_value_to_scalar_param(
         let file = ctx.source_path().unwrap_or("unknown");
         format!(", called in {} on line {}", file, arg.span.line)
     };
-    let type_word = if *declared_param_ty == PhpType::Int { "int" } else { "float" };
+    let type_word = crate::types::diagnostic_names::php_type_name(declared_param_ty);
     let message = format!(
         "{}(): Argument #{} (${}) must be of type {}, \u{1}{}",
         callable,
@@ -1516,7 +1524,7 @@ fn bind_boxed_value_to_scalar_param(
         tail
     );
     let data = ctx.intern_string(&message);
-    let (op, result_type) = if *declared_param_ty == PhpType::Int {
+    let (op, result_type) = if *target == PhpType::Int {
         (Op::ArgumentMixedToInt, PhpType::Int)
     } else {
         (Op::ArgumentMixedToFloat, PhpType::Float)
@@ -1538,6 +1546,91 @@ fn bind_boxed_value_to_scalar_param(
         crate::ir_lower::ownership::release_if_owned(ctx, value, span);
     }
     bound
+}
+
+/// The `int` or `float` a declared parameter type binds, and whether it also admits null
+/// (`?int`, `?float`, `int|null`). `None` for every other declared type.
+fn numeric_scalar_target(declared: &PhpType) -> Option<(PhpType, bool)> {
+    match declared {
+        PhpType::Int | PhpType::Float => Some((declared.clone(), false)),
+        PhpType::Union(members) if members.len() == 2 && members.contains(&PhpType::Void) => {
+            members
+                .iter()
+                .find(|member| matches!(member, PhpType::Int | PhpType::Float))
+                .map(|member| (member.clone(), true))
+        }
+        _ => None,
+    }
+}
+
+/// Binds a boxed value to a nullable `int`/`float` parameter: null stays null, every other value
+/// binds through the same run-time verdict as the non-nullable parameter, and the merge hands the
+/// callee its compact nullable storage (never the box, which the callee would read as a number).
+fn bind_nullable_boxed_value_to_scalar_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    declared_param_ty: &PhpType,
+    target: &PhpType,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+) -> LoweredValue {
+    let span = Some(arg.span);
+    let source_span = arg.span;
+    let is_null = ctx.emit_value(
+        Op::IsNull,
+        vec![value.value],
+        None,
+        PhpType::Bool,
+        Op::IsNull.default_effects(),
+        span,
+    );
+    let temp_name = ctx.declare_owned_hidden_temp(declared_param_ty.clone());
+    let split_initialized = ctx.initialized_slots_snapshot();
+    let null_block = ctx.builder.create_named_block("nullable_param.null", Vec::new());
+    let scalar_block = ctx.builder.create_named_block("nullable_param.scalar", Vec::new());
+    let merge_block = ctx.builder.create_named_block("nullable_param.merge", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: is_null.value,
+        then_target: null_block,
+        then_args: Vec::new(),
+        else_target: scalar_block,
+        else_args: Vec::new(),
+    });
+
+    ctx.builder.position_at_end(null_block);
+    ctx.restore_initialized_slots(split_initialized.clone());
+    let null_value = ctx.emit_value(
+        Op::ConstNull,
+        Vec::new(),
+        None,
+        PhpType::Void,
+        Op::ConstNull.default_effects(),
+        span,
+    );
+    store_value_into_temp(ctx, &temp_name, declared_param_ty.clone(), null_value, source_span);
+    if ctx.value_is_owning_temporary(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, span);
+    }
+    let null_initialized = ctx.initialized_slots_snapshot();
+    branch_to(ctx, merge_block);
+
+    ctx.builder.position_at_end(scalar_block);
+    ctx.restore_initialized_slots(split_initialized.clone());
+    let bound = bind_boxed_value_to_scalar_param(ctx, value, target, declared_param_ty, sig, index, arg);
+    store_value_into_temp(ctx, &temp_name, declared_param_ty.clone(), bound, source_span);
+    let scalar_initialized = ctx.initialized_slots_snapshot();
+    branch_to(ctx, merge_block);
+
+    ctx.builder.position_at_end(merge_block);
+    ctx.restore_initialized_slots(merge_initialized_slots_for_expr(
+        &split_initialized,
+        null_initialized,
+        true,
+        scalar_initialized,
+        true,
+    ));
+    take_owned_temp(ctx, &temp_name, source_span)
 }
 
 /// Checks a compact nullable integer before passing it to a declared `int` parameter.
