@@ -67,6 +67,9 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
             );
             return Ok(PhpType::php_array());
         }
+        // An earlier visit typed this operand with a provisional return seed and deferred a
+        // run-time TypeError for it; only the last visit's verdict is true.
+        cx.checker.forget_definite_param_mismatch(arg);
         dynamic_layout |= ty.is_php_array();
         result = Some(match result {
             None => ty,
