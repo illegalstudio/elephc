@@ -1187,8 +1187,7 @@ fn emit_hash_entries_writeback_guard(ctx: &mut FunctionContext<'_>, tag: u8) {
             ctx.emitter.label(&lp);
             ctx.emitter.instruction("cmp r11, r10");                            // has every slot been inspected?
             ctx.emitter.instruction(&format!("jae {done}"));                    // yes: every value has the declared kind
-            hash_layout::emit_entries(ctx.emitter, "r8", "rax");
-            hash_layout::emit_consume_index_entry_address(ctx.emitter, "r8", "r11");
+            hash_layout::emit_entry_address(ctx.emitter, "r8", "rax", "r11");
             hash_layout::emit_load_entry_field(ctx.emitter, "r9", "r8", EntryField::Occupied);
             ctx.emitter.instruction("cmp r9, 1");                               // only live entries hold values
             ctx.emitter.instruction(&format!("jne {next}"));                    // skip empty slots and tombstones
