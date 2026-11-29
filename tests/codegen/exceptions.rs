@@ -2014,6 +2014,76 @@ fn test_program_that_cannot_raise_does_not_root_throwable_helpers() {
     assert!(!text.contains("__elephc_throwable_to_string"), "helpers rooted for echo 1;");
 }
 
+/// Under `strict_types`, the `TypeError` for a scalar argument of a user or built-in constructor
+/// (and a function, method, static method) is catchable, including from a nested try and a try
+/// with a `finally`. Expected output taken from `php -n`.
+#[test]
+fn test_strict_types_constructor_type_errors_are_catchable() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+function f(string $m) { return $m; }
+class A { function __construct(string $m = "", public int $c = 0) {} function meth(int $x) {} static function mk(string $s) {} }
+function short(Throwable $t) { return explode(", called in", $t->getMessage())[0]; }
+try { f(12345); echo "no\n"; } catch (TypeError $t) { echo "fn: ", short($t), "\n"; }
+try { $e = new A(12345); echo "no\n"; } catch (TypeError $t) { echo "ctor: ", get_class($t), "|", short($t), "\n"; }
+try { $e = new A("x", "7"); echo "no\n"; } catch (TypeError $t) { echo "ctor2: ", short($t), "\n"; }
+try { (new A)->meth("s"); } catch (TypeError $t) { echo "meth: ", short($t), "\n"; }
+try { A::mk(1); } catch (TypeError $t) { echo "static: ", short($t), "\n"; }
+try { try { $e = new Exception(12345); } finally { echo "finally\n"; } } catch (TypeError $t) { echo "exc: ", short($t), "\n"; }
+try { try { $e = new RuntimeException("m", "7"); } catch (LogicException $l) { echo "wrong\n"; } } catch (TypeError $t) { echo "nested: ", short($t), "|", $t->getLine(), "\n"; }
+function g() { return new A(1.5); }
+try { g(); } catch (Error $t) { echo "infn: ", short($t), "\n"; }
+$e = new Exception("ok", 5);
+echo $e->getMessage(), $e->getCode(), "\n";
+echo "end\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "fn: f(): Argument #1 ($m) must be of type string, int given\n\
+         ctor: TypeError|A::__construct(): Argument #1 ($m) must be of type string, int given\n\
+         ctor2: A::__construct(): Argument #2 ($c) must be of type int, string given\n\
+         meth: A::meth(): Argument #1 ($x) must be of type int, string given\n\
+         static: A::mk(): Argument #1 ($s) must be of type string, int given\n\
+         finally\n\
+         exc: Exception::__construct(): Argument #1 ($message) must be of type string, int given\n\
+         nested: Exception::__construct(): Argument #2 ($code) must be of type int, string given|12\n\
+         infn: A::__construct(): Argument #1 ($m) must be of type string, float given\n\
+         ok5\nend\n"
+    );
+}
+
+/// Outside `strict_types`, the scalar bindings php still rejects (a non-numeric string at `int`,
+/// an array at `string`, for functions and for user and built-in constructors) raise a catchable
+/// `TypeError`, while the coercions it accepts (`"12"` at `int`, `5` at `string`) bind. Expected
+/// output taken from `php -n`.
+#[test]
+fn test_coercive_mode_scalar_binding_type_errors_are_catchable() {
+    let out = compile_and_run(
+        r#"<?php
+function fi(int $n) { return $n; }
+function fs(string $s) { return $s; }
+class A { function __construct(int $c = 0) {} }
+function short(Throwable $t) { return explode(", called in", $t->getMessage())[0]; }
+try { fi("abc"); echo "no\n"; } catch (TypeError $t) { echo "str->int: ", short($t), "\n"; }
+try { fs([1]); echo "no\n"; } catch (TypeError $t) { echo "arr->str: ", short($t), "\n"; }
+try { $e = new A("abc"); echo "no\n"; } catch (TypeError $t) { echo "ctor: ", short($t), "\n"; }
+try { $e = new Exception([1]); echo "no\n"; } catch (TypeError $t) { echo "exc arr: ", short($t), "\n"; }
+try { echo fi("12"), fs(5), "\n"; } catch (TypeError $t) { echo "bad\n"; }
+echo "end\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "str->int: fi(): Argument #1 ($n) must be of type int, string given\n\
+         arr->str: fs(): Argument #1 ($s) must be of type string, array given\n\
+         ctor: A::__construct(): Argument #1 ($c) must be of type int, string given\n\
+         exc arr: Exception::__construct(): Argument #1 ($message) must be of type string, array given\n\
+         125\nend\n"
+    );
+}
+
 /// Outside `strict_types`, a built-in Throwable constructor coerces a scalar `$message` / `$code`
 /// the way php's coercive binding does (`new Exception(12345)` stores "12345"); it is no
 /// compile-time refusal. Expected output taken from `php -n`.

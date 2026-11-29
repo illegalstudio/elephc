@@ -427,7 +427,7 @@ pub struct PostTypecheckOptimizer {
 impl PostTypecheckOptimizer {
     /// Builds the reusable analysis from the program entering post-typecheck optimization.
     pub fn new(program: &Program) -> Self {
-        Self::new_with_optional_type_metadata(program, None)
+        Self::new_with_optional_type_metadata(program, None, Default::default())
     }
 
     /// Builds reusable analyses with checker function signatures and canonical type hierarchy.
@@ -436,8 +436,13 @@ impl PostTypecheckOptimizer {
         functions: &HashMap<String, crate::types::FunctionSig>,
         classes: &crate::fast_hash::FastMap<String, crate::types::ClassInfo>,
         interfaces: &HashMap<String, crate::types::InterfaceInfo>,
+        binding_type_error_sites: &HashSet<Span>,
     ) -> Self {
-        Self::new_with_optional_type_metadata(program, Some((functions, classes, interfaces)))
+        Self::new_with_optional_type_metadata(
+            program,
+            Some((functions, classes, interfaces)),
+            binding_type_error_sites.iter().copied().collect(),
+        )
     }
 
     /// Builds callable and exception analyses, optionally using authoritative checker metadata.
@@ -453,11 +458,14 @@ impl PostTypecheckOptimizer {
             &crate::fast_hash::FastMap<String, crate::types::ClassInfo>,
             &HashMap<String, crate::types::InterfaceInfo>,
         )>,
+        binding_type_error_sites: std::collections::HashSet<Span>,
     ) -> Self {
         crate::compiler_stack::with_compiler_stack(|| {
             let callable_effects = CallableEffectAnalysis::from_program(program);
             let exception_flow = with_callable_effect_analysis(&callable_effects, || {
-                Rc::new(ExceptionFlowAnalysis::from_program(program, type_metadata))
+                Rc::new(ExceptionFlowAnalysis::from_program_with_binding_sites(
+                    program, type_metadata, binding_type_error_sites,
+                ))
             });
             Self {
                 callable_effects,

@@ -1482,6 +1482,8 @@ impl Checker {
             let can_widen_by_ref_local = self.by_ref_argument_can_widen_local_to_mixed(arg)
                 || self.boxed_reference_promotion_pending(arg, span);
             if matches!(arg.kind, ExprKind::Spread(_)) {
+                // A spread binds its elements to unknown parameters when the call runs.
+                self.binding_type_error_sites.insert(arg.span);
                 continue;
             }
             if param_idx < regular_param_count {
@@ -1540,6 +1542,21 @@ impl Checker {
                     let runtime_descriptor_projection = actual_ty.codegen_repr() == PhpType::Mixed
                         && descriptor_projected
                         && !supplied_reference;
+                    // The call is a `TypeError` source when php can reject this argument at the
+                    // scalar parameter, in the file's binding mode: the exception-flow analysis
+                    // keeps a `catch (TypeError)` around exactly these sites.
+                    if !supplied_reference
+                        && !runtime_descriptor_projection
+                        && sig.declared_params.get(param_idx).copied().unwrap_or(false)
+                        && crate::types::param_binding::scalar_binding_may_raise_type_error(
+                            expected_ty,
+                            &actual_ty,
+                            arg,
+                            self.strict_types,
+                        )
+                    {
+                        self.binding_type_error_sites.insert(arg.span);
+                    }
                     let tracks_boxed_reference_output = supplied_reference
                         && !self.internal_callback_binding
                         && (sig.declared_params.get(param_idx).copied().unwrap_or(false)

@@ -163,6 +163,7 @@ fn dummy_check_result() -> CheckResult {
         local_value_read_types: Default::default(),
         boxed_reference_promotion_sites: HashMap::default(),
         buffer_read_sites: Default::default(),
+        binding_type_error_sites: Default::default(),
         first_class_builtin_call_types: HashMap::default(),
         loop_storage_types: HashMap::default(),
         string_incdec_locals: Default::default(),

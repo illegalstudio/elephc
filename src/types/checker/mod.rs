@@ -1182,6 +1182,11 @@ pub(crate) struct Checker {
     /// True only when every visit to an indexed-read span used native buffer storage.
     /// Intersecting observations also fails closed when included files share a span.
     pub buffer_read_observations: HashMap<Span, bool>,
+    /// Call and `new` expressions with an argument php's binding of a scalar parameter can
+    /// reject with a `TypeError` (see `scalar_binding_may_raise_type_error`). Over-approximate
+    /// when a body is visited again as types settle; the exception-flow analysis keeps a
+    /// `catch (TypeError)` around exactly these sites.
+    pub binding_type_error_sites: HashSet<Span>,
     /// The warnings that BELONG to a local-binding decision, keyed by that decision's
     /// `(span, local name)` instead of being pushed straight into `warnings`.
     ///
@@ -2405,6 +2410,7 @@ fn check_types_on_compiler_stack(
         local_value_read_types: checker.local_value_read_types,
         flow_typed_property_accesses: checker.flow_typed_property_accesses,
         boxed_reference_promotion_sites: checker.boxed_reference_promotion_sites,
+        binding_type_error_sites: checker.binding_type_error_sites,
         buffer_read_sites: checker.buffer_read_observations.into_iter()
             .filter_map(|(span, buffer)| buffer.then_some(span)).collect(),
         first_class_builtin_call_types: checker.first_class_builtin_call_types,

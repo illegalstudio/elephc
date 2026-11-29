@@ -2173,6 +2173,7 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
         &check_result.functions,
         &check_result.classes,
         &check_result.interfaces,
+        &check_result.binding_type_error_sites,
     );
     // Substituting a literal for a read of a local the checker boxed as `mixed` would hand EIR
     // lowering a concrete type the checker never approved for that name, so the pass is told which

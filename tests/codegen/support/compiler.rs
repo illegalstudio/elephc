@@ -660,6 +660,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
         &check_result.functions,
         &check_result.classes,
         &check_result.interfaces,
+        &check_result.binding_type_error_sites,
     );
     let optimized = post_typecheck_optimizer.propagate(
         resolved,

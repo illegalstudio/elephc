@@ -105,6 +105,10 @@ pub(super) struct ExceptionFlowAnalysis {
     /// to it is pruned as unreachable. The program then dies with an UNCAUGHT TypeError at the
     /// exact line that has a handler for it.
     nominal_boundary_callables: HashSet<String>,
+    /// Call and `new` expressions the checker found an argument of that php's scalar-parameter
+    /// binding can reject with a `TypeError` (`CheckResult::binding_type_error_sites`), decided
+    /// per site from the caller's binding mode, the argument's static type and the parameter type.
+    binding_type_error_sites: std::collections::HashSet<crate::span::Span>,
     /// Throws any destructor reachable in this program may raise, for the current round.
     ///
     /// Derived from `instance_method_throws` plus the hierarchy's destructor-enumeration
@@ -490,6 +494,19 @@ impl ExceptionFlowAnalysis {
         Self::from_program_with_registered_parents(program, type_metadata, &[])
     }
 
+    /// [`Self::from_program`] with the checker's per-call-site scalar binding verdicts.
+    pub(super) fn from_program_with_binding_sites(
+        program: &[Stmt],
+        type_metadata: Option<(
+            &HashMap<String, FunctionSig>,
+            &crate::fast_hash::FastMap<String, ClassInfo>,
+            &HashMap<String, InterfaceInfo>,
+        )>,
+        binding_type_error_sites: std::collections::HashSet<crate::span::Span>,
+    ) -> Self {
+        Self::build(program, type_metadata, &[], binding_type_error_sites)
+    }
+
     /// Adds registered nominal parents without replacing AST callable and default discovery.
     pub(super) fn from_program_with_registered_parents(
         program: &[Stmt],
@@ -499,6 +516,19 @@ impl ExceptionFlowAnalysis {
             &HashMap<String, InterfaceInfo>,
         )>,
         registered_parents: &[(String, String)],
+    ) -> Self {
+        Self::build(program, type_metadata, registered_parents, Default::default())
+    }
+
+    fn build(
+        program: &[Stmt],
+        type_metadata: Option<(
+            &HashMap<String, FunctionSig>,
+            &crate::fast_hash::FastMap<String, ClassInfo>,
+            &HashMap<String, InterfaceInfo>,
+        )>,
+        registered_parents: &[(String, String)],
+        binding_type_error_sites: std::collections::HashSet<crate::span::Span>,
     ) -> Self {
         let mut function_bodies = HashMap::default();
         let mut static_method_bodies = HashMap::default();
@@ -677,6 +707,7 @@ impl ExceptionFlowAnalysis {
             static_method_returns,
             instance_method_returns,
             nominal_boundary_callables,
+            binding_type_error_sites,
             destructor_throws: ThrownTypes::default(),
             scalar_frame_callables: HashSet::default(),
             summary_reads: RefCell::new(None),
@@ -1208,6 +1239,36 @@ impl ExceptionFlowAnalysis {
 
     /// Queries an operation separately from operand evaluation for source-order checker edges.
     fn expr_throws_at_boundary(
+        &self, expr: &Expr, bindings: &HashMap<String, ThrownTypes>,
+        class_context: Option<&ExceptionClassContext>, include_operands: bool,
+    ) -> ThrownTypes {
+        let thrown = self.expr_throws_at_boundary_unbound(expr, bindings, class_context, include_operands);
+        // The call's own parameter binding: the checker decided, per site, that an argument of
+        // its static type can be rejected at a scalar parameter in this file's binding mode.
+        let call_args: &[Expr] = match &expr.kind {
+            ExprKind::FunctionCall { args, .. }
+            | ExprKind::MethodCall { args, .. }
+            | ExprKind::NullsafeMethodCall { args, .. }
+            | ExprKind::StaticMethodCall { args, .. }
+            | ExprKind::NewObject { args, .. }
+            | ExprKind::NewScopedObject { args, .. } => args,
+            _ => &[],
+        };
+        if !self.binding_type_error_sites.is_empty()
+            && call_args.iter().any(|arg| {
+                self.binding_type_error_sites.contains(&arg.span)
+                    || matches!(&arg.kind, ExprKind::NamedArg { value, .. }
+                        if self.binding_type_error_sites.contains(&value.span))
+            })
+        {
+            thrown.combined(ThrownTypes::exact("TypeError"))
+        } else {
+            thrown
+        }
+    }
+
+    /// [`Self::expr_throws_at_boundary`] without the per-site scalar binding verdict.
+    fn expr_throws_at_boundary_unbound(
         &self, expr: &Expr, bindings: &HashMap<String, ThrownTypes>,
         class_context: Option<&ExceptionClassContext>, include_operands: bool,
     ) -> ThrownTypes {

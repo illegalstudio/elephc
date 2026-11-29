@@ -335,6 +335,18 @@ impl Checker {
         owner: Option<(&str, &str)>,
         by_ref: bool,
     ) -> Result<(), CompileError> {
+        // The argument's own span is the site key: every call shape (function, method, static,
+        // constructor) binds through here, and the exception-flow analysis asks per argument.
+        if !by_ref
+            && crate::types::param_binding::scalar_binding_may_raise_type_error(
+                expected,
+                actual,
+                arg,
+                self.strict_types,
+            )
+        {
+            self.binding_type_error_sites.insert(arg.span);
+        }
         // Two classes with no subtype relation never bind, yet the checker would accept the pair
         // and leave a run-time nominal guard whose message is not php's.
         if matches!((expected, actual), (PhpType::Object(_), PhpType::Object(_)))
@@ -672,6 +684,28 @@ impl Checker {
                 } else {
                     Some(given)
                 }
+            }
+            // An array never converts to a scalar, in either binding mode: `fs([1])` for
+            // `string $s` is a certain run-time `TypeError`, not a compile refusal.
+            PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool
+                if actual_is_array && !literal_null =>
+            {
+                Some(given)
+            }
+            PhpType::Union(members)
+                if actual_is_array
+                    && !literal_null
+                    && members.iter().any(|member| {
+                        matches!(member, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)
+                    })
+                    && members.iter().all(|member| {
+                        matches!(
+                            member,
+                            PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::Void
+                        )
+                    }) =>
+            {
+                Some(given)
             }
             _ => None,
         }

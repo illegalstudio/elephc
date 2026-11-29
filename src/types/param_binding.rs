@@ -501,6 +501,55 @@ fn strict_scalar_kind(ty: &PhpType) -> Option<StrictScalar> {
     }
 }
 
+/// Whether binding `arg` (statically typed `actual`) to the scalar-declared parameter `expected`
+/// can raise a `TypeError` when the call runs, in the caller's `strict` or coercive mode.
+///
+/// The one predicate the exception-flow analysis queries per call site (through the checker's
+/// `binding_type_error_sites`), so a `catch (TypeError)` survives exactly around the calls php can
+/// reject. A parameter whose declared type holds no scalar is not judged here (class, array and
+/// `mixed` bindings have their own boundaries).
+///
+/// - strict: accepted only when the argument's static type is an exact member of the declared
+///   type, an `int` at a `float`, or a literal `null` at a nullable type; every other static type
+///   (including `mixed`, unions, arrays, objects) may fail.
+/// - coercive: accepted when [`classify_param_binding`] says php binds it unchanged or with an
+///   exact coercion (`Identity`, `Cast`, `Const`); a non-numeric-safe string at `int`/`float`, a
+///   `mixed`, an array, an object or a `null` at a non-nullable parameter may fail.
+pub(crate) fn scalar_binding_may_raise_type_error(
+    expected: &PhpType,
+    actual: &PhpType,
+    arg: &Expr,
+    strict: bool,
+) -> bool {
+    let members: Vec<&PhpType> = match expected {
+        PhpType::Union(members) => members.iter().collect(),
+        other => vec![other],
+    };
+    if !members.iter().any(|member| strict_scalar_kind(member).is_some()) {
+        return false;
+    }
+    let null_accepted = members.iter().any(|member| matches!(member, PhpType::Void));
+    if matches!(arg.kind, ExprKind::Null) || matches!(actual, PhpType::Void) {
+        return !null_accepted;
+    }
+    if strict {
+        let Some(_) = strict_scalar_kind(actual) else {
+            return true;
+        };
+        !members.iter().any(|member| {
+            strict_scalar_kind(member).is_some()
+                && strict_param_binding_rejection(member, actual).is_none()
+        })
+    } else {
+        !members.iter().any(|member| {
+            matches!(
+                classify_param_binding(member, actual, arg),
+                ParamBinding::Identity | ParamBinding::Cast(_) | ParamBinding::Const(_)
+            )
+        })
+    }
+}
+
 /// Reports why `declare(strict_types=1)` forbids binding `actual` to a declared `expected`
 /// parameter, or `None` when PHP performs the binding in strict mode too.
 ///

@@ -266,6 +266,7 @@ impl Checker {
             guarded_union_types: HashMap::default(),
             mixed_storage_store_sites: HashMap::default(),
             buffer_read_observations: HashMap::default(),
+            binding_type_error_sites: HashSet::default(),
             binding_decision_warnings: HashMap::default(),
             retired_mixed_storage_store_sites: HashSet::default(),
             user_filters_reachable: true,
