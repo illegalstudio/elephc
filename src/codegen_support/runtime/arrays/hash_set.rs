@@ -10,6 +10,14 @@
 //! - An ordinary overwrite stores the replacement BEFORE releasing the old value and never
 //!   touches the table afterwards: the release can run a destructor that reads, grows or
 //!   replaces the table, as PHP's own assignment order allows.
+//! - The probe never stops at a tombstone: only an empty slot (or having probed every slot)
+//!   proves the key absent, and the new entry then takes the FIRST non-live slot of the chain
+//!   so tombstones are reused instead of accumulating.
+//! - When that walk reached min(256, max(8, capacity / 4)) slots and the chosen slot is a
+//!   tombstone, the entries are rebuilt without tombstones (`__rt_hash_compact`) and the write
+//!   restarts from the hash. A compacted table has no tombstone, so the restart cannot compact
+//!   again. The ceiling keeps the walk short on large tables; a rebuild costs O(capacity) and
+//!   needs about a fifth of the slots to have turned into tombstones first, so it amortizes.
 //! - `__rt_hash_set` is the PHP element-assignment entry point. Overwriting an entry that
 //!   carries runtime value tag 11 writes through its managed reference cell: the previous cell
 //!   payload is released and the replacement is published to every alias in the set, so a live
@@ -123,7 +131,7 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
 
     emitter.label("__rt_hash_set_probe");
     emitter.instruction("cmp x10, x6");                                         // check if we've probed all slots
-    emitter.instruction("b.ge __rt_hash_set_done");                             // if probed all, table is full (shouldn't happen)
+    emitter.instruction("b.ge __rt_hash_set_absent");                           // every slot was probed without an empty one: the key is absent
 
     // -- compute entry address: entries + index * 64 --
     emitter.instruction("ldr x9, [sp, #48]");                                   // load current probe index
@@ -132,10 +140,13 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
 
     // -- check occupied field --
     emitter.instruction("ldr x13, [x12]");                                      // x13 = occupied flag of this entry
-    emitter.instruction("cmp x13, #1");                                         // check if slot is occupied
-    emitter.instruction("b.ne __rt_hash_set_insert");                           // if empty (0) or tombstone (2), insert here
+    emitter.instruction("cmp x13, #1");                                         // check if slot is live
+    emitter.instruction("b.eq __rt_hash_set_compare");                          // live slots compare their key below
+    emitter.instruction("cbz x13, __rt_hash_set_absent");                       // an empty slot ends the chain: the key is absent
+    emitter.instruction("b __rt_hash_set_advance");                             // a tombstone does not end the chain: the key may lie further on
 
-    // -- slot is occupied: compare keys to check for update --
+    // -- slot is live: compare keys to check for update --
+    emitter.label("__rt_hash_set_compare");
     emitter.instruction("ldr x1, [sp, #8]");                                    // x1 = our key_ptr
     emitter.instruction("ldr x2, [sp, #16]");                                   // x2 = our key_len
     emitter.instruction("ldr x3, [x12, #8]");                                   // x3 = existing key_ptr in entry
@@ -153,7 +164,8 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
 
     emitter.instruction("cbnz x0, __rt_hash_set_update");                       // if keys match, update existing entry
 
-    // -- keys don't match, advance to next slot --
+    // -- keys don't match (or the slot is a tombstone), advance to next slot --
+    emitter.label("__rt_hash_set_advance");
     emitter.instruction("add x9, x9, #1");                                      // index += 1
     emitter.instruction("udiv x7, x9, x6");                                     // x7 = index / capacity
     emitter.instruction("msub x9, x7, x6, x9");                                 // x9 = index % capacity (wrap around)
@@ -163,7 +175,54 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     emitter.instruction("add x10, x10, #1");                                    // probe_count += 1
     emitter.instruction("b __rt_hash_set_probe");                               // try next slot
 
-    // -- insert into empty/tombstone slot --
+    // -- key absent: pick the first non-live slot of its probe chain --
+    // x9 = current probe index, x10 = slots probed so far, x5 = table, x6 = capacity.
+    emitter.label("__rt_hash_set_absent");
+    emitter.instruction("ldr x9, [sp, #48]");                                   // reload the probe index the chain ended on
+    emitter.instruction("cbz x10, __rt_hash_set_insert");                       // nothing was skipped: the first probed slot is the empty one
+    emitter.instruction("lsr x14, x6, #2");                                     // x14 = capacity / 4
+    emitter.instruction("mov x15, #8");                                         // floor of the compaction threshold
+    emitter.instruction("cmp x14, x15");                                        // compare capacity / 4 with the floor
+    emitter.instruction("csel x14, x14, x15, hi");                              // x14 = max(8, capacity / 4)
+    emitter.instruction("mov x15, #256");                                       // ceiling: a large table must not tolerate chains of capacity / 4
+    emitter.instruction("cmp x14, x15");                                        // compare the threshold with the ceiling
+    emitter.instruction("csel x14, x14, x15, lo");                              // x14 = min(256, max(8, capacity / 4))
+    emitter.instruction("cmp x10, x14");                                        // did the chain walk reach the threshold?
+    emitter.instruction("cset x14, hs");                                        // x14 = 1 when a tombstone in this chain warrants a compaction
+    emitter.instruction("subs x9, x9, x10");                                    // recover the chain start: current index - probe count
+    emitter.instruction("b.pl __rt_hash_set_scan_start");                       // a non-negative start needs no wrap correction
+    emitter.instruction("add x9, x9, x6");                                      // the chain wrapped past the table end: add the capacity back
+    emitter.label("__rt_hash_set_scan_start");
+    emitter.instruction("mov x10, #0");                                         // fresh counter for the scan of the chain
+    emitter.label("__rt_hash_set_scan");
+    emitter.instruction("cmp x10, x6");                                         // has the scan visited every slot?
+    emitter.instruction("b.ge __rt_hash_set_done");                             // no free slot exists (the load factor prevents this)
+    hash_layout::emit_entry_address(emitter, "x12", "x5", "x9");
+    emitter.instruction("ldr x13, [x12]");                                      // x13 = occupied flag of this entry
+    emitter.instruction("cmp x13, #1");                                         // is the slot live?
+    emitter.instruction("b.ne __rt_hash_set_scan_found");                       // the first empty or tombstone slot receives the key
+    emitter.instruction("add x9, x9, #1");                                      // index += 1
+    emitter.instruction("cmp x9, x6");                                          // did the index reach the capacity?
+    emitter.instruction("csel x9, xzr, x9, hs");                                // wrap to slot zero at the end of the table
+    emitter.instruction("add x10, x10, #1");                                    // scanned += 1
+    emitter.instruction("b __rt_hash_set_scan");                                // inspect the next slot of the chain
+    emitter.label("__rt_hash_set_scan_found");
+    emitter.instruction("cbz x14, __rt_hash_set_scan_claim");                   // a short walk claims the slot as it is
+    emitter.instruction("cmp x13, #2");                                         // a long walk that ends on a tombstone means dead slots lengthen the chain
+    emitter.instruction("b.eq __rt_hash_set_compact");                          // drop the tombstones, then insert again
+    emitter.label("__rt_hash_set_scan_claim");
+    emitter.instruction("str x9, [sp, #48]");                                   // publish the slot the insertion will claim
+    emitter.instruction("b __rt_hash_set_insert");                              // claim it
+
+    // -- rebuild the entry storage without tombstones and redo the insertion --
+    // A freshly compacted table has no tombstone, so the retried walk cannot trigger this again.
+    emitter.label("__rt_hash_set_compact");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the table whose chains hold tombstones
+    emitter.instruction("bl __rt_hash_compact");                                // rebuild its entries at the same capacity, keeping the header identity
+    emitter.instruction("str x0, [sp, #0]");                                    // publish the compacted table
+    emitter.instruction("b __rt_hash_set_no_grow");                             // hash the key again against the compacted entries
+
+    // -- insert into the first non-live slot --
     emitter.label("__rt_hash_set_insert");
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload inserted key_ptr
     emitter.instruction("ldr x2, [sp, #16]");                                   // reload inserted key_len
@@ -520,14 +579,24 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor edx, edx");                                        // clear the high dividend half before dividing the 64-bit hash by the capacity
     emitter.instruction("div r11");                                             // compute hash % capacity using the SysV integer divide remainder register
     emitter.instruction("mov QWORD PTR [rbp - 56], rdx");                       // save the initial probe index so the loop can survive helper calls
+    emitter.instruction("mov QWORD PTR [rbp - 96], 0");                         // no slot of the probe chain has been skipped yet
 
     emitter.label("__rt_hash_set_probe");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the hash-table pointer at the top of every probe iteration
+    emitter.instruction("mov rax, QWORD PTR [rbp - 96]");                       // reload the number of slots probed so far
+    emitter.instruction("cmp rax, QWORD PTR [r10 + 8]");                        // has every slot of the table been probed?
+    emitter.instruction("jae __rt_hash_set_absent");                            // a chain without an empty slot proves the key absent
     emitter.instruction("mov r11, QWORD PTR [rbp - 56]");                       // reload the current probe index before deriving the slot address
     hash_layout::emit_entry_address(emitter, "r12", "r10", "r11");
     emitter.instruction("mov r13, QWORD PTR [r12]");                            // load the occupied marker for the probed hash-entry slot
-    emitter.instruction("cmp r13, 1");                                          // check whether the current probe landed on an occupied entry
-    emitter.instruction("jne __rt_hash_set_insert");                            // empty or tombstone entries can be claimed immediately for insertion
+    emitter.instruction("cmp r13, 1");                                          // check whether the current probe landed on a live entry
+    emitter.instruction("je __rt_hash_set_compare");                            // live entries compare their key below
+    emitter.instruction("test r13, r13");                                       // distinguish an empty slot from a tombstone
+    emitter.instruction("je __rt_hash_set_absent");                             // an empty slot ends the chain: the key is absent
+    emitter.instruction("jmp __rt_hash_set_advance");                           // a tombstone does not end the chain: the key may lie further on
+
+    // -- live slot: compare keys to check for update --
+    emitter.label("__rt_hash_set_compare");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // pass the incoming key pointer to the x86_64 string-equality helper
     emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // pass the incoming key length to the x86_64 string-equality helper
     emitter.instruction("mov rdx, QWORD PTR [r12 + 8]");                        // pass the stored entry key pointer to the equality helper
@@ -535,6 +604,9 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_hash_key_eq");                               // compare the existing normalized key with the inserted key before deciding between update and probe
     emitter.instruction("test rax, rax");                                       // check whether the probed slot already stores the same logical key
     emitter.instruction("jne __rt_hash_set_update");                            // overwrite the existing payload instead of probing further when the keys match
+
+    // -- key mismatch or tombstone: advance to the next slot --
+    emitter.label("__rt_hash_set_advance");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the hash-table pointer after the equality helper clobbered caller-saved registers
     emitter.instruction("mov r11, QWORD PTR [r10 + 8]");                        // reload the table capacity before advancing the linear-probe cursor
     emitter.instruction("mov rdx, QWORD PTR [rbp - 56]");                       // reload the current probe index before incrementing it
@@ -545,7 +617,67 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_hash_set_store_probe");
     emitter.instruction("mov QWORD PTR [rbp - 56], rdx");                       // persist the updated probe index before the next loop iteration
+    emitter.instruction("add QWORD PTR [rbp - 96], 1");                         // one more slot of the chain has been probed
     emitter.instruction("jmp __rt_hash_set_probe");                             // continue probing until an empty slot or existing matching key is found
+
+    // -- key absent: pick the first non-live slot of its probe chain --
+    // r12 addresses the probed slot when nothing was skipped; otherwise the chain is rescanned.
+    emitter.label("__rt_hash_set_absent");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 96]");                       // reload the number of slots probed before the chain ended
+    emitter.instruction("test rax, rax");                                       // was the first probed slot already the empty one?
+    emitter.instruction("je __rt_hash_set_insert");                             // yes, r12 already addresses it
+    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the hash-table pointer for the rescan
+    emitter.instruction("mov r11, QWORD PTR [r10 + 8]");                        // reload the table capacity for the rescan
+    emitter.instruction("mov r13, r11");                                        // r13 = capacity
+    emitter.instruction("shr r13, 2");                                          // r13 = capacity / 4
+    emitter.instruction("cmp r13, 8");                                          // compare capacity / 4 with the floor
+    emitter.instruction("jae __rt_hash_set_threshold_ready");                   // a large table uses capacity / 4
+    emitter.instruction("mov r13, 8");                                          // floor of the compaction threshold
+    emitter.label("__rt_hash_set_threshold_ready");
+    emitter.instruction("cmp r13, 256");                                        // compare the threshold with the ceiling
+    emitter.instruction("jbe __rt_hash_set_threshold_capped");                  // a threshold within the ceiling is kept
+    emitter.instruction("mov r13, 256");                                        // ceiling: a large table must not tolerate chains of capacity / 4
+    emitter.label("__rt_hash_set_threshold_capped");
+    emitter.instruction("xor r14d, r14d");                                      // r14 = 0 unless the walk reached the threshold
+    emitter.instruction("cmp rax, r13");                                        // did the chain walk reach min(256, max(8, capacity / 4))?
+    emitter.instruction("setae r14b");                                          // r14 = 1 when a tombstone in this chain warrants a compaction
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 56]");                       // reload the index the chain ended on
+    emitter.instruction("sub rdx, rax");                                        // recover the chain start: current index - probe count
+    emitter.instruction("jns __rt_hash_set_scan_start");                        // a non-negative start needs no wrap correction
+    emitter.instruction("add rdx, r11");                                        // the chain wrapped past the table end: add the capacity back
+    emitter.label("__rt_hash_set_scan_start");
+    emitter.instruction("xor ecx, ecx");                                        // fresh counter for the scan of the chain
+    emitter.label("__rt_hash_set_scan");
+    emitter.instruction("cmp rcx, r11");                                        // has the scan visited every slot?
+    emitter.instruction("jae __rt_hash_set_full");                              // no free slot exists (the load factor prevents this)
+    hash_layout::emit_entry_address(emitter, "r12", "r10", "rdx");
+    emitter.instruction("cmp QWORD PTR [r12], 1");                              // is the slot live?
+    emitter.instruction("jne __rt_hash_set_scan_found");                        // the first empty or tombstone slot receives the key
+    emitter.instruction("add rdx, 1");                                          // advance to the next slot of the chain
+    emitter.instruction("cmp rdx, r11");                                        // did the index reach the capacity?
+    emitter.instruction("jb __rt_hash_set_scan_next");                          // in bounds, keep it
+    emitter.instruction("xor edx, edx");                                        // wrap to slot zero at the end of the table
+    emitter.label("__rt_hash_set_scan_next");
+    emitter.instruction("add rcx, 1");                                          // scanned += 1
+    emitter.instruction("jmp __rt_hash_set_scan");                              // inspect the next slot of the chain
+    emitter.label("__rt_hash_set_scan_found");
+    emitter.instruction("test r14, r14");                                       // did the walk reach the compaction threshold?
+    emitter.instruction("je __rt_hash_set_scan_claim");                         // a short walk claims the slot as it is
+    emitter.instruction("cmp QWORD PTR [r12], 2");                              // a long walk that ends on a tombstone means dead slots lengthen the chain
+    emitter.instruction("je __rt_hash_set_compact");                            // drop the tombstones, then insert again
+    emitter.label("__rt_hash_set_scan_claim");
+    emitter.instruction("mov QWORD PTR [rbp - 56], rdx");                       // publish the slot the insertion will claim (r12 addresses it)
+    emitter.instruction("jmp __rt_hash_set_insert");                            // claim it
+
+    // -- rebuild the entry storage without tombstones and redo the insertion --
+    // A freshly compacted table has no tombstone, so the retried walk cannot trigger this again.
+    emitter.label("__rt_hash_set_compact");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the table whose chains hold tombstones
+    emitter.instruction("call __rt_hash_compact");                              // rebuild its entries at the same capacity, keeping the header identity
+    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // publish the compacted table
+    emitter.instruction("jmp __rt_hash_set_no_grow_x");                         // hash the key again against the compacted entries
+    emitter.label("__rt_hash_set_full");
+    emitter.instruction("jmp __rt_hash_set_reference_done_x");                  // no free slot: leave through the epilogue returning the unchanged table
 
     emitter.label("__rt_hash_set_insert");
     emitter.instruction("mov QWORD PTR [r12], 1");                              // mark the selected entry slot as occupied before filling its payload fields
@@ -835,6 +967,41 @@ fn emit_hash_set_value_linux_x86_64(emitter: &mut Emitter) {
 mod tests {
     use super::*;
     use crate::codegen_support::platform::Target;
+
+    /// The probe loop never inserts on a non-live slot directly: tombstones advance the probe and
+    /// only the absent path picks the insertion slot, on every target.
+    #[test]
+    fn hash_set_probes_past_tombstones_on_every_target() {
+        for name in [
+            "macos-aarch64",
+            "ios-arm64",
+            "ios-sim-arm64",
+            "linux-aarch64",
+            "linux-x86_64",
+        ] {
+            let mut emitter = Emitter::new(Target::parse(name).unwrap());
+            emit_hash_set(&mut emitter);
+            let assembly = emitter.output();
+            let probe = assembly.split("__rt_hash_set_probe:\n").nth(1).unwrap();
+            let loop_body = probe.split("__rt_hash_set_absent:\n").next().unwrap();
+            let (to_insert, to_absent, to_advance) = if name == "linux-x86_64" {
+                ("jne __rt_hash_set_insert", "je __rt_hash_set_absent", "jmp __rt_hash_set_advance")
+            } else {
+                ("b.ne __rt_hash_set_insert", "b.ge __rt_hash_set_absent", "b __rt_hash_set_advance")
+            };
+            assert!(!loop_body.contains(to_insert), "{name}: probe loop inserts on a non-live slot directly");
+            assert!(loop_body.contains(to_absent), "{name}: probe loop must reach the absent path on an empty slot");
+            assert!(loop_body.contains(to_advance), "{name}: a tombstone must advance the probe");
+            assert!(assembly.contains("__rt_hash_set_absent:\n"), "{name}: missing absent path");
+            assert!(assembly.contains("__rt_hash_set_scan_found:\n"), "{name}: absent path must scan for the first non-live slot");
+            let compact = assembly.split("__rt_hash_set_compact:\n").nth(1).unwrap_or_else(|| panic!("{name}: missing compaction path"));
+            let call = if name == "linux-x86_64" { "call __rt_hash_compact" } else { "bl __rt_hash_compact" };
+            let retry = if name == "linux-x86_64" { "jmp __rt_hash_set_no_grow_x" } else { "b __rt_hash_set_no_grow" };
+            let compact = compact.split("__rt_hash_set_insert:\n").next().unwrap();
+            assert!(compact.contains(call), "{name}: compaction must rebuild the entries");
+            assert!(compact.contains(retry), "{name}: compaction must redo the hash and the insertion");
+        }
+    }
 
     /// Mixed variadic hashes preserve boxed invoker markers and update caller storage on every ABI.
     #[test]
