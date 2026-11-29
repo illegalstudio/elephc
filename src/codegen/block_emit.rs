@@ -267,14 +267,21 @@ pub(super) fn emit_module(
     // Every whole-module answer a scan of the bodies gives is computed here, while the bodies are
     // still in the module: from the next line on code generation owns them and drops each one
     // as soon as it is emitted, and the module holds shells that refuse a read.
+    crate::mem_stats::mark("codegen: before facts");
     super::context::prefill_module_facts(module, &mut shared);
+    crate::mem_stats::mark("codegen: prefill_module_facts");
     precompute_body_facts(module);
+    crate::mem_stats::mark("codegen: precompute_body_facts");
+    shared.unshare_wrapper_module_bodies();
     precompute_callee_facts(module);
+    crate::mem_stats::mark("codegen: precompute_callee_facts");
     let mut store = if std::env::var_os("ELEPHC_CODEGEN_KEEP_BODIES").is_some() {
         module.clone_emission_bodies()
     } else {
         module.take_emission_bodies()
     };
+    crate::mem_stats::mark("codegen: bodies taken");
+    shared.share_wrapper_module_bodies(module);
     let module: &Module = &*module;
     // A body that needs nothing from `shared` can be emitted on any thread; one that reaches a
     // cache cannot, because the helper behind that cache belongs to the module exactly once.
@@ -401,14 +408,23 @@ pub(super) fn emit_module(
     }
     let serial_started = Instant::now();
     let serial_count = serial_bodies.len();
+    let cg_mark_enabled = crate::mem_stats::enabled();
     for (emitted_count, index) in serial_bodies.into_iter().enumerate() {
-        if emitted_count % 4000 == 0 && emitted_count > 0 {
+        if emitted_count % 1000 == 0 && emitted_count > 0 && cg_mark_enabled {
             crate::mem_stats::mark(&format!("codegen: serial body {emitted_count}"));
+            eprintln!(
+                "[mem-cg]   emitter text {} B, out-of-line {} B, {}",
+                emitter.text_from(0).len(),
+                emitter.out_of_line_len(),
+                data.heap_report()
+            );
         }
         let body = bodies[index];
         // Owned here and dropped at the end of the iteration: the body is freed as soon as its
         // assembly exists.
         let function = store.take(&body);
+        let body_name = if cg_mark_enabled { function.name.clone() } else { String::new() };
+        let cg_mark = crate::mem_stats::cg_body_start();
         let touches_before = shared.cache_touches();
         let body_started = emitter.checkpoint();
         let body_ool_started = emitter.out_of_line_len();
@@ -429,6 +445,7 @@ pub(super) fn emit_module(
         }
         // Between bodies no checkpoint is held, so completed text may leave memory here.
         emitter.spill_completed_text();
+        crate::mem_stats::cg_body_end(&body_name, cg_mark);
         if count_shared_touches {
             bodies_total += 1;
             if shared.cache_touches() != touches_before {

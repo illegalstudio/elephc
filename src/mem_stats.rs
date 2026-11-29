@@ -243,6 +243,46 @@ pub(crate) fn body_end(mark: BodyMark) {
     }
 }
 
+/// Live heap when a body's emission starts (peak restarted there), for [`cg_body_end`].
+pub(crate) fn cg_body_start() -> Option<usize> {
+    if !enabled() {
+        return None;
+    }
+    #[cfg(feature = "mem-stats")]
+    {
+        counting::reset_peak();
+        return Some(counting::live());
+    }
+    #[cfg(not(feature = "mem-stats"))]
+    None
+}
+
+/// Prints one `[mem-cg]` line for a body whose emission raised the live heap transiently
+/// (`transient`, the high-water mark over the start) or left it higher (`retained`) by at least
+/// `ELEPHC_MEM_STATS_CG_KIB` (default 65536) KiB.
+pub(crate) fn cg_body_end(name: &str, start: Option<usize>) {
+    #[cfg(feature = "mem-stats")]
+    if let Some(start) = start {
+        static LIMIT: OnceLock<u64> = OnceLock::new();
+        let limit = *LIMIT.get_or_init(|| {
+            std::env::var("ELEPHC_MEM_STATS_CG_KIB").ok().and_then(|v| v.parse().ok()).unwrap_or(65536)
+        }) * 1024;
+        let transient = counting::peak().saturating_sub(start) as u64;
+        let retained = counting::live().saturating_sub(start) as u64;
+        if transient >= limit || retained >= limit {
+            eprintln!(
+                "[mem-cg] transient +{:>9} retained +{:>9} live {:>9} {}",
+                mib(transient),
+                mib(retained),
+                mib(counting::live() as u64),
+                name
+            );
+        }
+    }
+    #[cfg(not(feature = "mem-stats"))]
+    let _ = (name, start);
+}
+
 /// Formats an optional byte count for a report row.
 fn fmt_opt(bytes: Option<u64>) -> String {
     bytes.map(mib).unwrap_or_else(|| "n/a".to_string())

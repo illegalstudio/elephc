@@ -897,6 +897,32 @@ impl SharedCodegenState {
         self.mixed_method_candidates.borrow_mut().insert(key, candidates);
     }
 
+    /// Lets the wrapper module copy (when one exists) stop sharing the module's body tables.
+    ///
+    /// The copy is cloned during the shared-helper phase, before codegen takes the bodies: it
+    /// then shares each body table's `Arc` with the module, and the first write to the module's
+    /// table (the callee facts, the release of the bodies) would copy every body of the program
+    /// (1.5 GB on the Symfony skeleton) while the copy kept the originals alive for the whole
+    /// emission. Call before that write; [`Self::share_wrapper_module_bodies`] hands the copy the
+    /// module's tables afterwards.
+    pub(super) fn unshare_wrapper_module_bodies(&mut self) {
+        if let Some(copy) = self.wrapper_module.as_mut() {
+            copy.functions = Default::default();
+            copy.class_methods = Default::default();
+            copy.closures = Default::default();
+        }
+    }
+
+    /// Points the wrapper module copy at the module's current body tables (shells once codegen
+    /// took the bodies), after [`Self::unshare_wrapper_module_bodies`].
+    pub(super) fn share_wrapper_module_bodies(&mut self, module: &Module) {
+        if let Some(copy) = self.wrapper_module.as_mut() {
+            copy.functions = module.functions.clone();
+            copy.class_methods = module.class_methods.clone();
+            copy.closures = module.closures.clone();
+        }
+    }
+
     /// Returns the wrapper module copy for the next wrapper.
     pub(super) fn return_wrapper_module(&mut self, copy: Box<Module>) {
         self.wrapper_module = Some(copy);
@@ -2332,6 +2358,30 @@ mod tests {
         assert!(!copy.functions.shares_with(&module.functions), "a body write unshares the table");
         assert_eq!(module.functions.len(), 1, "the module itself is untouched");
         assert_eq!(copy.functions.len(), 2);
+    }
+
+    /// Codegen writes the module's body tables (callee facts, then the release of the bodies)
+    /// while the wrapper copy, cloned earlier, still shares them: without letting go first, the
+    /// first write copied every body of the program and the copy kept the originals alive until
+    /// the end of emission. A counter, not a size: the tables are unshared before the write, and
+    /// the copy shares the module's tables again after it.
+    #[test]
+    fn wrapper_module_copy_lets_go_of_the_bodies_before_codegen_writes_them() {
+        let mut module = Module::new(Target::parse("macos-aarch64").expect("target"));
+        module.functions.push(crate::ir::Function::new("f".to_string(), crate::ir::IrType::Void, PhpType::Void));
+        let mut state = SharedCodegenState::for_module(&module);
+        let copy = state.take_wrapper_module(&module).expect("the first wrapper gets the copy");
+        state.return_wrapper_module(copy);
+        state.unshare_wrapper_module_bodies();
+        // The module is the only owner: a write copies nothing.
+        let copy = state.take_wrapper_module(&module).expect("the copy is back");
+        assert!(!copy.functions.shares_with(&module.functions), "the copy no longer shares the bodies");
+        state.return_wrapper_module(copy);
+        state.share_wrapper_module_bodies(&module);
+        let copy = state.take_wrapper_module(&module).expect("the copy is back");
+        assert!(copy.functions.shares_with(&module.functions), "the copy follows the module's tables again");
+        assert!(copy.class_methods.shares_with(&module.class_methods));
+        assert!(copy.closures.shares_with(&module.closures));
     }
 
     /// Finished instance lookup tables and mixed method candidates are answered from memory
