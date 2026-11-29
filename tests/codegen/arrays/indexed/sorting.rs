@@ -741,3 +741,26 @@ echo "\n";
     );
     assert_eq!(out, "[]|[]|7|1,2|2,1|1,1,1,2,2,3,3,3|3,3,3,2,2,1,1,1\n");
 }
+
+/// Already-ordered and reverse-ordered integer payloads take the linear fast paths.
+///
+/// `sort()` on an ascending payload and `rsort()` on a descending one must return without
+/// allocating or merging; the opposite orders reverse in place. The mixed cases pin that a
+/// payload in the wrong order still reaches the general sort.
+#[test]
+fn test_int_sort_ordered_payload_fast_paths() {
+    let out = compile_and_run(
+        r#"<?php
+$asc = [1, 2, 3, 4, 5]; sort($asc); echo implode(",", $asc), "|";
+$descSorted = [5, 4, 3, 2, 1]; sort($descSorted); echo implode(",", $descSorted), "|";
+$desc = [5, 4, 3, 2, 1]; rsort($desc); echo implode(",", $desc), "|";
+$ascReversed = [1, 2, 3, 4, 5]; rsort($ascReversed); echo implode(",", $ascReversed), "|";
+$mixed = [3, 1, 4, 2, 5]; sort($mixed); echo implode(",", $mixed);
+echo "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "1,2,3,4,5|1,2,3,4,5|5,4,3,2,1|5,4,3,2,1|1,2,3,4,5\n"
+    );
+}

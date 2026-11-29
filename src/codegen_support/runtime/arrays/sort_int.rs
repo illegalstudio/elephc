@@ -63,6 +63,8 @@ pub fn emit_sort_int(emitter: &mut Emitter, reverse: bool) {
     let small_outer = format!("{label}_small_outer");
     let small_inner = format!("{label}_small_inner");
     let small_insert = format!("{label}_small_insert");
+    let sorted_loop = format!("{label}_sorted_loop");
+    let not_sorted = format!("{label}_not_sorted");
 
     emitter.blank();
     emitter.comment(&format!("--- runtime: {label} ---"));
@@ -81,6 +83,24 @@ pub fn emit_sort_int(emitter: &mut Emitter, reverse: bool) {
     emitter.instruction("add x19, x0, #24");                                    // x19 = base of the data region (skip the header)
     emitter.instruction("cmp x20, #2");                                         // arrays shorter than two elements are already sorted
     emitter.instruction(&format!("b.lt {done}"));                               // nothing to do for zero or one element
+
+    // -- sorted fast path: a payload already in the requested order needs no work --
+    emitter.instruction("mov x9, #1");                                          // start the same-order precheck at the second element
+    emitter.label(&sorted_loop);
+    emitter.instruction("cmp x9, x20");                                         // has the whole payload been checked?
+    emitter.instruction(&format!("b.ge {done}"));                               // every adjacent pair was already in order
+    emitter.instruction("ldr x10, [x19, x9, lsl #3]");                          // current element
+    emitter.instruction("sub x11, x9, #1");                                     // previous-element index
+    emitter.instruction("ldr x11, [x19, x11, lsl #3]");                         // previous element
+    emitter.instruction("cmp x11, x10");                                        // compare the adjacent pair
+    if reverse {
+        emitter.instruction(&format!("b.lt {not_sorted}"));                     // an increasing prefix is not descending
+    } else {
+        emitter.instruction(&format!("b.gt {not_sorted}"));                     // a decreasing prefix is not ascending
+    }
+    emitter.instruction("add x9, x9, #1");                                      // inspect the next adjacent pair
+    emitter.instruction(&format!("b {sorted_loop}"));                           // continue the same-order proof
+    emitter.label(&not_sorted);
 
     // -- reverse-sorted fast path: a non-increasing payload becomes sorted by reversal --
     emitter.instruction("mov x9, #1");                                          // start the reverse-order precheck at the second element
@@ -266,6 +286,8 @@ fn emit_sort_int_linux_x86_64(emitter: &mut Emitter, reverse: bool) {
     let small_outer = format!("{label}_small_outer");
     let small_inner = format!("{label}_small_inner");
     let small_insert = format!("{label}_small_insert");
+    let sorted_loop = format!("{label}_sorted_loop");
+    let not_sorted = format!("{label}_not_sorted");
 
     emitter.blank();
     emitter.comment(&format!("--- runtime: {label} ---"));
@@ -287,6 +309,25 @@ fn emit_sort_int_linux_x86_64(emitter: &mut Emitter, reverse: bool) {
     emitter.instruction("mov r13, QWORD PTR [rdi]");                            // r13 = array length from the header
     emitter.instruction("cmp r13, 2");                                          // arrays shorter than two elements are already sorted
     emitter.instruction(&format!("jb {done}"));                                 // nothing to do for zero or one element
+
+    // -- sorted fast path: a payload already in the requested order needs no work --
+    emitter.instruction("mov r8, 1");                                           // start the same-order precheck at the second element
+    emitter.label(&sorted_loop);
+    emitter.instruction("cmp r8, r13");                                         // has the whole payload been checked?
+    emitter.instruction(&format!("jae {done}"));                                // every adjacent pair was already in order
+    emitter.instruction("mov r9, QWORD PTR [r12 + r8 * 8]");                    // current element
+    emitter.instruction("mov r10, r8");                                         // previous-element index
+    emitter.instruction("sub r10, 1");                                          // step to the previous element
+    emitter.instruction("mov r10, QWORD PTR [r12 + r10 * 8]");                  // previous element
+    emitter.instruction("cmp r10, r9");                                         // compare the adjacent pair
+    if reverse {
+        emitter.instruction(&format!("jl {not_sorted}"));                       // an increasing prefix is not descending
+    } else {
+        emitter.instruction(&format!("jg {not_sorted}"));                       // a decreasing prefix is not ascending
+    }
+    emitter.instruction("add r8, 1");                                           // inspect the next adjacent pair
+    emitter.instruction(&format!("jmp {sorted_loop}"));                         // continue the same-order proof
+    emitter.label(&not_sorted);
 
     // -- reverse-sorted fast path: a non-increasing payload becomes sorted by reversal --
     emitter.instruction("mov r8, 1");                                           // start the reverse-order precheck at the second element
