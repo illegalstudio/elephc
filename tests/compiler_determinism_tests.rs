@@ -194,3 +194,27 @@ fn enum_heavy_program_emits_identical_assembly_across_processes() {
     let outputs = emit_asm_repeatedly("enums", &source, 3);
     assert_all_identical("enums", &outputs);
 }
+
+/// Keyed array literals with constant int and string values (a compiled DI container's parameter
+/// table) bake those values and their keys into the assembly as immediates; they must not depend
+/// on per-process state.
+///
+/// The `hash_set` immediates that differed between two builds of the Symfony skeleton were NOT
+/// compiler nondeterminism: they were `container.build_time`, the Unix time `cache:clear` wrote
+/// into the container dump between the two builds. The same source compiles to the same bytes.
+#[test]
+fn keyed_literal_program_emits_identical_assembly_across_processes() {
+    let mut source = String::from("<?php\n$parameters = [\n");
+    for index in 0..40 {
+        source.push_str(&format!("    'container.key{index}' => {},\n", 1_795_969_658 + index));
+        source.push_str(&format!("    'container.name{index}' => 'value{index}',\n"));
+    }
+    source.push_str("    'container.build_id' => '75b99931',\n    7 => 'seven',\n];\n");
+    source.push_str(
+        "$total = 0;\nforeach ($parameters as $key => $value) { $total = $total + strlen((string) $value); }\n",
+    );
+    source.push_str("$parameters['container.build_time'] = time() + $argc;\necho $total, count($parameters);\n");
+
+    let outputs = emit_asm_repeatedly("keyed_literal", &source, 3);
+    assert_all_identical("keyed_literal", &outputs);
+}
