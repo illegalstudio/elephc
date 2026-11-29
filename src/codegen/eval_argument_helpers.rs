@@ -82,7 +82,7 @@ pub(super) fn emit_borrowed_string_arg(
             emitter.instruction(&format!("ldr x0, [x29, #-{frame_offset}]"));   // reload the argument cell retained by the normalized argument array
             emitter.instruction(&format!("cbz x0, {fail_label}"));              // reject a missing normalized string cell
             elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
-            emitter.instruction("cmp x9, #1");                                  // PHP parameter coercion must already have produced a string
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING);
             emitter.instruction(&format!("b.ne {fail_label}"));                 // reject malformed bridge input without allocating a conversion
             elephc_memoir::layout::emit_load_mixed_pair(emitter, "x1", "x2", "x0");
         }
@@ -91,7 +91,7 @@ pub(super) fn emit_borrowed_string_arg(
             emitter.instruction("test rax, rax");                               // check whether the normalized string cell exists
             emitter.instruction(&format!("jz {fail_label}"));                   // reject a missing normalized string cell
             elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rax");
-            emitter.instruction("cmp r10, 1");                                  // PHP parameter coercion must already have produced a string
+            elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING);
             emitter.instruction(&format!("jne {fail_label}"));                  // reject malformed bridge input without allocating a conversion
             elephc_memoir::layout::emit_load_mixed_pair(emitter, "rax", "rdx", "rax");
         }
@@ -135,13 +135,13 @@ pub(super) fn emit_borrowed_argument(
             emitter.instruction(&format!("ldr x0, [x29, #-{array_frame_offset}]")); // load the caller-owned argument array box
             emitter.instruction(&format!("cbz x0, {fail_label}"));              // reject a missing argument array
             elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
-            emitter.instruction("cmp x9, #4");                                  // normalized call arguments use indexed storage
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);
             emitter.instruction(&format!("b.ne {fail_label}"));                 // do not interpret hash or scalar payloads as indexed storage
             elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
             emit_branch_if_null_container(emitter, "x0", "x9", fail_label);
             elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
             elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x9", "x9");
-            emitter.instruction("cmp x9, #7");                                  // a borrowed argument must already be a boxed Mixed cell
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::MIXED);
             emitter.instruction(&format!("b.ne {fail_label}"));                 // reject raw scalar element storage
             abi::emit_load_int_immediate(emitter, "x10", index as i64);
             elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x0");
@@ -157,13 +157,13 @@ pub(super) fn emit_borrowed_argument(
             emitter.instruction("test rax, rax");                               // check whether an argument array exists
             emitter.instruction(&format!("jz {fail_label}"));                   // reject a missing argument array
             elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rax");
-            emitter.instruction("cmp r10, 4");                                  // normalized call arguments use indexed storage
+            elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);
             emitter.instruction(&format!("jne {fail_label}"));                  // do not interpret hash or scalar payloads as indexed storage
             elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "rax");
             emit_branch_if_null_container(emitter, "rax", "r10", fail_label);
             elephc_memoir::heap_kind::emit_load_metadata(emitter, "r10", "rax");
             elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "r10", "r10");
-            emitter.instruction("cmp r10, 7");                                  // a borrowed argument must already be a boxed Mixed cell
+            elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::MIXED);
             emitter.instruction(&format!("jne {fail_label}"));                  // reject raw scalar element storage
             abi::emit_load_int_immediate(emitter, "r11", index as i64);
             elephc_memoir::values::packed_slots::emit_load_length(emitter, "r10", "rax");
@@ -224,7 +224,8 @@ mod tests {
                 assert!(asm.contains("ldr x1, [x0, #8]"), "{name}");
                 assert!(asm.contains("ldr x2, [x0, #16]"), "{name}");
             } else {
-                assert!(asm.contains("cmp QWORD PTR [rax], 1"), "{name}");
+                assert!(asm.contains("mov r10, QWORD PTR [rax]"), "{name}");
+                assert!(asm.contains("cmp r10, 1"), "{name}");
                 assert!(asm.contains("mov rdx, QWORD PTR [rax + 16]"), "{name}");
                 assert!(asm.contains("mov rax, QWORD PTR [rax + 8]"), "{name}");
             }
@@ -270,7 +271,8 @@ mod tests {
                 assert!(asm.contains("b.hs invalid_arguments"), "{name}");
                 assert!(asm.contains("str x0, [x29, #-40]"), "{name}");
             } else {
-                assert!(asm.contains("cmp QWORD PTR [rax], 4"), "{name}");
+                assert!(asm.contains("mov r10, QWORD PTR [rax]"), "{name}");
+                assert!(asm.contains("cmp r10, 4"), "{name}");
                 assert!(asm.contains("cmp r10, 7"), "{name}");
                 assert!(asm.contains("jae invalid_arguments"), "{name}");
                 assert!(asm.contains("mov QWORD PTR [rbp - 40], rax"), "{name}");
