@@ -207,6 +207,25 @@ fn constant_constructor(kind: ConstantKind) -> ClassMethod {
     ));
     if kind == ConstantKind::BackedCase {
         body.push(s_assign("backing_node", mw(member::BACKING_VALUE)));
+        // A pure enum's case has no backing value: php raises `Enum case E::A is not a backed
+        // case` (the interpreter raises the same message for an enum it declared).
+        let mut not_backed = canonical_class();
+        not_backed.push(throw_new_reflection_exception(
+            e_concat(
+                e_concat(
+                    e_concat(e_str("Enum case "), e_var("shown")),
+                    e_str("::"),
+                ),
+                e_concat(e_var("constant_name"), e_str(" is not a backed case")),
+            ),
+            crate::span::Span::dummy(),
+        ));
+        body.push(s_if(
+            e_binop(e_var("backing_node"), BinOp::StrictEq, e_int(0)),
+            not_backed,
+            vec![],
+            None,
+        ));
         body.push(s_if(
             e_binop(e_var("backing_node"), BinOp::StrictNotEq, e_int(0)),
             vec![s_prop_assign(
