@@ -464,7 +464,12 @@ fn lower_static_method_call_impl(
     let previous_description = ctx
         .call_description
         .replace(format!("{callee_description}::{dispatch_method}"));
-    let operands = lower_user_args_with_signature(ctx, sig.as_ref(), call_args);
+    let operands = match lower_boxed_int_enum_factory_argument(
+        ctx, receiver, dispatch_method, sig.as_ref(), call_args,
+    ) {
+        Some(operands) => operands,
+        None => lower_user_args_with_signature(ctx, sig.as_ref(), call_args),
+    };
     ctx.call_description = previous_description;
     let mut operands =
         coerce_int_backed_enum_string_argument(ctx, receiver, dispatch_method, operands, expr);
@@ -938,6 +943,52 @@ pub(super) fn emit_deprecated_enum_case_notice(
     if let Some(span) = declaration_span {
         super::constants::emit_mt_rand_php_deprecation(ctx, span, span);
     }
+}
+
+/// Lowers the sole argument of an int-backed enum's `from()`/`tryFrom()` that is a boxed
+/// `mixed`, leaving it boxed.
+///
+/// The factory's parameter is stored as the backing `int`, so the ordinary argument binding cast
+/// a boxed value to an integer before `EnumBackingMixedToInt` could see its tag: `Level::from('x')`
+/// threw `ValueError: 0 is not a valid backing value` and `Level::from([9])` ran as `from(1)`,
+/// where php raises `TypeError: Level::from(): Argument #1 ($value) must be of type int, string
+/// given`. Any other argument keeps the ordinary binding.
+fn lower_boxed_int_enum_factory_argument(
+    ctx: &mut LoweringContext<'_, '_>,
+    receiver: &StaticReceiver,
+    method: &str,
+    sig: Option<&FunctionSig>,
+    args: &[Expr],
+) -> Option<Vec<crate::ir::ValueId>> {
+    let key = php_symbol_key(method);
+    if key != "from" && key != "tryfrom" {
+        return None;
+    }
+    let [arg] = args else { return None };
+    if matches!(arg.kind, ExprKind::NamedArg { .. } | ExprKind::Spread(_)) {
+        return None;
+    }
+    let StaticReceiver::Named(name) = receiver else { return None };
+    let is_int_backed = ctx
+        .enums
+        .get(name.trim_start_matches('\\'))
+        .and_then(|info| info.backing_type.as_ref())
+        .is_some_and(|backing| matches!(backing, PhpType::Int));
+    let sig = sig?;
+    if !is_int_backed || sig.params.len() != 1 {
+        return None;
+    }
+    let value = lower_expr(ctx, arg);
+    let boxed = matches!(
+        ctx.builder.value_php_type(value.value).codegen_repr(),
+        PhpType::Mixed | PhpType::Union(_)
+    );
+    let value = if boxed {
+        value
+    } else {
+        super::call_arg_coercion::coerce_scalar_arg_to_param_storage(ctx, sig, 0, value, arg)
+    };
+    Some(vec![value.value])
 }
 
 /// PHP coerces a numeric string to the integer backing value for an int-backed enum's
