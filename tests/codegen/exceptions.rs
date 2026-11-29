@@ -2013,3 +2013,29 @@ fn test_program_that_cannot_raise_does_not_root_throwable_helpers() {
     assert!(functions <= 20, "echo 1; lowered {functions} functions");
     assert!(!text.contains("__elephc_throwable_to_string"), "helpers rooted for echo 1;");
 }
+
+/// Outside `strict_types`, a built-in Throwable constructor coerces a scalar `$message` / `$code`
+/// the way php's coercive binding does (`new Exception(12345)` stores "12345"); it is no
+/// compile-time refusal. Expected output taken from `php -n`.
+#[test]
+fn test_throwable_constructor_coerces_scalar_arguments_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+class MyEx extends RuntimeException {}
+$e = new Exception(12345, "7");
+var_dump($e->getMessage(), $e->getCode());
+$e = new RuntimeException(1.5, 3.0);
+var_dump($e->getMessage(), $e->getCode());
+$e = new ErrorException(true, 2.0, 1, "f", 4);
+var_dump($e->getMessage(), $e->getCode());
+$e = new MyEx(99);
+var_dump($e->getMessage());
+$e = new TypeError(5, 6);
+var_dump($e->getMessage(), $e->getCode());
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(5) \"12345\"\nint(7)\nstring(3) \"1.5\"\nint(3)\nstring(1) \"1\"\nint(2)\nstring(2) \"99\"\nstring(1) \"5\"\nint(6)\n"
+    );
+}

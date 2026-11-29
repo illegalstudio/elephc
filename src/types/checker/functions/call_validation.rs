@@ -1293,6 +1293,25 @@ impl Checker {
                 class_name.trim_start_matches('\\'),
                 "DateTime" | "DateTimeImmutable" | "IteratorIterator"
             )
+            || self.is_builtin_throwable_class(class_name)
+    }
+
+    /// Whether `class_name` is a built-in `Exception`/`Error` or one of their built-in
+    /// descendants. Their constructors take `string $message, int $code` and php coerces a
+    /// scalar argument (`new Exception(12345)` stores `"12345"`) unless `strict_types` is on, so
+    /// they bind like a user constructor. The parent chain is walked directly: this runs per call.
+    fn is_builtin_throwable_class(&self, class_name: &str) -> bool {
+        let mut current = class_name.trim_start_matches('\\');
+        for _ in 0..16 {
+            if matches!(current, "Exception" | "Error") {
+                return true;
+            }
+            match self.classes.get(current).and_then(|info| info.parent.as_deref()) {
+                Some(parent) => current = parent,
+                None => return false,
+            }
+        }
+        false
     }
 
     /// Validates a known callable call while allowing spread arguments for by-reference
