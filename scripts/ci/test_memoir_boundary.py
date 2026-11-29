@@ -420,7 +420,7 @@ class MigratedSourceContractTests(unittest.TestCase):
             "crates/elephc-magician/src/interpreter/builtins/registry/binding.rs": "Option<&StagedRuntimeOwners>",
             "crates/elephc-magician/src/interpreter/dynamic_functions.rs": "owners.take_first(",
             "crates/elephc-magician/src/interpreter/dynamic_functions/builtin_arguments.rs": "StagedRuntimeOwners",
-            "crates/elephc-magician/src/interpreter/call_argument_owners.rs": "owners.take_all().transfer(",
+            "crates/elephc-magician/src/interpreter/call_argument_owners.rs": "own_unpacked_call_argument_owners(&mut arguments, owners.take_all())",
             "crates/elephc-magician/src/interpreter/scope_cells.rs": "RuntimeOwnerSlot::for_ownership(",
             "crates/elephc-magician/src/interpreter/expressions/evaluation.rs": "eval_owned_dynamic_class_name(",
         }.items():
