@@ -260,6 +260,25 @@ pub(super) fn shallow_reflection_class_materializer_label(
     ctx: &mut FunctionContext<'_>,
     reflected_name: &str,
 ) -> Result<String> {
+    // php's class factory hands back a `ReflectionEnum` for an enum: a method's or property's
+    // `getDeclaringClass()` over one printed `ReflectionClass`.
+    let enum_name = ctx
+        .module
+        .enum_infos
+        .contains_key(reflected_name.trim_start_matches('\\'))
+        .then_some(reflected_name);
+    if let Some(enum_name) = enum_name {
+        let metadata = reflection_shallow_enum_metadata_for_name(ctx, enum_name)?;
+        return reflection_materializer_label(
+            ctx,
+            ReflectionMaterializerKey::ShallowEnum {
+                owner: ReflectionOwnerKind::Enum,
+                name: enum_name.to_string(),
+            },
+            "ReflectionEnum",
+            &metadata,
+        );
+    }
     let metadata = reflection_shallow_class_metadata_for_name(ctx, reflected_name)?;
     reflection_materializer_label(
         ctx,
