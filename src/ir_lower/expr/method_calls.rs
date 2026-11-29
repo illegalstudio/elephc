@@ -1064,10 +1064,14 @@ pub(super) fn lower_nullable_regular_method_call(
         else_args: Vec::new(),
     });
 
+    // The fatal throws a catchable Error: an owning receiver temporary (a Mixed property read)
+    // is released first, or every caught `Call to a member function on int` leaks its box.
     ctx.builder.position_at_end(null_block);
+    release_owning_receiver_temporary(ctx, object, expr.span);
     terminate_method_call_on_null(ctx, method, expr.span);
 
     ctx.builder.position_at_end(false_block);
+    release_owning_receiver_temporary(ctx, object, expr.span);
     terminate_method_call_on_false(ctx, method, expr.span);
 
     ctx.builder.position_at_end(call_block);
