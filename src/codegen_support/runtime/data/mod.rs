@@ -130,6 +130,12 @@ pub(crate) const STACK_OVERFLOW_MSG: &str =
 /// per-call-site context inside `__rt_array_new`, so it reports the shared cause.
 pub(crate) const ARRAY_ALLOC_SIZE_MSG: &str =
     "Fatal error: requested array size exceeds the maximum allowed array size\n";
+/// Catchable Error message when `==` or `===` nests deeper than the native stack allows.
+pub(crate) const COMPARE_STACK_ERROR_MSG: &str =
+    "Maximum call stack size reached during comparison";
+/// Catchable Error message when `==` re-enters an object it is already comparing.
+pub(crate) const COMPARE_CYCLE_ERROR_MSG: &str =
+    "Nesting level too deep - recursive dependency?";
 /// Catchable Error message when PHP_INT_MAX is already occupied during array append.
 pub(crate) const HASH_APPEND_ERROR_MSG: &str =
     "Cannot add element to the array as the next element is already occupied";

@@ -298,6 +298,7 @@ arrays::emit_hash_sort_require_scalars(emitter);
     // PHP `==` walkers: one boxed-Mixed dispatcher plus the array and object
     // recursion it delegates to. Emitted after the object property accessors it calls.
     compare::emit_mixed_loose_eq(emitter);
+    compare::emit_compare_stack_error(emitter);
     compare::emit_mixed_array_loose_eq(emitter);
     compare::emit_obj_loose_eq(emitter);
     compare::emit_php_compare(emitter);

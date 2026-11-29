@@ -767,6 +767,7 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_free_pending", 8, target));
     for symbol in [
         "_gc_mark_active", "_gc_mark_stack", "_gc_mark_stack_count", "_gc_mark_stack_capacity",
+        "_cmp_guard_obj", "_cmp_guard_depth",
     ] {
         out.push_str(&comm_directive(symbol, 8, target));
     }
@@ -882,6 +883,14 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&format!(
         ".globl _hash_append_err_msg\n_hash_append_err_msg:\n    .ascii {:?}\n",
         super::HASH_APPEND_ERROR_MSG
+    ));
+    out.push_str(&format!(
+        ".globl _compare_stack_err_msg\n_compare_stack_err_msg:\n    .ascii {:?}\n",
+        super::COMPARE_STACK_ERROR_MSG
+    ));
+    out.push_str(&format!(
+        ".globl _compare_cycle_err_msg\n_compare_cycle_err_msg:\n    .ascii {:?}\n",
+        super::COMPARE_CYCLE_ERROR_MSG
     ));
     out.push_str(&format!(
         ".globl _mixed_sort_non_scalar_msg\n_mixed_sort_non_scalar_msg:\n    .ascii {:?}\n",
