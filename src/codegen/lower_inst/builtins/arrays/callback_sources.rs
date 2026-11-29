@@ -122,10 +122,11 @@ pub(super) fn descriptor_callback_local_without_same_block_store(
 /// Resolves a local closure load to the value stored into its slot.
 ///
 /// `$f = function (...) { ... };` followed by `usort($a, $f)` or `array_map($f, $a)` inside a
-/// loop body loads the slot from a block that has no store of its own. The store in the
-/// function's entry block still dominates every reachable use, so a unique entry-block store is
-/// authoritative. A same-block store is preferred, and an `unset()` or any second store keeps
-/// the local dynamic so the caller falls back to the descriptor path.
+/// later loop loads the slot from a block that has no store of its own. A unique store that
+/// dominates the load is authoritative whatever its block (top-level code after an earlier
+/// loop is a `for.exit` block, not the entry block). A same-block store is preferred, and an
+/// `unset()` or any second store keeps the local dynamic so the caller falls back to the
+/// descriptor path.
 pub(super) fn static_closure_local_store(
     ctx: &FunctionContext<'_>,
     block: BlockId,
@@ -162,6 +163,7 @@ pub(super) fn static_closure_local_store(
         }
     }
     let mut stored = None;
+    let mut store_block = None;
     for candidate_block in &ctx.function.blocks {
         for inst_id in &candidate_block.instructions {
             let inst = ctx
@@ -176,12 +178,13 @@ pub(super) fn static_closure_local_store(
             }
             match inst.op {
                 Op::StoreLocal => {
-                    // A second store, or a store that is not in the entry block, leaves a
-                    // path on which a different callable (or null) reaches this load.
-                    if stored.is_some() || candidate_block.id != ctx.function.entry {
+                    // A second store leaves a path on which a different callable (or null)
+                    // reaches this load.
+                    if stored.is_some() {
                         return Ok(None);
                     }
                     stored = inst.operands.first().copied();
+                    store_block = Some(candidate_block.id);
                 }
                 Op::LoadLocal | Op::ReleaseLocalSlot => {}
                 // A by-reference handoff or an unset can replace the callable behind the load.
@@ -189,7 +192,17 @@ pub(super) fn static_closure_local_store(
             }
         }
     }
-    Ok(stored)
+    let (Some(stored), Some(store_block)) = (stored, store_block) else {
+        return Ok(None);
+    };
+    // The same-block scan above found no store before this load, so a store later in the
+    // same block cannot reach it.
+    if store_block == block {
+        return Ok(None);
+    }
+    // The unique store is authoritative only when every path to the load passes through it.
+    let dominance = crate::ir_passes::compute_dominance(ctx.function);
+    Ok(dominance.dominates(store_block, block).then_some(stored))
 }
 
 /// Returns true when the selected local slot is stored earlier in the same EIR block.

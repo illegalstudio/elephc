@@ -2753,3 +2753,86 @@ echo implode(",", $sorted), "\n";
     );
     let _ = fs::remove_dir_all(dir);
 }
+
+/// The idiomatic `$a <=> $b` comparator on an `array<int>` runs on the native integer sorter.
+///
+/// `sort()` and `usort(..., fn($a, $b) => $a <=> $b)` are the same operation on an integer
+/// list: both compare numerically, both renumber keys, both are stable. The recognizer keeps
+/// the comparator on `__rt_sort_int`/`__rt_rsort_int` instead of boxing two `mixed` cells per
+/// comparison, so the common idiom stays allocation-free.
+#[test]
+fn test_usort_spaceship_comparator_uses_native_int_sort() {
+    let source = r#"<?php
+$cmp = function ($left, $right) { return $left <=> $right; };
+$nums = [5, 1, 4, 2, 3];
+usort($nums, $cmp);
+echo implode(",", $nums), "\n";
+$rev = function ($left, $right) { return $right <=> $left; };
+usort($nums, $rev);
+echo implode(",", $nums), "\n";
+"#;
+    assert_eq!(compile_and_run(source), "1,2,3,4,5\n5,4,3,2,1\n");
+
+    let dir = make_cli_test_dir("elephc_usort_spaceship_native_sort");
+    let (user_asm, _runtime_asm, _required_libraries) =
+        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
+    assert!(
+        user_asm.contains("__rt_sort_int") && user_asm.contains("__rt_rsort_int"),
+        "spaceship comparators should use the native integer sorters:\n{user_asm}"
+    );
+    assert!(
+        !user_asm.contains("__rt_usort"),
+        "a pure spaceship comparator must not reach the callback sorter:\n{user_asm}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A `<=>` comparator over a dynamically built `array<mixed>` reuses the runtime slot comparator.
+///
+/// The elements are already boxed `mixed` cells, so the direct wrapper calls
+/// `__rt_php_compare_slots` on them instead of invoking the closure with two temporary cells.
+/// The fixture pins PHP's scalar ordering across `null`, floats, integers, and numeric and
+/// non-numeric strings (`null < 0.5 < 1 < 2 == "2" < "10" < "b"`), including the stable order of
+/// the numerically equal int and numeric string.
+#[test]
+fn test_usort_mixed_spaceship_comparator_uses_slot_compare() {
+    let source = r#"<?php
+$values = [];
+$values[] = 2;
+$values[] = 0.5;
+$values[] = 1;
+$values[] = "10";
+$values[] = null;
+$values[] = "b";
+$values[] = "2";
+for ($i = 0; $i < 1 + $argc; $i++) {
+    $warm = $values;
+    sort($warm);
+}
+$cmp = function ($left, $right) { return $left <=> $right; };
+for ($i = 0; $i < 2 + $argc; $i++) {
+    $copy = $values;
+    usort($copy, $cmp);
+    $values = $copy;
+}
+foreach ($values as $value) {
+    echo var_export($value, true), ",";
+}
+echo "\n";
+"#;
+    assert_eq!(compile_and_run(source), "NULL,0.5,1,2,'2','10','b',\n");
+
+    let dir = make_cli_test_dir("elephc_usort_mixed_spaceship_slot_compare");
+    let (user_asm, _runtime_asm, _required_libraries) =
+        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
+    assert!(
+        user_asm.contains("usort_mixed_spaceship")
+            && user_asm.contains("__rt_php_compare_slots"),
+        "a mixed spaceship comparator should reuse the runtime slot comparator:\n{user_asm}"
+    );
+    assert!(
+        !user_asm.contains("usort_direct_closure"),
+        "a mixed spaceship comparator must not enter the boxing closure wrapper:\n{user_asm}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}

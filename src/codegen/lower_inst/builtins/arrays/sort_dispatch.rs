@@ -406,6 +406,36 @@ pub(super) fn lower_user_sort_static_callback(
     let retain_owed = receiver.store_back_value_before_callback(ctx, array)?;
     let callback_ty = ctx.value_php_type(callback)?.codegen_repr();
     let callback_owner = format!("{} callback", name);
+    // The idiomatic `usort($a, fn($x, $y) => $x <=> $y)` on an `array<int>` is exactly
+    // `sort($a)`: both renumber keys, both are stable, and `<=>` on integers is the same
+    // numeric order the raw integer sorter implements. Recognizing the whole comparator body
+    // keeps the common case on the allocation-free native sorter instead of boxing two cells
+    // per comparison.
+    if name == "usort"
+        && callback_ty == PhpType::Callable
+        && sort_helper == "__rt_usort"
+        && elem_ty.codegen_repr() == PhpType::Int
+    {
+        if let Some(direction) = direct_spaceship_sort_direction(ctx, callback)? {
+            let array_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+            ctx.load_value_to_reg(array, array_arg_reg)?;
+            let sort_label = match direction {
+                SpaceshipSortDirection::Ascending => "__rt_sort_int",
+                SpaceshipSortDirection::Descending => "__rt_rsort_int",
+            };
+            abi::emit_call_label(ctx.emitter, sort_label);
+            if retain_owed {
+                ctx.retain_receiver_after_callback(array)?;
+            }
+            abi::emit_load_int_immediate(
+                ctx.emitter,
+                abi::int_result_reg(ctx.emitter),
+                1,
+            );
+            store_if_result(ctx, inst)?;
+            return Ok(());
+        }
+    }
     // `usort()` on 8-byte slots can call a capture-free closure entry directly. The descriptor
     // path boxes both operands into a temporary argument array and installs an exception
     // boundary for every comparison; a direct wrapper only boxes the raw operands whose
@@ -525,6 +555,152 @@ pub(super) fn lower_user_sort_static_callback(
     )
 }
 
+/// Direction of a capture-free `fn($a, $b) => $a <=> $b` comparator.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SpaceshipSortDirection {
+    Ascending,
+    Descending,
+}
+
+/// Returns the direction when a capture-free comparator is exactly `$a <=> $b` (or reversed).
+fn direct_spaceship_sort_direction(
+    ctx: &FunctionContext<'_>,
+    callback: ValueId,
+) -> Result<Option<SpaceshipSortDirection>> {
+    let Some(closure) = super::map_dispatch::capture_free_closure(ctx, callback)? else {
+        return Ok(None);
+    };
+    Ok(spaceship_closure_direction(closure))
+}
+
+/// Recognizes a closure whose whole body is a spaceship of its two parameters.
+///
+/// Only operations that move or clone the parameters around the comparison are admitted, so the
+/// closure cannot run user code, warn, write globals, or produce output. The caller still
+/// restricts the substitution to integer elements, where numeric `<=>` is the raw order.
+fn spaceship_closure_direction(
+    closure: &crate::ir::Function,
+) -> Option<SpaceshipSortDirection> {
+    if closure.params.len() != 2
+        || closure
+            .params
+            .iter()
+            .any(|param| param.by_ref || param.variadic)
+    {
+        return None;
+    }
+    let entry = closure.block(closure.entry)?;
+    let crate::ir::Terminator::Return {
+        value: Some(returned),
+    } = entry.terminator.as_ref()?
+    else {
+        return None;
+    };
+    let mut spaceship = None;
+    for instruction in &closure.instructions {
+        match instruction.op {
+            crate::ir::Op::Spaceship => {
+                if spaceship.is_some() {
+                    return None;
+                }
+                spaceship = Some(instruction);
+            }
+            crate::ir::Op::LoadLocal
+            | crate::ir::Op::StoreLocal
+            | crate::ir::Op::ReleaseLocalSlot
+            | crate::ir::Op::Acquire
+            | crate::ir::Op::Release
+            | crate::ir::Op::Move
+            | crate::ir::Op::Borrow
+            | crate::ir::Op::EnsureOwned
+            | crate::ir::Op::MixedClone
+            | crate::ir::Op::Nop
+            | crate::ir::Op::ConcatReset => {}
+            _ => return None,
+        }
+    }
+    let spaceship = spaceship?;
+    if spaceship.result != Some(*returned) || spaceship.operands.len() != 2 {
+        return None;
+    }
+    let left = closure_value_param(closure, spaceship.operands[0], 0)?;
+    let right = closure_value_param(closure, spaceship.operands[1], 0)?;
+    match (left, right) {
+        (0, 1) => Some(SpaceshipSortDirection::Ascending),
+        (1, 0) => Some(SpaceshipSortDirection::Descending),
+        _ => None,
+    }
+}
+
+/// Traces a closure value back to the parameter slot it reads through ownership wrappers.
+fn closure_value_param(
+    closure: &crate::ir::Function,
+    value: ValueId,
+    depth: usize,
+) -> Option<usize> {
+    if depth > 8 {
+        return None;
+    }
+    let crate::ir::ValueDef::Instruction { block, index, inst } = closure.value(value)?.def else {
+        return None;
+    };
+    let instruction = closure.instruction(inst)?;
+    match instruction.op {
+        crate::ir::Op::Acquire
+        | crate::ir::Op::Move
+        | crate::ir::Op::Borrow
+        | crate::ir::Op::EnsureOwned
+        | crate::ir::Op::MixedClone
+            if instruction.operands.len() == 1 =>
+        {
+            closure_value_param(closure, instruction.operands[0], depth + 1)
+        }
+        crate::ir::Op::LoadLocal => {
+            let Some(crate::ir::Immediate::LocalSlot(slot)) = instruction.immediate else {
+                return None;
+            };
+            let slot_index = slot.as_raw() as usize;
+            // Parameters occupy the leading local slots of a closure body.
+            if slot_index < closure.params.len() {
+                return Some(slot_index);
+            }
+            let stored = closure_block_store(closure, block, index, slot)?;
+            closure_value_param(closure, stored, depth + 1)
+        }
+        _ => None,
+    }
+}
+
+/// Resolves the last store to a non-parameter local before a load in the same closure block.
+fn closure_block_store(
+    closure: &crate::ir::Function,
+    block: crate::ir::BlockId,
+    load_index: u32,
+    slot: crate::ir::LocalSlotId,
+) -> Option<ValueId> {
+    let block = closure.block(block)?;
+    for inst_id in block
+        .instructions
+        .iter()
+        .take(load_index as usize)
+        .rev()
+    {
+        let instruction = closure.instruction(*inst_id)?;
+        let Some(crate::ir::Immediate::LocalSlot(candidate)) = instruction.immediate else {
+            continue;
+        };
+        if candidate != slot {
+            continue;
+        }
+        match instruction.op {
+            crate::ir::Op::StoreLocal => return instruction.operands.first().copied(),
+            crate::ir::Op::LoadLocal | crate::ir::Op::ReleaseLocalSlot => continue,
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// Emits a direct comparator wrapper for a capture-free closure used by `usort()`.
 ///
 /// The generic descriptor path boxes both operands into a temporary argument array and routes
@@ -554,11 +730,15 @@ fn try_emit_direct_sort_closure(
         return Ok(None);
     }
     let mut boxed = [false, false];
+    let mut mixed_params = [false, false];
     for (index, param) in closure.params.iter().enumerate() {
         if param.by_ref || param.variadic {
             return Ok(None);
         }
         let declared = param.php_type.codegen_repr();
+        if declared == PhpType::Mixed || matches!(declared, PhpType::Union(_)) {
+            mixed_params[index] = true;
+        }
         if declared == element {
             continue;
         }
@@ -569,6 +749,16 @@ fn try_emit_direct_sort_closure(
         // The descriptor path owns every coercion and TypeError for a declared scalar
         // parameter; this wrapper only adapts raw slots to `mixed`.
         return Ok(None);
+    }
+    // A pure `$a <=> $b` comparator over boxed `mixed` slots can call the runtime slot
+    // comparator directly: the arguments are already the cells it unboxes, so neither a
+    // closure call nor a boxing step is needed, and containers/objects keep PHP's ordering.
+    if element == PhpType::Mixed && mixed_params == [true, true] {
+        if let Some(direction) = spaceship_closure_direction(closure) {
+            return Ok(Some(emit_mixed_spaceship_comparator_wrapper(
+                ctx, direction,
+            )));
+        }
     }
     let return_ty = closure.return_php_type.codegen_repr();
     if !matches!(
@@ -581,6 +771,50 @@ fn try_emit_direct_sort_closure(
     Ok(Some(emit_direct_sort_closure_wrapper(
         ctx, &symbol, &element, boxed, &return_ty,
     )))
+}
+
+/// Emits a comparator wrapper that delegates a pure `$a <=> $b` body to the runtime slot
+/// comparator over two boxed `mixed` cells.
+///
+/// `__rt_php_compare_slots` is the same ordering `<` and `<=>` use, so containers, objects,
+/// `NAN`, and mixed scalar comparisons keep PHP's exact answer without boxing or calling the
+/// closure. The descending form swaps the operands instead of negating the result, which also
+/// keeps PHP's `NAN` behavior (`$b <=> $a` is not always `-($a <=> $b)`).
+fn emit_mixed_spaceship_comparator_wrapper(
+    ctx: &mut FunctionContext<'_>,
+    direction: SpaceshipSortDirection,
+) -> String {
+    let label = ctx.next_global_label("usort_mixed_spaceship");
+    let scope = ctx.emitter.begin_out_of_line();
+    ctx.emitter.blank();
+    ctx.emitter.comment(&format!("direct usort mixed comparator wrapper: {label}"));
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => ctx.emitter.raw(".align 2"),
+        Arch::X86_64 => ctx.emitter.raw(".align 16"),
+    }
+    ctx.emitter.label_global(&label);
+    match (ctx.emitter.target.arch, direction) {
+        (Arch::AArch64, SpaceshipSortDirection::Ascending) => {
+            ctx.emitter.instruction("b __rt_php_compare_slots");                // compare a (x0) with b (x1)
+        }
+        (Arch::AArch64, SpaceshipSortDirection::Descending) => {
+            ctx.emitter.instruction("mov x9, x0");                              // save a while b becomes the left operand
+            ctx.emitter.instruction("mov x0, x1");                              // left operand = b
+            ctx.emitter.instruction("mov x1, x9");                              // right operand = a
+            ctx.emitter.instruction("b __rt_php_compare_slots");                // return b <=> a
+        }
+        (Arch::X86_64, SpaceshipSortDirection::Ascending) => {
+            ctx.emitter.instruction("jmp __rt_php_compare_slots");              // compare a (rdi) with b (rsi)
+        }
+        (Arch::X86_64, SpaceshipSortDirection::Descending) => {
+            ctx.emitter.instruction("mov rax, rdi");                            // save a while b becomes the left operand
+            ctx.emitter.instruction("mov rdi, rsi");                            // left operand = b
+            ctx.emitter.instruction("mov rsi, rax");                            // right operand = a
+            ctx.emitter.instruction("jmp __rt_php_compare_slots");              // return b <=> a
+        }
+    }
+    ctx.emitter.end_out_of_line(scope);
+    label
 }
 
 /// Emits one out-of-line comparator wrapper that calls a closure entry point directly.
