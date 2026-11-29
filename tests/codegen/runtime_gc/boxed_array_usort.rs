@@ -251,3 +251,26 @@ echo $t;
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+
+/// A throwing capture-free comparator retires the direct wrapper's boxed operands.
+///
+/// The direct comparator wrapper boxes each `mixed` parameter and hands the boxes to the
+/// closure. Without an exception owner the two cells leaked when the comparator threw; the
+/// wrapper now publishes them on the call-operand owner chain and the unwind releases them.
+#[test]
+fn test_direct_usort_comparator_throw_retires_boxed_operands() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+$nums = [2, 1];
+$cmp = function ($a, $b) { if ($a != $b) { throw new RuntimeException("cmp"); } return 0; };
+try {
+    usort($nums, $cmp);
+} catch (RuntimeException $error) {
+    echo "caught|";
+    unset($error);
+}
+echo "done";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "caught|done", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

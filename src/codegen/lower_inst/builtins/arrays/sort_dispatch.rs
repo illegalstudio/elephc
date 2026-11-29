@@ -857,48 +857,64 @@ fn emit_direct_sort_closure_wrapper(
             ctx.emitter.instruction("sub sp, sp, #64");                         // reserve the raw operands, boxed arguments, and result slots
             ctx.emitter.instruction("stp x29, x30, [sp, #48]");                 // preserve the wrapper return address across the closure and boxing calls
             ctx.emitter.instruction("add x29, sp, #48");                        // establish a stable wrapper frame
-            ctx.emitter.instruction("str x0, [sp, #0]");                        // save the first raw comparator operand
-            ctx.emitter.instruction("str x1, [sp, #8]");                        // save the second raw comparator operand
+            ctx.emitter.instruction("str x0, [x29, #-48]");                     // save the first raw comparator operand
+            ctx.emitter.instruction("str x1, [x29, #-40]");                     // save the second raw comparator operand
             if boxed[0] {
-                ctx.emitter.instruction("ldr x0, [sp, #0]");                    // reload the first operand for boxing
+                ctx.emitter.instruction("ldr x0, [x29, #-48]");                 // reload the first operand for boxing
                 super::map_dispatch::box_direct_closure_argument(ctx.emitter, element);
-                ctx.emitter.instruction("str x0, [sp, #16]");                   // keep the owned first argument box across the closure call
+                ctx.emitter.instruction("str x0, [x29, #-32]");                 // keep the owned first argument box in its cleanup slot
+                ctx.emitter.instruction("add x11, x29, #-32");                  // address the first owner slot for the exception unwinder
+                abi::emit_push_call_operand_owner(ctx.emitter, "x11", false);
             }
             if boxed[1] {
-                ctx.emitter.instruction("ldr x0, [sp, #8]");                    // reload the second operand for boxing
+                ctx.emitter.instruction("ldr x0, [x29, #-40]");                 // reload the second operand for boxing
                 super::map_dispatch::box_direct_closure_argument(ctx.emitter, element);
-                ctx.emitter.instruction("str x0, [sp, #24]");                   // keep the owned second argument box across the closure call
+                ctx.emitter.instruction("str x0, [x29, #-24]");                 // keep the owned second argument box in its cleanup slot
+                ctx.emitter.instruction("add x11, x29, #-24");                  // address the second owner slot for the exception unwinder
+                abi::emit_push_call_operand_owner(ctx.emitter, "x11", false);
             }
             if boxed[0] {
-                ctx.emitter.instruction("ldr x0, [sp, #16]");                   // pass the boxed first comparator operand
+                ctx.emitter.instruction("ldr x0, [x29, #-32]");                 // pass the boxed first comparator operand
             } else {
-                ctx.emitter.instruction("ldr x0, [sp, #0]");                    // pass the raw first comparator operand
+                ctx.emitter.instruction("ldr x0, [x29, #-48]");                 // pass the raw first comparator operand
             }
             if boxed[1] {
-                ctx.emitter.instruction("ldr x1, [sp, #24]");                   // pass the boxed second comparator operand
+                ctx.emitter.instruction("ldr x1, [x29, #-24]");                 // pass the boxed second comparator operand
             } else {
-                ctx.emitter.instruction("ldr x1, [sp, #8]");                    // pass the raw second comparator operand
+                ctx.emitter.instruction("ldr x1, [x29, #-40]");                 // pass the raw second comparator operand
             }
             ctx.emitter.instruction(&format!("bl {closure_symbol}"));           // invoke the closure body directly
-            ctx.emitter.instruction("str x0, [sp, #32]");                       // keep the owned closure result
+            ctx.emitter.instruction("str x0, [x29, #-16]");                     // keep the owned closure result
             if mixed_return {
-                ctx.emitter.instruction("ldr x0, [sp, #32]");                   // reload the boxed closure result
+                ctx.emitter.instruction("ldr x0, [x29, #-16]");                 // reload the boxed closure result
                 ctx.emitter.instruction("bl __rt_mixed_cast_int");              // convert the PHP comparison result to the integer the helper reads
             }
-            ctx.emitter.instruction("str x0, [sp, #40]");                       // keep the integer comparison result
+            ctx.emitter.instruction("str x0, [x29, #-8]");                      // keep the integer comparison result
             if mixed_return {
-                ctx.emitter.instruction("ldr x0, [sp, #32]");                   // reload the owned closure result
+                ctx.emitter.instruction("ldr x9, [x29, #-16]");                 // load the closure result before clearing its slot
+                ctx.emitter.instruction("str xzr, [x29, #-16]");                // clear the slot so a throwing release cannot free it twice
+                ctx.emitter.instruction("mov x0, x9");                          // pass the closure result box to the release helper
                 ctx.emitter.instruction("bl __rt_decref_mixed");                // retire the closure result box
             }
             if boxed[0] {
-                ctx.emitter.instruction("ldr x0, [sp, #16]");                   // reload the owned first argument box
+                ctx.emitter.instruction("ldr x9, [x29, #-32]");                 // load the first argument box before clearing its cleanup slot
+                ctx.emitter.instruction("str xzr, [x29, #-32]");                // clear the slot so a throwing release cannot free it twice
+                ctx.emitter.instruction("mov x0, x9");                          // pass the first argument box to the release helper
                 ctx.emitter.instruction("bl __rt_decref_mixed");                // retire the first temporary argument box
             }
             if boxed[1] {
-                ctx.emitter.instruction("ldr x0, [sp, #24]");                   // reload the owned second argument box
+                ctx.emitter.instruction("ldr x9, [x29, #-24]");                 // load the second argument box before clearing its cleanup slot
+                ctx.emitter.instruction("str xzr, [x29, #-24]");                // clear the slot so a throwing release cannot free it twice
+                ctx.emitter.instruction("mov x0, x9");                          // pass the second argument box to the release helper
                 ctx.emitter.instruction("bl __rt_decref_mixed");                // retire the second temporary argument box
             }
-            ctx.emitter.instruction("ldr x0, [sp, #40]");                       // return the integer comparison result to the sort helper
+            if boxed[1] {
+                abi::emit_pop_call_operand_owner(ctx.emitter);
+            }
+            if boxed[0] {
+                abi::emit_pop_call_operand_owner(ctx.emitter);
+            }
+            ctx.emitter.instruction("ldr x0, [x29, #-8]");                      // return the integer comparison result to the sort helper
             ctx.emitter.instruction("ldp x29, x30, [sp, #48]");                 // restore the wrapper return address
             ctx.emitter.instruction("add sp, sp, #64");                         // release the wrapper frame
             ctx.emitter.instruction("ret");                                     // return the comparison result
@@ -912,12 +928,16 @@ fn emit_direct_sort_closure_wrapper(
             if boxed[0] {
                 ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 8]");        // reload the first operand for boxing
                 super::map_dispatch::box_direct_closure_argument(ctx.emitter, element);
-                ctx.emitter.instruction("mov QWORD PTR [rbp - 24], rax");       // keep the owned first argument box across the closure call
+                ctx.emitter.instruction("mov QWORD PTR [rbp - 24], rax");       // keep the owned first argument box in its cleanup slot
+                ctx.emitter.instruction("lea r11, [rbp - 24]");                 // address the first owner slot for the exception unwinder
+                abi::emit_push_call_operand_owner(ctx.emitter, "r11", false);
             }
             if boxed[1] {
                 ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 16]");       // reload the second operand for boxing
                 super::map_dispatch::box_direct_closure_argument(ctx.emitter, element);
-                ctx.emitter.instruction("mov QWORD PTR [rbp - 32], rax");       // keep the owned second argument box across the closure call
+                ctx.emitter.instruction("mov QWORD PTR [rbp - 32], rax");       // keep the owned second argument box in its cleanup slot
+                ctx.emitter.instruction("lea r11, [rbp - 32]");                 // address the second owner slot for the exception unwinder
+                abi::emit_push_call_operand_owner(ctx.emitter, "r11", false);
             }
             if boxed[0] {
                 ctx.emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");       // pass the boxed first comparator operand
@@ -937,16 +957,25 @@ fn emit_direct_sort_closure_wrapper(
             }
             ctx.emitter.instruction("mov QWORD PTR [rbp - 48], rax");           // keep the integer comparison result
             if mixed_return {
-                ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 40]");       // reload the owned closure result
+                ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 40]");       // load the closure result before clearing its slot
+                ctx.emitter.instruction("mov QWORD PTR [rbp - 40], 0");         // clear the slot so a throwing release cannot free it twice
                 ctx.emitter.instruction("call __rt_decref_mixed");              // retire the closure result box
             }
             if boxed[0] {
-                ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 24]");       // reload the owned first argument box
+                ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 24]");       // load the first argument box before clearing its cleanup slot
+                ctx.emitter.instruction("mov QWORD PTR [rbp - 24], 0");         // clear the slot so a throwing release cannot free it twice
                 ctx.emitter.instruction("call __rt_decref_mixed");              // retire the first temporary argument box
             }
             if boxed[1] {
-                ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 32]");       // reload the owned second argument box
+                ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 32]");       // load the second argument box before clearing its cleanup slot
+                ctx.emitter.instruction("mov QWORD PTR [rbp - 32], 0");         // clear the slot so a throwing release cannot free it twice
                 ctx.emitter.instruction("call __rt_decref_mixed");              // retire the second temporary argument box
+            }
+            if boxed[1] {
+                abi::emit_pop_call_operand_owner(ctx.emitter);
+            }
+            if boxed[0] {
+                abi::emit_pop_call_operand_owner(ctx.emitter);
             }
             ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 48]");           // return the integer comparison result to the sort helper
             ctx.emitter.instruction("leave");                                   // restore the wrapper frame

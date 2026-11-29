@@ -491,13 +491,19 @@ fn emit_direct_closure_wrapper(
             ctx.emitter.instruction("stp x29, x30, [sp, #16]");                 // preserve the caller frame across the closure call
             ctx.emitter.instruction("add x29, sp, #16");                        // establish a stable frame base
             box_direct_closure_argument(ctx.emitter, element);
-            ctx.emitter.instruction("str x0, [sp, #0]");                        // keep the owned input box across the closure call
+            ctx.emitter.instruction("str x0, [x29, #-16]");                     // keep the owned input box in its cleanup slot
+            ctx.emitter.instruction("add x11, x29, #-16");                      // address the input owner slot for the exception unwinder
+            abi::emit_push_call_operand_owner(ctx.emitter, "x11", false);
+            ctx.emitter.instruction("ldr x0, [x29, #-16]");                     // pass the boxed cell as the closure parameter
             ctx.emitter.instruction(&format!("bl {closure_symbol}"));           // invoke the closure body directly
             box_direct_closure_return(ctx.emitter, return_ty);
-            ctx.emitter.instruction("str x0, [sp, #8]");                        // keep the owned Mixed result
-            ctx.emitter.instruction("ldr x0, [sp, #0]");                        // reload the owned input box
+            ctx.emitter.instruction("str x0, [x29, #-8]");                      // keep the owned Mixed result
+            ctx.emitter.instruction("ldr x9, [x29, #-16]");                     // load the input box before clearing its cleanup slot
+            ctx.emitter.instruction("str xzr, [x29, #-16]");                    // clear the slot so a throwing release cannot free it twice
+            ctx.emitter.instruction("mov x0, x9");                              // pass the input box to the release helper
             ctx.emitter.instruction("bl __rt_decref_mixed");                    // retire the temporary argument box
-            ctx.emitter.instruction("ldr x0, [sp, #8]");                        // return the owned Mixed result
+            abi::emit_pop_call_operand_owner(ctx.emitter);
+            ctx.emitter.instruction("ldr x0, [x29, #-8]");                      // return the owned Mixed result
             ctx.emitter.instruction("ldp x29, x30, [sp, #16]");                 // restore the caller frame
             ctx.emitter.instruction("add sp, sp, #32");                         // release the wrapper frame
             ctx.emitter.instruction("ret");                                     // return the closure result to the map helper
@@ -508,13 +514,17 @@ fn emit_direct_closure_wrapper(
             ctx.emitter.instruction("sub rsp, 32");                             // reserve the boxed input and result slots
             ctx.emitter.instruction("mov rax, rdi");                            // move the raw element into the boxing result register
             box_direct_closure_argument(ctx.emitter, element);
-            ctx.emitter.instruction("mov QWORD PTR [rbp - 8], rax");            // keep the owned input box across the closure call
-            ctx.emitter.instruction("mov rdi, rax");                            // pass the boxed cell as the closure parameter
+            ctx.emitter.instruction("mov QWORD PTR [rbp - 8], rax");            // keep the owned input box in its cleanup slot
+            ctx.emitter.instruction("lea r11, [rbp - 8]");                      // address the input owner slot for the exception unwinder
+            abi::emit_push_call_operand_owner(ctx.emitter, "r11", false);
+            ctx.emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");            // pass the boxed cell as the closure parameter
             ctx.emitter.instruction(&format!("call {closure_symbol}"));         // invoke the closure body directly
             box_direct_closure_return(ctx.emitter, return_ty);
             ctx.emitter.instruction("mov QWORD PTR [rbp - 16], rax");           // keep the owned Mixed result
-            ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 8]");            // reload the owned input box
+            ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 8]");            // load the input box before clearing its cleanup slot
+            ctx.emitter.instruction("mov QWORD PTR [rbp - 8], 0");              // clear the slot so a throwing release cannot free it twice
             ctx.emitter.instruction("call __rt_decref_mixed");                  // retire the temporary argument box
+            abi::emit_pop_call_operand_owner(ctx.emitter);
             ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 16]");           // return the owned Mixed result
             ctx.emitter.instruction("leave");                                   // restore the caller frame
             ctx.emitter.instruction("ret");                                     // return the closure result to the map helper
