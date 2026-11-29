@@ -196,3 +196,21 @@ echo $doc->getElementsByTagName('nope')->length, "\n";
     );
     assert_eq!(out, "2\n2\n1\n6\n0\n");
 }
+
+/// A program that uses the classic `DOMDocument` AND `Dom\HTMLDocument` gets both: the classic
+/// prelude's own `Dom\XMLDocument` declaration used to count as the program declaring `Dom\`
+/// classes and keep the modern surface out (symfony/html-sanitizer's `NativeParser` failed with
+/// `Class "Dom\HTMLDocument" not found` next to the Demo's classic DOM use).
+#[test]
+fn test_dom_html_document_coexists_with_the_classic_dom_document() {
+    let out = compile_and_run(
+        r#"<?php
+$d = new DOMDocument();
+$d->loadHTML('<p>a</p>');
+echo $d->getElementsByTagName('p')->item(0)->textContent, "\n";
+$h = \Dom\HTMLDocument::createFromString('<!DOCTYPE html><body><p>hi <b>x</b></p></body>');
+echo $h->getElementsByTagName('p')->item(0)->textContent, "\n";
+"#,
+    );
+    assert_eq!(out, "a\nhi x\n");
+}

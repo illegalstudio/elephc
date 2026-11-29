@@ -60,7 +60,11 @@ pub(crate) fn declarations() -> Program {
 fn program_declares_dom_class(program: &[Stmt]) -> bool {
     program.iter().any(|stmt| match &stmt.kind {
         StmtKind::ClassDecl { name, .. } | StmtKind::InterfaceDecl { name, .. } => {
-            name.to_ascii_lowercase().starts_with("dom\\")
+            let name = name.to_ascii_lowercase();
+            // The classic DOM prelude declares `Dom\XMLDocument` (the simplexml interop
+            // surface) next to `DOMDocument`; that is not a program shadowing this surface, and
+            // a program using both `DOMDocument` and `Dom\HTMLDocument` lost the latter to it.
+            name.starts_with("dom\\") && name != "dom\\xmldocument"
         }
         StmtKind::NamespaceBlock { name: Some(namespace), body } => {
             namespace.as_canonical().eq_ignore_ascii_case("Dom") || program_declares_dom_class(body)
