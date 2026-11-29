@@ -2237,3 +2237,24 @@ foreach (["1.5", 3.5, "12", 7] as $i => $v) {
 "#);
     assert_eq!(out, "--- #0\n[Implicit conversion from float-string \"1.5\" to int loses precision @2]int(1)\nfloat(1.5)\n[Implicit conversion from float-string \"1.5\" to int loses precision @6]int(1)\nfloat(1.5)\n--- #1\n[Implicit conversion from float 3.5 to int loses precision @2]int(3)\nfloat(3.5)\n[Implicit conversion from float 3.5 to int loses precision @6]int(3)\nfloat(3.5)\n--- #2\nint(12)\nfloat(12)\nint(12)\nfloat(12)\n--- #3\nint(7)\nfloat(7)\nint(7)\nfloat(7)\n");
 }
+
+/// A boxed value holding null at an internal method's non-nullable scalar parameter takes the 8.1 deprecation and the type's zero; any other value converts as before. Expected output taken from `php -n`.
+#[test]
+fn test_boxed_null_to_internal_scalar_parameter_like_php() {
+    let out = compile_and_run(r#"<?php
+set_error_handler(function ($no, $msg, $file, $line) { echo "[", $no, "] ", $msg, " @", $line, "\n"; return true; });
+foreach ([null, 7] as $v) {
+    $m = $argc > 50 ? 1 : $v;
+    echo "--- ", var_export($v, true), "\n";
+    $e = new Exception($m);
+    var_dump($e->getMessage());
+    $e = new Exception("m", $m);
+    var_dump($e->getCode());
+    $a = new ArrayObject([1], $m);
+    var_dump(count($a));
+    $s = new SplFixedArray($m);
+    var_dump($s->getSize());
+}
+"#);
+    assert_eq!(out, "--- NULL\n[8192] Exception::__construct(): Passing null to parameter #1 ($message) of type string is deprecated @6\nstring(0) \"\"\n[8192] Exception::__construct(): Passing null to parameter #2 ($code) of type int is deprecated @8\nint(0)\n[8192] ArrayObject::__construct(): Passing null to parameter #2 ($flags) of type int is deprecated @10\nint(1)\n[8192] SplFixedArray::__construct(): Passing null to parameter #1 ($size) of type int is deprecated @12\nint(0)\n--- 7\nstring(1) \"7\"\nint(7)\nint(1)\nint(7)\n");
+}

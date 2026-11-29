@@ -823,6 +823,23 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
             return bind_null_to_internal_scalar_param(ctx, sig, index, param_ty, &label, arg);
         }
     }
+    // A boxed value that may hold null at the same parameter splits on the tag: null takes the
+    // deprecation and the zero, every other value the ordinary conversion below.
+    if !by_reference
+        && sig.declared_params.get(index).copied().unwrap_or(false)
+        && matches!(param_ty, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)
+        && matches!(
+            ctx.builder.value_php_type(value.value).codegen_repr(),
+            PhpType::Mixed | PhpType::Union(_) | PhpType::TaggedScalar
+        )
+        && !INTERNAL_NULL_SPLIT.with(std::cell::Cell::get)
+    {
+        if let Some(label) = internal_method_label(ctx) {
+            return bind_boxed_null_to_internal_scalar_param(
+                ctx, sig, index, param_ty, &label, value, arg,
+            );
+        }
+    }
     // The bare `object` type is spelled `Object("")`: `guard_union_object_param` tests object-ness
     // for it instead of an instance of a class, and names the parameter in its TypeError.
     if !by_reference {
@@ -1679,6 +1696,77 @@ fn internal_method_label(ctx: &LoweringContext<'_, '_>) -> Option<String> {
         .get(declaring.as_str())
         .is_some_and(|declaring_info| declaring_info.is_internal)
         .then(|| format!("{}::{}", declaring, method))
+}
+
+thread_local! {
+    /// Set while the non-null arm of [`bind_boxed_null_to_internal_scalar_param`] re-enters the
+    /// ordinary parameter coercion, so that arm does not split on null a second time.
+    static INTERNAL_NULL_SPLIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Binds a boxed value to an internal method's non-nullable scalar parameter: a null takes php's
+/// 8.1 deprecation and the type's zero (as a literal null does), any other value the ordinary
+/// coercion of that parameter.
+fn bind_boxed_null_to_internal_scalar_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    param_ty: &PhpType,
+    label: &str,
+    value: LoweredValue,
+    arg: &Expr,
+) -> LoweredValue {
+    let span = Some(arg.span);
+    let source_span = arg.span;
+    let is_null = ctx.emit_value(
+        Op::IsNull,
+        vec![value.value],
+        None,
+        PhpType::Bool,
+        Op::IsNull.default_effects(),
+        span,
+    );
+    let temp_name = ctx.declare_owned_hidden_temp(param_ty.clone());
+    let split_initialized = ctx.initialized_slots_snapshot();
+    let null_block = ctx.builder.create_named_block("internal_param.null", Vec::new());
+    let scalar_block = ctx.builder.create_named_block("internal_param.scalar", Vec::new());
+    let merge_block = ctx.builder.create_named_block("internal_param.merge", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: is_null.value,
+        then_target: null_block,
+        then_args: Vec::new(),
+        else_target: scalar_block,
+        else_args: Vec::new(),
+    });
+
+    ctx.builder.position_at_end(null_block);
+    ctx.restore_initialized_slots(split_initialized.clone());
+    let zero = bind_null_to_internal_scalar_param(ctx, sig, index, param_ty, label, arg);
+    store_value_into_temp(ctx, &temp_name, param_ty.clone(), zero, source_span);
+    if ctx.value_is_owning_temporary(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, span);
+    }
+    let null_initialized = ctx.initialized_slots_snapshot();
+    branch_to(ctx, merge_block);
+
+    ctx.builder.position_at_end(scalar_block);
+    ctx.restore_initialized_slots(split_initialized.clone());
+    INTERNAL_NULL_SPLIT.with(|flag| flag.set(true));
+    let bound = coerce_scalar_arg_to_param_storage(ctx, sig, index, value, arg);
+    INTERNAL_NULL_SPLIT.with(|flag| flag.set(false));
+    store_value_into_temp(ctx, &temp_name, param_ty.clone(), bound, source_span);
+    let scalar_initialized = ctx.initialized_slots_snapshot();
+    branch_to(ctx, merge_block);
+
+    ctx.builder.position_at_end(merge_block);
+    ctx.restore_initialized_slots(merge_initialized_slots_for_expr(
+        &split_initialized,
+        null_initialized,
+        true,
+        scalar_initialized,
+        true,
+    ));
+    take_owned_temp(ctx, &temp_name, source_span)
 }
 
 /// Binds a literal null to an internal method's non-nullable scalar parameter: php's
