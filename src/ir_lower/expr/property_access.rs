@@ -492,11 +492,42 @@ fn compiled_call_returns_reference(ctx: &LoweringContext<'_, '_>, source: &Expr)
             lookup_folded_name(ctx.functions.keys(), name.as_str().trim_start_matches('\\'))
                 .and_then(|function| ctx.functions.get(&function))
         }
-        ExprKind::MethodCall { object, method, .. } => instance_callable_object_class(ctx, object)
-            .filter(|class_name| ctx.classes.contains_key(class_name.as_str()))
-            .and_then(|class_name| {
-                class_method_signature(ctx, &class_name, &php_symbol_key(method))
-            }),
+        ExprKind::MethodCall { object, method, .. } => {
+            let class_name = instance_callable_object_class(ctx, object);
+            // An interface receiver is dispatched at run time to the implementation the value
+            // carries: a native enum implementation may add a reference return to a by-value
+            // contract, so the call adopts a cell whenever the interface or any enum that
+            // implements it declares the method by reference. A branch that returns a value is
+            // copied into its own cell by `lower_enum_interface_call`.
+            if let Some(interface) = class_name
+                .as_deref()
+                .filter(|name| !ctx.classes.contains_key(*name) && ctx.interfaces.contains_key(*name))
+            {
+                let key = php_symbol_key(method);
+                let enum_adds_reference = ctx.enums.keys().any(|name| {
+                    ctx.classes.get(name).is_some_and(|info| {
+                        info.interfaces.iter().any(|candidate| candidate == interface)
+                            && info.methods.get(&key).is_some_and(|sig| sig.by_ref_return)
+                    })
+                });
+                if enum_adds_reference {
+                    return Some(true);
+                }
+                // A by-value contract says nothing about a class implementation, which may add a
+                // reference return too; only a declared reference return is certain.
+                return ctx
+                    .interfaces
+                    .get(interface)
+                    .and_then(|info| info.methods.get(&key))
+                    .filter(|signature| signature.by_ref_return)
+                    .map(|_| true);
+            }
+            class_name
+                .filter(|class_name| ctx.classes.contains_key(class_name.as_str()))
+                .and_then(|class_name| {
+                    class_method_signature(ctx, &class_name, &php_symbol_key(method))
+                })
+        }
         ExprKind::StaticMethodCall { receiver, method, .. } => {
             static_method_implementation_signature(ctx, receiver, method)
         }
