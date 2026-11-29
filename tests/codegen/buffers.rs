@@ -1270,7 +1270,7 @@ echo ptr_is_null($slots[0]->node) ? "null" : "set";
 /// stored as a typed C pointer, is checked alongside to pin that it keeps compiling too.
 #[test]
 fn test_packed_and_extern_fields_point_to_builtin_enum() {
-    let out = compile_and_run(
+    let out = compile_and_run_with_php_version(
         r#"<?php
 packed class Slot { public ptr<SortDirection> $dir; public int $id; }
 extern class Holder { public ptr<SortDirection> $dir; }
@@ -1279,6 +1279,7 @@ $slots[0]->id = 3;
 echo ptr_is_null($slots[0]->dir) ? "null" : "set", "|", $slots[0]->id, "|";
 echo ptr_sizeof("Slot"), "|", ptr_sizeof("Holder");
 "#,
+        elephc::php_version::PhpVersion::Php86,
     );
     assert_eq!(out, "null|3|16|8");
 }
