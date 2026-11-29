@@ -419,7 +419,7 @@ pub use mt_uniform::emit_mt_uniform;
 pub use random_uniform64::{emit_random_u64, emit_random_uniform64};
 /// Emit uniform random integer helper.
 pub use array_reduce::emit_array_reduce;
-pub use array_reduce_boxed::emit_array_reduce_boxed;
+pub use array_reduce_boxed::{emit_array_reduce_boxed, emit_array_reduce_boxed_direct};
 /// Emit string-array reduce helper.
 pub use array_reduce_str::emit_array_reduce_str;
 /// Emit array reduce helper.

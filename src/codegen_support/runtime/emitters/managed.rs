@@ -197,6 +197,7 @@ arrays::emit_hash_reindex_dense(emitter);
     arrays::emit_array_reduce(emitter);
     arrays::emit_array_reduce_str(emitter);
     arrays::emit_array_reduce_boxed(emitter);
+    arrays::emit_array_reduce_boxed_direct(emitter);
     arrays::emit_array_walk(emitter);
     arrays::emit_array_walk_boxed(emitter);
     arrays::emit_array_walk_recursive(emitter);

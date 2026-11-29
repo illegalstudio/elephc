@@ -2836,3 +2836,34 @@ echo "\n";
     );
     let _ = fs::remove_dir_all(dir);
 }
+
+/// A capture-free untyped reducer calls a raw wrapper instead of the descriptor invoker.
+///
+/// `array_reduce` normally builds a two-cell argument array and crosses
+/// `__rt_callable_invoke_owned_args` for every element. An untyped closure can receive the
+/// carry and the acquired input cell directly, so the helper calls its entry point with no
+/// argument array. A captured reducer keeps the descriptor path, which owns the capture
+/// environment.
+#[test]
+fn test_array_reduce_local_closure_uses_direct_callback() {
+    let source = r#"<?php
+$sum = function ($carry, $value) { return $carry + $value; };
+$join = function ($carry, $value) { return $carry . $value; };
+echo array_reduce([1, 2, 3, 4], $sum, 0), "\n";
+echo array_reduce(["a", "b", "c"], $join, ""), "\n";
+$offset = 10;
+$offset_sum = function ($carry, $value) use ($offset) { return $carry + $value + $offset; };
+echo array_reduce([1, 2, 3], $offset_sum, 0), "\n";
+"#;
+    assert_eq!(compile_and_run(source), "10\nabc\n36\n");
+
+    let dir = make_cli_test_dir("elephc_array_reduce_direct_callback");
+    let (user_asm, _runtime_asm, _required_libraries) =
+        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
+    assert!(
+        user_asm.contains("array_reduce_direct_closure")
+            && user_asm.contains("__rt_array_reduce_boxed_direct"),
+        "a capture-free untyped reducer should use the direct callback entry:\n{user_asm}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
