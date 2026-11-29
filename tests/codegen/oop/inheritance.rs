@@ -922,6 +922,57 @@ echo Base::make(new Child(), 'a'), "|", Base::make(new GrandChild(), 'b'), "|", 
     assert_eq!(out, "child:a:true:7:NULL|child:b:true:7:NULL|base:c");
 }
 
+/// An override that stores another type through its by-reference parameter widens that parameter
+/// to a boxed cell; a call typed against the ancestor (abstract or concrete) handed it the
+/// declared raw string slot, so the override read an empty "unknown" value. The widening now
+/// covers every method of the override family. Doctrine's `AbstractLexer::getType(&$value)` is
+/// this shape, and it sat next to `ConstructorExtractor::getType(string, string, array)`.
+#[test]
+fn test_widened_by_reference_override_agrees_with_its_ancestor_typed_caller() {
+    let out = compile_and_run(
+        r#"<?php
+abstract class Lexer {
+    abstract protected function getType(string &$value);
+    public function run(string $in): string {
+        $out = [];
+        foreach (explode(' ', $in) as $piece) {
+            $v = $piece;
+            $type = $this->getType($v);
+            $out[] = $type . ':' . $v;
+        }
+        return implode(',', $out);
+    }
+}
+final class DqlLexer extends Lexer {
+    protected function getType(string &$value) {
+        if (ctype_digit($value)) { $value = (int) $value; return 1; }
+        $value = strtoupper($value);
+        return 2;
+    }
+}
+final class PlainLexer extends Lexer {
+    protected function getType(string &$token) { $token = strrev($token); return 3; }
+}
+class Base {
+    protected function getType(string &$value) { $value = "base"; return 0; }
+    public function run(string $piece): string { $v = $piece; $t = $this->getType($v); return $t . ':' . $v; }
+}
+class Sub extends Base {
+    protected function getType(string &$value) { $value = (int) strlen($value); return 4; }
+}
+interface Extractor { public function getType(string $class, string $property, array $context = []): ?string; }
+final class Ctor implements Extractor {
+    public function getType(string $class, string $property, array $context = []): ?string { return "ctor:$class:$property"; }
+}
+echo (new DqlLexer)->run('abc 12 de'), "\n";
+echo (new PlainLexer)->run('abc de'), "\n";
+echo (new Sub)->run('abcd'), ",", (new Base)->run('x'), "\n";
+echo (new Ctor)->getType('A', 'b'), "\n";
+"#,
+    );
+    assert_eq!(out, "2:ABC,1:12,2:DE\n3:cba,3:ed\n4:4,0:base\nctor:A:b\n");
+}
+
 /// A child may redeclare a PRIVATE parent property with the other staticness: a private member
 /// is not inherited, so `B::$enc` (instance) and `A::$enc` (static) are two properties, and the
 /// same holds the other way round for `$inst`. `symfony/mime`'s `ParameterizedHeader` is this

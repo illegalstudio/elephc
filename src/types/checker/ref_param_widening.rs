@@ -106,6 +106,7 @@ impl Checker {
         }
         let (escaping, property_bound) =
             self.propagate_widened_ref_params(program, classes, &mut widened);
+        widen_override_families(classes, &mut widened);
         // A parameter forwarded into a property-bound one carries the same cell, so its callers
         // must hand over a managed cell too.
         for (scope, param) in property_bound {
@@ -1041,6 +1042,93 @@ pub(crate) fn folded_scope_key(scope: &str) -> String {
             format!("{}::{}", php_symbol_key(class), php_symbol_key(method))
         }
         None => php_symbol_key(scope),
+    }
+}
+
+/// Extends every widened by-reference parameter to the same parameter of every method that
+/// overrides, or is overridden by, the widened one.
+///
+/// A virtual call is typed against the ANCESTOR (`abstract protected function getType(string
+/// &$value)` called as `$this->getType($v)`), so the caller hands the cell its declaration asks
+/// for, while an override that stores another type through the reference (Doctrine's lexer assigns
+/// `(int) $value`) had widened ITS parameter to a boxed cell and read the caller's raw string slot
+/// as a box. Caller and every implementation must agree on the boxed cell, abstract declarations
+/// included: `widened` records the abstract and sibling methods' parameters too. The parameter is
+/// matched by POSITION, since an override may rename it.
+fn widen_override_families(classes: &[FlattenedClass], widened: &mut Vec<(String, String)>) {
+    let parents: HashMap<String, String> = classes
+        .iter()
+        .filter_map(|class| {
+            class.extends.as_ref().map(|parent| {
+                (
+                    php_symbol_key(class.name.trim_start_matches('\\')),
+                    php_symbol_key(parent.trim_start_matches('\\')),
+                )
+            })
+        })
+        .collect();
+    let chain = |class: &str| -> Vec<String> {
+        let mut out = vec![php_symbol_key(class.trim_start_matches('\\'))];
+        while let Some(parent) = parents.get(out.last().expect("chain starts non-empty")) {
+            if out.contains(parent) {
+                break;
+            }
+            out.push(parent.clone());
+        }
+        out
+    };
+    // (class, lowercase method, scope, by-reference parameters by position)
+    let mut methods: Vec<(String, String, String, Vec<(String, bool)>)> = Vec::new();
+    for class in classes {
+        for method in &class.methods {
+            if !method.params.iter().any(|(_, _, _, by_ref)| *by_ref) {
+                continue;
+            }
+            methods.push((
+                class.name.clone(),
+                method.name.to_ascii_lowercase(),
+                format!("{}::{}", class.name, method.name),
+                method.params.iter().map(|(name, _, _, by_ref)| (name.clone(), *by_ref)).collect(),
+            ));
+        }
+    }
+    let mut known: crate::fast_hash::FastSet<(String, String)> = widened.iter().cloned().collect();
+    loop {
+        let mut added = Vec::new();
+        for (scope, param) in known.iter() {
+            let Some((class, method, _, params)) = methods.iter().find(|entry| &entry.2 == scope)
+            else {
+                continue;
+            };
+            let Some(position) = params.iter().position(|(name, _)| name == param) else {
+                continue;
+            };
+            let class_chain = chain(class);
+            for (other_class, other_method, other_scope, other_params) in &methods {
+                if other_method != method || other_scope == scope {
+                    continue;
+                }
+                let related = class_chain.contains(&php_symbol_key(other_class.trim_start_matches('\\')))
+                    || chain(other_class).contains(&php_symbol_key(class.trim_start_matches('\\')));
+                if !related {
+                    continue;
+                }
+                if let Some((name, true)) = other_params.get(position) {
+                    let entry = (other_scope.clone(), name.clone());
+                    if !known.contains(&entry) {
+                        added.push(entry);
+                    }
+                }
+            }
+        }
+        if added.is_empty() {
+            break;
+        }
+        for entry in added {
+            if known.insert(entry.clone()) {
+                widened.push(entry);
+            }
+        }
     }
 }
 
