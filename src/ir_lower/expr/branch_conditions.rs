@@ -74,11 +74,21 @@ fn lower_condition_tree(
             // and a condition lowered through this tree must too, or `$request->command` is read
             // through the declared (wider) class and refused as a missing property.
             let saved_types = ctx.local_types_snapshot();
+            let split_initialized = ctx.initialized_slots_snapshot();
             crate::ir_lower::stmt::conditionals::apply_instanceof_branch_narrowing(
                 ctx, left, is_and,
             );
             lower_condition_tree(ctx, right, then_target, else_target, continuations);
             super::unary_logic::join_short_circuit_operand_types(ctx, saved_types);
+            // The right operand is a real branch: whatever it initialized (a by-reference
+            // argument's promoted cell, an assignment) did not happen on the edge the left
+            // operand short-circuited, which reaches the same targets. Initialization is a
+            // must-fact, so only the slots known on both edges survive; `'-' === $l[0] &&
+            // f($l, $v)` followed by `elseif (f($l, $v))` otherwise took `$v` as already promoted
+            // and read a cell that was never created.
+            let mut joined = split_initialized;
+            joined.retain(|slot| ctx.slot_is_initialized(*slot));
+            ctx.restore_initialized_slots(joined);
         }
         ExprKind::Not(inner) =>
             lower_condition_tree(ctx, inner, else_target, then_target, continuations),

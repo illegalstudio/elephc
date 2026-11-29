@@ -2232,3 +2232,84 @@ $_SERVER["zz"] = 1; f($_SERVER); echo implode(",", array_keys($_SERVER));
     );
     assert_eq!(out, "x|y|x");
 }
+
+/// A by-reference output reached through the right operand of `&&` in an `if` condition is
+/// promoted again by the `elseif` that follows.
+///
+/// `'-' === $l[0] && pm(.., $values)` skips the call (and the promotion of `$values` to a
+/// reference cell) when the line is not a sequence item; the `elseif` call then read a cell
+/// that was never created, so the match was lost and `$values` was undefined (Symfony Yaml's
+/// `Parser::doParse`). The right operand is a branch: what it initializes must not leak to the
+/// edge the left operand short-circuited.
+#[test]
+fn test_by_ref_output_after_short_circuited_condition_operand() {
+    let out = compile_and_run(
+        r#"<?php
+class P {
+    public static function pm(string $pattern, string $subject, ?array &$matches = null): int
+    {
+        return preg_match($pattern, $subject, $matches);
+    }
+    public function run(array $lines) {
+        $data = [];
+        foreach ($lines as $l) {
+            if ('-' === $l[0] && self::pm('#^-(?P<value>.+)$#', $l, $values)) {
+                $data[] = $values['value'];
+            } elseif (self::pm('#^(?P<key>[a-z]+)=(?P<value>.+)$#', $l, $values)) {
+                if ('&' === $values['value'][0]) { $values['value'] = 'z'; }
+                $data[$values['key']] = $values['value'];
+            }
+        }
+        return $data;
+    }
+}
+echo json_encode((new P)->run(["a=1", "-x", "b=&2"])), "\n";
+"#,
+    );
+    assert_eq!(out, "{\"a\":\"1\",\"0\":\"x\",\"b\":\"z\"}\n");
+}
+
+/// Binding a variable to a by-reference parameter defines it, even for a local whose element
+/// writes (`$values['value'] = ...`) gave it an entry-block seed, and when the first call that
+/// binds it sits in a skipped `&&` operand.
+#[test]
+fn test_by_ref_bound_seeded_array_local_is_defined_after_call() {
+    let out = compile_and_run(
+        r#"<?php
+class P {
+    const REF = '#^&(?P<ref>[^ ]+) *(?P<value>.*)#u';
+    public static function pm(string $pattern, string $subject, ?array &$matches = null, int $flags = 0): int
+    {
+        if (false === $ret = preg_match($pattern, $subject, $matches, $flags)) {
+            throw new Exception("x");
+        }
+        return $ret;
+    }
+    public function run(array $lines) {
+        $data = [];
+        foreach ($lines as $l) {
+            $isRef = false;
+            if ('-' === $l[0] && self::pm('#^\-((?P<ls>\s+)(?P<value>.+))?$#u', rtrim($l), $values)) {
+                $data[] = $values['value'];
+            } elseif (
+                self::pm('#^(?P<key>[^ ]+) *\:(( |\t)++(?P<value>.+))?$#u', rtrim($l), $values)
+                && (!str_contains($values['key'], ' #') || \in_array($values['key'][0], ['"', "'"], true))
+            ) {
+                $key = $values['key'];
+                if ('<<' === $key && !isset($values['value'])) {
+                    $data[] = 1;
+                } elseif ('<<' !== $key && isset($values['value']) && '&' === $values['value'][0] && self::pm(self::REF, $values['value'], $matches)) {
+                    $isRef = $matches['ref'];
+                    $values['value'] = $matches['value'];
+                }
+                $data[$key] = $values['value'] ?? null;
+            }
+        }
+        return $data;
+    }
+}
+echo json_encode((new P)->run(["a: 1", "- x", "b: 2", "c: &r 3"])), "\n";
+"#,
+    );
+    assert_eq!(out, "{\"a\":\"1\",\"0\":\"x\",\"b\":\"2\",\"c\":\"3\"}\n");
+}

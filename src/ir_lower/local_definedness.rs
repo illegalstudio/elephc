@@ -531,6 +531,22 @@ pub(crate) fn note_defined(ctx: &mut LoweringContext<'_, '_>, name: &str) {
     }
 }
 
+/// Records that the current path bound `name` to a by-reference parameter, which defines it.
+///
+/// Unlike `note_slot_initialized`, this decides even for a slot that already holds a value: a
+/// local a body fills with `$a['k'] = …` has an entry-block seed, and the seed says nothing about
+/// whether php's variable exists. The by-reference argument is what creates it, so a call
+/// that hands the raw container over (nothing is stored or promoted) must still set the flag.
+pub(crate) fn note_bound_by_reference(ctx: &mut LoweringContext<'_, '_>, name: &str) {
+    if ctx.definedness.is_inactive()
+        || ctx.builder.insertion_block_is_terminated()
+        || !names_a_php_variable(name)
+    {
+        return;
+    }
+    note_defined(ctx, name);
+}
+
 /// Records that the current path un-defined `name` with `unset($name)`: a later read warns
 /// `Undefined variable` and yields NULL like a variable that was never assigned.
 ///

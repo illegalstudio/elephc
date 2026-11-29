@@ -34,8 +34,30 @@ pub(super) fn lower_arg_with_signature(
     let value = lower_signature_argument(ctx, sig, index, arg);
     if sig.ref_params.get(index).copied().unwrap_or(false) {
         root_reference_value_view(ctx, value, arg.span);
+        define_by_ref_bound_variable(ctx, arg);
     }
     value
+}
+
+/// Binding a bare variable to a by-reference parameter defines it, as in php (`preg_match($p,
+/// $s, $m)` leaves `$m` set even when the callee never writes it).
+///
+/// Paths that pass the slot without any store or promotion (an array output handed over as its
+/// raw container) emitted nothing the builder could read as a definition, so a tracked
+/// variable's run-time flag stayed clear and the read after the call warned `Undefined
+/// variable` (Symfony Yaml's `Parser::doParse`, `self::preg_match(.., $values)`).
+fn define_by_ref_bound_variable(ctx: &mut LoweringContext<'_, '_>, arg: &Expr) {
+    let mut place = arg;
+    while let ExprKind::NamedArg { value, .. } = &place.kind {
+        place = value;
+    }
+    let ExprKind::Variable(name) = &place.kind else {
+        return;
+    };
+    if let Some(slot) = ctx.local_slots.get(name).copied() {
+        ctx.note_slot_initialized(slot);
+        crate::ir_lower::local_definedness::note_bound_by_reference(ctx, name);
+    }
 }
 
 /// Normalizes one argument while allowing recursive rewrites of addressable places.
