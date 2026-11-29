@@ -1088,6 +1088,8 @@ A callback with a declared `int` return cannot use the fused kernel blindly: an 
 | `__rt_hash_unpin` | Remove one pin and release its physical root through ordinary deep cleanup, which may invoke destructors | `x0` = pinned hash | None |
 | `__rt_hash_grow` | Separate shared values, then replace entry storage at twice the capacity | `x0` = hash | `x0` = possibly separated hash |
 | `__rt_hash_grow_owned` | Rehash an internal construction array while preserving its header and aliases, without copy-on-write separation | `x0` = hash | `x0` = same hash |
+| `__rt_hash_compact` | Separate shared values, then rebuild entry storage at the same capacity to drop tombstones; called by `__rt_hash_set` when a long probe chain starts on one | `x0` = hash | `x0` = possibly separated hash |
+| `__rt_hash_compact_owned` | Same rebuild without copy-on-write separation; shares its body with `__rt_hash_grow_owned` | `x0` = hash | `x0` = same hash |
 | `__rt_hash_set` | Insert/update (grows at 75% load) | `x0`=hash, `x1`/`x2`=normalized key, `x3`/`x4`=value, `x5`=value_tag | `x0` = hash |
 | `__rt_hash_set_shared` | Insert into an already selected pending-write payload without another copy-on-write split | Same arguments as `__rt_hash_set` | `x0` = hash |
 | `__rt_hash_append` | Append with PHP's next automatic integer key (largest existing int key + 1, or 0), then delegate to `__rt_hash_set` | `x0`=hash, `x3`/`x4`=value, `x5`=value_tag | `x0` = hash |
