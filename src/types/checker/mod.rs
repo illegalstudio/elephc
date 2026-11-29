@@ -884,7 +884,7 @@ pub(crate) struct Checker {
     pub stdclass_by_ref_walk_sites: HashSet<Span>,
     /// By-reference `foreach` walks of a Traversable, checked and lowered as the run-time throw php
     /// raises when such a loop starts (`stdclass_by_ref_walk::iterator_rewrite`).
-    pub iterator_by_ref_foreach_sites: HashMap<Span, bool>,
+    pub iterator_by_ref_foreach_sites: HashMap<Span, u8>,
     /// Names some `define()` call creates, as the call spells them without a leading `\`.
     ///
     /// Whether such a constant exists is a RUNTIME fact -- the call may sit in a branch, a
@@ -2592,6 +2592,17 @@ fn apply_reference_property_promotions(checker: &mut Checker) {
             })
         }).collect::<Vec<_>>();
         checker.reference_property_promotions.extend(candidates);
+    }
+    // The hidden accessors `foreach ($iterator as &$value)` reads (`stdclass_by_ref_walk`) hand
+    // these properties out by reference. Builtin class bodies are not walked by the checker, so
+    // the promotion a `function &f() { return $this->prop; }` records is made here when the
+    // accessors can be reached without a by-reference loop of the program's own: eval compiles
+    // every method of the class. A program with such a loop is promoted at the loop; every other
+    // program keeps the plain slots (a ref cell costs about 2% on a hot offsetGet/offsetSet).
+    for (class, property) in [("ArrayObject", "storage"), ("ArrayIterator", "values")] {
+        if checker.program_contains_eval && checker.classes.contains_key(class) {
+            checker.reference_property_promotions.insert((class.to_string(), property.to_string()));
+        }
     }
     let promotions = std::mem::take(&mut checker.reference_property_promotions);
     for (access_class, prop) in promotions {

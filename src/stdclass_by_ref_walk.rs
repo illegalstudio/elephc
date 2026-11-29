@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use crate::fast_hash::FastSet as HashSet;
 
 use crate::names::{Name, NameKind};
-use crate::parser::ast::{Expr, ExprKind, Stmt, StmtKind};
+use crate::parser::ast::{BinOp, Expr, ExprKind, Stmt, StmtKind};
 use crate::span::Span;
 
 thread_local! {
@@ -48,13 +48,13 @@ pub(crate) fn set_sites(sites: HashSet<Span>) -> SitesGuard {
 
 thread_local! {
     /// The by-reference walks of a Traversable the checker rewrote to their run-time throw.
-    static ITERATOR_SITES: RefCell<crate::fast_hash::FastMap<Span, bool>> =
+    static ITERATOR_SITES: RefCell<crate::fast_hash::FastMap<Span, u8>> =
         RefCell::new(crate::fast_hash::FastMap::default());
 }
 
 /// Restores the enclosing lowering invocation's iterator sites on drop.
 pub(crate) struct IteratorSitesGuard {
-    previous: crate::fast_hash::FastMap<Span, bool>,
+    previous: crate::fast_hash::FastMap<Span, u8>,
 }
 
 impl Drop for IteratorSitesGuard {
@@ -66,65 +66,162 @@ impl Drop for IteratorSitesGuard {
 
 /// Publishes the checker's Traversable by-reference walks for one lowering invocation.
 pub(crate) fn set_iterator_sites(
-    sites: crate::fast_hash::FastMap<Span, bool>,
+    sites: crate::fast_hash::FastMap<Span, u8>,
 ) -> IteratorSitesGuard {
     let previous = ITERATOR_SITES.with(|set| std::mem::replace(&mut *set.borrow_mut(), sites));
     IteratorSitesGuard { previous }
 }
 
-/// The checker's rewrite of the by-reference `foreach` at `span` to the Traversable throw:
-/// `Some(true)` when the source is a `Generator`, which php answers with an `Exception` of its
-/// own, `Some(false)` for every other Traversable, `None` for a loop that was not rewritten.
-pub(crate) fn iterator_site(span: Span) -> Option<bool> {
+/// The source classes the by-reference walk of a Traversable can reach at run time; the checker
+/// records which of them the program declares, and the lowering rebuilds the same rewrite.
+pub(crate) const SITE_ARRAY_OBJECT: u8 = 1;
+pub(crate) const SITE_ARRAY_ITERATOR: u8 = 2;
+
+/// The checker's rewrite of the by-reference `foreach` at `span`: the `SITE_*` classes the walk
+/// dispatches on, or `None` for a loop that was not rewritten.
+pub(crate) fn iterator_site(span: Span) -> Option<u8> {
     ITERATOR_SITES.with(|sites| sites.borrow().get(&span).copied())
 }
 
-/// `foreach ($iterator as &$value)`: php evaluates the source, then throws
-/// `Error: An iterator cannot be used with foreach by reference` when the loop starts; the body
-/// never runs. The rewrite evaluates the source, throws, and keeps the body as a by-value loop
-/// behind the throw so it is still checked and its variables exist. The inner loop carries the
-/// SOURCE expression's span, so it is not itself a recorded site.
+/// `foreach ($traversable as [$key =>] &$value)`, as php runs it.
+///
+/// php walks an `ArrayObject` and an `ArrayIterator` (and so what `ArrayObject::getIterator()` or
+/// any aggregate handing out one returns) by reference over their own storage, writing through
+/// to it; an aggregate is asked for its iterator first. Every other Traversable throws when the
+/// loop starts: `Error: An iterator cannot be used with foreach by reference`, or for a plain
+/// generator `Exception: You can only iterate a generator by-reference if it declared that it
+/// yields by-reference`. The source is evaluated once, before any of that.
+///
+/// The walk is `foreach ($storage as $key => &$value)` over the storage the hidden
+/// `__elephc_*_ref()` accessors hand out by reference, so the whole by-reference array machinery
+/// (appends during the loop included) applies. The body is lowered once per storage shape; the
+/// final `else` keeps a by-value copy behind the throw so a program naming neither class still
+/// has its body checked. Each loop carries its own span, derived from the statement's, because a
+/// loop span keys the checker's storage contracts and the lowering must rebuild the very same
+/// statement.
 pub(crate) fn iterator_rewrite(
     array: &Expr,
     key_var: Option<&str>,
     value_var: &str,
     body: &[Stmt],
     span: Span,
-    generator: bool,
+    classes: u8,
 ) -> Stmt {
-    let (class, text) = if generator {
-        (
+    use crate::synthetic_class::*;
+
+    let tag = format!("{}_{}", span.line, span.col);
+    // One cell per storage shape: an `ArrayObject`'s storage is php's unrestricted array, an
+    // `ArrayIterator`'s values a list, and one name cannot hold both representations.
+    let (traversable, object_storage, source_storage, values_storage, source, index) = (
+        format!("0ibr_t_{tag}"),
+        format!("0ibr_o_{tag}"),
+        format!("0ibr_r_{tag}"),
+        format!("0ibr_v_{tag}"),
+        format!("0ibr_s_{tag}"),
+        format!("0ibr_i_{tag}"),
+    );
+    let loop_span = |n: u32| Span { col: span.col.wrapping_add(40_000 + n), ..span };
+    let walk = |source: Expr, key: Option<&str>, prefix: Option<Stmt>, n: u32| {
+        let mut loop_body: Vec<Stmt> = prefix.into_iter().collect();
+        loop_body.extend(body.iter().cloned());
+        Stmt::new(
+            StmtKind::Foreach {
+                array: source,
+                key_var: key.map(str::to_string),
+                value_var: value_var.to_string(),
+                value_by_ref: true,
+                body: loop_body,
+            },
+            loop_span(n),
+        )
+    };
+    let bind = |target: &str, source: Expr| {
+        Stmt::new(StmtKind::RefAssign { target: target.to_string(), source }, Span::dummy())
+    };
+    let throw_new = |class: &str, text: &str| {
+        s_throw(Expr::new(
+            ExprKind::NewObject {
+                class_name: Name::from_parts(NameKind::FullyQualified, vec![class.to_string()]),
+                args: vec![Expr::new(ExprKind::StringLiteral(text.to_string()), Span::dummy())],
+            },
+            Span::dummy(),
+        ))
+    };
+    let iterator_error = "An iterator cannot be used with foreach by reference";
+    let mut arms: Vec<(Expr, Vec<Stmt>)> = Vec::new();
+    if classes & SITE_ARRAY_OBJECT != 0 {
+        arms.push((
+            e_instance_of(e_var(&traversable), "ArrayObject"),
+            vec![
+                bind(&object_storage, e_method_call(e_var(&traversable), "__elephc_storage_ref", vec![])),
+                walk(e_var(&object_storage), key_var, None, 1),
+            ],
+        ));
+    }
+    if classes & SITE_ARRAY_ITERATOR != 0 {
+        let key_prefix = key_var.map(|key| {
+            s_assign(key, e_method_call(e_var(&traversable), "__elephc_key_at", vec![e_var(&index)]))
+        });
+        arms.push((
+            e_instance_of(e_var(&traversable), "ArrayIterator"),
+            vec![
+                s_assign(&source, e_method_call(e_var(&traversable), "__elephc_source", vec![])),
+                s_if(
+                    e_binop(e_var(&source), BinOp::StrictNotEq, e_null()),
+                    vec![
+                        bind(&source_storage, e_method_call(e_var(&source), "__elephc_storage_ref", vec![])),
+                        walk(e_var(&source_storage), key_var, None, 2),
+                    ],
+                    vec![],
+                    Some(vec![
+                        bind(&values_storage, e_method_call(e_var(&traversable), "__elephc_values_ref", vec![])),
+                        walk(e_var(&values_storage), Some(&index), key_prefix, 3),
+                    ]),
+                ),
+            ],
+        ));
+    }
+    arms.push((
+        e_instance_of(e_var(&traversable), "Generator"),
+        vec![throw_new(
             "Exception",
             "You can only iterate a generator by-reference if it declared that it yields by-reference",
-        )
-    } else {
-        ("Error", "An iterator cannot be used with foreach by reference")
-    };
-    let message = Expr::new(ExprKind::StringLiteral(text.to_string()), Span::dummy());
-    let error = Expr::new(
-        ExprKind::NewObject {
-            class_name: Name::from_parts(NameKind::FullyQualified, vec![class.to_string()]),
-            args: vec![message],
-        },
-        Span::dummy(),
-    );
-    Stmt::new(
-        StmtKind::Synthetic(vec![
-            Stmt::new(StmtKind::ExprStmt(array.clone()), array.span),
-            Stmt::new(StmtKind::Throw(error), span),
-            Stmt::new(
-                StmtKind::Foreach {
-                    array: array.clone(),
-                    key_var: key_var.map(str::to_string),
-                    value_var: value_var.to_string(),
-                    value_by_ref: false,
-                    body: body.to_vec(),
-                },
-                array.span,
-            ),
-        ]),
-        span,
-    )
+        )],
+    ));
+    let fallback = vec![
+        throw_new("Error", iterator_error),
+        Stmt::new(
+            StmtKind::Foreach {
+                array: array.clone(),
+                key_var: key_var.map(str::to_string),
+                value_var: value_var.to_string(),
+                value_by_ref: false,
+                body: body.to_vec(),
+            },
+            array.span,
+        ),
+    ];
+    let mut statements = vec![s_assign(&traversable, array.clone())];
+    if classes & SITE_ARRAY_OBJECT != 0 || classes & SITE_ARRAY_ITERATOR != 0 {
+        // An aggregate hands out the iterator the walk is decided on (and that one may be an
+        // aggregate itself); ArrayObject is an aggregate too, but php walks it directly. The
+        // chain is unrolled rather than looped: a `while` re-assigning one variable to the
+        // iterator its aggregate returns changes the variable's type inside a loop.
+        for _ in 0..8 {
+            statements.push(s_if(
+                e_binop(
+                    e_instance_of(e_var(&traversable), "IteratorAggregate"),
+                    BinOp::And,
+                    e_not(e_instance_of(e_var(&traversable), "ArrayObject")),
+                ),
+                vec![s_assign(&traversable, e_method_call(e_var(&traversable), "getIterator", vec![]))],
+                vec![],
+                None,
+            ));
+        }
+    }
+    statements.push(s_else_if(arms, Some(fallback)));
+    Stmt::new(StmtKind::Synthetic(statements), span)
 }
 
 /// Whether the checker rewrote the `foreach` at `span`.

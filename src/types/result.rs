@@ -296,7 +296,7 @@ pub struct CheckResult {
     /// See `Checker::stdclass_by_ref_walk_sites`.
     pub stdclass_by_ref_walk_sites: HashSet<crate::span::Span>,
     /// See `Checker::iterator_by_ref_foreach_sites`.
-    pub iterator_by_ref_foreach_sites: HashMap<crate::span::Span, bool>,
+    pub iterator_by_ref_foreach_sites: HashMap<crate::span::Span, u8>,
     /// Names some `define()` call creates; see `Checker::runtime_define_names`.
     pub runtime_define_names: HashSet<String>,
     /// First `define()` value expression per runtime-defined name; see `Checker::runtime_define_values`.

@@ -484,6 +484,68 @@ echo "end\n";
     );
 }
 
+/// php walks an `ArrayIterator`, a `RecursiveArrayIterator`, an `ArrayObject` and what an
+/// aggregate hands out as one of them BY REFERENCE over their own storage (writing through to the
+/// iterator's copy, to the `ArrayObject`, never to the array the iterator was built from), sees
+/// appends made during the walk, and keeps the keys; every other Traversable throws when the loop
+/// starts. Expected output is `php -n` 8.5's.
+#[test]
+fn test_foreach_by_reference_walks_array_iterators_and_array_objects_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+function t(string $name, callable $f) {
+    try { echo $name, ": ", $f(), "\n"; } catch (Throwable $e) { echo $name, ": ", get_class($e), " ", $e->getMessage(), "\n"; }
+}
+t('ArrayIterator', function () { $a = [1, 2]; $it = new ArrayIterator($a); foreach ($it as $k => &$v) { $v = $v * 10; } unset($v); return json_encode($it->getArrayCopy()) . json_encode($a); });
+t('RecursiveArrayIterator', function () { $it = new RecursiveArrayIterator([1, 2]); foreach ($it as &$v) { $v = $v + 1; } unset($v); return json_encode($it->getArrayCopy()); });
+t('ArrayObject', function () { $o = new ArrayObject([1, 2]); foreach ($o as $k => &$v) { $v = $v * 10; } unset($v); return json_encode($o->getArrayCopy()); });
+t('ArrayObjectObj', function () { $o = new ArrayObject(['a' => 1]); foreach ($o as &$v) { $v = 5; } unset($v); return json_encode($o->getArrayCopy()); });
+class Bag implements IteratorAggregate { public array $items = [1, 2]; public function getIterator(): Iterator { return new ArrayIterator($this->items); } }
+t('Aggregate->ArrayIterator', function () { $b = new Bag; foreach ($b as &$v) { $v = $v * 10; } unset($v); return json_encode($b->items); });
+class Bag2 implements IteratorAggregate { public array $items = [1, 2]; public function getIterator(): Iterator { return new IteratorIterator(new ArrayIterator($this->items)); } }
+t('Aggregate->IteratorIterator', function () { $b = new Bag2; foreach ($b as &$v) { $v = 1; } return "ran"; });
+class Bag3 implements IteratorAggregate { public function getIterator(): Generator { yield 1; } }
+t('Aggregate->Generator', function () { foreach (new Bag3 as &$v) { $v = 1; } return "ran"; });
+class MyAI extends ArrayIterator {}
+t('ArrayIterator subclass', function () { $it = new MyAI([1, 2]); foreach ($it as &$v) { $v = $v + 5; } unset($v); return json_encode($it->getArrayCopy()); });
+t('SplFixedArray', function () { $f = SplFixedArray::fromArray([1, 2]); foreach ($f as &$v) { $v = 9; } return "ran"; });
+t('SplDoublyLinkedList', function () { $l = new SplDoublyLinkedList; $l->push(1); foreach ($l as &$v) { } return "ran"; });
+t('SplQueue', function () { $l = new SplQueue; $l->push(1); foreach ($l as &$v) { } return "ran"; });
+t('SplStack', function () { $l = new SplStack; $l->push(1); foreach ($l as &$v) { } return "ran"; });
+t('SplMinHeap', function () { $l = new SplMinHeap; $l->insert(1); foreach ($l as &$v) { } return "ran"; });
+t('IteratorIterator', function () { $i = new IteratorIterator(new ArrayIterator([1])); foreach ($i as &$v) { } return "ran"; });
+t('Generator', function () { $g = (function () { yield 1; })(); foreach ($g as &$v) { } return "ran"; });
+t('ArrayObject iterator', function () { $o = new ArrayObject([1, 2]); $it = $o->getIterator(); foreach ($it as &$v) { $v = 7; } unset($v); return json_encode($o->getArrayCopy()); });
+t('empty ArrayIterator', function () { $it = new ArrayIterator([]); foreach ($it as &$v) { echo "x"; } return "empty"; });
+t('key by ref', function () { $it = new ArrayIterator(['a' => 1, 'b' => 2]); $o = []; foreach ($it as $k => &$v) { $o[] = $k; $v++; } unset($v); return implode(",", $o) . json_encode($it->getArrayCopy()); });
+t('append during', function () { $it = new ArrayIterator([1]); $n = 0; foreach ($it as &$v) { if ($n++ < 2) { $it[] = 9; } } unset($v); return json_encode($it->getArrayCopy()); });
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"ArrayIterator: [10,20][1,2]
+RecursiveArrayIterator: [2,3]
+ArrayObject: [10,20]
+ArrayObjectObj: {"a":5}
+Aggregate->ArrayIterator: [1,2]
+Aggregate->IteratorIterator: Aggregate->IteratorIterator: Error An iterator cannot be used with foreach by reference
+Aggregate->Generator: Aggregate->Generator: Exception You can only iterate a generator by-reference if it declared that it yields by-reference
+ArrayIterator subclass: [6,7]
+SplFixedArray: SplFixedArray: Error An iterator cannot be used with foreach by reference
+SplDoublyLinkedList: SplDoublyLinkedList: Error An iterator cannot be used with foreach by reference
+SplQueue: SplQueue: Error An iterator cannot be used with foreach by reference
+SplStack: SplStack: Error An iterator cannot be used with foreach by reference
+SplMinHeap: SplMinHeap: Error An iterator cannot be used with foreach by reference
+IteratorIterator: IteratorIterator: Error An iterator cannot be used with foreach by reference
+Generator: Generator: Exception You can only iterate a generator by-reference if it declared that it yields by-reference
+ArrayObject iterator: [7,7]
+empty ArrayIterator: empty
+key by ref: a,b{"a":2,"b":3}
+append during: [1,9,9]
+"#
+    );
+}
+
 /// Every synthesized member call (Iterator and IteratorAggregate loops, ArrayAccess, __toString,
 /// __invoke, magic property access, Countable, JsonSerializable) reads the receiver class of the
 /// PROPERTY it is applied to, inside a class that implements the same interface itself. The

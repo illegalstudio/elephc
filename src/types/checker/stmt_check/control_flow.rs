@@ -698,18 +698,29 @@ impl Checker {
                             || is_traversable_marker
                             || self.object_type_implements_iterable(class_name))
                     {
-                        let generator = class_name
-                            .trim_start_matches('\\')
-                            .eq_ignore_ascii_case("Generator");
+                        let mut classes = 0u8;
+                        // The hidden accessors the walk reads hand the storage out BY REFERENCE; a
+                        // builtin class's bodies are not checked, so the property promotion a
+                        // `function &f() { return $this->prop; }` records is made here.
+                        if self.classes.contains_key("ArrayObject") {
+                            classes |= crate::stdclass_by_ref_walk::SITE_ARRAY_OBJECT;
+                            self.reference_property_promotions
+                                .insert(("ArrayObject".to_string(), "storage".to_string()));
+                        }
+                        if self.classes.contains_key("ArrayIterator") {
+                            classes |= crate::stdclass_by_ref_walk::SITE_ARRAY_ITERATOR;
+                            self.reference_property_promotions
+                                .insert(("ArrayIterator".to_string(), "values".to_string()));
+                        }
                         let walk = crate::stdclass_by_ref_walk::iterator_rewrite(
                             array,
                             key_var.as_deref(),
                             value_var,
                             body,
                             stmt.span,
-                            generator,
+                            classes,
                         );
-                        self.iterator_by_ref_foreach_sites.insert(stmt.span, generator);
+                        self.iterator_by_ref_foreach_sites.insert(stmt.span, classes);
                         return self.check_stmt(&walk, env);
                     }
                     // An instantiation inferred THIS round is not in the class table yet; the

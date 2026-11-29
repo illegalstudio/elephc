@@ -214,7 +214,42 @@ fn spl_array_iterator_methods() -> Vec<ClassMethod> {
         ),
     ];
     methods.extend(array_write_fetch_methods());
+    methods.extend(array_iterator_by_ref_walk_methods());
     methods
+}
+
+/// A public `__elephc_*` accessor returning its property by reference (hidden from php-visible
+/// method lists like the other `__elephc` helpers).
+fn by_ref_property_accessor(name: &str, property: &str, return_type: TypeExpr) -> ClassMethod {
+    let mut method = method_with_body(
+        name,
+        Vec::new(),
+        Some(return_type),
+        vec![return_stmt(property_access(this_expr(), property))],
+    );
+    method.by_ref_return = true;
+    method
+}
+
+/// The accessors `foreach ($iterator as &$value)` reads (see `stdclass_by_ref_walk`): php walks an
+/// `ArrayIterator` by reference over its own storage, and the iterator `ArrayObject::getIterator()`
+/// hands out over the object's live storage.
+fn array_iterator_by_ref_walk_methods() -> Vec<ClassMethod> {
+    vec![
+        by_ref_property_accessor("__elephc_values_ref", "values", array_type()),
+        method_with_body(
+            "__elephc_key_at",
+            vec![param("index", TypeExpr::Int)],
+            Some(mixed_type()),
+            vec![return_stmt(key_at(var_expr("index")))],
+        ),
+        method_with_body(
+            "__elephc_source",
+            Vec::new(),
+            Some(TypeExpr::Nullable(Box::new(named_type("ArrayObject")))),
+            vec![return_stmt(property_access(this_expr(), "source"))],
+        ),
+    ]
 }
 
 /// Builds `ArrayIterator::__serialize()`: the `getArrayCopy()` walk, then php's four-slot array.
@@ -368,6 +403,11 @@ fn spl_array_object_methods() -> Vec<ClassMethod> {
         ),
     ];
     methods.extend(array_object_write_fetch_methods());
+    let mut storage_ref = by_ref_property_accessor("__elephc_storage_ref", "storage", named_type("array"));
+    // A bare `array` result resolves to php's unrestricted array, the type of the `storage` property,
+    // only for a declaration with a source position; the synthetic default is the list ABI.
+    storage_ref.span = crate::span::Span::new(1, 1);
+    methods.push(storage_ref);
     methods
 }
 
