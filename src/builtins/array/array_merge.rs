@@ -48,7 +48,10 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
                 PhpType::False => Some("false"),
                 _ => None,
             };
-            let Some(given) = given.filter(|_| !cx.checker.strict_locals) else {
+            let Some(given) = given
+                .filter(|_| !cx.checker.strict_locals)
+                .filter(|_| !cx.checker.argument_is_provisional_recursive_call(arg))
+            else {
                 return Err(CompileError::new(
                     cx.span,
                     &format!("array_merge() argument #{} must be array", index + 1),

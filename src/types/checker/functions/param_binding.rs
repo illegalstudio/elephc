@@ -457,6 +457,27 @@ impl Checker {
         true
     }
 
+    /// Whether `arg` is a call to the function or method whose body is being walked: its type is
+    /// the provisional `int` return seed until the body settles, which proves nothing about the
+    /// value php would pass. A definite-mismatch deferral built on it threw at run time for
+    /// `array_merge($imports, $this->resolve(...))` inside `resolve()`.
+    pub(crate) fn argument_is_provisional_recursive_call(&self, arg: &Expr) -> bool {
+        match &arg.kind {
+            ExprKind::MethodCall { method, .. } => self
+                .current_method
+                .as_deref()
+                .is_some_and(|current| current.eq_ignore_ascii_case(method)),
+            ExprKind::StaticMethodCall { method, .. } => self
+                .current_method
+                .as_deref()
+                .is_some_and(|current| current.eq_ignore_ascii_case(method)),
+            ExprKind::FunctionCall { name, .. } => {
+                self.resolving_functions.contains(name.as_str().trim_start_matches('\\'))
+            }
+            _ => false,
+        }
+    }
+
     /// Records a builtin call's argument php rejects with `TypeError` when the call runs (an
     /// array at a `string` parameter). The message is php's complete wording; the callee is
     /// internal, so lowering appends no `called in` clause.
