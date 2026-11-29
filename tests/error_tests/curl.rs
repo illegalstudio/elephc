@@ -276,10 +276,11 @@ fn curlfile_rejects_wrong_arity() {
 }
 
 /// `CURLFile`'s `$filename` is typed `string`, so passing an array (which weak-mode PHP
-/// does NOT scalar-coerce, unlike an int or a float) is a compile-time type error.
+/// does NOT scalar-coerce, unlike an int or a float) is a `TypeError` when the call RUNS: the
+/// program compiles (`tests/codegen/curl/constants.rs` asserts php's message).
 #[test]
 fn curlfile_rejects_a_non_string_filename() {
-    expect_curl_error("<?php $f = new CURLFile([1, 2]);", "CURLFile");
+    expect_curl_compiles("<?php $f = new CURLFile([1, 2]);");
 }
 
 /// `CURLStringFile`'s `$postname` (unlike `CURLFile`'s optional `$postFilename`) has NO

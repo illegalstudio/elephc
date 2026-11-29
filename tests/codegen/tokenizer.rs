@@ -258,3 +258,18 @@ echo "\n";
     assert_eq!(out.stdout, "4|5|\n");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// An array handed to a tokenizer function is `TypeError` at run time, with php's exact message
+/// (an internal function names no call site).
+#[test]
+fn test_tokenizer_function_array_arguments_throw_type_error() {
+    let out = compile_and_run(r#"<?php
+function t(callable $f) { try { $f(); echo "no error\n"; } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; } }
+t(function () { token_get_all([]); });
+t(function () { token_name([]); });
+"#);
+    assert_eq!(
+        out,
+        "TypeError: token_get_all(): Argument #1 ($code) must be of type string, array given\nTypeError: token_name(): Argument #1 ($id) must be of type int, array given\n"
+    );
+}

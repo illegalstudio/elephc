@@ -67,13 +67,12 @@ fn xml_parser_set_option_requires_the_option() {
     );
 }
 
-/// `xml_parse()`'s data must be a string, not an array.
+/// `xml_parse()`'s data must be a string, not an array: php throws `TypeError` when the call
+/// RUNS, so the program compiles (`tests/codegen/xml/parser_arguments.rs` asserts the message).
 #[test]
 fn xml_parse_rejects_non_string_data() {
-    expect_xml_error(
-        "<?php $p = xml_parser_create(); xml_parse($p, ['<a/>'], true);",
-        "xml_parse",
-    );
+    let result = check_source("<?php $p = xml_parser_create(); xml_parse($p, ['<a/>'], true);");
+    assert!(result.is_ok(), "php defers this to a run-time TypeError; got: {result:?}");
 }
 
 /// `xml_parse_into_struct()`'s outputs must be plain variables.
@@ -233,10 +232,12 @@ fn simplexml_load_string_requires_data() {
     expect_xml_error("<?php simplexml_load_string();", "simplexml_load_string");
 }
 
-/// SimpleXML rejects arrays where its XML source requires a string.
+/// SimpleXML rejects arrays where its XML source requires a string: php throws `TypeError` when
+/// the call RUNS, so the program compiles (`tests/codegen/simplexml/load_arguments.rs` asserts it).
 #[test]
 fn simplexml_load_string_rejects_array_data() {
-    expect_xml_error("<?php simplexml_load_string(['<r/>']);", "simplexml_load_string");
+    let result = check_source("<?php simplexml_load_string(['<r/>']);");
+    assert!(result.is_ok(), "php defers this to a run-time TypeError; got: {result:?}");
 }
 
 /// SimpleXML constructors validate their required source argument.
