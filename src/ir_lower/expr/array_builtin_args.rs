@@ -308,6 +308,64 @@ pub(super) fn lower_builtin_call_args(
         validate_array_chunk_element_layout(ctx, def, &operands,
             args.first().map_or_else(Span::dummy, |arg| arg.span));
     }
+    normalize_invokable_object_callbacks(ctx, sig, args, operands)
+}
+
+/// Turns an invokable-object callback operand (`array_map($this->doubler, ...)`, `usort($a, new
+/// Cmp)`) into the callable descriptor the callback builtins invoke.
+///
+/// The callback builtins bind a static callback, a Closure or a descriptor; an object whose class
+/// declares `__invoke` is none of them, and the backend refused it ("non-static callback operand").
+/// `Op::NormalizeCallable` is the conversion a `callable` PARAMETER already applies to such an
+/// object (`call_arg_coercion`), so the builtin sees the same descriptor and calls `__invoke`.
+/// The descriptor retains the object; a temporary the call owned is released here.
+fn normalize_invokable_object_callbacks(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: Option<&FunctionSig>,
+    args: &[Expr],
+    mut operands: Vec<crate::ir::ValueId>,
+) -> Vec<crate::ir::ValueId> {
+    let Some(sig) = sig else { return operands };
+    if operands.len() != args.len()
+        || args.iter().any(|arg| is_spread_arg(arg) || matches!(arg.kind, ExprKind::NamedArg { .. }))
+    {
+        return operands;
+    }
+    for (index, operand) in operands.iter_mut().enumerate() {
+        let is_callback = sig.params.get(index).is_some_and(|(name, ty)| {
+            name.trim_start_matches('$') == "callback" || ty.codegen_repr() == PhpType::Callable
+        });
+        if !is_callback || sig.ref_params.get(index).copied().unwrap_or(false) {
+            continue;
+        }
+        let source_ty = ctx.builder.value_php_type(*operand);
+        let PhpType::Object(class_name) = &source_ty else { continue };
+        if source_ty.is_closure_object()
+            || !ctx
+                .classes
+                .get(class_name.trim_start_matches('\\'))
+                .is_some_and(|info| info.methods.contains_key("__invoke"))
+        {
+            continue;
+        }
+        let source = LoweredValue {
+            value: *operand,
+            ir_type: crate::ir_lower::context::value_ir_type(&source_ty),
+        };
+        let span = args[index].span;
+        let descriptor = ctx.emit_owned_value(
+            Op::NormalizeCallable,
+            vec![source.value],
+            None,
+            PhpType::Callable,
+            Op::NormalizeCallable.default_effects(),
+            Some(span),
+        );
+        if ctx.value_is_owning_temporary(source) {
+            crate::ir_lower::ownership::release_if_owned(ctx, source, Some(span));
+        }
+        *operand = descriptor.value;
+    }
     operands
 }
 

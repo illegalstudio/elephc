@@ -326,8 +326,27 @@ pub(crate) fn check_array_walk_callback_builtin_call(
     env: &TypeEnv,
     label: &str,
 ) -> Result<PhpType, CompileError> {
-    let callback_arg_types =
-        array_walk_callback_arg_types(checker, arr_ty, callback, extra_arg, recursive);
+    let mut callback_arg_types =
+        array_walk_callback_arg_types(checker, arr_ty, callback, extra_arg.clone(), recursive);
+    // An invokable object declares its arity through `__invoke`: `array_walk($a, $this->walker)`
+    // hands it the key like any callback that takes two parameters.
+    if callback_arg_types.len() == 1 && extra_arg.is_none() {
+        if let Ok(callback_ty) = checker.infer_type(callback, env) {
+            let accepts_key = checker
+                .invokable_class_for_type(&callback_ty)
+                .and_then(|class| checker.classes.get(&class))
+                .and_then(|info| info.methods.get("__invoke"))
+                .is_some_and(callback_signature_accepts_walk_key);
+            if accepts_key {
+                let key_ty = if recursive {
+                    array_walk_recursive_leaf_types(arr_ty).1
+                } else {
+                    array_key_type(arr_ty)
+                };
+                callback_arg_types.push(key_ty);
+            }
+        }
+    }
     let writable_mixed_value = arr_ty.is_php_array();
     checker.with_internal_callback_binding(|checker| {
         check_array_callback_builtin_call_in_engine_frame(

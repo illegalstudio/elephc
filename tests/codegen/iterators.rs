@@ -396,6 +396,49 @@ foreach ($n as $k => $v) { echo $k, "\n"; }
     assert_eq!(out, "b(c()),a()\nb\na\n");
 }
 
+/// An invokable object (a property, a local, a temporary) is a callback of the array builtins:
+/// `array_map($this->doubler, ...)`, `usort($a, new Cmp)`, `array_walk($a, $this->walker)` build
+/// and call `__invoke`, and the temporaries they were handed are released.
+#[test]
+fn test_invokable_object_callbacks_of_the_array_builtins() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Doubler { public function __invoke($x) { return $x * 2; } }
+class Even { public function __invoke($x) { return $x % 2 === 0; } }
+class Cmp { public function __invoke($a, $b) { return $b <=> $a; } }
+class Walk { public int $sum = 0; public function __invoke(&$v, $k) { $v = $v + 1; $this->sum += $v + $k; } }
+class Holder {
+    public function __construct(private Doubler $d, private Even $e, private Cmp $c, private Walk $w) {}
+    public function map(): string { return implode(",", array_map($this->d, [1, 2, 3])); }
+    public function mapKeys(): string { return implode(",", array_map($this->d, ['a' => 1, 'b' => 2])); }
+    public function filter(): string { return implode(",", array_filter([1, 2, 3, 4], $this->e)); }
+    public function sort(): string { $a = [3, 1, 2]; usort($a, $this->c); return implode(",", $a); }
+    public function uasort(): string { $a = ['x' => 1, 'y' => 3]; uasort($a, $this->c); return implode(",", array_keys($a)); }
+    public function walk(): string { $a = [1, 2]; array_walk($a, $this->w); return implode(",", $a) . ":" . $this->w->sum; }
+    public function reduce(): string { return (string) array_reduce([1, 2, 3], $this->c, 0); }
+    public function local(): string { $d = $this->d; return implode(",", array_map($d, [4, 5])); }
+}
+$h = new Holder(new Doubler, new Even, new Cmp, new Walk);
+echo $h->map(), "|", $h->mapKeys(), "|", $h->filter(), "|", $h->sort(), "|", $h->uasort(), "|", $h->walk(), "|", $h->reduce(), "|", $h->local(), "\n";
+echo implode(",", array_map(new Doubler, [7, 8])), "|", implode(",", array_filter([1, 2, 3, 4], new Even)), "\n";
+$c = [5, 9, 7];
+usort($c, new Cmp);
+echo implode(",", $c), "\n";
+"#,
+    );
+    assert_eq!(
+        out.stdout,
+        "2,4,6|2,4|2,4|3,2,1|y,x|2,3:6|1|8,10\n14,16|2,4\n9,7,5\n",
+        "stderr: {}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "expected clean heap, got: {}",
+        out.stderr
+    );
+}
+
 /// Every synthesized member call (Iterator and IteratorAggregate loops, ArrayAccess, __toString,
 /// __invoke, magic property access, Countable, JsonSerializable) reads the receiver class of the
 /// PROPERTY it is applied to, inside a class that implements the same interface itself. The
