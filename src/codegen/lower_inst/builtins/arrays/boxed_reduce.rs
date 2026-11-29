@@ -24,6 +24,9 @@ pub(crate) fn lower_array_reduce(ctx: &mut FunctionContext<'_>, inst: &Instructi
     if try_lower_direct_int_reduce(ctx, inst, source, callback, initial)? {
         return store_if_result(ctx, inst);
     }
+    if try_lower_direct_boxed_reduce(ctx, inst, source, callback, initial)? {
+        return Ok(());
+    }
     abi::emit_reserve_temporary_stack(ctx.emitter, BORROWED_BYTES);
     for (value, offset) in [(source, 0), (initial, 32), (callback, 64)] {
         super::boxed_membership::store_borrowed_cell(ctx, value, offset)?;
@@ -135,6 +138,94 @@ fn safe_reducer_body(closure: &crate::ir::Function) -> bool {
             )
             .is_empty()
     })
+}
+
+/// Reduces through a raw callback wrapper when the closure takes two `mixed` cells.
+///
+/// The generic path builds an argument array and crosses `__rt_callable_invoke_owned_args` for
+/// every element. An untyped capture-free reducer can receive the carry and the acquired input
+/// cell directly, so the helper calls its entry point without allocating an argument array or
+/// installing the descriptor boundary. Typed parameters and typed returns keep the existing
+/// paths, which own their ABI adaptation and overflow rules.
+fn try_lower_direct_boxed_reduce(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    source: ValueId,
+    callback: ValueId,
+    initial: ValueId,
+) -> Result<bool> {
+    let Some(closure) = super::map_dispatch::capture_free_closure(ctx, callback)? else {
+        return Ok(false);
+    };
+    if closure.params.len() != 2
+        || closure.flags.is_generator
+        || closure.flags.is_fiber_wrapper
+    {
+        return Ok(false);
+    }
+    for param in &closure.params {
+        if param.by_ref
+            || param.variadic
+            || !matches!(param.php_type.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        {
+            return Ok(false);
+        }
+    }
+    if !matches!(
+        closure.return_php_type.codegen_repr(),
+        PhpType::Mixed | PhpType::Union(_)
+    ) {
+        return Ok(false);
+    }
+    let symbol = crate::names::function_symbol(&closure.name);
+    let wrapper_label = ctx.next_global_label("array_reduce_direct_closure");
+    let scope = ctx.emitter.begin_out_of_line();
+    ctx.emitter.blank();
+    ctx.emitter.comment(&format!(
+        "direct array_reduce callback wrapper: {wrapper_label}"
+    ));
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => ctx.emitter.raw(".align 2"),
+        Arch::X86_64 => ctx.emitter.raw(".align 16"),
+    }
+    ctx.emitter.label_global(&wrapper_label);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("b {symbol}"));                    // pass the borrowed carry and input cells to the closure
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("jmp {symbol}"));                  // pass the borrowed carry and input cells to the closure
+        }
+    }
+    ctx.emitter.end_out_of_line(scope);
+
+    // Box the borrowed source and initial exactly like the descriptor entry; the helper owns
+    // its payload snapshot and carry from those cells.
+    abi::emit_reserve_temporary_stack(ctx.emitter, BORROWED_BYTES);
+    for (value, offset) in [(source, 0), (initial, 32)] {
+        super::boxed_membership::store_borrowed_cell(ctx, value, offset)?;
+    }
+    validate_source(ctx);
+    abi::emit_symbol_address(
+        ctx.emitter,
+        abi::int_arg_reg_name(ctx.emitter.target, 0),
+        &wrapper_label,
+    );
+    abi::emit_temporary_stack_address(
+        ctx.emitter,
+        abi::int_arg_reg_name(ctx.emitter.target, 1),
+        0,
+    );
+    abi::emit_temporary_stack_address(
+        ctx.emitter,
+        abi::int_arg_reg_name(ctx.emitter.target, 2),
+        32,
+    );
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 3), 0);
+    abi::emit_call_label(ctx.emitter, "__rt_array_reduce_boxed_direct");
+    abi::emit_release_temporary_stack(ctx.emitter, BORROWED_BYTES);
+    store_if_result(ctx, inst)?;
+    Ok(true)
 }
 
 /// Rejects non-array or sentinel payloads before any helper-owned descriptor is acquired.
