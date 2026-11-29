@@ -142,11 +142,21 @@ fn lower_through_callee_frame(
     let (callee_label, _) = message.split_once("(): ")?;
     let file = call_site_file(ctx, expr.span);
     let full_message = format!("{}, called in {} on line {}", message, file, expr.span.line);
+    // Every evaluated argument is boxed into a fresh owned cell the throwing thunk only borrows.
+    // Rooting each in a synthetic local registered as a call-operand owner lets the unwinder that
+    // carries the thrown TypeError release them, instead of leaking one box per argument.
     let operands: Vec<crate::ir::ValueId> = args
         .iter()
         .map(|arg| {
             let value = lower_expr(ctx, arg);
-            ctx.box_value_as_mixed(value, PhpType::Mixed, Some(arg.span)).value
+            let boxed = ctx.box_value_as_mixed(value, PhpType::Mixed, Some(arg.span));
+            if !ctx.value_is_owning_temporary(boxed) {
+                return boxed.value;
+            }
+            let slot = ctx.declare_synthetic_php_local(PhpType::Mixed);
+            store_value_into_temp(ctx, &slot, PhpType::Mixed, boxed, arg.span);
+            register_owned_call_operand(ctx, ctx.local_slots[&slot], arg.span);
+            ctx.load_local(&slot, Some(arg.span)).value
         })
         .collect();
     Some(call_binding_error_thunk(ctx, expr.span, callee_label, &full_message, decl, &operands))
