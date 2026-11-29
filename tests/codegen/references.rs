@@ -1617,6 +1617,22 @@ echo Box::$number, ",", count(Box::$items), "\n";
     assert_eq!(out, "2,2\n");
 }
 
+/// A `foreach ($refs as &$r)` over a by-reference variadic writes through to a property place,
+/// whether or not another call promoted the property (php prints "v0" for each).
+#[test]
+fn test_variadic_by_ref_foreach_reference_writes_through_property_places() {
+    let out = compile_and_run(
+        r#"<?php
+class P { public mixed $m = 0; public mixed $n = 0; }
+function col(&...$refs) { foreach ($refs as $k => &$r) { $r = "v$k"; } }
+function one(&$r) { $r = "w"; }
+$o = new P; col($o->m); echo $o->m, "\n";
+$p = new P; one($p->n); col($p->n, $p->m); echo $p->n, $p->m, "\n";
+"#,
+    );
+    assert_eq!(out, "v0\nv0v1\n");
+}
+
 /// A local bound with `=&` shares one cell with its partner, so a by-reference call that stores
 /// another type through either name boxes the whole group: the partner reads the new value
 /// instead of the box pointer (php prints each pair as written).
