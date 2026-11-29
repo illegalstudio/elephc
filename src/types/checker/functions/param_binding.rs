@@ -469,6 +469,7 @@ impl Checker {
                     message,
                     internal_callee: true,
                     callee_decl: None,
+                    implementations: Vec::new(),
                 },
             },
         );
@@ -519,8 +520,16 @@ impl Checker {
         // A method call binds inside whichever override runs, and php lets an override widen a
         // parameter (`f(int $a)` in an interface, `f(mixed $a)` in an implementer): a mismatch
         // against the declared signature is only definite when nothing can override it.
+        let mut implementations = Vec::new();
         if self.method_parameter_may_be_widened(&callee) {
-            return false;
+            match self.implementation_argument_errors(&callee, actual, arg) {
+                Some(found) if found.iter().any(|(_, message)| message.is_none()) => {
+                    implementations = found;
+                }
+                // Every implementation refuses it: the call is a definite mismatch after all.
+                Some(_) => {}
+                None => return false,
+            }
         }
         let callee = self.declaring_callee_label(callee);
         let internal_callee = self.callee_is_php_internal(&callee);
@@ -548,6 +557,7 @@ impl Checker {
                     callee_decl: if internal_callee || callee.contains("::") { None } else {
                         self.function_decl_spans.get(&crate::names::php_symbol_key(&callee)).copied()
                     },
+                    implementations,
                 },
             },
         );
@@ -622,6 +632,101 @@ impl Checker {
                 _ => false,
             }
         })
+    }
+
+    /// For a `Class::method` callee that overrides may redeclare, what each implementation does
+    /// with `arg`: its own `TypeError` message when its parameter can never accept the argument's
+    /// type, `None` when it can. Keyed by the lower-cased declaring class. `None` overall when the
+    /// callee is an interface method or the signatures cannot be read.
+    fn implementation_argument_errors(
+        &self,
+        callee: &str,
+        actual: &PhpType,
+        arg: &Expr,
+    ) -> Option<Vec<(String, Option<String>)>> {
+        let (class_name, method) = callee.split_once("::")?;
+        let class_name = class_name.trim_start_matches('\\');
+        let key = crate::names::php_symbol_key(method);
+        let class_key = crate::names::php_symbol_key(class_name);
+        let mut declaring: Vec<String> = Vec::new();
+        let is_interface =
+            self.interfaces.keys().any(|name| crate::names::php_symbol_key(name) == class_key);
+        if is_interface {
+            // Every implementer (enums included) binds in its own declaration.
+            for (name, info) in &self.classes {
+                if !info.interfaces.iter().any(|iface| crate::names::php_symbol_key(iface) == class_key) {
+                    continue;
+                }
+                let Some(own) = info
+                    .method_declaring_classes
+                    .get(&key)
+                    .or_else(|| info.static_method_declaring_classes.get(&key))
+                else {
+                    continue;
+                };
+                let own = if own.is_empty() { name.clone() } else { own.trim_start_matches('\\').to_string() };
+                if !declaring.iter().any(|seen| seen.eq_ignore_ascii_case(&own)) {
+                    declaring.push(own);
+                }
+            }
+            if declaring.is_empty() {
+                return None;
+            }
+        } else {
+            let base = self.classes.get(class_name)?;
+            let base_declaring = base
+                .method_declaring_classes
+                .get(&key)
+                .or_else(|| base.static_method_declaring_classes.get(&key))?;
+            declaring.push(base_declaring.trim_start_matches('\\').to_string());
+        }
+        for (name, info) in self.classes.iter().filter(|_| !is_interface) {
+            let mut ancestor = info.parent.as_deref();
+            let mut descends = false;
+            while let Some(parent) = ancestor {
+                if crate::names::php_symbol_key(parent) == class_key {
+                    descends = true;
+                    break;
+                }
+                ancestor = self.classes.get(parent).and_then(|parent| parent.parent.as_deref());
+            }
+            if !descends {
+                continue;
+            }
+            let own = info
+                .method_declaring_classes
+                .get(&key)
+                .or_else(|| info.static_method_declaring_classes.get(&key))
+                .map(|declaring| declaring.trim_start_matches('\\').to_string())
+                .unwrap_or_else(|| name.clone());
+            if !declaring.iter().any(|seen| seen.eq_ignore_ascii_case(&own)) {
+                declaring.push(own);
+            }
+        }
+        let position = self.binding_position.checked_sub(1)?;
+        let mut found = Vec::new();
+        for class in declaring {
+            let info = self.classes.get(&class)?;
+            let sig = info.methods.get(&key).or_else(|| info.static_methods.get(&key))?;
+            let (param, expected) = sig.params.get(position)?;
+            let message = self.definite_param_mismatch_given(expected, actual, arg).map(|given| {
+                format!(
+                    "{}::{}(): Argument #{} (${}) must be of type {}, {} given",
+                    class,
+                    method,
+                    self.binding_position,
+                    param,
+                    if expected.is_php_array() {
+                        "array".to_string()
+                    } else {
+                        php_declared_type_spelling(expected)
+                    },
+                    given
+                )
+            });
+            found.push((crate::names::php_symbol_key(&class), message));
+        }
+        Some(found)
     }
 
     fn declaring_callee_label(&self, callee: String) -> String {

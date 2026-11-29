@@ -32,7 +32,7 @@ pub(super) fn lower_definite_argument_mismatch(
         _ => return None,
     };
     let scope = ctx.loop_storage_scope.clone();
-    let (message, internal_callee, callee_decl) = args.iter().find_map(|arg| {
+    let (message, internal_callee, callee_decl, definite_for_every_implementation) = args.iter().find_map(|arg| {
         let inner = match &arg.kind {
             ExprKind::NamedArg { value, .. } => value,
             _ => arg,
@@ -43,11 +43,16 @@ pub(super) fn lower_definite_argument_mismatch(
                     message,
                     internal_callee,
                     callee_decl,
-                }) => Some((message.clone(), *internal_callee, *callee_decl)),
+                    implementations,
+                }) => Some((message.clone(), *internal_callee, *callee_decl, implementations.is_empty())),
                 _ => None,
             }
         })
     })?;
+    // Some implementation accepts the argument: the class-id ladder binds it in the one that runs.
+    if !definite_for_every_implementation {
+        return None;
+    }
     // php binds the parameter inside the callee, so the error carries the callee's frame.
     if let (Some(decl), ExprKind::FunctionCall { .. }) = (callee_decl, &expr.kind) {
         if let Some(thrown) = lower_through_callee_frame(ctx, expr, args, &message, decl) {
@@ -222,4 +227,60 @@ pub(super) fn call_binding_error_thunk(
         )
         .expect("const_null produces a value");
     LoweredValue { value: placeholder, ir_type: void_type }
+}
+
+/// The per-implementation verdicts of a call whose argument only SOME implementations of the
+/// method refuse: the lower-cased declaring class and the `TypeError` message its own parameter
+/// raises (`None` where it accepts the argument). `None` when the site records no such split.
+pub(super) fn implementation_mismatches(
+    ctx: &LoweringContext<'_, '_>,
+    args: &[Expr],
+) -> Option<Vec<(String, Option<String>)>> {
+    let scope = ctx.loop_storage_scope.clone();
+    args.iter().find_map(|arg| {
+        let inner = match &arg.kind {
+            ExprKind::NamedArg { value, .. } => value,
+            _ => arg,
+        };
+        [arg.span, inner.span].into_iter().find_map(|span| {
+            match ctx.throw_access_sites.get(&(scope.clone(), span)).map(|info| &info.kind) {
+                Some(crate::types::ThrowAccessKind::CallArgumentType { implementations, .. })
+                    if !implementations.is_empty() =>
+                {
+                    Some(implementations.clone())
+                }
+                _ => None,
+            }
+        })
+    })
+}
+
+/// Throws one implementation's binding `TypeError` in place of its call: the arguments were
+/// evaluated by the caller's ladder only for the receiver, so they are evaluated here (php
+/// evaluates them before it binds), then the error carries php's `called in` clause. Yields a
+/// placeholder of the call's result type for the join block.
+pub(super) fn lower_implementation_mismatch(
+    ctx: &mut LoweringContext<'_, '_>,
+    expr: &Expr,
+    args: &[Expr],
+    message: &str,
+    result_type: PhpType,
+) -> LoweredValue {
+    let operands = call_arg_coercion::lower_args_with_signature(ctx, None, args);
+    nullable_method_calls::release_owned_call_arg_temporaries(
+        ctx,
+        &operands,
+        None,
+        &ReturnArgAlias::None,
+        expr.span,
+    );
+    let file = call_site_file(ctx, expr.span);
+    let message = format!("{}, called in {} on line {}", message, file, expr.span.line);
+    crate::ir_lower::stmt::lower_throw_access_class_expr_as(
+        ctx,
+        "TypeError",
+        &message,
+        expr.span,
+        result_type,
+    )
 }

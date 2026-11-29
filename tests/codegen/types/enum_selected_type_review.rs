@@ -77,6 +77,34 @@ invokeStrictSelected(LooseSelected::A); invokeStrictSelected(TightSelected::A);
     assert_eq!(out, "11|TightSelected::f(): Argument #1 ($a) must be of type int, string given|");
 }
 
+/// Under strict types a call binds in the implementation that runs: a class override or an
+/// interface implementer that widens `int` to `mixed` accepts the string, the others raise their
+/// own `TypeError` naming their own class (php -n prints the expected line).
+#[test]
+fn test_strict_call_binds_in_the_running_implementation() {
+    let out = compile_and_run(r#"<?php declare(strict_types=1);
+class Base { public function f(int $a): string { return "base:" . $a; } }
+class Wide extends Base { public function f(mixed $a): string { return "wide:" . gettype($a) . ":" . var_export($a, true); } }
+class Same extends Base { public function f(int $a): string { return "same:" . $a; } }
+function s(): string { return str_repeat('7', 1); }
+function viaBase(Base $b): void {
+    try { echo $b->f(s()), '|'; } catch (TypeError $e) { echo strstr($e->getMessage(), ', called in', true), '|'; }
+}
+viaBase(new Wide()); viaBase(new Base()); viaBase(new Same());
+interface I { public function g(int $a): string; }
+class IWide implements I { public function g(mixed $a): string { return "iwide:" . gettype($a); } }
+class INarrow implements I { public function g(int $a): string { return "inarrow:" . $a; } }
+function viaI(I $i): void {
+    try { echo $i->g(s()), '|'; } catch (TypeError $e) { echo strstr($e->getMessage(), ', called in', true), '|'; }
+}
+viaI(new IWide()); viaI(new INarrow());
+"#);
+    assert_eq!(
+        out,
+        "wide:string:'7'|Base::f(): Argument #1 ($a) must be of type int, string given|Same::f(): Argument #1 ($a) must be of type int, string given|iwide:string|INarrow::g(): Argument #1 ($a) must be of type int, string given|"
+    );
+}
+
 /// Strict selected binding retains its source type without EIR optimization.
 #[test]
 fn test_enum_selected_type_review_strict_scalar_no_ir_opt() {

@@ -129,6 +129,12 @@ pub enum ThrowAccessKind {
         /// Whether the callee stands for a php internal function or method
         /// (`Checker::callee_is_php_internal`).
         internal_callee: bool,
+        /// Set when the method may be implemented or overridden with other parameter types: the
+        /// message each implementing class raises for this argument (`None` where its own
+        /// parameter accepts it), keyed by the lower-cased DECLARING class. Binding happens in
+        /// the implementation that runs, so the whole call is not a definite mismatch and the
+        /// class-id ladder lowers each implementation against its own parameters.
+        implementations: Vec<(String, Option<String>)>,
     },
     /// A weak-mode argument php coerces to an `int` parameter at run time: a string or float
     /// whose value only the call knows. Keyed by the ARGUMENT's span.

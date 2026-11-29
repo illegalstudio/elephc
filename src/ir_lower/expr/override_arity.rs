@@ -71,7 +71,14 @@ pub(super) fn lower_wider_override_dispatch(
         .get(base.as_str())
         .and_then(|interface| interface.methods.get(&method_key))
         .filter(|interface_sig| interface_sig.params.len() == site_sig.params.len());
-    let targets = wider_override_classes(ctx, &base, &method_key, site_sig, table_sig);
+    let mut targets = wider_override_classes(ctx, &base, &method_key, site_sig, table_sig);
+    // An implementation whose own parameter refuses the argument must raise ITS `TypeError`, with
+    // its own class name, even when it stores the parameter like the site does.
+    let mismatches = definite_argument_errors::implementation_mismatches(ctx, args);
+    if let Some(found) = &mismatches {
+        let refusing = refusing_implementation_arms(ctx, &base, &method_key, found, &targets);
+        targets.extend(refusing);
+    }
     if targets.is_empty() {
         return None;
     }
@@ -135,24 +142,93 @@ pub(super) fn lower_wider_override_dispatch(
             Op::Move,
             vec![object.value],
             None,
-            PhpType::Object(arm.class_name),
+            PhpType::Object(arm.class_name.clone()),
             Op::Move.default_effects(),
             Some(expr.span),
         );
         // The narrowed class must survive: `lower_method_call_with_receiver` would re-type the
         // receiver to the class the checker recorded for this site (the ancestor).
-        let call = lower_method_call_with_refined_receiver(ctx, narrowed, method, args, Op::MethodCall, expr);
+        let call = match implementation_error(ctx, &arm.class_name, &method_key, &mismatches) {
+            Some(message) => definite_argument_errors::lower_implementation_mismatch(
+                ctx, expr, args, &message, result_type.clone(),
+            ),
+            None => lower_method_call_with_refined_receiver(ctx, narrowed, method, args, Op::MethodCall, expr),
+        };
         store_value_into_temp(ctx, &temp_name, result_type.clone(), call, expr.span);
         branch_to(ctx, merge);
 
         ctx.builder.position_at_end(next);
     }
-    let call = lower_method_call_with_receiver(ctx, object, method, args, Op::MethodCall, expr);
+    let call = match implementation_error(ctx, &base, &method_key, &mismatches) {
+        Some(message) => definite_argument_errors::lower_implementation_mismatch(
+            ctx, expr, args, &message, result_type.clone(),
+        ),
+        None => lower_method_call_with_receiver(ctx, object, method, args, Op::MethodCall, expr),
+    };
     store_value_into_temp(ctx, &temp_name, result_type, call, expr.span);
     branch_to(ctx, merge);
 
     ctx.builder.position_at_end(merge);
     Some(take_owned_temp(ctx, &temp_name, expr.span))
+}
+
+/// Arms for the concrete classes, not already served by `served`, whose own declaration of the
+/// method refuses the call's argument.
+fn refusing_implementation_arms(
+    ctx: &LoweringContext<'_, '_>,
+    base: &str,
+    method_key: &str,
+    mismatches: &[(String, Option<String>)],
+    served: &[WiderOverrideArm],
+) -> Vec<WiderOverrideArm> {
+    let covered = |id: u64| served.iter().any(|arm| arm.id_ranges.iter().any(|&(first, last)| first <= id && id <= last));
+    let candidates = classes_that_are_or_implement(ctx, base);
+    let mut found = Vec::new();
+    for name in candidates.iter() {
+        let Some(info) = ctx.classes.get(name.as_str()) else {
+            continue;
+        };
+        if info.is_abstract || covered(info.class_id) {
+            continue;
+        }
+        let Some(declaring) = info
+            .method_declaring_classes
+            .get(method_key)
+            .or_else(|| info.static_method_declaring_classes.get(method_key))
+        else {
+            continue;
+        };
+        let declaring = php_symbol_key(declaring.trim_start_matches('\\'));
+        if mismatches.iter().any(|(class, message)| *class == declaring && message.is_some()) {
+            found.push((name.to_string(), info.class_id));
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    override_arms(ctx, method_key, found)
+}
+
+/// The `TypeError` message the implementation `class_name` runs for `method` raises for the
+/// call's argument, when the checker recorded that this class's own parameter refuses it while
+/// another implementation accepts it (see `ThrowAccessKind::CallArgumentType::implementations`).
+fn implementation_error(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    method_key: &str,
+    mismatches: &Option<Vec<(String, Option<String>)>>,
+) -> Option<String> {
+    let mismatches = mismatches.as_ref()?;
+    let info = ctx.classes.get(class_name.trim_start_matches('\\'))?;
+    let declaring = info
+        .method_declaring_classes
+        .get(method_key)
+        .or_else(|| info.static_method_declaring_classes.get(method_key))
+        .map(String::as_str)
+        .unwrap_or(class_name);
+    let declaring = php_symbol_key(declaring.trim_start_matches('\\'));
+    mismatches
+        .iter()
+        .find(|(class, _)| *class == declaring)
+        .and_then(|(_, message)| message.clone())
 }
 
 /// Branches to `hit` when `class_id` lies in `first..=last`, and continues in the returned block
