@@ -74,9 +74,10 @@ time, like PHP startup itself.
 
 `benchmark/gate.py` turns a recorded run into a non-regression test. It checks
 Elephc's CPU medians against PHP+JIT (10% tolerance by default), against C (a
-regression bound, 200% by default), and against the latest recorded history point
-for the same suite (a 2x wall-time trend bound, compared on the fastest sample so
-shared-runner noise does not fail the gate). The benchmark job runs it on `main`
+regression bound, 200% by default), and against the recent recorded history for
+the same suite (a 2x wall-time trend bound against the median of the last five
+points, each read at its fastest sample so shared-runner noise does not fail the
+gate). The benchmark job runs it on `main`
 after every benchmark, and a Pull Request can run the same suite and gate with
 the `ci:benchmark` label:
 
