@@ -39,6 +39,8 @@ mod mixed_method_dispatch;
 mod switch_and_float_params;
 #[path = "regressions/loose_comparison_batch.rs"]
 mod loose_comparison_batch;
+#[path = "regressions/deep_comparison.rs"]
+mod deep_comparison;
 #[path = "regressions/loose_comparison_ref_cells.rs"]
 mod loose_comparison_ref_cells;
 #[path = "regressions/loose_comparison_callable_values.rs"]

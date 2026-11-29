@@ -407,6 +407,7 @@ fn emit_gc_state_reset(emitter: &mut Emitter) {
         "_free_pending",
         "_gc_mark_active",
         "_gc_mark_stack_count",
+        "_cmp_guard_obj",
         "_gc_runs",
         "_gc_collected",
         "_gc_safe_point_credit",

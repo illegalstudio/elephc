@@ -1245,10 +1245,22 @@ after each comparison. Key presence is probed (`__rt_hash_get`, or the list boun
 for tag-4 arrays) before a value is read, because a missing key and a stored
 `null` are otherwise indistinguishable.
 
-The depth argument caps recursion (`MAX_LOOSE_EQ_DEPTH`): a cyclic object/array
-graph reports "not equal" instead of running the stack out. PHP instead raises
-`Nesting level too deep - recursive dependency?`, which the runtime has no unwind
-path for from a leaf helper.
+Every nested level checks the stack floor first (`compare/stack_error.rs`): within
+16 KiB of `_stack_limit`, `__rt_mixed_loose_eq_common` and `__rt_array_strict_eq`
+call `__rt_compare_stack_error`, which throws PHP's catchable
+`Error: Maximum call stack size reached during comparison`. Arrays nested a few
+thousand levels therefore compare by value, and only a comparison the stack cannot
+hold raises. The depth argument is a fallback cap (`MAX_LOOSE_EQ_DEPTH`) for
+contexts without a published floor, where the walkers still report "not equal".
+
+`__rt_obj_loose_eq` detects cyclic object graphs without marking objects, since a
+throw abandons frames and could not clear a mark. It remembers one left object of
+the current path in `_cmp_guard_obj` and re-seeds it each time the depth doubles;
+meeting the remembered object again calls `__rt_compare_cycle_error`, which throws
+`Error: Nesting level too deep - recursive dependency?` as PHP does. The frame
+that seeded the object forgets it on return, and every top-level comparison starts
+with none. The owner guards around the property cells release them when either
+error unwinds through the walker.
 
 ## System routines
 
