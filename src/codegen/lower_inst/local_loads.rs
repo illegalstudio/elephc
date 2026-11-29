@@ -102,7 +102,12 @@ fn coerce_loaded_local_for_value(
         // epilogue frees the box it was borrowed from, and Laravel's
         // `ComponentTagCompiler::compileTags()` returned the freed bytes (`return $value;` over a
         // boxed `$value`), which the caller freed again -- every Blade page died.
-        && !ctx.value_uses().is_consumed(result)
+        //
+        // A `mixed_box` is not such a consumer: it always retains a copy of its operand into a
+        // cell of its own, so the boxed read stays borrowed. Reading it as an owned copy left that
+        // copy with no owner: `f($class)` over a foreach value whose slot a later statement
+        // widened to `mixed` leaked the string once per call.
+        && !ctx.value_uses().is_consumed_beyond_box(result)
     {
         emit_mixed_local_to_borrowed_string(ctx);
         return Ok(());
