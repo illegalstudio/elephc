@@ -872,6 +872,8 @@ preserves PHP exponentiation result rules.
 | `ArrayToMixed`, `HashToMixed` | array/hash | `Heap(Mixed)` | `alloc_heap`, `refcount_op` |
 | `ArrayToPointerWords` | owned array bound to a pointer-array slot | `Heap(Array)` with raw `?ptr<T>` words | `reads_heap`, `writes_heap`, `alloc_heap`, `refcount_op` |
 | `MixedCastBool`, `MixedCastInt`, `MixedCastFloat`, `MixedCastString` | `Heap(Mixed)` | scalar/string | `reads_heap`, maybe `alloc_concat`, `may_warn` |
+| `StrNulGuard` | `Str` filesystem/process argument; immediate: the `ValueError` message | the same `Str` (borrowed); throws `ValueError` when a NUL byte is found | `reads_heap`, `alloc_heap`, `may_throw` |
+| `StrNulToEmpty` | `Str` argument of a read-only filesystem query | the same `Str` (borrowed), or the empty string when a NUL byte is found | `reads_heap` |
 | `ScalarParamGuard` | `Heap(Mixed)` bound to a declared `int`/`float`/`string`/`bool` | converted `I64`/`F64` for `int`/`float`, none otherwise | `reads_heap`, `alloc_heap`, `may_throw` |
 
 A boxed operand written as a container element is first projected to the type

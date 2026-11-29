@@ -1366,6 +1366,7 @@ fn lower_putenv_aarch64(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.instruction("ldrb w4, [x1, x3]");                               // inspect one argument byte without changing the string result registers
     ctx.emitter.instruction("cmp w4, #61");                                     // ASCII '=' selects libc putenv()
     ctx.emitter.instruction(&format!("b.eq {}", set_variable));                 // preserve the assignment string for libc putenv()
+    ctx.emitter.instruction(&format!("cbz w4, {}", unset_variable));            // php's strchr() stops at a NUL byte, so the rest cannot hold the separator
     ctx.emitter.instruction("add x3, x3, #1");                                  // advance to the next argument byte
     ctx.emitter.instruction(&format!("b {}", scan_loop));                       // continue scanning for the assignment separator
     ctx.emitter.label(&unset_variable);
@@ -1411,6 +1412,8 @@ fn lower_putenv_x86_64(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.instruction("mov r8b, BYTE PTR [rax + rcx]");                   // inspect one argument byte without changing the string result registers
     ctx.emitter.instruction("cmp r8b, 61");                                     // ASCII '=' selects libc putenv()
     ctx.emitter.instruction(&format!("je {}", set_variable));                   // preserve the assignment string for libc putenv()
+    ctx.emitter.instruction("test r8b, r8b");                                   // php's strchr() stops at a NUL byte, so the rest cannot hold the separator
+    ctx.emitter.instruction(&format!("jz {}", unset_variable));                 // an embedded NUL ends the name: follow PHP's unset form
     ctx.emitter.instruction("add rcx, 1");                                      // advance to the next argument byte
     ctx.emitter.instruction(&format!("jmp {}", scan_loop));                     // continue scanning for the assignment separator
     ctx.emitter.label(&unset_variable);

@@ -5,6 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
+//! - `path_args` makes a NUL byte in the path argument answer `false` (php's null-byte refusal for read-only queries), through the shared registry lowering.
 //! - `check` returns `assoc-array<mixed, int>|bool` via `stat_result_type`, reflecting
 //!   PHP behaviour where `stat` returns the stat buffer array on success or `false` on failure.
 //! - The registry pre-infers arguments before calling this hook.
@@ -19,6 +20,7 @@ builtin! {
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::Stat,
     ),
+    path_args: crate::builtins::semantics::FALSE_ARG_0,
 }
 
 /// Returns `assoc-array<mixed, int>|bool` reflecting that `stat` returns a buffer or `false`.

@@ -609,7 +609,8 @@ builtin! {
 ```
 
 Production fields appear in this order: `contract`, optional `check`, optional
-`lazy_check`, `semantics`, optional source-dependent `requirements`.
+`lazy_check`, `semantics`, optional `path_args`, optional source-dependent
+`requirements`.
 
 - **`contract`** — canonical lowercase name from the neutral catalog. PHP names never
   select checker, EIR, or backend emitters after this join.
@@ -620,6 +621,14 @@ Production fields appear in this order: `contract`, optional `check`, optional
   `runtime_fn_semantics(RuntimeFnId::...)`; for type predicates use
   `type_predicate_semantics(...)`; use a custom `BuiltinSemantics` only when the
   builtin composes EIR primitives or needs source/type-dependent contracts.
+- **`path_args`** — only for a builtin that hands a string argument to libc as a C string
+  (a path, command or host name). php refuses an embedded NUL byte there instead of
+  truncating, so list each such argument: `path_args: &[PathArgument::throw(0)]` for
+  php's `ValueError` (`<fn>(): Argument #N ($param) must not contain any null bytes`,
+  built from the contract's names) or `PathArgument::false_on_nul(0)` when php answers
+  `false` (`file_exists`, `is_file`, `filesize`, ...). Check php's real behaviour first;
+  the shared registry lowering (`lower_registry_call`) then guards the argument for every
+  call route and the effect model reports `MAY_THROW`. Do not add a per-builtin check.
 - **`requirements`** — an optional source-dependent resolver layered over the
   descriptor's fixed requirements. Do not rediscover bridges or runtime features from
   PHP names later in the pipeline.

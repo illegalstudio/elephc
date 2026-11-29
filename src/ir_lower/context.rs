@@ -6057,6 +6057,31 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
             })
     }
 
+    /// Reads the profile-resolved `PHP_VERSION_ID` literal installed during compiler prescan.
+    fn php_version_id(&self) -> i64 {
+        self.constants
+            .get("PHP_VERSION_ID")
+            .and_then(|(value, _)| match value {
+                ExprKind::IntLiteral(id) => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(|| i64::from(crate::php_version::PhpVersion::default().version_id()))
+    }
+
+    /// Reads the literal text of a `ConstStr` operand from the module data pool.
+    fn string_literal(&self, value: ValueId) -> Option<String> {
+        let inst = self.builder.value_defining_instruction(value)?;
+        let (Op::ConstStr, Some(Immediate::Data(data))) = (inst.op, inst.immediate.as_ref()) else {
+            return None;
+        };
+        self.data.strings.get(data.as_raw() as usize).cloned()
+    }
+
+    /// Records that a forwarded string value owns nothing of its own.
+    fn mark_value_borrowed(&mut self, value: ValueId) {
+        self.builder.set_value_ownership(value, Ownership::Borrowed);
+    }
+
     /// Loads each PHP-visible parameter through its current name binding.
     fn current_frame_arguments(&mut self, span: Span) -> Vec<ValueId> {
         let names = self

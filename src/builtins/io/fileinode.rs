@@ -5,6 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
+//! - `path_args` makes a NUL byte in the path argument answer `false` (php's null-byte refusal for read-only queries), through the shared registry lowering.
 //! - `check` returns `Union(Int, Bool)` reflecting PHP behaviour where `fileinode`
 //!   returns the inode number of the file on success or `false` on failure.
 //! - The registry pre-infers arguments before calling this hook.
@@ -19,6 +20,7 @@ builtin! {
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::Fileinode,
     ),
+    path_args: crate::builtins::semantics::FALSE_ARG_0,
 }
 
 /// Returns `Union(Int, Bool)` reflecting that `fileinode` can return an inode number or `false`.
