@@ -627,6 +627,13 @@ pub(crate) struct Checker {
     /// EIR lowering cannot reconstruct synthetic property facts from statement-local checker
     /// environments, so these scoped source sites preserve the required storage representation.
     pub flow_typed_property_accesses: HashMap<(String, Span), PhpType>,
+    /// Result types of the assignment expressions the current `infer_type_with_assignment_effects`
+    /// pass already checked, keyed by source span and valid until that outermost pass returns: the
+    /// plain `infer_type` pass over the same expression must not re-check an assignment against the
+    /// environment its own effect has already updated (`is_string($d = $d->value)`).
+    pub(crate) effect_assignment_types: HashMap<Span, PhpType>,
+    /// Nesting depth of `infer_type_with_assignment_effects`.
+    pub(crate) effect_pass_depth: u32,
     /// Whether the statements being checked belong to the top-level (global) scope rather than a
     /// function, method, or closure body. `with_local_storage_context` clears it for every local
     /// scope, so `null_probe` only records deferred roots for the scope whose environment

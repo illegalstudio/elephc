@@ -187,6 +187,14 @@ impl Checker {
                 prelude,
                 ..
             } => {
+                // The effects pass already checked this node against the environment as it was
+                // before the assignment landed; the plain pass that follows sees the environment
+                // after it (`$d` already `string` in `$d = $d->value`) and must not check it again.
+                if self.effect_pass_depth > 0 {
+                    if let Some(ty) = self.effect_assignment_types.get(&expr.span) {
+                        return Ok(ty.clone());
+                    }
+                }
                 let mut scoped_env = env.clone();
                 self.with_preserved_binding_flow(|checker| checker.check_assignment_expression(
                     target,

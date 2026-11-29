@@ -259,6 +259,20 @@ impl Checker {
         expr: &Expr,
         env: &mut TypeEnv,
     ) -> Result<PhpType, CompileError> {
+        self.effect_pass_depth += 1;
+        let result = self.infer_type_with_assignment_effects_pass(expr, env);
+        self.effect_pass_depth -= 1;
+        if self.effect_pass_depth == 0 {
+            self.effect_assignment_types.clear();
+        }
+        result
+    }
+
+    fn infer_type_with_assignment_effects_pass(
+        &mut self,
+        expr: &Expr,
+        env: &mut TypeEnv,
+    ) -> Result<PhpType, CompileError> {
         let result = match &expr.kind {
             ExprKind::Throw(value) => {
                 let thrown = self.infer_type_with_assignment_effects(value, env)?;
@@ -300,6 +314,7 @@ impl Checker {
                     expr.span,
                     env,
                 )?;
+                self.effect_assignment_types.insert(expr.span, ty.clone());
                 // A write through to a property (directly or via one of its elements)
                 // invalidates every property narrowing.
                 match &target.kind {
