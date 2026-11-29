@@ -532,8 +532,13 @@ fn finish_type_join(
     // { $t[] = …; } else { throw …; }` left `$t` typed `array<never>` after the chain -- both
     // arms agreed on `array<string>`, so `join_arm_types` recorded no join -- and every later
     // `in_array()` on it was compiled for an array that is always empty.
-    let saved_types = arms
-        .last()
+    //
+    // A `KeepFirst` join resumes from the FIRST edge instead: it keeps that edge's container
+    // facts, and the last edge of a loop latch is a `continue` taken before the body's push,
+    // which still holds the head's `array<never>` (`foreach (… as $n) { if (…) { continue; }
+    // $ds[] = $n; }` read `$ds` back as an array of nulls).
+    let resume_arm = if containers == ContainerJoin::KeepFirst { arms.first() } else { arms.last() };
+    let saved_types = resume_arm
         .map(|arm| arm.types.clone())
         .unwrap_or_else(|| ctx.local_types_snapshot());
     // Nothing to convert on the edges when no name joined: the per-arm type restore only fed the

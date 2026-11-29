@@ -2808,3 +2808,40 @@ echo hit(), "\n";
     );
     assert_eq!(out, "3\n");
 }
+
+/// A loop whose only append sits after a `continue` joins its latch and exit from the edge that
+/// holds the pushed array, not from the `continue` that still carries the head's `array<never>`.
+///
+/// The join resumed from its LAST edge, so the elements read back as null after the loop (the
+/// Symfony security bundle pass `RegisterGlobalSecurityEventListenersPass` lost its dispatchers
+/// this way). php prints `string string` and `Def Def 2`.
+#[test]
+fn test_append_after_continue_keeps_the_pushed_element_type() {
+    let out = compile_and_run(
+        r#"<?php
+class Def {}
+function mk(string $n): Def { return new Def(); }
+function strings(): void {
+    $ds = [];
+    foreach (explode(',', 'a,b,z') as $n) {
+        if ($n === 'z') { continue; }
+        $ds[] = $n;
+    }
+    foreach ($ds as $d) { echo get_debug_type($d), " "; }
+    echo "\n";
+}
+function objects(): void {
+    $ds = [];
+    foreach (['a', 'b', 'z'] as $n) {
+        if ($n === 'z') { continue; }
+        $ds[] = mk($n);
+    }
+    foreach ($ds as $d) { echo get_debug_type($d), " "; }
+    echo count($ds), "\n";
+}
+strings();
+objects();
+"#,
+    );
+    assert_eq!(out, "string string \nDef Def 2\n");
+}
