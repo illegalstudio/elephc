@@ -313,6 +313,24 @@ pub(super) fn lower_variadic_tail_source_value(
             let alias = stage_native_selection_reference(ctx, expr);
             return lower_invoker_ref_variadic_arg_marker(ctx, &alias, expr.span);
         }
+        // A property the checker promoted to a reference property is not rewritten through a
+        // temporary (`ref_place_args` leaves it to its own cell), so the collector transports
+        // an alias of that cell exactly as the fixed by-reference parameters do. Without it the
+        // value was pushed by copy and the callee's write never reached the property.
+        if matches!(
+            expr.kind,
+            ExprKind::PropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. }
+        ) && super::call_arg_coercion::property_cell_serves_param(ctx, expr, &PhpType::Mixed)
+        {
+            let alias = crate::names::generated_local_name(&format!(
+                "by_ref_variadic_property_arg_{}_{}",
+                expr.span.line, expr.span.col
+            ));
+            crate::ir_lower::expr::property_access::lower_ref_assign_property(
+                ctx, &alias, expr, expr.span,
+            );
+            return lower_invoker_ref_variadic_arg_marker(ctx, &alias, expr.span);
+        }
         if let ExprKind::Variable(name) = &expr.kind {
             if ctx.boxed_reference_promotion_is_authorized(name, expr.span)
                 && !ctx.is_ref_bound_local(name)

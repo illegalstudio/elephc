@@ -1617,6 +1617,26 @@ echo Box::$number, ",", count(Box::$items), "\n";
     assert_eq!(out, "2,2\n");
 }
 
+/// A property that another call promoted to a reference property is handed to a by-reference
+/// variadic as its own cell: the callee's write reaches the property (php prints "x" / "y").
+#[test]
+fn test_variadic_by_ref_promoted_property_argument_writes_through() {
+    let out = compile_and_run(
+        r#"<?php
+class Box { public mixed $mixed = 0; }
+function collect(&...$refs): void { $refs[0] = "x"; }
+function one(&$r): void { $r = "y"; }
+$box = new Box();
+collect($box->mixed);
+var_dump($box->mixed);
+$other = new Box();
+one($other->mixed);
+var_dump($other->mixed);
+"#,
+    );
+    assert_eq!(out, "string(1) \"x\"\nstring(1) \"y\"\n");
+}
+
 /// By-reference variadics accept scalar, string, mixed, object, static, union, and nullable
 /// property places through the same hidden write-back.
 #[test]
