@@ -131,12 +131,12 @@ fn builtin_reflection_property_get_method(
 
 /// Returns `ReflectionProperty::setValue()` for dynamic public instance reflectors.
 pub(super) fn builtin_reflection_property_set_value_method() -> ClassMethod {
-    builtin_reflection_property_set_method("setValue", mixed_type(), false)
+    builtin_reflection_property_set_method("setValue", mixed_type(), None)
 }
 
 /// Returns `ReflectionProperty::setRawValue()` for direct backing-slot writes.
 pub(super) fn builtin_reflection_property_set_raw_value_method() -> ClassMethod {
-    builtin_reflection_property_set_method("setRawValue", object_type(), true)
+    builtin_reflection_property_set_method("setRawValue", object_type(), None)
 }
 
 /// Returns the raw write variant that suppresses lazy-object initialization.
@@ -145,7 +145,7 @@ pub(super) fn builtin_reflection_property_set_raw_value_without_lazy_initializat
     builtin_reflection_property_set_method(
         "setRawValueWithoutLazyInitialization",
         object_type(),
-        true,
+        Some("setRawValue"),
     )
 }
 
@@ -159,15 +159,15 @@ pub(super) fn builtin_reflection_property_set_raw_value_without_lazy_initializat
 fn builtin_reflection_property_set_method(
     method_name: &str,
     object_type_expr: TypeExpr,
-    delegate_to_set_value: bool,
+    delegate_to: Option<&str>,
 ) -> ClassMethod {
     let dummy_span = crate::span::Span::dummy();
     let object = variable_expr("object", dummy_span);
     let value = variable_expr("value", dummy_span);
-    let store = if delegate_to_set_value {
+    let store = if let Some(target) = delegate_to {
         method_call_expr(
             Expr::new(ExprKind::This, dummy_span),
-            "setValue",
+            target,
             vec![object, value],
             dummy_span,
         )

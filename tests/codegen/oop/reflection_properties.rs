@@ -633,3 +633,41 @@ echo $h->getValue($k), "\n";
     );
     assert_eq!(out, "schangedpq15\n");
 }
+
+/// `setRawValue()` on a reflector known only at run time stores into the backing slot without
+/// running the property's set hook, while `setValue()` and a plain write still run it
+/// (Symfony's `Request::initialize()` sets its hooked properties this way). A hook that itself
+/// reflects another property, raw or not, neither loses nor leaks the distinction.
+#[test]
+fn test_reflection_set_raw_value_skips_the_set_hook_for_a_runtime_property() {
+    let out = compile_and_run(
+        r#"<?php
+class RawHooked {
+    public int $y { set { echo "hookY "; $this->y = $value; } }
+    public int $x { set {
+        echo "hookX ";
+        $this->x = $value;
+        $r = new ReflectionProperty(self::class, 'y');
+        $r->setRawValue($this, $value + 1);
+        $r->setValue($this, $value + 2);
+    } }
+    public static function raw(self $o, string $n, mixed $v): void {
+        static $c;
+        $r = $c[$n] ??= new ReflectionProperty(self::class, $n);
+        $r->setRawValue($o, $v);
+    }
+    public static function hooked(self $o, string $n, mixed $v): void {
+        $r = new ReflectionProperty(self::class, $n);
+        $r->setValue($o, $v);
+    }
+}
+$b = new RawHooked;
+RawHooked::raw($b, 'x', 7); echo $b->x, "\n";
+RawHooked::hooked($b, 'x', 8); echo $b->x, ",", $b->y, "\n";
+RawHooked::raw($b, 'y', 9); echo $b->y, "\n";
+RawHooked::raw($b, 'x', 1); echo $b->x, ",", $b->y, "\n";
+$b->x = 10; echo $b->x, ",", $b->y, "\n";
+"#,
+    );
+    assert_eq!(out, "7\nhookX hookY 8,10\n9\n1,9\nhookX hookY 10,12\n");
+}
