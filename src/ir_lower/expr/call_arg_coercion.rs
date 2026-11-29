@@ -1534,6 +1534,24 @@ fn bind_boxed_value_to_scalar_param(
         type_word,
         tail
     );
+    // php binds the argument inside the callee, so a deprecation the binding prints names the
+    // callee's declaration line: the op publishes that site around its arms.
+    let declaration = match ctx
+        .throw_access_sites
+        .get(&(ctx.loop_storage_scope.clone(), arg.span))
+        .map(|info| &info.kind)
+    {
+        Some(crate::types::ThrowAccessKind::CallArgumentDeclaration { decl }) => Some(*decl),
+        _ => None,
+    };
+    let mut message = message;
+    if let Some(decl) = declaration {
+        let file = definite_argument_errors::call_site_file(ctx, decl);
+        message.push('\u{1}');
+        message.push_str(&file);
+        message.push('\u{1}');
+        message.push_str(&decl.line.to_string());
+    }
     let data = ctx.intern_string(&message);
     let (op, result_type) = if *target == PhpType::Int {
         (Op::ArgumentMixedToInt, PhpType::Int)

@@ -615,9 +615,14 @@ pub(super) fn lower_argument_mixed_to_scalar(
         .get(data_id.as_raw() as usize)
         .cloned()
         .ok_or_else(|| CodegenIrError::missing_entry("data string", data_id.as_raw()))?;
-    let (prefix, tail) = message.split_once('\u{1}').unwrap_or((message.as_str(), ""));
+    let mut parts = message.split('\u{1}');
+    let prefix = parts.next().unwrap_or("");
+    let tail = parts.next().unwrap_or("").to_string();
+    let declaration = match (parts.next(), parts.next().and_then(|line| line.parse::<u64>().ok())) {
+        (Some(file), Some(line)) => Some((file.to_string(), line)),
+        _ => None,
+    };
     let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
-    let tail = tail.to_string();
     ctx.load_value_to_result(input)?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     let tag_reg = abi::int_result_reg(ctx.emitter);
@@ -625,6 +630,26 @@ pub(super) fn lower_argument_mixed_to_scalar(
         Arch::AArch64 => ("x1", "x2"),
         Arch::X86_64 => ("rdi", "rdx"),
     };
+    // php binds the argument inside the callee: a deprecation the arms print names the callee's
+    // declaration line, so that site is published for the arms and the caller's put back after.
+    let site_symbol = abi::php_site_symbol(&ctx.emitter.target);
+    if let Some((file, line)) = &declaration {
+        let (file_label, file_len) = ctx.data.add_string(file.as_bytes());
+        let descriptor = ctx.data.add_words(vec![
+            crate::codegen_support::data_section::DataWord::Symbol(file_label),
+            crate::codegen_support::data_section::DataWord::U64(file_len as u64),
+        ]);
+        let record = ctx.data.add_words(vec![
+            crate::codegen_support::data_section::DataWord::Symbol(descriptor),
+            crate::codegen_support::data_section::DataWord::U64(*line),
+        ]);
+        let scratch = abi::secondary_scratch_reg(ctx.emitter);
+        abi::emit_reserve_temporary_stack(ctx.emitter, 16);
+        abi::emit_load_symbol_to_reg(ctx.emitter, scratch, &site_symbol, 0);
+        abi::emit_store_to_sp(ctx.emitter, scratch, 0);
+        abi::emit_symbol_address(ctx.emitter, scratch, &record);
+        abi::emit_store_reg_to_symbol(ctx.emitter, scratch, &site_symbol, 0);
+    }
     let done = ctx.next_label("arg_mixed_scalar_done");
     let l_int = ctx.next_label("arg_mixed_scalar_int");
     let l_float = ctx.next_label("arg_mixed_scalar_float");
@@ -700,6 +725,12 @@ pub(super) fn lower_argument_mixed_to_scalar(
     ctx.emitter.label(&l_callable);
     emit_throw_param_type_error(ctx, &prefix_label, prefix_len, "Closure", &tail);
     ctx.emitter.label(&done);
+    if declaration.is_some() {
+        let scratch = abi::secondary_scratch_reg(ctx.emitter);
+        abi::emit_load_temporary_stack_slot(ctx.emitter, scratch, 0);
+        abi::emit_store_reg_to_symbol(ctx.emitter, scratch, &site_symbol, 0);
+        abi::emit_release_temporary_stack(ctx.emitter, 16);
+    }
     store_if_result(ctx, inst)
 }
 

@@ -346,6 +346,7 @@ impl Checker {
             )
         {
             self.binding_type_error_sites.insert(arg.span);
+            self.record_binding_callee_declaration(context, arg);
         }
         // php hands a null to an INTERNAL function's or method's non-nullable scalar parameter as
         // the type's zero, with an 8.1 deprecation (`new Exception(null)`); lowering does both.
@@ -732,6 +733,46 @@ impl Checker {
             found.push((crate::names::php_symbol_key(&class), message));
         }
         Some(found)
+    }
+
+    /// Records where the callee named by `context` is declared, keyed by the argument that binds
+    /// against it, unless the site already carries another verdict.
+    fn record_binding_callee_declaration(&mut self, context: &str, arg: &Expr) {
+        let Some((callee, _)) = php_callee_label(context) else {
+            return;
+        };
+        let callee = self.declaring_callee_label(callee);
+        let decl = match callee.split_once("::") {
+            None => self
+                .function_decl_spans
+                .get(&crate::names::php_symbol_key(&callee))
+                .copied(),
+            Some((class_name, method)) => self.classes.get(class_name).and_then(|info| {
+                info.method_decls
+                    .iter()
+                    .find(|decl| decl.name.eq_ignore_ascii_case(method))
+                    .map(|decl| decl.span)
+            }),
+        };
+        let Some(decl) = decl else {
+            return;
+        };
+        if !decl.is_from_source() {
+            return;
+        }
+        let key = (self.current_loop_storage_scope.clone(), arg.span);
+        if self.throw_access_sites.contains_key(&key) {
+            return;
+        }
+        crate::types::checker::record_throw_access_site(
+            &mut self.throw_access_sites,
+            key.0,
+            arg.span,
+            crate::types::ThrowAccessInfo {
+                span: arg.span,
+                kind: crate::types::ThrowAccessKind::CallArgumentDeclaration { decl },
+            },
+        );
     }
 
     /// Whether `actual` (statically null) binds to the non-nullable scalar parameter `expected` of

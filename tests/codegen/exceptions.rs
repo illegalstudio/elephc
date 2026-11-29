@@ -2213,3 +2213,27 @@ foreach (['', ' ', "\t"] as $s) {
 "#);
     assert_eq!(out, "ok DateTime\nok Immutable\nok create\nok DateTime\nok Immutable\nok create\nok DateTime\nok Immutable\nok create\n");
 }
+
+/// The float and float-string precision deprecations of a boxed value bound to an int parameter name the callee's declaration line (function and constructor), as php raises them inside the callee. Expected output taken from `php -n`.
+#[test]
+fn test_boxed_value_deprecation_names_the_callee_declaration_line_like_php() {
+    let out = compile_and_run(r#"<?php
+function fi(int $n) { return $n; }
+
+function ff(float $x) { return $x; }
+class K {
+    function __construct(public int $c = 0) {}
+    function m(float $f) { return $f; }
+}
+set_error_handler(function ($no, $msg, $file, $line) { echo "[", $msg, " @", $line, "]"; return true; });
+foreach (["1.5", 3.5, "12", 7] as $i => $v) {
+    $m = $argc > 50 ? 1 : $v;
+    echo "--- #$i\n";
+    var_dump(fi($m));
+    var_dump(ff($m));
+    var_dump((new K($m))->c);
+    var_dump((new K)->m($m));
+}
+"#);
+    assert_eq!(out, "--- #0\n[Implicit conversion from float-string \"1.5\" to int loses precision @2]int(1)\nfloat(1.5)\n[Implicit conversion from float-string \"1.5\" to int loses precision @6]int(1)\nfloat(1.5)\n--- #1\n[Implicit conversion from float 3.5 to int loses precision @2]int(3)\nfloat(3.5)\n[Implicit conversion from float 3.5 to int loses precision @6]int(3)\nfloat(3.5)\n--- #2\nint(12)\nfloat(12)\nint(12)\nfloat(12)\n--- #3\nint(7)\nfloat(7)\nint(7)\nfloat(7)\n");
+}

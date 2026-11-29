@@ -153,6 +153,13 @@ pub enum ThrowAccessKind {
         /// (`Checker::callee_is_php_internal`).
         internal_callee: bool,
     },
+    /// Where the callee an argument binds against is declared. Keyed by the ARGUMENT's span; php
+    /// raises a binding diagnostic (the float-string precision deprecation, for one) inside the
+    /// callee, so it names this line, not the call's.
+    CallArgumentDeclaration {
+        /// The callee's declaration.
+        decl: Span,
+    },
     /// A `self::`/`parent::` call naming a method the class does not have.
     ///
     /// php resolves the method when the call RUNS. A trait shared by several classes may call a
