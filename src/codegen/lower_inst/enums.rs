@@ -568,16 +568,16 @@ pub(super) fn lower_enum_backing_mixed_to_int(
     let l_callable = ctx.next_label("enum_mixed_callable");
     // Tag values: 0 int, 1 string, 2 float, 3 bool, 4 indexed array, 5 hash, 6 object,
     // 8 null, 9 resource, 10 callable (7 nested is peeled by `__rt_mixed_unbox`).
-    emit_mixed_tag_branch(ctx, tag_reg, 0, &l_scalar);
-    emit_mixed_tag_branch(ctx, tag_reg, 3, &l_scalar);
-    emit_mixed_tag_branch(ctx, tag_reg, 8, &l_null);
-    emit_mixed_tag_branch(ctx, tag_reg, 2, &l_float);
-    emit_mixed_tag_branch(ctx, tag_reg, 1, &l_string);
-    emit_mixed_tag_branch(ctx, tag_reg, 4, &l_array);
-    emit_mixed_tag_branch(ctx, tag_reg, 5, &l_array);
-    emit_mixed_tag_branch(ctx, tag_reg, 6, &l_object);
-    emit_mixed_tag_branch(ctx, tag_reg, 9, &l_resource);
-    emit_mixed_tag_branch(ctx, tag_reg, 10, &l_callable);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::INT, &l_scalar);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::BOOL, &l_scalar);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::NULL, &l_null);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::FLOAT, &l_float);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::STRING, &l_string);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::INDEXED_ARRAY, &l_array);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::ASSOC_ARRAY, &l_array);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::OBJECT, &l_object);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::RESOURCE, &l_resource);
+    emit_mixed_tag_branch(ctx, tag_reg, elephc_memoir::ValueTag::CALLABLE, &l_callable);
     // Any other tag is a non-coercible object-like value.
     abi::emit_jump(ctx.emitter, &l_object);
     // int / bool: the payload is already the integer value.
@@ -620,16 +620,15 @@ pub(super) fn lower_enum_backing_mixed_to_int(
 pub(super) fn emit_mixed_tag_branch(
     ctx: &mut FunctionContext<'_>,
     tag_reg: &str,
-    value: i64,
+    value: elephc_memoir::ValueTag,
     target: &str,
 ) {
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, tag_reg, value);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp {}, #{}", tag_reg, value));   // compare the unboxed Mixed tag with this type
             ctx.emitter.instruction(&format!("b.eq {}", target));               // dispatch to the matching type handler
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp {}, {}", tag_reg, value));    // compare the unboxed Mixed tag with this type
             ctx.emitter.instruction(&format!("je {}", target));                 // dispatch to the matching type handler
         }
     }

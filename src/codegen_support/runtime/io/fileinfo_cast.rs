@@ -19,10 +19,10 @@ use elephc_memoir::{ValueTag, callback_result};
 
 /// Ownership tags of the normalized stream-cast callback result.
 const RESULT_OWNER_TAGS: callback_result::OwnerTags = callback_result::OwnerTags {
-    string: ValueTag::new(1),
-    callable: ValueTag::new(10),
-    first_refcounted: ValueTag::new(4),
-    last_refcounted: ValueTag::new(7),
+    string: ValueTag::STRING,
+    callable: ValueTag::CALLABLE,
+    first_refcounted: ValueTag::INDEXED_ARRAY,
+    last_refcounted: ValueTag::MIXED,
 };
 
 /// Emits the C ABI callback query and transfers its status and owned return into an opaque record.

@@ -109,7 +109,7 @@ fn emit_array_fill_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_array_fill_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload the destination indexed-array pointer before publishing the filled logical length
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the requested element count before publishing the filled logical length
-    emitter.instruction("mov QWORD PTR [rax], r9");                             // publish the filled logical length in the destination indexed-array header
+    elephc_memoir::values::packed_slots::emit_publish_length(emitter, "rax", "r9");
     emitter.instruction("add rsp, 32");                                         // release the scalar fill spill slots before returning
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning
     emitter.instruction("ret");                                                 // return the filled destination indexed-array pointer in rax

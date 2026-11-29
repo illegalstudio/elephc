@@ -28,9 +28,9 @@ pub(super) fn emit_compare_converted_object(emitter: &mut Emitter, left_object: 
             emitter.instruction("cmp x9, #2");                                  // did the original numeric operand request float conversion?
             emitter.instruction("csel x10, x11, x10, eq");                      // select the payload matching the saved numeric tag
             emitter.instruction("sub sp, sp, #32");                             // reserve an aligned borrowed Mixed cell
-            emitter.instruction("str x9, [sp]");                                // store the converted object numeric tag
-            emitter.instruction("str x10, [sp, #8]");                           // store numeric one in the selected representation
-            emitter.instruction("str xzr, [sp, #16]");                          // clear the unused high payload word
+            elephc_memoir::layout::emit_store_mixed_tag(emitter, "x9", "sp");
+            elephc_memoir::layout::emit_store_mixed_low(emitter, "x10", "sp");
+            elephc_memoir::layout::emit_clear_mixed_high(emitter, "sp");
             if left_object {
                 emitter.instruction("mov x0, sp");                              // place converted one on the original object side
             } else {
@@ -51,9 +51,9 @@ pub(super) fn emit_compare_converted_object(emitter: &mut Emitter, left_object: 
             emitter.instruction("cmp rcx, 2");                                  // did the original numeric operand request float conversion?
             emitter.instruction("cmove rax, r10");                              // select the payload matching the saved numeric tag
             emitter.instruction("sub rsp, 32");                                 // reserve an aligned borrowed Mixed cell
-            emitter.instruction("mov QWORD PTR [rsp], rcx");                    // store the converted object numeric tag
-            emitter.instruction("mov QWORD PTR [rsp + 8], rax");                // store numeric one in the selected representation
-            emitter.instruction("mov QWORD PTR [rsp + 16], 0");                 // clear the unused high payload word
+            elephc_memoir::layout::emit_store_mixed_tag(emitter, "rcx", "rsp");
+            elephc_memoir::layout::emit_store_mixed_low(emitter, "rax", "rsp");
+            elephc_memoir::layout::emit_clear_mixed_high(emitter, "rsp");
             abi::emit_reg_move(emitter, converted, "rsp");
             abi::emit_call_label(emitter, "__rt_mixed_loose_eq_d");
             emitter.instruction("add rsp, 32");                                 // retire the borrowed cell while preserving equality

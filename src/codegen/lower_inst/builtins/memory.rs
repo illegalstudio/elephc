@@ -85,7 +85,12 @@ fn emit_dynamic_flag_type_error(ctx: &mut FunctionContext<'_>, target: RuntimeFn
         .map(|(tag, name)| (tag, name, ctx.next_label("memory_invalid_flag")))
         .collect::<Vec<_>>();
     for (tag, _, label) in &cases {
-        super::super::enums::emit_mixed_tag_branch(ctx, tag_reg, i64::from(*tag), label);
+        super::super::enums::emit_mixed_tag_branch(
+            ctx,
+            tag_reg,
+            elephc_memoir::ValueTag::new(*tag),
+            label,
+        );
     }
     emit_flag_type_error(ctx, target, "mixed");
     for (tag, name, label) in cases {

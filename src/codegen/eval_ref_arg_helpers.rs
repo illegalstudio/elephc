@@ -383,10 +383,10 @@ fn emit_aarch64_skip_unchanged_typed_ref_arg(
     let changed_label = format!("{}_changed", done_label);
     abi::emit_load_temporary_stack_slot(emitter, "x9", stack_offset + slot.original_offset);
     abi::emit_load_temporary_stack_slot(emitter, "x10", stack_offset + slot.raw_offset);
-    emitter.instruction("ldr x11, [x9]");                                       // load the original eval cell runtime tag before skipping writeback
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x11", "x9");
     emitter.instruction(&format!("cmp x11, #{}", expected_tag));                // only skip when the eval cell already has the target scalar tag
     emitter.instruction(&format!("b.ne {}", changed_label));                    // coerce or rewrite cells whose original tag differs
-    emitter.instruction("ldr x11, [x9, #8]");                                   // load the original eval cell scalar payload word
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x11", "x9");
     emitter.instruction("cmp x10, x11");                                        // did the native call leave the raw ref slot unchanged?
     emitter.instruction(&format!("b.eq {}", done_label));                       // keep the existing Mixed cell when no replacement is needed
     emitter.label(&changed_label);
@@ -405,10 +405,10 @@ fn emit_x86_64_skip_unchanged_typed_ref_arg(
     let changed_label = format!("{}_changed", done_label);
     abi::emit_load_temporary_stack_slot(emitter, "r10", stack_offset + slot.original_offset);
     abi::emit_load_temporary_stack_slot(emitter, "r11", stack_offset + slot.raw_offset);
-    emitter.instruction("mov r9, QWORD PTR [r10]");                             // load the original eval cell runtime tag before skipping writeback
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r9", "r10");
     emitter.instruction(&format!("cmp r9, {}", expected_tag));                  // only skip when the eval cell already has the target scalar tag
     emitter.instruction(&format!("jne {}", changed_label));                     // coerce or rewrite cells whose original tag differs
-    emitter.instruction("mov r9, QWORD PTR [r10 + 8]");                         // load the original eval cell scalar payload word
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r9", "r10");
     emitter.instruction("cmp r11, r9");                                         // did the native call leave the raw ref slot unchanged?
     emitter.instruction(&format!("je {}", done_label));                         // keep the existing Mixed cell when no replacement is needed
     emitter.label(&changed_label);

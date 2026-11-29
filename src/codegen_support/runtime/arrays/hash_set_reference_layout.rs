@@ -29,10 +29,10 @@ pub(super) fn emit_shared_tagged_reference_selection(emitter: &mut Emitter) {
             emitter.instruction(&format!("b.ne {done}"));                       // preserve ordinary value and managed-reference updates
             hash_layout::emit_load_entry_field(emitter, "x14", "x4", EntryField::ValueLow);
             emitter.instruction(&format!("cbz x14, {done}"));                   // empty Mixed slots do not expose caller storage
-            emitter.instruction("ldr x9, [x14]");                               // inspect the private descriptor marker tag
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x14");
             emitter.instruction(&format!("cmp x9, #{INVOKER_ARG_REF_CELL_TAG}")); // ordinary boxes do not alias a caller slot
             emitter.instruction(&format!("b.ne {done}"));                       // leave their ownership with the ordinary setter
-            emitter.instruction("ldr x9, [x14, #16]");                          // inspect the physical representation of the aliased slot
+            elephc_memoir::layout::emit_load_mixed_high(emitter, "x9", "x14");
             emitter.instruction(&format!("cmp x9, #{INVOKER_ARG_TAGGED_SCALAR_SOURCE}")); // only inline nullable integers use the new refusal path
             emitter.instruction("b.eq __rt_hash_set_invoker_reference_tagged"); // validate and write the cell before any hash-owner transfer
             emitter.label(done);
@@ -55,9 +55,11 @@ pub(super) fn emit_shared_tagged_reference_selection(emitter: &mut Emitter) {
             hash_layout::emit_load_entry_field(emitter, "r14", "r8", EntryField::ValueLow);
             emitter.instruction("test r14, r14");                               // empty Mixed slots do not expose caller storage
             emitter.instruction(&format!("jz {done}"));                         // leave their ownership with the ordinary setter
-            emitter.instruction(&format!("cmp QWORD PTR [r14], {INVOKER_ARG_REF_CELL_TAG}")); // ordinary boxes do not alias a caller slot
+            elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "r14");
+            emitter.instruction(&format!("cmp r10, {INVOKER_ARG_REF_CELL_TAG}")); // ordinary boxes do not alias a caller slot
             emitter.instruction(&format!("jne {done}"));                        // only a descriptor marker can select its caller storage
-            emitter.instruction(&format!("cmp QWORD PTR [r14 + 16], {INVOKER_ARG_TAGGED_SCALAR_SOURCE}")); // recognize inline nullable-integer storage
+            elephc_memoir::layout::emit_load_mixed_high(emitter, "r10", "r14");
+            emitter.instruction(&format!("cmp r10, {INVOKER_ARG_TAGGED_SCALAR_SOURCE}")); // recognize inline nullable-integer storage
             emitter.instruction("je __rt_hash_set_invoker_reference_tagged_x"); // validate and write the cell before any hash-owner transfer
             emitter.label(done);
             emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                // restore the original table for normal COW and null normalization

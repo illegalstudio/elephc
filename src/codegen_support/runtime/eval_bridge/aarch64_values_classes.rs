@@ -236,10 +236,10 @@ pub(super) fn emit_aarch64_values_classes(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_deref");                                 // resolve the concrete receiver before class-name lookup
     emitter.instruction("ldp x29, x30, [sp], #16");                             // restore linkage for the leaf metadata lookup
     emitter.instruction("cbz x0, __elephc_eval_value_object_class_name_miss");  // reject null boxed handles before reading their tag
-    emitter.instruction("ldr x9, [x0]");                                        // load the boxed eval value runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
     emitter.instruction("cmp x9, #6");                                          // tag 6 is an object payload
     emitter.instruction("b.ne __elephc_eval_value_object_class_name_miss");     // non-objects cannot provide a class name
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load the object payload pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emit_branch_if_null_container(
         emitter,
         "x9",

@@ -156,24 +156,24 @@ pub(super) fn install_boxed_array_payload(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.load_value_to_reg(array, "x9")?;
-            ctx.emitter.instruction("ldr x0, [x9, #8]");                        // take the unique cell's previous payload owner
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x0", "x9");
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", 0);
             elephc_memoir::layout::emit_store_mixed_low(ctx.emitter, "x10", "x9");
             elephc_memoir::layout::emit_store_mixed_tag_immediate(
                 ctx.emitter,
-                i64::from(tag),
+                elephc_memoir::ValueTag::new(tag),
                 "x9",
             );
             elephc_memoir::layout::emit_clear_mixed_high(ctx.emitter, "x9");
         }
         Arch::X86_64 => {
             ctx.load_value_to_reg(array, "r10")?;
-            ctx.emitter.instruction("mov rax, QWORD PTR [r10 + 8]");            // take the unique cell's previous payload owner
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rax", "r10");
             abi::emit_load_temporary_stack_slot(ctx.emitter, "r11", 0);
             elephc_memoir::layout::emit_store_mixed_low(ctx.emitter, "r11", "r10");
             elephc_memoir::layout::emit_store_mixed_tag_immediate(
                 ctx.emitter,
-                i64::from(tag),
+                elephc_memoir::ValueTag::new(tag),
                 "r10",
             );
             elephc_memoir::layout::emit_clear_mixed_high(ctx.emitter, "r10");
@@ -203,17 +203,33 @@ pub(super) fn lower_boxed_array_sort(
     ctx.load_value_to_result(array)?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("ldr x9, [x0]");                            // load the boxed array payload tag
-            ctx.emitter.instruction("cmp x9, #5");                              // is the payload an associative hash?
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x0");
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                "x9",
+                elephc_memoir::ValueTag::ASSOC_ARRAY,
+            );
             ctx.emitter.instruction(&format!("b.eq {hash_path}"));              // hashes keep their entries and cells
-            ctx.emitter.instruction("cmp x9, #4");                              // is the payload an indexed array?
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                "x9",
+                elephc_memoir::ValueTag::INDEXED_ARRAY,
+            );
             ctx.emitter.instruction(&format!("b.eq {indexed_path}"));           // indexed arrays keep the value extraction path
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov r9, QWORD PTR [rax]");                 // load the boxed array payload tag
-            ctx.emitter.instruction("cmp r9, 5");                               // is the payload an associative hash?
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r9", "rax");
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                "r9",
+                elephc_memoir::ValueTag::ASSOC_ARRAY,
+            );
             ctx.emitter.instruction(&format!("je {hash_path}"));                // hashes keep their entries and cells
-            ctx.emitter.instruction("cmp r9, 4");                               // is the payload an indexed array?
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                "r9",
+                elephc_memoir::ValueTag::INDEXED_ARRAY,
+            );
             ctx.emitter.instruction(&format!("je {indexed_path}"));             // indexed arrays keep the value extraction path
         }
     }

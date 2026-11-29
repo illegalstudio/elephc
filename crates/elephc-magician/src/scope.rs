@@ -341,7 +341,7 @@ impl ElephcEvalScope {
         name: impl Into<String>,
         cell: RuntimeCellHandle,
         ownership: ScopeCellOwnership,
-    ) -> Vec<RuntimeCellHandle> {
+    ) -> RuntimeOwnerBatch {
         let name = name.into();
         let Some(entry) = self.entries.get(&name) else {
             return self.set(name, cell, ownership).into_iter().collect();
@@ -352,7 +352,7 @@ impl ElephcEvalScope {
 
         let old_cell = entry.cell();
         self.bump_generation();
-        let mut replaced = Vec::new();
+        let mut replaced = RuntimeOwnerBatch::empty();
         for (entry_name, entry) in &mut self.entries {
             let flags = entry.flags();
             if !flags.is_visible() || !flags.by_ref || entry.cell() != old_cell {
@@ -379,7 +379,7 @@ impl ElephcEvalScope {
         &mut self,
         name: impl Into<String>,
         cell: RuntimeCellHandle,
-    ) -> Vec<RuntimeCellHandle> {
+    ) -> RuntimeOwnerBatch {
         let name = name.into();
         let same_owner = self.entries.get(&name).is_some_and(|entry| {
             entry.flags().is_visible() && entry.cell() == cell
@@ -404,7 +404,7 @@ impl ElephcEvalScope {
         source: impl Into<String>,
         default_cell: RuntimeCellHandle,
         default_ownership: ScopeCellOwnership,
-    ) -> Vec<RuntimeCellHandle> {
+    ) -> RuntimeOwnerBatch {
         let target = target.into();
         let source = source.into();
         self.bump_generation();
@@ -659,8 +659,8 @@ fn owned_cell_except(
 fn owned_cells_except(
     entries: impl IntoIterator<Item = Option<StoredScopeEntry>>,
     replacement: RuntimeCellHandle,
-) -> Vec<RuntimeCellHandle> {
-    let mut cells = Vec::new();
+) -> RuntimeOwnerBatch {
+    let mut cells = RuntimeOwnerBatch::empty();
     for entry in entries {
         let Some(cell) = owned_cell_except(entry, replacement) else {
             continue;

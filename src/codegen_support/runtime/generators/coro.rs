@@ -40,7 +40,7 @@ use crate::codegen_support::runtime::fibers::{
 };
 
 /// Runtime Mixed tag for an integer payload (used to box auto-increment keys).
-const INT_TAG: i64 = 0;
+const INT_TAG: i64 = elephc_memoir::ValueTag::INT.raw() as i64;
 
 // ── Generator-specific field offsets (within the reused Fiber object) ──────
 pub(crate) use elephc_memoir::coroutine_storage::{
@@ -65,7 +65,7 @@ pub(crate) use elephc_memoir::coroutine_storage::{
 /// (a separate `.text` section on Linux, so fall-through is not an option).
 fn emit_gen_auto_key_bookkeeping_arm64(emitter: &mut Emitter) {
     emitter.instruction("cbz x0, __rt_gen_suspend_key_noted");                  // a bare `yield` is numbered by the auto-key path instead
-    emitter.instruction("ldr x10, [x0]");                                       // x10 = runtime tag of the explicit key cell
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x10", "x0");
     emitter.instruction(&format!("cmp x10, #{}", INT_TAG));                     // only integer keys participate in PHP's auto-numbering
     emitter.instruction("b.ne __rt_gen_suspend_key_noted");                     // string, float, bool, and null keys leave the counter alone
     emitter.instruction("ldr x10, [x0, #8]");                                   // x10 = the explicit integer key payload
@@ -166,7 +166,7 @@ pub(crate) fn emit_gen_suspend(emitter: &mut Emitter) {
 fn emit_gen_auto_key_bookkeeping_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rdi, rdi");                                       // was an explicit key supplied?
     emitter.instruction("jz __rt_gen_suspend_key_noted");                       // a bare `yield` is numbered by the auto-key path instead
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // r10 = runtime tag of the explicit key cell
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
     emitter.instruction(&format!("cmp r10, {}", INT_TAG));                      // only integer keys participate in PHP's auto-numbering
     emitter.instruction("jne __rt_gen_suspend_key_noted");                      // string, float, bool, and null keys leave the counter alone
     emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // r10 = the explicit integer key payload

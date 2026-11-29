@@ -18,9 +18,9 @@
 use super::*;
 
 /// Indexed-array value-type stamp of slots holding boxed `Mixed` cells.
-const ARRAY_STAMP_MIXED: i64 = 7;
+const ARRAY_STAMP_MIXED: i64 = elephc_memoir::ValueTag::MIXED.raw() as i64;
 /// Indexed-array value-type stamp of slots holding string pointer/length pairs.
-const ARRAY_STAMP_STRING: i64 = 1;
+const ARRAY_STAMP_STRING: i64 = elephc_memoir::ValueTag::STRING.raw() as i64;
 
 /// Turns a false public `is_callable()` verdict in the integer result register into true when
 /// `value` is a callable array naming a method only the lexical class can call.
@@ -69,7 +69,11 @@ pub(in crate::codegen) fn emit_scope_is_callable_probe(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cbz {}, {}", array_reg, miss));   // a null array names no method
-            ctx.emitter.instruction(&format!("ldr x10, [{}]", array_reg));      // load the array element count
+            elephc_memoir::values::packed_slots::emit_load_length(
+                ctx.emitter,
+                "x10",
+                array_reg,
+            );
             ctx.emitter.instruction("cmp x10, #2");                             // only [receiver, method] can be callable
             ctx.emitter.instruction(&format!("b.ne {}", miss));                 // another length is not callable
             elephc_memoir::values::array_header::emit_load_value_type_tag(
@@ -85,7 +89,12 @@ pub(in crate::codegen) fn emit_scope_is_callable_probe(
         Arch::X86_64 => {
             ctx.emitter.instruction(&format!("test {}, {}", array_reg, array_reg)); // a null array names no method
             ctx.emitter.instruction(&format!("je {}", miss));                   // leave before reading its header
-            ctx.emitter.instruction(&format!("cmp QWORD PTR [{}], 2", array_reg)); // only [receiver, method] can be callable
+            elephc_memoir::values::packed_slots::emit_load_length(
+                ctx.emitter,
+                "r10",
+                array_reg,
+            );
+            ctx.emitter.instruction("cmp r10, 2");                              // only [receiver, method] can be callable
             ctx.emitter.instruction(&format!("jne {}", miss));                  // another length is not callable
             elephc_memoir::values::array_header::emit_load_value_type_tag(
                 ctx.emitter,

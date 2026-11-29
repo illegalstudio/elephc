@@ -528,11 +528,11 @@ pub fn emit_mixed_inc_dec(emitter: &mut Emitter) {
 
     // -- unique int cell: mutate the payload in place and keep one result owner --
     emitter.instruction("cbz x0, __rt_mid_slow");                               // a null pointer needs the generic nullable path
-    emitter.instruction("ldr x9, [x0]");                                        // load the boxed cell's runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
     emitter.instruction("cbnz x9, __rt_mid_slow");                              // only a concrete integer cell can update in place
     emit_branch_outside_heap(emitter, HeapStart::Payload, "__rt_mid_slow");
     elephc_memoir::heap_refcount::emit_require_unique_cell(emitter, "__rt_mid_slow");
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load the integer payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emitter.instruction("adds x10, x9, x1");                                    // apply the +1/-1 delta with PHP's overflow check
     emitter.instruction("b.vs __rt_mid_slow");                                  // an overflowing integer promotes to float in the generic path
     elephc_memoir::heap_refcount::emit_commit_unique_integer(emitter);
@@ -586,12 +586,12 @@ fn emit_mixed_inc_dec_linux_x86_64(emitter: &mut Emitter) {
     // -- unique int cell: mutate the payload in place and keep one result owner --
     emitter.instruction("test rax, rax");                                       // a null pointer needs the generic nullable path
     emitter.instruction("jz __rt_mid_slow_x86");                                // route null cells through the generic helper
-    emitter.instruction("mov r10, QWORD PTR [rax]");                            // load the boxed cell's runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rax");
     emitter.instruction("test r10, r10");                                       // only a concrete integer cell can update in place
     emitter.instruction("jnz __rt_mid_slow_x86");                               // non-integer tags keep the generic dispatch
     emit_branch_outside_heap(emitter, HeapStart::Payload, "__rt_mid_slow_x86");
     elephc_memoir::heap_refcount::emit_require_unique_cell(emitter, "__rt_mid_slow_x86");
-    emitter.instruction("mov r8, QWORD PTR [rax + 8]");                         // load the integer payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r8", "rax");
     emitter.instruction("add r8, rdi");                                         // apply the +1/-1 delta with PHP's overflow check
     emitter.instruction("jo __rt_mid_slow_x86");                                // an overflowing integer promotes to float in the generic path
     elephc_memoir::heap_refcount::emit_commit_unique_integer(emitter);

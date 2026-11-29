@@ -58,7 +58,7 @@ pub fn emit_array_column_boxed(emitter: &mut Emitter) {
     abi::emit_load_int_immediate(emitter, arg0, 8);
     abi::emit_load_int_immediate(emitter, arg1, 8);
     abi::emit_call_label(emitter, "__rt_array_new");
-    elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::new(7));
+    elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::MIXED);
     abi::emit_store_to_sp(emitter, result, OUTPUT);
     abi::emit_load_int_immediate(emitter, result, 0);
     abi::emit_store_to_sp(emitter, result, CURSOR);

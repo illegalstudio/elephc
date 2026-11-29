@@ -72,6 +72,28 @@ and the scratch reservation and spill-ring storage used by formatters.
 The compiler supplies labels, selects PHP operations, and measures the OS
 stack before it publishes the floor.
 
+`ValueTag` is the single numeric ABI contract shared by AOT codegen and
+Magician. Memoir also owns the three-word Mixed cell geometry, packed-container
+count and payload projection, callable descriptor header and capture stride,
+callback-environment slots, and the callable-binding tags used by capture
+release and copy. Compiler code chooses the PHP operation and
+the value kind, then uses these typed helpers for physical loads, stores,
+comparisons, dynamic descriptor sizing and capture addressing. Target ABI frame
+placement remains compiler-owned because it is call lowering, not managed
+runtime storage.
+
+On the Rust runtime side, `RuntimeOwnerSlot`, `RuntimeOwnerBatch` and
+`RuntimeOwnerStack` centralize optional, detached and operand-stack cell owners.
+Magician retains evaluation order and error precedence, while Memoir supplies
+the transfer, membership, indexed take, split and release protocols. Scope
+replacement and temporary call-receiver obligations stay in `RuntimeOwnerBatch`
+form from acquisition through retirement instead of crossing the boundary as
+raw vectors. Process-wide object-child storage also accepts and returns typed
+batches; only Memoir erases those owners into Send-safe addresses under its
+mutex. Compact Throwable
+payload fields use the same boundary: Memoir owns their offsets and physical
+access, and the compiler owns method dispatch and PHP-visible results.
+
 The `Emitter` facade composes three independent host capabilities:
 
 | Capability | Responsibility |

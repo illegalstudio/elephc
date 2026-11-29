@@ -79,14 +79,17 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     crate::codegen_support::abi::emit_load_int_immediate(emitter, "x9", crate::codegen_support::NULL_SENTINEL);
     emitter.instruction("cmp x0, x9");                                          // is this the in-band null sentinel?
     emitter.instruction("b.eq __rt_serialize_mixed_null");                      // the null sentinel serializes as PHP null
-    emitter.instruction("ldr x9, [x0]");                                        // load the boxed runtime value tag
-    emitter.instruction("ldr x10, [x0, #8]");                                   // load the boxed low payload word
-    emitter.instruction("ldr x2, [x0, #16]");                                   // value_hi argument = boxed high payload word
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "x10", "x2", "x0");
     emitter.instruction("mov x1, x10");                                         // value_lo argument = boxed low payload word
     emitter.instruction("mov x0, x9");                                          // value_tag argument = boxed runtime tag
     emitter.instruction("b __rt_serialize_value");                              // tail-call the shared tag-dispatching serializer
     emitter.label("__rt_serialize_mixed_null");
-    emitter.instruction("mov x0, #8");                                          // synthesize a null value tag for the empty box
+    elephc_memoir::emit_load_value_tag(
+        emitter,
+        "x0",
+        elephc_memoir::ValueTag::NULL,
+    );
     emitter.instruction("mov x1, #0");                                          // null payload low word
     emitter.instruction("mov x2, #0");                                          // null payload high word
     emitter.instruction("b __rt_serialize_value");                              // serialize the synthesized null value
@@ -445,7 +448,7 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #80]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #80");                                    // establish the new frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the array pointer
-    emitter.instruction("ldr x1, [x0]");                                        // load the element count from the header
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x1", "x0");
     emitter.instruction("str x1, [sp, #8]");                                    // save the element count
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x2", "x0");
     emitter.instruction("lsr x2, x2, #8");                                      // shift the value_type field into the low bits
@@ -1119,12 +1122,15 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     crate::codegen_support::abi::emit_load_int_immediate(emitter, "r11", crate::codegen_support::NULL_SENTINEL);
     emitter.instruction("cmp rax, r11");                                        // is this the in-band null sentinel?
     emitter.instruction("je __rt_serialize_mixed_null");                        // the null sentinel serializes as PHP null
-    emitter.instruction("mov rdi, QWORD PTR [rax]");                            // value_tag argument = boxed runtime tag
-    emitter.instruction("mov rdx, QWORD PTR [rax + 16]");                       // value_hi argument = boxed high payload word
-    emitter.instruction("mov rsi, QWORD PTR [rax + 8]");                        // value_lo argument = boxed low payload word
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "rdi", "rax");
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "rsi", "rdx", "rax");
     emitter.instruction("jmp __rt_serialize_value");                            // tail-call the shared tag-dispatching serializer
     emitter.label("__rt_serialize_mixed_null");
-    emitter.instruction("mov rdi, 8");                                          // synthesize a null value tag for the empty box
+    elephc_memoir::emit_load_value_tag(
+        emitter,
+        "rdi",
+        elephc_memoir::ValueTag::NULL,
+    );
     emitter.instruction("mov rsi, 0");                                          // null payload low word
     emitter.instruction("mov rdx, 0");                                          // null payload high word
     emitter.instruction("jmp __rt_serialize_value");                            // serialize the synthesized null value
@@ -1452,7 +1458,7 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base
     emitter.instruction("sub rsp, 32");                                         // frame for the indexed-array serializer
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the array pointer
-    emitter.instruction("mov rcx, QWORD PTR [rax]");                            // load the element count from the header
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "rcx", "rax");
     emitter.instruction("mov QWORD PTR [rbp - 16], rcx");                       // save the element count
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "rcx", "rax");
     elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "rcx", "rcx");

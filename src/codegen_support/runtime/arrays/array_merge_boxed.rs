@@ -64,7 +64,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [sp, #40]");                                  // recover the packed index or hash bucket
     emitter.instruction("cmp x9, #4");                                          // choose the physical source layout
     emitter.instruction("b.ne __rt_array_merge_boxed_hash");                    // hashes follow live insertion-order links
-    emitter.instruction("ldr x9, [x11]");                                       // packed length bounds the read
+    packed_slots::emit_load_length(emitter, "x9", "x11");
     emitter.instruction("cmp x10, x9");                                         // check the index before reading its payload
     emitter.instruction("b.hs __rt_array_merge_boxed_source_done");             // advance to the next source at the end
     emitter.instruction("add x9, x10, #1");                                     // advance before any allocation can clobber scratch registers
@@ -206,7 +206,8 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // recover its packed index or hash bucket
     emitter.instruction("cmp QWORD PTR [rbp - 16], 4");                         // select the source's physical layout
     emitter.instruction("jne __rt_array_merge_boxed_hash");                     // hashes follow live insertion-order links
-    emitter.instruction("cmp r10, QWORD PTR [r11]");                            // guard the packed read with the source length
+    packed_slots::emit_load_length(emitter, "r9", "r11");
+    emitter.instruction("cmp r10, r9");                                         // guard the packed read with the source length
     emitter.instruction("jae __rt_array_merge_boxed_source_done");              // move to the next source at the end
     emitter.instruction("lea r9, [r10 + 1]");                                   // advance before an allocation clobbers scratch registers
     emitter.instruction("mov QWORD PTR [rbp - 48], r9");                        // preserve the following packed index

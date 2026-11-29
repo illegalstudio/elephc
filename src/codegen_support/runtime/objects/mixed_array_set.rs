@@ -82,22 +82,22 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #0]");                                    // save the concrete receiver for payload publication
 
     emitter.instruction("cbz x0, __rt_mixed_array_set_drop");                   // non-existent Mixed targets cannot be mutated
-    emitter.instruction("ldr x9, [x0]");                                        // load the boxed payload tag
-    emitter.instruction("cmp x9, #4");                                          // is the Mixed payload an indexed array?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);
     emitter.instruction("b.eq __rt_mixed_array_set_indexed");                   // route indexed arrays to slot-based mutation
-    emitter.instruction("cmp x9, #5");                                          // is the Mixed payload an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);
     emitter.instruction("b.eq __rt_mixed_array_set_assoc");                     // route hash arrays to key-based mutation
-    emitter.instruction("cmp x9, #6");                                          // is the Mixed payload an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT);
     emitter.instruction("b.eq __rt_mixed_array_set_object");                    // route runtime-managed ArrayAccess objects to offsetSet
-    emitter.instruction("cmp x9, #10");                                         // callable payloads are PHP Closure objects
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::CALLABLE);
     emitter.instruction("b.eq __rt_mixed_array_set_closure_not_indexable");     // reject the write without interpreting a callable as a class-table object
-    emitter.instruction("cmp x9, #8");                                          // is the target a canonical Mixed null?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::NULL);
     emitter.instruction("b.eq __rt_mixed_array_set_autovivify");                // PHP keyed writes autovivify null into an array
-    emitter.instruction("cmp x9, #1");                                          // is the Mixed payload a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING);
     emitter.instruction("b.eq __rt_mixed_array_set_string");                    // a string takes PHP's string offset write
     emitter.instruction("b __rt_mixed_array_set_drop");                         // non-array Mixed payloads cannot be mutated here
     emitter.label("__rt_mixed_array_set_indexed");
-    emitter.instruction("ldr x10, [x0, #8]");                                   // load the indexed-array pointer from the Mixed payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x0");
     emit_branch_if_null_container(emitter, "x10", "x9", "__rt_mixed_array_set_autovivify");
     emitter.instruction("ldr x11, [sp, #16]");                                  // reload key_hi
     emitter.instruction("cmn x11, #1");                                         // does key_hi carry the integer-key sentinel?
@@ -115,7 +115,7 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #32]");                                   // save the unique array pointer
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the target Mixed cell after the helper call
     elephc_memoir::layout::emit_store_mixed_low(emitter, "x0", "x10");
-    emitter.instruction("ldr x11, [x0]");                                       // load the post-conversion logical length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x11", "x0");
     emitter.instruction("str x11, [sp, #48]");                                  // preserve the original length for overwrite and extension checks
     emitter.instruction("ldr x9, [sp, #8]");                                    // reload the requested integer index
     emitter.instruction("str x9, [sp, #40]");                                   // preserve the target index across growth and release helpers
@@ -130,12 +130,12 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x12", "x10");
     emitter.instruction("ldr x0, [x12, x9, lsl #3]");                           // load the previous boxed Mixed pointer from the slot
     emitter.instruction("cbz x0, __rt_mixed_array_set_release_slot");           // absent slots contain no persistent reference
-    emitter.instruction("ldr x9, [x0]");                                        // inspect the stored boxed tag
-    emitter.instruction("cmp x9, #11");                                         // invoker-backed variadic slots must retain caller identity
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::REFERENCE_CELL);
     emitter.instruction("b.eq __rt_mixed_array_set_promote");                   // share hash_set's ownership-safe invoker writeback
-    emitter.instruction("cmp x9, #7");                                          // recognize a nested Mixed wrapper
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("b.ne __rt_mixed_array_set_release_slot");              // ordinary values use normal slot replacement
-    emitter.instruction("ldr x9, [x0, #16]");                                   // inspect the persistent reference marker
+    elephc_memoir::layout::emit_load_mixed_high(emitter, "x9", "x0");
     emitter.instruction("cmp x9, #1");                                          // recognize shared PHP reference storage
     emitter.instruction("b.eq __rt_mixed_array_set_reference");                 // write through the existing reference identity
     emitter.label("__rt_mixed_array_set_release_slot");
@@ -169,44 +169,44 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_mixed_array_set_assoc");                        // finish the write through the associative path
 
     emitter.label("__rt_mixed_array_set_assoc");
-    emitter.instruction("ldr x0, [x0, #8]");                                    // pass the associative payload to its COW boundary
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
     emitter.instruction("bl __rt_hash_ensure_unique");                          // detach shared hash storage before examining reference slots
     emitter.instruction("ldr x9, [sp, #0]");                                    // recover the concrete owning cell
     elephc_memoir::layout::emit_store_mixed_low(emitter, "x0", "x9");
     emitter.instruction("mov x0, x9");                                          // restore the owning cell for associative dispatch
-    emitter.instruction("ldr x10, [x0, #8]");                                   // load the associative-array hash pointer from the Mixed payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x0");
     emit_branch_if_null_container(emitter, "x10", "x9", "__rt_mixed_array_set_autovivify");
     emitter.instruction("mov x0, x10");                                         // look up the existing hash slot before replacement
     emitter.instruction("ldr x1, [sp, #8]");                                    // pass the normalized key low word
     emitter.instruction("ldr x2, [sp, #16]");                                   // pass the normalized key high word
     emitter.instruction("bl __rt_hash_get");                                    // read a borrowed entry and its storage tag
     emitter.instruction("cbz x0, __rt_mixed_array_set_assoc_store");            // new keys use ordinary insertion
-    emitter.instruction("cmp x3, #7");                                          // only boxed entries can contain a reference
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("b.ne __rt_mixed_array_set_assoc_store");               // typed entries use ordinary replacement
     emitter.instruction("mov x0, x1");                                          // inspect the borrowed boxed entry
     emitter.instruction("cbz x0, __rt_mixed_array_set_assoc_store");            // absent slots contain no persistent reference
-    emitter.instruction("ldr x9, [x0]");                                        // inspect the stored boxed tag
-    emitter.instruction("cmp x9, #7");                                          // recognize a nested Mixed wrapper
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("b.ne __rt_mixed_array_set_assoc_store");               // ordinary values use normal slot replacement
-    emitter.instruction("ldr x9, [x0, #16]");                                   // inspect the persistent reference marker
+    elephc_memoir::layout::emit_load_mixed_high(emitter, "x9", "x0");
     emitter.instruction("cmp x9, #1");                                          // recognize shared PHP reference storage
     emitter.instruction("b.eq __rt_mixed_array_set_reference");                 // write through the existing reference identity
     emitter.label("__rt_mixed_array_set_assoc_store");
     emitter.instruction("ldr x10, [sp, #0]");                                   // recover the concrete owning cell
-    emitter.instruction("ldr x10, [x10, #8]");                                  // reload its hash payload after lookup
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x10");
     emitter.instruction("mov x0, x10");                                         // pass the current hash table to the hash-set helper
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload the normalized key low word
     emitter.instruction("ldr x2, [sp, #16]");                                   // reload the normalized key high word
     emitter.instruction("ldr x3, [sp, #24]");                                   // reload the boxed Mixed value pointer
     emitter.instruction("mov x4, xzr");                                         // boxed Mixed hash values only use the low payload word
-    emitter.instruction("mov x5, #7");                                          // runtime value tag 7 = boxed Mixed
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("bl __rt_hash_set");                                    // insert or update the hash entry, preserving PHP key semantics
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the owning Mixed cell after hash mutation
     elephc_memoir::layout::emit_store_mixed_low(emitter, "x0", "x10");
     emitter.instruction("b __rt_mixed_array_set_done");                         // finish after mutating the associative array
 
     emitter.label("__rt_mixed_array_set_object");
-    emitter.instruction("ldr x10, [x0, #8]");                                   // load object payload from the Mixed cell
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x0");
     emit_branch_if_null_container(emitter, "x10", "x9", "__rt_mixed_array_set_autovivify");
     emitter.instruction("str x10, [sp, #32]");                                  // save object receiver while boxing the offset
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x11", "x10");
@@ -399,22 +399,22 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("test rdi, rdi");                                       // non-existent Mixed targets cannot be mutated
     emitter.instruction("je __rt_mixed_array_set_drop");                        // drop the value when the target is null
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the boxed payload tag
-    emitter.instruction("cmp r10, 4");                                          // is the Mixed payload an indexed array?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);
     emitter.instruction("je __rt_mixed_array_set_indexed");                     // route indexed arrays to slot-based mutation
-    emitter.instruction("cmp r10, 5");                                          // is the Mixed payload an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::ASSOC_ARRAY);
     emitter.instruction("je __rt_mixed_array_set_assoc");                       // route hash arrays to key-based mutation
-    emitter.instruction("cmp r10, 6");                                          // is the Mixed payload an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::OBJECT);
     emitter.instruction("je __rt_mixed_array_set_object");                      // route runtime-managed ArrayAccess objects to offsetSet
-    emitter.instruction("cmp r10, 10");                                         // callable payloads are PHP Closure objects
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::CALLABLE);
     emitter.instruction("je __rt_mixed_array_set_closure_not_indexable");       // reject the write without treating its descriptor as a class-table object
-    emitter.instruction("cmp r10, 8");                                          // is the target a canonical Mixed null?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::NULL);
     emitter.instruction("je __rt_mixed_array_set_autovivify");                  // PHP keyed writes autovivify null into an array
-    emitter.instruction("cmp r10, 1");                                          // is the Mixed payload a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING);
     emitter.instruction("je __rt_mixed_array_set_string");                      // a string takes PHP's string offset write
     emitter.instruction("jmp __rt_mixed_array_set_drop");                       // non-array Mixed payloads cannot be mutated here
     emitter.label("__rt_mixed_array_set_indexed");
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // load the indexed-array pointer from the Mixed payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emit_branch_if_null_container(emitter, "r10", "r11", "__rt_mixed_array_set_autovivify");
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload key_hi
     emitter.instruction("cmp r11, -1");                                         // does key_hi carry the integer-key sentinel?
@@ -422,7 +422,8 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, QWORD PTR [rbp - 16]");                        // reload the requested integer index
     emitter.instruction("cmp r9, 0");                                           // reject negative indexes before touching storage
     emitter.instruction("jl __rt_mixed_array_set_promote");                     // negative integer keys require associative PHP-array storage
-    emitter.instruction("cmp r9, QWORD PTR [r10]");                             // compare the requested key with the packed logical length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r11", "r10");
+    emitter.instruction("cmp r9, r11");                                         // compare the requested key with the packed logical length
     emitter.instruction("ja __rt_mixed_array_set_promote");                     // sparse writes require hashes so gaps remain absent
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "r8", "r10");
     elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "r8", "r8");
@@ -432,7 +433,7 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the unique array pointer
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the target Mixed cell after the helper call
     elephc_memoir::layout::emit_store_mixed_low(emitter, "rax", "r10");
-    emitter.instruction("mov r11, QWORD PTR [rax]");                            // load the post-conversion logical length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r11", "rax");
     emitter.instruction("mov QWORD PTR [rbp - 56], r11");                       // preserve the original length for overwrite and extension checks
     emitter.instruction("mov r9, QWORD PTR [rbp - 16]");                        // reload the requested integer index
     emitter.instruction("mov QWORD PTR [rbp - 48], r9");                        // preserve the target index across growth and release helpers
@@ -447,11 +448,13 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r10", "r9", "rax", "r11");
     emitter.instruction("test rax, rax");                                       // recognize an absent previous slot
     emitter.instruction("jz __rt_mixed_array_set_release_slot");                // absent slots contain no persistent reference
-    emitter.instruction("cmp QWORD PTR [rax], 11");                             // invoker-backed variadic slots must retain caller identity
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "rax");
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::REFERENCE_CELL);
     emitter.instruction("je __rt_mixed_array_set_promote");                     // share hash_set's ownership-safe invoker writeback
-    emitter.instruction("cmp QWORD PTR [rax], 7");                              // recognize a nested Mixed wrapper
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("jne __rt_mixed_array_set_release_slot");               // ordinary values use normal slot replacement
-    emitter.instruction("cmp QWORD PTR [rax + 16], 1");                         // inspect the persistent reference marker
+    elephc_memoir::layout::emit_load_mixed_high(emitter, "r11", "rax");
+    emitter.instruction("cmp r11, 1");                                          // inspect the persistent reference marker
     emitter.instruction("je __rt_mixed_array_set_reference");                   // write through the existing reference identity
     emitter.label("__rt_mixed_array_set_release_slot");
     elephc_memoir::values::packed_slots::emit_publish_mixed_overwrite_x86_64(emitter);
@@ -483,11 +486,11 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_mixed_array_set_assoc");                      // finish the write through the associative path
 
     emitter.label("__rt_mixed_array_set_assoc");
-    emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                        // pass the associative payload to its COW boundary
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rdi", "rdi");
     emitter.instruction("call __rt_hash_ensure_unique");                        // detach shared hash storage before examining reference slots
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // recover the concrete owning cell
     elephc_memoir::layout::emit_store_mixed_low(emitter, "rax", "rdi");
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // load the associative-array hash pointer from the Mixed payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emit_branch_if_null_container(emitter, "r10", "r11", "__rt_mixed_array_set_autovivify");
     emitter.instruction("mov rdi, r10");                                        // look up the existing hash slot before replacement
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // pass the normalized key low word
@@ -495,31 +498,33 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_hash_get");                                  // read a borrowed entry and its storage tag
     emitter.instruction("test rax, rax");                                       // check whether this key already exists
     emitter.instruction("jz __rt_mixed_array_set_assoc_store");                 // new keys use ordinary insertion
-    emitter.instruction("cmp rcx, 7");                                          // only boxed entries can contain a reference
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("jne __rt_mixed_array_set_assoc_store");                // typed entries use ordinary replacement
     emitter.instruction("mov rax, rdi");                                        // inspect the borrowed boxed entry
     emitter.instruction("test rax, rax");                                       // recognize an absent previous slot
     emitter.instruction("jz __rt_mixed_array_set_assoc_store");                 // absent slots contain no persistent reference
-    emitter.instruction("cmp QWORD PTR [rax], 7");                              // recognize a nested Mixed wrapper
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "rax");
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("jne __rt_mixed_array_set_assoc_store");                // ordinary values use normal slot replacement
-    emitter.instruction("cmp QWORD PTR [rax + 16], 1");                         // inspect the persistent reference marker
+    elephc_memoir::layout::emit_load_mixed_high(emitter, "r11", "rax");
+    emitter.instruction("cmp r11, 1");                                          // inspect the persistent reference marker
     emitter.instruction("je __rt_mixed_array_set_reference");                   // write through the existing reference identity
     emitter.label("__rt_mixed_array_set_assoc_store");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // recover the concrete owning cell
-    emitter.instruction("mov r10, QWORD PTR [r10 + 8]");                        // reload its hash payload after lookup
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "r10");
     emitter.instruction("mov rdi, r10");                                        // pass the current hash table to the hash-set helper
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload the normalized key low word
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // reload the normalized key high word
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the boxed Mixed value pointer
     emitter.instruction("xor r8, r8");                                          // boxed Mixed hash values only use the low payload word
-    emitter.instruction("mov r9, 7");                                           // runtime value tag 7 = boxed Mixed
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("call __rt_hash_set");                                  // insert or update the hash entry, preserving PHP key semantics
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the owning Mixed cell after hash mutation
     elephc_memoir::layout::emit_store_mixed_low(emitter, "rax", "r10");
     emitter.instruction("jmp __rt_mixed_array_set_done");                       // finish after mutating the associative array
 
     emitter.label("__rt_mixed_array_set_object");
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // load object payload from the Mixed cell
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emit_branch_if_null_container(emitter, "r10", "r11", "__rt_mixed_array_set_autovivify");
     emitter.instruction("mov QWORD PTR [rbp - 40], r10");                       // save object receiver while boxing the offset
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "r10");
@@ -716,7 +721,7 @@ fn emit_string_payload_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #40]");                                   // reload the cast value length
     emitter.instruction("cbnz x9, __rt_mixed_array_set_string_retain");         // a non-empty value returns from the helper, maybe after a warning
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the target Mixed cell
-    emitter.instruction("ldr x11, [x10, #16]");                                 // subject string length
+    elephc_memoir::layout::emit_load_mixed_high(emitter, "x11", "x10");
     emitter.instruction("ldr x12, [sp, #8]");                                   // the integer offset
     emitter.instruction("adds x12, x12, x11");                                  // the offset counted from the start; N/V keep the exact sum's sign
     emitter.instruction("b.ge __rt_mixed_array_set_string_call");               // it reaches the string (also past INT_MAX): an empty value throws before any warning
@@ -733,8 +738,7 @@ fn emit_string_payload_set_aarch64(emitter: &mut Emitter) {
     offset_write_guard::emit_link(emitter, OffsetWriteGuardSlots { cell: 0, retained: 16, cast: 32 });
     let guard = offset_write_guard::STRING_WRITE_GUARD_BYTES;
     emitter.instruction(&format!("ldr x10, [sp, #{guard}]"));                   // reload the target Mixed cell above the guard record
-    emitter.instruction("ldr x1, [x10, #8]");                                   // subject string pointer
-    emitter.instruction("ldr x2, [x10, #16]");                                  // subject string length
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "x1", "x2", "x10");
     emitter.instruction(&format!("ldr x0, [sp, #{}]", guard + 8));              // the integer offset
     emitter.instruction(&format!("ldp x3, x4, [sp, #{}]", guard + 32));         // the value string
     emitter.instruction("bl __rt_str_offset_set");                              // x1/x2 = the updated string (scratch or heap)
@@ -791,7 +795,8 @@ fn emit_string_payload_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_mixed_array_set_string_retain");              // a non-empty value returns from the helper, maybe after a warning
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the target Mixed cell
     emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                       // the integer offset
-    emitter.instruction("add r11, QWORD PTR [r10 + 16]");                       // the offset counted from the start
+    elephc_memoir::layout::emit_load_mixed_high(emitter, "r9", "r10");
+    emitter.instruction("add r11, r9");                                         // the offset counted from the start
     emitter.instruction("jge __rt_mixed_array_set_string_call");                // an empty value there throws before any warning
     emitter.label("__rt_mixed_array_set_string_retain");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the target Mixed cell
@@ -805,8 +810,7 @@ fn emit_string_payload_set_x86_64(emitter: &mut Emitter) {
     use elephc_memoir::strings::offset_write_guard::{self, OffsetWriteGuardSlots};
     offset_write_guard::emit_link(emitter, OffsetWriteGuardSlots { cell: 8, retained: 24, cast: 40 });
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the target Mixed cell
-    emitter.instruction("mov rax, QWORD PTR [r10 + 8]");                        // subject string pointer
-    emitter.instruction("mov rdx, QWORD PTR [r10 + 16]");                       // subject string length
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "rax", "rdx", "r10");
     emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // the integer offset
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // the value string pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 48]");                       // the value string length

@@ -334,23 +334,25 @@ fn lower_mixed_cell_resolve_for_write(ctx: &mut FunctionContext<'_>, inst: &Inst
     match ctx.emitter.target.arch {
         crate::codegen::platform::Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cbz x0, {retain}"));              // preserve missing-cell behavior
-            ctx.emitter.instruction("ldr x9, [x0]");                            // inspect the stored Mixed tag
-            ctx.emitter.instruction("cmp x9, #11");                             // caller-reference markers carry indirect storage
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x0");
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x9", elephc_memoir::ValueTag::REFERENCE_CELL);
             ctx.emitter.instruction(&format!("b.ne {retain}"));                 // retain ordinary cells directly
-            ctx.emitter.instruction("ldr x9, [x0, #16]");                       // load the caller storage representation
-            ctx.emitter.instruction("cmp x9, #7");                              // boxed reference arguments use Mixed slots
+            elephc_memoir::layout::emit_load_mixed_high(ctx.emitter, "x9", "x0");
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x9", elephc_memoir::ValueTag::MIXED);
             ctx.emitter.instruction(&format!("b.ne {retain}"));                 // leave concrete markers to their existing adapters
-            ctx.emitter.instruction("ldr x0, [x0, #8]");                        // load the caller slot address
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x0", "x0");
             ctx.emitter.instruction("ldr x0, [x0]");                            // borrow the caller's actual Mixed cell
         }
         crate::codegen::platform::Arch::X86_64 => {
             ctx.emitter.instruction("test rax, rax");                           // preserve missing-cell behavior
             ctx.emitter.instruction(&format!("jz {retain}"));                   // skip marker reads on a missing cell
-            ctx.emitter.instruction("cmp QWORD PTR [rax], 11");                 // caller-reference markers carry indirect storage
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r10", "rax");
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "r10", elephc_memoir::ValueTag::REFERENCE_CELL);
             ctx.emitter.instruction(&format!("jne {retain}"));                  // retain ordinary cells directly
-            ctx.emitter.instruction("cmp QWORD PTR [rax + 16], 7");             // boxed reference arguments use Mixed slots
+            elephc_memoir::layout::emit_load_mixed_high(ctx.emitter, "r10", "rax");
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "r10", elephc_memoir::ValueTag::MIXED);
             ctx.emitter.instruction(&format!("jne {retain}"));                  // leave concrete markers to their existing adapters
-            ctx.emitter.instruction("mov rax, QWORD PTR [rax + 8]");            // load the caller slot address
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rax", "rax");
             ctx.emitter.instruction("mov rax, QWORD PTR [rax]");                // borrow the caller's actual Mixed cell
         }
     }
@@ -379,23 +381,25 @@ fn lower_mixed_cell_copy_for_write(
     match ctx.emitter.target.arch {
         crate::codegen::platform::Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cbz x0, {done}"));                // preserve an absent public getter result
-            ctx.emitter.instruction("ldr x9, [x0]");                            // inspect direct and persistent reference markers
-            ctx.emitter.instruction("cmp x9, #11");                             // direct caller-reference markers stay attached
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x0");
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x9", elephc_memoir::ValueTag::REFERENCE_CELL);
             ctx.emitter.instruction(&format!("b.eq {retain}"));                 // retain the marker instead of detaching its value
-            ctx.emitter.instruction("cmp x9, #7");                              // nested Mixed may be an explicit PHP reference
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x9", elephc_memoir::ValueTag::MIXED);
             ctx.emitter.instruction(&format!("b.ne {clone}"));                  // ordinary values receive independent Mixed storage
-            ctx.emitter.instruction("ldr x9, [x0, #16]");                       // inspect the persistent-reference flag
+            elephc_memoir::layout::emit_load_mixed_high(ctx.emitter, "x9", "x0");
             ctx.emitter.instruction("cmp x9, #1");                              // flag one denotes shared writable reference identity
             ctx.emitter.instruction(&format!("b.eq {retain}"));                 // preserve that identity through the later write resolver
         }
         crate::codegen::platform::Arch::X86_64 => {
             ctx.emitter.instruction("test rax, rax");                           // preserve an absent public getter result
             ctx.emitter.instruction(&format!("jz {done}"));                     // avoid reading a missing cell
-            ctx.emitter.instruction("cmp QWORD PTR [rax], 11");                 // direct caller-reference markers stay attached
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r10", "rax");
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "r10", elephc_memoir::ValueTag::REFERENCE_CELL);
             ctx.emitter.instruction(&format!("je {retain}"));                   // retain the marker instead of detaching its value
-            ctx.emitter.instruction("cmp QWORD PTR [rax], 7");                  // nested Mixed may be an explicit PHP reference
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "r10", elephc_memoir::ValueTag::MIXED);
             ctx.emitter.instruction(&format!("jne {clone}"));                   // ordinary values receive independent Mixed storage
-            ctx.emitter.instruction("cmp QWORD PTR [rax + 16], 1");             // flag one denotes shared writable reference identity
+            elephc_memoir::layout::emit_load_mixed_high(ctx.emitter, "r10", "rax");
+            ctx.emitter.instruction("cmp r10, 1");                              // flag one denotes shared writable reference identity
             ctx.emitter.instruction(&format!("je {retain}"));                   // preserve that identity through the later write resolver
         }
     }
@@ -447,17 +451,15 @@ fn lower_mixed_cell_clone(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
     match ctx.emitter.target.arch {
         crate::codegen::platform::Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cbz x0, {}", done));              // absent cells stay absent so the following promotion raises the normal TypeError
-            ctx.emitter.instruction("ldr x2, [x0, #16]");                       // load the copied Mixed high payload before reusing x0 for the tag
-            ctx.emitter.instruction("ldr x1, [x0, #8]");                        // load the copied Mixed low payload for the retaining box helper
-            ctx.emitter.instruction("ldr x0, [x0]");                            // pass the original runtime tag to the retaining box helper
+            elephc_memoir::layout::emit_load_mixed_pair(ctx.emitter, "x1", "x2", "x0");
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x0", "x0");
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
         }
         crate::codegen::platform::Arch::X86_64 => {
             ctx.emitter.instruction("test rax, rax");                           // absent cells stay absent so the following promotion raises the normal TypeError
             ctx.emitter.instruction(&format!("jz {}", done));                   // bypass payload loads when no boxed cell was stored
-            ctx.emitter.instruction("mov rsi, QWORD PTR [rax + 16]");           // load the copied Mixed high payload before reusing rax for the tag
-            ctx.emitter.instruction("mov rdi, QWORD PTR [rax + 8]");            // load the copied Mixed low payload for the retaining box helper
-            ctx.emitter.instruction("mov rax, QWORD PTR [rax]");                // pass the original runtime tag to the retaining box helper
+            elephc_memoir::layout::emit_load_mixed_pair(ctx.emitter, "rdi", "rsi", "rax");
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "rax", "rax");
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
         }
     }
@@ -545,18 +547,16 @@ fn separate_shared_attached_cell(ctx: &mut FunctionContext<'_>, cell: crate::ir:
             ctx.emitter.instruction(&format!("cbz x0, {done}"));                // an absent cell has nothing to separate
             elephc_memoir::heap_refcount::emit_branch_if_at_most_one_owner(ctx.emitter, &done);
             abi::emit_push_reg(ctx.emitter, "x0");                              // keep the replaced cell addressable for its release
-            ctx.emitter.instruction("ldr x2, [x0, #16]");                       // copy the shared cell high payload word
-            ctx.emitter.instruction("ldr x1, [x0, #8]");                        // copy the shared cell low payload word
-            ctx.emitter.instruction("ldr x0, [x0]");                            // copy the shared cell runtime value tag
+            elephc_memoir::layout::emit_load_mixed_pair(ctx.emitter, "x1", "x2", "x0");
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x0", "x0");
         }
         crate::codegen::platform::Arch::X86_64 => {
             ctx.emitter.instruction("test rax, rax");                           // an absent cell has nothing to separate
             ctx.emitter.instruction(&format!("jz {done}"));                     // keep the promotion on its ordinary path
             elephc_memoir::heap_refcount::emit_branch_if_at_most_one_owner(ctx.emitter, &done);
             abi::emit_push_reg(ctx.emitter, "rax");                             // keep the replaced cell addressable for its release
-            ctx.emitter.instruction("mov rsi, QWORD PTR [rax + 16]");           // copy the shared cell high payload word
-            ctx.emitter.instruction("mov rdi, QWORD PTR [rax + 8]");            // copy the shared cell low payload word
-            ctx.emitter.instruction("mov rax, QWORD PTR [rax]");                // copy the shared cell runtime value tag
+            elephc_memoir::layout::emit_load_mixed_pair(ctx.emitter, "rdi", "rsi", "rax");
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "rax", "rax");
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");

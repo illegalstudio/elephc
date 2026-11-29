@@ -18,8 +18,8 @@ use crate::codegen_support::runtime_features::RuntimeFeatures;
 use crate::codegen_support::runtime::UNCAUGHT_EXIT_STATUS;
 use crate::codegen_support::sentinels::emit_branch_if_null_container;
 
-const EVAL_RUNTIME_TAG_MIXED: i64 = 7;
-const INVOKER_ARG_REF_CELL_TAG: i64 = 11;
+const EVAL_RUNTIME_TAG_MIXED: i64 = elephc_memoir::ValueTag::MIXED.raw() as i64;
+const INVOKER_ARG_REF_CELL_TAG: i64 = elephc_memoir::ValueTag::REFERENCE_CELL.raw() as i64;
 
 /// Emits every eval value wrapper required by `libelephc-magician`.
 pub(crate) fn emit_eval_bridge_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {

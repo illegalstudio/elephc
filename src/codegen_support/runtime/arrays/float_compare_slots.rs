@@ -23,7 +23,7 @@
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// The runtime value tag `__rt_php_compare` reads as "this payload is a float".
-const FLOAT_TAG: i64 = 2;
+const FLOAT_TAG: i64 = elephc_memoir::ValueTag::FLOAT.raw() as i64;
 
 /// Emits both float-slot comparator callbacks for the current target.
 pub fn emit_float_compare_slots(emitter: &mut Emitter) {

@@ -56,7 +56,7 @@ pub fn emit_min_max_mixed(emitter: &mut Emitter) {
     emitter.instruction("str xzr, [sp, #40]");                                  // clear the running low payload word
     emitter.instruction("str xzr, [sp, #48]");                                  // clear the running high payload word
     emitter.instruction("cbz x0, __rt_mmm_done");                               // a null container behaves like an empty array
-    emitter.instruction("ldr x9, [x0]");                                        // load the array's logical element count from its header
+    packed_slots::emit_load_length(emitter, "x9", "x0");
     emitter.instruction("str x9, [sp, #8]");                                    // preserve the element count across the helper calls
     emitter.instruction("cbz x9, __rt_mmm_done");                               // an empty array yields the sentinel tag
 
@@ -134,7 +134,7 @@ fn emit_min_max_mixed_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 56], 0");                         // clear the running high payload word
     emitter.instruction("test rdi, rdi");                                       // is the container pointer null?
     emitter.instruction("jz __rt_mmm_done_x86");                                // a null container behaves like an empty array
-    emitter.instruction("mov rax, QWORD PTR [rdi]");                            // load the array's logical element count from its header
+    packed_slots::emit_load_length(emitter, "rax", "rdi");
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the element count across the helper calls
     emitter.instruction("test rax, rax");                                       // does the array hold any element?
     emitter.instruction("jz __rt_mmm_done_x86");                                // an empty array yields the sentinel tag
@@ -221,7 +221,7 @@ pub fn emit_min_max_str(emitter: &mut Emitter) {
     emitter.instruction("str xzr, [sp, #40]");                                  // clear the running string pointer
     emitter.instruction("str xzr, [sp, #48]");                                  // clear the running string length
     emitter.instruction("cbz x0, __rt_mms_done");                               // a null container behaves like an empty array
-    emitter.instruction("ldr x9, [x0]");                                        // load the array's logical element count from its header
+    packed_slots::emit_load_length(emitter, "x9", "x0");
     emitter.instruction("str x9, [sp, #8]");                                    // preserve the element count across the helper calls
     emitter.instruction("cbz x9, __rt_mms_done");                               // an empty array yields the sentinel tag
 
@@ -300,7 +300,7 @@ fn emit_min_max_str_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 56], 0");                         // clear the running string length
     emitter.instruction("test rdi, rdi");                                       // is the container pointer null?
     emitter.instruction("jz __rt_mms_done_x86");                                // a null container behaves like an empty array
-    emitter.instruction("mov rax, QWORD PTR [rdi]");                            // load the array's logical element count from its header
+    packed_slots::emit_load_length(emitter, "rax", "rdi");
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the element count across the helper calls
     emitter.instruction("test rax, rax");                                       // does the array hold any element?
     emitter.instruction("jz __rt_mms_done_x86");                                // an empty array yields the sentinel tag

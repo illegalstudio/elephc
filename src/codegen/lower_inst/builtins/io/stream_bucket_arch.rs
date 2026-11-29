@@ -103,7 +103,7 @@ pub(super) fn lower_stream_bucket_insert_aarch64(
 ) -> Result<()> {
     if brigade_is_mixed {
         ctx.emitter.instruction(&format!("cbz x0, {}", done));                  // null Mixed means there is no brigade to mutate
-        ctx.emitter.instruction("ldr x9, [x0]");                                // load the Mixed runtime tag
+        elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x0");
         ctx.emitter.instruction("cmp x9, #6");                                  // tag 6 identifies object values
         ctx.emitter.instruction(&format!("b.ne {}", done));                     // non-object brigades are ignored
         ctx.emitter.instruction("ldr x0, [x0, #8]");                            // unbox the stdClass object pointer
@@ -118,7 +118,7 @@ pub(super) fn lower_stream_bucket_insert_aarch64(
     abi::emit_call_label(ctx.emitter, "__rt_stdclass_get");
     abi::emit_push_reg(ctx.emitter, "x0");
     ctx.emitter.instruction(&format!("cbz x0, {}", init));                      // missing `_buckets` property allocates a fresh array
-    ctx.emitter.instruction("ldr x9, [x0]");                                    // load the property Mixed tag
+    elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x0");
     ctx.emitter.instruction("cmp x9, #4");                                      // tag 4 identifies indexed arrays
     ctx.emitter.instruction(&format!("b.ne {}", init));                         // non-array `_buckets` allocates a fresh array
     ctx.emitter.instruction("ldr x9, [x0, #8]");                                // unbox the indexed-array pointer
@@ -139,7 +139,7 @@ pub(super) fn lower_stream_bucket_insert_aarch64(
     ctx.emitter.instruction("mov x0, #4");                                      // initial bucket-array capacity
     ctx.emitter.instruction("mov x1, #8");                                      // bucket-array elements are Mixed-cell pointers
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
-    elephc_memoir::values::array_header::emit_result_value_type_stamp(ctx.emitter, elephc_memoir::ValueTag::new(7));
+    elephc_memoir::values::array_header::emit_result_value_type_stamp(ctx.emitter, elephc_memoir::ValueTag::MIXED);
 
     ctx.emitter.label(existing);
     // -- protect the independent array lease while COW, growth and boxing can allocate --
@@ -192,7 +192,7 @@ pub(super) fn lower_stream_bucket_insert_x86_64(
     if brigade_is_mixed {
         ctx.emitter.instruction("test rax, rax");                               // null Mixed means there is no brigade to mutate
         ctx.emitter.instruction(&format!("jz {}", done));                       // skip mutation when the brigade is null
-        ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                    // load the Mixed runtime tag
+        elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r10", "rax");
         ctx.emitter.instruction("cmp r10, 6");                                  // tag 6 identifies object values
         ctx.emitter.instruction(&format!("jne {}", done));                      // non-object brigades are ignored
         ctx.emitter.instruction("mov rax, QWORD PTR [rax + 8]");                // unbox the stdClass object pointer
@@ -209,7 +209,7 @@ pub(super) fn lower_stream_bucket_insert_x86_64(
     abi::emit_push_reg(ctx.emitter, "rax");
     ctx.emitter.instruction("test rax, rax");                                   // missing `_buckets` property allocates a fresh array
     ctx.emitter.instruction(&format!("jz {}", init));                           // branch to fresh-array allocation
-    ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                        // load the property Mixed tag
+    elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r10", "rax");
     ctx.emitter.instruction("cmp r10, 4");                                      // tag 4 identifies indexed arrays
     ctx.emitter.instruction(&format!("jne {}", init));                          // non-array `_buckets` allocates a fresh array
     ctx.emitter.instruction("mov r10, QWORD PTR [rax + 8]");                    // unbox the indexed-array pointer
@@ -231,7 +231,7 @@ pub(super) fn lower_stream_bucket_insert_x86_64(
     ctx.emitter.instruction("mov rdi, 4");                                      // initial bucket-array capacity
     ctx.emitter.instruction("mov rsi, 8");                                      // bucket-array elements are Mixed-cell pointers
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
-    elephc_memoir::values::array_header::emit_result_value_type_stamp(ctx.emitter, elephc_memoir::ValueTag::new(7));
+    elephc_memoir::values::array_header::emit_result_value_type_stamp(ctx.emitter, elephc_memoir::ValueTag::MIXED);
 
     ctx.emitter.label(existing);
     // -- protect the independent array lease while COW, growth and boxing can allocate --

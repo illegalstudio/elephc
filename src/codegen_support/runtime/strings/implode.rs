@@ -105,7 +105,7 @@ pub fn emit_implode(emitter: &mut Emitter) {
 
     // -- load array length and initialize index --
     emitter.instruction("ldr x3, [sp, #16]");                                   // reload array pointer
-    emitter.instruction("ldr x10, [x3]");                                       // load array element count
+    packed_slots::emit_load_length(emitter, "x10", "x3");
     emitter.instruction("mov x11, #0");                                         // initialize element index = 0
 
     // -- main loop: join elements with glue --

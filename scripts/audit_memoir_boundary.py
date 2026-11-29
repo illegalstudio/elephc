@@ -64,14 +64,33 @@ MIGRATED_SOURCE_CONTRACTS = {
             "cell: RuntimeOwnerSlot",
             "RuntimeOwnerSlot::for_ownership(",
             "cell.for_ownership(ScopeCellOwnership::Owned)",
+            ") -> RuntimeOwnerBatch",
+            "let mut replaced = RuntimeOwnerBatch::empty()",
+            "let mut cells = RuntimeOwnerBatch::empty()",
         ),
-        "forbidden": ("RuntimeCellHandle::from_raw(cell.as_ptr())",),
+        "forbidden": (
+            "RuntimeCellHandle::from_raw(cell.as_ptr())",
+            "let mut replaced = Vec::new()",
+            "let mut cells = Vec::new()",
+        ),
+        "required_regex": (
+            r"pub fn set_respecting_references\([^{}]*?\)\s*-> RuntimeOwnerBatch",
+            r"pub\(crate\) fn set_owned_respecting_references\([^{}]*?\)\s*-> RuntimeOwnerBatch",
+            r"pub fn set_reference\([^{}]*?\)\s*-> RuntimeOwnerBatch",
+            r"fn owned_cells_except\([^{}]*?\)\s*-> RuntimeOwnerBatch",
+        ),
+        "forbidden_regex": (
+            r"fn (?:set_respecting_references|set_owned_respecting_references|set_reference|owned_cells_except)\([^{}]*?\)\s*-> Vec<RuntimeCellHandle>",
+        ),
     },
     "crates/elephc-magician/src/stream_resources/types.rs": {
         "required": ("callback_owners: [RuntimeOwnerSlot;",),
     },
     "src/codegen/lower_inst/callables/selector_tables.rs": {
-        "required": ("callables::storage::emit_allocate_descriptor(",),
+        "required": (
+            "callables::storage::emit_allocate_descriptor(",
+            "callable_layout::runtime_descriptor_bytes(",
+        ),
         "forbidden": (
             'instruction("bl __rt_heap_alloc")',
             'instruction("call __rt_heap_alloc")',
@@ -82,15 +101,82 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/codegen_support/runtime/callables/closure_copy.rs": {
         "required": (
             "emit_allocate_initialized_descriptor_from_result_size(",
+            "emit_copy_runtime_header(",
+            "emit_runtime_descriptor_size(",
+            "emit_runtime_capture_address(",
             "DescriptorField::Environment",
             "EnvironmentField::CaptureCount",
             "BindingField::ByRef",
+            "BindingTag::HEAP_OWNING",
+            "emit_compare_binding_tag(",
         ),
         "forbidden": (
+            "CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET",
+            "HEAP_CAPTURE_TAGS",
             'instruction("bl __rt_heap_alloc")',
             'instruction("call __rt_heap_alloc")',
             'instruction("bl __rt_object_handle_acquire")',
             'instruction("call __rt_object_handle_acquire")',
+        ),
+    },
+    "crates/elephc-memoir/src/callables/layout.rs": {
+        "required": (
+            "pub struct BindingTag(u64)",
+            "pub const HEAP_OWNING: [Self; 6]",
+            "pub fn emit_compare_binding_tag(",
+        ),
+    },
+    "crates/elephc-memoir/src/layout.rs": {
+        "required": ("pub fn emit_load_mixed_float_payload(",),
+    },
+    "crates/elephc-memoir/src/callables/descriptor_release.rs": {
+        "required": (
+            "BindingTag::STRING",
+            "BindingTag::ITERABLE",
+            "emit_compare_binding_tag(",
+        ),
+        "forbidden": (
+            'instruction("cmp x15, #12")',
+            'instruction("cmp rdx, 12")',
+        ),
+    },
+    "src/codegen_support/callable_descriptor.rs": {
+        "required": ("BindingTag::TAGGED_SCALAR.raw()",),
+        "forbidden": ("CALLABLE_BINDING_TAG_TAGGED_SCALAR",),
+    },
+    "src/codegen/lower_inst/enums.rs": {
+        "required": (
+            "value: elephc_memoir::ValueTag",
+            "emit_compare_value_tag(ctx.emitter, tag_reg, value)",
+        ),
+        "forbidden": ("value: i64,",),
+    },
+    "src/codegen/lower_inst/scalar_param_guard.rs": {
+        "required": (
+            "layout::emit_load_mixed_float_payload(",
+            "layout::emit_load_mixed_low(",
+        ),
+        "forbidden": (
+            'instruction("movq xmm0, QWORD PTR [rax + 8]")',
+            'instruction("ldr x0, [x0, #8]")',
+        ),
+    },
+    "src/codegen/lower_inst/offset_unset.rs": {
+        "required": ("layout::emit_load_mixed_low(",),
+        "forbidden": (
+            'instruction("ldr x10, [x9, #8]")',
+            'instruction("cmp QWORD PTR [r10 + 8], 0")',
+        ),
+    },
+    "src/codegen_support/runtime/strings/vsprintf.rs": {
+        "required": (
+            "layout::emit_load_mixed_tag(",
+            "layout::emit_load_mixed_pair(",
+            "layout::emit_load_mixed_low(",
+        ),
+        "forbidden": (
+            'instruction("ldr x16, [x16, #8]")',
+            'instruction("mov rsi, QWORD PTR [rdi + 8]")',
         ),
     },
     "src/codegen_support/runtime/exceptions/initialize.rs": {
@@ -109,7 +195,18 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/wrappers/callback/descriptor.rs": {
-        "required": ("callables::argument_storage::emit_allocate_mixed_array(",),
+        "required": (
+            "callables::argument_storage::emit_allocate_mixed_array(",
+            "callables::layout::emit_load_callback_environment_word(",
+        ),
+        "forbidden": ("let slot_offset = (idx + 1) * 16",),
+    },
+    "src/codegen_support/wrappers/callback.rs": {
+        "required": ("callables::layout::emit_load_callback_environment_word(",),
+        "forbidden": (
+            'instruction(&format!("ldr x19, [{env_reg}]"))',
+            'instruction(&format!("mov r12, QWORD PTR [{env_reg}]"))',
+        ),
     },
     "src/codegen_support/wrappers/fiber.rs": {
         "required": ("callables::argument_storage::emit_allocate_mixed_array(",),
@@ -248,9 +345,12 @@ MIGRATED_SOURCE_CONTRACTS = {
     "crates/elephc-magician/src/interpreter/dynamic_functions/argument_owners.rs": {
         "required": (
             "RuntimeOwnerBatch",
+            "Result<(Vec<EvaluatedCallArg>, RuntimeOwnerBatch), EvalStatus>",
             "retire_eval_owner_batch(",
             "with_mutable_runtime_owners",
+            "Ok((evaluated_args, receiver_owners))",
         ),
+        "forbidden": ("receiver_owners.transfer()",),
     },
     "src/codegen/eval_constructor_helpers.rs": {
         "required": (
@@ -270,7 +370,10 @@ MIGRATED_SOURCE_CONTRACTS = {
             "with_runtime_owners(&incoming",
             "finish_eval_owner_batch(",
             "owners.release(",
+            ") -> elephc_memoir::runtime_owners::RuntimeOwnerBatch",
+            "Ok(update(scope, name))",
         ),
+        "forbidden": ("RuntimeOwnerBatch::new(update(",),
     },
     "crates/elephc-magician/src/interpreter/statements/property_write_receivers.rs": {
         "required": ("StagedRuntimeOwners", "with_runtime_owners(", "take_all().release("),
@@ -336,8 +439,9 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "StagedRuntimeOwners",
             "RuntimeOwnerSlot",
-            "owners.take_all().transfer(",
+            "own_unpacked_call_argument_owners(&mut arguments, owners.take_all())",
         ),
+        "forbidden": ("owners.take_all().transfer()",),
     },
     "crates/elephc-memoir/src/runtime_owner_frame.rs": {
         "required": ("with_mutable_owner_frame", "visit_mutable::<T>"),
@@ -345,8 +449,11 @@ MIGRATED_SOURCE_CONTRACTS = {
     "crates/elephc-memoir/src/runtime_owners.rs": {
         "required": (
             "pub struct RuntimeOwnerBatch",
+            "pub fn contains(&self, cell: &RuntimeCellHandle)",
+            "pub fn take_at(&self, index: usize)",
             "pub fn pop(&mut self)",
             "pub struct RuntimeOwnerReplacement",
+            "pub struct RuntimeOwnerStack",
             "pub struct StagedRuntimeOwners",
             "pub const fn for_ownership(self, ownership: RuntimeCellOwnership)",
         ),
@@ -361,7 +468,12 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("with_mutable_runtime_owners",),
     },
     "crates/elephc-magician/src/interpreter/dynamic_functions/method_binding.rs": {
-        "required": ("with_mutable_runtime_owners", "with_runtime_owners(&args"),
+        "required": (
+            "with_mutable_runtime_owners",
+            "with_runtime_owners(&args",
+            "surplus.take_all()",
+        ),
+        "forbidden": ("surplus.take_all().transfer()",),
     },
     "crates/elephc-magician/src/interpreter/statements/native_argument_binding.rs": {
         "required": ("RuntimeOwnerBatch", "with_mutable_runtime_owners"),
@@ -383,7 +495,24 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("release_native_owner_batch", "RuntimeOwnerBatch", "cells.release("),
     },
     "crates/elephc-magician/src/runtime_hooks/object_owners.rs": {
-        "required": ("StagedRuntimeOwners", "release_owner_batch("),
+        "required": (
+            "StagedRuntimeOwners",
+            "object_owners::replace(identity, retained)",
+            "values.release_owner_batch(retained)",
+        ),
+        "forbidden": (
+            "retained.take_all().transfer()",
+            "fn owned_children(",
+        ),
+    },
+    "crates/elephc-memoir/src/object_owners.rs": {
+        "required": (
+            "Vec<RuntimeAddressOwner>",
+            "retained: RuntimeOwnerBatch",
+            "Result<Option<RuntimeOwnerBatch>, RuntimeOwnerBatch>",
+            "Option<RuntimeCellHandle>",
+        ),
+        "forbidden": ("HashMap<u64, Vec<usize>>",),
     },
     "crates/elephc-magician/src/runtime_hooks/mod.rs": {
         "required": ("RuntimeOwnerSlot", "with_runtime_owners(&arg_array"),
@@ -402,7 +531,13 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("Vec<(RuntimeCellHandle, bool)>",),
     },
     "crates/elephc-magician/src/interpreter/bytecode/vm.rs": {
-        "required": ("impl RuntimeOwners for Vm", "with_mutable_runtime_owners"),
+        "required": (
+            "stack: RuntimeOwnerStack",
+            "RuntimeOwnerStack::empty()",
+            "impl RuntimeOwners for Vm",
+            "with_mutable_runtime_owners",
+        ),
+        "forbidden": ("stack: Vec<RuntimeCellHandle>",),
     },
     "crates/elephc-magician/src/interpreter/control.rs": {
         "required": (
@@ -411,7 +546,12 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "crates/elephc-magician/src/context/reference_metadata.rs": {
-        "required": ("impl RuntimeOwners for EvalReferenceTarget",),
+        "required": (
+            "impl RuntimeOwners for EvalReferenceTarget",
+            "surplus: RuntimeOwnerBatch",
+            "surplus: RuntimeOwnerList::new(surplus)",
+        ),
+        "forbidden": ("surplus: Vec<RuntimeCellHandle>",),
     },
     "crates/elephc-magician/src/interpreter/return_values.rs": {
         "required": ("RuntimeOwnerReplacement", "owner.finish("),
@@ -509,7 +649,17 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("with_collection_cells", "RuntimeOwnerSlot"),
     },
     "crates/elephc-magician/src/interpreter/operands.rs": {
-        "required": ("StagedRuntimeOwners", "RuntimeOwnerSlot", "owners.finish("),
+        "required": (
+            "StagedRuntimeOwners",
+            "RuntimeOwnerSlot",
+            "owners.finish(",
+            "finish_eval_owner_batch(",
+            "ReleaseOrder::Reverse",
+        ),
+        "forbidden": (
+            "receiver_owners.into_iter().map(RuntimeOwnerSlot::new)",
+            "receiver_owners.iter().map(RuntimeOwnerSlot::take)",
+        ),
     },
     "crates/elephc-magician/src/interpreter/builtins/core/native_debug.rs": {
         "required": ("StagedRuntimeOwners", "with_runtime_owners(&owners"),
@@ -585,7 +735,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("values::object_storage::emit_load_trailing_word(",),
     },
     "src/codegen/lower_inst/arrays.rs": {
-        "required": ("hash_layout::emit_value_address_from_entry(",),
+        "required": (
+            "hash_layout::emit_value_address_from_entry(",
+            "layout::emit_load_mixed_tag(",
+            "layout::emit_load_mixed_low(",
+        ),
         "forbidden": ("add x0, x4, #24", "lea rdi, [r8 + 24]"),
     },
     "src/codegen/lower_inst/runtime_calls.rs": {
@@ -655,6 +809,33 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": (
             'instruction("ldr x10, [x10]")',
             'instruction("mov rax, QWORD PTR [rdi]")',
+        ),
+    },
+    "src/codegen_support/runtime/arrays/array_strict_eq.rs": {
+        "required": (
+            "layout::emit_store_mixed_triple(",
+            "layout::emit_temporary_mixed_cell_address(",
+        ),
+        "forbidden": (
+            'instruction("stp x3, x4, [sp, #0]")',
+            'instruction("stp x3, x4, [sp, #32]")',
+        ),
+    },
+    "src/codegen_support/runtime/objects/mixed_array_fetch_for_write.rs": {
+        "required": (
+            "layout::emit_load_mixed_tag(",
+            "layout::emit_load_mixed_low(",
+            "packed_slots::emit_load_length(",
+        ),
+        "forbidden": (
+            'instruction("ldr x11, [x0]")',
+            'instruction("mov r11, QWORD PTR [rax]")',
+        ),
+    },
+    "src/codegen_support/runtime/zval/zval_pack.rs": {
+        "required": (
+            "layout::emit_load_mixed_pair(",
+            "layout::emit_load_mixed_tag(",
         ),
     },
     "src/codegen_support/runtime/strings/mbstring/snapshot.rs": {
@@ -828,10 +1009,30 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("emit_load_method_name_field(", "emit_load_static_method_name_field("),
     },
     "src/codegen/lower_inst/builtins/output_buffering.rs": {
-        "required": ("DescriptorField::Name", "DescriptorField::NameLength"),
+        "required": (
+            "DescriptorField::Name",
+            "DescriptorField::NameLength",
+            "callable_layout::emit_load_kind(",
+        ),
     },
     "src/codegen/eval_method_helpers.rs": {
         "required": ("throwable_storage::emit_load_message_pair(", "throwable_storage::emit_load_code("),
+    },
+    "src/codegen/lower_inst/core_closures.rs": {
+        "required": (
+            "callables::layout::runtime_descriptor_bytes(",
+            "callables::layout::emit_load_runtime_capture_word(",
+        ),
+        "forbidden": ("CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET",),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/registry/callable/ownership.rs": {
+        "required": ("receiver_owner: RuntimeOwnerSlot",),
+        "forbidden": (
+            "callable: EvaluatedCallable,\n    receiver_owner: Option<RuntimeCellHandle>",
+        ),
+    },
+    "crates/elephc-magician/src/interpreter/bytecode/vm/activation.rs": {
+        "required": ("args.take_at(index)",),
     },
     "src/codegen_support/runtime/arrays/usort_str.rs": {
         "required": (
@@ -1122,6 +1323,20 @@ def audit_migrated_source_contract(
                 location,
                 f"migrated consumer must not own physical memory policy {forbidden}",
             ))
+    for required in contract.get("required_regex", ()):
+        if re.search(required, source) is None:
+            findings.append(Finding(
+                "memoir-delegation",
+                location,
+                f"migrated consumer must match Memoir delegation pattern {required}",
+            ))
+    for forbidden in contract.get("forbidden_regex", ()):
+        if re.search(forbidden, source) is not None:
+            findings.append(Finding(
+                "consumer-policy",
+                location,
+                f"migrated consumer must not match local memory policy {forbidden}",
+            ))
     return findings
 
 
@@ -1138,6 +1353,19 @@ def audit_centralized_memory_access(location: str, source: str) -> list[Finding]
                     f"{location}:{line_number}",
                     f"runtime storage {symbol} must be addressed through Memoir",
                 ))
+    return findings
+
+
+def audit_canonical_value_tags(location: str, source: str) -> list[Finding]:
+    """Reject new numeric tag identities outside Memoir's named constants."""
+    findings = []
+    for match in re.finditer(r"\bValueTag::new\s*\(\s*\d+\s*\)", source):
+        line = source.count("\n", 0, match.start()) + 1
+        findings.append(Finding(
+            "value-tag",
+            f"{location}:{line}",
+            "numeric value tags must use a named elephc_memoir::ValueTag constant",
+        ))
     return findings
 
 
@@ -1227,6 +1455,7 @@ def main() -> int:
                 source = path.read_text()
                 findings.extend(audit_centralized_memory_access(location, source))
                 findings.extend(audit_class_name_table_access(location, source))
+                findings.extend(audit_canonical_value_tags(location, source))
         for archive in args.magician_archive:
             findings.extend(audit_magician_archive(archive))
     except subprocess.CalledProcessError as error:

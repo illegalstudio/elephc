@@ -112,14 +112,7 @@ fn emit_non_countable_object_type_error(
     // to come from the object itself.
     ctx.load_value_to_result(value)?;
     let receiver_reg = abi::int_result_reg(ctx.emitter);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("ldr x0, [x0, #8]");                        // unbox the object payload from the Mixed cell
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov rax, QWORD PTR [rax + 8]");            // unbox the object payload from the Mixed cell
-        }
-    }
+    elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, receiver_reg, receiver_reg);
     runtime_class_messages::emit_runtime_class_name_to_string_result(ctx, receiver_reg, "object");
     runtime_class_messages::emit_concat_static_prefix(ctx, COUNT_TYPE_ERROR_PREFIX);
     runtime_class_messages::emit_concat_static_suffix(ctx, " given");

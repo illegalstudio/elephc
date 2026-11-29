@@ -11,12 +11,10 @@
 use crate::layout::{CALLABLE_HEAP_KIND, x86_64_heap_kind_word};
 use crate::{abi, Arch, Emitter};
 
-pub use super::layout::HEADER_BYTES;
-
-/// Width of one runtime capture pair in the native descriptor.
-pub const CAPTURE_BYTES: usize = 16;
-/// Shift from runtime capture index to its byte displacement.
-pub const CAPTURE_SHIFT: u32 = CAPTURE_BYTES.trailing_zeros();
+pub use super::layout::{
+    HEADER_BYTES, RUNTIME_CAPTURE_BYTES as CAPTURE_BYTES,
+    RUNTIME_CAPTURE_SHIFT as CAPTURE_SHIFT,
+};
 
 /// Payload offset inside one stack-staged Mixed value.
 pub const MIXED_VALUE_PAYLOAD_OFFSET: usize = 16;
@@ -31,7 +29,7 @@ pub const STRING_SELECTOR_BYTES: usize = 32;
 
 /// Returns the offset of a selected capture pair.
 pub const fn capture_offset(index: usize) -> usize {
-    HEADER_BYTES + index * CAPTURE_BYTES
+    super::layout::runtime_capture_word_offset(index, 0)
 }
 
 /// Selects whether the caller needs a distinct PHP object identity for the descriptor.

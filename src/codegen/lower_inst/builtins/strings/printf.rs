@@ -99,9 +99,9 @@ fn lower_mixed_sprintf_int(
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x10, x0");                             // keep the boxed cell across the fast tag read
             ctx.emitter.instruction(&format!("cbz x10, {slow}"));               // a null cell takes the runtime coercion path
-            ctx.emitter.instruction("ldr x9, [x10]");                           // read the cell's runtime tag
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x10");
             ctx.emitter.instruction(&format!("cbnz x9, {slow}"));               // only a direct integer cell uses itoa
-            ctx.emitter.instruction("ldr x0, [x10, #8]");                       // load the integer payload
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x0", "x10");
             abi::emit_call_label(ctx.emitter, "__rt_itoa");                    // format the integer directly
             abi::emit_jump(ctx.emitter, &done);                                // join the general formatter result
         }
@@ -109,10 +109,10 @@ fn lower_mixed_sprintf_int(
             ctx.emitter.instruction("mov r10, rax");                            // keep the boxed cell across the fast tag read
             ctx.emitter.instruction(&format!("test r10, r10"));                 // is the boxed cell pointer null?
             ctx.emitter.instruction(&format!("jz {slow}"));                     // a null cell takes the runtime coercion path
-            ctx.emitter.instruction("mov r11, QWORD PTR [r10]");                // read the cell's runtime tag
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r11", "r10");
             ctx.emitter.instruction(&format!("test r11, r11"));                 // is this a direct integer cell?
             ctx.emitter.instruction(&format!("jnz {slow}"));                    // every other tag uses the runtime formatter
-            ctx.emitter.instruction("mov rax, QWORD PTR [r10 + 8]");            // load the integer payload
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rax", "r10");
             abi::emit_call_label(ctx.emitter, "__rt_itoa");                    // format the integer directly
             abi::emit_jump(ctx.emitter, &done);                                // join the general formatter result
         }

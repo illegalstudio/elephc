@@ -53,12 +53,12 @@ use elephc_memoir::values::iterator_storage::{self, ITER_SOURCE_OFFSET_DELTA, IT
 /// The runtime value tag `__rt_warn_foreach_non_iterable` reads as "null".
 ///
 /// Matches `crate::codegen_support::value_boxing::runtime_value_tag(&PhpType::Void)`.
-const NULL_VALUE_TAG: i64 = 8;
+const NULL_VALUE_TAG: i64 = elephc_memoir::ValueTag::NULL.raw() as i64;
 
 /// The runtime value tag for a boolean, whose warning text depends on the payload.
 ///
 /// Matches `crate::codegen_support::value_boxing::runtime_value_tag(&PhpType::Bool)`.
-const BOOL_VALUE_TAG: u8 = 3;
+const BOOL_VALUE_TAG: u8 = elephc_memoir::ValueTag::BOOL.raw();
 
 enum IteratorSourceKind {
     Indexed { elem: PhpType },
@@ -841,10 +841,10 @@ fn emit_reload_live_iter_source(
     abi::load_at_offset_scratch(ctx.emitter, dest, offset - ITER_SOURCE_OFFSET_DELTA, scratch);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("ldr x9, [x9, #8]");                        // an aliased Mixed local holds the container one box deeper
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x9", "x9");
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov r11, QWORD PTR [r11 + 8]");            // an aliased Mixed local holds the container one box deeper
+            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "r11", "r11");
         }
     }
     abi::store_at_offset_scratch(ctx.emitter, dest, offset - ITER_SOURCE_OFFSET_DELTA, scratch);
@@ -1192,14 +1192,24 @@ fn convert_mixed_indexed_source_for_ref(
             ctx.emitter.instruction("mov x0, x1");                              // pass the unboxed indexed payload to hash promotion
             convert_loaded_indexed_source_to_hash(ctx);
             ctx.emitter.instruction("ldr x9, [sp]");                            // reload the preserved boxed Mixed source cell
-            elephc_memoir::layout::emit_publish_mixed_pointer(ctx.emitter, "x9", 5, "x0");
+            elephc_memoir::layout::emit_publish_mixed_pointer(
+                ctx.emitter,
+                "x9",
+                elephc_memoir::ValueTag::ASSOC_ARRAY,
+                "x0",
+            );
             abi::store_at_offset(ctx.emitter, "x0", offset - ITER_SOURCE_OFFSET_DELTA);
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rax, rdi");                            // pass the unboxed indexed payload to hash promotion
             convert_loaded_indexed_source_to_hash(ctx);
             ctx.emitter.instruction("mov r10, QWORD PTR [rsp]");                // reload the preserved boxed Mixed source cell
-            elephc_memoir::layout::emit_publish_mixed_pointer(ctx.emitter, "r10", 5, "rax");
+            elephc_memoir::layout::emit_publish_mixed_pointer(
+                ctx.emitter,
+                "r10",
+                elephc_memoir::ValueTag::ASSOC_ARRAY,
+                "rax",
+            );
             abi::store_at_offset(ctx.emitter, "rax", offset - ITER_SOURCE_OFFSET_DELTA);
         }
     }
@@ -2401,7 +2411,7 @@ fn box_tagged_hash_payload_as_mixed_aarch64(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.label(&reuse_box);
     ctx.emitter.instruction("ldr x0, [sp], #16");                               // restore the existing Mixed box before retaining it
     ctx.emitter.instruction(&format!("cbz x0, {ordinary_box}"));                // null Mixed slots have no marker tag to inspect
-    ctx.emitter.instruction("ldr x9, [x0]");                                    // inspect whether the Mixed box aliases caller reference storage
+    elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x0");
     ctx.emitter.instruction(&format!("cmp x9, #{INVOKER_ARG_REF_CELL_TAG}"));   // descriptor markers must yield their referenced value
     ctx.emitter.instruction(&format!("b.eq {ref_cell}"));                       // box the current caller value instead of returning the marker
     ctx.emitter.label(&ordinary_box);
@@ -2443,7 +2453,8 @@ fn box_tagged_hash_payload_as_mixed_x86_64(ctx: &mut FunctionContext<'_>) {
     abi::emit_pop_reg(ctx.emitter, "rax");
     ctx.emitter.instruction("test rax, rax");                                   // null Mixed slots have no marker tag to inspect
     ctx.emitter.instruction(&format!("jz {ordinary_box}"));                     // retain the null handle through the common helper path
-    ctx.emitter.instruction(&format!("cmp QWORD PTR [rax], {INVOKER_ARG_REF_CELL_TAG}")); // descriptor marker tag aliases caller reference storage
+    elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r11", "rax");
+    ctx.emitter.instruction(&format!("cmp r11, {INVOKER_ARG_REF_CELL_TAG}"));   // descriptor marker tag aliases caller reference storage
     ctx.emitter.instruction(&format!("je {ref_cell}"));                         // box the current caller value instead of returning the marker
     ctx.emitter.label(&ordinary_box);
     abi::emit_call_label(ctx.emitter, "__rt_incref");
@@ -2490,7 +2501,7 @@ fn load_current_dynamic_indexed_value_as_mixed_aarch64(
     ctx.emitter.label(&reuse_box);
     ctx.emitter.instruction("mov x0, x3");                                      // pass the existing Mixed box to the retain helper
     ctx.emitter.instruction(&format!("cbz x0, {done}"));                        // null Mixed slots have no marker tag to inspect or retain
-    ctx.emitter.instruction("ldr x9, [x0]");                                    // inspect whether the Mixed box aliases caller reference storage
+    elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x0");
     ctx.emitter.instruction(&format!("cmp x9, #{INVOKER_ARG_REF_CELL_TAG}"));   // descriptor markers must yield their referenced value
     ctx.emitter.instruction(&format!("b.eq {ref_cell}"));                       // box the current caller value instead of returning the marker
     abi::emit_call_label(ctx.emitter, "__rt_incref");
@@ -2537,7 +2548,8 @@ fn load_current_dynamic_indexed_value_as_mixed_x86_64(
     ctx.emitter.instruction("mov rax, rcx");                                    // pass the existing Mixed box to the retain helper
     ctx.emitter.instruction("test rax, rax");                                   // null Mixed slots have no marker tag to inspect or retain
     ctx.emitter.instruction(&format!("jz {done}"));                             // preserve the null handle without touching missing metadata
-    ctx.emitter.instruction(&format!("cmp QWORD PTR [rax], {INVOKER_ARG_REF_CELL_TAG}")); // descriptor marker tag aliases caller reference storage
+    elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r11", "rax");
+    ctx.emitter.instruction(&format!("cmp r11, {INVOKER_ARG_REF_CELL_TAG}"));   // descriptor marker tag aliases caller reference storage
     ctx.emitter.instruction(&format!("je {ref_cell}"));                         // box the current caller value instead of returning the marker
     abi::emit_call_label(ctx.emitter, "__rt_incref");
     ctx.emitter.instruction(&format!("jmp {done}"));                            // skip marker dereferencing for ordinary Mixed boxes
@@ -2567,17 +2579,13 @@ fn load_current_array_value_aarch64(
         | PhpType::Mixed
         | PhpType::Pointer(_)
         | PhpType::Buffer(_) => {
-            ctx.emitter.instruction(                                            // skip the indexed-array header to reach element payloads
-                &format!("add {}, {}, #24", array_reg, array_reg)
-            );
+            packed_slots::emit_packed_payload_aarch64(ctx.emitter, array_reg, array_reg);
             ctx.emitter.instruction(                                            // load the selected pointer-sized indexed-array element
                 &format!("ldr {}, [{}, {}, lsl #3]", result_reg, array_reg, index_reg)
             );
         }
         PhpType::Float => {
-            ctx.emitter.instruction(                                            // skip the indexed-array header to reach float payloads
-                &format!("add {}, {}, #24", array_reg, array_reg)
-            );
+            packed_slots::emit_packed_payload_aarch64(ctx.emitter, array_reg, array_reg);
             ctx.emitter.instruction(                                            // load the selected indexed-array float element
                 &format!("ldr d0, [{}, {}, lsl #3]", array_reg, index_reg)
             );
@@ -2590,16 +2598,12 @@ fn load_current_array_value_aarch64(
             ctx.emitter.instruction(                                            // move to the selected string slot within the indexed array
                 &format!("add {}, {}, {}", array_reg, array_reg, index_reg)
             );
-            ctx.emitter.instruction(                                            // skip the indexed-array header before loading the string slot
-                &format!("add {}, {}, #24", array_reg, array_reg)
-            );
+            packed_slots::emit_packed_payload_aarch64(ctx.emitter, array_reg, array_reg);
             abi::emit_load_from_address(ctx.emitter, ptr_reg, array_reg, 0);
             abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 8);
         }
         other if other.is_refcounted() => {
-            ctx.emitter.instruction(                                            // skip the indexed-array header to reach refcounted payloads
-                &format!("add {}, {}, #24", array_reg, array_reg)
-            );
+            packed_slots::emit_packed_payload_aarch64(ctx.emitter, array_reg, array_reg);
             ctx.emitter.instruction(                                            // load the selected refcounted indexed-array element
                 &format!("ldr {}, [{}, {}, lsl #3]", result_reg, array_reg, index_reg)
             );

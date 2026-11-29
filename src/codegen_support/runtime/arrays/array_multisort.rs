@@ -29,8 +29,8 @@ pub fn emit_array_multisort(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: array_multisort ---");
     emitter.label_global("__rt_array_multisort");
-    emitter.instruction("ldr x9, [x0]");                                        // x9 = arr1 length (used for both arrays)
-    emitter.instruction("ldr x8, [x1]");                                        // x8 = arr2 length for the consistency check
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x0");
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x8", "x1");
     emitter.instruction("cmp x9, x8");                                          // PHP requires every sorted array to have equal length
     emitter.instruction("b.ne __rt_array_multisort_mismatch");                  // reject before moving either array
     elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
@@ -86,7 +86,7 @@ fn emit_array_multisort_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: array_multisort ---");
     emitter.label_global("__rt_array_multisort");
-    emitter.instruction("mov r9, QWORD PTR [rdi]");                             // r9 = arr1 length (used for both arrays)
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r9", "rdi");
     elephc_memoir::values::packed_slots::emit_compare_index_to_length(emitter, "r9", "rsi"); // PHP requires every sorted array to have equal length
     emitter.instruction("jne __rt_array_multisort_mismatch");                   // reject before moving either array
     elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(emitter, "r10", "rdi");

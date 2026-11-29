@@ -824,10 +824,10 @@ fn emit_refined_untyped_tag_guard(
     let tag_reg = abi::secondary_scratch_reg(ctx.emitter);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("ldr {}, [{}, #0]", tag_reg, box_reg)); // boxed value runtime tag
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, tag_reg, box_reg);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("mov {}, QWORD PTR [{}]", tag_reg, box_reg)); // boxed value runtime tag
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, tag_reg, box_reg);
         }
     }
     // An object slot's reads use the refined class's property layout, so tag 6 alone is not

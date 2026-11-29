@@ -29,8 +29,8 @@ pub(crate) fn emit(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_mixed_deref");
     if arm {
         emitter.instruction("cbz x0, __rt_eval_next_index_invalid");            // reject malformed absent boxed cells
-        emitter.instruction("ldr x9, [x0]");                                    // inspect the referenced PHP value
-        emitter.instruction("ldr x0, [x0, #8]");                                // borrow its array storage
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+        elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
         emitter.instruction("cmp x9, #4");                                      // indexed arrays use their dense logical length
         emitter.instruction("b.eq __rt_eval_next_index_dense");                 // share the checked output publication
         emitter.instruction("cmp x9, #5");                                      // hashes own persistent automatic-key history
@@ -39,8 +39,8 @@ pub(crate) fn emit(emitter: &mut Emitter) {
     } else {
         emitter.instruction("test rax, rax");                                   // reject malformed absent boxed cells
         emitter.instruction("jz __rt_eval_next_index_invalid");                 // avoid dereferencing a missing receiver
-        emitter.instruction("mov r10, QWORD PTR [rax]");                        // inspect the referenced PHP value
-        emitter.instruction("mov rax, QWORD PTR [rax + 8]");                    // borrow its array storage
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rax");
+        elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "rax");
         emitter.instruction("cmp r10, 4");                                      // indexed arrays use their dense logical length
         emitter.instruction("je __rt_eval_next_index_dense");                   // share checked output publication
         emitter.instruction("cmp r10, 5");                                      // hashes own persistent automatic-key history

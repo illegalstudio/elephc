@@ -43,7 +43,7 @@ pub fn emit_zval_pack_array_packed(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #80]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #80");                                    // establish the new frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the elephc array pointer
-    emitter.instruction("ldr x1, [x0]");                                        // load the element count
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x1", "x0");
     emitter.instruction("str x1, [sp, #8]");                                    // save the length
     elephc_memoir::values::array_header::emit_load_element_stride(emitter, "x0", "x1");
     emitter.instruction("str x1, [sp, #16]");                                   // save the elem_size
@@ -51,7 +51,7 @@ pub fn emit_zval_pack_array_packed(emitter: &mut Emitter) {
         emitter, "x0", "x1",
     );
     emitter.instruction("str x1, [sp, #24]");                                   // save the value_type
-    emitter.instruction("add x1, x0, #24");                                     // elements start right after the 24-byte header
+    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x1", "x0");
     emitter.instruction("str x1, [sp, #56]");                                   // save the elements base
 
     emit_array_backing(emitter, ArrayStorage::Packed);
@@ -187,7 +187,7 @@ fn emit_zval_pack_array_packed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base
     emitter.instruction("sub rsp, 96");                                         // reserve header/loop slots
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the elephc array pointer
-    emitter.instruction("mov rcx, QWORD PTR [rax]");                            // load the element count
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "rcx", "rax");
     emitter.instruction("mov QWORD PTR [rbp - 16], rcx");                       // save the length
     elephc_memoir::values::array_header::emit_load_element_stride(emitter, "rax", "rcx");
     emitter.instruction("mov QWORD PTR [rbp - 24], rcx");                       // save the elem_size
@@ -195,7 +195,7 @@ fn emit_zval_pack_array_packed_linux_x86_64(emitter: &mut Emitter) {
         emitter, "rax", "rcx",
     );
     emitter.instruction("mov QWORD PTR [rbp - 32], rcx");                       // save the value_type
-    emitter.instruction("lea rcx, [rax + 24]");                                 // elements start right after the 24-byte header
+    elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(emitter, "rcx", "rax");
     emitter.instruction("mov QWORD PTR [rbp - 48], rcx");                       // save the elements base
 
     emit_array_backing(emitter, ArrayStorage::Packed);

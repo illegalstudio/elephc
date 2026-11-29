@@ -167,12 +167,13 @@ pub(super) fn emit_string_case_table_lookup(
 fn emit_runtime_origin_copy_unless_marked(ctx: &mut FunctionContext<'_>, origin: u64, done_label: &str) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("ldr x9, [x0]");                            // load the selected descriptor kind word
+            callable_layout::emit_load_kind(ctx.emitter, "x9", "x0");
             ctx.emitter.instruction(&format!("tst x9, #{}", origin));           // is it a static variant that records the origin?
             ctx.emitter.instruction(&format!("b.ne {}", done_label));           // a marked variant needs no runtime copy
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("test QWORD PTR [rax], {}", origin)); // is it a static variant that records the origin?
+            callable_layout::emit_load_kind(ctx.emitter, "r10", "rax");
+            ctx.emitter.instruction(&format!("test r10, {}", origin));          // is it a static variant that records the origin?
             ctx.emitter.instruction(&format!("jnz {}", done_label));            // a marked variant needs no runtime copy
         }
     }
@@ -406,7 +407,7 @@ fn emit_instance_target_table_scan(
     abi::emit_push_reg(ctx.emitter, result_reg);
     elephc_memoir::callables::storage::emit_allocate_descriptor(
         ctx.emitter,
-        callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + 16,
+        callable_layout::runtime_descriptor_bytes(1),
         descriptor_reg,
         if closure {
             elephc_memoir::callables::storage::ObjectHandle::Public

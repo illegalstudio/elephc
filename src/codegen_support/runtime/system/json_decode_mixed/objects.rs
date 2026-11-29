@@ -210,8 +210,7 @@ pub(super) fn emit_aarch64(emitter: &mut Emitter) {
     //                  x4=value_hi, x5=value_tag → returns x0=updated hash
     emitter.instruction("str x0, [sp, #48]");                                   // park value Mixed* while the key may be normalized
     emitter.instruction("ldr x10, [sp, #40]");                                  // key Mixed*
-    emitter.instruction("ldr x1, [x10, #8]");                                   // key_lo = ptr (offset 8 in Mixed cell)
-    emitter.instruction("ldr x2, [x10, #16]");                                  // key_hi = len (offset 16)
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "x1", "x2", "x10");
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_json_decode_assoc");
     emitter.instruction("ldr x9, [x9]");                                        // load the assoc flag to choose array-key versus property-name semantics
     emitter.instruction("cbz x9, __rt_json_decode_object_real_key_ready");      // stdClass mode keeps numeric-looking property names as strings
@@ -220,7 +219,11 @@ pub(super) fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #24]");                                   // hash ptr
     emitter.instruction("ldr x3, [sp, #48]");                                   // value_lo = Mixed*
     emitter.instruction("mov x4, #0");                                          // value_hi
-    emitter.instruction("mov x5, #7");                                          // value_tag = boxed mixed
+    elephc_memoir::emit_load_value_tag(
+        emitter,
+        "x5",
+        elephc_memoir::ValueTag::MIXED,
+    );
     emitter.instruction("bl __rt_hash_set");                                    // call the hash set helper
     emitter.instruction("str x0, [sp, #24]");                                   // updated hash ptr
     // -- the hash adopts the value and persists its key, so retire the key box --

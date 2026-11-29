@@ -32,7 +32,10 @@
 
 use elephc_memoir::{
     buffers::output::{self, ControlField, SlotField},
-    callables::argument_storage,
+    callables::{
+        argument_storage,
+        layout::{self as callable_layout, DescriptorField},
+    },
 };
 use crate::codegen_support::abi;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
@@ -306,7 +309,7 @@ pub fn emit_ob_invoke_descriptor(emitter: &mut Emitter) {
     crate::codegen_support::runtime::exceptions::guards::guard(emitter, 48, 80);
     // -- call the descriptor's uniform invoker --
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the callable descriptor pointer
-    emitter.instruction("ldr x10, [x9, #56]");                                  // load the uniform invoker from the descriptor
+    callable_layout::emit_load_descriptor_field(emitter, "x10", "x9", DescriptorField::Invoker);
     emitter.instruction("cbz x10, __rt_ob_invoke_desc_missing");                // no invoker recorded — pass the raw bytes through
     emitter.instruction("mov x0, x9");                                          // invoker arg0 = the callable descriptor
     emitter.instruction("ldr x1, [sp, #32]");                                   // invoker arg1 = the boxed argument container
@@ -382,7 +385,7 @@ fn emit_ob_invoke_descriptor_x86_64(emitter: &mut Emitter) {
     crate::codegen_support::runtime::exceptions::guards::guard(emitter, 48, 80);
     // -- call the descriptor's uniform invoker --
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the callable descriptor pointer
-    emitter.instruction("mov r11, QWORD PTR [r10 + 56]");                       // load the uniform invoker from the descriptor
+    callable_layout::emit_load_descriptor_field(emitter, "r11", "r10", DescriptorField::Invoker);
     emitter.instruction("test r11, r11");                                       // does the descriptor carry an invoker?
     emitter.instruction("jz __rt_ob_invoke_desc_missing_x86");                  // no invoker recorded — pass the raw bytes through
     emitter.instruction("mov rdi, r10");                                        // invoker arg0 = the callable descriptor

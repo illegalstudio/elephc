@@ -61,7 +61,7 @@ fn with_array_call_argument_result<R, V: RuntimeValueOps>(
             "Cannot use positional argument after named argument",
         )
     });
-    let owners = own_unpacked_call_argument_owners(&mut arguments, owners.take_all().transfer());
+    let owners = own_unpacked_call_argument_owners(&mut arguments, owners.take_all());
     with_runtime_owners(&(&owners, &preserved), || {
         let result = prepared.and_then(|()| {
             let arguments = arguments

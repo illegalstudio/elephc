@@ -26,7 +26,7 @@ use super::*;
 /// Runtime tag marking a hash entry whose `value_lo` is a managed reference cell.
 
 /// Runtime tag of an associative array payload inside a boxed Mixed cell.
-const ASSOC_ARRAY_TAG: i64 = 5;
+const ASSOC_ARRAY_TAG: i64 = elephc_memoir::ValueTag::ASSOC_ARRAY.raw() as i64;
 
 /// Emits `__elephc_eval_array_entry_is_shared_reference_v1` for the active target.
 ///

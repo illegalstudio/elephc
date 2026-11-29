@@ -36,23 +36,6 @@ impl fmt::Display for HeapKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(&self.0, f) }
 }
 
-/// A boxed/container runtime value tag selected by compiler semantics.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct ValueTag(u8);
-
-impl ValueTag {
-    /// Wraps a compiler-selected ABI tag without importing PHP type definitions.
-    pub const fn new(tag: u8) -> Self { Self(tag) }
-    /// Returns the runtime ABI tag for an authoritative target encoding.
-    pub const fn raw(self) -> u8 { self.0 }
-}
-
-impl fmt::Display for ValueTag {
-    /// Keeps emitted decimal tag operands identical to the existing assembly.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(&self.0, f) }
-}
-
 /// An aligned byte offset of pointer-sized storage inside an ownership record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]

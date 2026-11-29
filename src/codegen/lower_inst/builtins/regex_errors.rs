@@ -27,7 +27,7 @@ use super::super::super::context::FunctionContext;
 
 const ERROR_SYMBOL: &str = "_preg_last_error";
 const EXEC_ERROR_SYMBOL: &str = "_preg_exec_error";
-const NULL_TAG: i64 = 8;
+const NULL_TAG: i64 = elephc_memoir::ValueTag::NULL.raw() as i64;
 
 /// Lowers `preg_last_error()` to a load of the runtime error slot.
 pub(crate) fn lower_preg_last_error(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {

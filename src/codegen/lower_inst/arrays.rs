@@ -475,7 +475,7 @@ pub(super) fn lower_array_sum_int_cached(
             ctx.emitter.label(&general);
             super::core_builtins::prepare_deferred_call_site(ctx, inst)?;
             ctx.load_value_to_reg(array, "x0")?;
-            ctx.emitter.instruction("ldr x2, [x0]");                            // pass the packed element count as the exclusive end
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x2", "x0");
             ctx.emitter.instruction("mov x1, xzr");                             // the whole array is summed from index zero
             abi::emit_call_label(ctx.emitter, "__rt_array_sum_int_value");
             ctx.emitter.label(&done);
@@ -491,7 +491,7 @@ pub(super) fn lower_array_sum_int_cached(
             ctx.emitter.label(&general);
             super::core_builtins::prepare_deferred_call_site(ctx, inst)?;
             ctx.load_value_to_reg(array, "rdi")?;
-            ctx.emitter.instruction("mov rdx, QWORD PTR [rdi]");                // pass the packed element count as the exclusive end
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "rdx", "rdi");
             ctx.emitter.instruction("xor esi, esi");                            // the whole array is summed from index zero
             abi::emit_call_label(ctx.emitter, "__rt_array_sum_int_value");
             ctx.emitter.label(&done);
@@ -513,12 +513,12 @@ pub(super) fn lower_array_sum_int_value(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.load_value_to_reg(array, "x0")?;
-            ctx.emitter.instruction("ldr x2, [x0]");                            // pass the packed element count as the exclusive end
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x2", "x0");
             ctx.emitter.instruction("mov x1, xzr");                             // the whole array is summed from index zero
         }
         Arch::X86_64 => {
             ctx.load_value_to_reg(array, "rdi")?;
-            ctx.emitter.instruction("mov rdx, QWORD PTR [rdi]");                // pass the packed element count as the exclusive end
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "rdx", "rdi");
             ctx.emitter.instruction("xor esi, esi");                            // the whole array is summed from index zero
         }
     }
@@ -917,7 +917,7 @@ fn separate_shared_mixed_array_receiver(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cbz x0, {skip}"));                // a null cell holds no array to separate
-            ctx.emitter.instruction("ldr x10, [x0]");                           // read the cell tag before touching allocation metadata
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x10", "x0");
             ctx.emitter.instruction("sub x10, x10, #4");                        // array and hash tags become zero and one
             ctx.emitter.instruction("cmp x10, #1");                             // only the two PHP array layouts are separated
             ctx.emitter.instruction(&format!("b.hi {skip}"));                   // scalar, object and resource cells keep the in-place path
@@ -925,7 +925,7 @@ fn separate_shared_mixed_array_receiver(
         Arch::X86_64 => {
             ctx.emitter.instruction("test rax, rax");                           // a null cell holds no array to separate
             ctx.emitter.instruction(&format!("jz {skip}"));                     // leave the non-array answer to the arch lowering
-            ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                // read the cell tag before touching allocation metadata
+            elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r10", "rax");
             ctx.emitter.instruction("sub r10, 4");                              // array and hash tags become zero and one
             ctx.emitter.instruction("cmp r10, 1");                              // only the two PHP array layouts are separated
             ctx.emitter.instruction(&format!("ja {skip}"));                     // scalar, object and resource cells keep the in-place path
@@ -962,7 +962,12 @@ fn promote_indexed_payload_into_mixed_cell(ctx: &mut FunctionContext<'_>) {
             abi::emit_call_label(ctx.emitter, "__rt_array_to_hash");
             abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
             ctx.emitter.instruction("ldr x9, [sp, #16]");                       // reload the owning Mixed cell
-            elephc_memoir::layout::emit_publish_mixed_pointer(ctx.emitter, "x9", 5, "x0");
+            elephc_memoir::layout::emit_publish_mixed_pointer(
+                ctx.emitter,
+                "x9",
+                elephc_memoir::ValueTag::ASSOC_ARRAY,
+                "x0",
+            );
             abi::emit_push_reg(ctx.emitter, "x0");
             ctx.emitter.instruction("ldr x0, [sp, #16]");                       // the indexed owner the published hash replaced
             abi::emit_call_label(ctx.emitter, "__rt_decref_array");
@@ -984,7 +989,12 @@ fn promote_indexed_payload_into_mixed_cell(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("mov rdi, rax");                            // widen the promoted hash entries to boxed Mixed
             abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
             ctx.emitter.instruction("mov r10, QWORD PTR [rsp + 16]");           // reload the owning Mixed cell
-            elephc_memoir::layout::emit_publish_mixed_pointer(ctx.emitter, "r10", 5, "rax");
+            elephc_memoir::layout::emit_publish_mixed_pointer(
+                ctx.emitter,
+                "r10",
+                elephc_memoir::ValueTag::ASSOC_ARRAY,
+                "rax",
+            );
             abi::emit_push_reg(ctx.emitter, "rax");
             ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 16]");           // the indexed owner the published hash replaced
             abi::emit_call_label(ctx.emitter, "__rt_decref_array");
@@ -1033,7 +1043,12 @@ fn lower_load_mixed_array_elem_ref_cell_aarch64(
 
     ctx.emitter.label(&fetch_label);
     ctx.emitter.instruction("ldr x9, [sp]");                                    // reload the owning Mixed box after container conversion
-    elephc_memoir::layout::emit_publish_mixed_pointer(ctx.emitter, "x9", 5, "x0");
+    elephc_memoir::layout::emit_publish_mixed_pointer(
+        ctx.emitter,
+        "x9",
+        elephc_memoir::ValueTag::ASSOC_ARRAY,
+        "x0",
+    );
     abi::emit_push_reg(ctx.emitter, "x0");
     super::hashes::materialize_hash_key_aarch64(ctx, index)?;
     abi::emit_pop_reg(ctx.emitter, "x0");
@@ -1047,7 +1062,7 @@ fn lower_load_mixed_array_elem_ref_cell_aarch64(
     ctx.emitter.label(&missing_label);
     if create_missing {
         ctx.emitter.instruction("ldr x9, [sp]");                                // reload the owning Mixed box before inserting the missing key
-        ctx.emitter.instruction("ldr x0, [x9, #8]");                            // recover the normalized hash pointer from its box
+        elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x0", "x9");
         abi::emit_push_reg(ctx.emitter, "x0");
         crate::codegen::literal_defaults::emit_boxed_null_literal_to_result(ctx);
         abi::emit_push_reg(ctx.emitter, "x0");
@@ -1115,7 +1130,12 @@ fn lower_load_mixed_array_elem_ref_cell_x86_64(
 
     ctx.emitter.label(&fetch_label);
     ctx.emitter.instruction("mov r10, QWORD PTR [rsp]");                        // reload the owning Mixed box after container conversion
-    elephc_memoir::layout::emit_publish_mixed_pointer(ctx.emitter, "r10", 5, "rax");
+    elephc_memoir::layout::emit_publish_mixed_pointer(
+        ctx.emitter,
+        "r10",
+        elephc_memoir::ValueTag::ASSOC_ARRAY,
+        "rax",
+    );
     abi::emit_push_reg(ctx.emitter, "rax");
     super::hashes::materialize_hash_key_x86_64(ctx, index)?;
     abi::emit_pop_reg(ctx.emitter, "rdi");
@@ -1130,7 +1150,7 @@ fn lower_load_mixed_array_elem_ref_cell_x86_64(
     ctx.emitter.label(&missing_label);
     if create_missing {
         ctx.emitter.instruction("mov r10, QWORD PTR [rsp]");                    // reload the owning Mixed box before inserting the missing key
-        ctx.emitter.instruction("mov rax, QWORD PTR [r10 + 8]");                // recover the normalized hash pointer from its box
+        elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rax", "r10");
         abi::emit_push_reg(ctx.emitter, "rax");
         crate::codegen::literal_defaults::emit_boxed_null_literal_to_result(ctx);
         abi::emit_push_reg(ctx.emitter, "rax");
@@ -1465,7 +1485,7 @@ fn lower_promotable_scalar_array_set(
             ctx.emitter.instruction("and x9, x9, #0xff");                       // isolate the runtime storage kind
             ctx.emitter.instruction("cmp x9, #3");                              // kind 3 = already promoted to a hash
             ctx.emitter.instruction(&format!("b.eq {hash_pop}"));               // a promoted array writes through the hash writer
-            ctx.emitter.instruction("ldr x9, [x0]");                            // load the packed logical length
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x9", "x0");
             ctx.emitter.instruction("ldr x1, [sp]");                            // reload the integer key
             ctx.emitter.instruction("cmp x1, x9");                              // unsigned: a negative key also compares above the length
             ctx.emitter.instruction(&format!("b.hi {promote_pop}"));            // a key past the append slot would leave a gap
@@ -1544,7 +1564,7 @@ fn lower_promotable_scalar_array_set(
             ctx.emitter.instruction("and r10, 0xff");                           // isolate the runtime storage kind
             ctx.emitter.instruction("cmp r10, 3");                              // kind 3 = already promoted to a hash
             ctx.emitter.instruction(&format!("je {hash_pop}"));                 // a promoted array writes through the hash writer
-            ctx.emitter.instruction("mov r10, QWORD PTR [rdi]");                // load the packed logical length
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r10", "rdi");
             ctx.emitter.instruction("mov rsi, QWORD PTR [rsp]");                // reload the integer key
             ctx.emitter.instruction("cmp rsi, r10");                            // unsigned: a negative key also compares above the length
             ctx.emitter.instruction(&format!("ja {promote_pop}"));              // a key past the append slot would leave a gap
@@ -2688,10 +2708,7 @@ fn emit_array_get_in_bounds_aarch64(
         | PhpType::Callable
         | PhpType::Pointer(_)
         | PhpType::Buffer(_) => {
-            ctx.emitter
-                .instruction(
-                &format!("add {}, {}, #24", array_reg, array_reg)
-            );                                                                  // skip the indexed-array header to reach element payloads
+            packed_slots::emit_packed_payload_aarch64(ctx.emitter, array_reg, array_reg);
             ctx.emitter
                 .instruction(
                 &format!("ldr {}, [{}, {}, lsl #3]", index_reg, array_reg, index_reg)
@@ -2704,10 +2721,7 @@ fn emit_array_get_in_bounds_aarch64(
             }
         }
         PhpType::Float => {
-            ctx.emitter
-                .instruction(
-                &format!("add {}, {}, #24", array_reg, array_reg)
-            );                                                                  // skip the indexed-array header to reach float payloads
+            packed_slots::emit_packed_payload_aarch64(ctx.emitter, array_reg, array_reg);
             ctx.emitter
                 .instruction(
                 &format!("ldr d0, [{}, {}, lsl #3]", array_reg, index_reg)
@@ -2723,10 +2737,7 @@ fn emit_array_get_in_bounds_aarch64(
                 .instruction(
                 &format!("add {}, {}, {}", array_reg, array_reg, index_reg)
             );                                                                  // move to the selected string slot within the indexed array
-            ctx.emitter
-                .instruction(
-                &format!("add {}, {}, #24", array_reg, array_reg)
-            );                                                                  // skip the indexed-array header before loading the string slot
+            packed_slots::emit_packed_payload_aarch64(ctx.emitter, array_reg, array_reg);
             abi::emit_load_from_address(ctx.emitter, ptr_reg, array_reg, 0);
             abi::emit_load_from_address(ctx.emitter, len_reg, array_reg, 8);
         }
@@ -2740,18 +2751,12 @@ fn emit_array_get_in_bounds_aarch64(
                 .instruction(
                 &format!("add {}, {}, {}", array_reg, array_reg, index_reg)
             );                                                                  // move to the selected tagged-scalar slot within the indexed array
-            ctx.emitter
-                .instruction(
-                &format!("add {}, {}, #24", array_reg, array_reg)
-            );                                                                  // skip the indexed-array header before loading the tagged-scalar slot
+            packed_slots::emit_packed_payload_aarch64(ctx.emitter, array_reg, array_reg);
             abi::emit_load_from_address(ctx.emitter, index_reg, array_reg, 0);
             abi::emit_load_from_address(ctx.emitter, tag_reg, array_reg, 8);
         }
         PhpType::Mixed => {
-            ctx.emitter
-                .instruction(
-                &format!("add {}, {}, #24", array_reg, array_reg)
-            );                                                                  // skip the indexed-array header to reach Mixed cell payloads
+            packed_slots::emit_packed_payload_aarch64(ctx.emitter, array_reg, array_reg);
             ctx.emitter
                 .instruction(
                 &format!("ldr {}, [{}, {}, lsl #3]", index_reg, array_reg, index_reg)
@@ -2759,10 +2764,7 @@ fn emit_array_get_in_bounds_aarch64(
             emit_mixed_array_get_deref_invoker_ref_cell(ctx, index_reg);
         }
         other if other.is_refcounted() => {
-            ctx.emitter
-                .instruction(
-                &format!("add {}, {}, #24", array_reg, array_reg)
-            );                                                                  // skip the indexed-array header to reach pointer payloads
+            packed_slots::emit_packed_payload_aarch64(ctx.emitter, array_reg, array_reg);
             ctx.emitter
                 .instruction(
                 &format!("ldr {}, [{}, {}, lsl #3]", index_reg, array_reg, index_reg)
@@ -3785,7 +3787,7 @@ fn emit_mixed_array_set_ref_marker_writeback_aarch64(
     ctx.emitter.label(&tagged_label);
     let scalar_valid = ctx.next_label("mixed_array_set_ref_tagged_valid");
     let scalar_invalid = ctx.next_label("mixed_array_set_ref_tagged_invalid");
-    ctx.emitter.instruction("ldr x12, [x2]");                                   // validate the actual PHP tag before touching caller storage
+    elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x12", "x2");
     crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_assignment_guard(
         ctx.emitter, "x12", &scalar_valid, &scalar_invalid,
     );
@@ -3898,7 +3900,7 @@ fn emit_mixed_array_set_ref_marker_writeback_x86_64(
     ctx.emitter.label(&tagged_label);
     let scalar_valid = ctx.next_label("mixed_array_set_ref_tagged_valid");
     let scalar_invalid = ctx.next_label("mixed_array_set_ref_tagged_invalid");
-    ctx.emitter.instruction("mov r11, QWORD PTR [rdx]");                        // validate the actual PHP tag before touching caller storage
+    elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r11", "rdx");
     crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_assignment_guard(
         ctx.emitter, "r11", &scalar_valid, &scalar_invalid,
     );
@@ -4253,7 +4255,7 @@ fn emit_array_elem_addr_result_x86_64(
         }
         16 => {
             ctx.emitter.instruction("shl r11, 4");                              // scale the element index by the two-word slot size
-            ctx.emitter.instruction("lea rax, [r10 + 24 + r11]");               // return the selected two-word by-reference slot address
+            packed_slots::emit_packed_byte_offset_address(ctx.emitter, "rax", "r10", "r11");
         }
         other => {
             return Err(CodegenIrError::unsupported(format!(

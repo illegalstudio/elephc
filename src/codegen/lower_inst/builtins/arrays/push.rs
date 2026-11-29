@@ -211,12 +211,12 @@ fn load_array_push_length_to_result(
         Arch::AArch64 => {
             // -- a typed indexed array keeps its logical length in the first payload word --
             ctx.load_value_to_reg(array, "x0")?;
-            ctx.emitter.instruction("ldr x0, [x0]");                            // read the post-append element count as the int result
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x0", "x0");
         }
         Arch::X86_64 => {
             // -- a typed indexed array keeps its logical length in the first payload word --
             ctx.load_value_to_reg(array, "rax")?;
-            ctx.emitter.instruction("mov rax, QWORD PTR [rax]");                // read the post-append element count as the int result
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "rax", "rax");
         }
     }
     Ok(())

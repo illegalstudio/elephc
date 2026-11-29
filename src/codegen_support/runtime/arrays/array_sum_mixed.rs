@@ -93,7 +93,9 @@ fn emit_array_sum_mixed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rcx, QWORD PTR [rbp - 16]");                       // compare the cursor with the source logical length
     emitter.instruction("jge __rt_array_sum_mixed_done_x86");                   // finish after every boxed element has contributed
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the source indexed-array pointer
-    emitter.instruction("mov rax, QWORD PTR [rax + rcx * 8 + 24]");             // load the borrowed Mixed-cell pointer in the x86 Mixed-helper input register
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "rax", "rcx", "rax", "r10",
+    );
     emitter.instruction("call __rt_mixed_cast_int");                            // coerce the boxed element through PHP integer conversion rules
     emitter.instruction("add QWORD PTR [rbp - 32], rax");                       // add the coerced element to the running sum
     emitter.instruction("add QWORD PTR [rbp - 24], 1");                         // advance the element cursor after consuming the current slot
