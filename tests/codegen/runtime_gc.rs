@@ -204,6 +204,8 @@ mod boxed_array_flip;
 mod boxed_array_membership;
 mod boxed_array_spread;
 mod boxed_array_map;
+#[path = "runtime_gc/indexed_array_map.rs"]
+mod indexed_array_map;
 mod boxed_array_reduce;
 mod boxed_array_walk;
 mod boxed_array_aggregates;
