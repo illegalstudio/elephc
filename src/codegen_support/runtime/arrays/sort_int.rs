@@ -60,6 +60,9 @@ pub fn emit_sort_int(emitter: &mut Emitter, reverse: bool) {
     let precheck = format!("{label}_precheck");
     let reverse_entry = format!("{label}_reverse_entry");
     let reverse_loop = format!("{label}_reverse_loop");
+    let small_outer = format!("{label}_small_outer");
+    let small_inner = format!("{label}_small_inner");
+    let small_insert = format!("{label}_small_insert");
 
     emitter.blank();
     emitter.comment(&format!("--- runtime: {label} ---"));
@@ -104,6 +107,31 @@ pub fn emit_sort_int(emitter: &mut Emitter, reverse: bool) {
     emitter.instruction("add x9, x9, #1");                                      // advance the left cursor
     emitter.instruction("sub x10, x10, #1");                                    // retreat the right cursor
     emitter.instruction(&format!("b {reverse_loop}"));                          // continue reversing
+
+    // -- small arrays: insertion sort in place, avoiding a malloc/free pair --
+    emitter.instruction("cmp x20, #16");                                        // do tiny payloads amortize an allocation?
+    emitter.instruction(&format!("b.gt {start}"));                              // larger payloads use the merge passes
+    emitter.instruction("mov x9, #1");                                          // start the insertion pass at the second element
+    emitter.label(&small_outer);
+    emitter.instruction("cmp x9, x20");                                         // has every element been inserted?
+    emitter.instruction(&format!("b.ge {done}"));                               // the tiny payload is sorted
+    emitter.instruction("ldr x10, [x19, x9, lsl #3]");                          // key = data[i]
+    emitter.instruction("sub x11, x9, #1");                                     // scan the sorted prefix from i - 1
+    emitter.label(&small_inner);
+    emitter.instruction("cmp x11, #0");                                         // has the scan run off the left edge?
+    emitter.instruction(&format!("b.lt {small_insert}"));                       // insert at slot zero
+    emitter.instruction("ldr x12, [x19, x11, lsl #3]");                         // data[j]
+    emitter.instruction("cmp x12, x10");                                        // compare the prefix element with the key
+    emitter.instruction(&format!("{take_left} {small_insert}"));                // in order (or tied) means the key belongs here
+    emitter.instruction("add x13, x11, #1");                                    // derive the shift destination j + 1
+    emitter.instruction("str x12, [x19, x13, lsl #3]");                         // data[j + 1] = data[j]
+    emitter.instruction("sub x11, x11, #1");                                    // continue scanning left
+    emitter.instruction(&format!("b {small_inner}"));                           // check the next prefix element
+    emitter.label(&small_insert);
+    emitter.instruction("add x13, x11, #1");                                    // derive the insertion slot j + 1
+    emitter.instruction("str x10, [x19, x13, lsl #3]");                         // data[j + 1] = key
+    emitter.instruction("add x9, x9, #1");                                      // advance to the next element
+    emitter.instruction(&format!("b {small_outer}"));                           // continue insertion-sorting the tiny payload
 
     // -- allocate the merge scratch buffer --
     emitter.label(&start);
@@ -235,6 +263,9 @@ fn emit_sort_int_linux_x86_64(emitter: &mut Emitter, reverse: bool) {
     let precheck = format!("{label}_precheck");
     let reverse_entry = format!("{label}_reverse_entry");
     let reverse_loop = format!("{label}_reverse_loop");
+    let small_outer = format!("{label}_small_outer");
+    let small_inner = format!("{label}_small_inner");
+    let small_insert = format!("{label}_small_insert");
 
     emitter.blank();
     emitter.comment(&format!("--- runtime: {label} ---"));
@@ -284,6 +315,31 @@ fn emit_sort_int_linux_x86_64(emitter: &mut Emitter, reverse: bool) {
     emitter.instruction("add r8, 1");                                           // advance the left cursor
     emitter.instruction("sub r9, 1");                                           // retreat the right cursor
     emitter.instruction(&format!("jmp {reverse_loop}"));                        // continue reversing
+
+    // -- small arrays: insertion sort in place, avoiding a malloc/free pair --
+    emitter.instruction("cmp r13, 16");                                         // do tiny payloads amortize an allocation?
+    emitter.instruction(&format!("jg {start}"));                                // larger payloads use the merge passes
+    emitter.instruction("mov r8, 1");                                           // start the insertion pass at the second element
+    emitter.label(&small_outer);
+    emitter.instruction("cmp r8, r13");                                         // has every element been inserted?
+    emitter.instruction(&format!("jge {done}"));                                // the tiny payload is sorted
+    emitter.instruction("mov r9, QWORD PTR [r12 + r8 * 8]");                    // key = data[i]
+    emitter.instruction("mov r10, r8");                                         // scan the sorted prefix from i - 1
+    emitter.instruction("sub r10, 1");                                          // initialize j
+    emitter.label(&small_inner);
+    emitter.instruction("cmp r10, 0");                                          // has the scan run off the left edge?
+    emitter.instruction(&format!("jl {small_insert}"));                         // insert at slot zero
+    emitter.instruction("mov r11, QWORD PTR [r12 + r10 * 8]");                  // data[j]
+    emitter.instruction("cmp r11, r9");                                         // compare the prefix element with the key
+    emitter.instruction(&format!("{take_left} {small_insert}"));                // in order (or tied) means the key belongs here
+    emitter.instruction("mov QWORD PTR [r12 + r10 * 8 + 8], r11");              // data[j + 1] = data[j]
+    emitter.instruction("sub r10, 1");                                          // continue scanning left
+    emitter.instruction(&format!("jmp {small_inner}"));                         // check the next prefix element
+    emitter.label(&small_insert);
+    emitter.instruction("lea rax, [r10 + 1]");                                  // derive the insertion slot j + 1
+    emitter.instruction("mov QWORD PTR [r12 + rax * 8], r9");                   // data[j + 1] = key
+    emitter.instruction("add r8, 1");                                           // advance to the next element
+    emitter.instruction(&format!("jmp {small_outer}"));                         // continue insertion-sorting the tiny payload
 
     // -- allocate the merge scratch buffer --
     emitter.label(&start);
