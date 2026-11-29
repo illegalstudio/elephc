@@ -362,3 +362,36 @@ probe();
     );
     assert_eq!(out, "null:null");
 }
+
+/// `foreach` over a property typed as another aggregate, read inside a class that itself declares
+/// `getIterator()`: the synthesized `getIterator()` call carried the loop source's span, which the
+/// checker had keyed to the source's own receiver (`$this`), so the call was refined to the
+/// enclosing class and iterated ITS aggregate instead of the property's ("foreach() argument must
+/// be of type array|object, null given", every Symfony form `submit()` / `createView()`).
+#[test]
+fn test_foreach_over_a_property_aggregate_inside_an_aggregate_class() {
+    let out = compile_and_run(
+        r#"<?php
+final class Bag implements IteratorAggregate {
+    private array $items = [];
+    public function add(string $k, $v): void { $this->items[$k] = $v; }
+    public function getIterator(): Iterator { return new ArrayIterator($this->items); }
+}
+final class Node implements IteratorAggregate {
+    private Bag $children;
+    public function __construct(private string $name) { $this->children = new Bag(); }
+    public function add(Node $c): static { $this->children->add($c->name, $c); return $this; }
+    public function getIterator(): Traversable { return $this->children; }
+    public function names(): string {
+        $o = [];
+        foreach ($this->children as $name => $child) { $o[] = $name . "(" . $child->names() . ")"; }
+        return implode(",", $o);
+    }
+}
+$n = (new Node('r'))->add((new Node('b'))->add(new Node('c')))->add(new Node('a'));
+echo $n->names(), "\n";
+foreach ($n as $k => $v) { echo $k, "\n"; }
+"#,
+    );
+    assert_eq!(out, "b(c()),a()\nb\na\n");
+}

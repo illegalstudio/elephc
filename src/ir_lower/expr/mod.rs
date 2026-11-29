@@ -416,7 +416,13 @@ pub(crate) fn lower_zero_arg_method_call(
     span: Span,
 ) -> LoweredValue {
     let carrier = Expr::new(ExprKind::Null, span);
-    nullable_method_calls::lower_method_call_with_receiver(
+    // The call is synthesized (`foreach` asks its aggregate for `getIterator()`) and carries the
+    // loop source's span, which the checker keyed to the SOURCE's own receiver: `$this->children`
+    // read inside a class that declares `getIterator()` refined the aggregate to `$this`'s class,
+    // so the loop called the enclosing class's `getIterator()` and iterated its result. The
+    // receiver's static class is already settled, so neither the recorded-access check nor the
+    // member receiver refinement keyed by that span may run.
+    nullable_method_calls::lower_method_call_with_refined_receiver(
         ctx,
         object,
         method,
