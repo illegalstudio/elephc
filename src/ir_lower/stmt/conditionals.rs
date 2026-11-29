@@ -93,7 +93,7 @@ fn lower_if_chain(
 ) -> bool {
     let then_block = ctx.builder.create_named_block("if.then", Vec::new());
     let else_block = ctx.builder.create_named_block("if.else", Vec::new());
-    lower_condition(ctx, condition, then_block, else_block);
+    let condition_edges = lower_condition(ctx, condition, then_block, else_block);
     let split_initialized = ctx.initialized_slots_snapshot();
     let split_types = ctx.local_types_snapshot();
     let split_try_handler_stack = ctx.try_handler_stack.clone();
@@ -106,7 +106,7 @@ fn lower_if_chain(
     let split_reference_marker_arrays = ctx.reference_marker_array_locals_snapshot();
 
     ctx.builder.position_at_end(then_block);
-    ctx.restore_initialized_slots(split_initialized.clone());
+    ctx.restore_initialized_slots(condition_edges.then_initialized);
     ctx.restore_local_types(split_types.clone());
     ctx.try_handler_stack = split_try_handler_stack.clone();
     ctx.restore_static_callable_locals(split_static_callables.clone());
@@ -124,7 +124,7 @@ fn lower_if_chain(
     let then_borrowed_refs = ctx.borrowed_element_ref_locals_snapshot();
     let then_reference_marker_arrays = ctx.reference_marker_array_locals_snapshot();
     ctx.builder.position_at_end(else_block);
-    ctx.restore_initialized_slots(split_initialized.clone());
+    ctx.restore_initialized_slots(condition_edges.else_initialized);
     ctx.restore_local_types(split_types);
     ctx.try_handler_stack = split_try_handler_stack.clone();
     ctx.restore_static_callable_locals(split_static_callables);

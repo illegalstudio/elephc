@@ -2329,3 +2329,59 @@ echo json_encode((new P)->run(["a: 1", "- x", "b: 2", "c: &r 3"])), "\n";
     );
     assert_eq!(out, "{\"a\":\"1\",\"0\":\"x\",\"b\":\"2\",\"c\":\"3\"}\n");
 }
+
+/// What the right operand of `||` initializes holds on the false edge, which only the right
+/// operand reaches: the code after `if (A || !($s = f())->ok()) { return; }` may rely on `$s`
+/// (Symfony's `SameOriginCsrfListener`), and the `&&` mirror and a nested negation hold on the
+/// matching edges.
+#[test]
+fn test_condition_initializations_hold_on_the_edge_only_the_right_operand_reaches() {
+    let out = compile_and_run(
+        r#"<?php
+interface SI { public function isStarted(): bool; public function set(string $k, mixed $v): void; }
+class Sess implements SI {
+    private int $usageIndex = 3;
+    public function isStarted(): bool { return true; }
+    public function set(string $k, mixed $v): void { echo "set $k idx={$this->usageIndex}\n"; }
+    public function &getUsageIndex(): int { return $this->usageIndex; }
+    public function idx(): int { return $this->usageIndex; }
+}
+class Req { public function getSession(): SI { return new Sess(); } public function hasSession(bool $b): bool { return true; } }
+function orForm(Req $request): void {
+    if (!$request->hasSession(true) || !($session = $request->getSession())->isStarted()) {
+        return;
+    }
+    $value = $session instanceof Sess ? $reference = &$session->getUsageIndex() : 0;
+    $reference = \PHP_INT_MIN;
+    $session->set('or', 1);
+    $reference = $value;
+    echo $session instanceof Sess ? $session->idx() : -1, "\n";
+}
+function andMirror(Req $request): void {
+    if ($request->hasSession(true) && ($session = $request->getSession())->isStarted()) {
+        $value = $session instanceof Sess ? $reference = &$session->getUsageIndex() : 0;
+        $reference = \PHP_INT_MIN;
+        $session->set('and', 1);
+        $reference = $value;
+        echo $session instanceof Sess ? $session->idx() : -1, "\n";
+    }
+}
+function nested(Req $request): void {
+    if (!(!$request->hasSession(true) || !($session = $request->getSession())->isStarted()) && $request->hasSession(false)) {
+        $value = $session instanceof Sess ? $reference = &$session->getUsageIndex() : 0;
+        $reference = \PHP_INT_MIN;
+        $session->set('nested', 1);
+        $reference = $value;
+        echo $session instanceof Sess ? $session->idx() : -1, "\n";
+    }
+}
+orForm(new Req());
+andMirror(new Req());
+nested(new Req());
+"#,
+    );
+    assert_eq!(
+        out,
+        "set or idx=-9223372036854775808\n3\nset and idx=-9223372036854775808\n3\nset nested idx=-9223372036854775808\n3\n"
+    );
+}
