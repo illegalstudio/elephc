@@ -12,6 +12,12 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static ALLOCATOR: elephc::mem_stats::counting::CountingAlloc =
     elephc::mem_stats::counting::CountingAlloc(mimalloc::MiMalloc);
 
+extern "C" {
+    /// mimalloc: returns freed pages to the operating system (`force` also collects other threads).
+    fn mi_collect(force: bool);
+}
+
 fn main() {
+    elephc::mem_stats::set_purge_hook(|| unsafe { mi_collect(true) });
     elephc::run_cli();
 }

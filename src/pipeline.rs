@@ -2691,6 +2691,7 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
     let required_libraries = std::mem::take(&mut check_result.required_libraries);
     drop(ast);
     drop(check_result);
+    crate::mem_stats::purge_freed_pages();
     crate::mem_stats::mark("ast + check_result dropped");
 
     if emit_ir {

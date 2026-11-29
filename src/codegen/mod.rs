@@ -973,6 +973,7 @@ fn finalize_user_asm(
     // then freed for the same reason.
     let generated_runtime_features = shared.generated_runtime_features();
     drop(shared);
+    crate::mem_stats::purge_freed_pages();
     crate::mem_stats::mark("codegen: module released");
     // The late passes read the spilled prefix through a clean, file-backed mapping.
     let prefix = user_assembly::PrefixView::open(spilled.as_ref())
@@ -1163,7 +1164,12 @@ echo twice(3), "\n";
         let reference = borrowed(&lowered);
         // A borrowed module stays with its caller (the run releases a private copy of it).
         assert_eq!(MODULES_RELEASED_EARLY.with(|count| count.get()), before + 1, "a borrowed module's copy goes once");
+        let purges = crate::mem_stats::PURGES.load(std::sync::atomic::Ordering::Relaxed);
         let released = owned(lowered.clone());
+        assert!(
+            crate::mem_stats::PURGES.load(std::sync::atomic::Ordering::Relaxed) > purges,
+            "freed pages are returned to the system once the module is released"
+        );
         assert_eq!(MODULES_RELEASED_EARLY.with(|count| count.get()), before + 2, "an owned module goes once");
         assert_eq!(reference, released, "releasing the module does not change the assembly");
     }

@@ -29,6 +29,36 @@ use crate::ir::{Function, Instruction, Module, Value};
 use crate::types::PhpType;
 use std::sync::OnceLock;
 
+/// How the executable returns freed heap pages to the operating system (the binary installs
+/// mimalloc's `mi_collect`; a library user or a test installs nothing and the purge is a no-op).
+static PURGE_HOOK: OnceLock<fn()> = OnceLock::new();
+
+/// Counts the purges that ran, so a test can pin where the pipeline asks for one.
+#[cfg(test)]
+pub(crate) static PURGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Installs the function [`purge_freed_pages`] calls.
+pub fn set_purge_hook(hook: fn()) {
+    let _ = PURGE_HOOK.set(hook);
+}
+
+/// Hands the heap pages a large structure's drop just freed back to the operating system.
+///
+/// macOS keeps freed pages in the process footprint, so the AST and the checker tables, dropped
+/// before the late phases, otherwise stay counted for the rest of the build (about 1 GB of
+/// slack on the Symfony skeleton). `ELEPHC_NO_PURGE=1` turns it off, to measure the difference.
+pub(crate) fn purge_freed_pages() {
+    static OFF: OnceLock<bool> = OnceLock::new();
+    if *OFF.get_or_init(|| std::env::var_os("ELEPHC_NO_PURGE").is_some()) {
+        return;
+    }
+    #[cfg(test)]
+    PURGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Some(hook) = PURGE_HOOK.get() {
+        hook();
+    }
+}
+
 /// Whether `ELEPHC_MEM_STATS` asks for the diagnostic output.
 pub(crate) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
