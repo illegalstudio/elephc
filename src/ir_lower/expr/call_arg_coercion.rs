@@ -812,6 +812,17 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
     // payload only after the instance check, so the callee never receives a boxed cell where
     // its ABI expects a raw object pointer.
     let by_reference = sig.ref_params.get(index).copied().unwrap_or(false);
+    // A literal null at an internal method's non-nullable scalar parameter binds as the type's
+    // zero after php's 8.1 deprecation, whatever the method (`new Exception(null)`).
+    if !by_reference
+        && sig.declared_params.get(index).copied().unwrap_or(false)
+        && matches!(arg.kind, ExprKind::Null)
+        && matches!(param_ty, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)
+    {
+        if let Some(label) = internal_method_label(ctx) {
+            return bind_null_to_internal_scalar_param(ctx, sig, index, param_ty, &label, arg);
+        }
+    }
     // The bare `object` type is spelled `Object("")`: `guard_union_object_param` tests object-ness
     // for it instead of an instance of a class, and names the parameter in its TypeError.
     if !by_reference {
@@ -1631,6 +1642,75 @@ fn bind_nullable_boxed_value_to_scalar_param(
         true,
     ));
     take_owned_temp(ctx, &temp_name, source_span)
+}
+
+/// php's `Class::method` label of the internal method being called (the declaring class, as php
+/// names it in a binding diagnostic), or `None` when the call is not to an internal method.
+fn internal_method_label(ctx: &LoweringContext<'_, '_>) -> Option<String> {
+    let description = ctx.call_description.as_deref()?;
+    let (class, method) = description.split_once("::")?;
+    let class = class.trim_start_matches('\\');
+    let info = ctx.classes.get(class)?;
+    let key = crate::names::php_symbol_key(method);
+    let declaring = info
+        .method_declaring_classes
+        .get(&key)
+        .map(|name| name.trim_start_matches('\\').to_string())
+        .unwrap_or_else(|| class.to_string());
+    ctx.classes
+        .get(declaring.as_str())
+        .is_some_and(|declaring_info| declaring_info.is_internal)
+        .then(|| format!("{}::{}", declaring, method))
+}
+
+/// Binds a literal null to an internal method's non-nullable scalar parameter: php's
+/// `Passing null to parameter #N ($x) of type T is deprecated`, then the type's zero value.
+fn bind_null_to_internal_scalar_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    param_ty: &PhpType,
+    label: &str,
+    arg: &Expr,
+) -> LoweredValue {
+    let span = Some(arg.span);
+    let param_name = sig.params.get(index).map(|(name, _)| name.as_str()).unwrap_or("arg");
+    let message = format!(
+        "Deprecated: {}(): Passing null to parameter #{} (${}) of type {} is deprecated\n",
+        label,
+        index + 1,
+        param_name,
+        crate::types::diagnostic_names::php_type_name(param_ty)
+    );
+    let data = ctx.intern_string(&message);
+    ctx.emit_void(
+        Op::Warn,
+        Vec::new(),
+        Some(Immediate::Data(data)),
+        Op::Warn.default_effects(),
+        span,
+    );
+    match param_ty {
+        PhpType::Int => ctx.emit_value(
+            Op::ConstI64, Vec::new(), Some(Immediate::I64(0)), PhpType::Int,
+            Op::ConstI64.default_effects(), span,
+        ),
+        PhpType::Float => ctx.emit_value(
+            Op::ConstF64, Vec::new(), Some(Immediate::F64(0.0)), PhpType::Float,
+            Op::ConstF64.default_effects(), span,
+        ),
+        PhpType::Bool => ctx.emit_value(
+            Op::ConstBool, Vec::new(), Some(Immediate::Bool(false)), PhpType::Bool,
+            Op::ConstBool.default_effects(), span,
+        ),
+        _ => {
+            let empty = ctx.intern_string("");
+            ctx.emit_value(
+                Op::ConstStr, Vec::new(), Some(Immediate::Data(empty)), PhpType::Str,
+                Op::ConstStr.default_effects(), span,
+            )
+        }
+    }
 }
 
 /// Checks a compact nullable integer before passing it to a declared `int` parameter.

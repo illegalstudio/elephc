@@ -932,6 +932,9 @@ impl Checker {
         span: crate::span::Span,
         context: &str,
     ) -> Result<(), CompileError> {
+        if self.internal_callee_coerces_null(expected, actual, context) {
+            return Ok(());
+        }
         let member_accepted = |member: &PhpType| {
             Self::types_compatible(expected, member)
                 || self.type_accepts(expected, member)

@@ -2165,3 +2165,38 @@ foreach ($vals as $i => $v) {
 "#);
     assert_eq!(out, "--- #0\nfni: int(12)\nfnf: float(12)\nK: int(12)\nm: float(12)\n--- #1\nfni: TypeError fni(): Argument #1 ($n) must be of type ?int, string given\nfnf: TypeError fnf(): Argument #1 ($x) must be of type ?float, string given\nK: TypeError K::__construct(): Argument #1 ($c) must be of type ?int, string given\nm: TypeError K::m(): Argument #1 ($f) must be of type ?float, string given\n--- #2\nfni: int(12)\nfnf: float(12)\nK: int(12)\nm: float(12)\n--- #3\nfni: int(12)\nfnf: float(12)\nK: int(12)\nm: float(12)\n--- #4\nfni: TypeError fni(): Argument #1 ($n) must be of type ?int, string given\nfnf: TypeError fnf(): Argument #1 ($x) must be of type ?float, string given\nK: TypeError K::__construct(): Argument #1 ($c) must be of type ?int, string given\nm: TypeError K::m(): Argument #1 ($f) must be of type ?float, string given\n--- #5\nfni: [Implicit conversion from float-string \"1.5\" to int loses precision]int(1)\nfnf: float(1.5)\nK: [Implicit conversion from float-string \"1.5\" to int loses precision]int(1)\nm: float(1.5)\n--- #6\nfni: int(1000)\nfnf: float(1000)\nK: int(1000)\nm: float(1000)\n--- #7\nfni: TypeError fni(): Argument #1 ($n) must be of type ?int, string given\nfnf: TypeError fnf(): Argument #1 ($x) must be of type ?float, string given\nK: TypeError K::__construct(): Argument #1 ($c) must be of type ?int, string given\nm: TypeError K::m(): Argument #1 ($f) must be of type ?float, string given\n--- #8\nfni: int(1)\nfnf: float(1)\nK: int(1)\nm: float(1)\n--- #9\nfni: int(0)\nfnf: float(0)\nK: int(0)\nm: float(0)\n--- #10\nfni: int(3)\nfnf: float(3)\nK: int(3)\nm: float(3)\n--- #11\nfni: [Implicit conversion from float 3.5 to int loses precision]int(3)\nfnf: float(3.5)\nK: [Implicit conversion from float 3.5 to int loses precision]int(3)\nm: float(3.5)\n--- #12\nfni: NULL\nfnf: NULL\nK: NULL\nm: NULL\n--- #13\nfni: TypeError fni(): Argument #1 ($n) must be of type ?int, array given\nfnf: TypeError fnf(): Argument #1 ($x) must be of type ?float, array given\nK: TypeError K::__construct(): Argument #1 ($c) must be of type ?int, array given\nm: TypeError K::m(): Argument #1 ($f) must be of type ?float, array given\n--- #14\nfni: TypeError fni(): Argument #1 ($n) must be of type ?int, string given\nfnf: TypeError fnf(): Argument #1 ($x) must be of type ?float, string given\nK: TypeError K::__construct(): Argument #1 ($c) must be of type ?int, string given\nm: TypeError K::m(): Argument #1 ($f) must be of type ?float, string given\n--- #15\nfni: [Implicit conversion from float-string \".5\" to int loses precision]int(0)\nfnf: float(0.5)\nK: [Implicit conversion from float-string \".5\" to int loses precision]int(0)\nm: float(0.5)\n--- #16\nfni: TypeError fni(): Argument #1 ($n) must be of type ?int, string given\nfnf: TypeError fnf(): Argument #1 ($x) must be of type ?float, string given\nK: TypeError K::__construct(): Argument #1 ($c) must be of type ?int, string given\nm: TypeError K::m(): Argument #1 ($f) must be of type ?float, string given\n--- #17\nfni: int(-7)\nfnf: float(-7)\nK: int(-7)\nm: float(-7)\n--- #18\nfni: int(5)\nfnf: float(5)\nK: int(5)\nm: float(5)\n--- #19\nfni: TypeError fni(): Argument #1 ($n) must be of type ?int, stdClass given\nfnf: TypeError fnf(): Argument #1 ($x) must be of type ?float, stdClass given\nK: TypeError K::__construct(): Argument #1 ($c) must be of type ?int, stdClass given\nm: TypeError K::m(): Argument #1 ($f) must be of type ?float, stdClass given\n");
 }
+
+/// Passing null to a non-nullable scalar parameter of an internal constructor binds the type's zero after php's 8.1 deprecation, naming the declaring class and the parameter (message, code, severity of Exception, Error and ErrorException). Expected output taken from `php -n`.
+#[test]
+fn test_null_to_internal_throwable_constructor_scalar_parameter_like_php() {
+    let out = compile_and_run(r#"<?php
+set_error_handler(function ($no, $msg, $file, $line) { echo "[", $no, "] ", $msg, " @", $line, "\n"; return true; });
+$e = new Exception(null);
+var_dump($e->getMessage(), $e->getCode());
+$e = new Exception("m", null);
+var_dump($e->getMessage(), $e->getCode());
+$e = new RuntimeException(null, null);
+var_dump($e->getMessage(), $e->getCode());
+class MyEx extends LogicException {}
+$e = new MyEx(null);
+var_dump($e->getMessage());
+$e = new ErrorException(null, null, null, null, null);
+var_dump($e->getMessage(), $e->getCode(), $e->getSeverity(), $e->getLine());
+$e = new TypeError(null);
+var_dump($e->getMessage());
+"#);
+    assert_eq!(out, "[8192] Exception::__construct(): Passing null to parameter #1 ($message) of type string is deprecated @3\nstring(0) \"\"\nint(0)\n[8192] Exception::__construct(): Passing null to parameter #2 ($code) of type int is deprecated @5\nstring(1) \"m\"\nint(0)\n[8192] Exception::__construct(): Passing null to parameter #1 ($message) of type string is deprecated @7\n[8192] Exception::__construct(): Passing null to parameter #2 ($code) of type int is deprecated @7\nstring(0) \"\"\nint(0)\n[8192] Exception::__construct(): Passing null to parameter #1 ($message) of type string is deprecated @10\nstring(0) \"\"\n[8192] ErrorException::__construct(): Passing null to parameter #1 ($message) of type string is deprecated @12\n[8192] ErrorException::__construct(): Passing null to parameter #2 ($code) of type int is deprecated @12\n[8192] ErrorException::__construct(): Passing null to parameter #3 ($severity) of type int is deprecated @12\nstring(0) \"\"\nint(0)\nint(0)\nint(12)\n[8192] Error::__construct(): Passing null to parameter #1 ($message) of type string is deprecated @14\nstring(0) \"\"\n");
+}
+
+/// The same deprecation and zero coercion applies to every internal constructor, not only the Throwables (ArrayObject flags, SplFixedArray size). Expected output taken from `php -n`.
+#[test]
+fn test_null_to_internal_constructor_scalar_parameter_like_php() {
+    let out = compile_and_run(r#"<?php
+set_error_handler(function ($no, $msg, $file, $line) { echo "[", $no, "] ", $msg, " @", $line, "\n"; return true; });
+$a = new ArrayObject([1], null);
+echo count($a), "\n";
+$s = new SplFixedArray(null);
+echo $s->getSize(), "\n";
+"#);
+    assert_eq!(out, "[8192] ArrayObject::__construct(): Passing null to parameter #2 ($flags) of type int is deprecated @3\n1\n[8192] SplFixedArray::__construct(): Passing null to parameter #1 ($size) of type int is deprecated @5\n0\n");
+}

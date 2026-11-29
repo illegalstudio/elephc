@@ -347,6 +347,11 @@ impl Checker {
         {
             self.binding_type_error_sites.insert(arg.span);
         }
+        // php hands a null to an INTERNAL function's or method's non-nullable scalar parameter as
+        // the type's zero, with an 8.1 deprecation (`new Exception(null)`); lowering does both.
+        if !by_ref && self.internal_callee_coerces_null(expected, actual, context) {
+            return Ok(());
+        }
         // Two classes with no subtype relation never bind, yet the checker would accept the pair
         // and leave a run-time nominal guard whose message is not php's.
         if matches!((expected, actual), (PhpType::Object(_), PhpType::Object(_)))
@@ -727,6 +732,26 @@ impl Checker {
             found.push((crate::names::php_symbol_key(&class), message));
         }
         Some(found)
+    }
+
+    /// Whether `actual` (statically null) binds to the non-nullable scalar parameter `expected` of
+    /// an internal callee the way php does: the zero value of the type plus a deprecation.
+    pub(crate) fn internal_callee_coerces_null(
+        &self,
+        expected: &PhpType,
+        actual: &PhpType,
+        context: &str,
+    ) -> bool {
+        if !matches!(actual, PhpType::Void)
+            || !matches!(expected, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)
+        {
+            return false;
+        }
+        let Some((callee, _)) = php_callee_label(context) else {
+            return false;
+        };
+        let callee = self.declaring_callee_label(callee);
+        callee.contains("::") && self.callee_is_php_internal(&callee)
     }
 
     fn declaring_callee_label(&self, callee: String) -> String {
