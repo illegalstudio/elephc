@@ -586,6 +586,171 @@ pub(super) fn lower_argument_string_to_int(
     store_if_result(ctx, inst)
 }
 
+/// Lowers `Op::ArgumentMixedToInt` / `Op::ArgumentMixedToFloat`: php's coercive-mode binding of
+/// a boxed value to a declared `int` / `float` parameter when the call runs.
+///
+/// The operand is only read. Per runtime tag: int and bool forward (widening to a float
+/// parameter), a float binds to an `int` after php's representability check and precision
+/// deprecation, a numeric string converts (an `int` parameter through php's float-string rules),
+/// and null, a non-numeric string, an array, an object, a resource or a closure throw the
+/// callee's `TypeError`: the message is `prefix + "<type> given" + tail` from the immediate
+/// (`prefix \u{1} tail`), the type word being the runtime one, a class name for an object.
+pub(super) fn lower_argument_mixed_to_scalar(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    float_param: bool,
+) -> Result<()> {
+    let input = *inst.operands.first().ok_or_else(|| {
+        CodegenIrError::unsupported("argument_mixed_to_scalar without operand".to_string())
+    })?;
+    let Some(crate::ir::Immediate::Data(data_id)) = inst.immediate else {
+        return Err(CodegenIrError::unsupported(
+            "argument_mixed_to_scalar without a TypeError message immediate".to_string(),
+        ));
+    };
+    let message = ctx
+        .module
+        .data
+        .strings
+        .get(data_id.as_raw() as usize)
+        .cloned()
+        .ok_or_else(|| CodegenIrError::missing_entry("data string", data_id.as_raw()))?;
+    let (prefix, tail) = message.split_once('\u{1}').unwrap_or((message.as_str(), ""));
+    let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
+    let tail = tail.to_string();
+    ctx.load_value_to_result(input)?;
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    let tag_reg = abi::int_result_reg(ctx.emitter);
+    let (lo_reg, hi_reg) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x1", "x2"),
+        Arch::X86_64 => ("rdi", "rdx"),
+    };
+    let done = ctx.next_label("arg_mixed_scalar_done");
+    let l_int = ctx.next_label("arg_mixed_scalar_int");
+    let l_float = ctx.next_label("arg_mixed_scalar_float");
+    let l_string = ctx.next_label("arg_mixed_scalar_string");
+    let l_null = ctx.next_label("arg_mixed_scalar_null");
+    let l_array = ctx.next_label("arg_mixed_scalar_array");
+    let l_resource = ctx.next_label("arg_mixed_scalar_resource");
+    let l_callable = ctx.next_label("arg_mixed_scalar_callable");
+    let l_float_fail = ctx.next_label("arg_mixed_scalar_float_fail");
+    let l_string_fail = ctx.next_label("arg_mixed_scalar_string_fail");
+    // Tag values: 0 int, 1 string, 2 float, 3 bool, 4 indexed array, 5 hash, 6 object,
+    // 8 null, 9 resource, 10 callable (7 nested is peeled by `__rt_mixed_unbox`).
+    emit_mixed_tag_branch(ctx, tag_reg, 0, &l_int);
+    emit_mixed_tag_branch(ctx, tag_reg, 3, &l_int);
+    emit_mixed_tag_branch(ctx, tag_reg, 2, &l_float);
+    emit_mixed_tag_branch(ctx, tag_reg, 1, &l_string);
+    emit_mixed_tag_branch(ctx, tag_reg, 8, &l_null);
+    emit_mixed_tag_branch(ctx, tag_reg, 4, &l_array);
+    emit_mixed_tag_branch(ctx, tag_reg, 5, &l_array);
+    emit_mixed_tag_branch(ctx, tag_reg, 9, &l_resource);
+    emit_mixed_tag_branch(ctx, tag_reg, 10, &l_callable);
+    // Any other tag is an object: its class name is the type word php prints.
+    emit_move_reg(ctx, tag_reg, lo_reg);
+    emit_throw_param_type_error_object(ctx, &prefix_label, prefix_len, &tail);
+    // int / bool: the payload is the integer value (widened for a float parameter).
+    ctx.emitter.label(&l_int);
+    if float_param {
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => ctx.emitter.instruction("scvtf d0, x1"),           // widen the int or bool payload to the float parameter
+            Arch::X86_64 => ctx.emitter.instruction("cvtsi2sd xmm0, rdi"),      // widen the int or bool payload to the float parameter
+        }
+    } else {
+        emit_move_reg(ctx, tag_reg, lo_reg);
+    }
+    abi::emit_jump(ctx.emitter, &done);
+    // float: forwards to a float parameter; an int parameter needs php's representability check.
+    ctx.emitter.label(&l_float);
+    super::mixed_narrowing::emit_float_bits_to_float_result(ctx, lo_reg);
+    if !float_param {
+        emit_float_result_into_int_argument_or_jump(ctx, &l_float_fail);
+    }
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&l_float_fail);
+    emit_throw_param_type_error(ctx, &prefix_label, prefix_len, "float", &tail);
+    // string: a numeric one converts, anything else is refused.
+    ctx.emitter.label(&l_string);
+    let (string_ptr_reg, string_len_reg) = abi::string_result_regs(ctx.emitter);
+    emit_move_reg(ctx, string_ptr_reg, lo_reg);
+    emit_move_reg(ctx, string_len_reg, hi_reg);
+    if float_param {
+        abi::emit_call_label(ctx.emitter, "__rt_str_to_number");
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction(&format!("cbz {}, {}", tag_reg, l_string_fail)); // a non-numeric string is refused
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction(&format!("test {}, {}", tag_reg, tag_reg)); // set flags from the numeric-string verdict
+                ctx.emitter.instruction(&format!("jz {}", l_string_fail));      // a non-numeric string is refused
+            }
+        }
+    } else {
+        super::objects::emit_string_result_into_int_or_jump(ctx, &l_string_fail);
+    }
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&l_string_fail);
+    emit_throw_param_type_error(ctx, &prefix_label, prefix_len, "string", &tail);
+    ctx.emitter.label(&l_null);
+    emit_throw_param_type_error(ctx, &prefix_label, prefix_len, "null", &tail);
+    ctx.emitter.label(&l_array);
+    emit_throw_param_type_error(ctx, &prefix_label, prefix_len, "array", &tail);
+    ctx.emitter.label(&l_resource);
+    emit_throw_param_type_error(ctx, &prefix_label, prefix_len, "resource", &tail);
+    ctx.emitter.label(&l_callable);
+    emit_throw_param_type_error(ctx, &prefix_label, prefix_len, "Closure", &tail);
+    ctx.emitter.label(&done);
+    store_if_result(ctx, inst)
+}
+
+/// Throws `prefix + word + " given" + tail` as a catchable `TypeError`.
+fn emit_throw_param_type_error(
+    ctx: &mut FunctionContext<'_>,
+    prefix_label: &str,
+    prefix_len: usize,
+    word: &str,
+    tail: &str,
+) {
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    abi::emit_symbol_address(ctx.emitter, ptr_reg, prefix_label);
+    abi::emit_load_int_immediate(ctx.emitter, len_reg, prefix_len as i64);
+    emit_concat_current_string_with_static_suffix(ctx, &format!("{} given{}", word, tail));
+    abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+    emit_throw_type_error_from_string_result(ctx);
+}
+
+/// [`emit_throw_param_type_error`] for an object in the int-result register: the type word is
+/// its runtime class name.
+fn emit_throw_param_type_error_object(
+    ctx: &mut FunctionContext<'_>,
+    prefix_label: &str,
+    prefix_len: usize,
+    tail: &str,
+) {
+    let object_reg = abi::int_result_reg(ctx.emitter);
+    super::runtime_class_messages::emit_runtime_class_name_to_string_result(ctx, object_reg, "object");
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
+    abi::emit_symbol_address(ctx.emitter, ptr_reg, prefix_label);
+    abi::emit_load_int_immediate(ctx.emitter, len_reg, prefix_len as i64);
+    // The class name rides the stack into the concat's second operand registers.
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x3", 0);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x4", 8);
+        }
+        Arch::X86_64 => {
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 0);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", 8);
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_concat");
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    emit_concat_current_string_with_static_suffix(ctx, &format!(" given{}", tail));
+    abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+    emit_throw_type_error_from_string_result(ctx);
+}
+
 /// Probes PHP numeric validity of a string already in the string-result registers. On a
 /// valid numeric string the integer value (float-form truncated toward zero) is left in the
 /// int-result register and control falls through. On a non-numeric string, control branches

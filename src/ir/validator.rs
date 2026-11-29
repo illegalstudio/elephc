@@ -784,6 +784,8 @@ fn validate_instruction_immediate(
         | EvalStaticMethodCall
         | EnumBackingStringToInt
         | ArgumentStringToInt
+        | ArgumentMixedToInt
+        | ArgumentMixedToFloat
         | EnumBackingMixedToInt
         | PackedFieldMixedToInt
         | PackedFieldMixedToFloat

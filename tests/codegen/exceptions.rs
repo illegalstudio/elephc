@@ -2109,3 +2109,35 @@ var_dump($e->getMessage(), $e->getCode());
         "string(5) \"12345\"\nint(7)\nstring(3) \"1.5\"\nint(3)\nstring(1) \"1\"\nint(2)\nstring(2) \"99\"\nstring(1) \"5\"\nint(6)\n"
     );
 }
+
+/// A boxed value (`mixed`, a union local) bound to a declared `int` or `float` parameter in
+/// coercive mode binds by its runtime tag as php does: numeric strings (padded, float-form,
+/// exponent) convert, and a non-numeric or leading-numeric string, `""`, an array, an object or
+/// null raise the callee's catchable `TypeError` instead of the silent cast; deprecations for
+/// fractional values print. Expected output taken from `php -n`.
+#[test]
+fn test_boxed_value_binds_to_scalar_parameter_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+function fi(int $n) { return $n; }
+function ff(float $x) { return $x; }
+function fis(int|string $n) { return $n; }
+class K { function __construct(public int $c = 0) {} function m(float $f) { return $f; } }
+set_error_handler(function ($no, $msg) { echo "[", $msg, "]"; return true; });
+function show(callable $f) {
+    try { var_dump($f()); } catch (TypeError $t) { echo "TypeError ", explode(", called in", $t->getMessage())[0], "\n"; }
+}
+$vals = ["12", "zzz", " 12", "12 ", "12abc", "1.5", "1e3", "", true, false, 3.0, 3.5, null, [1], "0x1A", ".5", "  ", "-7", "+3", new stdClass];
+foreach ($vals as $i => $v) {
+    $m = $argc > 50 ? 1 : $v;
+    echo "--- #$i\n";
+    echo "fi: "; show(fn() => fi($m));
+    echo "ff: "; show(fn() => ff($m));
+    echo "fis: "; if (is_string($m) || is_int($m)) { show(fn() => fis($m)); } else { echo "skip\n"; }
+    echo "K: "; show(fn() => (new K($m))->c);
+    echo "m: "; show(fn() => (new K)->m($m));
+}
+"#,
+    );
+    assert_eq!(out, "--- #0\nfi: int(12)\nff: float(12)\nfis: string(2) \"12\"\nK: int(12)\nm: float(12)\n--- #1\nfi: TypeError fi(): Argument #1 ($n) must be of type int, string given\nff: TypeError ff(): Argument #1 ($x) must be of type float, string given\nfis: string(3) \"zzz\"\nK: TypeError K::__construct(): Argument #1 ($c) must be of type int, string given\nm: TypeError K::m(): Argument #1 ($f) must be of type float, string given\n--- #2\nfi: int(12)\nff: float(12)\nfis: string(3) \" 12\"\nK: int(12)\nm: float(12)\n--- #3\nfi: int(12)\nff: float(12)\nfis: string(3) \"12 \"\nK: int(12)\nm: float(12)\n--- #4\nfi: TypeError fi(): Argument #1 ($n) must be of type int, string given\nff: TypeError ff(): Argument #1 ($x) must be of type float, string given\nfis: string(5) \"12abc\"\nK: TypeError K::__construct(): Argument #1 ($c) must be of type int, string given\nm: TypeError K::m(): Argument #1 ($f) must be of type float, string given\n--- #5\nfi: [Implicit conversion from float-string \"1.5\" to int loses precision]int(1)\nff: float(1.5)\nfis: string(3) \"1.5\"\nK: [Implicit conversion from float-string \"1.5\" to int loses precision]int(1)\nm: float(1.5)\n--- #6\nfi: int(1000)\nff: float(1000)\nfis: string(3) \"1e3\"\nK: int(1000)\nm: float(1000)\n--- #7\nfi: TypeError fi(): Argument #1 ($n) must be of type int, string given\nff: TypeError ff(): Argument #1 ($x) must be of type float, string given\nfis: string(0) \"\"\nK: TypeError K::__construct(): Argument #1 ($c) must be of type int, string given\nm: TypeError K::m(): Argument #1 ($f) must be of type float, string given\n--- #8\nfi: int(1)\nff: float(1)\nfis: skip\nK: int(1)\nm: float(1)\n--- #9\nfi: int(0)\nff: float(0)\nfis: skip\nK: int(0)\nm: float(0)\n--- #10\nfi: int(3)\nff: float(3)\nfis: skip\nK: int(3)\nm: float(3)\n--- #11\nfi: [Implicit conversion from float 3.5 to int loses precision]int(3)\nff: float(3.5)\nfis: skip\nK: [Implicit conversion from float 3.5 to int loses precision]int(3)\nm: float(3.5)\n--- #12\nfi: TypeError fi(): Argument #1 ($n) must be of type int, null given\nff: TypeError ff(): Argument #1 ($x) must be of type float, null given\nfis: skip\nK: TypeError K::__construct(): Argument #1 ($c) must be of type int, null given\nm: TypeError K::m(): Argument #1 ($f) must be of type float, null given\n--- #13\nfi: TypeError fi(): Argument #1 ($n) must be of type int, array given\nff: TypeError ff(): Argument #1 ($x) must be of type float, array given\nfis: skip\nK: TypeError K::__construct(): Argument #1 ($c) must be of type int, array given\nm: TypeError K::m(): Argument #1 ($f) must be of type float, array given\n--- #14\nfi: TypeError fi(): Argument #1 ($n) must be of type int, string given\nff: TypeError ff(): Argument #1 ($x) must be of type float, string given\nfis: string(4) \"0x1A\"\nK: TypeError K::__construct(): Argument #1 ($c) must be of type int, string given\nm: TypeError K::m(): Argument #1 ($f) must be of type float, string given\n--- #15\nfi: [Implicit conversion from float-string \".5\" to int loses precision]int(0)\nff: float(0.5)\nfis: string(2) \".5\"\nK: [Implicit conversion from float-string \".5\" to int loses precision]int(0)\nm: float(0.5)\n--- #16\nfi: TypeError fi(): Argument #1 ($n) must be of type int, string given\nff: TypeError ff(): Argument #1 ($x) must be of type float, string given\nfis: string(2) \"  \"\nK: TypeError K::__construct(): Argument #1 ($c) must be of type int, string given\nm: TypeError K::m(): Argument #1 ($f) must be of type float, string given\n--- #17\nfi: int(-7)\nff: float(-7)\nfis: string(2) \"-7\"\nK: int(-7)\nm: float(-7)\n--- #18\nfi: int(3)\nff: float(3)\nfis: string(2) \"+3\"\nK: int(3)\nm: float(3)\n--- #19\nfi: TypeError fi(): Argument #1 ($n) must be of type int, stdClass given\nff: TypeError ff(): Argument #1 ($x) must be of type float, stdClass given\nfis: skip\nK: TypeError K::__construct(): Argument #1 ($c) must be of type int, stdClass given\nm: TypeError K::m(): Argument #1 ($f) must be of type float, stdClass given\n");
+}

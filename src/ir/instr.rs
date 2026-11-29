@@ -1524,6 +1524,17 @@ pub enum Op {
     /// string, which is only read. Immediate: data id of the complete `TypeError` message.
     /// Result: `I64`.
     ArgumentStringToInt,
+    /// Binds a `Mixed` operand to a declared `int` parameter in coercive mode the way php does
+    /// when the call runs: int and bool forward, a float binds when it is representable (a
+    /// fractional one after php's precision `Deprecated:`), a numeric string binds (a
+    /// fractional one after the float-string `Deprecated:`), and null, a non-numeric string, an
+    /// array, an object or an unrepresentable float throw the callee's `TypeError`. Operand: the
+    /// boxed value, only read. Immediate: data id of `<message prefix>\u{1}<message tail>`;
+    /// codegen builds `prefix + "<type> given" + tail`. Result: `I64`.
+    ArgumentMixedToInt,
+    /// [`ArgumentMixedToInt`] for a declared `float` parameter: int and bool widen, a float
+    /// forwards, a numeric string converts, everything else throws. Result: `F64`.
+    ArgumentMixedToFloat,
     /// Coerces a `Mixed` (dynamically-typed) operand to the integer backing value for an
     /// int-backed enum `from()`/`tryFrom()` call, dispatching on the runtime tag: int/bool
     /// forward the payload, float truncates, null becomes 0, a numeric string coerces (a
@@ -2063,7 +2074,8 @@ impl Op {
             }
             IterEnd => E::READS_HEAP | E::WRITES_HEAP | E::REFCOUNT_OP | E::MAY_DEOPT,
             StrEq | StrCmp | StrLooseEq | StrictEq | StrictNotEq | InstanceOf => E::READS_HEAP,
-            EnumBackingStringToInt | ArgumentStringToInt | EnumBackingMixedToInt
+            EnumBackingStringToInt | ArgumentStringToInt | ArgumentMixedToInt | ArgumentMixedToFloat
+            | EnumBackingMixedToInt
             | PackedFieldMixedToInt | PackedFieldMixedToFloat | PackedFieldMixedToBool
             | ReturnBoundaryMixedToInt | PropertyBoundaryCheckedToInt => {
                 E::READS_HEAP | E::ALLOC_HEAP | E::MAY_THROW
@@ -2446,6 +2458,8 @@ impl Op {
             EvalStaticMethodCall => "eval_static_method_call",
             EnumBackingStringToInt => "enum_backing_string_to_int",
             ArgumentStringToInt => "argument_string_to_int",
+            ArgumentMixedToInt => "argument_mixed_to_int",
+            ArgumentMixedToFloat => "argument_mixed_to_float",
             EnumBackingMixedToInt => "enum_backing_mixed_to_int",
             PackedFieldMixedToInt => "packed_field_mixed_to_int",
             PackedFieldMixedToFloat => "packed_field_mixed_to_float",

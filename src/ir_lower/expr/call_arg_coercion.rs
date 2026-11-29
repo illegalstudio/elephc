@@ -1004,6 +1004,29 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
     {
         guard_null_for_int_param(ctx, value, sig, index, arg);
     }
+    // A boxed value (a `mixed` or union local, a compact nullable) bound to a declared `int` or
+    // `float` parameter in coercive mode binds the way php does when the call runs: the runtime
+    // tag decides, and a non-numeric string, an array, an object or a null is the callee's
+    // `TypeError` instead of the silent cast the boxed value would otherwise get.
+    if bindable
+        && !ctx.php_strict_types
+        && matches!(*declared_param_ty, PhpType::Int | PhpType::Float)
+        && matches!(
+            source_ty,
+            PhpType::Mixed | PhpType::Union(_) | PhpType::TaggedScalar
+        )
+        // A value the checker proved to be an int (a loop counter kept in a boxed slot) or a
+        // bool, or an int/float at a `float` parameter, needs no runtime verdict: it keeps the
+        // plain cast the optimizer passes see through.
+        && !matches!(
+            argument_static_type(ctx, arg).map(|ty| ty.codegen_repr()),
+            Some(PhpType::Int | PhpType::Bool)
+        )
+        && !(*declared_param_ty == PhpType::Float
+            && matches!(argument_static_type(ctx, arg).map(|ty| ty.codegen_repr()), Some(PhpType::Float)))
+    {
+        return bind_boxed_value_to_scalar_param(ctx, value, declared_param_ty, sig, index, arg);
+    }
     // An object that only the weak `string` arm of the declaration accepts (`Stringable` passed
     // to `string|iterable`) must convert before boxing; boxing it first hands the callee the
     // object under a union whose string member PHP would have selected.
@@ -1452,6 +1475,69 @@ fn coerce_nullable_int_to_string_param(
     ctx.builder.position_at_end(scalar_block);
     ctx.restore_initialized_slots(split_initialized);
     coerce_to_string_at_span(ctx, value, Some(span))
+}
+
+/// Binds a boxed value to a declared `int` or `float` parameter with php's coercive-mode rules
+/// (`Op::ArgumentMixedToInt` / `Op::ArgumentMixedToFloat`), naming the callee, the parameter and
+/// the call site in the `TypeError` the way the null guard does.
+fn bind_boxed_value_to_scalar_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    declared_param_ty: &PhpType,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+) -> LoweredValue {
+    let span = Some(arg.span);
+    // A compact nullable scalar is not a heap box, and the op unboxes what it is given.
+    let boxed = if matches!(
+        ctx.builder.value_php_type(value.value).codegen_repr(),
+        PhpType::TaggedScalar
+    ) {
+        ctx.box_value_as_mixed(value, PhpType::Mixed, span)
+    } else {
+        value
+    };
+    let param_name = sig.params.get(index).map(|(name, _)| name.as_str()).unwrap_or("arg");
+    let callable = ctx.call_description.clone().unwrap_or_else(|| "call".to_string());
+    let tail = if call_description_is_internal_method(ctx) {
+        String::new()
+    } else {
+        let file = ctx.source_path().unwrap_or("unknown");
+        format!(", called in {} on line {}", file, arg.span.line)
+    };
+    let type_word = if *declared_param_ty == PhpType::Int { "int" } else { "float" };
+    let message = format!(
+        "{}(): Argument #{} (${}) must be of type {}, \u{1}{}",
+        callable,
+        index + 1,
+        param_name,
+        type_word,
+        tail
+    );
+    let data = ctx.intern_string(&message);
+    let (op, result_type) = if *declared_param_ty == PhpType::Int {
+        (Op::ArgumentMixedToInt, PhpType::Int)
+    } else {
+        (Op::ArgumentMixedToFloat, PhpType::Float)
+    };
+    let bound = ctx.emit_value(
+        op,
+        vec![boxed.value],
+        Some(Immediate::Data(data)),
+        result_type,
+        op.default_effects(),
+        span,
+    );
+    // The op only reads the box: a fresh box (a call result, a boxed compact nullable) is the
+    // call's temporary and retires here, as the plain cast it replaces consumed it.
+    if ctx.value_is_owning_temporary(boxed) {
+        crate::ir_lower::ownership::release_if_owned(ctx, boxed, span);
+    }
+    if boxed.value != value.value && ctx.value_is_owning_temporary(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, span);
+    }
+    bound
 }
 
 /// Checks a compact nullable integer before passing it to a declared `int` parameter.
