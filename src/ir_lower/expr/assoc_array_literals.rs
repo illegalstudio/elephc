@@ -514,6 +514,24 @@ pub(super) fn scoped_constant_value_type_for_ir(
     member: &str,
     value: &Expr,
 ) -> PhpType {
+    scoped_constant_value_type_at_depth(ctx, receiver, member, value, 0)
+}
+
+/// Bound on following a class constant whose value is another constant.
+const MAX_SCOPED_CONSTANT_TYPE_DEPTH: usize = 16;
+
+/// `scoped_constant_value_type_for_ir`, following a constant that reads another constant.
+///
+/// `const FORM_D = \Normalizer::FORM_D;` is a constant whose value is a scoped constant: the
+/// syntactic type of that value is `string`, so `[N::FORM_D]` was stamped `array<string>` over
+/// an `int` and the loop variable read back `"4"` (symfony/polyfill-intl-normalizer).
+fn scoped_constant_value_type_at_depth(
+    ctx: &LoweringContext<'_, '_>,
+    receiver: &StaticReceiver,
+    member: &str,
+    value: &Expr,
+    depth: usize,
+) -> PhpType {
     let class_name = scoped_constant_receiver_name(ctx, receiver);
     let normalized = class_name.trim_start_matches('\\');
     // An enum case lowers to the case *object* singleton (see `lower_scoped_constant`),
@@ -538,6 +556,15 @@ pub(super) fn scoped_constant_value_type_for_ir(
             ExprKind::ArrayLiteralMixed(entries) => {
                 assoc_array_literal_type_from_entries(ctx, entries, &const_expr)
             }
+            ExprKind::ScopedConstantAccess { receiver, name }
+                if depth < MAX_SCOPED_CONSTANT_TYPE_DEPTH =>
+            {
+                scoped_constant_value_type_at_depth(ctx, receiver, name, &const_expr, depth + 1)
+            }
+            ExprKind::ConstRef(name) => ctx
+                .constant_value(name.as_str())
+                .map(|(_, ty)| ir_array_storage_type(ty))
+                .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(&const_expr))),
             _ => ir_array_storage_type(infer_expr_type_syntactic(&const_expr)),
         };
     }

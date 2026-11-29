@@ -2845,3 +2845,21 @@ objects();
     );
     assert_eq!(out, "string string \nDef Def 2\n");
 }
+
+/// A class constant whose value is another class constant keeps that constant's type inside an
+/// array literal. The literal's element type came from the syntactic fallback, which calls every
+/// scoped constant a string, so `[A::X]` over `const X = B::Y` (an int) was stamped
+/// `array<string>` and read back `"4"` (symfony/polyfill-intl-normalizer's `FORM_D`, whose
+/// default parameters then walked the loop at `normalize()` with a string form).
+#[test]
+fn test_array_literal_of_a_constant_that_reads_another_constant_keeps_its_type() {
+    let out = compile_and_run(
+        r#"<?php
+class B { public const Y = 4; public const S = "s"; }
+class A { public const X = \B::Y; public const Z = self::X; public const T = B::S; }
+$a = [A::X];
+var_dump($a[0], [A::Z][0], [A::T][0], in_array(4, [A::X], true));
+"#,
+    );
+    assert_eq!(out, "int(4)\nint(4)\nstring(1) \"s\"\nbool(true)\n");
+}
