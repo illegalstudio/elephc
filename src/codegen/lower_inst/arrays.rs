@@ -3984,6 +3984,7 @@ fn emit_array_push_int_fast_path_x86_64(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.instruction("mov QWORD PTR [rdi + 24 + r10 * 8], rsi");         // store the appended int in the next slot
     ctx.emitter.instruction("add r10, 1");                                      // advance the logical length
     ctx.emitter.instruction("mov QWORD PTR [rdi], r10");                        // publish the updated length
+    ctx.emitter.instruction("mov rax, rdi");                                    // the append result is the unchanged receiver, as the slow helper returns it
     ctx.emitter.instruction(&format!("jmp {done}"));                            // skip the slow helper after the inline append
     ctx.emitter.label(&slow);
     abi::emit_call_label(ctx.emitter, "__rt_array_push_int");
