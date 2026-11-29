@@ -135,7 +135,7 @@ $dynamic = new $name(ownerConstructorArgument(), new stdClass());
 "#;
     for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
         let module = lower_for(source, target);
-        let function = module.functions.iter().find(|function| function.name == "main").unwrap();
+        let function = module.functions.iter().find(|function| function.flags.is_main).unwrap();
         let named = function.instructions.iter().find(|inst| inst.op == Op::EvalObjectNew).unwrap();
         assert_eq!(named.result_ownership, Ownership::Owned, "{target}: constructor results own their boxes");
         assert!(function.instructions.iter().any(|inst| inst.op == Op::Release && inst.operands == [named.result.unwrap()]),
@@ -355,7 +355,7 @@ unset($text);
         let function = module
             .functions
             .iter()
-            .find(|function| function.name == "main")
+            .find(|function| function.flags.is_main)
             .unwrap();
         let source_slot = function
             .locals

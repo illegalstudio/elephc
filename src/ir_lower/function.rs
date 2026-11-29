@@ -66,7 +66,7 @@ struct RecursiveClosureBinding {
     return_alias: ReturnArgAlias,
 }
 
-/// Lowers the top-level statement list as the synthetic `main` EIR function.
+/// Lowers the top-level statement list as the synthetic `{main}` EIR function.
 pub(crate) fn lower_main(
     program: &Program,
     module: &mut Module,
@@ -75,7 +75,11 @@ pub(crate) fn lower_main(
     fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
 ) {
     let web = module.web;
-    let mut function = Function::new("main".to_string(), IrType::Void, PhpType::Void);
+    let mut function = Function::new(
+        crate::ir::MAIN_FUNCTION_NAME.to_string(),
+        IrType::Void,
+        PhpType::Void,
+    );
     function.flags.is_main = true;
     let all_global_var_names = collect_global_var_names(program);
     let mut function_global_names =
