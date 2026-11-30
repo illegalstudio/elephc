@@ -46,6 +46,33 @@ echo call_user_func_array(fn($x, $y, $z) => "$x$y$z", $a), "\n";
     assert_eq!(out, "10 20 30\n10-20-30\n102030\n");
 }
 
+/// Verifies `call_user_func_array` reads a mixed hash in order and keeps its references.
+///
+/// A sorted mixed list reaches a callee known to bind by value as its values in iteration
+/// order. A hash that may hold references reaches a by-reference parameter as the entry, so
+/// the write lands in the referenced variable.
+#[test]
+fn test_call_user_func_array_mixed_hash_keeps_order_and_references() {
+    let out = compile_and_run(
+        r#"<?php
+function joined($p, $q, $r) { return "$p$q$r"; }
+$m = [3, "x", 1];
+asort($m);
+echo call_user_func_array(fn($p, $q, $r) => "$p|$q|$r", $m), "\n";
+echo call_user_func_array("joined", $m), "\n";
+$y = 3;
+$refs = [&$y];
+call_user_func_array(function (&$v) { $v = 2; }, $refs);
+echo $y, "\n";
+$values = ["a", "b"];
+$second =& $values[1];
+call_user_func_array(function ($p, &$q) { $q = $p . "c"; }, $values);
+echo $second, "\n";
+"#,
+    );
+    assert_eq!(out, "1|3|x\n13x\n2\nac\n");
+}
+
 /// Verifies a sorted list keeps its keys when a function returns it.
 #[test]
 fn test_sorted_list_keeps_its_keys_through_a_return() {

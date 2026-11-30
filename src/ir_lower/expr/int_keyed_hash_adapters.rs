@@ -19,6 +19,8 @@
 //! - `vprintf` and `vsprintf` read only the values of their array, in order, whatever the keys.
 //!   `call_user_func_array` and `...$a` unpacked into a call do the same for integer keys. In
 //!   those cases the argument is exactly `array_values`, rewritten before the call is lowered.
+//!   `array_values` copies a reference entry as its value, so a `mixed` hash, the only one
+//!   that can hold references, is rewritten only for a callee that binds nothing by reference.
 //! - `array_diff`, `array_intersect`, and `array_pad` (non-integer values) run on the value
 //!   list. The checker types their result as the int-keyed hash, so the packed result is
 //!   copied into a hash under keys `0..n-1`. The keys of the kept entries are renumbered, as
@@ -157,9 +159,40 @@ fn value_list_arguments(
     if !is_int_keyed_hash(&local_type) && !(any_keys && concrete_hash) {
         return None;
     }
+    let callee = args.first();
+    if canonical == "call_user_func_array" && !values_keep_bindings(ctx, &local_type, callee) {
+        return None;
+    }
     let mut rewritten = args.to_vec();
     rewritten[index] = array_values_call(arg);
     Some(rewritten)
+}
+
+/// Reports whether calling `callee` with the values of `hash` binds what its entries would.
+///
+/// `array_values` copies a reference entry as its current value, so a by-reference parameter
+/// would no longer write back into the referenced variable. Only a `mixed` hash holds
+/// references, so any other hash is safe. A `mixed` one is safe only when the callee is known
+/// here, as a function name or a closure literal, and takes nothing by reference.
+fn values_keep_bindings(
+    ctx: &LoweringContext<'_, '_>,
+    hash: &PhpType,
+    callee: Option<&crate::parser::ast::Expr>,
+) -> bool {
+    use crate::parser::ast::ExprKind;
+    let PhpType::AssocArray { value, .. } = hash.codegen_repr() else {
+        return false;
+    };
+    if !matches!(value.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+        return true;
+    }
+    match callee.map(|callee| &callee.kind) {
+        Some(ExprKind::StringLiteral(name)) => callee_binds_no_reference(ctx, name),
+        Some(ExprKind::Closure { params, variadic_by_ref, .. }) => {
+            !*variadic_by_ref && params.iter().all(|(_, _, _, by_ref)| !by_ref)
+        }
+        _ => false,
+    }
 }
 
 /// Replaces each int-keyed hash operand of a value-list result builtin with its values.
