@@ -1334,7 +1334,7 @@ mod promotion_initialization_tests {
             let module = crate::ir_lower::tests::lower_source_at_for_target(
                 source, std::path::Path::new("main.php"), std::path::Path::new("."), Target::parse(name).unwrap(),
             );
-            let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+            let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
             let analysis = LocalSlotAnalysis::new(main);
             for output in ["single", "many"] {
                 let slot = main.locals.iter().find(|local| local.name.as_deref() == Some(output)).unwrap();

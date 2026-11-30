@@ -57,7 +57,7 @@ fn test_dead_instruction_elimination_cleans_identity_fold_operand() {
     let source = "<?php echo $argc + 0;";
 
     let unoptimized = emit_ir(source, false);
-    let unoptimized_main = function_ir(&unoptimized, "main()");
+    let unoptimized_main = function_ir(&unoptimized, "{main}()");
     assert!(
         unoptimized_main.contains("iadd"),
         "--no-ir-opt should show the original add:\n{}",
@@ -70,7 +70,7 @@ fn test_dead_instruction_elimination_cleans_identity_fold_operand() {
     );
 
     let optimized = emit_ir(source, true);
-    let optimized_main = function_ir(&optimized, "main()");
+    let optimized_main = function_ir(&optimized, "{main}()");
     assert!(
         !optimized_main.contains("iadd"),
         "identity add should be folded before DIE:\n{}",

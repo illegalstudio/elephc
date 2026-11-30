@@ -127,7 +127,7 @@ echo $counter->post(), $counter->pre(), $counter->postdec(), $counter->predec();
             "{target}, xml={xml}: opaque/object arithmetic must retain its original owner capture");
         crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
         crate::ir_passes::optimize_module(&mut module);
-        let calls = called_methods(&module, function(&module, "main"));
+        let calls = called_methods(&module, function(&module, "{main}"));
         let retained = calls.iter().any(|name|
             matches!(name.as_str(), "post" | "pre" | "postdec" | "predec"));
         assert_eq!(retained, xml,

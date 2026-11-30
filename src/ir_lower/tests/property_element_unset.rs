@@ -73,7 +73,7 @@ try { unset($erased->p[1]); } catch (Error $error) {}
     let module = super::lower_source_at_for_target(
         source, Path::new("main.php"), Path::new("."), Target::parse(name).unwrap(),
     );
-    let function = module.functions.iter().find(|function| function.name == "main").unwrap();
+    let function = module.functions.iter().find(|function| function.flags.is_main).unwrap();
     let (lookup, class_name) = function.instructions.iter().enumerate().find_map(|(index, inst)| {
         matches!(inst.immediate, Some(Immediate::RuntimeCall(
             RuntimeCallTarget::Function(RuntimeFnId::GetClass)

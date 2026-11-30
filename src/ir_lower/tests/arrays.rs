@@ -1313,7 +1313,7 @@ fn class_method_inventory_does_not_expand_one_push_per_name() {
         let module = super::lower_source_at_for_target(
             &source, Path::new("main.php"), Path::new("."), Target::parse(name).unwrap(),
         );
-        let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+        let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
         assert!(!main.instructions.iter().any(|inst| inst.op == Op::ArrayPush), "{name}");
         assert_eq!(main.instructions.iter().filter(|inst| matches!(
             inst.immediate,

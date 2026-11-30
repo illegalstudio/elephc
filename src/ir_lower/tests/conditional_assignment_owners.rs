@@ -23,7 +23,7 @@ eval($source);
         source, std::path::Path::new("main.php"), std::path::Path::new("."),
         crate::codegen::platform::Target::parse(name).unwrap(),
     );
-    let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+    let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
     let slot = main.locals.iter().find(|local| local.name.as_deref() == Some("flag")).unwrap();
     assert_eq!(slot.php_type.codegen_repr(), crate::types::PhpType::Mixed, "{name}");
     assert!(main.instructions.iter().any(|inst|

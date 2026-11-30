@@ -405,7 +405,7 @@ echo $acc, "\n";
     });
     for target_name in ["macos-aarch64", "linux-aarch64", "linux-x86_64"] {
         let asm = fixture.assembly(target_name);
-        let function = function_text(&asm, "main");
+        let function = function_text(&asm, "{main}");
         let body_start = function
             .find("@block name=for.body")
             .unwrap_or_else(|| panic!("{target_name}: no for.body block:\n{function}"));

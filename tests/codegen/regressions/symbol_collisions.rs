@@ -126,3 +126,140 @@ a_b(1); aéb(1); a_b(-1); aéb(-1);
     );
     assert_eq!(out, "pPnN");
 }
+
+/// Verifies a user `function main()` runs beside the script's top-level code (#2537). The script
+/// body was lowered under the same name, so the entry-point lookup took the user function for the
+/// program entry: only its body ran and every top-level statement was dropped.
+#[test]
+fn test_user_function_named_main_keeps_the_top_level_code() {
+    let out = compile_and_run(
+        r#"<?php
+function main() { echo "in main\n"; }
+echo "before\n";
+main();
+echo "after\n";
+"#,
+    );
+    assert_eq!(out, "before\nin main\nafter\n");
+}
+
+/// Verifies a user `main()` receives its arguments and returns to its caller, including when an
+/// earlier function calls it. The entry point used to run its body with no argument passed.
+#[test]
+fn test_user_function_named_main_takes_arguments_and_returns() {
+    let out = compile_and_run(
+        r#"<?php
+function helper() { return main(5) + 1; }
+function main(int $n) { echo "n=$n\n"; return $n * 2; }
+echo "before\n";
+echo main(21), "\n";
+echo helper(), "\n";
+echo function_exists("main") ? "yes" : "no", "\n";
+echo "after\n";
+"#,
+    );
+    assert_eq!(out, "before\nn=21\n42\nn=5\n11\nyes\nafter\n");
+}
+
+/// Verifies a user `main()` called by name through `call_user_func()` and a string callable.
+#[test]
+fn test_user_function_named_main_is_callable_by_name() {
+    let out = compile_and_run(
+        r#"<?php
+function main($x = "none") { echo "main($x)\n"; return 7; }
+echo "before\n";
+echo call_user_func("main"), "\n";
+echo call_user_func("main", "a"), "\n";
+$f = "main";
+echo $f("b"), "\n";
+echo "after\n";
+"#,
+    );
+    assert_eq!(out, "before\nmain(none)\n7\nmain(a)\n7\nmain(b)\n7\nafter\n");
+}
+
+/// Verifies a conditionally declared user `main()` and the top-level code around it both run.
+#[test]
+fn test_conditionally_declared_user_function_named_main() {
+    let out = compile_and_run(
+        r#"<?php
+echo "before\n";
+if (true) {
+    function main($x) { return "cond $x"; }
+}
+echo main("ok"), "\n";
+echo "after\n";
+"#,
+    );
+    assert_eq!(out, "before\ncond ok\nafter\n");
+}
+
+/// Verifies a user `main()` and the script body keep separate `static` locals. Both bodies used
+/// to carry the name `main`, so they mapped to the same static-local storage symbols.
+#[test]
+fn test_user_function_named_main_has_its_own_static_locals() {
+    let out = compile_and_run(
+        r#"<?php
+function main() { static $n = 0; $n++; return $n; }
+static $n = 100;
+$n++;
+echo main(), main(), " ", $n, "\n";
+"#,
+    );
+    assert_eq!(out, "12 101\n");
+}
+
+/// Verifies a user `main()` declared in a required file is emitted and callable directly, through
+/// `call_user_func()` and through a string callable. The build used to fail to link with `_fn_main`
+/// undefined.
+#[test]
+fn test_user_function_named_main_declared_in_an_included_file() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                r#"<?php
+echo "before\n";
+require __DIR__ . "/inc.php";
+echo main(4), "\n";
+echo call_user_func("main", 5), "\n";
+$f = "main";
+echo $f(6), "\n";
+echo function_exists("main") ? "yes" : "no", "\n";
+echo "after\n";
+"#,
+            ),
+            (
+                "inc.php",
+                r#"<?php
+function main(int $n): string { return "inc " . str_repeat("x", $n); }
+"#,
+            ),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "before\ninc xxxx\ninc xxxxx\ninc xxxxxx\nyes\nafter\n");
+}
+
+/// Verifies the script body is not visible as a PHP function, with or without a user `main()`.
+/// Its EIR function used to be listed and callable under the name `main`.
+#[test]
+fn test_script_body_is_not_a_php_function() {
+    let out = compile_and_run(
+        r#"<?php
+function foo() {}
+echo implode(",", get_defined_functions()["user"]), "\n";
+var_dump(function_exists("main"), function_exists("{main}"), is_callable("main"), is_callable("{main}"));
+"#,
+    );
+    assert_eq!(out, "foo\nbool(false)\nbool(false)\nbool(false)\nbool(false)\n");
+    let out = compile_and_run(
+        r#"<?php
+function foo() {}
+function main() { return 3; }
+echo implode(",", get_defined_functions()["user"]), "\n";
+var_dump(function_exists("main"), function_exists("{main}"), is_callable("main"), is_callable("{main}"));
+"#,
+    );
+    assert_eq!(out, "foo,main\nbool(true)\nbool(false)\nbool(true)\nbool(false)\n");
+}

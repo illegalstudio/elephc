@@ -6,6 +6,7 @@
 //!
 //! Key details:
 //! - Preserves the original first-match function/closure and dispatch-group order.
+//! - Leaves out the script body (`flags.is_main`), which no PHP name can call.
 //! - Wrapper snapshots extend literals but retain the source declaration tables.
 //! - One SharedCodegenState owns one index; separate emissions never share names.
 
@@ -40,7 +41,8 @@ impl ModuleCallableIndex {
     /// Builds the name tables once from finalized source declarations and metadata.
     fn new(module: &Module) -> Self {
         let mut functions = HashMap::new();
-        for (index, function) in module.functions.iter().enumerate() {
+        // The script body is the program entry, not a PHP function: no name resolves to it.
+        for (index, function) in module.functions.iter().enumerate().filter(|(_, function)| !function.flags.is_main) {
             functions.entry(key(&function.name)).or_insert(FunctionSlot::Function(index));
         }
         let mut groups = HashMap::new();
@@ -128,7 +130,7 @@ mod tests {
     fn scanned<'a>(module: &'a Module, name: &str) -> Option<&'a Function> {
         let requested = key(name);
         module.functions.iter().chain(module.closures.iter())
-            .find(|function| key(&function.name) == requested)
+            .find(|function| !function.flags.is_main && key(&function.name) == requested)
     }
 
     /// Direct names keep case, leading separators, table priority and duplicate order.
