@@ -17,6 +17,7 @@ MODULE_PAGES: dict[str, str] = {
     "gd": "image.md",
     "fileinfo": "fileinfo.md",
     "filter": "filter.md",
+    "ftp": "ftp.md",
     "gmagick": "image.md",
     "iconv": "iconv.md",
     "imagick": "image.md",

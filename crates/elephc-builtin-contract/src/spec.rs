@@ -59,6 +59,8 @@ pub enum Area {
     Tidy,
     /// `ext/filter` surface declared by the filter prelude over the `elephc_filter` bridge.
     Filter,
+    /// `ext/ftp` surface declared by the ftp prelude over the `elephc_ftp` bridge.
+    Ftp,
     /// The `ext/random` surface declared by the random prelude: its procedural functions,
     /// `Random\*` classes, `MT_RAND_*` constants, and internal helpers.
     Random,

@@ -167,7 +167,7 @@ pub fn eval_support(contract: &BuiltinContract) -> BackendSupport {
     if matches!(
         contract.kind,
         BuiltinKind::PreludeProvided | BuiltinKind::NameResolverRewrite
-    ) && !matches!(contract.area, Area::Curl | Area::Xml | Area::Tidy | Area::Filter)
+    ) && !matches!(contract.area, Area::Curl | Area::Xml | Area::Tidy | Area::Filter | Area::Ftp)
         && !EVAL_IMPLEMENTED_PRELUDE_SURFACES.contains(&contract.name)
     {
         return BackendSupport::Unsupported(UnsupportedReason::EvalImplementationPending);
@@ -407,9 +407,10 @@ mod tests {
         // The seven additional ctype contracts join the eval registry, the locale
         // prelude exposes setlocale/nl_langinfo through forwarding eval homes,
         // `preg_grep`, `preg_last_error`, and `preg_last_error_msg` have eval homes,
-        // the filter surface adds its seven forwarding homes, and seven ext/posix bindings
-        // run through the PCNTL interpreter adapter.
-        assert_eq!(eval_registry, 913 + curl_surface);
+        // the filter surface adds its seven forwarding homes, seven ext/posix bindings
+        // run through the PCNTL interpreter adapter, and the thirty-six `ftp_*` contracts
+        // forward to the compiled ftp prelude.
+        assert_eq!(eval_registry, 949 + curl_surface);
         // Includes the sodium mutators, which eval resolves as native prelude declarations.
         assert_eq!(eval_native_prelude, 8);
         // 83 compiler-internal registry helpers plus the 17 `_`-prefixed helper functions the
@@ -465,10 +466,11 @@ mod tests {
         // builtins as ordinary PCNTL registry operations, and `__elephc_str_zero`.
         assert_eq!(aot_registry, 966);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
-        // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces, and the
-        // ten deprecated `zip_*` procedures), and name-resolver rewrites remain outside the
-        // ordinary AOT registry. The two PHP-visible locale functions are prelude-provided.
-        assert_eq!(aot_external, 509 + curl_surface);
+        // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
+        // the ten deprecated `zip_*` procedures, and the 36 `ftp_*` functions), and
+        // name-resolver rewrites remain outside the ordinary AOT registry. The two
+        // PHP-visible locale functions are also prelude-provided.
+        assert_eq!(aot_external, 545 + curl_surface);
     }
 
     /// Verifies representative exceptional routes are attached to their contracts.
@@ -519,10 +521,10 @@ mod tests {
         // Heap usage queries keep a TypeError adapter for non-scalar flags.
         assert_eq!(hybrid_adapter, 4);
         // Includes the four float pointer builtins and `buffer_ptr`, which eval runs through
-        // interpreter adapters, plus the GMP, SimpleXML, tidy, ctype, locale, and filter
+        // interpreter adapters, plus the GMP, SimpleXML, tidy, ctype, locale, filter, and ftp
         // forwarding homes, plus the `preg_grep` / `preg_last_error*` eval homes.
         // The seven ext/posix bridge builtins are served by the PCNTL adapter.
-        assert_eq!(interpreter_adapter, 826 + curl_surface);
+        assert_eq!(interpreter_adapter, 862 + curl_surface);
         // Includes the eleven `__elephc_opcache_rt_*` helpers: they lower to an eval-bridge
         // call from AOT code and have no eval execution route of their own. So do the four
         // internal aliases the extension-hosting prelude calls, the two setlocale helpers,

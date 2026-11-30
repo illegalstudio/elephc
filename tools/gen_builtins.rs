@@ -312,6 +312,7 @@ fn area_name(area: Area) -> &'static str {
         Area::Opcache => "opcache",
         Area::Xml => "xml",
         Area::Tidy => "tidy",
+        Area::Ftp => "ftp",
         Area::Filter => "filter",
         Area::Random => "random",
         Area::Sodium => "sodium",

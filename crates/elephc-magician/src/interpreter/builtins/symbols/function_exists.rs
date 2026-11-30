@@ -157,7 +157,8 @@ pub(in crate::interpreter) fn eval_function_probe_exists(
                 && eval_locale_builtin_linked(context, name)
                 && eval_tidy_builtin_linked(context, name)
                 && name != "curl_file_create"
-                && eval_filter_builtin_linked(context, name))
+                && eval_filter_builtin_linked(context, name)
+                && eval_ftp_builtin_linked(context, name))
             || eval_date_procedural_alias_exists(name)
             || eval_opcache_configuration_function_exists(name)
             || eval_opcache_reset_function_exists(name)

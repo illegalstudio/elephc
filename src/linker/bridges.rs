@@ -80,6 +80,26 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
         monitoring: MonitoringPolicy::GenericTiming,
     },
     BridgeStaticlib {
+        lib_name: "elephc_ftp",
+        env_var: "ELEPHC_FTP_LIB_DIR",
+        crate_name: "elephc-ftp",
+        flag_name: "ftp",
+        whole_archive: false,
+        // Pure Rust: std sockets, libc and rustls with the ring provider. No framework,
+        // no system library and no managed native package.
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        php_extensions: &["ftp"],
+        // Every command and transfer step is outgoing network work. FTP has no header
+        // that could carry a trace context.
+        monitoring: MonitoringPolicy::Io {
+            kind: IoKind::Network,
+            wait: WaitPolicy::Measured,
+            trace_context: TraceContextPolicy::NotApplicable,
+        },
+    },
+    BridgeStaticlib {
         lib_name: "elephc_filter",
         env_var: "ELEPHC_FILTER_LIB_DIR",
         crate_name: "elephc-filter",

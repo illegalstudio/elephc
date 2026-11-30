@@ -388,6 +388,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         (with_crates.contains("random"), "random"),
         (with_crates.contains("uri"), "uri"),
         (with_crates.contains("filter"), "filter"),
+        (with_crates.contains("ftp"), "ftp"),
     ]
     .into_iter()
     .filter_map(|(forced, group)| forced.then_some(group.to_string()))
@@ -746,6 +747,19 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         )
     };
     timings.record_since("fileinfo-prelude", phase_started);
+
+    // Inject the `ext/ftp` prelude (the `FTP\Connection` class and the `ftp_*` wrappers
+    // over the `elephc_ftp` externs) only when the program references that surface, so
+    // ftp-free binaries never declare the class and never link `-lelephc_ftp`.
+    // `--with-ftp` forces the injection for opaque dynamic use.
+    crate::progress::phase("ftp-prelude");
+    let phase_started = Instant::now();
+    let ast = crate::ftp_prelude::inject_if_used(
+        ast,
+        with_crates.contains("ftp") || autoloaded("ftp"),
+        &mut prelude_inventory,
+    );
+    timings.record_since("ftp-prelude", phase_started);
     crate::progress::phase("pack-prelude");
     let phase_started = Instant::now();
     let pack_used = crate::pack_prelude::program_uses_pack(&ast);

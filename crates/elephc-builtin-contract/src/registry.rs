@@ -37,6 +37,7 @@ pub fn contracts() -> &'static [BuiltinContract] {
             let mut contracts = Vec::with_capacity(
                 crate::catalog_data::CONTRACTS.len()
                     + crate::catalog_filter::CONTRACTS.len()
+                    + crate::catalog_ftp::CONTRACTS.len()
                     + crate::catalog_gmp::CONTRACTS.len()
                     + crate::catalog_locale::CONTRACTS.len()
                     + crate::catalog_sodium::CONTRACTS.len()
@@ -51,6 +52,7 @@ pub fn contracts() -> &'static [BuiltinContract] {
             );
             contracts.extend_from_slice(crate::catalog_data::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_filter::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_ftp::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_gmp::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_locale::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_sodium::CONTRACTS);
@@ -210,7 +212,8 @@ mod tests {
         // +5: the password_* provider functions.
         // +1: the internal `__elephc_str_zero` payload-wipe helper.
         // +4: the internal `__elephc_ptr*` aliases the pack prelude calls.
-        assert_eq!(contracts().len(), 1475 + curl_surface);
+        // +36: the ext/ftp prelude contracts.
+        assert_eq!(contracts().len(), 1511 + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }

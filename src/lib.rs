@@ -141,6 +141,7 @@ pub mod xml_prelude;
 mod simplexml_prelude;
 pub mod tidy_prelude;
 pub mod fileinfo_prelude;
+pub mod ftp_prelude;
 pub mod zip_prelude;
 mod phpinfo_table;
 pub mod pack_prelude;

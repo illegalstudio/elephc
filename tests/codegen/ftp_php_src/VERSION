@@ -1,0 +1,2 @@
+php-src 8.5.10 (ext/ftp/tests)
+php-src 8.6.0 (ext/ftp/tests: ftp_get_ascii_bare_cr, ftp_get_data_accept_timeout, ftp_nb_get_during_nb_transfer, ftp_nb_get_during_transfer, ftp_nb_transfer_during_transfer)
