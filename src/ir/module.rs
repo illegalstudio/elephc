@@ -905,6 +905,22 @@ impl Module {
         self.cached_body_fact(&self.fact_cache.runtime_fns_called, build)
     }
 
+    /// Takes over what `other` answered about its bodies: the cached whole-module facts, the scan
+    /// memo and the "bodies were released" state.
+    ///
+    /// A module copy made before `other`'s bodies were released (the runtime-wrapper copy) would
+    /// otherwise rebuild those facts from its shells, which refuse a read.
+    pub(crate) fn adopt_body_facts_from(&mut self, other: &Module) {
+        self.fact_cache = other.fact_cache.clone();
+        self.scan_memo = other.scan_memo.clone();
+        self.bodies_stripped = other.bodies_stripped.clone();
+    }
+
+    /// Whether code generation has started releasing function bodies.
+    pub(crate) fn bodies_are_stripped(&self) -> bool {
+        self.bodies_stripped.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Declares that code generation has started releasing function bodies.
     ///
     /// Every whole-module answer a scan of the bodies would give must already be cached; after

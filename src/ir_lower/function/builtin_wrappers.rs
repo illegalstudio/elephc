@@ -60,7 +60,9 @@ pub(crate) fn lower_boxed_usort_callable(
         }).collect(),
     }, span);
     lower_builtin_callable_body(
-        module, label, signature, strict_php, vec![Stmt::new(StmtKind::ExprStmt(call), span)],
+        // Returned, not dropped: the wrapper declares `bool`, and falling off the end of a
+        // declared-return body throws "none returned".
+        module, label, signature, strict_php, vec![Stmt::new(StmtKind::Return(Some(call)), span)],
     )
 }
 

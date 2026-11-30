@@ -920,6 +920,9 @@ impl SharedCodegenState {
             copy.functions = module.functions.clone();
             copy.class_methods = module.class_methods.clone();
             copy.closures = module.closures.clone();
+            // The facts the module cached before its bodies went, and the released state: the
+            // copy cannot rebuild them from shells.
+            copy.adopt_body_facts_from(module);
         }
     }
 
@@ -2382,6 +2385,24 @@ mod tests {
         assert!(copy.functions.shares_with(&module.functions), "the copy follows the module's tables again");
         assert!(copy.class_methods.shares_with(&module.class_methods));
         assert!(copy.closures.shares_with(&module.closures));
+    }
+
+    /// The wrapper copy made before codegen released the bodies must answer the module's cached
+    /// facts and refuse body scans exactly like the module, not rebuild a fact from its shells
+    /// (`usort(...)` as a first-class callable panicked in `module_uses_backtrace`).
+    #[test]
+    fn wrapper_module_copy_takes_over_the_released_state_and_cached_facts() {
+        let mut module = Module::new(Target::parse("macos-aarch64").expect("target"));
+        module.functions.push(crate::ir::Function::new("f".to_string(), crate::ir::IrType::Void, PhpType::Void));
+        let mut state = SharedCodegenState::for_module(&module);
+        let copy = state.take_wrapper_module(&module).expect("the first wrapper gets the copy");
+        state.return_wrapper_module(copy);
+        assert!(!module.bodies_are_stripped());
+        let _bodies = module.take_emission_bodies();
+        state.unshare_wrapper_module_bodies();
+        state.share_wrapper_module_bodies(&module);
+        let copy = state.take_wrapper_module(&module).expect("the copy is back");
+        assert!(module.bodies_are_stripped() && copy.bodies_are_stripped(), "the copy knows the bodies are gone");
     }
 
     /// Finished instance lookup tables and mixed method candidates are answered from memory
