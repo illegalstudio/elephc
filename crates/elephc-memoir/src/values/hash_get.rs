@@ -135,11 +135,11 @@ pub fn emit_hash_get(emitter: &mut impl Emitter) {
     emitter.instruction("ldr x1, [x12, #24]");                                  // x1 = value_lo
     emitter.instruction("ldr x2, [x12, #32]");                                  // x2 = value_hi
     emitter.instruction("ldr x3, [x12, #40]");                                  // x3 = value_tag
-    emitter.instruction("cmp x3, #11");                                         // does this entry belong to a PHP reference set?
+    crate::emit_compare_value_tag(emitter, "x3", crate::ValueTag::REFERENCE_CELL); // does this entry belong to a PHP reference set?
     emitter.instruction("b.ne __rt_hash_get_found_return");                     // ordinary entries already return a value payload
     emitter.instruction("ldr x1, [x1]");                                        // read the boxed Mixed value the reference cell owns
     emitter.instruction("mov x2, #0");                                          // boxed Mixed payloads carry no high word
-    emitter.instruction("mov x3, #7");                                          // report the dereferenced payload as boxed Mixed
+    crate::emit_load_value_tag(emitter, "x3", crate::ValueTag::MIXED);         // report the dereferenced payload as boxed Mixed
     emitter.label("__rt_hash_get_found_return");
     emitter.instruction("mov x4, x12");                                         // x4 = matching entry address for write-back callers
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
@@ -151,7 +151,7 @@ pub fn emit_hash_get(emitter: &mut impl Emitter) {
     emitter.instruction("mov x0, #0");                                          // found = 0
     emitter.instruction("mov x1, #0");                                          // value_lo = 0
     emitter.instruction("mov x2, #0");                                          // value_hi = 0
-    emitter.instruction("mov x3, #8");                                          // value_tag = null when lookup misses
+    crate::emit_load_value_tag(emitter, "x3", crate::ValueTag::NULL);          // value_tag = null when lookup misses
     emitter.instruction("mov x4, #0");                                          // no entry address to write back on a miss
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // deallocate stack frame
@@ -246,11 +246,11 @@ fn emit_hash_get_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [r8 + 24]");                        // return the low payload word in the first borrowed-value result register
     emitter.instruction("mov rsi, QWORD PTR [r8 + 32]");                        // return the high payload word in the second borrowed-value result register
     emitter.instruction("mov rcx, QWORD PTR [r8 + 40]");                        // return the runtime value tag in the borrowed-value tag result register
-    emitter.instruction("cmp rcx, 11");                                         // does this entry belong to a PHP reference set?
+    crate::emit_compare_value_tag(emitter, "rcx", crate::ValueTag::REFERENCE_CELL); // does this entry belong to a PHP reference set?
     emitter.instruction("jne __rt_hash_get_found_return");                      // ordinary entries already return a value payload
     emitter.instruction("mov rdi, QWORD PTR [rdi]");                            // read the boxed Mixed value the reference cell owns
     emitter.instruction("xor esi, esi");                                        // boxed Mixed payloads carry no high word
-    emitter.instruction("mov rcx, 7");                                          // report the dereferenced payload as boxed Mixed
+    crate::emit_load_value_tag(emitter, "rcx", crate::ValueTag::MIXED);        // report the dereferenced payload as boxed Mixed
     emitter.label("__rt_hash_get_found_return");
     emitter.instruction("mov rax, 1");                                          // return found = 1 in the standard integer result register
     emitter.instruction("add rsp, 48");                                         // release the lookup spill slots before returning the borrowed payload
@@ -261,7 +261,7 @@ fn emit_hash_get_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("xor eax, eax");                                        // return found = 0 in the standard integer result register when the key is absent
     emitter.instruction("xor edi, edi");                                        // clear the low payload word for the failed lookup path
     emitter.instruction("xor esi, esi");                                        // clear the high payload word for the failed lookup path
-    emitter.instruction("mov ecx, 8");                                          // return runtime value tag 8 = null for failed hash lookups
+    crate::emit_load_value_tag(emitter, "rcx", crate::ValueTag::NULL);         // return the null tag for failed hash lookups
     emitter.instruction("xor r8d, r8d");                                        // no entry address to write back on a miss
     emitter.instruction("add rsp, 48");                                         // release the lookup spill slots before returning the failed lookup result
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning to generated code

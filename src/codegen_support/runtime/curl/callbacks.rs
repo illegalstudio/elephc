@@ -120,7 +120,7 @@ pub fn emit_curl_invoke_callback(emitter: &mut Emitter) {
     // -- argument 0: the CurlHandle object, boxed as runtime tag 6 --
     emitter.instruction("ldr x1, [sp, #232]");                                  // payload lo = the object pointer
     emitter.instruction("mov x2, #0");                                          // objects use no high payload word
-    emitter.instruction("mov x0, #6");                                          // runtime tag 6 = object (from_value increfs it)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 = object (from_value increfs it)
     emitter.instruction("bl __rt_mixed_from_value");                            // x0 = owned boxed Mixed for $ch
     emitter.instruction("str x0, [sp, #264]");                                  // stash the cell across the append
     emitter.instruction("mov x1, x0");                                          // append value = the boxed object cell
@@ -192,7 +192,7 @@ pub fn emit_curl_invoke_callback(emitter: &mut Emitter) {
     emitter.label("__rt_curl_invoke_cb_string");
     emitter.instruction("ldr x0, [sp, #264]");                                  // boxed return
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0 = tag, x1 = lo, x2 = hi
-    emitter.instruction("cmp x0, #1");                                          // is the return a PHP string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // is the return a PHP string?
     emitter.instruction("b.ne __rt_curl_invoke_cb_release_return");             // no → out_len stays 0 (EOF)
     emitter.instruction("ldr x11, [sp, #240]");                                 // spec pointer
     emitter.instruction("ldr x12, [x11, #24]");                                 // spec.out_buf
@@ -283,7 +283,7 @@ fn emit_curl_invoke_callback_x86_64(emitter: &mut Emitter) {
     // -- argument 0: the CurlHandle object, boxed as runtime tag 6 --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // payload lo = the object pointer
     emitter.instruction("xor esi, esi");                                        // objects use no high payload word
-    emitter.instruction("mov eax, 6");                                          // runtime tag 6 = object (from_value increfs it)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 = object (from_value increfs it)
     emitter.instruction("call __rt_mixed_from_value");                          // rax = owned boxed Mixed for $ch
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // stash the cell across the append
     emitter.instruction("mov rsi, rax");                                        // append value = the boxed object cell
@@ -356,7 +356,7 @@ fn emit_curl_invoke_callback_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_curl_invoke_cb_string_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // boxed return (unbox reads rax)
     emitter.instruction("call __rt_mixed_unbox");                               // rax = tag, rdi = lo, rdx = hi
-    emitter.instruction("cmp rax, 1");                                          // is the return a PHP string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // is the return a PHP string?
     emitter.instruction("jne __rt_curl_invoke_cb_release_return_x86");          // no → out_len stays 0
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // spec pointer
     emitter.instruction("mov r8, QWORD PTR [r11 + 24]");                        // spec.out_buf

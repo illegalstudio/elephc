@@ -12,18 +12,22 @@ use std::collections::{HashMap, HashSet};
 
 use elephc_memoir::values::property_descriptor::{
     HydrationDiagnostic, JsonClassDescriptor, JsonPropertyDescriptor, PropertyDescriptor,
-    SerializedPropertyDescriptor,
+    PropertyValueDescriptor, SerializedPropertyDescriptor,
 };
+use elephc_memoir::ValueTag;
 use elephc_memoir::values::class_metadata::{ClassLookupRow, ClassNameRow};
 use elephc_memoir::values::reflection_metadata::{ClassRow, MemberRow, NameRow};
 use elephc_memoir::callables::layout::{
     FunctionNameRow, MethodNameRow, StaticMethodNameRow,
 };
-use elephc_memoir::buffers::stream_tables::UserFilterVtable;
+use elephc_memoir::buffers::stream_tables::{
+    USER_WRAPPER_VTABLE_SLOTS, USER_WRAPPER_VTABLE_WORDS, UserFilterVtable,
+    UserWrapperMethod, UserWrapperVtable,
+};
 
 use crate::codegen_support::data_section::comm_directive;
 use crate::codegen_support::platform::Target;
-use crate::codegen_support::sentinels::{CANONICAL_SCALAR_PROPERTY_FLAG, JSON_DECLARED_PROPERTY_FLAG, JSON_REFERENCE_PROPERTY_FLAG, SERPROP_FALSE_ONLY_BIT, SERPROP_REFERENCE_PROPERTY_FLAG, SERPROP_MIXED_REFERENCE_PROPERTY_FLAG, TAGGED_SCALAR_PROPERTY_TAG};
+use crate::codegen_support::sentinels::SERPROP_FALSE_ONLY_BIT;
 use crate::codegen_support::source_method_adapters::{self, MethodAbiPlan, MethodKind};
 use crate::names::{
     enum_case_symbol, function_variant_active_symbol, interface_method_wrapper_symbol, mangle_fqn,
@@ -1159,7 +1163,7 @@ pub(crate) fn emit_runtime_data_user(
     out.push_str(".globl _user_wrapper_vtable_missing\n_user_wrapper_vtable_missing:\n");
     // The method pointers plus the boxed-result mask and cast-result tag, so a class with no
     // wrapper method shares a table the helpers can read to the same extent.
-    for _ in 0..USER_WRAPPER_VTABLE_SLOTS + 2 {
+    for _ in 0..USER_WRAPPER_VTABLE_WORDS {
         out.push_str("    .quad 0\n");
     }
     out.push_str("    .p2align 3\n");
@@ -1469,41 +1473,16 @@ pub(crate) fn emit_runtime_data_user(
             out.push_str(&format!("    .quad {word}\n"));
         }
         for (prop_index, (prop_name, prop_ty)) in &public_props {
-            let tag = if prop_ty.codegen_repr() == PhpType::TaggedScalar {
-                TAGGED_SCALAR_PROPERTY_TAG
-            } else if crate::types::is_nullable_pointer_type(prop_ty) {
-                // A `?ptr<T>` slot holds the bare pointer word (null is 0), like a `ptr` slot.
-                0
-            } else {
-                match prop_ty {
-                    PhpType::Int => 0,
-                    PhpType::Str => 1,
-                    PhpType::Float => 2,
-                    PhpType::Bool | PhpType::False => 3,
-                    PhpType::Array(_) => 4,
-                    PhpType::AssocArray { .. } => 5,
-                    PhpType::Object(_) => 6,
-                    PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) | PhpType::Iterable => 7,
-                    PhpType::Resource(_) => 9,
-                    PhpType::TaggedScalar => {
-                        unreachable!("nullable scalar properties use the boxed Mixed representation")
-                    }
-                    PhpType::Callable
-                    | PhpType::Pointer(_)
-                    | PhpType::Buffer(_)
-                    | PhpType::Packed(_)
-                    | PhpType::Never
-                    | PhpType::Narrow(_)
-                    | PhpType::Void => 0,
-                }
-            };
-            let tag = tag | if class_info.property_slot_is_reference(*prop_index, prop_name) {
-                JSON_REFERENCE_PROPERTY_FLAG
-            } else { 0 };
-            let tag = tag | if class_info.property_slot_is_declared(*prop_index, prop_name) {
-                JSON_DECLARED_PROPERTY_FLAG
-            } else { 0 };
-            let tag = tag | canonical_scalar_property_flag(class_info, *prop_index, prop_ty);
+            let mut tag = json_property_payload_descriptor(prop_ty);
+            if class_info.property_slot_is_reference(*prop_index, prop_name) {
+                tag = tag.with_json_reference();
+            }
+            if class_info.property_slot_is_declared(*prop_index, prop_name) {
+                tag = tag.with_json_declared();
+            }
+            if property_owns_canonical_scalar(class_info, *prop_index, prop_ty) {
+                tag = tag.with_canonical_scalar();
+            }
             let descriptor = JsonPropertyDescriptor {
                 name: format!("_class_json_pname_{}_{}", class_info.class_id, prop_index),
                 name_len: prop_name.len().to_string(),
@@ -1527,41 +1506,45 @@ pub(crate) fn emit_runtime_data_user(
                 }
                 let prop_name = &class_info.properties[i].0;
                 let tag = if class_info.property_slot_is_reference(i, prop_name) {
-                    if class_info.property_slot_owns_reference(i) { 11 } else { 0 }
+                    if class_info.property_slot_owns_reference(i) {
+                        elephc_memoir::ValueTag::REFERENCE_CELL
+                    } else {
+                        elephc_memoir::ValueTag::INT
+                    }
                 } else if prop_ty.codegen_repr() == PhpType::TaggedScalar {
                     // An inline `{payload, tag}` slot owns no heap reference: reading it as
-                    // Mixed (7) handed the integer payload to decref/mark as a cell pointer.
-                    0
+                    // Mixed handed the integer payload to decref/mark as a cell pointer.
+                    elephc_memoir::ValueTag::INT
                 } else if crate::types::is_nullable_pointer_type(prop_ty) {
-                    // A `?ptr<T>` slot is a bare pointer word that owns nothing; as Mixed (7)
+                    // A `?ptr<T>` slot is a bare pointer word that owns nothing; as Mixed
                     // the object's teardown decref'd whatever the address points into.
-                    0
+                    elephc_memoir::ValueTag::INT
                 } else {
                     match prop_ty {
-                        PhpType::Int => 0,
-                        PhpType::Str => 1,
-                        PhpType::Float => 2,
-                        PhpType::Bool | PhpType::False => 3,
-                        PhpType::Array(_) => 4,
-                        PhpType::AssocArray { .. } => 5,
-                        PhpType::Object(_) => 6,
-                        PhpType::Mixed | PhpType::DeclaredCallable => 7,
-                        PhpType::Union(_) => 7,
-                        PhpType::Iterable => 7,
-                        PhpType::Resource(_) => 9,
+                        PhpType::Int => elephc_memoir::ValueTag::INT,
+                        PhpType::Str => elephc_memoir::ValueTag::STRING,
+                        PhpType::Float => elephc_memoir::ValueTag::FLOAT,
+                        PhpType::Bool | PhpType::False => elephc_memoir::ValueTag::BOOL,
+                        PhpType::Array(_) => elephc_memoir::ValueTag::INDEXED_ARRAY,
+                        PhpType::AssocArray { .. } => elephc_memoir::ValueTag::ASSOC_ARRAY,
+                        PhpType::Object(_) => elephc_memoir::ValueTag::OBJECT,
+                        PhpType::Mixed | PhpType::DeclaredCallable => elephc_memoir::ValueTag::MIXED,
+                        PhpType::Union(_) => elephc_memoir::ValueTag::MIXED,
+                        PhpType::Iterable => elephc_memoir::ValueTag::MIXED,
+                        PhpType::Resource(_) => elephc_memoir::ValueTag::RESOURCE,
                         PhpType::TaggedScalar => {
                             unreachable!("nullable scalar properties use the boxed Mixed representation")
                         }
-                        PhpType::Callable => 10,
+                        PhpType::Callable => elephc_memoir::ValueTag::CALLABLE,
                         PhpType::Pointer(_)
                         | PhpType::Buffer(_)
                         | PhpType::Packed(_)
                         | PhpType::Never
                         | PhpType::Narrow(_)
-                        | PhpType::Void => 0,
+                        | PhpType::Void => elephc_memoir::ValueTag::INT,
                     }
                 };
-                out.push_str(&tag.to_string());
+                out.push_str(&tag.raw().to_string());
             }
             out.push('\n');
         }
@@ -1621,16 +1604,22 @@ pub(crate) fn emit_runtime_data_user(
                 .get(*prop_name)
                 .copied()
                 .unwrap_or(8 + prop_index * 16);
-            let tag = serialized_property_payload_tag(prop_ty)
-                | if class_info.property_slot_is_reference(*prop_index, prop_name) {
-                    SERPROP_REFERENCE_PROPERTY_FLAG
-                } else { 0 }
-                | if *prop_ty == &PhpType::Mixed && class_info.property_slot_owns_reference(*prop_index)
-                    && !metadata.is_internal && !metadata.readonly_properties.contains(*prop_name)
-                    && !metadata.property_set_visibilities.contains_key(*prop_name)
-                    && metadata.property_hooks.get(*prop_name).is_none_or(|hooks| !hooks.any())
-                { SERPROP_MIXED_REFERENCE_PROPERTY_FLAG } else { 0 }
-                | canonical_scalar_property_flag(class_info, *prop_index, prop_ty);
+            let mut tag = serialized_property_payload_tag(prop_ty);
+            if class_info.property_slot_is_reference(*prop_index, prop_name) {
+                tag = tag.with_serialized_reference();
+            }
+            if *prop_ty == &PhpType::Mixed
+                && class_info.property_slot_owns_reference(*prop_index)
+                && !metadata.is_internal
+                && !metadata.readonly_properties.contains(*prop_name)
+                && !metadata.property_set_visibilities.contains_key(*prop_name)
+                && metadata.property_hooks.get(*prop_name).is_none_or(|hooks| !hooks.any())
+            {
+                tag = tag.with_serialized_mixed_reference();
+            }
+            if property_owns_canonical_scalar(class_info, *prop_index, prop_ty) {
+                tag = tag.with_canonical_scalar();
+            }
             let row = SerializedPropertyDescriptor {
                 key: format!("_class_serpname_{}_{}", class_info.class_id, prop_index),
                 key_len: mangled_len.to_string(),
@@ -3272,48 +3261,21 @@ fn class_contract_dumps_dynamic_first(class_name: &str) -> bool {
         .is_some_and(|contract| contract.dump_dynamic_properties_first)
 }
 
-/// The number of fixed-slot stream-wrapper methods recorded per class in
-/// `_user_wrapper_vtable_<class_id>`. Slot order matches the runtime fopen
-/// dispatch (Phase 10): 0 stream_open, 1 stream_close, 2 stream_read,
-/// 3 stream_write, 4 stream_eof, 5 stream_tell, 6 stream_seek, 7 stream_flush,
-/// 8 stream_stat (fd-based `fstat()` on an open wrapper stream), 9 url_stat
-/// (path-based `file_exists()`/`is_file()`/`filesize()` on a `scheme://` URL).
-/// G1 reserves the full PHP `StreamWrapper` surface so slot indices stay stable
-/// as the dispatch is filled in: 10 stream_cast, 11 stream_lock (`flock()`),
-/// 12 stream_truncate (`ftruncate()`), 13 stream_set_option, 14 stream_metadata,
-/// 15 unlink, 16 rename, 17 mkdir, 18 rmdir, 19 dir_opendir, 20 dir_readdir,
-/// 21 dir_closedir, 22 dir_rewinddir. Slots whose dispatch is not yet wired are
-/// still emitted (zero when the class does not declare the method); the runtime
-/// only reaches a slot when the corresponding builtin routes to it.
-/// Each slot is either a method-symbol pointer (when the class declares the
-/// method publicly) or zero. Stat helpers normalize declared arrays and boxed
-/// Mixed results. Two metadata words follow the method slots: the existing
-/// boxed-result mask and stream_cast's declared result representation.
-pub(crate) const USER_WRAPPER_VTABLE_SLOTS: usize = 23;
-
-/// Byte offset of the boxed-result mask that follows the method pointers in every
-/// `_user_wrapper_vtable_<class_id>`. Single authority for the layout: the emitter
-/// writes the quad at this position and the runtime helpers read it from here.
-pub(crate) const USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET: usize = USER_WRAPPER_VTABLE_SLOTS * 8;
-
-/// Byte offset of stream_cast's erased result representation after the existing mask.
-pub(crate) const USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET: usize = (USER_WRAPPER_VTABLE_SLOTS + 1) * 8;
-
 /// Describes stream_cast's native return registers without confusing integer and resource values.
-fn user_wrapper_cast_result_tag(class_info: &ClassInfo) -> u64 {
-    let Some(sig) = class_info.methods.get("stream_cast") else { return 8; };
+fn user_wrapper_cast_result_tag(class_info: &ClassInfo) -> ValueTag {
+    let Some(sig) = class_info.methods.get("stream_cast") else { return ValueTag::NULL; };
     match sig.return_type.codegen_repr() {
-        PhpType::Str => 1,
-        PhpType::Float => 2,
-        PhpType::Bool | PhpType::False => 3,
-        PhpType::Array(_) => 4,
-        PhpType::AssocArray { .. } => 5,
-        PhpType::Object(_) => 6,
-        PhpType::Mixed | PhpType::Union(_) | PhpType::Iterable => 7,
-        PhpType::Void | PhpType::Never => 8,
-        PhpType::Resource(_) => 9,
-        PhpType::Callable => 10,
-        _ => 0,
+        PhpType::Str => ValueTag::STRING,
+        PhpType::Float => ValueTag::FLOAT,
+        PhpType::Bool | PhpType::False => ValueTag::BOOL,
+        PhpType::Array(_) => ValueTag::INDEXED_ARRAY,
+        PhpType::AssocArray { .. } => ValueTag::ASSOC_ARRAY,
+        PhpType::Object(_) => ValueTag::OBJECT,
+        PhpType::Mixed | PhpType::Union(_) | PhpType::Iterable => ValueTag::MIXED,
+        PhpType::Void | PhpType::Never => ValueTag::NULL,
+        PhpType::Resource(_) => ValueTag::RESOURCE,
+        PhpType::Callable => ValueTag::CALLABLE,
+        _ => ValueTag::INT,
     }
 }
 
@@ -3331,7 +3293,9 @@ fn user_wrapper_cast_result_tag(class_info: &ClassInfo) -> u64 {
 /// Returns true when a method key belongs to the fixed-ABI stream-wrapper
 /// vtable surface dispatched by the runtime with raw arguments.
 pub(crate) fn is_user_wrapper_contract_method(method_key: &str) -> bool {
-    USER_WRAPPER_METHOD_NAMES.contains(&method_key)
+    UserWrapperMethod::ALL
+        .iter()
+        .any(|method| method.name() == method_key)
 }
 
 /// Returns true when a method key belongs to the fixed-ABI user-filter
@@ -3359,7 +3323,10 @@ const USER_FILTER_METHOD_NAMES: [&str; 3] = [
 ///
 /// The stat slots are deliberately absent: they already expect a boxed Mixed (see the
 /// note on `USER_WRAPPER_VTABLE_SLOTS`), so a union return is the shape they want.
-const USER_WRAPPER_STRING_RESULT_SLOTS: [usize; 2] = [2, 20];
+const USER_WRAPPER_STRING_RESULT_METHODS: [UserWrapperMethod; 2] = [
+    UserWrapperMethod::StreamRead,
+    UserWrapperMethod::DirReaddir,
+];
 
 /// Slots whose helper reads a raw integer or boolean out of the result register.
 ///
@@ -3371,8 +3338,21 @@ const USER_WRAPPER_STRING_RESULT_SLOTS: [usize; 2] = [2, 20];
 /// `dir_closedir` and `dir_rewinddir` are absent because nothing reads their result;
 /// `stream_stat`/`url_stat` already expect a boxed Mixed and `stream_cast` normalizes
 /// both shapes itself, so converting any of those would break a correct result.
-const USER_WRAPPER_SCALAR_RESULT_SLOTS: [usize; 13] =
-    [0, 3, 4, 5, 6, 7, 11, 12, 15, 16, 17, 18, 19];
+const USER_WRAPPER_SCALAR_RESULT_METHODS: [UserWrapperMethod; 13] = [
+    UserWrapperMethod::StreamOpen,
+    UserWrapperMethod::StreamWrite,
+    UserWrapperMethod::StreamEof,
+    UserWrapperMethod::StreamTell,
+    UserWrapperMethod::StreamSeek,
+    UserWrapperMethod::StreamFlush,
+    UserWrapperMethod::StreamLock,
+    UserWrapperMethod::StreamTruncate,
+    UserWrapperMethod::Unlink,
+    UserWrapperMethod::Rename,
+    UserWrapperMethod::Mkdir,
+    UserWrapperMethod::Rmdir,
+    UserWrapperMethod::DirOpendir,
+];
 
 
 /// Returns the bitmask stored after the method pointers, where bit `i` marks a slot
@@ -3383,60 +3363,35 @@ const USER_WRAPPER_SCALAR_RESULT_SLOTS: [usize; 13] =
 /// is emitted, and a helper that does not care never loads it.
 fn user_wrapper_boxed_result_mask(class_info: &ClassInfo) -> u64 {
     let mut mask = 0u64;
-    let slots = USER_WRAPPER_STRING_RESULT_SLOTS
+    let methods = USER_WRAPPER_STRING_RESULT_METHODS
         .iter()
-        .chain(USER_WRAPPER_SCALAR_RESULT_SLOTS.iter())
+        .chain(USER_WRAPPER_SCALAR_RESULT_METHODS.iter())
         .copied();
-    for slot in slots {
-        let method_name = USER_WRAPPER_METHOD_NAMES[slot];
+    for method in methods {
+        let method_name = method.name();
         let returns_boxed = class_info
             .methods
             .get(method_name)
             .is_some_and(|sig| matches!(sig.return_type.codegen_repr(), PhpType::Mixed));
         if returns_boxed {
-            mask |= 1 << slot;
+            mask |= 1 << method.slot();
         }
     }
     mask
 }
-
-const USER_WRAPPER_METHOD_NAMES: [&str; USER_WRAPPER_VTABLE_SLOTS] = [
-    "stream_open",
-    "stream_close",
-    "stream_read",
-    "stream_write",
-    "stream_eof",
-    "stream_tell",
-    "stream_seek",
-    "stream_flush",
-    "stream_stat",
-    "url_stat",
-    "stream_cast",
-    "stream_lock",
-    "stream_truncate",
-    "stream_set_option",
-    "stream_metadata",
-    "unlink",
-    "rename",
-    "mkdir",
-    "rmdir",
-    "dir_opendir",
-    "dir_readdir",
-    "dir_closedir",
-    "dir_rewinddir",
-];
 
 /// Returns true when a class publishes at least one of the eight
 /// stream-wrapper methods publicly — i.e. when it is plausibly a stream
 /// wrapper. Classes that miss this filter share `_user_wrapper_vtable_missing`
 /// (all zeros) instead of emitting their own all-zero table.
 fn class_has_user_wrapper_method(class_info: &ClassInfo) -> bool {
-    USER_WRAPPER_METHOD_NAMES.iter().any(|method_name| {
+    UserWrapperMethod::ALL.iter().any(|method| {
+        let method_name = method.name();
         let is_public = class_info
             .method_visibilities
-            .get(*method_name)
+            .get(method_name)
             .is_some_and(|visibility| matches!(visibility, Visibility::Public));
-        let has_impl = class_info.method_impl_classes.contains_key(*method_name);
+        let has_impl = class_info.method_impl_classes.contains_key(method_name);
         is_public && has_impl
     })
 }
@@ -3535,26 +3490,30 @@ fn emit_user_wrapper_vtable(
         ".globl _user_wrapper_vtable_{0}\n_user_wrapper_vtable_{0}:\n",
         class_info.class_id
     ));
-    for method_name in &USER_WRAPPER_METHOD_NAMES {
+    let mut method_entries = Vec::with_capacity(USER_WRAPPER_VTABLE_SLOTS);
+    for method in UserWrapperMethod::ALL {
+        let method_name = method.name();
         let is_public = class_info
             .method_visibilities
-            .get(*method_name)
+            .get(method_name)
             .is_some_and(|visibility| matches!(visibility, Visibility::Public));
-        if is_public && class_info.method_impl_classes.contains_key(*method_name) {
-            out.push_str(&format!(
-                "    .quad {}\n",
-                source_instance_method_entry(class_info, method_name, classes)?
-            ));
+        if is_public && class_info.method_impl_classes.contains_key(method_name) {
+            method_entries.push(source_instance_method_entry(class_info, method_name, classes)?);
         } else {
-            out.push_str("    .quad 0\n");
+            method_entries.push("0".to_string());
         }
     }
-    // Preserve the mask offset and append the cast-result ABI tag after it.
-    out.push_str(&format!(
-        "    .quad {}\n",
-        user_wrapper_boxed_result_mask(class_info)
-    ));
-    out.push_str(&format!("    .quad {}\n", user_wrapper_cast_result_tag(class_info)));
+    let methods: [String; USER_WRAPPER_VTABLE_SLOTS] = method_entries
+        .try_into()
+        .map_err(|_| "user-wrapper vtable method count drifted".to_string())?;
+    let vtable = UserWrapperVtable {
+        methods,
+        boxed_result_mask: user_wrapper_boxed_result_mask(class_info).to_string(),
+        cast_result_tag: user_wrapper_cast_result_tag(class_info).to_string(),
+    };
+    for word in vtable.into_words() {
+        out.push_str(&format!("    .quad {word}\n"));
+    }
     Ok(())
 }
 
@@ -4092,7 +4051,7 @@ struct VarDumpRow {
     /// Byte offset of the backing property within the object.
     offset: usize,
     /// Runtime value tag of the backing property.
-    tag: u64,
+    tag: PropertyValueDescriptor,
     /// Declared type name `uninitialized(...)` prints.
     type_name: String,
 }
@@ -4586,42 +4545,79 @@ fn serprop_widens_int_to_float(prop_ty: &PhpType) -> bool {
 /// Untyped/nullable properties use boxed `Mixed` cells (tag 7), except `int|null`, whose
 /// inline `{payload, tag}` pair gets `TAGGED_SCALAR_PROPERTY_TAG`. A `Closure`
 /// property holds its callable descriptor directly (tag 10), never a Mixed box.
-fn prop_value_tag(class_info: &ClassInfo, prop_name: &str, prop_ty: &PhpType, index: usize) -> u64 {
-    serialized_property_payload_tag(prop_ty)
-        | if class_info.property_slot_is_reference(index, prop_name) { SERPROP_REFERENCE_PROPERTY_FLAG } else { 0 }
-        | canonical_scalar_property_flag(class_info, index, prop_ty)
+fn prop_value_tag(
+    class_info: &ClassInfo, prop_name: &str, prop_ty: &PhpType, index: usize,
+) -> PropertyValueDescriptor {
+    let mut descriptor = serialized_property_payload_tag(prop_ty);
+    if class_info.property_slot_is_reference(index, prop_name) {
+        descriptor = descriptor.with_serialized_reference();
+    }
+    if property_owns_canonical_scalar(class_info, index, prop_ty) {
+        descriptor = descriptor.with_canonical_scalar();
+    }
+    descriptor
 }
 
 /// Marks only owned scalar cells, so renderer probes never inspect a borrowed slot's header.
-fn canonical_scalar_property_flag(class: &ClassInfo, index: usize, ty: &PhpType) -> u64 {
-    if class.property_slot_owns_reference(index)
+fn property_owns_canonical_scalar(class: &ClassInfo, index: usize, ty: &PhpType) -> bool {
+    class.property_slot_owns_reference(index)
         && matches!(ty.codegen_repr(), PhpType::Int | PhpType::Bool | PhpType::False
             | PhpType::Float | PhpType::Str | PhpType::TaggedScalar)
-    {
-        CANONICAL_SCALAR_PROPERTY_FLAG
-    } else { 0 }
+}
+
+/// Returns the logical JSON projection tag of a property's native payload.
+fn json_property_payload_descriptor(prop_ty: &PhpType) -> PropertyValueDescriptor {
+    if prop_ty.codegen_repr() == PhpType::TaggedScalar {
+        return PropertyValueDescriptor::TAGGED_SCALAR;
+    }
+    if crate::types::is_nullable_pointer_type(prop_ty) {
+        return PropertyValueDescriptor::from_value_tag(ValueTag::INT);
+    }
+    PropertyValueDescriptor::from_value_tag(match prop_ty {
+        PhpType::Int => ValueTag::INT,
+        PhpType::Str => ValueTag::STRING,
+        PhpType::Float => ValueTag::FLOAT,
+        PhpType::Bool | PhpType::False => ValueTag::BOOL,
+        PhpType::Array(_) => ValueTag::INDEXED_ARRAY,
+        PhpType::AssocArray { .. } => ValueTag::ASSOC_ARRAY,
+        PhpType::Object(_) => ValueTag::OBJECT,
+        PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) | PhpType::Iterable => {
+            ValueTag::MIXED
+        }
+        PhpType::Resource(_) => ValueTag::RESOURCE,
+        PhpType::TaggedScalar => {
+            unreachable!("nullable scalar properties use the tagged-scalar descriptor")
+        }
+        PhpType::Callable
+        | PhpType::Pointer(_)
+        | PhpType::Buffer(_)
+        | PhpType::Packed(_)
+        | PhpType::Never
+        | PhpType::Narrow(_)
+        | PhpType::Void => ValueTag::INT,
+    })
 }
 
 /// Returns the logical serialization tag of a property's native payload after following its cell.
-fn serialized_property_payload_tag(prop_ty: &PhpType) -> u64 {
+fn serialized_property_payload_tag(prop_ty: &PhpType) -> PropertyValueDescriptor {
     if prop_ty.codegen_repr() == PhpType::TaggedScalar {
-        return TAGGED_SCALAR_PROPERTY_TAG;
+        return PropertyValueDescriptor::TAGGED_SCALAR;
     }
     // A `?ptr<T>` slot holds the bare pointer word, serialized like a `ptr` slot.
     if crate::types::is_nullable_pointer_type(prop_ty) {
-        return 0;
+        return PropertyValueDescriptor::from_value_tag(ValueTag::INT);
     }
-    match prop_ty {
-        PhpType::Int => 0,
-        PhpType::Str => 1,
-        PhpType::Float => 2,
-        PhpType::Bool | PhpType::False => 3,
-        PhpType::Array(_) => 4,
-        PhpType::AssocArray { .. } => 5,
-        PhpType::Object(_) => 6,
-        PhpType::Callable => 10,
-        _ => 7,
-    }
+    PropertyValueDescriptor::from_value_tag(match prop_ty {
+        PhpType::Int => ValueTag::INT,
+        PhpType::Str => ValueTag::STRING,
+        PhpType::Float => ValueTag::FLOAT,
+        PhpType::Bool | PhpType::False => ValueTag::BOOL,
+        PhpType::Array(_) => ValueTag::INDEXED_ARRAY,
+        PhpType::AssocArray { .. } => ValueTag::ASSOC_ARRAY,
+        PhpType::Object(_) => ValueTag::OBJECT,
+        PhpType::Callable => ValueTag::CALLABLE,
+        _ => ValueTag::MIXED,
+    })
 }
 
 #[cfg(test)]
@@ -4629,10 +4625,11 @@ mod boxed_result_mask_tests {
     use std::collections::HashMap;
 
     use crate::types::{FunctionSig, PhpType};
+    use elephc_memoir::buffers::stream_tables::UserWrapperMethod;
 
     use super::{
-        user_wrapper_boxed_result_mask, USER_WRAPPER_SCALAR_RESULT_SLOTS,
-        USER_WRAPPER_STRING_RESULT_SLOTS,
+        user_wrapper_boxed_result_mask, USER_WRAPPER_SCALAR_RESULT_METHODS,
+        USER_WRAPPER_STRING_RESULT_METHODS,
     };
 
     /// Builds a signature carrying only the return type, which is all the mask reads.
@@ -4675,12 +4672,12 @@ mod boxed_result_mask_tests {
         let union = PhpType::Union(vec![PhpType::Str, PhpType::False]);
         assert_eq!(
             user_wrapper_boxed_result_mask(&class_with(&[("stream_read", union.clone())])),
-            1 << 2,
+            1 << UserWrapperMethod::StreamRead.slot(),
             "a `string|false` stream_read must select the boxed conversion"
         );
         assert_eq!(
             user_wrapper_boxed_result_mask(&class_with(&[("dir_readdir", union.clone())])),
-            1 << 20,
+            1 << UserWrapperMethod::DirReaddir.slot(),
             "a `string|false` dir_readdir must select the boxed conversion"
         );
         assert_eq!(
@@ -4704,11 +4701,15 @@ mod boxed_result_mask_tests {
     /// itself, so adding either here would convert a result that is already correct.
     #[test]
     fn only_the_string_pair_slots_are_convertible() {
-        assert_eq!(USER_WRAPPER_STRING_RESULT_SLOTS, [2, 20]);
-        for slot in USER_WRAPPER_STRING_RESULT_SLOTS {
+        assert_eq!(
+            USER_WRAPPER_STRING_RESULT_METHODS,
+            [UserWrapperMethod::StreamRead, UserWrapperMethod::DirReaddir]
+        );
+        for method in USER_WRAPPER_STRING_RESULT_METHODS {
             assert!(
-                matches!(super::USER_WRAPPER_METHOD_NAMES[slot], "stream_read" | "dir_readdir"),
-                "slot {slot} is not one of the string-pair methods"
+                matches!(method.name(), "stream_read" | "dir_readdir"),
+                "slot {} is not one of the string-pair methods",
+                method.slot()
             );
         }
     }
@@ -4721,51 +4722,60 @@ mod boxed_result_mask_tests {
     /// than a build failure. Anchoring to the name makes any reordering fail here.
     #[test]
     fn every_scalar_slot_names_the_method_whose_helper_reads_a_raw_scalar() {
-        const EXPECTED: [(usize, &str); 13] = [
-            (0, "stream_open"),
-            (3, "stream_write"),
-            (4, "stream_eof"),
-            (5, "stream_tell"),
-            (6, "stream_seek"),
-            (7, "stream_flush"),
-            (11, "stream_lock"),
-            (12, "stream_truncate"),
-            (15, "unlink"),
-            (16, "rename"),
-            (17, "mkdir"),
-            (18, "rmdir"),
-            (19, "dir_opendir"),
+        const EXPECTED: [(UserWrapperMethod, &str); 13] = [
+            (UserWrapperMethod::StreamOpen, "stream_open"),
+            (UserWrapperMethod::StreamWrite, "stream_write"),
+            (UserWrapperMethod::StreamEof, "stream_eof"),
+            (UserWrapperMethod::StreamTell, "stream_tell"),
+            (UserWrapperMethod::StreamSeek, "stream_seek"),
+            (UserWrapperMethod::StreamFlush, "stream_flush"),
+            (UserWrapperMethod::StreamLock, "stream_lock"),
+            (UserWrapperMethod::StreamTruncate, "stream_truncate"),
+            (UserWrapperMethod::Unlink, "unlink"),
+            (UserWrapperMethod::Rename, "rename"),
+            (UserWrapperMethod::Mkdir, "mkdir"),
+            (UserWrapperMethod::Rmdir, "rmdir"),
+            (UserWrapperMethod::DirOpendir, "dir_opendir"),
         ];
         assert_eq!(
-            USER_WRAPPER_SCALAR_RESULT_SLOTS.len(),
+            USER_WRAPPER_SCALAR_RESULT_METHODS.len(),
             EXPECTED.len(),
             "a slot was added or removed without updating this guard"
         );
-        for (slot, name) in EXPECTED {
+        for (method, name) in EXPECTED {
             assert!(
-                USER_WRAPPER_SCALAR_RESULT_SLOTS.contains(&slot),
-                "{name} (slot {slot}) is missing from the scalar-result mask"
+                USER_WRAPPER_SCALAR_RESULT_METHODS.contains(&method),
+                "{name} (slot {}) is missing from the scalar-result mask",
+                method.slot()
             );
             assert_eq!(
-                super::USER_WRAPPER_METHOD_NAMES[slot],
+                method.name(),
                 name,
-                "slot {slot} no longer holds {name}: the vtable order moved under the mask"
+                "slot {} no longer holds {name}: the vtable order moved under the mask",
+                method.slot()
             );
         }
-        for slot in USER_WRAPPER_SCALAR_RESULT_SLOTS {
+        for method in USER_WRAPPER_SCALAR_RESULT_METHODS {
             assert!(
-                !USER_WRAPPER_STRING_RESULT_SLOTS.contains(&slot),
-                "slot {slot} cannot be both a string-pair and a scalar result"
+                !USER_WRAPPER_STRING_RESULT_METHODS.contains(&method),
+                "slot {} cannot be both a string-pair and a scalar result",
+                method.slot()
             );
         }
         // Reached through `__rt_user_wrapper_path_op`, whose vtable slot is a runtime
         // argument rather than a constant: the helper selects the mask bit with a
         // variable shift, so all four must be marked or one of them silently keeps
         // reading a boxed cell as a boolean.
-        for slot in [15, 16, 17, 18] {
+        for method in [
+            UserWrapperMethod::Unlink,
+            UserWrapperMethod::Rename,
+            UserWrapperMethod::Mkdir,
+            UserWrapperMethod::Rmdir,
+        ] {
             assert!(
-                USER_WRAPPER_SCALAR_RESULT_SLOTS.contains(&slot),
-                "path-op slot {slot} must also be marked as a scalar result"
+                USER_WRAPPER_SCALAR_RESULT_METHODS.contains(&method),
+                "path-op slot {} must also be marked as a scalar result",
+                method.slot()
             );
         }
     }

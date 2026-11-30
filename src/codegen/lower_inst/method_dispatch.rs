@@ -466,13 +466,13 @@ pub(super) fn emit_mixed_method_object_payload_or_fatal(
 ) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #6");                              // require an object payload before method dispatch
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // require an object payload before method dispatch
             ctx.emitter.instruction(&format!("b.ne {}", no_match_label));       // non-object Mixed receivers cannot call instance methods
             ctx.emitter
                 .instruction(&format!("mov {}, x1", receiver_reg)); // preserve the unboxed object payload across argument lowering
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 6");                              // require an object payload before method dispatch
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                              // require an object payload before method dispatch
             ctx.emitter.instruction(&format!("jne {}", no_match_label));        // non-object Mixed receivers cannot call instance methods
             ctx.emitter
                 .instruction(&format!("mov {}, rdi", receiver_reg)); // preserve the unboxed object payload across argument lowering

@@ -88,17 +88,33 @@ const TAG_NONE: usize = 0;
 /// Tag reported when `__debugInfo()` returned null (an empty array in PHP).
 const TAG_EMPTY: usize = 1;
 
-/// Branches to `label` when the integer result register equals `value`.
-fn branch_if_result_eq(emitter: &mut Emitter, value: usize, label: &str) {
+/// Branches when the integer result register equals a managed heap identity.
+fn branch_if_heap_kind(emitter: &mut Emitter, kind: elephc_memoir::HeapKind, label: &str) {
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, abi::int_result_reg(emitter), kind);
+    branch_if_equal(emitter, label);
+}
+
+/// Branches when the integer result register equals a runtime value identity.
+fn branch_if_value_tag(emitter: &mut Emitter, tag: elephc_memoir::ValueTag, label: &str) {
+    elephc_memoir::emit_compare_value_tag(emitter, abi::int_result_reg(emitter), tag);
+    branch_if_equal(emitter, label);
+}
+
+/// Branches when the integer result register equals a debug-info fetch sentinel.
+fn branch_if_fetch_sentinel(emitter: &mut Emitter, sentinel: usize, label: &str) {
+    let result = abi::int_result_reg(emitter);
     match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp x0, #{value}"));                  // compare the classified tag or heap kind
-            emitter.instruction(&format!("b.eq {label}"));                      // dispatch to the matching local label
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp rax, {value}"));                  // compare the classified tag or heap kind
-            emitter.instruction(&format!("je {label}"));                        // dispatch to the matching local label
-        }
+        Arch::AArch64 => emitter.instruction(&format!("cmp {result}, #{sentinel}")), // compare the private fetch protocol sentinel
+        Arch::X86_64 => emitter.instruction(&format!("cmp {result}, {sentinel}")), // compare the private fetch protocol sentinel
+    }
+    branch_if_equal(emitter, label);
+}
+
+/// Branches after a typed physical-identity comparison.
+fn branch_if_equal(emitter: &mut Emitter, label: &str) {
+    match emitter.target.arch {
+        Arch::AArch64 => emitter.instruction(&format!("b.eq {label}")),        // dispatch to the matching local label
+        Arch::X86_64 => emitter.instruction(&format!("je {label}")),            // dispatch to the matching local label
     }
 }
 
@@ -106,6 +122,13 @@ fn branch_if_result_eq(emitter: &mut Emitter, value: usize, label: &str) {
 fn store_imm_slot(emitter: &mut Emitter, value: i64, offset: usize) {
     let scratch = abi::secondary_scratch_reg(emitter);
     abi::emit_load_int_immediate(emitter, scratch, value);
+    abi::store_at_offset(emitter, scratch, offset);
+}
+
+/// Stores a canonical runtime value tag into a frame slot.
+fn store_value_tag_slot(emitter: &mut Emitter, tag: elephc_memoir::ValueTag, offset: usize) {
+    let scratch = abi::secondary_scratch_reg(emitter);
+    elephc_memoir::emit_load_value_tag(emitter, scratch, tag);
     abi::store_at_offset(emitter, scratch, offset);
 }
 
@@ -194,21 +217,21 @@ pub(crate) fn emit_obj_debuginfo_fetch(emitter: &mut Emitter) {
         emitter, result, scratch, "__rt_obj_debuginfo_null_raw",
     );
     abi::emit_call_label(emitter, "__rt_heap_kind");
-    branch_if_result_eq(emitter, 5, "__rt_obj_debuginfo_boxed");
-    branch_if_result_eq(emitter, 2, "__rt_obj_debuginfo_indexed");
-    branch_if_result_eq(emitter, 3, "__rt_obj_debuginfo_hash");
+    branch_if_heap_kind(emitter, elephc_memoir::layout::MIXED_KIND, "__rt_obj_debuginfo_boxed");
+    branch_if_heap_kind(emitter, elephc_memoir::layout::ARRAY_KIND, "__rt_obj_debuginfo_indexed");
+    branch_if_heap_kind(emitter, elephc_memoir::layout::HASH_KIND, "__rt_obj_debuginfo_hash");
     abi::emit_jump(emitter, "__rt_obj_debuginfo_invalid");
 
     emitter.label("__rt_obj_debuginfo_indexed");
     abi::load_at_offset(emitter, result, OWNER);
     abi::store_at_offset(emitter, result, CONT);
-    store_imm_slot(emitter, 4, TAG);
+    store_value_tag_slot(emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, TAG);
     abi::emit_jump(emitter, "__rt_obj_debuginfo_done");
 
     emitter.label("__rt_obj_debuginfo_hash");
     abi::load_at_offset(emitter, result, OWNER);
     abi::store_at_offset(emitter, result, CONT);
-    store_imm_slot(emitter, 5, TAG);
+    store_value_tag_slot(emitter, elephc_memoir::ValueTag::ASSOC_ARRAY, TAG);
     abi::emit_jump(emitter, "__rt_obj_debuginfo_done");
 
     emitter.label("__rt_obj_debuginfo_boxed");
@@ -216,16 +239,16 @@ pub(crate) fn emit_obj_debuginfo_fetch(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_mixed_unbox");                          // result = inner tag, payload in the unbox low register
     let low = match emitter.target.arch { Arch::AArch64 => "x1", Arch::X86_64 => "rdi" };
     abi::store_at_offset(emitter, low, CONT);
-    branch_if_result_eq(emitter, 4, "__rt_obj_debuginfo_boxed_indexed");
-    branch_if_result_eq(emitter, 5, "__rt_obj_debuginfo_boxed_hash");
-    branch_if_result_eq(emitter, 8, "__rt_obj_debuginfo_null_boxed");
+    branch_if_value_tag(emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, "__rt_obj_debuginfo_boxed_indexed");
+    branch_if_value_tag(emitter, elephc_memoir::ValueTag::ASSOC_ARRAY, "__rt_obj_debuginfo_boxed_hash");
+    branch_if_value_tag(emitter, elephc_memoir::ValueTag::NULL, "__rt_obj_debuginfo_null_boxed");
     abi::emit_jump(emitter, "__rt_obj_debuginfo_invalid");
 
     emitter.label("__rt_obj_debuginfo_boxed_indexed");
-    store_imm_slot(emitter, 4, TAG);
+    store_value_tag_slot(emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, TAG);
     abi::emit_jump(emitter, "__rt_obj_debuginfo_boxed_check");
     emitter.label("__rt_obj_debuginfo_boxed_hash");
-    store_imm_slot(emitter, 5, TAG);
+    store_value_tag_slot(emitter, elephc_memoir::ValueTag::ASSOC_ARRAY, TAG);
     emitter.label("__rt_obj_debuginfo_boxed_check");
     abi::load_at_offset(emitter, result, CONT);
     crate::codegen_support::sentinels::emit_branch_if_null_container(
@@ -457,7 +480,7 @@ pub(crate) fn emit_vd_debuginfo_object(emitter: &mut Emitter) {
     // The tag test uses the result register, which aliases the first argument on AArch64,
     // so the object pointer is loaded only after the branch.
     abi::load_at_offset(emitter, result, TAG);
-    branch_if_result_eq(emitter, TAG_EMPTY, "__rt_vd_debuginfo_empty");
+    branch_if_fetch_sentinel(emitter, TAG_EMPTY, "__rt_vd_debuginfo_empty");
     abi::load_at_offset(emitter, arg1, CONT);
     elephc_memoir::values::container_header::emit_load_count(emitter, arg1, arg1);
     abi::emit_jump(emitter, "__rt_vd_debuginfo_header");
@@ -470,8 +493,16 @@ pub(crate) fn emit_vd_debuginfo_object(emitter: &mut Emitter) {
 
     // -- body: the array's entries at one level deeper, then the closing brace --
     abi::load_at_offset(emitter, result, TAG);
-    branch_if_result_eq(emitter, 4, "__rt_vd_debuginfo_indexed");
-    branch_if_result_eq(emitter, 5, "__rt_vd_debuginfo_hash");
+    branch_if_value_tag(
+        emitter,
+        elephc_memoir::ValueTag::INDEXED_ARRAY,
+        "__rt_vd_debuginfo_indexed",
+    );
+    branch_if_value_tag(
+        emitter,
+        elephc_memoir::ValueTag::ASSOC_ARRAY,
+        "__rt_vd_debuginfo_hash",
+    );
     abi::emit_jump(emitter, "__rt_vd_debuginfo_close");
     emitter.label("__rt_vd_debuginfo_indexed");
     abi::load_at_offset(emitter, arg0, CONT);
@@ -503,8 +534,16 @@ pub(crate) fn emit_pr_debuginfo_object(emitter: &mut Emitter) {
     emit_render_prologue(emitter, true, "__rt_pr_debuginfo_none");
 
     abi::load_at_offset(emitter, result, TAG);
-    branch_if_result_eq(emitter, 4, "__rt_pr_debuginfo_indexed");
-    branch_if_result_eq(emitter, 5, "__rt_pr_debuginfo_hash");
+    branch_if_value_tag(
+        emitter,
+        elephc_memoir::ValueTag::INDEXED_ARRAY,
+        "__rt_pr_debuginfo_indexed",
+    );
+    branch_if_value_tag(
+        emitter,
+        elephc_memoir::ValueTag::ASSOC_ARRAY,
+        "__rt_pr_debuginfo_hash",
+    );
     // -- a null result is an empty array: just the parentheses --
     abi::load_at_offset(emitter, arg0, BASE);
     abi::emit_call_label(emitter, "__rt_print_r_open");

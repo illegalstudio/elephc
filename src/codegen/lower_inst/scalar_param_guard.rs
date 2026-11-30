@@ -27,6 +27,7 @@ use crate::codegen::platform::Arch;
 use crate::codegen::{CodegenIrError, Result};
 use crate::ir::{Immediate, Instruction};
 use crate::types::PhpType;
+use elephc_memoir::ValueTag;
 
 use super::super::context::FunctionContext;
 use super::store_if_result;
@@ -55,7 +56,7 @@ enum Rule {
     /// Coercive mode: any scalar; `string` also takes a `Stringable` object.
     Coercive { string: bool },
     /// `strict_types=1`: exactly this runtime tag, plus int for a `float` parameter.
-    Strict { tag: i64, int_widens: bool },
+    Strict { tag: ValueTag, int_widens: bool },
 }
 
 impl Rule {
@@ -64,10 +65,10 @@ impl Rule {
         Some(match mode {
             's' => Rule::Coercive { string: true },
             'i' | 'f' | 'b' => Rule::Coercive { string: false },
-            'S' => Rule::Strict { tag: 1, int_widens: false },
-            'I' => Rule::Strict { tag: 0, int_widens: false },
-            'F' => Rule::Strict { tag: 2, int_widens: true },
-            'B' => Rule::Strict { tag: 3, int_widens: false },
+            'S' => Rule::Strict { tag: ValueTag::STRING, int_widens: false },
+            'I' => Rule::Strict { tag: ValueTag::INT, int_widens: false },
+            'F' => Rule::Strict { tag: ValueTag::FLOAT, int_widens: true },
+            'B' => Rule::Strict { tag: ValueTag::BOOL, int_widens: false },
             _ => return None,
         })
     }
@@ -75,15 +76,17 @@ impl Rule {
     /// Returns whether a statically known scalar operand type passes without a runtime test.
     fn accepts_static(self, ty: &PhpType) -> bool {
         let tag = match ty {
-            PhpType::Int => 0,
-            PhpType::Str => 1,
-            PhpType::Float => 2,
-            PhpType::Bool | PhpType::False => 3,
+            PhpType::Int => ValueTag::INT,
+            PhpType::Str => ValueTag::STRING,
+            PhpType::Float => ValueTag::FLOAT,
+            PhpType::Bool | PhpType::False => ValueTag::BOOL,
             _ => return false,
         };
         match self {
             Rule::Coercive { .. } => true,
-            Rule::Strict { tag: expected, int_widens } => tag == expected || (int_widens && tag == 0),
+            Rule::Strict { tag: expected, int_widens } => {
+                tag == expected || (int_widens && tag == ValueTag::INT)
+            }
         }
     }
 }
@@ -520,14 +523,19 @@ fn emit_hot_check(ctx: &mut FunctionContext<'_>, rule: Rule, cold: &str, done: &
             elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x0");
             match rule {
                 Rule::Coercive { .. } => {
-                    ctx.emitter.instruction("cmp x9, #3");                      // tags 0..3 are int, string, float and bool
+                    elephc_memoir::emit_compare_value_tag_range(
+                        ctx.emitter,
+                        "x10",
+                        "x9",
+                        elephc_memoir::SCALAR_VALUE_TAGS,
+                    );
                     ctx.emitter.instruction(&format!("b.ls {done}"));           // every scalar binds coercively
                 }
                 Rule::Strict { tag, int_widens } => {
-                    ctx.emitter.instruction(&format!("cmp x9, #{tag}"));        // strict mode accepts the declared scalar tag
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x9", tag); // strict mode accepts the declared scalar tag
                     ctx.emitter.instruction(&format!("b.eq {done}"));           // the exact scalar binds unchanged
                     if int_widens {
-                        ctx.emitter.instruction("cmp x9, #0");                  // strict float still accepts an int
+                        elephc_memoir::emit_compare_value_tag(ctx.emitter, "x9", elephc_memoir::ValueTag::INT); // strict float still accepts an int
                         ctx.emitter.instruction(&format!("b.eq {done}"));       // PHP widens the int to float
                     }
                 }
@@ -543,14 +551,19 @@ fn emit_hot_check(ctx: &mut FunctionContext<'_>, rule: Rule, cold: &str, done: &
             elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r10", "rax");
             match rule {
                 Rule::Coercive { .. } => {
-                    ctx.emitter.instruction("cmp r10, 3");                      // tags 0..3 are int, string, float and bool
+                    elephc_memoir::emit_compare_value_tag_range(
+                        ctx.emitter,
+                        "r11",
+                        "r10",
+                        elephc_memoir::SCALAR_VALUE_TAGS,
+                    );
                     ctx.emitter.instruction(&format!("jbe {done}"));            // every scalar binds coercively
                 }
                 Rule::Strict { tag, int_widens } => {
-                    ctx.emitter.instruction(&format!("cmp r10, {tag}"));        // strict mode accepts the declared scalar tag
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "r10", tag); // strict mode accepts the declared scalar tag
                     ctx.emitter.instruction(&format!("je {done}"));             // the exact scalar binds unchanged
                     if int_widens {
-                        ctx.emitter.instruction("test r10, r10");               // strict float still accepts an int
+                        elephc_memoir::emit_compare_value_tag(ctx.emitter, "r10", elephc_memoir::ValueTag::INT); // strict float still accepts an int
                         ctx.emitter.instruction(&format!("je {done}"));         // PHP widens the int to float
                     }
                 }
@@ -567,18 +580,23 @@ fn emit_peeled_accept(ctx: &mut FunctionContext<'_>, rule: Rule, done: &str) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => match rule {
             Rule::Coercive { .. } => {
-                ctx.emitter.instruction("cmp x0, #3");                          // tags 0..3 are the PHP scalars
+                elephc_memoir::emit_compare_value_tag(
+                    ctx.emitter,
+                    "x0",
+                    elephc_memoir::ValueTag::BOOL,
+                );                                                              // tags 0..3 are the PHP scalars
                 ctx.emitter.instruction("b.hi 1f");                             // keep refused tags on the rejection path
                 ctx.emitter.instruction(&format!("b {done}"));                  // a peeled scalar binds coercively
                 ctx.emitter.label("1");
             }
             Rule::Strict { tag, int_widens } => {
-                ctx.emitter.instruction(&format!("cmp x0, #{tag}"));            // compare the peeled tag with the declared scalar
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", tag); // compare the peeled tag with the declared scalar
                 ctx.emitter.instruction("b.ne 1f");                             // keep other tags on the rejection path
                 ctx.emitter.instruction(&format!("b {done}"));                  // the exact scalar binds unchanged
                 ctx.emitter.label("1");
                 if int_widens {
-                    ctx.emitter.instruction("cbnz x0, 1f");                     // only an int widens to a strict float
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::INT); // only an int widens to a strict float
+                    ctx.emitter.instruction("b.ne 1f");
                     ctx.emitter.instruction(&format!("b {done}"));              // PHP widens the int to float
                     ctx.emitter.label("1");
                 }
@@ -586,14 +604,18 @@ fn emit_peeled_accept(ctx: &mut FunctionContext<'_>, rule: Rule, done: &str) {
         },
         Arch::X86_64 => match rule {
             Rule::Coercive { .. } => {
-                ctx.emitter.instruction("cmp rax, 3");                          // tags 0..3 are the PHP scalars
+                elephc_memoir::emit_compare_value_tag(
+                    ctx.emitter,
+                    "rax",
+                    elephc_memoir::ValueTag::BOOL,
+                );                                                              // tags 0..3 are the PHP scalars
                 ctx.emitter.instruction(&format!("jbe {done}"));                // a peeled scalar binds coercively
             }
             Rule::Strict { tag, int_widens } => {
-                ctx.emitter.instruction(&format!("cmp rax, {tag}"));            // compare the peeled tag with the declared scalar
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", tag); // compare the peeled tag with the declared scalar
                 ctx.emitter.instruction(&format!("je {done}"));                 // the exact scalar binds unchanged
                 if int_widens {
-                    ctx.emitter.instruction("test rax, rax");                   // only an int widens to a strict float
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::INT); // only an int widens to a strict float
                     ctx.emitter.instruction(&format!("je {done}"));             // PHP widens the int to float
                 }
             }
@@ -621,7 +643,7 @@ fn emit_cold_check(
     emit_peeled_accept(ctx, rule, done);
     if rule == (Rule::Coercive { string: true }) {
         // -- cold path: a Stringable object still binds to a coercive string --
-        emit_tag_not_equal_branch(ctx, 6, &name_label);
+        emit_tag_not_equal_branch(ctx, ValueTag::OBJECT, &name_label);
         if ctx.module.required_runtime_features.eval_bridge {
             super::builtins::lower_eval_object_is_a(ctx, inst, value, "Stringable", false)?;
         } else if let Some((target_id, target_kind)) =
@@ -666,16 +688,16 @@ fn emit_branch_if_null_cell(ctx: &mut FunctionContext<'_>, target: &str) {
 }
 
 /// Branches to `target` when the unboxed tag differs from `tag`.
-fn emit_tag_not_equal_branch(ctx: &mut FunctionContext<'_>, tag: i64, target: &str) {
+fn emit_tag_not_equal_branch(ctx: &mut FunctionContext<'_>, tag: ValueTag, target: &str) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp x0, #{tag}"));                // compare the peeled tag with this kind
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", tag);     // compare the peeled tag with this kind
             ctx.emitter.instruction("b.eq 1f");                                 // keep this kind on the current path
             ctx.emitter.instruction(&format!("b {target}"));                    // every other kind goes to the target
             ctx.emitter.label("1");
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp rax, {tag}"));                // compare the peeled tag with this kind
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", tag);    // compare the peeled tag with this kind
             ctx.emitter.instruction(&format!("jne {target}"));                  // every other kind goes to the target
         }
     }

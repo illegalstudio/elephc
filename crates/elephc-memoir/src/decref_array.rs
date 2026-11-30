@@ -40,9 +40,8 @@ pub fn emit_decref_array(emitter: &mut impl Emitter) {
     emitter.instruction("b.hs __rt_decref_array_skip");                         // yes - not a valid heap pointer, skip
 
     // -- a statically indexed array may have been promoted to hash storage by a Mixed key --
-    emitter.instruction("ldr x11, [x0, #-8]");                                  // load the uniform heap kind word before choosing the deep-free contract
-    emitter.instruction("and x11, x11, #0xff");                                 // isolate the low-byte runtime storage kind
-    emitter.instruction("cmp x11, #3");                                         // kind 3 is associative hash storage
+    crate::heap_kind::emit_load_kind_byte(emitter, "w11", "x0");             // load the concrete storage kind before choosing the deep-free contract
+    crate::heap_kind::emit_compare_kind(emitter, "w11", crate::layout::HASH_KIND); // associative storage uses the hash release path
     emitter.instruction("b.ne __rt_decref_array_kind_checked");                 // ordinary indexed storage keeps the indexed release path
     emitter.instruction("b __rt_decref_hash");                                  // release promoted storage with the hash entry walker
     emitter.label("__rt_decref_array_kind_checked");
@@ -99,7 +98,7 @@ fn emit_decref_array_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction(&format!("cmp r10d, 0x{:x}", crate::layout::X86_64_HEAP_MAGIC_HI32)); // verify that the payload is owned by the x86_64 heap wrapper before mutating refcount state
     emitter.instruction("jne __rt_decref_array_skip");                          // skip foreign/static pointers that do not carry elephc heap headers
     emitter.instruction("and r11, 0xff");                                       // isolate the runtime storage kind from the preserved header word
-    emitter.instruction("cmp r11, 3");                                          // kind 3 is associative hash storage behind a static Array type
+    crate::heap_kind::emit_compare_kind(emitter, "r11", crate::layout::HASH_KIND); // associative storage can sit behind a static Array type
     emitter.instruction("je __rt_decref_hash");                                 // release promoted storage with the hash entry walker
     emitter.instruction("mov r10d, DWORD PTR [rax - 12]");                      // load the 32-bit refcount stored in the uniform heap header
     emitter.instruction("sub r10d, 1");                                         // decrement the refcount for the array owner that is going away

@@ -107,7 +107,7 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     hash_layout::emit_entry_address(emitter, "x12", "x5", "x9");
     emitter.instruction("cbz x0, __rt_hash_set_write_value");                   // replace the borrowing entry without releasing its old value twice
     hash_layout::emit_load_entry_field(emitter, "x13", "x12", EntryField::ValueTag);
-    emitter.instruction("cmp x13, #7");                                         // can this Mixed entry contain an invoker reference marker?
+    elephc_memoir::emit_compare_value_tag(emitter, "x13", elephc_memoir::ValueTag::MIXED); // can this Mixed entry contain an invoker reference marker?
     emitter.instruction("b.ne __rt_hash_set_check_reference");                  // concrete entries cannot contain the boxed marker shape
     hash_layout::emit_load_entry_field(emitter, "x14", "x12", EntryField::ValueLow);
     emitter.instruction("cbz x14, __rt_hash_set_check_reference");              // a null Mixed handle is an ordinary overwrite
@@ -118,13 +118,13 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     emitter.label("__rt_hash_set_check_reference");
     emitter.instruction(&format!("cmp x13, #{}", INVOKER_ARG_REF_CELL_TAG));    // does the existing entry belong to a PHP reference set?
     emitter.instruction("b.eq __rt_hash_set_reference_write");                  // reference entries are written through, never detached
-    emitter.instruction("cmp x13, #8");                                         // is the overwritten value null?
+    elephc_memoir::emit_compare_value_tag(emitter, "x13", elephc_memoir::ValueTag::NULL); // is the overwritten value null?
     emitter.instruction("b.eq __rt_hash_set_write_value");                      // null has no heap pointer, skip release
-    emitter.instruction("cmp x13, #1");                                         // is the overwritten value a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x13", elephc_memoir::ValueTag::STRING); // is the overwritten value a string?
     emitter.instruction("b.eq __rt_hash_set_release_any");                      // strings release through the uniform dispatcher
-    emitter.instruction("cmp x13, #10");                                        // is the overwritten value a callable descriptor?
+    elephc_memoir::emit_compare_value_tag(emitter, "x13", elephc_memoir::ValueTag::CALLABLE);                                        // is the overwritten value a callable descriptor?
     emitter.instruction("b.eq __rt_hash_set_release_callable");                 // callable descriptors release through the descriptor helper
-    emitter.instruction("cmp x13, #4");                                         // is the overwritten value a heap-backed payload?
+    elephc_memoir::emit_compare_value_tag(emitter, "x13", elephc_memoir::REFCOUNTED_VALUE_TAGS.first()); // is the overwritten value a heap-backed payload?
     emitter.instruction("b.hs __rt_hash_set_release_any");                      // tags 4-7 all release through the uniform dispatcher
     emitter.instruction("b __rt_hash_set_write_value");                         // scalars/bools/floats do not need release before overwrite
 
@@ -143,10 +143,10 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     persistent_references::emit_write(emitter);
     emitter.label("__rt_hash_set_invoker_reference_write");
     elephc_memoir::layout::emit_load_mixed_high(emitter, "x15", "x14");
-    emitter.instruction("cmp x15, #7");                                         // does the caller local hold a boxed Mixed handle?
+    elephc_memoir::emit_compare_value_tag(emitter, "x15", elephc_memoir::ValueTag::MIXED);                                         // does the caller local hold a boxed Mixed handle?
     emitter.instruction("b.ne __rt_hash_set_invoker_reference_raw");            // concrete caller slots receive their native payload words
     emitter.instruction("ldr x13, [sp, #40]");                                  // load the replacement runtime value tag
-    emitter.instruction("cmp x13, #7");                                         // is the replacement already an owned boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x13", elephc_memoir::ValueTag::MIXED);                                         // is the replacement already an owned boxed Mixed cell?
     emitter.instruction("b.eq __rt_hash_set_invoker_reference_mixed_ready");    // owned Mixed values can transfer directly to caller storage
     emitter.instruction("mov x0, x13");                                         // pass the replacement runtime tag to the owned-box helper
     emitter.instruction("ldr x1, [sp, #24]");                                   // pass the replacement low payload word
@@ -175,13 +175,13 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     elephc_memoir::reference_cells::mixed_payload::emit_publish_staged_payload(
         emitter, "x14", "x13", "[sp, #24]", Some("[sp, #32]"),
     );
-    emitter.instruction("cmp x15, #1");                                         // strings own their low payload
+    elephc_memoir::emit_compare_value_tag(emitter, "x15", elephc_memoir::ValueTag::STRING); // strings own their low payload
     emitter.instruction("b.eq __rt_hash_set_invoker_reference_release_any");    // release the overwritten string after publication
-    emitter.instruction("cmp x15, #10");                                        // callable descriptors use their dedicated release helper
+    elephc_memoir::emit_compare_value_tag(emitter, "x15", elephc_memoir::ValueTag::CALLABLE);                                        // callable descriptors use their dedicated release helper
     emitter.instruction("b.eq __rt_hash_set_invoker_reference_release_callable"); // retire the overwritten callable descriptor
-    emitter.instruction("cmp x15, #4");                                         // arrays, hashes and objects own their low payload
+    elephc_memoir::emit_compare_value_tag(emitter, "x15", elephc_memoir::ValueTag::INDEXED_ARRAY); // arrays, hashes and objects own their low payload
     emitter.instruction("b.lo __rt_hash_set_done");                             // scalar caller slots need no release
-    emitter.instruction("cmp x15, #6");                                         // tag 7 was handled by the boxed-Mixed path above
+    elephc_memoir::emit_compare_value_tag(emitter, "x15", elephc_memoir::ValueTag::OBJECT);                                         // tag 7 was handled by the boxed-Mixed path above
     emitter.instruction("b.ls __rt_hash_set_invoker_reference_release_any");    // release tags 4 through 6 uniformly
     emitter.instruction("b __rt_hash_set_done");                                // null and other non-owning tags are complete
     emitter.label("__rt_hash_set_invoker_reference_release_any");
@@ -194,7 +194,7 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     emitter.label("__rt_hash_set_invoker_reference_tagged");
     elephc_memoir::layout::emit_load_mixed_low(emitter, "x14", "x14");
     emitter.instruction("ldr x0, [sp, #40]");                                   // inspect the replacement PHP representation
-    emitter.instruction("cmp x0, #7");                                          // a Mixed replacement owns a box that must be decoded
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED); // a Mixed replacement owns a box that must be decoded
     emitter.instruction("b.eq __rt_hash_set_invoker_reference_tagged_box");     // preserve the boxed value until both words are published
     crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_assignment_guard(
         emitter, "x0", "__rt_hash_set_invoker_reference_tagged_valid",
@@ -230,7 +230,7 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     // -- write through an existing PHP reference set instead of replacing the entry --
     emitter.label("__rt_hash_set_reference_write");
     emitter.instruction("ldr x13, [sp, #40]");                                  // load the replacement runtime value tag
-    emitter.instruction("cmp x13, #7");                                         // is the replacement already an owned boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x13", elephc_memoir::ValueTag::MIXED);                                         // is the replacement already an owned boxed Mixed cell?
     emitter.instruction("b.eq __rt_hash_set_reference_release");                // an owned box transfers straight into the reference cell
     emitter.instruction("mov x0, x13");                                         // pass the replacement runtime value tag to the owned-box helper
     emitter.instruction("ldr x1, [sp, #24]");                                   // pass the replacement low payload word to the owned-box helper
@@ -369,7 +369,7 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // determine whether this update owns its previous value
     emitter.instruction("jz __rt_hash_set_write_value_x");                      // retain the callee-saved selected entry while skipping duplicate release
     hash_layout::emit_load_entry_field(emitter, "r13", "r12", EntryField::ValueTag);
-    emitter.instruction("cmp r13, 7");                                          // can this Mixed entry contain an invoker reference marker?
+    elephc_memoir::emit_compare_value_tag(emitter, "r13", elephc_memoir::ValueTag::MIXED); // can this Mixed entry contain an invoker reference marker?
     emitter.instruction("jne __rt_hash_set_check_reference_x");                 // concrete entries cannot contain the boxed marker shape
     hash_layout::emit_load_entry_field(emitter, "r14", "r12", EntryField::ValueLow);
     emitter.instruction("test r14, r14");                                       // guard the boxed marker dereference
@@ -381,13 +381,13 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_hash_set_check_reference_x");
     emitter.instruction(&format!("cmp r13, {}", INVOKER_ARG_REF_CELL_TAG));     // does the existing entry belong to a PHP reference set?
     emitter.instruction("je __rt_hash_set_reference_write_x");                  // reference entries are written through, never detached
-    emitter.instruction("cmp r13, 8");                                          // check whether the overwritten value is PHP null
+    elephc_memoir::emit_compare_value_tag(emitter, "r13", elephc_memoir::ValueTag::NULL);                                          // check whether the overwritten value is PHP null
     emitter.instruction("je __rt_hash_set_write_value_x");                      // null owns no heap payload and can be overwritten directly
-    emitter.instruction("cmp r13, 1");                                          // check whether the overwritten value is an owned string
+    elephc_memoir::emit_compare_value_tag(emitter, "r13", elephc_memoir::ValueTag::STRING); // check whether the overwritten value is an owned string
     emitter.instruction("je __rt_hash_set_release_any_x");                      // string values release through the uniform dispatcher
-    emitter.instruction("cmp r13, 10");                                         // check whether the overwritten value is a callable descriptor
+    elephc_memoir::emit_compare_value_tag(emitter, "r13", elephc_memoir::ValueTag::CALLABLE);                                         // check whether the overwritten value is a callable descriptor
     emitter.instruction("je __rt_hash_set_release_callable_x");                 // callable descriptors release through the descriptor helper
-    emitter.instruction("cmp r13, 4");                                          // check whether the overwritten value is heap backed
+    elephc_memoir::emit_compare_value_tag(emitter, "r13", elephc_memoir::REFCOUNTED_VALUE_TAGS.first()); // check whether the overwritten value is heap backed
     emitter.instruction("jae __rt_hash_set_release_any_x");                     // arrays, hashes, objects, and boxed mixed values need release
     emitter.instruction("jmp __rt_hash_set_write_value_x");                     // scalar values own no heap payload
 
@@ -405,9 +405,9 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     persistent_references::emit_write(emitter);
     emitter.label("__rt_hash_set_invoker_reference_write_x");
     elephc_memoir::layout::emit_load_mixed_high(emitter, "r13", "r14");
-    emitter.instruction("cmp r13, 7");                                          // does the caller local hold a boxed Mixed handle?
+    elephc_memoir::emit_compare_value_tag(emitter, "r13", elephc_memoir::ValueTag::MIXED);                                          // does the caller local hold a boxed Mixed handle?
     emitter.instruction("jne __rt_hash_set_invoker_reference_raw_x");           // concrete caller slots receive their native payload words
-    emitter.instruction("cmp QWORD PTR [rbp - 48], 7");                         // is the replacement already an owned boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 48]", elephc_memoir::ValueTag::MIXED);                         // is the replacement already an owned boxed Mixed cell?
     emitter.instruction("je __rt_hash_set_invoker_reference_mixed_ready_x");    // owned Mixed values can transfer directly to caller storage
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // pass the replacement runtime tag to the owned-box helper
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // pass the replacement low payload word
@@ -436,13 +436,13 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::reference_cells::mixed_payload::emit_publish_staged_payload(
         emitter, "r14", "r11", "[rbp - 32]", Some("[rbp - 40]"),
     );
-    emitter.instruction("cmp r13, 1");                                          // strings own their low payload
+    elephc_memoir::emit_compare_value_tag(emitter, "r13", elephc_memoir::ValueTag::STRING); // strings own their low payload
     emitter.instruction("je __rt_hash_set_invoker_reference_release_any_x");    // release the overwritten string after publication
-    emitter.instruction("cmp r13, 10");                                         // callable descriptors use their dedicated release helper
+    elephc_memoir::emit_compare_value_tag(emitter, "r13", elephc_memoir::ValueTag::CALLABLE);                                         // callable descriptors use their dedicated release helper
     emitter.instruction("je __rt_hash_set_invoker_reference_release_callable_x"); // retire the overwritten callable descriptor
-    emitter.instruction("cmp r13, 4");                                          // arrays, hashes and objects own their low payload
+    elephc_memoir::emit_compare_value_tag(emitter, "r13", elephc_memoir::ValueTag::INDEXED_ARRAY); // arrays, hashes and objects own their low payload
     emitter.instruction("jb __rt_hash_set_reference_done_x");                   // scalar caller slots need no release
-    emitter.instruction("cmp r13, 6");                                          // tag 7 was handled by the boxed-Mixed path above
+    elephc_memoir::emit_compare_value_tag(emitter, "r13", elephc_memoir::ValueTag::OBJECT);                                          // tag 7 was handled by the boxed-Mixed path above
     emitter.instruction("jbe __rt_hash_set_invoker_reference_release_any_x");   // release tags 4 through 6 uniformly
     emitter.instruction("jmp __rt_hash_set_reference_done_x");                  // null and other non-owning tags are complete
     emitter.label("__rt_hash_set_invoker_reference_release_any_x");
@@ -455,7 +455,7 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_hash_set_invoker_reference_tagged_x");
     elephc_memoir::layout::emit_load_mixed_low(emitter, "r14", "r14");
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // inspect the replacement PHP representation
-    emitter.instruction("cmp rax, 7");                                          // a Mixed replacement owns a box that must be decoded
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::MIXED); // a Mixed replacement owns a box that must be decoded
     emitter.instruction("je __rt_hash_set_invoker_reference_tagged_box_x");     // preserve the boxed value until both words are published
     crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_assignment_guard(
         emitter, "rax", "__rt_hash_set_invoker_reference_tagged_valid_x",
@@ -490,7 +490,7 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_hash_set_reference_write_x");
     emitter.instruction("mov r13, QWORD PTR [rbp - 48]");                       // reload the replacement runtime value tag
-    emitter.instruction("cmp r13, 7");                                          // is the replacement already an owned boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "r13", elephc_memoir::ValueTag::MIXED);                                          // is the replacement already an owned boxed Mixed cell?
     emitter.instruction("je __rt_hash_set_reference_release_x");                // an owned box transfers straight into the reference cell
     emitter.instruction("mov rax, r13");                                        // pass the replacement runtime value tag to the owned-box helper
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // pass the replacement low payload word to the owned-box helper
@@ -630,7 +630,7 @@ mod tests {
                     "{name}: {shape} must release a rejected replacement before throwing");
                 assert!(!rejected.contains(tagged_store), "{name}: {shape} modified the caller on refusal");
                 let guard = &tagged[..guard_end];
-                for tag in [0, 8] {
+                for tag in [elephc_memoir::ValueTag::INT, elephc_memoir::ValueTag::NULL] {
                     let compare = if name == "linux-x86_64" { format!("cmp rax, {tag}") }
                         else { format!("cmp x0, #{tag}") };
                     assert!(guard.contains(&compare), "{name}: {shape} accepts only integer and null tags");

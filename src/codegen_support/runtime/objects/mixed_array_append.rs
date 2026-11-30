@@ -12,10 +12,8 @@
 //! - Tag 8 and legacy tag-4/tag-5 null-container payloads autovivify through
 //!   `__rt_mixed_cell_autovivify_array` before the append.
 
-use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
-use crate::codegen_support::NULL_SENTINEL;
 
 /// Emits `__rt_mixed_array_append` for the active target.
 pub(crate) fn emit_mixed_array_append(emitter: &mut Emitter) {
@@ -39,20 +37,20 @@ fn emit_mixed_array_append_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #8]");                                    // save the owned boxed value consumed by the append
     emitter.instruction("cbz x0, __rt_mixed_array_append_drop");                // absent receivers cannot be mutated
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
-    emitter.instruction("cmp x9, #4");                                          // is the receiver an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the receiver an indexed array?
     emitter.instruction("b.eq __rt_mixed_array_append_indexed");                // derive the dense-array append index
-    emitter.instruction("cmp x9, #5");                                          // is the receiver an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the receiver an associative array?
     emitter.instruction("b.eq __rt_mixed_array_append_assoc");                  // append using the hash's next automatic integer key
-    emitter.instruction("cmp x9, #6");                                          // is the receiver an object implementing ArrayAccess?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT); // is the receiver an object implementing ArrayAccess?
     emitter.instruction("b.eq __rt_mixed_array_append_object");                 // preserve PHP append as a boxed null offset
-    emitter.instruction("cmp x9, #8");                                          // is the receiver PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::NULL);                                          // is the receiver PHP null?
     emitter.instruction("b.eq __rt_mixed_array_append_autovivify");             // PHP `$x[]` autovivifies null to an indexed array
     emitter.instruction("b __rt_mixed_array_append_drop");                      // incompatible scalar receivers drop this write
 
     emitter.label("__rt_mixed_array_append_indexed");
     elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x0");
     emitter.instruction("cbz x10, __rt_mixed_array_append_autovivify");         // legacy null payloads autovivify before any header read
-    abi::emit_load_int_immediate(emitter, "x11", NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x11");
     emitter.instruction("cmp x10, x11");                                        // does the payload carry the in-band null-container sentinel?
     emitter.instruction("b.eq __rt_mixed_array_append_autovivify");             // sentinels are PHP null, never array pointers
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "x1", "x10");
@@ -61,7 +59,7 @@ fn emit_mixed_array_append_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_append_assoc");
     elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x0");
     emitter.instruction("cbz x10, __rt_mixed_array_append_autovivify");         // legacy null hash payloads autovivify to indexed storage
-    abi::emit_load_int_immediate(emitter, "x11", NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x11");
     emitter.instruction("cmp x10, x11");                                        // does the hash payload carry the null-container sentinel?
     emitter.instruction("b.eq __rt_mixed_array_append_autovivify");             // sentinel hashes represent PHP null
     emitter.instruction("mov x0, x10");                                         // pass the real hash table to the append helper
@@ -123,13 +121,13 @@ fn emit_mixed_array_append_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rdi, rdi");                                       // absent receivers cannot be mutated
     emitter.instruction("je __rt_mixed_array_append_drop");                     // release the value for a missing receiver
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
-    emitter.instruction("cmp r10, 4");                                          // is the receiver an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the receiver an indexed array?
     emitter.instruction("je __rt_mixed_array_append_indexed");                  // derive the dense-array append index
-    emitter.instruction("cmp r10, 5");                                          // is the receiver an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the receiver an associative array?
     emitter.instruction("je __rt_mixed_array_append_assoc");                    // append using the hash's next automatic integer key
-    emitter.instruction("cmp r10, 6");                                          // is the receiver an object implementing ArrayAccess?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::OBJECT); // is the receiver an object implementing ArrayAccess?
     emitter.instruction("je __rt_mixed_array_append_object");                   // preserve PHP append as a boxed null offset
-    emitter.instruction("cmp r10, 8");                                          // is the receiver PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::NULL);                                          // is the receiver PHP null?
     emitter.instruction("je __rt_mixed_array_append_autovivify");               // PHP `$x[]` autovivifies null to an indexed array
     emitter.instruction("jmp __rt_mixed_array_append_drop");                    // incompatible scalar receivers drop this write
 
@@ -137,7 +135,7 @@ fn emit_mixed_array_append_x86_64(emitter: &mut Emitter) {
     elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emitter.instruction("test r10, r10");                                       // legacy null payloads are not dereferenceable arrays
     emitter.instruction("je __rt_mixed_array_append_autovivify");               // autovivify null payloads before any header read
-    abi::emit_load_int_immediate(emitter, "r11", NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "r11");
     emitter.instruction("cmp r10, r11");                                        // does the payload carry the in-band null-container sentinel?
     emitter.instruction("je __rt_mixed_array_append_autovivify");               // sentinels are PHP null, never array pointers
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "rsi", "r10");
@@ -147,7 +145,7 @@ fn emit_mixed_array_append_x86_64(emitter: &mut Emitter) {
     elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emitter.instruction("test r10, r10");                                       // legacy null hash payloads need autovivification
     emitter.instruction("je __rt_mixed_array_append_autovivify");               // autovivify null hashes to indexed storage
-    abi::emit_load_int_immediate(emitter, "r11", NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "r11");
     emitter.instruction("cmp r10, r11");                                        // does the hash payload carry the null-container sentinel?
     emitter.instruction("je __rt_mixed_array_append_autovivify");               // sentinel hashes represent PHP null
     emitter.instruction("mov rdi, r10");                                        // pass the real hash table to the append helper

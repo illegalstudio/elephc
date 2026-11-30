@@ -16,7 +16,7 @@ pub(super) fn emit_php_filter_table_stamps(ctx: &mut FunctionContext<'_>, mode_b
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x0");
-            ctx.emitter.instruction("cmp x9, #9");                              // test whether fopen returned a resource
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x9", elephc_memoir::ValueTag::RESOURCE);                              // test whether fopen returned a resource
             ctx.emitter.instruction(&format!("b.ne {}", done_label));           // leave false results unmodified
             elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x1", "x0");
             if mode_bits & 1 != 0 {
@@ -31,7 +31,7 @@ pub(super) fn emit_php_filter_table_stamps(ctx: &mut FunctionContext<'_>, mode_b
         }
         Arch::X86_64 => {
             elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r9", "rax");
-            ctx.emitter.instruction("cmp r9, 9");                               // test whether fopen returned a resource
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "r9", elephc_memoir::ValueTag::RESOURCE);                               // test whether fopen returned a resource
             ctx.emitter.instruction(&format!("jne {}", done_label));            // leave false results unmodified
             elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rcx", "rax");
             if mode_bits & 1 != 0 {

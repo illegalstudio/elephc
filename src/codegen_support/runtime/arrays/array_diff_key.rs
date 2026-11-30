@@ -82,11 +82,11 @@ pub fn emit_array_diff_key(emitter: &mut Emitter) {
 
     // -- copied hash values stay borrowed until we retain them for the result --
     emitter.instruction("ldr x9, [sp, #32]");                                   // reload this entry's runtime value_tag
-    emitter.instruction("cmp x9, #1");                                          // is the borrowed value a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING); // is the borrowed value a string?
     emitter.instruction("b.eq __rt_array_diff_key_retain");                     // strings need retain via the uniform dispatcher
-    emitter.instruction("cmp x9, #4");                                          // is the borrowed value heap-backed?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::REFCOUNTED_VALUE_TAGS.first()); // is the borrowed value heap-backed?
     emitter.instruction("b.lt __rt_array_diff_key_copy");                       // scalar values need no retain
-    emitter.instruction("cmp x9, #7");                                          // do heap-backed tags stay within range?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::REFCOUNTED_VALUE_TAGS.last()); // do heap-backed tags stay within range?
     emitter.instruction("b.gt __rt_array_diff_key_copy");                       // unknown tags are ignored here
     emitter.label("__rt_array_diff_key_retain");
     emitter.instruction("ldr x0, [sp, #16]");                                   // load borrowed heap pointer from saved value_lo
@@ -154,11 +154,11 @@ fn emit_array_diff_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // did the mask associative-array contain the current source key?
     emitter.instruction("jnz __rt_array_diff_key_loop");                        // skip copying keys that are present in the mask associative-array
     emitter.instruction("mov r10, QWORD PTR [rbp - 72]");                       // reload the saved runtime value tag for the source associative-array entry
-    emitter.instruction("cmp r10, 1");                                          // is the copied associative-array value a string?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::STRING); // is the copied associative-array value a string?
     emitter.instruction("je __rt_array_diff_key_retain");                       // strings need a retain because the filtered result becomes a new owner
-    emitter.instruction("cmp r10, 4");                                          // is the copied associative-array value heap-backed?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::REFCOUNTED_VALUE_TAGS.first()); // is the copied associative-array value heap-backed?
     emitter.instruction("jl __rt_array_diff_key_copy");                         // scalar payloads can be copied directly into the filtered result
-    emitter.instruction("cmp r10, 7");                                          // do heap-backed associative-array value tags stay within the supported retainable range?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::MIXED);                                          // do heap-backed associative-array value tags stay within the supported retainable range?
     emitter.instruction("jg __rt_array_diff_key_copy");                         // unsupported tags fall back to raw copy without an extra retain
     emitter.label("__rt_array_diff_key_retain");
     emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // move the copied associative-array heap pointer into the incref helper input register

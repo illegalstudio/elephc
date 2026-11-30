@@ -32,6 +32,7 @@ pub mod export_scratch;
 pub mod implode_buffer;
 pub mod format_windows;
 pub mod scratch_window;
+pub mod sprintf_record;
 pub mod staged_concat;
 pub mod concat_checkpoint;
 pub mod format_buffer;

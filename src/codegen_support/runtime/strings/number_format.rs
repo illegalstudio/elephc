@@ -24,18 +24,10 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
-
-/// Bytes of the fixed on-stack buffer `snprintf` renders the ungrouped number into.
-///
-/// A `double` needs at most 309 integer digits, so 384 bytes holds the widest possible
-/// integer part plus the decimal point plus `MAX_FORMAT_PRECISION` decimals without ever
-/// truncating.
-const RAW_BUFFER_BYTES: i64 = 384;
-
-/// Bytes reserved through `__rt_concat_reserve` for the grouped result.
-///
-/// The widest raw render plus one thousands separator per three integer digits.
-const GROUPED_RESULT_BYTES: i64 = 512;
+use elephc_memoir::strings::format_windows::{
+    NUMBER_FORMAT_GROUPED_RESULT_BYTES as GROUPED_RESULT_BYTES,
+    NUMBER_FORMAT_RAW_BUFFER_BYTES as RAW_BUFFER_BYTES,
+};
 
 /// Highest `$decimals` value `snprintf` is asked for.
 ///

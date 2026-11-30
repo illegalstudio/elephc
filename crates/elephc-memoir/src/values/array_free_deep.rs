@@ -67,17 +67,17 @@ pub fn emit_array_free_deep(emitter: &mut impl Emitter) {
     emitter.instruction("b.ne __rt_array_free_deep_struct");                    // untagged scalar arrays need no per-element cleanup
     emitter.instruction("mov x10, #1");                                         // treat legacy 16-byte arrays as string arrays
     emitter.label("__rt_array_free_deep_have_tag");
-    emitter.instruction("cmp x10, #1");                                         // is this a string array?
+    crate::emit_compare_array_value_type(emitter, "x10", crate::ValueTag::STRING); // is this a string array?
     emitter.instruction("b.eq __rt_array_free_deep_loop_setup");                // strings release through the uniform helper
-    emitter.instruction("cmp x10, #4");                                         // is this an array of indexed arrays?
+    crate::emit_compare_array_value_type(emitter, "x10", crate::ValueTag::INDEXED_ARRAY); // is this an array of indexed arrays?
     emitter.instruction("b.eq __rt_array_free_deep_loop_setup");                // nested indexed arrays need decref_any cleanup
-    emitter.instruction("cmp x10, #5");                                         // is this an array of associative arrays?
+    crate::emit_compare_array_value_type(emitter, "x10", crate::ValueTag::ASSOC_ARRAY); // is this an array of associative arrays?
     emitter.instruction("b.eq __rt_array_free_deep_loop_setup");                // nested hashes need decref_any cleanup
-    emitter.instruction("cmp x10, #6");                                         // is this an array of objects / callables?
+    crate::emit_compare_array_value_type(emitter, "x10", crate::ValueTag::OBJECT); // is this an array of objects / callables?
     emitter.instruction("b.eq __rt_array_free_deep_loop_setup");                // boxed mixed values need decref_any cleanup too
-    emitter.instruction("cmp x10, #7");                                         // is this an array of boxed mixed values?
+    crate::emit_compare_array_value_type(emitter, "x10", crate::ValueTag::MIXED); // is this an array of boxed mixed values?
     emitter.instruction("b.eq __rt_array_free_deep_loop_setup");                // boxed mixed values need decref_any cleanup too
-    emitter.instruction("cmp x10, #10");                                        // is this an array of callable descriptors?
+    crate::emit_compare_array_value_type(emitter, "x10", crate::ValueTag::CALLABLE); // is this an array of callable descriptors?
     emitter.instruction("b.ne __rt_array_free_deep_struct");                    // scalar arrays need no per-element cleanup
 
     // -- free each releasable element --
@@ -96,7 +96,7 @@ pub fn emit_array_free_deep(emitter: &mut impl Emitter) {
     emitter.instruction("ldr x10, [x0, #-8]");                                  // reload the full kind word from the heap header
     emitter.instruction("lsr x10, x10, #8");                                    // move the packed array value_type tag into the low bits
     emitter.instruction("and x10, x10, #0x7f");                                 // isolate the packed array value_type tag without the persistent COW flag
-    emitter.instruction("cmp x10, #1");                                         // does this array store string payloads?
+    crate::emit_compare_array_value_type(emitter, "x10", crate::ValueTag::STRING); // does this array store string payloads?
     emitter.instruction("b.eq __rt_array_free_deep_load_str");                  // string payloads use 16-byte slots
     emitter.instruction("lsl x13, x12, #3");                                    // compute index * 8 for pointer-sized child slots
     emitter.instruction("add x13, x13, #24");                                   // skip the 24-byte array header
@@ -109,7 +109,7 @@ pub fn emit_array_free_deep(emitter: &mut impl Emitter) {
 
     emitter.label("__rt_array_free_deep_release");
     emitter.instruction("str x12, [sp, #8]");                                   // save index (reuse slot, length in x10)
-    emitter.instruction("cmp x10, #10");                                        // is this slot a callable descriptor payload?
+    crate::emit_compare_array_value_type(emitter, "x10", crate::ValueTag::CALLABLE); // is this slot a callable descriptor payload?
     emitter.instruction("b.eq __rt_array_free_deep_release_callable");          // callable descriptors use the descriptor release helper
     super::deep_cleanup::invoke(emitter, "__rt_decref_any", "x0");
     emitter.instruction("b __rt_array_free_deep_after_release");                // skip the callable-specific release path
@@ -168,7 +168,7 @@ fn emit_array_free_deep_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction(&format!("cmp r11d, 0x{:x}", crate::layout::X86_64_HEAP_MAGIC_HI32)); // ignore foreign pointers that do not carry the elephc x86_64 heap marker
     emitter.instruction("jne __rt_array_free_deep_done");                       // only elephc-owned indexed arrays participate in x86_64 deep-free bookkeeping
     emitter.instruction("and r10, 0xff");                                       // isolate the low-byte uniform heap kind tag for a final ownership sanity check
-    emitter.instruction("cmp r10, 2");                                          // is this heap-backed payload really an indexed array?
+    crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::ARRAY_KIND); // is this heap-backed payload really an indexed array?
     emitter.instruction("jne __rt_array_free_deep_done");                       // other heap kinds must not be released through the indexed-array deep-free helper
     crate::abi::emit_frame_prologue(emitter, 64);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the indexed-array pointer across nested decref_any and heap_free calls
@@ -182,17 +182,17 @@ fn emit_array_free_deep_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov ecx, 1");                                          // treat legacy 16-byte indexed arrays as string arrays for deep-free purposes
 
     emitter.label("__rt_array_free_deep_have_tag");
-    emitter.instruction("cmp ecx, 1");                                          // does this indexed array store persisted string payloads?
+    crate::emit_compare_array_value_type(emitter, "ecx", crate::ValueTag::STRING); // does this indexed array store persisted string payloads?
     emitter.instruction("je __rt_array_free_deep_loop_setup");                  // string slots release through the uniform decref_any helper
-    emitter.instruction("cmp ecx, 4");                                          // does this indexed array store nested indexed-array pointers?
+    crate::emit_compare_array_value_type(emitter, "ecx", crate::ValueTag::INDEXED_ARRAY); // does this indexed array store nested indexed-array pointers?
     emitter.instruction("je __rt_array_free_deep_loop_setup");                  // nested indexed arrays need decref_any cleanup
-    emitter.instruction("cmp ecx, 5");                                          // does this indexed array store associative-array pointers?
+    crate::emit_compare_array_value_type(emitter, "ecx", crate::ValueTag::ASSOC_ARRAY); // does this indexed array store associative-array pointers?
     emitter.instruction("je __rt_array_free_deep_loop_setup");                  // nested hashes need decref_any cleanup
-    emitter.instruction("cmp ecx, 6");                                          // does this indexed array store object / callable pointers?
+    crate::emit_compare_array_value_type(emitter, "ecx", crate::ValueTag::OBJECT); // does this indexed array store object / callable pointers?
     emitter.instruction("je __rt_array_free_deep_loop_setup");                  // nested objects need decref_any cleanup
-    emitter.instruction("cmp ecx, 7");                                          // does this indexed array store boxed mixed values?
+    crate::emit_compare_array_value_type(emitter, "ecx", crate::ValueTag::MIXED); // does this indexed array store boxed mixed values?
     emitter.instruction("je __rt_array_free_deep_loop_setup");                  // boxed mixed values need decref_any cleanup
-    emitter.instruction("cmp ecx, 10");                                         // does this indexed array store callable descriptors?
+    crate::emit_compare_array_value_type(emitter, "ecx", crate::ValueTag::CALLABLE); // does this indexed array store callable descriptors?
     emitter.instruction("jne __rt_array_free_deep_struct");                     // scalar indexed arrays need no per-element cleanup
 
     emitter.label("__rt_array_free_deep_loop_setup");
@@ -208,7 +208,7 @@ fn emit_array_free_deep_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov rcx, QWORD PTR [r11 - 8]");                        // reload the full stamped heap kind word so the indexed-array value_type tag stays available after nested calls
     emitter.instruction("shr rcx, 8");                                          // move the packed indexed-array value_type tag into the low bits
     emitter.instruction("and ecx, 0x7f");                                       // isolate the indexed-array value_type tag without the persistent COW bit
-    emitter.instruction("cmp ecx, 1");                                          // does the current indexed array store persisted string payloads?
+    crate::emit_compare_array_value_type(emitter, "ecx", crate::ValueTag::STRING); // does the current indexed array store persisted string payloads?
     emitter.instruction("je __rt_array_free_deep_load_str");                    // string payloads use 16-byte slots instead of pointer-sized slots
     emitter.instruction("mov rax, QWORD PTR [r11 + r10 * 8 + 24]");             // load the heap-backed child pointer from the current pointer-sized indexed-array slot
     emitter.instruction("jmp __rt_array_free_deep_release");                    // release pointer-sized payloads through the uniform decref_any helper
@@ -219,7 +219,7 @@ fn emit_array_free_deep_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov rax, QWORD PTR [r11 + rcx + 24]");                 // load the persisted string pointer from the current indexed-array string slot
 
     emitter.label("__rt_array_free_deep_release");
-    emitter.instruction("cmp ecx, 10");                                         // is this slot a callable descriptor payload?
+    crate::emit_compare_array_value_type(emitter, "ecx", crate::ValueTag::CALLABLE); // is this slot a callable descriptor payload?
     emitter.instruction("je __rt_array_free_deep_release_callable");            // callable descriptors use the descriptor release helper
     super::deep_cleanup::invoke(emitter, "__rt_decref_any", "rax");
     emitter.instruction("jmp __rt_array_free_deep_after_release");              // skip the callable-specific release path

@@ -10,12 +10,11 @@
 //! - An opaque record transfers the callback owner to an explicit PHP finally release.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-use crate::codegen_support::runtime::data::USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET;
 use crate::codegen_support::runtime::RESOURCE_ID_TABLE_SLOTS;
 use crate::codegen_support::try_handlers::EXCEPTION_GUARD_OWNER_OFFSET;
 use crate::codegen_support::sentinels::emit_branch_if_null_container;
 
-use elephc_memoir::{ValueTag, callback_result};
+use elephc_memoir::{ValueTag, buffers::stream_tables, callback_result};
 
 /// Ownership tags of the normalized stream-cast callback result.
 const RESULT_OWNER_TAGS: callback_result::OwnerTags = callback_result::OwnerTags {
@@ -45,7 +44,7 @@ pub(super) fn emit_fileinfo_cast(emitter: &mut Emitter) {
         emitter.instruction("mov rbp, rsp");                                    // establish the callback frame pointer
         emitter.instruction("sub rsp, 128");                                    // reserve aligned callback state without callee-saved scratch registers
     }
-    abi::emit_load_int_immediate(emitter, a, 8);
+    elephc_memoir::emit_load_value_tag(emitter, a, ValueTag::NULL);
     abi::emit_store_to_address(emitter, a, frame, 8);
     abi::emit_store_zero_to_address(emitter, frame, 16);
     abi::emit_store_zero_to_address(emitter, frame, 24);
@@ -84,7 +83,7 @@ pub(super) fn emit_fileinfo_cast(emitter: &mut Emitter) {
     emitter.instruction(if arm { "ldr x10, [x10, x12, lsl #3]" } else { "mov r10, QWORD PTR [r10 + r9 * 8]" }); // borrow the class method table
     emitter.instruction(if arm { "cmp x10, #0" } else { "test r10, r10" });     // tolerate an absent wrapper method table
     emitter.instruction(if arm { "b.eq __rt_finfo_cast_done" } else { "jz __rt_finfo_cast_done" }); // leave ordinary classes untouched
-    abi::emit_load_from_address(emitter, a, b, USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET);
+    stream_tables::emit_load_user_wrapper_cast_result_tag(emitter, a, b);
     abi::emit_store_to_address(emitter, a, frame, 8);
     abi::emit_load_from_address(emitter, c, b, 80);
     emitter.instruction(if arm { "cmp x11, #0" } else { "test r11, r11" });     // vtable slot ten is stream_cast
@@ -97,11 +96,11 @@ pub(super) fn emit_fileinfo_cast(emitter: &mut Emitter) {
     abi::emit_store_to_address(emitter, a, frame, 32);
     abi::emit_store_to_address(emitter, ret, frame, 40);
     abi::emit_store_zero_to_address(emitter, frame, 48);
-    emitter.instruction(if arm { "cmp x9, #1" } else { "cmp r9, 1" });          // string results also carry a byte length
+    elephc_memoir::emit_compare_value_tag(emitter, a, ValueTag::STRING);         // string results also carry a byte length
     emitter.instruction(if arm { "b.eq __rt_finfo_cast_string" } else { "je __rt_finfo_cast_string" }); // preserve the returned string span
-    emitter.instruction(if arm { "cmp x9, #2" } else { "cmp r9, 2" });          // floats return in the floating-point register bank
+    elephc_memoir::emit_compare_value_tag(emitter, a, ValueTag::FLOAT);          // floats return in the floating-point register bank
     emitter.instruction(if arm { "b.eq __rt_finfo_cast_float" } else { "je __rt_finfo_cast_float" }); // reinterpret the returned float bits
-    emitter.instruction(if arm { "cmp x9, #7" } else { "cmp r9, 7" });          // Mixed results already carry their exact PHP tag
+    elephc_memoir::emit_compare_value_tag(emitter, a, ValueTag::MIXED);          // Mixed results already carry their exact PHP tag
     emitter.instruction(if arm { "b.ne __rt_finfo_cast_classify" } else { "jne __rt_finfo_cast_classify" }); // raw results use the metadata tag
     emitter.instruction(if arm { "cmp x0, #0" } else { "test rax, rax" });      // tolerate a canonical null Mixed pointer
     emitter.instruction(if arm { "b.eq __rt_finfo_cast_done" } else { "jz __rt_finfo_cast_done" }); // null is a quiet cast failure
@@ -126,11 +125,11 @@ pub(super) fn emit_fileinfo_cast(emitter: &mut Emitter) {
     emitter.label("__rt_finfo_cast_classify");
     // -- distinguish falsy values, valid resources and invalid truthy cast results --
     abi::emit_load_from_address(emitter, a, frame, 32);
-    emitter.instruction(if arm { "cmp x9, #9" } else { "cmp r9, 9" });          // only an actual resource tag may identify another stream
+    elephc_memoir::emit_compare_value_tag(emitter, a, ValueTag::RESOURCE);      // only an actual resource tag may identify another stream
     emitter.instruction(if arm { "b.eq __rt_finfo_cast_resource" } else { "je __rt_finfo_cast_resource" }); // validate resource identity separately
-    emitter.instruction(if arm { "cmp x9, #4" } else { "cmp r9, 4" });          // indexed arrays use element-count truthiness
+    elephc_memoir::emit_compare_value_tag(emitter, a, ValueTag::INDEXED_ARRAY); // indexed arrays use element-count truthiness
     emitter.instruction(if arm { "b.eq __rt_finfo_cast_array" } else { "je __rt_finfo_cast_array" }); // handle an empty indexed result
-    emitter.instruction(if arm { "cmp x9, #5" } else { "cmp r9, 5" });          // associative arrays share the count header
+    elephc_memoir::emit_compare_value_tag(emitter, a, ValueTag::ASSOC_ARRAY);   // associative arrays share the count header
     emitter.instruction(if arm { "b.eq __rt_finfo_cast_array" } else { "je __rt_finfo_cast_array" }); // handle an empty associative result
     for (reg, offset) in [(if arm { "x0" } else { "rdi" }, 32), (if arm { "x1" } else { "rsi" }, 40), (if arm { "x2" } else { "rdx" }, 48)] {
         abi::emit_load_from_address(emitter, reg, frame, offset);

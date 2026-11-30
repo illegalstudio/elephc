@@ -446,11 +446,11 @@ fn emit_owned_descriptor_string_result(emitter: &mut Emitter, label_prefix: &str
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #1");                                  // existing strings borrow the payload held by the saved Mixed owner
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // existing strings borrow the payload held by the saved Mixed owner
             emitter.instruction(&format!("b.eq {persist}"));                    // avoid the string cast's extra owned copy
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 1");                                  // identify an existing string before replacing the tag register
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                  // identify an existing string before replacing the tag register
             emitter.instruction("mov rax, rdi");                                // adapt the borrowed string payload to the string-result ABI
             emitter.instruction(&format!("je {persist}"));                      // avoid allocating a string copy that persistence would duplicate
         }

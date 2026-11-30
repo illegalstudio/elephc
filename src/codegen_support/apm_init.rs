@@ -41,7 +41,11 @@ pub(crate) fn emit_heap_peak_slot(emitter: &mut Emitter) {
     let target = emitter.target;
     emitter.comment("apm: where the probe reads a request's peak memory");
     let scratch = abi::int_arg_reg_name(target, 0);
-    abi::emit_symbol_address(emitter, scratch, "_gc_peak");
+    elephc_memoir::memory::emit_metric_address(
+        emitter,
+        scratch,
+        elephc_memoir::memory::HeapMetric::PeakBytes,
+    );
     abi::emit_store_reg_to_symbol(emitter, scratch, &target.extern_symbol("elephc_probe_heap_peak"), 0);
 }
 

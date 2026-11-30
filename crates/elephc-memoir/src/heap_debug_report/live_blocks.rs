@@ -129,23 +129,23 @@ fn emit_type_identity(emitter: &mut impl Emitter) {
     abi::load_at_offset(emitter, value, 48);
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #1");                                  // recognize strings without exposing their bytes
+            crate::heap_kind::emit_compare_kind(emitter, "x0", crate::layout::STRING_KIND); // recognize strings without exposing their bytes
             emitter.instruction("b.eq __rt_heap_debug_live_string");            // fingerprint only a bounded prefix of validated storage
-            emitter.instruction("cmp x0, #2");                                  // recognize indexed arrays with bounded scalar metadata
+            crate::heap_kind::emit_compare_kind(emitter, "x0", crate::layout::ARRAY_KIND); // recognize indexed arrays with bounded scalar metadata
             emitter.instruction("b.eq __rt_heap_debug_live_array");             // array lengths distinguish collectors from stored child lists
-            emitter.instruction("cmp x0, #4");                                  // recognize native object allocations
+            crate::heap_kind::emit_compare_kind(emitter, "x0", crate::layout::OBJECT_KIND); // recognize native object allocations
             emitter.instruction("b.eq __rt_heap_debug_live_class");             // only object payloads carry a class id
-            emitter.instruction("cmp x0, #5");                                  // recognize boxed Mixed allocations
+            crate::heap_kind::emit_compare_kind(emitter, "x0", crate::layout::MIXED_KIND); // recognize boxed Mixed allocations
             emitter.instruction("b.eq __rt_heap_debug_live_tag");               // only Mixed payloads carry a value tag
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 1");                                  // recognize strings without exposing their bytes
+            crate::heap_kind::emit_compare_kind(emitter, "rax", crate::layout::STRING_KIND); // recognize strings without exposing their bytes
             emitter.instruction("je __rt_heap_debug_live_string");              // fingerprint only a bounded prefix of validated storage
-            emitter.instruction("cmp rax, 2");                                  // recognize indexed arrays with bounded scalar metadata
+            crate::heap_kind::emit_compare_kind(emitter, "rax", crate::layout::ARRAY_KIND); // recognize indexed arrays with bounded scalar metadata
             emitter.instruction("je __rt_heap_debug_live_array");               // array lengths distinguish collectors from stored child lists
-            emitter.instruction("cmp rax, 4");                                  // recognize native object allocations
+            crate::heap_kind::emit_compare_kind(emitter, "rax", crate::layout::OBJECT_KIND); // recognize native object allocations
             emitter.instruction("je __rt_heap_debug_live_class");               // only object payloads carry a class id
-            emitter.instruction("cmp rax, 5");                                  // recognize boxed Mixed allocations
+            crate::heap_kind::emit_compare_kind(emitter, "rax", crate::layout::MIXED_KIND); // recognize boxed Mixed allocations
             emitter.instruction("je __rt_heap_debug_live_tag");                 // only Mixed payloads carry a value tag
         }
     }
@@ -181,11 +181,11 @@ fn emit_type_identity(emitter: &mut impl Emitter) {
     emit_first_payload_word(emitter);
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #11");                                 // runtime tags run from int zero through invoker reference eleven
+            crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::REFERENCE_CELL); // runtime tags run through the managed reference-cell identity
             emitter.instruction("b.ls __rt_heap_debug_live_tag_valid");         // report a type discriminant rather than arbitrary payload contents
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 11");                                 // runtime tags run from int zero through invoker reference eleven
+            crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::REFERENCE_CELL); // runtime tags run through the managed reference-cell identity
             emitter.instruction("jbe __rt_heap_debug_live_tag_valid");          // report a type discriminant rather than arbitrary payload contents
         }
     }

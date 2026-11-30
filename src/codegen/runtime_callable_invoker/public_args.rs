@@ -157,18 +157,18 @@ pub(super) fn insert_assoc_count_prefix(
         crate::codegen::emit_box_current_value_as_mixed(emitter, &PhpType::Int);
         abi::emit_reg_move(emitter, value_lo, abi::int_result_reg(emitter));
         abi::emit_load_int_immediate(emitter, value_hi, 0);
-        abi::emit_load_int_immediate(
+        elephc_memoir::emit_load_value_tag(
             emitter,
             value_tag,
-            crate::codegen::runtime_value_tag(&PhpType::Mixed) as i64,
+            crate::codegen::runtime_value_tag(&PhpType::Mixed),
         );
     } else {
         abi::emit_reg_move(emitter, value_lo, count_reg);
         abi::emit_load_int_immediate(emitter, value_hi, 0);
-        abi::emit_load_int_immediate(
+        elephc_memoir::emit_load_value_tag(
             emitter,
             value_tag,
-            crate::codegen::runtime_value_tag(&PhpType::Int) as i64,
+            crate::codegen::runtime_value_tag(&PhpType::Int),
         );
     }
     abi::emit_load_temporary_stack_slot(emitter, abi::int_arg_reg_name(emitter.target, 0), 0);

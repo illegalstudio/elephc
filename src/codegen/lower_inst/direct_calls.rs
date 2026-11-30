@@ -80,11 +80,8 @@ pub(super) fn lower_direct_call(ctx: &mut FunctionContext<'_>, inst: &Instructio
     if let Some(result) = inst.result {
         ctx.store_runtime_return_ownership(result);
         if ctx.value_php_type(result)? == PhpType::Void {
-            abi::emit_load_int_immediate(
-                ctx.emitter,
-                abi::int_result_reg(ctx.emitter),
-                0x7fff_ffff_ffff_fffe,
-            );
+            let result = abi::int_result_reg(ctx.emitter);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
         }
         if callee_by_ref_return {
             ctx.store_int_result_value(result)?;
@@ -464,12 +461,12 @@ fn emit_literal_param_mixed_guard(
         super::enums::emit_mixed_tag_branch(ctx, tag_reg, null_tag, &accepted);
     }
     let bool_arm = ctx.next_label("false_param_bool");
-    let mut refuse_arms: Vec<(u8, String, String)> = Vec::new();
+    let mut refuse_arms: Vec<(elephc_memoir::ValueTag, String, String)> = Vec::new();
     for (tag, name) in super::objects::RUNTIME_TAGS
         .iter()
         .filter(|(tag, _)| {
-            *tag != super::objects::BOOL_TAG
-                && (!null_only || *tag != null_tag.raw())
+            *tag != elephc_memoir::ValueTag::BOOL
+                && (!null_only || *tag != null_tag)
         })
     {
         refuse_arms.push((
@@ -482,7 +479,7 @@ fn emit_literal_param_mixed_guard(
         super::enums::emit_mixed_tag_branch(
             ctx,
             tag_reg,
-            elephc_memoir::ValueTag::new(*tag),
+            *tag,
             label,
         );
     }
@@ -497,7 +494,7 @@ fn emit_literal_param_mixed_guard(
     super::exceptions::emit_type_error(ctx, &format!("{message_prefix}mixed given"));
     for (tag, message, label) in refuse_arms {
         ctx.emitter.label(&label);
-        if tag == super::objects::OBJECT_TAG {
+        if tag == elephc_memoir::ValueTag::OBJECT {
             let payload_reg = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
             let result_reg = abi::int_result_reg(ctx.emitter);
             abi::emit_reg_move(ctx.emitter, result_reg, payload_reg);

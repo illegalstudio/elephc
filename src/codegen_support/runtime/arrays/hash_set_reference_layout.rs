@@ -8,7 +8,7 @@
 //! - Ordinary unique hashes avoid an extra lookup.
 //! - Shape12 writes leave the marker and hash unchanged, so their existing writer can run before COW.
 
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch, sentinels::NULL_SENTINEL};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::callable_invoker_args::{INVOKER_ARG_REF_CELL_TAG, INVOKER_ARG_TAGGED_SCALAR_SOURCE};
 use elephc_memoir::hash_layout::{self, EntryField};
 
@@ -18,14 +18,14 @@ pub(super) fn emit_shared_tagged_reference_selection(emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction(&format!("cbz x0, {done}"));                    // a missing table cannot contain an existing reference marker
-            abi::emit_load_int_immediate(emitter, "x9", NULL_SENTINEL);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x9");
             emitter.instruction("cmp x0, x9");                                  // a sentinel table has no heap header to inspect
             emitter.instruction(&format!("b.eq {done}"));                       // preserve the existing null-container normalization path
             elephc_memoir::values::hash_ensure_unique::emit_branch_if_at_most_one_logical_owner(emitter, done);
             abi::emit_call_label(emitter, "__rt_hash_get");
             emitter.instruction(&format!("cbz x4, {done}"));                    // an absent key cannot write through a marker
             hash_layout::emit_load_entry_field(emitter, "x9", "x4", EntryField::ValueTag);
-            emitter.instruction("cmp x9, #7");                                  // invoker markers inhabit boxed Mixed hash entries
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::MIXED);                                  // invoker markers inhabit boxed Mixed hash entries
             emitter.instruction(&format!("b.ne {done}"));                       // preserve ordinary value and managed-reference updates
             hash_layout::emit_load_entry_field(emitter, "x14", "x4", EntryField::ValueLow);
             emitter.instruction(&format!("cbz x14, {done}"));                   // empty Mixed slots do not expose caller storage
@@ -42,7 +42,7 @@ pub(super) fn emit_shared_tagged_reference_selection(emitter: &mut Emitter) {
         Arch::X86_64 => {
             emitter.instruction("test rdi, rdi");                               // a missing table cannot contain an existing reference marker
             emitter.instruction(&format!("jz {done}"));                         // preserve null-table allocation without probing metadata
-            abi::emit_load_int_immediate(emitter, "r11", NULL_SENTINEL);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "r11");
             emitter.instruction("cmp rdi, r11");                                // a sentinel table has no heap header to inspect
             emitter.instruction(&format!("je {done}"));                         // preserve the existing null-container normalization path
             elephc_memoir::values::hash_ensure_unique::emit_branch_if_at_most_one_logical_owner(emitter, done);
@@ -50,7 +50,7 @@ pub(super) fn emit_shared_tagged_reference_selection(emitter: &mut Emitter) {
             emitter.instruction("test r8, r8");                                 // an absent key cannot write through a marker
             emitter.instruction(&format!("jz {done}"));                         // preserve ordinary insertion into the hash
             hash_layout::emit_load_entry_field(emitter, "r10", "r8", EntryField::ValueTag);
-            emitter.instruction("cmp r10, 7");                                  // inspect the original entry rather than its dereferenced value
+            elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::MIXED); // inspect the original entry rather than its dereferenced value
             emitter.instruction(&format!("jne {done}"));                        // preserve ordinary value and managed-reference updates
             hash_layout::emit_load_entry_field(emitter, "r14", "r8", EntryField::ValueLow);
             emitter.instruction("test r14, r14");                               // empty Mixed slots do not expose caller storage

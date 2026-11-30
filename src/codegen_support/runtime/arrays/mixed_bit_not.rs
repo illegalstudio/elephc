@@ -34,25 +34,25 @@ fn emit_aarch64(e: &mut Emitter) {
     e.instruction("stp x29, x30, [sp, #48]");                                   // preserve the caller linkage
     e.instruction("add x29, sp, #48");                                          // establish the helper frame
     abi::emit_call_label(e, "__rt_mixed_unbox");
-    e.instruction("cmp x0, #0");                                                // select integer complement
+    elephc_memoir::emit_compare_value_tag(e, "x0", elephc_memoir::ValueTag::INT); // select integer complement
     e.instruction("b.eq __rt_mixed_bit_not_int");                               // integers need no conversion
-    e.instruction("cmp x0, #1");                                                // select byte-string complement
+    elephc_memoir::emit_compare_value_tag(e, "x0", elephc_memoir::ValueTag::STRING); // select byte-string complement
     e.instruction("b.eq __rt_mixed_bit_not_string");                            // preserve string byte semantics
-    e.instruction("cmp x0, #2");                                                // select implicit float conversion
+    elephc_memoir::emit_compare_value_tag(e, "x0", elephc_memoir::ValueTag::FLOAT); // select implicit float conversion
     e.instruction("b.eq __rt_mixed_bit_not_float");                             // diagnostics precede allocation of the result
-    e.instruction("cmp x0, #3");                                                // bool errors name the literal value
+    elephc_memoir::emit_compare_value_tag(e, "x0", elephc_memoir::ValueTag::BOOL); // bool errors name the literal value
     e.instruction("b.eq __rt_mixed_bit_not_bool");                              // distinguish true and false
-    e.instruction("cmp x0, #4");                                                // indexed arrays are unsupported operands
+    elephc_memoir::emit_compare_value_tag(e, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY); // indexed arrays are unsupported operands
     e.instruction("b.eq __rt_mixed_bit_not_array");                             // select the array diagnostic
-    e.instruction("cmp x0, #5");                                                // associative arrays have the same PHP type
+    elephc_memoir::emit_compare_value_tag(e, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY); // associative arrays have the same PHP type
     e.instruction("b.eq __rt_mixed_bit_not_array");                             // select the array diagnostic
-    e.instruction("cmp x0, #6");                                                // objects name their concrete class
+    elephc_memoir::emit_compare_value_tag(e, "x0", elephc_memoir::ValueTag::OBJECT); // objects name their concrete class
     e.instruction("b.eq __rt_mixed_bit_not_object");                            // consult dense class-name metadata
-    e.instruction("cmp x0, #8");                                                // null is an unsupported operand
+    elephc_memoir::emit_compare_value_tag(e, "x0", elephc_memoir::ValueTag::NULL); // null is an unsupported operand
     e.instruction("b.eq __rt_mixed_bit_not_null");                              // select the null diagnostic
-    e.instruction("cmp x0, #9");                                                // resources are unsupported operands
+    elephc_memoir::emit_compare_value_tag(e, "x0", elephc_memoir::ValueTag::RESOURCE); // resources are unsupported operands
     e.instruction("b.eq __rt_mixed_bit_not_resource");                          // select the resource diagnostic
-    e.instruction("cmp x0, #10");                                               // callable descriptors represent Closure objects
+    elephc_memoir::emit_compare_value_tag(e, "x0", elephc_memoir::ValueTag::CALLABLE); // callable descriptors represent Closure objects
     e.instruction("b.eq __rt_mixed_bit_not_closure");                           // select the Closure diagnostic
     e.instruction("mov x10, #7");                                               // malformed tags use the unknown type
     e.instruction("b __rt_mixed_bit_not_row");                                  // select a persistent diagnostic row
@@ -62,7 +62,7 @@ fn emit_aarch64(e: &mut Emitter) {
     e.instruction("mov x1, x0");                                                // reuse the converted integer after diagnostics
     e.label("__rt_mixed_bit_not_int");
     e.instruction("mvn x1, x1");                                                // complement the integer payload
-    e.instruction("mov x0, #0");                                                // runtime tag zero identifies an integer
+    elephc_memoir::emit_load_value_tag(e, "x0", elephc_memoir::ValueTag::INT); // runtime tag identifies an integer
     e.instruction("mov x2, #0");                                                // integer payloads have no high word
     abi::emit_call_label(e, "__rt_mixed_from_value");
     e.instruction("b __rt_mixed_bit_not_done");                                 // return the fresh integer box
@@ -142,25 +142,25 @@ fn emit_x86_64(e: &mut Emitter) {
     e.instruction("mov rbp, rsp");                                              // establish the helper frame
     e.instruction("sub rsp, 32");                                               // reserve source, reservation and boxed-result slots
     abi::emit_call_label(e, "__rt_mixed_unbox");
-    e.instruction("cmp rax, 0");                                                // select integer complement
+    elephc_memoir::emit_compare_value_tag(e, "rax", elephc_memoir::ValueTag::INT); // select integer complement
     e.instruction("je __rt_mixed_bit_not_int");                                 // integers need no conversion
-    e.instruction("cmp rax, 1");                                                // select byte-string complement
+    elephc_memoir::emit_compare_value_tag(e, "rax", elephc_memoir::ValueTag::STRING); // select byte-string complement
     e.instruction("je __rt_mixed_bit_not_string");                              // preserve string byte semantics
-    e.instruction("cmp rax, 2");                                                // select implicit float conversion
+    elephc_memoir::emit_compare_value_tag(e, "rax", elephc_memoir::ValueTag::FLOAT); // select implicit float conversion
     e.instruction("je __rt_mixed_bit_not_float");                               // diagnostics precede result allocation
-    e.instruction("cmp rax, 3");                                                // bool errors name the literal value
+    elephc_memoir::emit_compare_value_tag(e, "rax", elephc_memoir::ValueTag::BOOL); // bool errors name the literal value
     e.instruction("je __rt_mixed_bit_not_bool");                                // distinguish true and false
-    e.instruction("cmp rax, 4");                                                // indexed arrays are unsupported operands
+    elephc_memoir::emit_compare_value_tag(e, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY); // indexed arrays are unsupported operands
     e.instruction("je __rt_mixed_bit_not_array");                               // select the array diagnostic
-    e.instruction("cmp rax, 5");                                                // associative arrays have the same PHP type
+    elephc_memoir::emit_compare_value_tag(e, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY); // associative arrays have the same PHP type
     e.instruction("je __rt_mixed_bit_not_array");                               // select the array diagnostic
-    e.instruction("cmp rax, 6");                                                // objects name their concrete class
+    elephc_memoir::emit_compare_value_tag(e, "rax", elephc_memoir::ValueTag::OBJECT); // objects name their concrete class
     e.instruction("je __rt_mixed_bit_not_object");                              // consult dense class-name metadata
-    e.instruction("cmp rax, 8");                                                // null is an unsupported operand
+    elephc_memoir::emit_compare_value_tag(e, "rax", elephc_memoir::ValueTag::NULL); // null is an unsupported operand
     e.instruction("je __rt_mixed_bit_not_null");                                // select the null diagnostic
-    e.instruction("cmp rax, 9");                                                // resources are unsupported operands
+    elephc_memoir::emit_compare_value_tag(e, "rax", elephc_memoir::ValueTag::RESOURCE); // resources are unsupported operands
     e.instruction("je __rt_mixed_bit_not_resource");                            // select the resource diagnostic
-    e.instruction("cmp rax, 10");                                               // callable descriptors represent Closure objects
+    elephc_memoir::emit_compare_value_tag(e, "rax", elephc_memoir::ValueTag::CALLABLE); // callable descriptors represent Closure objects
     e.instruction("je __rt_mixed_bit_not_closure");                             // select the Closure diagnostic
     e.instruction("mov r10, 7");                                                // malformed tags use the unknown type
     e.instruction("jmp __rt_mixed_bit_not_row");                                // select a persistent diagnostic row
@@ -170,7 +170,7 @@ fn emit_x86_64(e: &mut Emitter) {
     e.instruction("mov rdi, rax");                                              // reuse the converted integer after diagnostics
     e.label("__rt_mixed_bit_not_int");
     e.instruction("not rdi");                                                   // complement the integer payload
-    e.instruction("xor eax, eax");                                              // runtime tag zero identifies an integer
+    elephc_memoir::emit_load_value_tag(e, "eax", elephc_memoir::ValueTag::INT); // runtime tag identifies an integer
     e.instruction("xor esi, esi");                                              // integer payloads have no high word
     abi::emit_call_label(e, "__rt_mixed_from_value");
     e.instruction("jmp __rt_mixed_bit_not_done");                               // return the fresh integer box

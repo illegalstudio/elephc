@@ -49,7 +49,7 @@ impl BoxedOffsetRow {
                 emitter.instruction("str x10, [x9, #24]");                      // store row[0] = boxed value
                 emitter.instruction("mov x11, #1");                             // row length after storing the value cell
                 emitter.instruction("str x11, [x9]");                           // publish row length 1
-                emitter.instruction("mov x0, #0");                              // runtime value tag 0 = integer
+                crate::emit_load_value_tag(emitter, "x0", crate::ValueTag::INT); // select the integer runtime tag
                 emitter.instruction(&format!("ldr x1, [sp, #{}]", self.offset)); // load the absolute or unmatched offset
                 emitter.instruction("mov x2, xzr");                             // integer payload has no high word
                 emitter.instruction("bl __rt_mixed_from_value");                // box the integer offset
@@ -57,7 +57,7 @@ impl BoxedOffsetRow {
                 emitter.instruction("str x0, [x9, #32]");                       // store row[1] = boxed offset
                 emitter.instruction("mov x11, #2");                             // row length after storing both cells
                 emitter.instruction("str x11, [x9]");                           // publish row length 2
-                emitter.instruction("mov x0, #4");                              // runtime value tag 4 = indexed array
+                crate::emit_load_value_tag(emitter, "x0", crate::ValueTag::INDEXED_ARRAY); // select the indexed-array runtime tag
                 emitter.instruction(&format!("ldr x1, [sp, #{}]", self.array)); // load the row array for boxing
                 emitter.instruction("mov x2, xzr");                             // indexed-array payload has no high word
                 emitter.instruction("bl __rt_mixed_from_value");                // box the offset-capture row as Mixed
@@ -75,7 +75,7 @@ impl BoxedOffsetRow {
                 emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", self.array)); // reload the row array
                 emitter.instruction("mov QWORD PTR [r9 + 32], rax");            // store row[1] = boxed offset
                 emitter.instruction("mov QWORD PTR [r9], 2");                   // publish row length 2
-                emitter.instruction("mov rax, 4");                              // runtime value tag 4 = indexed array
+                crate::emit_load_value_tag(emitter, "rax", crate::ValueTag::INDEXED_ARRAY); // select the indexed-array runtime tag
                 emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", self.array)); // load the row array for boxing
                 emitter.instruction("xor esi, esi");                            // indexed-array payload has no high word
                 emitter.instruction("call __rt_mixed_from_value");              // box the offset-capture row as Mixed
@@ -87,25 +87,5 @@ impl BoxedOffsetRow {
 
 /// Stamps the packed Mixed header using the capture emitter's scratch registers.
 pub fn emit_mixed_header(emitter: &mut impl Emitter, array_reg: &str) {
-    match emitter.arch() {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("ldr x10, [{array_reg}, #-8]"));       // load indexed-array packed kind word
-            emitter.instruction("mov x11, #0x80ff");                            // preserve indexed-array kind and persistent COW flag
-            emitter.instruction("and x10, x10, x11");                           // clear stale value_type bits
-            emitter.instruction("mov x11, #7");                                 // runtime value_type 7 = boxed Mixed
-            emitter.instruction("lsl x11, x11, #8");                            // move Mixed tag into packed kind word
-            emitter.instruction("orr x10, x10, x11");                           // combine stable metadata with Mixed tag
-            emitter.instruction(&format!("str x10, [{array_reg}, #-8]"));       // store boxed-Mixed indexed-array metadata
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("mov r10, QWORD PTR [{} - 8]", array_reg)); // load indexed-array packed kind word
-            emitter.instruction(&format!(
-                "mov r8, 0x{:x}",
-                crate::layout::x86_64_heap_kind_word(0x80ff)
-            ));                                                                 // preserve heap magic, indexed kind, and COW flag
-            emitter.instruction("and r10, r8");                                 // clear stale value_type bits
-            emitter.instruction("or r10, 0x700");                               // stamp runtime value_type 7 = boxed Mixed
-            emitter.instruction(&format!("mov QWORD PTR [{} - 8], r10", array_reg)); // store boxed-Mixed indexed-array metadata
-        }
-    }
+    super::array_header::emit_array_value_type_stamp(emitter, array_reg, crate::ValueTag::MIXED);
 }

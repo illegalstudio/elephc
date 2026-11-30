@@ -18,7 +18,6 @@ use crate::codegen::{
 };
 use crate::codegen::callable_invoker_args::{INVOKER_ARG_REF_CELL_TAG, INVOKER_ARG_TAGGED_SCALAR_SOURCE};
 use crate::codegen::platform::Arch;
-use crate::codegen::sentinels::TAGGED_SCALAR_ARRAY_VALUE_TYPE;
 use crate::ir::{Immediate, Instruction, LocalSlotId, Op, ValueDef, ValueId};
 use crate::types::PhpType;
 
@@ -115,21 +114,20 @@ pub(super) fn lower_array_to_mixed(ctx: &mut FunctionContext<'_>, inst: &Instruc
         Arch::AArch64 => {
             ctx.load_value_to_reg(array, "x0")?;
             ctx.emitter.instruction(&format!("cbz x0, {}", done));              // null containers have no header or slots to box
-            abi::emit_load_int_immediate(ctx.emitter, "x9", crate::codegen::NULL_SENTINEL);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "x9");
             ctx.emitter.instruction("cmp x0, x9");                              // does the array carry the in-band null-container sentinel?
             ctx.emitter.instruction(&format!("b.eq {}", done));                 // missed-read sentinels pass through unconverted
             elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x1", "x0");
-            ctx.emitter.instruction("and x1, x1, #0xff");                       // isolate the runtime storage kind
-            ctx.emitter.instruction("cmp x1, #3");                              // kind 3 = a typed packed local promoted to a hash
+            elephc_memoir::heap_kind::emit_extract_kind_byte(ctx.emitter, "x1", "x1");
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x1", elephc_memoir::layout::HASH_KIND);                              // kind 3 = a typed packed local promoted to a hash
             ctx.emitter.instruction(&format!("b.eq {}", promoted));             // its raw entries widen through the hash converter
             elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x1", "x0");
-            ctx.emitter.instruction("lsr x1, x1, #8");                          // move the runtime value_type byte into the low bits
-            ctx.emitter.instruction("and x1, x1, #0x7f");                       // isolate the source element value_type for Mixed boxing
+            elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(ctx.emitter, "x1", "x1");
             if pointer_elements {
-                abi::emit_load_int_immediate(
+                elephc_memoir::emit_load_array_value_type(
                     ctx.emitter,
                     "x1",
-                    crate::codegen_support::sentinels::POINTER_ARRAY_VALUE_TYPE,
+                    elephc_memoir::ArrayValueType::POINTER_WORD,
                 );
             }
             abi::emit_call_label(ctx.emitter, "__rt_array_to_mixed");
@@ -142,20 +140,20 @@ pub(super) fn lower_array_to_mixed(ctx: &mut FunctionContext<'_>, inst: &Instruc
             ctx.emitter.instruction("mov rax, rdi");                            // default to passing null/sentinel containers through unconverted
             ctx.emitter.instruction("test rdi, rdi");                           // null containers have no header or slots to box
             ctx.emitter.instruction(&format!("je {}", done));                   // keep the null container as the passthrough result
-            abi::emit_load_int_immediate(ctx.emitter, "r10", crate::codegen::NULL_SENTINEL);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "r10");
             ctx.emitter.instruction("cmp rdi, r10");                            // does the array carry the in-band null-container sentinel?
             ctx.emitter.instruction(&format!("je {}", done));                   // missed-read sentinels pass through unconverted
             elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "rsi", "rdi");
-            ctx.emitter.instruction("and rsi, 0xff");                           // isolate the runtime storage kind
-            ctx.emitter.instruction("cmp rsi, 3");                              // kind 3 = a typed packed local promoted to a hash
+            elephc_memoir::heap_kind::emit_extract_kind_byte(ctx.emitter, "rsi", "rsi");
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rsi", elephc_memoir::layout::HASH_KIND);                              // kind 3 = a typed packed local promoted to a hash
             ctx.emitter.instruction(&format!("je {}", promoted));               // its raw entries widen through the hash converter
             elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "rsi", "rdi");
             elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(ctx.emitter, "rsi", "rsi");
             if pointer_elements {
-                abi::emit_load_int_immediate(
+                elephc_memoir::emit_load_array_value_type(
                     ctx.emitter,
                     "rsi",
-                    crate::codegen_support::sentinels::POINTER_ARRAY_VALUE_TYPE,
+                    elephc_memoir::ArrayValueType::POINTER_WORD,
                 );
             }
             abi::emit_call_label(ctx.emitter, "__rt_array_to_mixed");
@@ -218,7 +216,7 @@ pub(super) fn lower_array_clone_shallow(
             // -- reject the two pointers the clone helper cannot dereference --
             ctx.load_value_to_reg(array, "x0")?;
             ctx.emitter.instruction(&format!("cbz x0, {}", done));              // null containers have no header or slots to clone
-            abi::emit_load_int_immediate(ctx.emitter, "x9", crate::codegen::NULL_SENTINEL);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "x9");
             ctx.emitter.instruction("cmp x0, x9");                              // does the array carry the in-band null-container sentinel?
             ctx.emitter.instruction(&format!("b.eq {}", done));                 // missed-read sentinels pass through uncloned
 
@@ -231,7 +229,7 @@ pub(super) fn lower_array_clone_shallow(
             ctx.emitter.instruction("mov rax, rdi");                            // default to passing null/sentinel containers through uncloned
             ctx.emitter.instruction("test rdi, rdi");                           // null containers have no header or slots to clone
             ctx.emitter.instruction(&format!("je {}", done));                   // keep the null container as the passthrough result
-            abi::emit_load_int_immediate(ctx.emitter, "r10", crate::codegen::NULL_SENTINEL);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "r10");
             ctx.emitter.instruction("cmp rdi, r10");                            // does the array carry the in-band null-container sentinel?
             ctx.emitter.instruction(&format!("je {}", done));                   // missed-read sentinels pass through uncloned
 
@@ -269,9 +267,9 @@ pub(super) fn lower_array_to_hash(ctx: &mut FunctionContext<'_>, inst: &Instruct
             ctx.load_value_to_reg(array, "x0")?;
             abi::emit_push_reg(ctx.emitter, "x0");
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-            ctx.emitter.instruction("cmp x0, #3");                              // check whether the source is already associative hash storage
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // check whether the source is already associative hash storage
             ctx.emitter.instruction(&format!("b.eq {}", already_hash));         // reuse already-promoted hashes without reinterpreting them as indexed arrays
-            ctx.emitter.instruction("cmp x0, #2");                              // check whether the source is still indexed-array storage
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::ARRAY_KIND);                              // check whether the source is still indexed-array storage
             ctx.emitter.instruction(&format!("b.eq {}", convert));              // convert indexed arrays to hash storage
             ctx.emitter.label(&already_hash);
             abi::emit_pop_reg(ctx.emitter, "x0");
@@ -283,7 +281,7 @@ pub(super) fn lower_array_to_hash(ctx: &mut FunctionContext<'_>, inst: &Instruct
             abi::emit_pop_reg(ctx.emitter, "x0");
             abi::emit_push_reg(ctx.emitter, "x0");
             abi::emit_load_int_immediate(ctx.emitter, "x0", 16);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", runtime_value_tag(&PhpType::Mixed) as i64);
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x1", runtime_value_tag(&PhpType::Mixed));
             abi::emit_call_label(ctx.emitter, "__rt_hash_new");
             ctx.emitter.instruction("mov x1, x0");                              // pass the empty temporary hash as the right union operand
             abi::emit_pop_reg(ctx.emitter, "x0");
@@ -315,9 +313,9 @@ pub(super) fn lower_array_to_hash(ctx: &mut FunctionContext<'_>, inst: &Instruct
             ctx.load_value_to_reg(array, "rax")?;
             abi::emit_push_reg(ctx.emitter, "rax");
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-            ctx.emitter.instruction("cmp rax, 3");                              // check whether the source is already associative hash storage
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // check whether the source is already associative hash storage
             ctx.emitter.instruction(&format!("je {}", already_hash));           // reuse already-promoted hashes without reinterpreting them as indexed arrays
-            ctx.emitter.instruction("cmp rax, 2");                              // check whether the source is still indexed-array storage
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::ARRAY_KIND);                              // check whether the source is still indexed-array storage
             ctx.emitter.instruction(&format!("je {}", convert));                // convert indexed arrays to hash storage
             ctx.emitter.label(&already_hash);
             abi::emit_pop_reg(ctx.emitter, "rax");
@@ -330,7 +328,7 @@ pub(super) fn lower_array_to_hash(ctx: &mut FunctionContext<'_>, inst: &Instruct
             abi::emit_pop_reg(ctx.emitter, "rdi");
             abi::emit_push_reg(ctx.emitter, "rdi");
             abi::emit_load_int_immediate(ctx.emitter, "rdi", 16);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", runtime_value_tag(&PhpType::Mixed) as i64);
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rsi", runtime_value_tag(&PhpType::Mixed));
             abi::emit_call_label(ctx.emitter, "__rt_hash_new");
             ctx.emitter.instruction("mov rsi, rax");                            // pass the empty temporary hash as the right union operand
             abi::emit_pop_reg(ctx.emitter, "rdi");
@@ -817,7 +815,7 @@ fn lower_hash_elem_ref_cell_aarch64(
         abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
         abi::emit_pop_reg(ctx.emitter, "x3");
         ctx.emitter.instruction("mov x4, xzr");                                 // boxed null occupies only the low hash payload word
-        abi::emit_load_int_immediate(ctx.emitter, "x5", runtime_value_tag(&PhpType::Mixed) as i64);
+        elephc_memoir::emit_load_value_tag(ctx.emitter, "x5", runtime_value_tag(&PhpType::Mixed));
         abi::emit_call_label(ctx.emitter, "__rt_hash_set");
         ctx.store_result_value(hash)?;
         receiver.store_back_container_writeback(ctx, hash)?;
@@ -868,7 +866,7 @@ fn lower_hash_elem_ref_cell_x86_64(
         abi::emit_pop_reg_pair(ctx.emitter, "rsi", "rdx");
         abi::emit_pop_reg(ctx.emitter, "rcx");
         ctx.emitter.instruction("xor r8d, r8d");                                // boxed null occupies only the low hash payload word
-        abi::emit_load_int_immediate(ctx.emitter, "r9", runtime_value_tag(&PhpType::Mixed) as i64);
+        elephc_memoir::emit_load_value_tag(ctx.emitter, "r9", runtime_value_tag(&PhpType::Mixed));
         abi::emit_call_label(ctx.emitter, "__rt_hash_set");
         ctx.store_result_value(hash)?;
         receiver.store_back_container_writeback(ctx, hash)?;
@@ -918,16 +916,24 @@ fn separate_shared_mixed_array_receiver(
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cbz x0, {skip}"));                // a null cell holds no array to separate
             elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x10", "x0");
-            ctx.emitter.instruction("sub x10, x10, #4");                        // array and hash tags become zero and one
-            ctx.emitter.instruction("cmp x10, #1");                             // only the two PHP array layouts are separated
+            elephc_memoir::emit_compare_value_tag_range(
+                ctx.emitter,
+                "x10",
+                "x10",
+                elephc_memoir::ARRAY_VALUE_TAGS,
+            );                                                                  // only the two PHP array layouts are separated
             ctx.emitter.instruction(&format!("b.hi {skip}"));                   // scalar, object and resource cells keep the in-place path
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("test rax, rax");                           // a null cell holds no array to separate
             ctx.emitter.instruction(&format!("jz {skip}"));                     // leave the non-array answer to the arch lowering
             elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r10", "rax");
-            ctx.emitter.instruction("sub r10, 4");                              // array and hash tags become zero and one
-            ctx.emitter.instruction("cmp r10, 1");                              // only the two PHP array layouts are separated
+            elephc_memoir::emit_compare_value_tag_range(
+                ctx.emitter,
+                "r10",
+                "r10",
+                elephc_memoir::ARRAY_VALUE_TAGS,
+            );                                                                  // only the two PHP array layouts are separated
             ctx.emitter.instruction(&format!("ja {skip}"));                     // scalar, object and resource cells keep the in-place path
         }
     }
@@ -956,7 +962,7 @@ fn promote_indexed_payload_into_mixed_cell(ctx: &mut FunctionContext<'_>) {
         Arch::AArch64 => {
             abi::emit_push_reg(ctx.emitter, "x0");
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-            ctx.emitter.instruction("cmp x0, #3");                              // a source promoted earlier must not be reread as indexed
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // a source promoted earlier must not be reread as indexed
             ctx.emitter.instruction(&format!("b.eq {already_hash}"));           // normalize an existing hash without a second promotion
             ctx.emitter.instruction("ldr x0, [sp]");                            // reload the indexed payload for promotion
             abi::emit_call_label(ctx.emitter, "__rt_array_to_hash");
@@ -982,7 +988,7 @@ fn promote_indexed_payload_into_mixed_cell(ctx: &mut FunctionContext<'_>) {
             abi::emit_push_reg(ctx.emitter, "rdi");
             ctx.emitter.instruction("mov rax, rdi");                            // `__rt_heap_kind` probes the pointer in the RESULT register, not `rdi`
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-            ctx.emitter.instruction("cmp rax, 3");                              // a source promoted earlier must not be reread as indexed
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // a source promoted earlier must not be reread as indexed
             ctx.emitter.instruction(&format!("je {already_hash}"));             // normalize an existing hash without a second promotion
             ctx.emitter.instruction("mov rdi, QWORD PTR [rsp]");                // reload the indexed payload for promotion
             abi::emit_call_label(ctx.emitter, "__rt_array_to_hash");
@@ -1026,9 +1032,9 @@ fn lower_load_mixed_array_elem_ref_cell_aarch64(
     ctx.load_value_to_reg(array, "x0")?;
     abi::emit_push_reg(ctx.emitter, "x0");
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    ctx.emitter.instruction("cmp x0, #4");                                      // runtime tag 4 identifies an indexed child container
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                      // runtime tag 4 identifies an indexed child container
     ctx.emitter.instruction(&format!("b.eq {indexed_label}"));                  // promote indexed children before exposing an element reference
-    ctx.emitter.instruction("cmp x0, #5");                                      // runtime tag 5 identifies an associative child container
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                      // runtime tag 5 identifies an associative child container
     ctx.emitter.instruction(&format!("b.eq {hash_label}"));                     // normalize existing hashes to Mixed entry storage
     ctx.emitter.instruction(&format!("b {null_label}"));                        // non-array Mixed payloads have no addressable element
 
@@ -1072,7 +1078,7 @@ fn lower_load_mixed_array_elem_ref_cell_aarch64(
         abi::emit_pop_reg(ctx.emitter, "x3");
         abi::emit_pop_reg(ctx.emitter, "x0");
         ctx.emitter.instruction("mov x4, xzr");                                 // boxed null occupies only the low hash payload word
-        abi::emit_load_int_immediate(ctx.emitter, "x5", runtime_value_tag(&PhpType::Mixed) as i64);
+        elephc_memoir::emit_load_value_tag(ctx.emitter, "x5", runtime_value_tag(&PhpType::Mixed));
         abi::emit_call_label(ctx.emitter, "__rt_hash_set");
         ctx.emitter.instruction("ldr x9, [sp]");                                // republish a hash pointer changed by insertion growth
         elephc_memoir::layout::emit_store_mixed_low(ctx.emitter, "x0", "x9");
@@ -1115,9 +1121,9 @@ fn lower_load_mixed_array_elem_ref_cell_x86_64(
     ctx.load_value_to_reg(array, "rax")?;
     abi::emit_push_reg(ctx.emitter, "rax");
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    ctx.emitter.instruction("cmp rax, 4");                                      // runtime tag 4 identifies an indexed child container
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                      // runtime tag 4 identifies an indexed child container
     ctx.emitter.instruction(&format!("je {indexed_label}"));                    // promote indexed children before exposing an element reference
-    ctx.emitter.instruction("cmp rax, 5");                                      // runtime tag 5 identifies an associative child container
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                      // runtime tag 5 identifies an associative child container
     ctx.emitter.instruction(&format!("je {hash_label}"));                       // normalize existing hashes to Mixed entry storage
     ctx.emitter.instruction(&format!("jmp {null_label}"));                      // non-array Mixed payloads have no addressable element
 
@@ -1160,7 +1166,7 @@ fn lower_load_mixed_array_elem_ref_cell_x86_64(
         abi::emit_pop_reg(ctx.emitter, "rcx");
         abi::emit_pop_reg(ctx.emitter, "rdi");
         ctx.emitter.instruction("xor r8d, r8d");                                // boxed null occupies only the low hash payload word
-        abi::emit_load_int_immediate(ctx.emitter, "r9", runtime_value_tag(&PhpType::Mixed) as i64);
+        elephc_memoir::emit_load_value_tag(ctx.emitter, "r9", runtime_value_tag(&PhpType::Mixed));
         abi::emit_call_label(ctx.emitter, "__rt_hash_set");
         ctx.emitter.instruction("mov r10, QWORD PTR [rsp]");                    // republish a hash pointer changed by insertion growth
         elephc_memoir::layout::emit_store_mixed_low(ctx.emitter, "rax", "r10");
@@ -1216,7 +1222,7 @@ fn lower_load_array_elem_ref_cell_aarch64(
     let hash_label = ctx.next_label("array_elem_ref_hash");
     let null_label = ctx.next_label("array_elem_ref_null");
     let done_label = ctx.next_label("array_elem_ref_done");
-    ctx.emitter.instruction("cmp x0, #3");                                      // heap kind 3 identifies a promoted hash receiver
+    elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                                      // heap kind 3 identifies a promoted hash receiver
     ctx.emitter.instruction(&format!("b.eq {hash_label}"));                     // hash entries require managed tag-11 reference promotion
     ctx.emitter.instruction(&format!("b {indexed_label}"));                     // ordinary indexed storage still exposes its inline slot
 
@@ -1270,7 +1276,7 @@ fn lower_load_array_elem_ref_cell_x86_64(
     let hash_label = ctx.next_label("array_elem_ref_hash");
     let null_label = ctx.next_label("array_elem_ref_null");
     let done_label = ctx.next_label("array_elem_ref_done");
-    ctx.emitter.instruction("cmp rax, 3");                                      // heap kind 3 identifies a promoted hash receiver
+    elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                                      // heap kind 3 identifies a promoted hash receiver
     ctx.emitter.instruction(&format!("je {hash_label}"));                       // hash entries require managed tag-11 reference promotion
     ctx.emitter.instruction(&format!("jmp {indexed_label}"));                   // ordinary indexed storage still exposes its inline slot
 
@@ -1466,10 +1472,11 @@ fn lower_promotable_scalar_array_set(
         Arch::AArch64 => {
             if nullable {
                 ctx.load_value_to_result(value)?;
-                ctx.emitter.instruction(&format!(
-                    "cmp x1, #{}",
-                    crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL
-                ));                                                             // a null value has no packed slot to live in
+                elephc_memoir::emit_compare_value_tag(
+                    ctx.emitter,
+                    "x1",
+                    crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL,
+                );                                                              // a null value has no packed slot to live in
                 ctx.emitter.instruction(&format!("b.eq {null_value}"));         // store null as a null hash entry
             }
             if index_is_mixed_key {
@@ -1482,8 +1489,8 @@ fn lower_promotable_scalar_array_set(
             abi::emit_push_reg(ctx.emitter, "x1");                              // keep the integer key across the storage probes
             ctx.load_value_to_reg(array, "x0")?;
             elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x9", "x0");
-            ctx.emitter.instruction("and x9, x9, #0xff");                       // isolate the runtime storage kind
-            ctx.emitter.instruction("cmp x9, #3");                              // kind 3 = already promoted to a hash
+            elephc_memoir::heap_kind::emit_extract_kind_byte(ctx.emitter, "x9", "x9");
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x9", elephc_memoir::layout::HASH_KIND);                              // kind 3 = already promoted to a hash
             ctx.emitter.instruction(&format!("b.eq {hash_pop}"));               // a promoted array writes through the hash writer
             elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x9", "x0");
             ctx.emitter.instruction("ldr x1, [sp]");                            // reload the integer key
@@ -1513,8 +1520,8 @@ fn lower_promotable_scalar_array_set(
             ctx.emitter.label(&string_key);
             ctx.load_value_to_reg(array, "x0")?;
             elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x9", "x0");
-            ctx.emitter.instruction("and x9, x9, #0xff");                       // isolate the runtime storage kind
-            ctx.emitter.instruction("cmp x9, #3");                              // kind 3 = already promoted to a hash
+            elephc_memoir::heap_kind::emit_extract_kind_byte(ctx.emitter, "x9", "x9");
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x9", elephc_memoir::layout::HASH_KIND);                              // kind 3 = already promoted to a hash
             ctx.emitter.instruction(&format!("b.eq {hash}"));                   // a promoted array writes through the hash writer
 
             ctx.emitter.label(&promote);
@@ -1545,10 +1552,11 @@ fn lower_promotable_scalar_array_set(
         Arch::X86_64 => {
             if nullable {
                 ctx.load_value_to_result(value)?;
-                ctx.emitter.instruction(&format!(
-                    "cmp rdx, {}",
-                    crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL
-                ));                                                             // a null value has no packed slot to live in
+                elephc_memoir::emit_compare_value_tag(
+                    ctx.emitter,
+                    "rdx",
+                    crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL,
+                );                                                              // a null value has no packed slot to live in
                 ctx.emitter.instruction(&format!("je {null_value}"));           // store null as a null hash entry
             }
             if index_is_mixed_key {
@@ -1561,8 +1569,8 @@ fn lower_promotable_scalar_array_set(
             abi::emit_push_reg(ctx.emitter, "rsi");                             // keep the integer key across the storage probes
             ctx.load_value_to_reg(array, "rdi")?;
             elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "r10", "rdi");
-            ctx.emitter.instruction("and r10, 0xff");                           // isolate the runtime storage kind
-            ctx.emitter.instruction("cmp r10, 3");                              // kind 3 = already promoted to a hash
+            elephc_memoir::heap_kind::emit_extract_kind_byte(ctx.emitter, "r10", "r10");
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "r10", elephc_memoir::layout::HASH_KIND);                              // kind 3 = already promoted to a hash
             ctx.emitter.instruction(&format!("je {hash_pop}"));                 // a promoted array writes through the hash writer
             elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r10", "rdi");
             ctx.emitter.instruction("mov rsi, QWORD PTR [rsp]");                // reload the integer key
@@ -1592,8 +1600,8 @@ fn lower_promotable_scalar_array_set(
             ctx.emitter.label(&string_key);
             ctx.load_value_to_reg(array, "rdi")?;
             elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "r10", "rdi");
-            ctx.emitter.instruction("and r10, 0xff");                           // isolate the runtime storage kind
-            ctx.emitter.instruction("cmp r10, 3");                              // kind 3 = already promoted to a hash
+            elephc_memoir::heap_kind::emit_extract_kind_byte(ctx.emitter, "r10", "r10");
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "r10", elephc_memoir::layout::HASH_KIND);                              // kind 3 = already promoted to a hash
             ctx.emitter.instruction(&format!("je {hash}"));                     // a promoted array writes through the hash writer
 
             ctx.emitter.label(&promote);
@@ -1631,8 +1639,8 @@ fn emit_promote_unless_hash_aarch64(ctx: &mut FunctionContext<'_>, array: ValueI
     let keep = ctx.next_label("promotable_null_keep_hash");
     ctx.load_value_to_reg(array, "x0")?;
     elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x9", "x0");
-    ctx.emitter.instruction("and x9, x9, #0xff");                               // isolate the runtime storage kind
-    ctx.emitter.instruction("cmp x9, #3");                                      // kind 3 = already promoted to a hash
+    elephc_memoir::heap_kind::emit_extract_kind_byte(ctx.emitter, "x9", "x9");
+    elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x9", elephc_memoir::layout::HASH_KIND);                                      // kind 3 = already promoted to a hash
     ctx.emitter.instruction(&format!("b.eq {keep}"));                           // an existing hash takes the null entry directly
     abi::emit_call_label(ctx.emitter, "__rt_array_to_hash");
     abi::emit_push_reg(ctx.emitter, "x0");                                      // keep the new hash while the packed owner is released
@@ -1649,8 +1657,8 @@ fn emit_promote_unless_hash_x86_64(ctx: &mut FunctionContext<'_>, array: ValueId
     let keep = ctx.next_label("promotable_null_keep_hash");
     ctx.load_value_to_reg(array, "rdi")?;
     elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "r10", "rdi");
-    ctx.emitter.instruction("and r10, 0xff");                                   // isolate the runtime storage kind
-    ctx.emitter.instruction("cmp r10, 3");                                      // kind 3 = already promoted to a hash
+    elephc_memoir::heap_kind::emit_extract_kind_byte(ctx.emitter, "r10", "r10");
+    elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "r10", elephc_memoir::layout::HASH_KIND);                                      // kind 3 = already promoted to a hash
     ctx.emitter.instruction(&format!("je {keep}"));                             // an existing hash takes the null entry directly
     abi::emit_call_label(ctx.emitter, "__rt_array_to_hash");
     abi::emit_push_reg(ctx.emitter, "rax");                                     // keep the new hash while the packed owner is released
@@ -1679,11 +1687,11 @@ fn emit_promotable_nullable_hash_set_aarch64(
     abi::emit_push_reg_pair(ctx.emitter, "x1", "x2");
     if null_entry {
         ctx.emitter.instruction("mov x3, xzr");                                 // a null entry carries no payload
-        abi::emit_load_int_immediate(ctx.emitter, "x5", runtime_value_tag(&PhpType::Void) as i64);
+        elephc_memoir::emit_load_value_tag(ctx.emitter, "x5", runtime_value_tag(&PhpType::Void));
     } else {
         ctx.load_value_to_result(value)?;
         ctx.emitter.instruction("mov x3, x0");                                  // the integer payload of the tagged scalar
-        abi::emit_load_int_immediate(ctx.emitter, "x5", runtime_value_tag(&PhpType::Int) as i64);
+        elephc_memoir::emit_load_value_tag(ctx.emitter, "x5", runtime_value_tag(&PhpType::Int));
     }
     abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
     ctx.load_value_to_reg(array, "x0")?;
@@ -1709,11 +1717,11 @@ fn emit_promotable_nullable_hash_set_x86_64(
     abi::emit_push_reg_pair(ctx.emitter, "rsi", "rdx");
     if null_entry {
         ctx.emitter.instruction("xor ecx, ecx");                                // a null entry carries no payload
-        abi::emit_load_int_immediate(ctx.emitter, "r9", runtime_value_tag(&PhpType::Void) as i64);
+        elephc_memoir::emit_load_value_tag(ctx.emitter, "r9", runtime_value_tag(&PhpType::Void));
     } else {
         ctx.load_value_to_result(value)?;
         ctx.emitter.instruction("mov rcx, rax");                                // the integer payload of the tagged scalar
-        abi::emit_load_int_immediate(ctx.emitter, "r9", runtime_value_tag(&PhpType::Int) as i64);
+        elephc_memoir::emit_load_value_tag(ctx.emitter, "r9", runtime_value_tag(&PhpType::Int));
     }
     abi::emit_pop_reg_pair(ctx.emitter, "rsi", "rdx");
     ctx.load_value_to_reg(array, "rdi")?;
@@ -1740,7 +1748,7 @@ fn lower_runtime_polymorphic_array_set(
         Arch::AArch64 => {
             ctx.load_value_to_reg(array, "x0")?;
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-            ctx.emitter.instruction("cmp x0, #3");                              // detect runtime-promoted associative storage
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // detect runtime-promoted associative storage
             ctx.emitter.instruction(&format!("b.eq {hash}"));                   // hash entries need tag-11-aware write-through
             lower_mixed_array_set_aarch64(ctx, array, index, value, value_ty)?;
             ctx.emitter.instruction(&format!("b {done}"));                      // join with the replacement container in x0
@@ -1758,7 +1766,7 @@ fn lower_runtime_polymorphic_array_set(
         Arch::X86_64 => {
             ctx.load_value_to_reg(array, "rax")?;
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-            ctx.emitter.instruction("cmp rax, 3");                              // detect runtime-promoted associative storage
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // detect runtime-promoted associative storage
             ctx.emitter.instruction(&format!("je {hash}"));                     // hash entries need tag-11-aware write-through
             lower_mixed_array_set_x86_64(ctx, array, index, value, value_ty)?;
             ctx.emitter.instruction(&format!("jmp {done}"));                    // join with the replacement container in rax
@@ -2042,8 +2050,8 @@ fn lower_runtime_polymorphic_array_push(
             ctx.load_value_to_reg(array, "x0")?;
             ctx.emitter.instruction(&format!("cbz x0, {indexed}"));             // null receivers take the allocating indexed path
             elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x9", "x0");
-            ctx.emitter.instruction("and x9, x9, #0xff");                       // isolate the low storage-kind byte
-            ctx.emitter.instruction("cmp x9, #3");                              // kind 3 = storage promoted to a hash
+            elephc_memoir::heap_kind::emit_extract_kind_byte(ctx.emitter, "x9", "x9");
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x9", elephc_memoir::layout::HASH_KIND);                              // kind 3 = storage promoted to a hash
             ctx.emitter.instruction(&format!("b.eq {hash}"));                   // hash append has a distinct header and growth helper
             ctx.emitter.label(&indexed);
             ctx.store_result_value(array)?;
@@ -2057,10 +2065,10 @@ fn lower_runtime_polymorphic_array_push(
                 ctx.load_value_to_reg(value, "x1")?;
                 abi::emit_pop_reg(ctx.emitter, "x0");                           // recover the receiver for the hash append
                 ctx.emitter.instruction("mov x2, xzr");                         // one-word scalars use only the low payload word
-                abi::emit_load_int_immediate(
+                elephc_memoir::emit_load_value_tag(
                     ctx.emitter,
                     "x3",
-                    runtime_value_tag(&elem_ty.codegen_repr()) as i64,
+                    runtime_value_tag(&elem_ty.codegen_repr()),
                 );
             } else {
                 abi::emit_push_reg(ctx.emitter, "x0");                          // preserve the receiver across value boxing
@@ -2068,10 +2076,10 @@ fn lower_runtime_polymorphic_array_push(
                 ctx.emitter.instruction("mov x1, x0");                          // pass the owned Mixed cell as the hash entry value
                 abi::emit_pop_reg(ctx.emitter, "x0");                           // recover the receiver without reloading a call-clobbered SSA register
                 ctx.emitter.instruction("mov x2, xzr");                         // boxed Mixed values use only the low payload word
-                abi::emit_load_int_immediate(
+                elephc_memoir::emit_load_value_tag(
                     ctx.emitter,
                     "x3",
-                    runtime_value_tag(&PhpType::Mixed) as i64,
+                    runtime_value_tag(&PhpType::Mixed),
                 );
             }
             abi::emit_call_label(ctx.emitter, "__rt_hash_append");
@@ -2081,8 +2089,8 @@ fn lower_runtime_polymorphic_array_push(
             ctx.emitter.instruction("test rax, rax");                           // null receivers take the allocating indexed path
             ctx.emitter.instruction(&format!("jz {indexed}"));                  // route null storage to the indexed helper
             elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "r10", "rax");
-            ctx.emitter.instruction("and r10d, 0xff");                          // isolate the low storage-kind byte
-            ctx.emitter.instruction("cmp r10d, 3");                             // kind 3 = storage promoted to a hash
+            elephc_memoir::heap_kind::emit_extract_kind_byte(ctx.emitter, "r10d", "r10d");
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "r10d", elephc_memoir::layout::HASH_KIND);                             // kind 3 = storage promoted to a hash
             ctx.emitter.instruction(&format!("je {hash}"));                     // hash append has a distinct header and growth helper
             ctx.emitter.label(&indexed);
             ctx.store_result_value(array)?;
@@ -2096,10 +2104,10 @@ fn lower_runtime_polymorphic_array_push(
                 ctx.load_value_to_reg(value, "rsi")?;
                 abi::emit_pop_reg(ctx.emitter, "rdi");                          // pass the receiver as the hash append target
                 ctx.emitter.instruction("xor edx, edx");                        // one-word scalars use only the low payload word
-                abi::emit_load_int_immediate(
+                elephc_memoir::emit_load_value_tag(
                     ctx.emitter,
                     "rcx",
-                    runtime_value_tag(&elem_ty.codegen_repr()) as i64,
+                    runtime_value_tag(&elem_ty.codegen_repr()),
                 );
             } else {
                 abi::emit_push_reg(ctx.emitter, "rax");                         // preserve the receiver across value boxing
@@ -2107,10 +2115,10 @@ fn lower_runtime_polymorphic_array_push(
                 ctx.emitter.instruction("mov rsi, rax");                        // pass the owned Mixed cell as the hash entry value
                 abi::emit_pop_reg(ctx.emitter, "rdi");                          // recover the receiver without reloading a call-clobbered SSA register
                 ctx.emitter.instruction("xor edx, edx");                        // boxed Mixed values use only the low payload word
-                abi::emit_load_int_immediate(
+                elephc_memoir::emit_load_value_tag(
                     ctx.emitter,
                     "rcx",
-                    runtime_value_tag(&PhpType::Mixed) as i64,
+                    runtime_value_tag(&PhpType::Mixed),
                 );
             }
             abi::emit_call_label(ctx.emitter, "__rt_hash_append");
@@ -2121,7 +2129,7 @@ fn lower_runtime_polymorphic_array_push(
 }
 
 /// Restores semantic tags after shared word-write helpers specialize an empty array's storage.
-/// A pointer write restamps `POINTER_ARRAY_VALUE_TYPE`, which `__rt_array_set_int` clears on the
+/// A pointer write restamps `ArrayValueType::POINTER_WORD`, which `__rt_array_set_int` clears on the
 /// first write into an empty array.
 fn stamp_scalar_array_write_result(ctx: &mut FunctionContext<'_>, stored_type: &PhpType) {
     if matches!(
@@ -2218,16 +2226,16 @@ fn lower_runtime_polymorphic_array_union(
             ctx.emitter.instruction("str x0, [sp, #8]");                        // preserve the right container across kind classification
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
             ctx.emitter.instruction("ldr x9, [sp, #16]");                       // reload the left runtime storage kind
-            ctx.emitter.instruction("cmp x9, #3");                              // kind 3 identifies a hash-backed left operand
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x9", elephc_memoir::layout::HASH_KIND);                              // kind 3 identifies a hash-backed left operand
             ctx.emitter.instruction(&format!("b.eq {left_hash}"));              // choose a hash-left helper when required
-            ctx.emitter.instruction("cmp x0, #3");                              // classify the right operand for an indexed left
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // classify the right operand for an indexed left
             ctx.emitter.instruction(&format!("b.eq {array_hash}"));             // indexed plus hash uses the cross-layout helper
             load_array_union_operands_aarch64(ctx);
             abi::emit_call_label(ctx.emitter, "__rt_array_union");
             ctx.emitter.instruction(&format!("b {done}"));                      // join with the fresh union result in x0
 
             ctx.emitter.label(&left_hash);
-            ctx.emitter.instruction("cmp x0, #3");                              // classify the right operand for a hash left
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // classify the right operand for a hash left
             ctx.emitter.instruction(&format!("b.eq {hash_hash}"));              // two hashes use the associative union helper
             ctx.emitter.instruction(&format!("b {hash_array}"));                // hash plus indexed uses the reverse cross-layout helper
             ctx.emitter.label(&array_hash);
@@ -2253,16 +2261,16 @@ fn lower_runtime_polymorphic_array_union(
             ctx.load_value_to_reg(right, "rax")?;
             ctx.emitter.instruction("mov QWORD PTR [rsp + 8], rax");            // preserve the right container across kind classification
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-            ctx.emitter.instruction("cmp QWORD PTR [rsp + 16], 3");             // kind 3 identifies a hash-backed left operand
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "QWORD PTR [rsp + 16]", elephc_memoir::layout::HASH_KIND);             // kind 3 identifies a hash-backed left operand
             ctx.emitter.instruction(&format!("je {left_hash}"));                // choose a hash-left helper when required
-            ctx.emitter.instruction("cmp rax, 3");                              // classify the right operand for an indexed left
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // classify the right operand for an indexed left
             ctx.emitter.instruction(&format!("je {array_hash}"));               // indexed plus hash uses the cross-layout helper
             load_array_union_operands_x86_64(ctx);
             abi::emit_call_label(ctx.emitter, "__rt_array_union");
             ctx.emitter.instruction(&format!("jmp {done}"));                    // join with the fresh union result in rax
 
             ctx.emitter.label(&left_hash);
-            ctx.emitter.instruction("cmp rax, 3");                              // classify the right operand for a hash left
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // classify the right operand for a hash left
             ctx.emitter.instruction(&format!("je {hash_hash}"));                // two hashes use the associative union helper
             ctx.emitter.instruction(&format!("jmp {hash_array}"));              // hash plus indexed uses the reverse cross-layout helper
             ctx.emitter.label(&array_hash);
@@ -2309,7 +2317,7 @@ pub(super) fn lower_array_hash_union(ctx: &mut FunctionContext<'_>, inst: &Instr
             ctx.load_value_to_reg(left, "x0")?;
             abi::emit_push_reg(ctx.emitter, "x0");
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-            ctx.emitter.instruction("cmp x0, #3");                              // detect a runtime-promoted left array
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // detect a runtime-promoted left array
             ctx.emitter.instruction(&format!("b.eq {hash_left}"));              // two hash operands use the associative helper
             abi::emit_pop_reg(ctx.emitter, "x0");
             ctx.load_value_to_reg(right, "x1")?;
@@ -2327,7 +2335,7 @@ pub(super) fn lower_array_hash_union(ctx: &mut FunctionContext<'_>, inst: &Instr
             ctx.load_value_to_reg(left, "rax")?;
             abi::emit_push_reg(ctx.emitter, "rax");
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-            ctx.emitter.instruction("cmp rax, 3");                              // detect a runtime-promoted left array
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // detect a runtime-promoted left array
             ctx.emitter.instruction(&format!("je {hash_left}"));                // two hash operands use the associative helper
             abi::emit_pop_reg(ctx.emitter, "rdi");
             ctx.load_value_to_reg(right, "rsi")?;
@@ -2395,15 +2403,8 @@ fn lower_array_get_aarch64(
         &null_receiver_label,
     );
     if can_read_promoted {
-        ctx.emitter
-            .instruction(
-            &format!("ldr {}, [{}, #-8]", len_reg, array_reg)
-        );                                                                      // load the storage-kind metadata word from the array header
-        ctx.emitter
-            .instruction(
-            &format!("and {}, {}, #0xff", len_reg, len_reg)
-        );                                                                      // isolate the low byte holding the storage kind
-        ctx.emitter.instruction(&format!("cmp {}, #3", len_reg));               // kind 3 = storage was promoted to a hash at runtime
+        elephc_memoir::heap_kind::emit_load_kind_byte(ctx.emitter, len_reg, array_reg);
+        elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, len_reg, elephc_memoir::layout::HASH_KIND);               // kind 3 = storage was promoted to a hash at runtime
         ctx.emitter.instruction(&format!("b.eq {}", promoted_label));           // a promoted array has no packed payload to index into
     }
 
@@ -2554,8 +2555,8 @@ fn lower_array_get_x86_64(
             .instruction(
             &format!("mov {}, QWORD PTR [{} - 8]", len_reg, array_reg)
         );                                                                      // load the storage-kind metadata word from the array header
-        ctx.emitter.instruction(&format!("and {}, 0xff", len_reg));             // isolate the low byte holding the storage kind
-        ctx.emitter.instruction(&format!("cmp {}, 3", len_reg));                // kind 3 = storage was promoted to a hash at runtime
+        elephc_memoir::heap_kind::emit_extract_kind_byte(ctx.emitter, len_reg, len_reg);
+        elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, len_reg, elephc_memoir::layout::HASH_KIND);                // kind 3 = storage was promoted to a hash at runtime
         ctx.emitter.instruction(&format!("je {}", promoted_label));             // a promoted array has no packed payload to index into
     }
 
@@ -2677,7 +2678,7 @@ fn emit_array_get_in_bounds_aarch64(
             array_reg,
             "x11",
         );
-        ctx.emitter.instruction("cmp x11, #7");                                 // tag 7 means the slots were widened to boxed Mixed
+        elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x11", elephc_memoir::ValueTag::MIXED);                                 // tag 7 means the slots were widened to boxed Mixed
         ctx.emitter.instruction(&format!("b.ne {}", typed));                    // preserve the ordinary typed-slot fast path
         elephc_memoir::values::packed_slots::emit_packed_payload(ctx.emitter, array_reg, array_reg);
         let load_widened = format!(
@@ -2695,7 +2696,10 @@ fn emit_array_get_in_bounds_aarch64(
     };
     match elem_ty {
         PhpType::Void | PhpType::Never => {
-            abi::emit_load_int_immediate(ctx.emitter, index_reg, 0x7fff_ffff_ffff_fffe);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(
+                ctx.emitter,
+                index_reg,
+            );
         }
         PhpType::Int
         | PhpType::Bool
@@ -2799,7 +2803,7 @@ fn emit_array_get_in_bounds_x86_64(
             array_reg,
             "rcx",
         );
-        ctx.emitter.instruction("cmp rcx, 7");                                  // tag 7 means the slots were widened to boxed Mixed
+        elephc_memoir::emit_compare_array_value_type(ctx.emitter, "rcx", elephc_memoir::ValueTag::MIXED);                                  // tag 7 means the slots were widened to boxed Mixed
         ctx.emitter.instruction(&format!("jne {}", typed));                     // preserve the ordinary typed-slot fast path
         elephc_memoir::values::packed_slots::emit_packed_payload(ctx.emitter, array_reg, array_reg);
         let load_widened = format!(
@@ -2817,7 +2821,10 @@ fn emit_array_get_in_bounds_x86_64(
     };
     match elem_ty {
         PhpType::Void | PhpType::Never => {
-            abi::emit_load_int_immediate(ctx.emitter, index_reg, 0x7fff_ffff_ffff_fffe);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(
+                ctx.emitter,
+                index_reg,
+            );
         }
         PhpType::Int
         | PhpType::Bool
@@ -3077,21 +3084,31 @@ pub(super) fn emit_box_loaded_invoker_ref_cell_value_as_mixed(
     );
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter
-                .instruction(
-                &format!("cmp {}, #{}", tag_reg, runtime_value_tag(&PhpType::Mixed))
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                tag_reg,
+                runtime_value_tag(&PhpType::Mixed),
             );                                                                  // check whether the ref-cell stores a boxed Mixed handle
             ctx.emitter.instruction(&format!("b.eq {}", mixed_cell_label));     // retain and forward boxed Mixed values without reboxing their pointer
-            ctx.emitter.instruction(&format!("cmp {}, #1", tag_reg));           // check whether the referenced value is a string slot
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                tag_reg,
+                elephc_memoir::ValueTag::STRING,
+            );                                                                  // check whether the referenced value is a string slot
             ctx.emitter.instruction(&format!("b.eq {}", string_hi_label));      // load string length only for string ref-cells
         }
         Arch::X86_64 => {
-            ctx.emitter
-                .instruction(
-                &format!("cmp {}, {}", tag_reg, runtime_value_tag(&PhpType::Mixed))
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                tag_reg,
+                runtime_value_tag(&PhpType::Mixed),
             );                                                                  // check whether the ref-cell stores a boxed Mixed handle
             ctx.emitter.instruction(&format!("je {}", mixed_cell_label));       // retain and forward boxed Mixed values without reboxing their pointer
-            ctx.emitter.instruction(&format!("cmp {}, 1", tag_reg));            // check whether the referenced value is a string slot
+            elephc_memoir::emit_compare_value_tag(
+                ctx.emitter,
+                tag_reg,
+                elephc_memoir::ValueTag::STRING,
+            );                                                                  // check whether the referenced value is a string slot
             ctx.emitter.instruction(&format!("je {}", string_hi_label));        // load string length only for string ref-cells
         }
     }
@@ -3196,22 +3213,21 @@ pub(super) fn emit_array_get_null_fallback(
         },
         PhpType::Str => {
             let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-            abi::emit_load_int_immediate(
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(
                 ctx.emitter,
                 ptr_reg,
-                crate::codegen::NULL_SENTINEL,
             );
             abi::emit_load_int_immediate(ctx.emitter, len_reg, 0);
         }
         PhpType::Mixed => match ctx.emitter.target.arch {
             Arch::AArch64 => {
-                abi::emit_load_int_immediate(ctx.emitter, "x0", 8);
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);
                 abi::emit_load_int_immediate(ctx.emitter, "x1", 0);
                 abi::emit_load_int_immediate(ctx.emitter, "x2", 0);
                 abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             }
             Arch::X86_64 => {
-                abi::emit_load_int_immediate(ctx.emitter, "rax", 8);
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);
                 abi::emit_load_int_immediate(ctx.emitter, "rdi", 0);
                 abi::emit_load_int_immediate(ctx.emitter, "rsi", 0);
                 abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
@@ -3223,11 +3239,8 @@ pub(super) fn emit_array_get_null_fallback(
             abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
         }
         _ => {
-            abi::emit_load_int_immediate(
-                ctx.emitter,
-                abi::int_result_reg(ctx.emitter),
-                0x7fff_ffff_ffff_fffe,
-            );
+            let result = abi::int_result_reg(ctx.emitter);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
         }
     }
 }
@@ -3485,7 +3498,7 @@ fn lower_array_push_tagged_scalar_aarch64(
     ctx.emitter.instruction("str x1, [sp, #8]");                                // save the tagged-scalar runtime tag across uniqueness and growth calls
     ctx.load_value_to_reg(array, "x0")?;
     elephc_memoir::values::packed_slots::emit_append_tagged_scalar_aarch64(
-        ctx.emitter, elephc_memoir::ValueTag::new(TAGGED_SCALAR_ARRAY_VALUE_TYPE as u8),
+        ctx.emitter, elephc_memoir::ArrayValueType::TAGGED_SCALAR,
         &check_label, &grow_label, &done_label,
     );
     Ok(())
@@ -3506,7 +3519,7 @@ fn lower_array_push_tagged_scalar_x86_64(
     ctx.emitter.instruction("mov QWORD PTR [rsp + 8], rdx");                    // save the tagged-scalar runtime tag across uniqueness and growth calls
     ctx.load_value_to_reg(array, "rdi")?;
     elephc_memoir::values::packed_slots::emit_append_tagged_scalar_x86_64(
-        ctx.emitter, elephc_memoir::ValueTag::new(TAGGED_SCALAR_ARRAY_VALUE_TYPE as u8),
+        ctx.emitter, elephc_memoir::ArrayValueType::TAGGED_SCALAR,
         &check_label, &grow_label, &done_label,
     );
     Ok(())
@@ -3748,9 +3761,10 @@ fn emit_mixed_array_set_ref_marker_writeback_aarch64(
         ctx.emitter.instruction("ldp x0, x11, [sp], #16");                      // restore the array result and the marker
     }
     invoker_marker::emit_project(ctx.emitter, "x11", "x12", "x10");
-    ctx.emitter
-        .instruction(
-        &format!("cmp x12, #{}", runtime_value_tag(&PhpType::Mixed))
+    elephc_memoir::emit_compare_value_tag(
+        ctx.emitter,
+        "x12",
+        runtime_value_tag(&PhpType::Mixed),
     );                                                                          // check whether the caller ref-cell stores a boxed Mixed handle
     ctx.emitter.instruction(&format!("b.eq {}", mixed_cell_label));             // transfer boxed Mixed replacements as handles rather than payload words
     ctx.emitter.instruction(&format!("cmp x12, #{INVOKER_ARG_TAGGED_SCALAR_SOURCE}")); // source shape12 stores an inline nullable integer
@@ -3763,8 +3777,13 @@ fn emit_mixed_array_set_ref_marker_writeback_aarch64(
     // here: the eval bridge cannot stage a concrete callable ref-cell today.
     let release_occupant = ctx.next_label("ref_marker_release_occupant");
     let keep_occupant = ctx.next_label("ref_marker_keep_occupant");
-    for tag in [1u8, 4, 5, 6] {
-        ctx.emitter.instruction(&format!("cmp x12, #{}", tag));                 // heap-backed concrete occupant?
+    for tag in [
+        elephc_memoir::ValueTag::STRING,
+        elephc_memoir::ValueTag::INDEXED_ARRAY,
+        elephc_memoir::ValueTag::ASSOC_ARRAY,
+        elephc_memoir::ValueTag::OBJECT,
+    ] {
+        elephc_memoir::emit_compare_value_tag(ctx.emitter, "x12", tag);        // heap-backed concrete occupant?
         ctx.emitter.instruction(&format!("b.eq {}", release_occupant));         // release it before the overwrite
     }
     ctx.emitter.instruction(&format!("b {}", keep_occupant));                   // a scalar word has no occupant to release
@@ -3861,9 +3880,10 @@ fn emit_mixed_array_set_ref_marker_writeback_x86_64(
         abi::emit_pop_reg(ctx.emitter, "rdi");
     }
     invoker_marker::emit_project(ctx.emitter, "r10", "r11", "r10");
-    ctx.emitter
-        .instruction(
-        &format!("cmp r11, {}", runtime_value_tag(&PhpType::Mixed))
+    elephc_memoir::emit_compare_value_tag(
+        ctx.emitter,
+        "r11",
+        runtime_value_tag(&PhpType::Mixed),
     );                                                                          // check whether the caller ref-cell stores a boxed Mixed handle
     ctx.emitter.instruction(&format!("je {}", mixed_cell_label));               // transfer boxed Mixed replacements as handles rather than payload words
     ctx.emitter.instruction(&format!("cmp r11, {INVOKER_ARG_TAGGED_SCALAR_SOURCE}")); // source shape12 stores an inline nullable integer
@@ -3872,8 +3892,13 @@ fn emit_mixed_array_set_ref_marker_writeback_x86_64(
     // `.rodata` string the ownership analysis must not free is skipped.
     let release_occupant = ctx.next_label("ref_marker_release_occupant");
     let keep_occupant = ctx.next_label("ref_marker_keep_occupant");
-    for tag in [1u8, 4, 5, 6] {
-        ctx.emitter.instruction(&format!("cmp r11, {}", tag));                  // heap-backed concrete occupant?
+    for tag in [
+        elephc_memoir::ValueTag::STRING,
+        elephc_memoir::ValueTag::INDEXED_ARRAY,
+        elephc_memoir::ValueTag::ASSOC_ARRAY,
+        elephc_memoir::ValueTag::OBJECT,
+    ] {
+        elephc_memoir::emit_compare_value_tag(ctx.emitter, "r11", tag);        // heap-backed concrete occupant?
         ctx.emitter.instruction(&format!("je {}", release_occupant));           // release it before the overwrite
     }
     ctx.emitter.instruction(&format!("jmp {}", keep_occupant));                 // a scalar word has no occupant to release
@@ -4306,7 +4331,7 @@ fn array_element_size(ty: &PhpType) -> Result<i64> {
 /// Stamps an indexed array as carrying inline tagged-scalar `{payload, tag}` slots.
 fn emit_tagged_scalar_array_value_type_stamp(ctx: &mut FunctionContext<'_>, array_reg: &str) {
     elephc_memoir::values::array_header::emit_array_value_type_stamp(
-        ctx.emitter, array_reg, elephc_memoir::ValueTag::new(TAGGED_SCALAR_ARRAY_VALUE_TYPE as u8),
+        ctx.emitter, array_reg, elephc_memoir::ArrayValueType::TAGGED_SCALAR,
     );
 }
 
@@ -4394,7 +4419,7 @@ fn lower_slot_detach_hash_aarch64(
     ctx.load_value_to_reg(hash, "x0")?;
     ctx.emitter.instruction("mov x3, xzr");                                     // value_lo = 0 (PHP null has no payload)
     ctx.emitter.instruction("mov x4, xzr");                                     // value_hi = 0
-    abi::emit_load_int_immediate(ctx.emitter, "x5", 8);
+    elephc_memoir::emit_load_value_tag(ctx.emitter, "x5", elephc_memoir::ValueTag::NULL);
     abi::emit_call_label(ctx.emitter, "__rt_hash_set");
     Ok(())
 }
@@ -4412,7 +4437,7 @@ fn lower_slot_detach_hash_x86_64(
     ctx.load_value_to_reg(hash, "rdi")?;
     ctx.emitter.instruction("xor ecx, ecx");                                    // value_lo = 0 (PHP null has no payload)
     ctx.emitter.instruction("xor r8d, r8d");                                    // value_hi = 0
-    abi::emit_load_int_immediate(ctx.emitter, "r9", 8);
+    elephc_memoir::emit_load_value_tag(ctx.emitter, "r9", elephc_memoir::ValueTag::NULL);
     abi::emit_call_label(ctx.emitter, "__rt_hash_set");
     Ok(())
 }

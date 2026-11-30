@@ -86,7 +86,7 @@ pub fn emit_array_set_mixed_key(emitter: &mut Emitter) {
     // -- dispatch on the destination runtime kind --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the (possibly just-allocated) destination pointer
     emitter.instruction("bl __rt_heap_kind");                                   // load the destination heap kind byte into x0
-    emitter.instruction("cmp x0, #3");                                          // kind 3 marks already-promoted associative hash storage
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::HASH_KIND);                                          // kind 3 marks already-promoted associative hash storage
     emitter.instruction("b.eq __rt_array_set_mixed_key_hash_path");             // route already-hash destinations through the hash writer
 
     // -- indexed destination: dispatch on the key tag --
@@ -138,8 +138,7 @@ pub fn emit_array_set_mixed_key(emitter: &mut Emitter) {
     // the one just written, survived. Widen first, exactly as the Mixed-append lowering does.
     emitter.instruction("str x1, [sp, #24]");                                   // save the target index across the widening call
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x1", "x0");
-    emitter.instruction("lsr x1, x1, #8");                                      // move the runtime value_type tag into the low bits
-    emitter.instruction("and x1, x1, #0x7f");                                   // isolate the destination's value_type tag
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x1", "x1");
     elephc_memoir::emit_compare_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("b.eq __rt_array_set_mixed_key_int_boxed");             // nothing to widen for an already-Mixed destination
     emitter.instruction("bl __rt_array_to_mixed");                              // box every existing typed slot and stamp the array Mixed
@@ -280,7 +279,7 @@ fn emit_array_set_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     // -- dispatch on the destination runtime kind --
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the (possibly just-allocated) destination pointer
     emitter.instruction("call __rt_heap_kind");                                 // load the destination heap kind byte into rax
-    emitter.instruction("cmp rax, 3");                                          // kind 3 marks already-promoted associative hash storage
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::HASH_KIND);                                          // kind 3 marks already-promoted associative hash storage
     emitter.instruction("je __rt_array_set_mixed_key_hash_path");               // route already-hash destinations through the hash writer
 
     // -- indexed destination: dispatch on the key tag --

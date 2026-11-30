@@ -1419,11 +1419,8 @@ fn emit_static_property_default_value(
             abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
         }
         LiteralDefaultValue::NullSentinel => {
-            abi::emit_load_int_immediate(
-                ctx.emitter,
-                abi::int_result_reg(ctx.emitter),
-                0x7fff_ffff_ffff_fffe,
-            );
+            let result = abi::int_result_reg(ctx.emitter);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
         }
         LiteralDefaultValue::TaggedNull => {
             emit_tagged_null_literal_to_result(ctx);

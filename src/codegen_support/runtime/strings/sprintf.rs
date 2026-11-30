@@ -408,14 +408,14 @@ fn emit_string_conversion(emitter: &mut Emitter) {
     emitter.instruction("str xzr, [sp, #152]");                                 // this conversion owns no temporary string yet
     emitter.instruction("and x5, x4, #255");                                    // isolate the record type tag
     emit_branch_if_deferred_tag(emitter, "x5", "__rt_sprintf_str_mixed");
-    emitter.instruction("cmp x5, #3");                                          // boolean record?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::BOOL);                                          // boolean record?
     emitter.instruction("b.ne __rt_sprintf_str_not_bool");                      // no → ordinary string/numeric dispatch
     emitter.instruction("cbnz x3, __rt_sprintf_str_num");                       // true renders as integer one
     emitter.instruction("mov x3, #0");                                          // false renders as the empty string
     emitter.instruction("mov x4, #0");                                          // zero output bytes
     emitter.instruction("b __rt_sprintf_str_ptr");                              // apply width/precision to the empty body
     emitter.label("__rt_sprintf_str_not_bool");
-    emitter.instruction("cmp x5, #1");                                          // is this record actually a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING); // is this record actually a string?
     emitter.instruction("b.ne __rt_sprintf_str_num");                           // no → render the payload as a number
     emitter.instruction("lsr x4, x4, #8");                                      // string byte length lives above the tag
     emitter.instruction("cbnz x3, __rt_sprintf_str_ptr");                       // a null pointer carries no bytes
@@ -458,8 +458,8 @@ fn emit_string_conversion(emitter: &mut Emitter) {
 
 /// Branches when an AArch64 sprintf record tag denotes deferred non-scalar coercion.
 fn emit_branch_if_deferred_tag(emitter: &mut Emitter, tag_reg: &str, label: &str) {
-    for tag in [4, 5, 6, 7, 9, 10, 11] {
-        emitter.instruction(&format!("cmp {tag_reg}, #{tag}"));                 // compare against one deferred non-scalar tag
+    for tag in elephc_memoir::strings::sprintf_record::SprintfRecordTag::DEFERRED {
+        elephc_memoir::strings::sprintf_record::emit_compare(emitter, tag_reg, tag);
         emitter.instruction(&format!("b.eq {label}"));                          // defer coercion when this tag matches
     }
 }
@@ -513,7 +513,7 @@ fn emit_integer_conversion(emitter: &mut Emitter) {
     emitter.label("__rt_sprintf_t_int");
     emitter.instruction("and x5, x4, #255");                                    // isolate the record type tag
     emit_branch_if_deferred_tag(emitter, "x5", "__rt_sprintf_int_mixed");
-    emitter.instruction("cmp x5, #1");                                          // is the payload a string pointer?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING); // is the payload a string pointer?
     emitter.instruction("b.eq __rt_sprintf_int_str");                           // yes → parse it instead of printing the pointer
     emitter.instruction("cmp x5, #2");                                          // is the payload a double?
     emitter.instruction("b.ne __rt_sprintf_int_ready");                         // no → the payload is already an integer
@@ -610,7 +610,7 @@ fn emit_float_conversion(emitter: &mut Emitter) {
     emit_branch_if_deferred_tag(emitter, "x5", "__rt_sprintf_flt_mixed");
     emitter.instruction("cmp x5, #2");                                          // is the payload already a double?
     emitter.instruction("b.eq __rt_sprintf_flt_bits");                          // yes → use its bit pattern directly
-    emitter.instruction("cmp x5, #1");                                          // is the payload a string pointer?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING); // is the payload a string pointer?
     emitter.instruction("b.eq __rt_sprintf_flt_str");                           // yes → parse it instead of reading the pointer bits
     emitter.instruction("scvtf d0, x3");                                        // widen an int/bool payload to a double
     emitter.instruction("fmov x3, d0");                                         // keep the double bits in the integer register

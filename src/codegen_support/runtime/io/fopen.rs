@@ -10,10 +10,9 @@
 
 use elephc_memoir::buffers::io_scratch;
 
-use elephc_memoir::buffers::stream_tables;
+use elephc_memoir::buffers::stream_tables::{self, UserWrapperMethod};
 
 use super::MIN_WRAPPER_SCHEME_LEN;
-use crate::codegen_support::runtime::data::USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// The fixed warning text emitted when `fopen()` fails to open a file.
@@ -187,10 +186,15 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
     abi::emit_symbol_address(emitter, "x10", "_user_wrapper_vtable_ptrs");
     emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // per-class user-wrapper vtable for the resolved class
-    emitter.instruction(&format!("ldr x13, [x10, #{}]", USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET)); // boxed-result mask, read before x10 is reused
-    emitter.instruction("and x13, x13, #1");                                    // stream_open is slot 0, so its mask bit is bit 0
+    stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "x13", "x10");
+    emitter.instruction(&format!("and x13, x13, #{}", 1usize << UserWrapperMethod::StreamOpen.slot())); // retain the stream_open result-shape bit
     emitter.instruction("str x13, [sp, #56]");                                  // save the flag across the handle-slot scan and the call
-    emitter.instruction("ldr x11, [x10]");                                      // load the stream_open method pointer from slot 0
+    stream_tables::emit_load_user_wrapper_method(
+        emitter,
+        "x11",
+        "x10",
+        UserWrapperMethod::StreamOpen,
+    );
     emitter.instruction("cbz x11, __rt_fopen_uw_fail");                         // class did not implement stream_open → silent fail
     emitter.instruction("str x11, [sp, #48]");                                  // save stream_open ptr across the upcoming blr
 
@@ -211,7 +215,7 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
     emitter.instruction("stp xzr, xzr, [x6]");                                  // zero the opened_path scratch slot before the call
     emitter.instruction("ldr x11, [sp, #48]");                                  // reload stream_open method pointer
     emitter.instruction("ldr x13, [sp, #56]");                                  // reload the boxed-result flag
-    emitter.instruction("tbnz x13, #0, __rt_fopen_uw_boxed");                   // an undeclared return type arrives boxed
+    emitter.instruction(&format!("tbnz x13, #{}, __rt_fopen_uw_boxed", UserWrapperMethod::StreamOpen.slot())); // an undeclared return type arrives boxed
     emitter.instruction("blr x11");                                             // invoke stream_open on the wrapper object
     emitter.instruction("b __rt_fopen_uw_called");                              // the declared shape needs no conversion
     emitter.label("__rt_fopen_uw_boxed");
@@ -418,10 +422,15 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rax");
     abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class user-wrapper vtable pointer table
     emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-wrapper vtable for the resolved class
-    emitter.instruction(&format!("mov r10, QWORD PTR [r11 + {}]", USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET)); // boxed-result mask, read before r11 is reused
-    emitter.instruction("and r10, 1");                                          // stream_open is slot 0, so its mask bit is bit 0
+    stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "r10", "r11");
+    emitter.instruction(&format!("and r10, {}", 1usize << UserWrapperMethod::StreamOpen.slot())); // retain the stream_open result-shape bit
     emitter.instruction("mov QWORD PTR [rsp + 56], r10");                       // save the flag across the handle-slot scan and the call
-    emitter.instruction("mov r11, QWORD PTR [r11]");                            // load the stream_open method pointer from slot 0
+    stream_tables::emit_load_user_wrapper_method(
+        emitter,
+        "r11",
+        "r11",
+        UserWrapperMethod::StreamOpen,
+    );
     emitter.instruction("test r11, r11");                                       // class did not implement stream_open?
     emitter.instruction("jz __rt_fopen_uw_fail_x86");                           // no stream_open → silent fail
     emitter.instruction("mov QWORD PTR [rsp + 48], r11");                       // save stream_open ptr across the upcoming call

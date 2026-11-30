@@ -67,27 +67,27 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
 
     emitter.instruction("ldr x9, [x0]");                                        // load the boxed runtime value_tag
 
-    emitter.instruction("cmp x9, #1");                                          // is the boxed payload a string?
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::STRING);    // is the boxed payload a string?
 
     emitter.instruction("b.eq __rt_mixed_free_deep_string");                    // strings release through heap_free_safe
 
-    emitter.instruction("cmp x9, #4");                                          // does the boxed payload hold a heap-backed child?
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::INDEXED_ARRAY); // does the boxed payload hold a heap-backed child?
 
     emitter.instruction("b.lo __rt_mixed_free_deep_box");                       // scalars/bools/floats/null need no nested release
 
-    emitter.instruction("cmp x9, #7");                                          // do boxed heap-backed tags stay within the supported range?
+    crate::emit_compare_value_tag(emitter, "x9", crate::REFCOUNTED_VALUE_TAGS.last()); // do boxed heap-backed tags stay within the supported range?
 
     emitter.instruction("b.eq __rt_mixed_free_deep_value_any");                 // boxed mixed cells release through the uniform dispatcher
 
-    emitter.instruction("cmp x9, #10");                                         // does the boxed payload hold a callable descriptor?
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::CALLABLE);  // does the boxed payload hold a callable descriptor?
 
     emitter.instruction("b.eq __rt_mixed_free_deep_callable");                  // callable descriptors release through the descriptor helper
 
-    emitter.instruction("cmp x9, #9");                                          // does the boxed payload hold a resource handle?
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::RESOURCE);  // does the boxed payload hold a resource handle?
 
     emitter.instruction("b.eq __rt_mixed_free_deep_resource");                  // resources release through their kind-specific destructor
 
-    emitter.instruction("cmp x9, #7");                                          // restore the heap-backed upper-bound comparison for array/hash/object tags
+    crate::emit_compare_value_tag(emitter, "x9", crate::REFCOUNTED_VALUE_TAGS.last()); // restore the heap-backed upper-bound comparison for array/hash/object tags
 
     emitter.instruction("b.hi __rt_mixed_free_deep_box");                       // unknown tags are ignored by mixed deep-free
 
@@ -113,37 +113,38 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
 
     emitter.instruction("ldr x9, [x0, #16]");                                   // load the resource kind from the high payload word
 
-    emitter.instruction("cbz x9, __rt_mixed_free_deep_box");                    // kind 0 = generic/unknown resource, no destructor
+    crate::emit_compare_resource_kind(emitter, "x9", crate::ResourceKind::GENERIC); // generic resources own no native destructor
+    emitter.instruction("b.eq __rt_mixed_free_deep_box");                      // skip native cleanup for a generic resource
 
-    emitter.instruction("cmp x9, #1");                                          // is the resource a native stream fd?
+    crate::emit_compare_resource_kind(emitter, "x9", crate::ResourceKind::STREAM); // is the resource a native stream fd?
 
     emitter.instruction("b.eq __rt_mixed_free_deep_resource_stream");           // native streams need a close() syscall
 
-    emitter.instruction("cmp x9, #2");                                          // is the resource a HashContext handle?
+    crate::emit_compare_resource_kind(emitter, "x9", crate::ResourceKind::HASH_CONTEXT); // is the resource a HashContext handle?
 
     emitter.instruction("b.eq __rt_mixed_free_deep_resource_hash");             // HashContext needs crypto_free
 
     if features.popen_resource {
-        emitter.instruction("cmp x9, #3");                                      // is the resource a popen pipe?
+        crate::emit_compare_resource_kind(emitter, "x9", crate::ResourceKind::POPEN); // is the resource a popen pipe?
 
         emitter.instruction("b.eq __rt_mixed_free_deep_resource_popen");        // popen pipes close + reap the child via __rt_pclose
     }
 
     if features.directory_resource {
-        emitter.instruction("cmp x9, #4");                                      // is the resource an opendir directory stream?
+        crate::emit_compare_resource_kind(emitter, "x9", crate::ResourceKind::DIRECTORY); // is the resource an opendir directory stream?
 
         emitter.instruction("b.eq __rt_mixed_free_deep_resource_dir");          // directory streams release their DIR* via __rt_closedir
     }
 
-    emitter.instruction("cmp x9, #6");                                          // is the resource a libcurl easy handle?
+    crate::emit_compare_resource_kind(emitter, "x9", crate::ResourceKind::CURL_EASY); // is the resource a libcurl easy handle?
 
     emitter.instruction("b.eq __rt_mixed_free_deep_resource_curl");             // CurlHandle needs curl_easy_cleanup via the elephc_curl bridge
 
-    emitter.instruction("cmp x9, #7");                                          // is the resource a libcurl multi handle?
+    crate::emit_compare_resource_kind(emitter, "x9", crate::ResourceKind::CURL_MULTI); // is the resource a libcurl multi handle?
 
     emitter.instruction("b.eq __rt_mixed_free_deep_resource_curl_multi");       // CurlMultiHandle needs curl_multi_cleanup via the elephc_curl bridge
 
-    emitter.instruction("cmp x9, #8");                                          // is the resource a libcurl share handle?
+    crate::emit_compare_resource_kind(emitter, "x9", crate::ResourceKind::CURL_SHARE); // is the resource a libcurl share handle?
 
     emitter.instruction("b.eq __rt_mixed_free_deep_resource_curl_share");       // CurlShareHandle needs curl_share_cleanup via the elephc_curl bridge (a no-op if persistent)
 
@@ -276,27 +277,27 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
 
     emitter.instruction("mov r10, QWORD PTR [rax]");                            // load the boxed runtime value tag to decide whether the child owns heap storage
 
-    emitter.instruction("cmp r10, 1");                                          // detect string payloads that need their owned string storage released explicitly
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::STRING);   // detect string payloads that need their owned string storage released explicitly
 
     emitter.instruction("je __rt_mixed_free_deep_string");                      // string payloads release through heap_free_safe before the mixed box storage itself is freed
 
-    emitter.instruction("cmp r10, 4");                                          // does the mixed cell point at a heap-backed child such as array/hash/object/mixed?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::INDEXED_ARRAY); // does the mixed cell point at a heap-backed child such as array/hash/object/mixed?
 
     emitter.instruction("jl __rt_mixed_free_deep_box");                         // scalar, bool, float, and null payloads can skip directly to freeing the mixed box storage itself
 
-    emitter.instruction("cmp r10, 7");                                          // do the heap-backed child tags stay within the supported runtime range?
+    crate::emit_compare_value_tag(emitter, "r10", crate::REFCOUNTED_VALUE_TAGS.last()); // do the heap-backed child tags stay within the supported runtime range?
 
     emitter.instruction("je __rt_mixed_free_deep_value_any");                   // boxed mixed cells release through the uniform dispatcher
 
-    emitter.instruction("cmp r10, 10");                                         // does the boxed payload hold a callable descriptor?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::CALLABLE); // does the boxed payload hold a callable descriptor?
 
     emitter.instruction("je __rt_mixed_free_deep_callable");                    // callable descriptors release through the descriptor helper
 
-    emitter.instruction("cmp r10, 9");                                          // does the boxed payload hold a resource handle?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::RESOURCE); // does the boxed payload hold a resource handle?
 
     emitter.instruction("je __rt_mixed_free_deep_resource");                    // resources release through their kind-specific destructor
 
-    emitter.instruction("cmp r10, 7");                                          // restore the heap-backed upper-bound comparison for array/hash/object tags
+    crate::emit_compare_value_tag(emitter, "r10", crate::REFCOUNTED_VALUE_TAGS.last()); // restore the heap-backed upper-bound comparison for array/hash/object tags
 
     emitter.instruction("jg __rt_mixed_free_deep_box");                         // unknown tags are ignored by the current x86_64 mixed deep-free helper
 
@@ -322,39 +323,39 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
 
     emitter.instruction("mov r9, QWORD PTR [rax + 16]");                        // load the resource kind from the high payload word
 
-    emitter.instruction("test r9, r9");                                         // kind 0 = generic/unknown resource?
+    crate::emit_compare_resource_kind(emitter, "r9", crate::ResourceKind::GENERIC); // generic resources own no native destructor
 
-    emitter.instruction("jz __rt_mixed_free_deep_box");                         // no destructor for generic resources
+    emitter.instruction("je __rt_mixed_free_deep_box");                         // no destructor for generic resources
 
-    emitter.instruction("cmp r9, 1");                                           // is the resource a native stream fd?
+    crate::emit_compare_resource_kind(emitter, "r9", crate::ResourceKind::STREAM); // is the resource a native stream fd?
 
     emitter.instruction("je __rt_mixed_free_deep_resource_stream");             // native streams need close()
 
-    emitter.instruction("cmp r9, 2");                                           // is the resource a HashContext handle?
+    crate::emit_compare_resource_kind(emitter, "r9", crate::ResourceKind::HASH_CONTEXT); // is the resource a HashContext handle?
 
     emitter.instruction("je __rt_mixed_free_deep_resource_hash");               // HashContext needs crypto_free
 
     if features.popen_resource {
-        emitter.instruction("cmp r9, 3");                                       // is the resource a popen pipe?
+        crate::emit_compare_resource_kind(emitter, "r9", crate::ResourceKind::POPEN); // is the resource a popen pipe?
 
         emitter.instruction("je __rt_mixed_free_deep_resource_popen");          // popen pipes close + reap the child via __rt_pclose
     }
 
     if features.directory_resource {
-        emitter.instruction("cmp r9, 4");                                       // is the resource an opendir directory stream?
+        crate::emit_compare_resource_kind(emitter, "r9", crate::ResourceKind::DIRECTORY); // is the resource an opendir directory stream?
 
         emitter.instruction("je __rt_mixed_free_deep_resource_dir");            // directory streams release their DIR* via __rt_closedir
     }
 
-    emitter.instruction("cmp r9, 6");                                           // is the resource a libcurl easy handle?
+    crate::emit_compare_resource_kind(emitter, "r9", crate::ResourceKind::CURL_EASY); // is the resource a libcurl easy handle?
 
     emitter.instruction("je __rt_mixed_free_deep_resource_curl");               // CurlHandle needs curl_easy_cleanup via the elephc_curl bridge
 
-    emitter.instruction("cmp r9, 7");                                           // is the resource a libcurl multi handle?
+    crate::emit_compare_resource_kind(emitter, "r9", crate::ResourceKind::CURL_MULTI); // is the resource a libcurl multi handle?
 
     emitter.instruction("je __rt_mixed_free_deep_resource_curl_multi");         // CurlMultiHandle needs curl_multi_cleanup via the elephc_curl bridge
 
-    emitter.instruction("cmp r9, 8");                                           // is the resource a libcurl share handle?
+    crate::emit_compare_resource_kind(emitter, "r9", crate::ResourceKind::CURL_SHARE); // is the resource a libcurl share handle?
 
     emitter.instruction("je __rt_mixed_free_deep_resource_curl_share");         // CurlShareHandle needs curl_share_cleanup via the elephc_curl bridge (a no-op if persistent)
 

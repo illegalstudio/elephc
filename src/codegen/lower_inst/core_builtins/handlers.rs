@@ -474,7 +474,7 @@ fn emit_release_handler_result_and_branch_on_false(
     let classified = ctx.next_label("trigger_handler_result_classified");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #3");                              // only the bool runtime tag can request default handling
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // only the bool runtime tag can request default handling
             ctx.emitter.instruction(&format!("b.ne {classified}"));             // every non-bool return suppresses the default handler
             ctx.emitter
                 .instruction(&format!("cbz x1, {exact_false}"));                // boolean false requests the built-in diagnostic path
@@ -488,7 +488,7 @@ fn emit_release_handler_result_and_branch_on_false(
             ctx.emitter.label(&staged);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 3");                              // only the bool runtime tag can request default handling
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::BOOL);                              // only the bool runtime tag can request default handling
             ctx.emitter.instruction(&format!("jne {classified}"));              // every non-bool return suppresses the default handler
             ctx.emitter.instruction("test rdi, rdi");                           // inspect the unboxed boolean payload
             ctx.emitter.instruction(&format!("jz {exact_false}"));              // boolean false requests the built-in diagnostic path

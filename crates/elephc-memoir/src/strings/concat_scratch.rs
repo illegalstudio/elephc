@@ -27,7 +27,6 @@
 use crate::abi;
 use crate::Emitter;
 use crate::Arch;
-use crate::layout::CONCAT_TEMP_HEAP_KIND;
 use crate::diagnostics::{ALLOC_OVERFLOW_MSG, CONCAT_OVERFLOW_MSG};
 
 /// Marks only the heap fallback from concat reservation for later string adoption.
@@ -43,8 +42,7 @@ pub fn emit_mark_reserved_result_temporary(
             abi::emit_load_int_immediate(emitter, "x11", emitter.concat_capacity() as i64);
             emitter.instruction("cmp x10, x11");                                // scratch storage carries no heap header
             emitter.instruction(&format!("b.lo {ready}"));                      // leave scratch storage untouched
-            emitter.instruction(&format!("mov x9, #{CONCAT_TEMP_HEAP_KIND}"));  // allow persistence to adopt the heap reservation
-            emitter.instruction("str x9, [x0, #-8]");                           // mark the heap reservation as a temporary
+            crate::heap_kind::emit_store_kind(emitter, "x0", crate::layout::CONCAT_TEMP_KIND, "x9"); // allow persistence to adopt the heap reservation
         }
         Arch::X86_64 => {
             let [base, offset, capacity] = x86_scratch;
@@ -54,10 +52,7 @@ pub fn emit_mark_reserved_result_temporary(
             abi::emit_load_int_immediate(emitter, capacity, emitter.concat_capacity() as i64);
             emitter.instruction(&format!("cmp {offset}, {capacity}"));          // scratch storage carries no heap header
             emitter.instruction(&format!("jb {ready}"));                        // leave scratch storage untouched
-            abi::emit_load_int_immediate(
-                emitter, base, crate::layout::x86_64_heap_kind_word(CONCAT_TEMP_HEAP_KIND) as i64,
-            );
-            emitter.instruction(&format!("mov QWORD PTR [rax - 8], {base}"));   // mark the heap reservation with the complete kind word
+            crate::heap_kind::emit_store_kind(emitter, "rax", crate::layout::CONCAT_TEMP_KIND, base); // mark the heap reservation with the complete kind word
         }
     }
     emitter.label(ready);
@@ -73,7 +68,7 @@ pub const FLOAT_SPILL_SLOTS: usize = 4;
 /// Keeps runtime helper bounds and the capacity read by nested host boundaries identical.
 pub fn scratch_capacity(heap_size: usize) -> usize {
     // x86_64 helper comparisons need a signed 32-bit immediate; larger results use the heap.
-    heap_size.clamp(65_536, 1 << 30)
+    heap_size.clamp(crate::memory::MIN_HEAP_BYTES, crate::memory::MAX_HEAP_BYTES)
 }
 
 /// Emits `__rt_concat_reserve`, `__rt_concat_publish`, `__rt_concat_grow`, and
@@ -165,9 +160,7 @@ fn emit_concat_reserve_aarch64(emitter: &mut impl Emitter) {
     emitter.label("__rt_concat_reserve_heap");
     emitter.instruction("stp x29, x30, [sp, #-16]!");                           // preserve the frame pointer and return address across the allocator call
     emitter.instruction("mov x29, sp");                                         // establish the reservation helper frame pointer
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate owned storage large enough for the requested result
-    emitter.instruction("mov x9, #1");                                          // heap kind 1 = owned elephc string
-    emitter.instruction("str x9, [x0, #-8]");                                   // stamp the heap allocation as a string payload
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::STRING_KIND); // allocate and classify owned result storage
     emitter.instruction("ldp x29, x30, [sp], #16");                             // restore the frame pointer and return address after the allocator call
     emitter.instruction("ret");                                                 // return the heap-backed reservation to the caller
 
@@ -220,7 +213,7 @@ pub fn emit_box_string_and_retire(
     abi::emit_call_label(emitter, "__rt_concat_publish");
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction("mov x0, #1");                                  // runtime tag one identifies a byte string
+            crate::emit_load_value_tag(emitter, "x0", crate::ValueTag::STRING); // the string tag identifies a byte string
             abi::emit_call_label(emitter, "__rt_mixed_from_value");
             emitter.instruction(&format!("str x0, [sp, #{boxed_result}]"));     // preserve the independent boxed result
             emitter.instruction(&format!("ldr x0, [sp, #{reservation}]"));      // detach the original concat reservation
@@ -230,7 +223,7 @@ pub fn emit_box_string_and_retire(
         Arch::X86_64 => {
             emitter.instruction("mov rdi, rax");                                // pass the new string as the low payload word
             emitter.instruction("mov rsi, rdx");                                // pass the new string length as the high payload word
-            emitter.instruction("mov eax, 1");                                  // runtime tag one identifies a byte string
+            crate::emit_load_value_tag(emitter, "rax", crate::ValueTag::STRING); // the string tag identifies a byte string
             abi::emit_call_label(emitter, "__rt_mixed_from_value");
             emitter.instruction(&format!("mov QWORD PTR [rbp - {boxed_result}], rax")); // preserve the independent boxed result
             emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {reservation}]")); // detach the original concat reservation
@@ -350,9 +343,7 @@ fn emit_concat_grow_aarch64(emitter: &mut impl Emitter) {
     emitter.instruction("ldr x9, [x9]");                                        // load the configured heap capacity as the upper bound for any single result
     emitter.instruction("cmp x0, x9");                                          // is the grown capacity impossible to satisfy?
     emitter.instruction("b.hi __rt_concat_grow_too_large");                     // report a PHP-style allocation overflow instead of writing past any buffer
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the larger owned accumulation buffer
-    emitter.instruction(&format!("mov x9, #{}", CONCAT_TEMP_HEAP_KIND));        // stamp a transient string until a consumer persists it
-    emitter.instruction("str x9, [x0, #-8]");                                   // stamp the heap allocation as a transient string payload
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::CONCAT_TEMP_KIND); // allocate and classify the transient accumulation buffer
     emitter.instruction("str x0, [sp, #16]");                                   // save the grown buffer for the return value
 
     // -- copy the bytes written so far into the grown buffer --
@@ -444,9 +435,7 @@ fn emit_concat_scratch_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.label("__rt_concat_reserve_heap_x86");
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer and realign the stack for the allocator call
     emitter.instruction("mov rbp, rsp");                                        // establish the reservation helper frame pointer
-    emitter.instruction("call __rt_heap_alloc");                                // allocate owned storage large enough for the requested result
-    emitter.instruction(&format!("mov r10, 0x{:x}", crate::layout::x86_64_heap_kind_word(1))); // materialize the owned-string heap kind word with the x86_64 heap marker
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the heap allocation as a string payload
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::STRING_KIND); // allocate and classify owned result storage
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer after the allocator call
     emitter.instruction("ret");                                                 // return the heap-backed reservation to the caller
 
@@ -493,9 +482,7 @@ fn emit_concat_scratch_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov r8, QWORD PTR [r8]");                              // load the configured heap capacity as the upper bound for any single result
     emitter.instruction("cmp rax, r8");                                         // is the grown capacity impossible to satisfy?
     emitter.instruction("ja __rt_concat_grow_too_large_x86");                   // report a PHP-style allocation overflow instead of writing past any buffer
-    emitter.instruction("call __rt_heap_alloc");                                // allocate the larger owned accumulation buffer
-    emitter.instruction(&format!("mov r10, 0x{:x}", crate::layout::x86_64_heap_kind_word(CONCAT_TEMP_HEAP_KIND))); // materialize the transient-string heap kind word with the x86_64 heap marker
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the heap allocation as a transient string payload
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::CONCAT_TEMP_KIND); // allocate and classify the transient accumulation buffer
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the grown buffer for the return value
 
     // -- copy the bytes written so far into the grown buffer --
@@ -749,8 +736,7 @@ fn emit_preg_cb_ensure_x86_64(emitter: &mut impl Emitter) {
     emitter.label("__rt_preg_cb_ensure_cap_ready_x86");
     emitter.instruction("mov QWORD PTR [rbp - 56], rsi");                       // save the new capacity across the grow call
     emitter.instruction("call __rt_concat_grow");                               // allocate, copy, and release the old block
-    emitter.instruction(&format!("mov r10, 0x{:x}", crate::layout::x86_64_heap_kind_word(1))); // materialize the owned-string kind word
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // retag the grown block so persistence copies instead of adopting it
+    crate::heap_kind::emit_store_kind(emitter, "rax", crate::layout::STRING_KIND, "r10"); // retag the grown block so persistence copies instead of adopting it
     emitter.instruction("mov r8, rax");                                         // new base
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the base slot address
     emitter.instruction("mov QWORD PTR [r9], r8");                              // publish the new base
@@ -768,7 +754,7 @@ fn emit_preg_cb_ensure_x86_64(emitter: &mut impl Emitter) {
 
 /// Allocates an exact heap-backed result that string persistence may adopt later.
 pub fn emit_allocate_transient_string(emitter: &mut impl Emitter) {
-    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::HeapKind::new(CONCAT_TEMP_HEAP_KIND));
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::CONCAT_TEMP_KIND);
 }
 
 /// Retires an uncommitted reservation from the native result register.

@@ -215,9 +215,7 @@ pub fn emit_cstr_to_str(emitter: &mut impl Emitter) {
     emitter.instruction("str x9, [sp, #0]");                                    // preserve source pointer across heap allocation
     emitter.instruction("str x2, [sp, #8]");                                    // preserve computed length across heap allocation
     emitter.instruction("mov x0, x2");                                          // allocation size = computed string length
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate owned elephc string storage
-    emitter.instruction("mov x3, #1");                                          // heap kind 1 = persisted elephc string
-    emitter.instruction("str x3, [x0, #-8]");                                   // store string kind in the uniform heap header
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::STRING_KIND); // allocate and classify owned elephc string storage
     emitter.instruction("ldr x9, [sp, #0]");                                    // restore source pointer after allocation
     emitter.instruction("ldr x2, [sp, #8]");                                    // restore computed length after allocation
     emitter.instruction("mov x1, x0");                                          // x1 = result pointer for elephc string
@@ -273,9 +271,7 @@ fn emit_cstr_to_str_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], r8");                         // save the original foreign C string pointer across the heap allocation helper call
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the computed elephc string byte length across the heap allocation helper call
     emitter.instruction("mov rax, rdx");                                        // move the computed byte length into the x86_64 heap helper input register
-    emitter.instruction("call __rt_heap_alloc");                                // allocate owned elephc string storage and return the payload pointer in rax
-    emitter.instruction(&format!("mov r10, 0x{:x}", crate::layout::x86_64_heap_kind_word(1))); // materialize the owned-string heap kind word with the x86_64 heap magic marker
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the allocated payload as a persisted elephc string in the uniform heap header
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::STRING_KIND); // allocate and classify owned elephc string storage
     emitter.instruction("mov r8, rax");                                         // preserve the destination payload pointer for the byte-copy loop and final return value
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the source C string pointer after the allocator helper returns
     emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // reload the computed byte length after the allocator helper returns
@@ -303,9 +299,7 @@ fn emit_cstr_to_str_linux_x86_64(emitter: &mut impl Emitter) {
 /// Copies the nonempty input slice staged by the aarch64 caller into owned storage.
 pub fn emit_copy_raw_bytes_aarch64(emitter: &mut impl Emitter) {
     emitter.instruction("mov x0, x1");                                          // allocation size = requested raw byte length
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate owned string payload storage on the elephc heap
-    emitter.instruction("mov x3, #1");                                          // heap kind 1 = owned elephc string payload
-    emitter.instruction("str x3, [x0, #-8]");                                   // stamp the allocation as a string while preserving allocator refcount
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::STRING_KIND); // allocate and classify owned string payload storage
 
     // -- copy exactly len bytes from raw memory to the owned string payload --
     emitter.instruction("ldr x9, [sp, #0]");                                    // restore the raw source pointer after allocation

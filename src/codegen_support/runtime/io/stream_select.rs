@@ -83,8 +83,8 @@ pub fn emit_stream_select(emitter: &mut Emitter) {
 }
 
 /// Set one bit per in-range descriptor of `arr` into the word-0 bitmap at `fds_off`.
-/// Handles both raw-int resource arrays (`value_type != 7`) and Mixed-boxed
-/// arrays (`value_type == 7`, slots hold Mixed* cells whose payload_lo is the fd).
+/// Handles raw-int resource arrays and canonical Mixed-layout arrays whose slots
+/// hold Mixed cells with the descriptor in their low payload word.
 fn emit_build_fdset_aarch64(emitter: &mut Emitter, arr_off: i64, fds_off: i64, suffix: &str) {
     let loop_l = format!("__rt_stream_select_build_{}_loop", suffix);
     let next_l = format!("__rt_stream_select_build_{}_next", suffix);
@@ -96,15 +96,14 @@ fn emit_build_fdset_aarch64(emitter: &mut Emitter, arr_off: i64, fds_off: i64, s
     emitter.instruction(&format!("cbz x9, {}", done_l));                        // a null set (no array) adds no descriptors
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "x10", "x9"); // load the array length
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x4", "x9");
-    emitter.instruction("lsr x4, x4, #8");                                      // shift the value_type tag into the low byte
-    emitter.instruction("and x4, x4, #0x7f");                                   // isolate the value_type tag
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x4", "x4");
     packed_slots::emit_packed_payload_aarch64(emitter, "x12", "x9");
     emitter.instruction("mov x11, #0");                                         // descriptor index
     emitter.label(&loop_l);
     emitter.instruction("cmp x11, x10");                                        // have all descriptors been scanned?
     emitter.instruction(&format!("b.ge {}", done_l));                           // bitmap is fully built
     emitter.instruction("ldr x13, [x12, x11, lsl #3]");                         // load the slot value (raw fd or Mixed* cell)
-    emitter.instruction("cmp x4, #7");                                          // is this a Mixed-boxed indexed array?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x4", elephc_memoir::ValueTag::MIXED); // is this a Mixed-boxed indexed array?
     emitter.instruction(&format!("b.eq {}", unbox_l));                          // unbox the Mixed cell to get the underlying fd
     emitter.instruction(&format!("b {}", after_unbox_l));                       // raw-int array: x13 already holds the fd
     emitter.label(&unbox_l);
@@ -163,8 +162,7 @@ fn emit_compact_aarch64(emitter: &mut Emitter, arr_off: i64, fds_off: i64, suffi
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "x10", "x9"); // load the array length
     emitter.instruction(&format!("ldr x14, [sp, #{}]", fds_off));               // load the post-select bitmap word
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x4", "x9");
-    emitter.instruction("lsr x4, x4, #8");                                      // shift the value_type tag into the low byte
-    emitter.instruction("and x4, x4, #0x7f");                                   // isolate the value_type tag
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x4", "x4");
     packed_slots::emit_packed_payload_aarch64(emitter, "x12", "x9");
     emitter.instruction("mov x11, #0");                                         // source descriptor index
     emitter.instruction("mov x13, #0");                                         // destination (kept) descriptor index
@@ -173,7 +171,7 @@ fn emit_compact_aarch64(emitter: &mut Emitter, arr_off: i64, fds_off: i64, suffi
     emitter.instruction(&format!("b.ge {}", done_l));                           // compaction is complete
     emitter.instruction("ldr x15, [x12, x11, lsl #3]");                         // load the raw slot value (preserved for the kept-array store)
     emitter.instruction("mov x16, x15");                                        // copy for fd extraction; x15 stays the slot's stored value
-    emitter.instruction("cmp x4, #7");                                          // is this a Mixed-boxed indexed array?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x4", elephc_memoir::ValueTag::MIXED); // is this a Mixed-boxed indexed array?
     emitter.instruction(&format!("b.eq {}", unbox_l));                          // unbox the Mixed cell to get the underlying fd
     emitter.instruction(&format!("b {}", after_unbox_l));                       // raw-int array: x16 already holds the fd
     emitter.label(&unbox_l);
@@ -293,7 +291,7 @@ fn emit_build_fdset_x86(emitter: &mut Emitter, arr_off: i64, fds_off: i64, suffi
     emitter.instruction("cmp rsi, rdi");                                        // have all descriptors been scanned?
     emitter.instruction(&format!("jae {}", done_l));                            // bitmap is fully built
     elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r11", "rsi", "rdx", "r11");
-    emitter.instruction("cmp r12, 7");                                          // is this a Mixed-boxed indexed array?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r12", elephc_memoir::ValueTag::MIXED); // is this a Mixed-boxed indexed array?
     emitter.instruction(&format!("je {}", unbox_l));                            // unbox the Mixed cell to get the underlying fd
     emitter.instruction(&format!("jmp {}", after_unbox_l));                     // raw-int array: rdx already holds the fd
     emitter.label(&unbox_l);
@@ -353,7 +351,7 @@ fn emit_compact_x86(emitter: &mut Emitter, arr_off: i64, fds_off: i64, suffix: &
     emitter.instruction(&format!("jae {}", done_l));                            // compaction is complete
     elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r11", "rsi", "r13", "r11");
     emitter.instruction("mov rdx, r13");                                        // copy for fd extraction; r13 stays the slot's stored value
-    emitter.instruction("cmp r12, 7");                                          // is this a Mixed-boxed indexed array?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r12", elephc_memoir::ValueTag::MIXED); // is this a Mixed-boxed indexed array?
     emitter.instruction(&format!("je {}", unbox_l));                            // unbox the Mixed cell to get the underlying fd
     emitter.instruction(&format!("jmp {}", after_unbox_l));                     // raw-int array: rdx already holds the fd
     emitter.label(&unbox_l);

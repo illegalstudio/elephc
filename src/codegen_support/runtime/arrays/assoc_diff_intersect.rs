@@ -100,11 +100,11 @@ pub fn emit_assoc_diff_intersect(emitter: &mut Emitter) {
     emitter.instruction("cbnz x0, __rt_assoc_diff_intersect_skip");             // diff drops entries whose pair is in hash2
     emitter.label("__rt_assoc_diff_intersect_keep");
     emitter.instruction("ldr x9, [sp, #72]");                                   // reload the hash1 value runtime tag
-    emitter.instruction("cmp x9, #1");                                          // is the kept value a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING); // is the kept value a string?
     emitter.instruction("b.eq __rt_assoc_diff_intersect_persist");              // strings are persisted as an independent copy
-    emitter.instruction("cmp x9, #4");                                          // is the value below the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the value below the heap-backed tag range?
     emitter.instruction("b.lt __rt_assoc_diff_intersect_insert");               // scalar values need no retain
-    emitter.instruction("cmp x9, #7");                                          // is the value above the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::MIXED);                                          // is the value above the heap-backed tag range?
     emitter.instruction("b.gt __rt_assoc_diff_intersect_insert");               // non-heap tags need no retain
     hash_payload::emit_retain_staged_pointer(emitter, 56);
     emitter.instruction("b __rt_assoc_diff_intersect_insert");                  // continue to the insertion
@@ -211,11 +211,11 @@ fn emit_assoc_diff_intersect_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_assoc_diff_intersect_skip");                  // diff drops entries whose pair is in hash2
     emitter.label("__rt_assoc_diff_intersect_keep");
     emitter.instruction("mov r10, QWORD PTR [rbp - 80]");                       // reload the hash1 value runtime tag
-    emitter.instruction("cmp r10, 1");                                          // is the kept value a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING); // is the kept value a string?
     emitter.instruction("je __rt_assoc_diff_intersect_persist");                // strings are persisted as an independent copy
-    emitter.instruction("cmp r10, 4");                                          // is the value below the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the value below the heap-backed tag range?
     emitter.instruction("jl __rt_assoc_diff_intersect_insert");                 // scalar values need no retain
-    emitter.instruction("cmp r10, 7");                                          // is the value above the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::MIXED);                                          // is the value above the heap-backed tag range?
     emitter.instruction("jg __rt_assoc_diff_intersect_insert");                 // non-heap tags need no retain
     hash_payload::emit_retain_staged_pointer(emitter, 64);
     emitter.instruction("jmp __rt_assoc_diff_intersect_insert");                // continue to the insertion

@@ -48,9 +48,6 @@ use elephc_memoir::buffers::output;
 
 pub(crate) use elephc_memoir::buffers::output::MAX_LEVELS as OB_MAX_LEVELS;
 
-/// Default capacity of a chunk-less output buffer (PHP reports 16384).
-const OB_DEFAULT_CAPACITY: i64 = 16384;
-
 /// PHP_OUTPUT_HANDLER_CLEANABLE: gates `ob_clean()`.
 const OB_FLAG_CLEANABLE: i64 = 16;
 
@@ -125,13 +122,13 @@ pub fn emit_ob_start(emitter: &mut Emitter) {
     // -- PHP-shaped capacity: 16384 default, page-aligned chunk+1 otherwise --
     emitter.label("__rt_ob_start_capacity");
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the chunk size
-    emitter.instruction("cbnz x9, __rt_ob_start_chunk_cap");                    // a chunk size selects the aligned capacity
-    emitter.instruction(&format!("mov x0, #{}", OB_DEFAULT_CAPACITY));          // default buffer capacity
-    emitter.instruction("b __rt_ob_start_alloc");                               // allocate the buffer
-    emitter.label("__rt_ob_start_chunk_cap");
-    emitter.instruction("lsr x10, x9, #12");                                    // whole 4 KiB pages in the chunk size
-    emitter.instruction("add x10, x10, #1");                                    // round up to the next page
-    emitter.instruction("lsl x0, x10, #12");                                    // capacity = ((chunk >> 12) + 1) << 12
+    output::emit_select_initial_capacity(
+        emitter,
+        "x9",
+        "x0",
+        "__rt_ob_start_chunk_cap",
+        "__rt_ob_start_alloc",
+    );
     output::emit_allocate_slot(emitter);
     output::emit_publish_slot(emitter);
     emitter.instruction("mov x0, #1");                                          // report success
@@ -201,15 +198,13 @@ fn emit_ob_start_x86_64(emitter: &mut Emitter) {
     // -- PHP-shaped capacity: 16384 default, page-aligned chunk+1 otherwise --
     emitter.label("__rt_ob_start_capacity_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the chunk size
-    emitter.instruction("test r10, r10");                                       // was a chunk size requested?
-    emitter.instruction("jnz __rt_ob_start_chunk_cap_x86");                     // a chunk size selects the aligned capacity
-    emitter.instruction(&format!("mov rax, {}", OB_DEFAULT_CAPACITY));          // default buffer capacity
-    emitter.instruction("jmp __rt_ob_start_alloc_x86");                         // allocate the buffer
-    emitter.label("__rt_ob_start_chunk_cap_x86");
-    emitter.instruction("shr r10, 12");                                         // whole 4 KiB pages in the chunk size
-    emitter.instruction("add r10, 1");                                          // round up to the next page
-    emitter.instruction("shl r10, 12");                                         // capacity = ((chunk >> 12) + 1) << 12
-    emitter.instruction("mov rax, r10");                                        // pass the capacity to the allocator
+    output::emit_select_initial_capacity(
+        emitter,
+        "r10",
+        "rax",
+        "__rt_ob_start_chunk_cap_x86",
+        "__rt_ob_start_alloc_x86",
+    );
     output::emit_allocate_slot(emitter);
     output::emit_publish_slot(emitter);
     emitter.instruction("mov eax, 1");                                          // report success

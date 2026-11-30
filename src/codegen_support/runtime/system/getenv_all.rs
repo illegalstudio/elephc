@@ -73,7 +73,7 @@ pub fn emit_getenv_all(emitter: &mut Emitter) {
 
     emit_load_environ(emitter, "x19");                                          // x19 = the live entry vector
     emitter.instruction("mov x0, #128");                                        // capacity: a shell environment is ~60 entries and the table grows past 75% load, so 128 clears it without a rebuild
-    emitter.instruction("mov x1, #7");                                          // value type 7 = mixed, the shape a boxed assoc array is read as
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // value type 7 = mixed, the shape a boxed assoc array is read as
     abi::emit_call_label(emitter, "__rt_hash_new");                             // allocate the destination hash
     emitter.instruction("mov x20, x0");                                         // x20 = hash, updated after every insert
 
@@ -110,7 +110,7 @@ pub fn emit_getenv_all(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_str_persist");                          // x1/x2 = owned heap copy of the value
     emitter.instruction("mov x3, x1");                                          // value_lo = the owned payload pointer
     emitter.instruction("mov x4, x2");                                          // value_hi = its length
-    emitter.instruction("mov x5, #1");                                          // value_tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // value_tag 1 = string
     emitter.instruction("mov x0, x20");                                         // hash to insert into
     emitter.instruction("mov x1, x22");                                         // key_lo = the entry, whose name is its prefix
     emitter.instruction("mov x2, x21");                                         // key_hi = the name length, stopping at the '='
@@ -153,7 +153,7 @@ fn emit_getenv_all_linux_x86_64(emitter: &mut Emitter) {
 
     emit_load_environ(emitter, "rbx");                                          // rbx = the live entry vector
     emitter.instruction("mov rdi, 128");                                        // capacity: a shell environment is ~60 entries and the table grows past 75% load, so 128 clears it without a rebuild
-    emitter.instruction("mov rsi, 7");                                          // value type 7 = mixed, the shape a boxed assoc array is read as
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // value type 7 = mixed, the shape a boxed assoc array is read as
     abi::emit_call_label(emitter, "__rt_hash_new");                             // allocate the destination hash
     emitter.instruction("mov r12, rax");                                        // r12 = hash
 
@@ -196,7 +196,7 @@ fn emit_getenv_all_linux_x86_64(emitter: &mut Emitter) {
     // persisted length in AND the key length out.
     emitter.instruction("mov rcx, rax");                                        // value_lo = the owned payload pointer
     emitter.instruction("mov r8, rdx");                                         // value_hi = its length
-    emitter.instruction("mov r9, 1");                                           // value_tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // value_tag 1 = string
     emitter.instruction("mov rdi, r12");                                        // hash to insert into
     emitter.instruction("mov rsi, r13");                                        // key_ptr = the entry, whose name is its prefix
     emitter.instruction("mov rdx, r14");                                        // key_len = the name length, stopping at the '='

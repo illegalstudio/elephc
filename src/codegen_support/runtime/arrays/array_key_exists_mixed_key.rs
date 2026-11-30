@@ -52,10 +52,10 @@ pub fn emit_array_key_exists_mixed_key(emitter: &mut Emitter) {
 
     // -- dispatch on array storage kind --
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
-    emitter.instruction("and x9, x9, #0xff");                                   // isolate the low byte (kind tag)
-    emitter.instruction("cmp x9, #3");                                          // kind 3 = hash storage?
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "x9", "x9");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::HASH_KIND);                                          // kind 3 = hash storage?
     emitter.instruction("b.eq __rt_array_key_exists_mixed_key_hash");           // route hash-storage arrays through hash_get's found flag
-    emitter.instruction("cmp x9, #2");                                          // kind 2 = indexed storage?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::ARRAY_KIND);                                          // kind 2 = indexed storage?
     emitter.instruction("b.ne __rt_array_key_exists_mixed_key_not_found");      // unknown kind → not found
 
     // -- indexed storage: dispatch on key tag --
@@ -113,10 +113,10 @@ fn emit_array_key_exists_mixed_key_linux_x86_64(emitter: &mut Emitter) {
 
     // -- dispatch on array storage kind --
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "r9", "rdi");
-    emitter.instruction("and r9, 0xff");                                        // isolate the low byte (kind tag)
-    emitter.instruction("cmp r9, 3");                                           // kind 3 = hash storage?
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "r9", "r9");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "r9", elephc_memoir::layout::HASH_KIND);                                           // kind 3 = hash storage?
     emitter.instruction("je __rt_array_key_exists_mixed_key_hash");             // route hash-storage arrays through hash_get's found flag
-    emitter.instruction("cmp r9, 2");                                           // kind 2 = indexed storage?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "r9", elephc_memoir::layout::ARRAY_KIND);                                           // kind 2 = indexed storage?
     emitter.instruction("jne __rt_array_key_exists_mixed_key_not_found");       // unknown kind → not found
 
     // -- indexed storage: dispatch on key tag --

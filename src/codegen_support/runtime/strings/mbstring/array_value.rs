@@ -80,7 +80,7 @@ fn aarch64(emitter: &mut Emitter, eval_bridge: bool, graph: bool) {
     if eval_bridge { eval_references::aarch64(emitter, graph); }
     emitter.instruction("ldp x0, x1, [sp, #48]");                               // recover the original tag and low payload for value copying
     emitter.instruction("ldr x2, [sp, #64]");                                   // preserve string lengths and high payload words
-    emitter.instruction("cmp x0, #7");                                          // recognize an existing Mixed cell whose resource identity must be retained
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED); // recognize an existing Mixed cell whose resource identity must be retained
     emitter.instruction(&format!("b.ne {name}_copy_concrete"));                 // ordinary typed slots use concrete value boxing
     if graph {
         emitter.instruction("mov x0, #0");                                      // native identity pinning does not require an eval context
@@ -136,7 +136,7 @@ fn x86_64(emitter: &mut Emitter, eval_bridge: bool, graph: bool) {
     emitter.instruction("mov rax, QWORD PTR [rsp + 48]");                       // recover the original native value tag
     emitter.instruction("mov rdi, QWORD PTR [rsp + 56]");                       // recover its low payload before boxing
     emitter.instruction("mov rsi, QWORD PTR [rsp + 64]");                       // preserve the high payload or binary string length
-    emitter.instruction("cmp rax, 7");                                          // recognize an existing Mixed cell before detaching resource ownership
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::MIXED); // recognize an existing Mixed cell before detaching resource ownership
     emitter.instruction(&format!("jne {name}_copy_concrete"));                  // typed non-Mixed slots use concrete value boxing
     if graph {
         emitter.instruction("mov rsi, rdi");                                    // pass the original Mixed cell to the identity pin callback

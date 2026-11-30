@@ -128,7 +128,7 @@ fn lower_cast_to_int(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Resul
                 abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int");
                 abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
                 let no_warning = ctx.next_label("string_offset_no_cast_warning");
-                predicates::emit_mixed_tag_eq(ctx, value, 2)?;
+                predicates::emit_mixed_tag_eq(ctx, value, elephc_memoir::ValueTag::FLOAT)?;
                 abi::emit_branch_if_int_result_zero(ctx.emitter, &no_warning);
                 super::floats::emit_string_offset_cast_warning(ctx);
                 ctx.emitter.label(&no_warning);
@@ -267,7 +267,7 @@ fn normalize_missing_string_cast(ctx: &mut FunctionContext<'_>) {
     let (ptr_reg, _) = abi::string_result_regs(ctx.emitter);
     let scratch = abi::secondary_scratch_reg(ctx.emitter);
     let keep = ctx.next_label("str_cast_keep");
-    abi::emit_load_int_immediate(ctx.emitter, scratch, crate::codegen::sentinels::NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, scratch);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cmp {}, {}", ptr_reg, scratch));  // is the cast source the missing-string marker?
@@ -412,11 +412,11 @@ fn emit_erased_object_string(
 fn emit_branch_if_unboxed_mixed_object(ctx: &mut FunctionContext<'_>, object_label: &str) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #6");                              // check whether the boxed Mixed value contains an object
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // check whether the boxed Mixed value contains an object
             ctx.emitter.instruction(&format!("b.eq {}", object_label));         // dispatch object string contexts through __toString
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 6");                              // check whether the boxed Mixed value contains an object
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                              // check whether the boxed Mixed value contains an object
             ctx.emitter.instruction(&format!("je {}", object_label));           // dispatch object string contexts through __toString
         }
     }

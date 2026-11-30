@@ -327,7 +327,7 @@ pub(in crate::codegen::lower_inst) fn lower_fixed_field_mixed_narrowing(
     emit_throw_int_arg_type_error(ctx, &prefix_label, prefix_len, "object given");
     for (tag, refused, label) in &arms {
         ctx.emitter.label(label);
-        if emit_accepted_fixed_field_payload(ctx, target, i64::from(tag.raw()), payload_reg) {
+        if emit_accepted_fixed_field_payload(ctx, target, *tag, payload_reg) {
             abi::emit_jump(ctx.emitter, &done);
         } else {
             emit_throw_int_arg_type_error(ctx, &prefix_label, prefix_len, refused);
@@ -342,20 +342,24 @@ pub(in crate::codegen::lower_inst) fn lower_fixed_field_mixed_narrowing(
 fn emit_accepted_fixed_field_payload(
     ctx: &mut FunctionContext<'_>,
     target: FixedFieldScalar,
-    tag: i64,
+    tag: elephc_memoir::ValueTag,
     payload_reg: &str,
 ) -> bool {
     let result_reg = abi::int_result_reg(ctx.emitter);
     match (target, tag) {
         // A float's payload is its IEEE-754 bit pattern.
-        (FixedFieldScalar::Float, 2) => emit_float_bits_to_float_result(ctx, payload_reg),
+        (FixedFieldScalar::Float, elephc_memoir::ValueTag::FLOAT) => {
+            emit_float_bits_to_float_result(ctx, payload_reg)
+        }
         // An int widens to the nearest double, as PHP converts an int stored to a float.
-        (FixedFieldScalar::Float, 0) => {
+        (FixedFieldScalar::Float, elephc_memoir::ValueTag::INT) => {
             emit_move_reg(ctx, result_reg, payload_reg);
             abi::emit_int_result_to_float_result(ctx.emitter);
         }
         // A bool's payload is already the 0 or 1 the field stores.
-        (FixedFieldScalar::Bool, 3) => emit_move_reg(ctx, result_reg, payload_reg),
+        (FixedFieldScalar::Bool, elephc_memoir::ValueTag::BOOL) => {
+            emit_move_reg(ctx, result_reg, payload_reg)
+        }
         _ => return false,
     }
     true

@@ -25,24 +25,10 @@
 //!   result is normalized to a null pointer so `readdir()` boxes end-of-directory
 //!   as `false` (a real entry name is never empty).
 
-use elephc_memoir::buffers::stream_tables;
+use elephc_memoir::buffers::stream_tables::{self, UserWrapperMethod};
 
 use super::MIN_WRAPPER_SCHEME_LEN;
-use crate::codegen_support::runtime::data::USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-
-/// Slot index of `dir_opendir`, which is also its bit position in the boxed-result mask.
-const VTABLE_DIR_OPENDIR_SLOT: usize = 19;
-/// Byte offset of `dir_opendir` in the per-class vtable (slot 19, 8 bytes each).
-const VTABLE_DIR_OPENDIR_OFFSET: usize = VTABLE_DIR_OPENDIR_SLOT * 8;
-/// Slot index of `dir_readdir`, which is also its bit position in the boxed-result mask.
-const DIR_READDIR_SLOT: usize = 20;
-/// Byte offset of `dir_readdir` in the per-class vtable (slot 20).
-const VTABLE_DIR_READDIR_OFFSET: usize = DIR_READDIR_SLOT * 8;
-/// Byte offset of `dir_closedir` in the per-class vtable (slot 21).
-const VTABLE_DIR_CLOSEDIR_OFFSET: usize = 21 * 8;
-/// Byte offset of `dir_rewinddir` in the per-class vtable (slot 22).
-const VTABLE_DIR_REWINDDIR_OFFSET: usize = 22 * 8;
 
 /// Emits `__rt_user_wrapper_opendir(path_ptr, path_len) -> fd | -1 | -2`.
 ///
@@ -130,8 +116,13 @@ pub fn emit_user_wrapper_opendir(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
     abi::emit_symbol_address(emitter, "x10", "_user_wrapper_vtable_ptrs");
     emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // per-class user-wrapper vtable
-    emitter.instruction(&format!("ldr x13, [x10, #{}]", USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET)); // boxed-result mask, read before x10 is reused
-    emitter.instruction(&format!("ldr x11, [x10, #{}]", VTABLE_DIR_OPENDIR_OFFSET)); // load the dir_opendir method pointer (slot 19)
+    stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "x13", "x10");
+    stream_tables::emit_load_user_wrapper_method(
+        emitter,
+        "x11",
+        "x10",
+        UserWrapperMethod::DirOpendir,
+    );
     emitter.instruction("cbz x11, __rt_uwod_fail");                             // class did not implement dir_opendir → false
 
     // -- call dir_opendir($this, path_ptr, path_len, options=0) → x0 = bool --
@@ -139,7 +130,7 @@ pub fn emit_user_wrapper_opendir(emitter: &mut Emitter) {
     emitter.instruction("ldr x1, [sp, #16]");                                   // path ptr → string-arg pair
     emitter.instruction("ldr x2, [sp, #24]");                                   // path len → string-arg pair
     emitter.instruction("mov x3, #0");                                          // options = 0
-    emitter.instruction(&format!("tbnz x13, #{}, __rt_uwod_boxed", VTABLE_DIR_OPENDIR_SLOT)); // an undeclared return type arrives boxed
+    emitter.instruction(&format!("tbnz x13, #{}, __rt_uwod_boxed", UserWrapperMethod::DirOpendir.slot())); // an undeclared return type arrives boxed
     emitter.instruction("blr x11");                                             // invoke dir_opendir on the wrapper object
     emitter.instruction("b __rt_uwod_called");                                  // the declared shape needs no conversion
     emitter.label("__rt_uwod_boxed");
@@ -248,8 +239,13 @@ fn emit_user_wrapper_opendir_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rax");
     abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class vtable pointer table
     emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-wrapper vtable
-    emitter.instruction(&format!("mov r8, QWORD PTR [r11 + {}]", USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET)); // boxed-result mask, read before r11 is reused
-    emitter.instruction(&format!("mov r11, QWORD PTR [r11 + {}]", VTABLE_DIR_OPENDIR_OFFSET)); // load the dir_opendir method pointer (slot 19)
+    stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "r8", "r11");
+    stream_tables::emit_load_user_wrapper_method(
+        emitter,
+        "r11",
+        "r11",
+        UserWrapperMethod::DirOpendir,
+    );
     emitter.instruction("test r11, r11");                                       // class did not implement dir_opendir?
     emitter.instruction("jz __rt_uwod_fail_x86");                               // missing dir_opendir → free obj, false
 
@@ -258,7 +254,7 @@ fn emit_user_wrapper_opendir_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // path ptr → string-arg pair
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // path len → string-arg pair
     emitter.instruction("xor rcx, rcx");                                        // options = 0
-    emitter.instruction(&format!("bt r8, {}", VTABLE_DIR_OPENDIR_SLOT));        // an undeclared return type arrives boxed
+    emitter.instruction(&format!("bt r8, {}", UserWrapperMethod::DirOpendir.slot())); // an undeclared return type arrives boxed
     emitter.instruction("jc __rt_uwod_boxed_x86");                              // the mask bit selects the boxed path
     emitter.instruction("call r11");                                            // invoke dir_opendir on the wrapper object
     emitter.instruction("jmp __rt_uwod_called_x86");                            // the declared shape needs no conversion
@@ -323,12 +319,17 @@ pub fn emit_user_wrapper_dir_readdir(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x10", "x0");
     abi::emit_symbol_address(emitter, "x11", "_user_wrapper_vtable_ptrs");
     emitter.instruction("ldr x11, [x11, x10, lsl #3]");                         // per-class user-wrapper vtable
-    emitter.instruction(&format!("ldr x12, [x11, #{}]", USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET)); // boxed-result mask, read before x11 is reused
-    emitter.instruction(&format!("ldr x11, [x11, #{}]", VTABLE_DIR_READDIR_OFFSET)); // load the dir_readdir method pointer (slot 20)
+    stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "x12", "x11");
+    stream_tables::emit_load_user_wrapper_method(
+        emitter,
+        "x11",
+        "x11",
+        UserWrapperMethod::DirReaddir,
+    );
     emitter.instruction("cbz x11, __rt_uwrd_empty");                            // class did not implement dir_readdir → end of directory
 
     // -- call dir_readdir($this); the result shape follows the method's return type --
-    emitter.instruction(&format!("tbnz x12, #{}, __rt_uwrd_boxed", DIR_READDIR_SLOT)); // a `string|false` return arrives boxed instead
+    emitter.instruction(&format!("tbnz x12, #{}, __rt_uwrd_boxed", UserWrapperMethod::DirReaddir.slot())); // a `string|false` return arrives boxed instead
     emitter.instruction("blr x11");                                             // invoke dir_readdir on the wrapper object
     emitter.instruction("cbz x2, __rt_uwrd_empty");                             // empty name (len 0) is the end-of-directory sentinel
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
@@ -380,13 +381,18 @@ fn emit_user_wrapper_dir_readdir_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rdi");
     abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class vtable pointer table
     emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-wrapper vtable
-    emitter.instruction(&format!("mov r8, QWORD PTR [r11 + {}]", USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET)); // boxed-result mask, read before r11 is reused
-    emitter.instruction(&format!("mov r11, QWORD PTR [r11 + {}]", VTABLE_DIR_READDIR_OFFSET)); // load the dir_readdir method pointer (slot 20)
+    stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "r8", "r11");
+    stream_tables::emit_load_user_wrapper_method(
+        emitter,
+        "r11",
+        "r11",
+        UserWrapperMethod::DirReaddir,
+    );
     emitter.instruction("test r11, r11");                                       // class did not implement dir_readdir?
     emitter.instruction("jz __rt_uwrd_empty_x86");                              // missing dir_readdir → end of directory
 
     // -- call dir_readdir($this); the result shape follows the method's return type --
-    emitter.instruction(&format!("bt r8, {}", DIR_READDIR_SLOT));               // does this class return a boxed `string|false`?
+    emitter.instruction(&format!("bt r8, {}", UserWrapperMethod::DirReaddir.slot())); // does this class return a boxed `string|false`?
     emitter.instruction("jc __rt_uwrd_boxed_x86");                              // convert the boxed result instead of reading the pair
     emitter.instruction("call r11");                                            // invoke dir_readdir on the wrapper object
     emitter.instruction("test rdx, rdx");                                       // empty name (len 0) is the end-of-directory sentinel
@@ -405,7 +411,7 @@ fn emit_user_wrapper_dir_readdir_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the boxed result the method handed us
     emitter.instruction("test rax, rax");                                       // a null box owns nothing to release
     emitter.instruction("jz __rt_uwrd_boxed_done_x86");                         // skip the release for a null box
-    emitter.instruction("mov QWORD PTR [rax], 0");                              // retag the box as an int: its payload now belongs to the pair above
+    elephc_memoir::emit_store_value_tag(emitter, "rax", 0, elephc_memoir::ValueTag::INT); // retag the box as an int: its payload now belongs to the pair above
     emitter.instruction("call __rt_mixed_free_deep");                           // release the box storage only, never the string being returned
     emitter.label("__rt_uwrd_boxed_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // restore the converted entry pointer
@@ -456,7 +462,12 @@ pub fn emit_user_wrapper_dir_closedir(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x10", "x0");
     abi::emit_symbol_address(emitter, "x11", "_user_wrapper_vtable_ptrs");
     emitter.instruction("ldr x11, [x11, x10, lsl #3]");                         // per-class user-wrapper vtable
-    emitter.instruction(&format!("ldr x11, [x11, #{}]", VTABLE_DIR_CLOSEDIR_OFFSET)); // load the dir_closedir method pointer (slot 21)
+    stream_tables::emit_load_user_wrapper_method(
+        emitter,
+        "x11",
+        "x11",
+        UserWrapperMethod::DirClosedir,
+    );
     emitter.instruction("cbz x11, __rt_uwcd_clear");                            // class did not implement dir_closedir → just clear
     emitter.instruction("blr x11");                                             // invoke dir_closedir on the wrapper object
 
@@ -494,7 +505,12 @@ fn emit_user_wrapper_dir_closedir_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rdi");
     abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class vtable pointer table
     emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-wrapper vtable
-    emitter.instruction(&format!("mov r11, QWORD PTR [r11 + {}]", VTABLE_DIR_CLOSEDIR_OFFSET)); // load the dir_closedir method pointer (slot 21)
+    stream_tables::emit_load_user_wrapper_method(
+        emitter,
+        "r11",
+        "r11",
+        UserWrapperMethod::DirClosedir,
+    );
     emitter.instruction("test r11, r11");                                       // class did not implement dir_closedir?
     emitter.instruction("jz __rt_uwcd_clear_x86");                              // missing dir_closedir → just clear
     emitter.instruction("call r11");                                            // invoke dir_closedir on the wrapper object
@@ -540,7 +556,12 @@ pub fn emit_user_wrapper_dir_rewinddir(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x10", "x0");
     abi::emit_symbol_address(emitter, "x11", "_user_wrapper_vtable_ptrs");
     emitter.instruction("ldr x11, [x11, x10, lsl #3]");                         // per-class user-wrapper vtable
-    emitter.instruction(&format!("ldr x11, [x11, #{}]", VTABLE_DIR_REWINDDIR_OFFSET)); // load the dir_rewinddir method pointer (slot 22)
+    stream_tables::emit_load_user_wrapper_method(
+        emitter,
+        "x11",
+        "x11",
+        UserWrapperMethod::DirRewinddir,
+    );
     emitter.instruction("cbz x11, __rt_uwrw_false");                            // class did not implement dir_rewinddir → false
 
     // -- call dir_rewinddir($this) → bool in x0 --
@@ -576,7 +597,12 @@ fn emit_user_wrapper_dir_rewinddir_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rdi");
     abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class vtable pointer table
     emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-wrapper vtable
-    emitter.instruction(&format!("mov r11, QWORD PTR [r11 + {}]", VTABLE_DIR_REWINDDIR_OFFSET)); // load the dir_rewinddir method pointer (slot 22)
+    stream_tables::emit_load_user_wrapper_method(
+        emitter,
+        "r11",
+        "r11",
+        UserWrapperMethod::DirRewinddir,
+    );
     emitter.instruction("test r11, r11");                                       // class did not implement dir_rewinddir?
     emitter.instruction("jz __rt_uwrw_false_x86");                              // missing dir_rewinddir → false
 
@@ -630,8 +656,13 @@ mod tests {
         ] {
             let asm = emit_for(platform, arch);
             assert!(
-                asm.contains(&format!("{}]", USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET))
-                    || asm.contains(&format!("+ {}]", USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET)),
+                asm.contains(&format!(
+                    "{}]",
+                    stream_tables::USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET
+                )) || asm.contains(&format!(
+                    "+ {}]",
+                    stream_tables::USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET
+                )),
                 "{arch:?}: the boxed-result mask must be read from the vtable:\n{asm}"
             );
             assert!(

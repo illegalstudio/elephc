@@ -103,7 +103,7 @@ fn emit_pcntl_rusage_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #16");                                    // establish the helper frame
     emitter.instruction("str x0, [sp]");                                        // preserve the stable usage-record pointer
     emitter.instruction("mov x0, #32");                                         // hash capacity
-    emitter.instruction("mov x1, #0");                                          // hash value type = Int
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::INT);                                          // hash value type = Int
     emitter.instruction("bl __rt_hash_new");                                    // allocate the PHP associative array
     emitter.instruction("str x0, [sp, #8]");                                    // preserve the current hash pointer
     for (symbol, length, offset) in RUSAGE_FIELDS {
@@ -113,7 +113,7 @@ fn emit_pcntl_rusage_array_aarch64(emitter: &mut Emitter) {
         emitter.instruction("ldr x9, [sp]");                                    // reload usage-record pointer
         emitter.instruction(&format!("ldr x3, [x9, #{}]", offset));             // C arg3 = integer value
         emitter.instruction("mov x4, #0");                                      // unused high value word
-        emitter.instruction("mov x5, #0");                                      // runtime value tag = Int
+        elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                      // runtime value tag = Int
         emitter.instruction("bl __rt_hash_set");                                // insert the field
         emitter.instruction("str x0, [sp, #8]");                                // retain a potentially reallocated hash
     }
@@ -134,7 +134,7 @@ fn emit_pcntl_rusage_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 16");                                         // reserve record and hash slots, keeping call alignment
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the stable usage-record pointer
     emitter.instruction("mov rdi, 32");                                         // hash capacity
-    emitter.instruction("mov rsi, 0");                                          // hash value type = Int
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::INT);                                          // hash value type = Int
     emitter.instruction("call __rt_hash_new");                                  // allocate the PHP associative array
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the current hash pointer
     for (symbol, length, offset) in RUSAGE_FIELDS {
@@ -144,7 +144,7 @@ fn emit_pcntl_rusage_array_x86_64(emitter: &mut Emitter) {
         emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                    // reload usage-record pointer
         emitter.instruction(&format!("mov rcx, QWORD PTR [rax + {}]", offset)); // C arg3 = integer value
         emitter.instruction("mov r8, 0");                                       // unused high value word
-        emitter.instruction("mov r9, 0");                                       // runtime value tag = Int
+        elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                       // runtime value tag = Int
         emitter.instruction("call __rt_hash_set");                              // insert the field
         emitter.instruction("mov QWORD PTR [rbp - 16], rax");                   // retain a potentially reallocated hash
     }
@@ -164,7 +164,7 @@ fn emit_pcntl_siginfo_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #16");                                    // establish the helper frame
     emitter.instruction("str x0, [sp]");                                        // preserve the stable siginfo pointer
     emitter.instruction("mov x0, #32");                                         // hash capacity
-    emitter.instruction("mov x1, #7");                                          // hash value type = boxed Mixed
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // hash value type = boxed Mixed
     emitter.instruction("bl __rt_hash_new");                                    // allocate the PHP associative array
     emitter.instruction("str x0, [sp, #8]");                                    // preserve the current hash pointer
     for (symbol, length, offset, bit) in SIGINFO_FIELDS {
@@ -181,9 +181,9 @@ fn emit_pcntl_siginfo_array_aarch64(emitter: &mut Emitter) {
         if matches!(*bit, 6 | 7 | 8) {
             emitter.instruction("scvtf d0, x3");                                // PHP exposes clock ticks and addresses as float
             emitter.instruction("fmov x3, d0");                                 // pass the double payload bits
-            emitter.instruction("mov x5, #2");                                  // runtime value tag = Float
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::FLOAT);                                  // runtime value tag = Float
         } else {
-            emitter.instruction("mov x5, #0");                                  // runtime value tag = Int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // runtime value tag = Int
         }
         emitter.instruction("bl __rt_hash_set");                                // insert the present field
         emitter.instruction("str x0, [sp, #8]");                                // retain a potentially reallocated hash
@@ -206,7 +206,7 @@ fn emit_pcntl_siginfo_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 16");                                         // reserve record and hash slots, keeping call alignment
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the stable siginfo pointer
     emitter.instruction("mov rdi, 32");                                         // hash capacity
-    emitter.instruction("mov rsi, 7");                                          // hash value type = boxed Mixed
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // hash value type = boxed Mixed
     emitter.instruction("call __rt_hash_new");                                  // allocate the PHP associative array
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the current hash pointer
     for (symbol, length, offset, bit) in SIGINFO_FIELDS {
@@ -222,9 +222,9 @@ fn emit_pcntl_siginfo_array_x86_64(emitter: &mut Emitter) {
         if matches!(*bit, 6 | 7 | 8) {
             emitter.instruction("cvtsi2sd xmm0, rcx");                          // PHP exposes clock ticks and addresses as float
             emitter.instruction("movq rcx, xmm0");                              // pass the double payload bits
-            emitter.instruction("mov r9, 2");                                   // runtime value tag = Float
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::FLOAT);                                   // runtime value tag = Float
         } else {
-            emitter.instruction("mov r9, 0");                                   // runtime value tag = Int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // runtime value tag = Int
         }
         emitter.instruction("call __rt_hash_set");                              // insert the present field
         emitter.instruction("mov QWORD PTR [rbp - 16], rax");                   // retain a potentially reallocated hash
@@ -247,7 +247,7 @@ fn emit_pcntl_invoke_descriptor_aarch64(emitter: &mut Emitter) {
     emitter.instruction("stp x0, x1, [sp, #0]");                                // preserve descriptor and signal number
     emitter.instruction("str x2, [sp, #16]");                                   // preserve the stable siginfo record pointer
     emitter.instruction("mov x2, #0");                                          // clear the unused high payload word
-    emitter.instruction("mov x0, #0");                                          // Mixed source tag = Int
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // Mixed source tag = Int
     emitter.instruction("bl __rt_mixed_from_value");                            // box the signal number
     emitter.instruction("str x0, [sp, #24]");                                   // preserve the boxed signal owner
     emitter.instruction("ldr x0, [sp, #16]");                                   // pass the stable siginfo record
@@ -255,7 +255,7 @@ fn emit_pcntl_invoke_descriptor_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #32]");                                   // preserve the raw siginfo array owner
     emitter.instruction("mov x1, x0");                                          // Mixed payload = siginfo array pointer
     emitter.instruction("mov x2, #0");                                          // clear the unused high payload word
-    emitter.instruction("mov x0, #5");                                          // Mixed source tag = associative array
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // Mixed source tag = associative array
     emitter.instruction("bl __rt_mixed_from_value");                            // box the siginfo array
     emitter.instruction("str x0, [sp, #40]");                                   // preserve the boxed siginfo owner
     emitter.instruction("ldr x0, [sp, #32]");                                   // reload the raw siginfo array owner
@@ -302,7 +302,7 @@ fn emit_pcntl_invoke_descriptor_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // preserve the stable siginfo record pointer
     emitter.instruction("mov rdi, rsi");                                        // Mixed payload = signal number
     emitter.instruction("xor esi, esi");                                        // clear the unused high payload word
-    emitter.instruction("xor eax, eax");                                        // Mixed source tag = Int
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
     emitter.instruction("call __rt_mixed_from_value");                          // box the signal number
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // preserve the boxed signal owner
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // pass the stable siginfo record
@@ -310,7 +310,7 @@ fn emit_pcntl_invoke_descriptor_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the raw siginfo array owner
     emitter.instruction("mov rdi, rax");                                        // Mixed payload = siginfo array pointer
     emitter.instruction("xor esi, esi");                                        // clear the unused high payload word
-    emitter.instruction("mov eax, 5");                                          // Mixed source tag = associative array
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // Mixed source tag = associative array
     emitter.instruction("call __rt_mixed_from_value");                          // box the siginfo array
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // preserve the boxed siginfo owner
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the raw siginfo array owner

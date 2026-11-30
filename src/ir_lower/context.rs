@@ -4179,7 +4179,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         &mut self,
         name: &str,
         suffix: &str,
-        type_code: u8,
+        type_code: elephc_memoir::PropertyReferenceType,
         span: Option<Span>,
     ) {
         let slot = self.declare_local(name, self.local_type(name));

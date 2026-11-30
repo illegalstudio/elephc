@@ -111,9 +111,9 @@ pub(crate) const RESULT_STRING: i64 = 1;
 /// `crates/elephc-curl/src/callbacks.rs`'s own `TAG_*` constants (which in turn mirror
 /// `__rt_mixed_from_value`'s tag numbering). These are the ONLY three the bridge's six
 /// trampolines ever produce.
-pub(crate) const CALL_TAG_INT: i64 = elephc_memoir::ValueTag::INT.raw() as i64;
-pub(crate) const CALL_TAG_STRING: i64 = elephc_memoir::ValueTag::STRING.raw() as i64;
-pub(crate) const CALL_TAG_NULL: i64 = elephc_memoir::ValueTag::NULL.raw() as i64;
+pub(crate) const CALL_TAG_INT: i64 = elephc_memoir::ValueTag::INT.abi_i64();
+pub(crate) const CALL_TAG_STRING: i64 = elephc_memoir::ValueTag::STRING.abi_i64();
+pub(crate) const CALL_TAG_NULL: i64 = elephc_memoir::ValueTag::NULL.abi_i64();
 
 /// One PHP argument in the `(tag, lo, hi)` triple shape the bridge's trampolines build.
 /// LAYOUT IS LOAD-BEARING and copied verbatim from `crates/elephc-curl/src/callbacks.rs`'s

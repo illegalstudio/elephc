@@ -199,7 +199,7 @@ fn lower_dynamic_mixed_array_keys(
         Arch::AArch64 => {
             abi::emit_push_reg(ctx.emitter, "x0");
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-            ctx.emitter.instruction("cmp x0, #3");                              // detect associative hash storage hidden behind PHP array<mixed>
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // detect associative hash storage hidden behind PHP array<mixed>
             ctx.emitter.instruction(&format!("b.eq {}", assoc_label));          // use insertion-order hash keys when the runtime payload is a hash
             abi::emit_pop_reg(ctx.emitter, "x0");
             lower_indexed_array_keys_aarch64(ctx, result_elem_ty)?;
@@ -211,7 +211,7 @@ fn lower_dynamic_mixed_array_keys(
         Arch::X86_64 => {
             abi::emit_push_reg(ctx.emitter, "rax");
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-            ctx.emitter.instruction("cmp rax, 3");                              // detect associative hash storage hidden behind PHP array<mixed>
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // detect associative hash storage hidden behind PHP array<mixed>
             ctx.emitter.instruction(&format!("je {}", assoc_label));            // use insertion-order hash keys when the runtime payload is a hash
             abi::emit_pop_reg(ctx.emitter, "rax");
             lower_indexed_array_keys_x86_64(ctx, result_elem_ty)?;
@@ -330,7 +330,7 @@ fn emit_indexed_key_payload_aarch64(ctx: &mut FunctionContext<'_>, result_elem_t
         PhpType::Mixed => {
             ctx.emitter.instruction("mov x1, x12");                             // use the loop counter as the integer mixed-key payload
             ctx.emitter.instruction("mov x2, xzr");                             // integer mixed payloads do not use a high word
-            ctx.emitter.instruction("mov x0, #0");                              // runtime tag 0 = integer mixed key
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                              // runtime tag 0 = integer mixed key
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             emit_append_word_key_aarch64(ctx, "x0");
         }
@@ -354,7 +354,7 @@ fn emit_indexed_key_payload_x86_64(ctx: &mut FunctionContext<'_>, result_elem_ty
         PhpType::Mixed => {
             ctx.emitter.instruction("mov rdi, r10");                            // use the loop counter as the integer mixed-key payload
             ctx.emitter.instruction("xor esi, esi");                            // integer mixed payloads do not use a high word
-            ctx.emitter.instruction("xor eax, eax");                            // runtime tag 0 = integer mixed key
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             emit_append_word_key_x86_64(ctx, "rax");
         }
@@ -507,7 +507,7 @@ fn emit_assoc_key_append_x86_64(
 fn emit_assoc_mixed_key_append_aarch64(ctx: &mut FunctionContext<'_>, key_ty: &PhpType) -> Result<()> {
     match key_ty {
         PhpType::Int | PhpType::Bool | PhpType::Callable => {
-            ctx.emitter.instruction("mov x0, #0");                              // runtime tag 0 = integer mixed key
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                              // runtime tag 0 = integer mixed key
             ctx.emitter.instruction("mov x2, xzr");                             // integer mixed payloads do not use a high word
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             emit_append_word_key_aarch64(ctx, "x0");
@@ -525,7 +525,7 @@ fn emit_assoc_mixed_key_append_aarch64(ctx: &mut FunctionContext<'_>, key_ty: &P
             let key_boxed = ctx.next_label("akeys_assoc_key_boxed");
             ctx.emitter.instruction("cmn x2, #1");                              // check whether this normalized hash key is an integer
             ctx.emitter.instruction(&format!("b.ne {}", key_string));           // branch to string-key boxing when key_hi is not the integer sentinel
-            ctx.emitter.instruction("mov x0, #0");                              // runtime tag 0 = integer mixed key
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                              // runtime tag 0 = integer mixed key
             ctx.emitter.instruction("mov x2, xzr");                             // integer mixed payloads do not use a high word
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("b {}", key_boxed));               // skip string-key boxing after producing an integer mixed key
@@ -550,7 +550,7 @@ fn emit_assoc_mixed_key_append_x86_64(ctx: &mut FunctionContext<'_>, key_ty: &Ph
     match key_ty {
         PhpType::Int | PhpType::Bool | PhpType::Callable => {
             ctx.emitter.instruction("xor esi, esi");                            // integer mixed payloads do not use a high word
-            ctx.emitter.instruction("mov eax, 0");                              // runtime tag 0 = integer mixed key
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);                              // runtime tag 0 = integer mixed key
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             emit_append_word_key_x86_64(ctx, "rax");
         }
@@ -562,7 +562,7 @@ fn emit_assoc_mixed_key_append_x86_64(ctx: &mut FunctionContext<'_>, key_ty: &Ph
             ctx.emitter.instruction("cmp rdx, -1");                             // check whether this normalized hash key is an integer
             ctx.emitter.instruction(&format!("jne {}", key_string));            // branch to string-key boxing when key_hi is not the integer sentinel
             ctx.emitter.instruction("xor esi, esi");                            // integer mixed payloads do not use a high word
-            ctx.emitter.instruction("mov eax, 0");                              // runtime tag 0 = integer mixed key
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);                              // runtime tag 0 = integer mixed key
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("jmp {}", key_boxed));             // skip string-key boxing after producing an integer mixed key
             ctx.emitter.label(&key_string);

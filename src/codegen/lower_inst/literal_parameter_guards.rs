@@ -41,20 +41,20 @@ pub(in crate::codegen) fn emit_boxed_literal_parameter_guard(
     if null_only {
         branch_tag(emitter, tag_reg, null_tag, &accepted);
     }
-    branch_tag(emitter, tag_reg, i64::from(super::objects::BOOL_TAG), &boolean);
+    branch_tag(emitter, tag_reg, elephc_memoir::ValueTag::BOOL, &boolean);
     let refusals = super::objects::RUNTIME_TAGS.iter()
-        .filter(|(tag, _)| *tag != super::objects::BOOL_TAG
-            && (!null_only || i64::from(*tag) != null_tag))
+        .filter(|(tag, _)| *tag != elephc_memoir::ValueTag::BOOL
+            && (!null_only || *tag != null_tag))
         .map(|(tag, name)| (*tag, *name, format!("{label_prefix}_tag_{tag}")))
         .collect::<Vec<_>>();
     for (tag, _, label) in &refusals {
-        branch_tag(emitter, tag_reg, i64::from(*tag), label);
+        branch_tag(emitter, tag_reg, *tag, label);
     }
     refuse_static(emitter, data, descriptor_offset, &prefix, "mixed");
 
     for (tag, name, label) in refusals {
         emitter.label(&label);
-        if tag == super::objects::OBJECT_TAG {
+        if tag == elephc_memoir::ValueTag::OBJECT {
             let fallback = data.add_string(b"object");
             super::runtime_class_messages::emit_class_name_lookup(
                 emitter, payload, &fallback,
@@ -85,15 +85,14 @@ pub(in crate::codegen) fn emit_boxed_literal_parameter_guard(
 }
 
 /// Branches on a runtime Mixed tag without assuming the target's result register.
-fn branch_tag(emitter: &mut Emitter, register: &str, tag: i64, label: &str) {
+fn branch_tag(emitter: &mut Emitter, register: &str, tag: elephc_memoir::ValueTag, label: &str) {
     // -- compare the unboxed tag with this literal guard arm --
+    elephc_memoir::emit_compare_value_tag(emitter, register, tag);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {register}, #{tag}"));            // compare the source tag
             emitter.instruction(&format!("b.eq {label}"));                      // select the matching value category
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {register}, {tag}"));             // compare the source tag
             emitter.instruction(&format!("je {label}"));                        // select the matching value category
         }
     }

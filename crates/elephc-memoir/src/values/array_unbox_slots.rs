@@ -41,7 +41,7 @@ pub fn emit_array_unbox_slots(emitter: &mut impl Emitter) {
     emitter.instruction("ldr x0, [x0]");                                        // load the source element count
     emitter.instruction("str x0, [sp, #16]");                                   // remember the element count for the loop bound
     emitter.instruction("ldr x9, [sp, #8]");                                    // reload the expected element tag
-    emitter.instruction("cmp x9, #1");                                          // do the elements become strings?
+    crate::emit_compare_array_value_type(emitter, "x9", crate::ValueTag::STRING); // do the elements become strings?
     emitter.instruction("mov x1, #8");                                          // scalar and heap payload slots are one machine word wide
     emitter.instruction("mov x10, #16");                                        // string slots hold a (pointer, length) pair
     emitter.instruction("csel x1, x10, x1, eq");                                // pick the slot width for the expected tag
@@ -70,14 +70,14 @@ pub fn emit_array_unbox_slots(emitter: &mut impl Emitter) {
     emitter.instruction("ldr x9, [sp, #8]");                                    // reload the expected element tag
     emitter.instruction("cmp x0, x9");                                          // does the element have the expected kind?
     emitter.instruction("b.ne __rt_array_unbox_slots_mismatch");                // no: report the mismatch to the caller
-    emitter.instruction("cmp x0, #1");                                          // is the element a string?
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::STRING);    // is the element a string?
     emitter.instruction("b.eq __rt_array_unbox_slots_string");                  // strings take the owned-copy path
     emitter.instruction("str x1, [sp, #40]");                                   // remember the payload across the retain
-    emitter.instruction("cmp x0, #4");                                          // tags below 4 are unmanaged scalars
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::INDEXED_ARRAY); // tags below indexed arrays are unmanaged scalars
     emitter.instruction("b.lt __rt_array_unbox_slots_store");                   // scalars need no retain
-    emitter.instruction("cmp x0, #6");                                          // tags 4..6 are arrays, hashes, and objects
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::OBJECT);     // indexed arrays through objects own containers
     emitter.instruction("b.le __rt_array_unbox_slots_retain");                  // retain the heap payload
-    emitter.instruction("cmp x0, #10");                                         // tag 10 is a callable descriptor
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::CALLABLE);   // callable descriptors own managed captures
     emitter.instruction("b.ne __rt_array_unbox_slots_store");                   // any other tag is not retained here
     emitter.label("__rt_array_unbox_slots_retain");
     emitter.instruction("mov x0, x1");                                          // pass the heap payload to the retain helper
@@ -134,7 +134,7 @@ fn emit_array_unbox_slots_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // remember the element count for the loop bound
     emitter.instruction("mov rsi, 8");                                          // scalar and heap payload slots are one machine word wide
     emitter.instruction("mov r10, 16");                                         // string slots hold a (pointer, length) pair
-    emitter.instruction("cmp QWORD PTR [rbp - 16], 1");                         // do the elements become strings?
+    crate::emit_compare_array_value_type(emitter, "QWORD PTR [rbp - 16]", crate::ValueTag::STRING); // do the elements become strings?
     emitter.instruction("cmove rsi, r10");                                      // pick the slot width for the expected tag
     emitter.instruction("call __rt_array_new");                                 // allocate the destination with capacity = count
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // remember the destination array
@@ -157,14 +157,14 @@ fn emit_array_unbox_slots_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("call __rt_mixed_unbox");                               // rax = element tag, rdi = payload word
     emitter.instruction("cmp rax, QWORD PTR [rbp - 16]");                       // does the element have the expected kind?
     emitter.instruction("jne __rt_array_unbox_slots_mismatch");                 // no: report the mismatch to the caller
-    emitter.instruction("cmp rax, 1");                                          // is the element a string?
+    crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::STRING);   // is the element a string?
     emitter.instruction("je __rt_array_unbox_slots_string");                    // strings take the owned-copy path
     emitter.instruction("mov QWORD PTR [rbp - 48], rdi");                       // remember the payload across the retain
-    emitter.instruction("cmp rax, 4");                                          // tags below 4 are unmanaged scalars
+    crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::INDEXED_ARRAY); // tags below indexed arrays are unmanaged scalars
     emitter.instruction("jl __rt_array_unbox_slots_store");                     // scalars need no retain
-    emitter.instruction("cmp rax, 6");                                          // tags 4..6 are arrays, hashes, and objects
+    crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::OBJECT);    // indexed arrays through objects own containers
     emitter.instruction("jle __rt_array_unbox_slots_retain");                   // retain the heap payload
-    emitter.instruction("cmp rax, 10");                                         // tag 10 is a callable descriptor
+    crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::CALLABLE);  // callable descriptors own managed captures
     emitter.instruction("jne __rt_array_unbox_slots_store");                    // any other tag is not retained here
     emitter.label("__rt_array_unbox_slots_retain");
     emitter.instruction("mov rax, rdi");                                        // pass the heap payload to the retain helper

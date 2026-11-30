@@ -10,7 +10,6 @@
 //! - Every successful allocation marks its exact payload base in `_heap_live_bases`, allowing
 //!   runtime consumers to validate candidate bases without scanning unrelated blocks.
 
-use crate::layout::x86_64_heap_kind_word;
 use super::heap_consolidate::{HEAP_BIN_MAX, HEAP_BIN_TABLE_BYTES, HEAP_CONSOLIDATE_REBIN};
 use crate::Emitter;
 use crate::Arch;
@@ -855,16 +854,7 @@ pub(crate) fn emit_fresh_with_kind(emitter: &mut (impl crate::AssemblyEmitter + 
 pub(crate) fn emit_stamp_result_kind(
     emitter: &mut (impl crate::AssemblyEmitter + crate::TargetAbi), kind: crate::HeapKind, x86_scratch: &str,
 ) {
-    let kind = kind.raw();
-    match emitter.arch() {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("mov x9, #{kind}"));                   // encode the fresh block's managed kind
-            emitter.instruction("str x9, [x0, #-8]");                           // stamp the allocator header
-        }
-        Arch::X86_64 => {
-            let word = x86_64_heap_kind_word(kind);
-            emitter.instruction(&format!("mov {x86_scratch}, 0x{word:x}"));     // encode the kind with the x86_64 heap magic
-            emitter.instruction(&format!("mov QWORD PTR [rax - 8], {x86_scratch}")); // stamp the allocator header
-        }
-    }
+    let payload = if emitter.arch() == Arch::AArch64 { "x0" } else { "rax" };
+    let scratch = if emitter.arch() == Arch::AArch64 { "x9" } else { x86_scratch };
+    crate::heap_kind::emit_store_kind(emitter, payload, kind, scratch);
 }

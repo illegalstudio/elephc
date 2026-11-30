@@ -744,9 +744,6 @@ fn emit_throw_enum_from_type_error_x86_64(
 
 /// Materializes the runtime null sentinel into the integer result register.
 fn emit_null_into_result(ctx: &mut FunctionContext<'_>) {
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        0x7fff_ffff_ffff_fffe_u64 as i64,
-    );
+    let result = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
 }

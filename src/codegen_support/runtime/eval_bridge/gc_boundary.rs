@@ -65,13 +65,13 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x1, [sp, #{throwable}]"));                // inspect the raw Throwable transferred by the catch path
     emitter.instruction("cbz x1, __elephc_eval_gc_return");                     // normal collection needs no boxing or ownership adjustment
     // -- transfer the raw exception owner into the caller's owned Mixed output --
-    emitter.instruction("mov x0, #6");                                          // runtime value tag six boxes an object payload
-    emitter.instruction("mov x2, xzr");                                         // objects have no second payload word
-    emitter.instruction("bl __rt_mixed_from_value");                            // create the output box and acquire its independent object owner
+    elephc_memoir::values::owned_payload::emit_owned_pointer_from_slot(
+        emitter,
+        elephc_memoir::ValueTag::OBJECT,
+        &format!("[sp, #{throwable}]"),
+    );                                                                           // transfer the caught Throwable directly into a fresh Mixed cell
     emitter.instruction(&format!("ldr x10, [sp, #{output}]"));                  // recover the Rust-owned output address after allocation
     emitter.instruction("str x0, [x10]");                                       // transfer the owned box to the C caller
-    emitter.instruction(&format!("ldr x0, [sp, #{throwable}]"));                // recover the raw owner taken from native exception state
-    emitter.instruction("bl __rt_decref_any");                                  // balance that raw owner while the output box keeps the object alive
     emitter.label("__elephc_eval_gc_return");
     emitter.instruction(&format!("ldr x0, [sp, #{count}]"));                    // return the count independently of the Throwable output
     emitter.instruction(&format!("ldp x29, x30, [sp, #{link}]"));               // restore the Rust caller's native frame linkage
@@ -116,13 +116,13 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rdi, rdi");                                       // does the caller need an owned Throwable box?
     emitter.instruction("jz __elephc_eval_gc_return");                          // successful collection needs no box or additional owner
     // -- transfer the raw exception owner into the caller's owned Mixed output --
-    emitter.instruction("mov eax, 6");                                          // runtime value tag six describes an object payload
-    emitter.instruction("xor esi, esi");                                        // the object payload has no high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the object and retain it independently of the raw exception
+    elephc_memoir::values::owned_payload::emit_owned_pointer_from_slot(
+        emitter,
+        elephc_memoir::ValueTag::OBJECT,
+        "QWORD PTR [rbp - 32]",
+    );                                                                           // transfer the caught Throwable directly into a fresh Mixed cell
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // recover the Rust-owned output address after allocation
     emitter.instruction("mov QWORD PTR [r10], rax");                            // transfer the owned box to the C caller
-    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // recover the raw owner removed from native exception state
-    emitter.instruction("call __rt_decref_any");                                // release that owner while the output box roots its object
     emitter.label("__elephc_eval_gc_return");
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the independent collection count
     emitter.instruction("leave");                                               // release boundary storage and restore the caller frame
@@ -134,7 +134,7 @@ mod tests {
     use super::*;
     use crate::codegen_support::platform::Target;
 
-    /// Every supported ABI catches collection throws and balances raw-to-boxed ownership.
+    /// Every supported ABI catches collection throws and transfers its raw owner into Memoir.
     #[test]
     fn gc_boundary_contains_native_throws_on_all_targets() {
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
@@ -147,9 +147,10 @@ mod tests {
             let setjmp = asm.find(&target.extern_symbol("_setjmp")).unwrap();
             let collect = asm.find("__rt_gc_collect_cycles_explicit").unwrap();
             let catch = asm.find("__elephc_eval_gc_caught:").unwrap();
-            let boxed = asm.find("__rt_mixed_from_value").unwrap();
-            let released = asm.find("__rt_decref_any").unwrap();
-            assert!(setjmp < collect && collect < catch && catch < boxed && boxed < released, "{name}: {asm}");
+            let boxed = asm.find("__rt_heap_alloc").unwrap();
+            assert!(setjmp < collect && collect < catch && catch < boxed, "{name}: {asm}");
+            assert!(!asm.contains("__rt_mixed_from_value"), "{name}: {asm}");
+            assert!(!asm.contains("__rt_decref_any"), "{name}: {asm}");
             assert!(asm.contains("_exc_call_frame_top") && asm.contains("_rt_diag_suppression"), "{name}");
             assert!(asm.matches("_exc_handler_top").count() >= 3, "{name}");
             assert!(asm.matches("_exc_value").count() >= 4, "{name}");

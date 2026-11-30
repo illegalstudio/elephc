@@ -25,7 +25,7 @@ use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::sentinels::{
-    emit_branch_if_null_container, emit_resolve_tagged_scalar_property_tag, NULL_SENTINEL,
+    emit_branch_if_null_container, emit_resolve_tagged_scalar_property_tag,
     SERPROP_MIXED_REFERENCE_PROPERTY_FLAG, CANONICAL_SCALAR_PROPERTY_FLAG,
 };
 
@@ -249,7 +249,7 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x16");                                         // prepare the projection argument or result with `mov x0, x16`
     emit_resolve_tagged_scalar_property_tag(emitter, "x0", "x2");
     // -- a Mixed slot that holds no cell (implicit or explicit null) projects canonical null --
-    emitter.instruction("cmp x0, #7");                                          // does the slot hold a boxed Mixed cell pointer?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED);                                          // does the slot hold a boxed Mixed cell pointer?
     emitter.instruction("b.ne __rt_object_to_hash_box");                        // other tags box their payload directly
     emitter.instruction("ldr x9, [sp, #80]");                                   // recover the declared row's canonical-reference capability
     emitter.instruction(&format!("tst x9, #{CANONICAL_SCALAR_PROPERTY_FLAG}")); // a scalar reaches Mixed dispatch only after canonical shape resolution
@@ -271,7 +271,7 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.instruction("sub x12, x12, #8");                                    // exclude the class identifier word
     emitter.instruction("lsr x12, x12, #4");                                    // convert the byte offset to a property index
     emitter.instruction("ldrb w9, [x9, x12]");                                  // distinguish an owned native cell from inline or borrowed storage
-    emitter.instruction("cmp w9, #11");                                         // only owned kind-eight cells have a managed cell header
+    elephc_memoir::emit_compare_value_tag(emitter, "w9", elephc_memoir::ValueTag::REFERENCE_CELL); // only owned reference cells have a managed cell header
     emitter.instruction("b.ne __rt_object_to_hash_wrapper_owners");             // inspect only the wrapper for other storage shapes
     elephc_memoir::heap_refcount::emit_load_logical_reference_owners(
         emitter, "x17", ("x9", "w9"), ("x10", "w10"), ("x10", "x11"), "__rt_object_to_hash_cell",
@@ -285,7 +285,7 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_object_to_hash_wrapper_owners");
     emit_branch_if_null_container(emitter, "x1", "x9", "__rt_object_to_hash_null_slot");
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x1");
-    emitter.instruction("cmp x9, #7");                                          // persistent references carry the nested Mixed tag
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::MIXED);                                          // persistent references carry the nested Mixed tag
     emitter.instruction("b.ne __rt_object_to_hash_copy_value");                 // ordinary values get independent zval storage
     elephc_memoir::layout::emit_load_mixed_high(emitter, "x9", "x1");
     emitter.instruction("cmp x9, #1");                                          // only a persistent PHP reference preserves its binding
@@ -304,8 +304,8 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_clone");                                 // preserve value copy-on-write without sharing mutable zval identity
     emitter.instruction("b __rt_object_to_hash_value_ready");                   // transfer the copied value to the result hash
     emitter.label("__rt_object_to_hash_null_slot");
-    emitter.instruction("mov x0, #8");                                          // runtime tag 8 = canonical PHP null
-    abi::emit_load_int_immediate(emitter, "x1", NULL_SENTINEL);                 // null payload uses the shared in-band sentinel
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = canonical PHP null
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x1"); // null payload uses the shared in-band sentinel
     emitter.instruction("mov x2, #0");                                          // null carries no high payload word
     emitter.label("__rt_object_to_hash_box");
     emitter.instruction("bl __rt_mixed_from_value");                            // call `__rt_mixed_from_value` with the prepared projection arguments
@@ -556,7 +556,7 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r15");                                        // prepare the projection argument or result with `mov rax, r15`
     emit_resolve_tagged_scalar_property_tag(emitter, "rax", "rsi");
     // -- a Mixed slot that holds no cell (implicit or explicit null) projects canonical null --
-    emitter.instruction("cmp rax, 7");                                          // does the slot hold a boxed Mixed cell pointer?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::MIXED);                                          // does the slot hold a boxed Mixed cell pointer?
     emitter.instruction("jne __rt_object_to_hash_box_x");                       // other tags box their payload directly
     emitter.instruction(&format!("test QWORD PTR [rbp - 88], {CANONICAL_SCALAR_PROPERTY_FLAG}"));// a scalar reaches Mixed dispatch only after canonical shape resolution
     emitter.instruction("jz __rt_object_to_hash_mixed_capability_x");           // ordinary Mixed slots retain their original promotion gate
@@ -576,7 +576,8 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r11, QWORD PTR [rbp - 80]");                       // recover this physical property's byte offset
     emitter.instruction("sub r11, 8");                                          // exclude the class identifier word
     emitter.instruction("shr r11, 4");                                          // convert the byte offset to a property index
-    emitter.instruction("cmp BYTE PTR [r9 + r11], 11");                         // only owned kind-eight cells have a managed cell header
+    emitter.instruction("movzx r9d, BYTE PTR [r9 + r11]");                     // load the physical property ownership tag
+    elephc_memoir::emit_compare_value_tag(emitter, "r9d", elephc_memoir::ValueTag::REFERENCE_CELL); // only owned reference cells have a managed cell header
     emitter.instruction("jne __rt_object_to_hash_wrapper_owners_x");            // inspect only the wrapper for other storage shapes
     elephc_memoir::heap_refcount::emit_load_logical_reference_owners(
         emitter, "r10", ("r9", "r9d"), ("r11", "r11d"), ("r11", "rcx"), "__rt_object_to_hash_cell_x",
@@ -590,7 +591,7 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_object_to_hash_wrapper_owners_x");
     emit_branch_if_null_container(emitter, "rdi", "r11", "__rt_object_to_hash_null_slot_x");
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "rdi");
-    emitter.instruction("cmp r11, 7");                                          // persistent references carry the nested Mixed tag
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::MIXED);                                          // persistent references carry the nested Mixed tag
     emitter.instruction("jne __rt_object_to_hash_copy_value_x");                // ordinary values get independent zval storage
     elephc_memoir::layout::emit_load_mixed_high(emitter, "r11", "rdi");
     emitter.instruction("cmp r11, 1");                                          // inspect the reference identity marker
@@ -609,8 +610,8 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_clone");                               // preserve value copy-on-write without sharing mutable zval identity
     emitter.instruction("jmp __rt_object_to_hash_value_ready_x");               // transfer the copied value to the result hash
     emitter.label("__rt_object_to_hash_null_slot_x");
-    emitter.instruction("mov eax, 8");                                          // runtime tag 8 = canonical PHP null
-    abi::emit_load_int_immediate(emitter, "rdi", NULL_SENTINEL);                // null payload uses the shared in-band sentinel
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = canonical PHP null
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "rdi"); // null payload uses the shared in-band sentinel
     emitter.instruction("xor esi, esi");                                        // null carries no high payload word
     emitter.label("__rt_object_to_hash_box_x");
     emitter.instruction("call __rt_mixed_from_value");                          // call `__rt_mixed_from_value` with the prepared projection arguments

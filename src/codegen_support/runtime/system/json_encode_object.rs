@@ -143,7 +143,7 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     // -- expose persistent enum properties once on a serializer self return --
     emitter.instruction("cbz x0, __rt_json_obj_jsonserialize_mixed");           // null returns retain the ordinary mixed encoder
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
-    emitter.instruction("cmp x9, #6");                                          // only object results can be the receiver
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT); // only object results can be the receiver
     emitter.instruction("b.ne __rt_json_obj_jsonserialize_mixed");              // other values retain recursive encoding
     elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emitter.instruction("ldr x10, [sp, #0]");                                   // load the original receiver identity
@@ -307,7 +307,7 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
         emitter, "x9", "x17", "x14", "__rt_json_obj_scalar",
     );
     emitter.label("__rt_json_obj_direct_payload");
-    emitter.instruction("and x17, x17, #255");                                  // leave the concrete PHP tag for value encoding
+    elephc_memoir::values::property_descriptor::emit_extract_value_tag(emitter, "x17", "x17");
     emitter.instruction("str x17, [sp, #56]");                                  // preserve the resolved tag across nested encoding
     // x14, not x18: Apple AArch64 reserves x18 for the OS, which is free to overwrite it at
     // any point — the load and the store below are two instructions apart, and that is enough.
@@ -322,21 +322,21 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     // result in x1=ptr, x2=len so the shared copy code can append it.
     emitter.instruction("ldr x17, [sp, #56]");                                  // reload the saved property type tag
     emit_resolve_tagged_scalar_property_tag(emitter, "x17", "x15");
-    emitter.instruction("cmp x17, #0");                                         // tag 0 = integer
+    elephc_memoir::emit_compare_value_tag(emitter, "x17", elephc_memoir::ValueTag::INT);                                         // tag 0 = integer
     emitter.instruction("b.eq __rt_json_obj_val_int");                          // branch on the current JSON object encoder condition
-    emitter.instruction("cmp x17, #1");                                         // tag 1 = string
+    elephc_memoir::emit_compare_value_tag(emitter, "x17", elephc_memoir::ValueTag::STRING);                                         // tag 1 = string
     emitter.instruction("b.eq __rt_json_obj_val_str");                          // branch on the current JSON object encoder condition
-    emitter.instruction("cmp x17, #2");                                         // tag 2 = float
+    elephc_memoir::emit_compare_value_tag(emitter, "x17", elephc_memoir::ValueTag::FLOAT);                                         // tag 2 = float
     emitter.instruction("b.eq __rt_json_obj_val_float");                        // branch on the current JSON object encoder condition
-    emitter.instruction("cmp x17, #3");                                         // tag 3 = bool
+    elephc_memoir::emit_compare_value_tag(emitter, "x17", elephc_memoir::ValueTag::BOOL);                                         // tag 3 = bool
     emitter.instruction("b.eq __rt_json_obj_val_bool");                         // branch on the current JSON object encoder condition
-    emitter.instruction("cmp x17, #4");                                         // tag 4 = indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "x17", elephc_memoir::ValueTag::INDEXED_ARRAY);                                         // tag 4 = indexed array
     emitter.instruction("b.eq __rt_json_obj_val_array");                        // branch on the current JSON object encoder condition
-    emitter.instruction("cmp x17, #5");                                         // tag 5 = associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "x17", elephc_memoir::ValueTag::ASSOC_ARRAY);                                         // tag 5 = associative array
     emitter.instruction("b.eq __rt_json_obj_val_assoc");                        // branch on the current JSON object encoder condition
-    emitter.instruction("cmp x17, #6");                                         // tag 6 = nested object
+    elephc_memoir::emit_compare_value_tag(emitter, "x17", elephc_memoir::ValueTag::OBJECT);                                         // tag 6 = nested object
     emitter.instruction("b.eq __rt_json_obj_val_object");                       // branch on the current JSON object encoder condition
-    emitter.instruction("cmp x17, #7");                                         // tag 7 = boxed mixed
+    elephc_memoir::emit_compare_value_tag(emitter, "x17", elephc_memoir::ValueTag::MIXED);                                         // tag 7 = boxed mixed
     emitter.instruction("b.eq __rt_json_obj_val_mixed");                        // branch on the current JSON object encoder condition
     emitter.instruction("b __rt_json_obj_val_null");                            // every other tag (null, resource, ...) falls back to JSON null
 
@@ -545,7 +545,7 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // null returns retain the ordinary mixed encoder
     emitter.instruction("je __rt_json_obj_jsonserialize_mixed_x");              // skip object inspection for a null result
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rax");
-    emitter.instruction("cmp r10, 6");                                          // only object results can be the receiver
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::OBJECT); // only object results can be the receiver
     emitter.instruction("jne __rt_json_obj_jsonserialize_mixed_x");             // other values retain recursive encoding
     elephc_memoir::layout::emit_load_mixed_low(emitter, "rcx", "rax");
     emitter.instruction("cmp rcx, QWORD PTR [rbp - 8]");                        // compare against the original receiver identity
@@ -692,7 +692,7 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
         emitter, "rax", "r9", "rcx", "__rt_json_obj_scalar_x",
     );
     emitter.label("__rt_json_obj_direct_payload_x");
-    emitter.instruction("and r9, 255");                                         // leave the concrete PHP tag for value encoding
+    elephc_memoir::values::property_descriptor::emit_extract_value_tag(emitter, "r9", "r9");
     emitter.instruction("mov QWORD PTR [rbp - 64], r9");                        // preserve the resolved tag across nested encoding
     emitter.instruction("mov rdx, QWORD PTR [rax]");                            // load the property low payload word
     emitter.instruction("mov rsi, QWORD PTR [rax + 8]");                        // load the property high payload word
@@ -702,21 +702,21 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     // Dispatch on the property type tag.
     emitter.instruction("mov r9, QWORD PTR [rbp - 64]");                        // reload the saved property type tag
     emit_resolve_tagged_scalar_property_tag(emitter, "r9", "rsi");
-    emitter.instruction("cmp r9, 0");                                           // tag 0 = integer
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                           // tag 0 = integer
     emitter.instruction("je __rt_json_obj_val_int_x");                          // branch on the current JSON object encoder condition
-    emitter.instruction("cmp r9, 1");                                           // tag 1 = string
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // tag 1 = string
     emitter.instruction("je __rt_json_obj_val_str_x");                          // branch on the current JSON object encoder condition
-    emitter.instruction("cmp r9, 2");                                           // tag 2 = float
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::FLOAT);                                           // tag 2 = float
     emitter.instruction("je __rt_json_obj_val_float_x");                        // branch on the current JSON object encoder condition
-    emitter.instruction("cmp r9, 3");                                           // tag 3 = bool
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::BOOL);                                           // tag 3 = bool
     emitter.instruction("je __rt_json_obj_val_bool_x");                         // branch on the current JSON object encoder condition
-    emitter.instruction("cmp r9, 4");                                           // tag 4 = indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                           // tag 4 = indexed array
     emitter.instruction("je __rt_json_obj_val_array_x");                        // branch on the current JSON object encoder condition
-    emitter.instruction("cmp r9, 5");                                           // tag 5 = associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                           // tag 5 = associative array
     emitter.instruction("je __rt_json_obj_val_assoc_x");                        // branch on the current JSON object encoder condition
-    emitter.instruction("cmp r9, 6");                                           // tag 6 = nested object
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::OBJECT);                                           // tag 6 = nested object
     emitter.instruction("je __rt_json_obj_val_object_x");                       // branch on the current JSON object encoder condition
-    emitter.instruction("cmp r9, 7");                                           // tag 7 = boxed mixed
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // tag 7 = boxed mixed
     emitter.instruction("je __rt_json_obj_val_mixed_x");                        // branch on the current JSON object encoder condition
     emitter.instruction("jmp __rt_json_obj_val_null_x");                        // every other tag falls back to JSON null
 

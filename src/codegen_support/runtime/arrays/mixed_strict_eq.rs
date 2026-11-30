@@ -46,11 +46,19 @@ pub fn emit_mixed_strict_eq(emitter: &mut Emitter) {
 
     // -- array/hash payloads (tags 4 and 5) compare by deep structure, not pointer identity, and
     //    a packed indexed array (tag 4) may be structurally equal to a hash (tag 5) --
-    emitter.instruction("sub x10, x9, #4");                                     // is the left tag an array-ish tag (4 or 5)?
-    emitter.instruction("cmp x10, #1");                                         // fold tags 4 and 5 into the range 0..1
+    elephc_memoir::emit_compare_value_tag_range(
+        emitter,
+        "x10",
+        "x9",
+        elephc_memoir::ARRAY_VALUE_TAGS,
+    );                                                                          // fold the left tag into the canonical array range
     emitter.instruction("b.hi __rt_mixed_strict_eq_tag_gate");                  // non-array left payloads take the strict-tag path
-    emitter.instruction("sub x11, x0, #4");                                     // is the right tag also array-ish (4 or 5)?
-    emitter.instruction("cmp x11, #1");                                         // fold the right tag into the range 0..1
+    elephc_memoir::emit_compare_value_tag_range(
+        emitter,
+        "x11",
+        "x0",
+        elephc_memoir::ARRAY_VALUE_TAGS,
+    );                                                                          // fold the right tag into the canonical array range
     emitter.instruction("b.hi __rt_mixed_strict_eq_false");                     // an array is never strictly equal to a non-array
     emitter.instruction("ldr x0, [sp, #24]");                                   // left array/hash pointer (x1 already holds the right one)
     emitter.instruction("bl __rt_array_strict_eq");                             // deep structural comparison of the two arrays
@@ -60,11 +68,11 @@ pub fn emit_mixed_strict_eq(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_strict_eq_tag_gate");
     emitter.instruction("cmp x9, x0");                                          // strict equality first requires matching runtime tags
     emitter.instruction("b.ne __rt_mixed_strict_eq_false");                     // different payload tags are never strictly equal
-    emitter.instruction("cmp x0, #8");                                          // do both payloads represent PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // do both payloads represent PHP null?
     emitter.instruction("b.eq __rt_mixed_strict_eq_true");                      // null identity depends only on the matching runtime tag
-    emitter.instruction("cmp x0, #1");                                          // do both payloads hold strings?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // do both payloads hold strings?
     emitter.instruction("b.eq __rt_mixed_strict_eq_string");                    // strings need byte-by-byte comparison
-    emitter.instruction("cmp x0, #2");                                          // matching float tags require numerical rather than bitwise identity
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // matching float tags require numerical rather than bitwise identity
     emitter.instruction("b.eq __rt_mixed_strict_eq_float");                     // signed zero is equal and NaN is never equal
     emitter.instruction("ldr x10, [sp, #24]");                                  // reload the left payload low word
     emitter.instruction("cmp x10, x1");                                         // compare low payload words for scalar/pointer tags
@@ -129,13 +137,19 @@ fn emit_mixed_strict_eq_linux_x86_64(emitter: &mut Emitter) {
 
     // -- array/hash payloads (tags 4 and 5) compare by deep structure, not pointer identity, and
     //    a packed indexed array (tag 4) may be structurally equal to a hash (tag 5) --
-    emitter.instruction("mov r11, r10");                                        // copy the left tag to test the array-ish range
-    emitter.instruction("sub r11, 4");                                          // is the left tag an array-ish tag (4 or 5)?
-    emitter.instruction("cmp r11, 1");                                          // fold tags 4 and 5 into the range 0..1
+    elephc_memoir::emit_compare_value_tag_range(
+        emitter,
+        "r11",
+        "r10",
+        elephc_memoir::ARRAY_VALUE_TAGS,
+    );                                                                          // fold the left tag into the canonical array range
     emitter.instruction("ja __rt_mixed_strict_eq_tag_gate");                    // non-array left payloads take the strict-tag path
-    emitter.instruction("mov r11, rax");                                        // copy the right tag to test the array-ish range
-    emitter.instruction("sub r11, 4");                                          // is the right tag also array-ish (4 or 5)?
-    emitter.instruction("cmp r11, 1");                                          // fold the right tag into the range 0..1
+    elephc_memoir::emit_compare_value_tag_range(
+        emitter,
+        "r11",
+        "rax",
+        elephc_memoir::ARRAY_VALUE_TAGS,
+    );                                                                          // fold the right tag into the canonical array range
     emitter.instruction("ja __rt_mixed_strict_eq_false");                       // an array is never strictly equal to a non-array
     emitter.instruction("mov rsi, rdi");                                        // right array/hash pointer into the second argument
     emitter.instruction("mov rdi, QWORD PTR [rsp + 24]");                       // left array/hash pointer into the first argument
@@ -145,11 +159,11 @@ fn emit_mixed_strict_eq_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_strict_eq_tag_gate");
     emitter.instruction("cmp r10, rax");                                        // strict equality first requires matching runtime tags
     emitter.instruction("jne __rt_mixed_strict_eq_false");                      // different payload tags are never strictly equal
-    emitter.instruction("cmp rax, 8");                                          // do both payloads represent PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // do both payloads represent PHP null?
     emitter.instruction("je __rt_mixed_strict_eq_true");                        // null identity depends only on the matching runtime tag
-    emitter.instruction("cmp rax, 1");                                          // do both payloads hold strings?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // do both payloads hold strings?
     emitter.instruction("je __rt_mixed_strict_eq_string");                      // strings need byte-by-byte comparison
-    emitter.instruction("cmp rax, 2");                                          // matching float tags require numerical rather than bitwise identity
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // matching float tags require numerical rather than bitwise identity
     emitter.instruction("je __rt_mixed_strict_eq_float");                       // signed zero is equal and NaN is never equal
     emitter.instruction("cmp QWORD PTR [rsp + 24], rdi");                       // compare low payload words for scalar or pointer tags
     emitter.instruction("jne __rt_mixed_strict_eq_false");                      // mismatched payload low words are not equal

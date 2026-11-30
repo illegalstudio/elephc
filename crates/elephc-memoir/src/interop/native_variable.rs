@@ -7,7 +7,7 @@
 //! Key details:
 //! - Heap offsets and transferred-owner writes are private to emitted native code.
 
-use crate::{layout::{ARRAY_HEAP_KIND, HASH_HEAP_KIND}, Arch, Emitter};
+use crate::{Arch, Emitter};
 
 /// Emits the C ABI accessors used while inspecting and updating a borrowed variable slot.
 pub fn emit_mbstring_accessors(emitter: &mut impl Emitter) {
@@ -71,16 +71,16 @@ fn emit_make_unique(emitter: &mut impl Emitter) {
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction(&format!("ldrb w9, [{slot}, #-8]"));            // inspect the existing native container kind
-            emitter.instruction(&format!("cmp w9, #{HASH_HEAP_KIND}"));         // associative storage has its own COW helper
+            crate::heap_kind::emit_compare_kind(emitter, "w9", crate::layout::HASH_KIND); // associative storage has its own COW helper
             emitter.instruction(&format!("b.eq {hash}"));                       // separate the hash with its table layout
-            emitter.instruction(&format!("cmp w9, #{ARRAY_HEAP_KIND}"));        // require indexed storage for the other helper
+            crate::heap_kind::emit_compare_kind(emitter, "w9", crate::layout::ARRAY_KIND); // require indexed storage for the other helper
             emitter.instruction(&format!("b.ne {failure}"));                    // reject a payload that is no longer an array
         }
         Arch::X86_64 => {
             emitter.instruction(&format!("movzx eax, BYTE PTR [{slot} - 8]"));  // inspect the existing native container kind
-            emitter.instruction(&format!("cmp eax, {HASH_HEAP_KIND}"));         // associative storage has its own COW helper
+            crate::heap_kind::emit_compare_kind(emitter, "eax", crate::layout::HASH_KIND); // associative storage has its own COW helper
             emitter.instruction(&format!("je {hash}"));                         // separate the hash with its table layout
-            emitter.instruction(&format!("cmp eax, {ARRAY_HEAP_KIND}"));        // require indexed storage for the other helper
+            crate::heap_kind::emit_compare_kind(emitter, "eax", crate::layout::ARRAY_KIND); // require indexed storage for the other helper
             emitter.instruction(&format!("jne {failure}"));                     // reject a payload that is no longer an array
         }
     }

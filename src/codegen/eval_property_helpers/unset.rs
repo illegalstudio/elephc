@@ -46,7 +46,7 @@ pub(super) fn emit_property_unset_helper(
             emitter.instruction("str x4, [sp, #40]");                           // preserve the scope length
             emitter.instruction(&format!("cbz x0, {fail}"));                    // missing receivers have no native slot
             abi::emit_call_label(emitter, "__rt_mixed_unbox");
-            emitter.instruction("cmp x0, #6");                                  // require an object payload before accessing its layout
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                  // require an object payload before accessing its layout
             emitter.instruction(&format!("b.ne {fail}"));                       // reject non-object receivers
             emitter.instruction("str x1, [sp, #16]");                           // root the raw receiver in the shared property-dispatch spill
             elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x1");
@@ -64,7 +64,7 @@ pub(super) fn emit_property_unset_helper(
             emitter.instruction(&format!("jz {fail}"));                         // missing receivers have no native slot
             emitter.instruction("mov rax, rdi");                                // pass the boxed receiver through the internal runtime ABI
             abi::emit_call_label(emitter, "__rt_mixed_unbox");
-            emitter.instruction("cmp rax, 6");                                  // require an object payload before accessing its layout
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                  // require an object payload before accessing its layout
             emitter.instruction(&format!("jne {fail}"));                        // reject non-object receivers
             emitter.instruction("mov QWORD PTR [rbp - 24], rdi");               // preserve the receiver in the shared property-dispatch spill
             elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "rdi");

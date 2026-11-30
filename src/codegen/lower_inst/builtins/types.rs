@@ -556,18 +556,18 @@ pub(crate) fn lower_class_name_lookup(
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
-                    ctx.emitter.instruction("cmp x0, #6");                      // runtime tag 6 is an object, native or eval-declared
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                      // runtime tag 6 is an object, native or eval-declared
                     ctx.emitter.instruction(&format!("b.eq {eval_object}"));    // the eval bridge knows every object's class
                     if name != "get_class" {
-                        ctx.emitter.instruction("cmp x0, #10");                 // runtime tag 10 is a callable descriptor
+                        elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                 // runtime tag 10 is a callable descriptor
                         ctx.emitter.instruction(&format!("b.ne {eval_object}")); // a class name may name an eval-declared class
                     }
                 }
                 Arch::X86_64 => {
-                    ctx.emitter.instruction("cmp rax, 6");                      // runtime tag 6 is an object, native or eval-declared
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                      // runtime tag 6 is an object, native or eval-declared
                     ctx.emitter.instruction(&format!("je {eval_object}"));      // the eval bridge knows every object's class
                     if name != "get_class" {
-                        ctx.emitter.instruction("cmp rax, 10");                 // runtime tag 10 is a callable descriptor
+                        elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::CALLABLE);                 // runtime tag 10 is a callable descriptor
                         ctx.emitter.instruction(&format!("jne {eval_object}")); // a class name may name an eval-declared class
                     }
                 }
@@ -654,7 +654,7 @@ fn emit_object_hash_projection(
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
                     let object_label = ctx.next_label("object_hash_mixed_object");
-                    ctx.emitter.instruction("cmp x0, #6");                      // require the boxed Mixed object tag
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                      // require the boxed Mixed object tag
                     ctx.emitter
                         .instruction(&format!("b.eq {}", object_label));         // branch to the object payload extraction path
                     emit_dynamic_non_object_projection_fatal(ctx, cast_mode);
@@ -663,7 +663,7 @@ fn emit_object_hash_projection(
                 }
                 Arch::X86_64 => {
                     let object_label = ctx.next_label("object_hash_mixed_object_x");
-                    ctx.emitter.instruction("cmp rax, 6");                      // require the boxed Mixed object tag
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                      // require the boxed Mixed object tag
                     ctx.emitter
                         .instruction(&format!("je {}", object_label));           // branch to the object payload extraction path
                     emit_dynamic_non_object_projection_fatal(ctx, cast_mode);
@@ -1011,7 +1011,9 @@ pub(crate) fn lower_is_resource(ctx: &mut FunctionContext<'_>, inst: &Instructio
     let value = expect_operand(inst, 0)?;
     match ctx.raw_value_php_type(value)? {
         PhpType::Resource(_) => emit_bool_result(ctx, true),
-        PhpType::Mixed | PhpType::Union(_) => predicates::emit_mixed_tag_eq(ctx, value, 9)?,
+        PhpType::Mixed | PhpType::Union(_) => {
+            predicates::emit_mixed_tag_eq(ctx, value, elephc_memoir::ValueTag::RESOURCE)?
+        }
         _ => emit_bool_result(ctx, false),
     }
     store_if_result(ctx, inst)
@@ -1123,11 +1125,11 @@ fn emit_boxed_resource_type_name_asm(
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #9");                                  // check whether the boxed operand carries the resource tag
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                  // check whether the boxed operand carries the resource tag
             emitter.instruction(&format!("b.eq {}", resource_label));           // only a genuine resource payload gets a computed type name
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 9");                                  // check whether the boxed operand carries the resource tag
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::RESOURCE);                                  // check whether the boxed operand carries the resource tag
             emitter.instruction(&format!("je {}", resource_label));             // only a genuine resource payload gets a computed type name
         }
     }
@@ -1306,15 +1308,15 @@ fn emit_mixed_object_class_name(ctx: &mut FunctionContext<'_>, name: &str, class
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #6");                              // runtime tag 6 identifies boxed object payloads
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // runtime tag 6 identifies boxed object payloads
             ctx.emitter.instruction(&format!("b.eq {}", object_label));         // resolve a valid object's concrete class metadata
-            ctx.emitter.instruction("cmp x0, #10");                             // runtime tag 10 identifies boxed Closure values
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                             // runtime tag 10 identifies boxed Closure values
             ctx.emitter.instruction(&format!("b.eq {}", closure_label));        // closures are objects for both lookup builtins
             if name == "get_parent_class" {
-                ctx.emitter.instruction("cmp x0, #1");                          // runtime tag 1 identifies a possible class-name string
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                          // runtime tag 1 identifies a possible class-name string
                 ctx.emitter.instruction(&format!("b.eq {}", string_label));     // validate and resolve the dynamic class name
             }
-            ctx.emitter.instruction("cmp x0, #3");                              // runtime tag 3 identifies a boolean payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 identifies a boolean payload
             ctx.emitter.instruction(&format!("b.eq {}", bool_label));           // PHP names the rejected boolean value
             for (tag, _, label) in &error_labels {
                 ctx.emitter.instruction(&format!("cmp x0, #{}", tag));          // identify the rejected Mixed payload kind
@@ -1323,15 +1325,15 @@ fn emit_mixed_object_class_name(ctx: &mut FunctionContext<'_>, name: &str, class
             ctx.emitter.instruction(&format!("b {}", fallback_error_label));    // reject every remaining non-object runtime tag
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 6");                              // runtime tag 6 identifies boxed object payloads
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                              // runtime tag 6 identifies boxed object payloads
             ctx.emitter.instruction(&format!("je {}", object_label));           // resolve a valid object's concrete class metadata
-            ctx.emitter.instruction("cmp rax, 10");                             // runtime tag 10 identifies boxed Closure values
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::CALLABLE);                             // runtime tag 10 identifies boxed Closure values
             ctx.emitter.instruction(&format!("je {}", closure_label));          // closures are objects for both lookup builtins
             if name == "get_parent_class" {
-                ctx.emitter.instruction("cmp rax, 1");                          // runtime tag 1 identifies a possible class-name string
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING);                          // runtime tag 1 identifies a possible class-name string
                 ctx.emitter.instruction(&format!("je {}", string_label));       // validate and resolve the dynamic class name
             }
-            ctx.emitter.instruction("cmp rax, 3");                              // runtime tag 3 identifies a boolean payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 identifies a boolean payload
             ctx.emitter.instruction(&format!("je {}", bool_label));             // PHP names the rejected boolean value
             for (tag, _, label) in &error_labels {
                 ctx.emitter.instruction(&format!("cmp rax, {}", tag));          // identify the rejected Mixed payload kind

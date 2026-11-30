@@ -53,14 +53,14 @@ fn emit_reset_aarch64(emitter: &mut Emitter, features: RuntimeFeatures) {
 /// Emits the compiler-selected closer for the live record supplied by Memoir.
 fn emit_close_open_aarch64(emitter: &mut Emitter, features: RuntimeFeatures) {
     emitter.instruction(&format!("ldr x10, [x9, #{SUBTYPE_OFFSET}]"));          // load the resource cleanup subtype
-    emitter.instruction("cmp x10, #1");                                         // kind 1 owns a native stream descriptor
+    elephc_memoir::emit_compare_resource_kind(emitter, "x10", elephc_memoir::ResourceKind::STREAM); // native stream descriptor
     emitter.instruction("b.eq __rt_resource_inventory_reset_stream");           // close a leaked stream descriptor directly
     if features.popen_resource {
-        emitter.instruction("cmp x10, #3");                                     // kind 3 owns a popen pipe
+        elephc_memoir::emit_compare_resource_kind(emitter, "x10", elephc_memoir::ResourceKind::POPEN); // popen pipe
         emitter.instruction("b.eq __rt_resource_inventory_reset_popen");        // close and reap the leaked pipe
     }
     if features.directory_resource {
-        emitter.instruction("cmp x10, #4");                                     // kind 4 owns an open directory stream
+        elephc_memoir::emit_compare_resource_kind(emitter, "x10", elephc_memoir::ResourceKind::DIRECTORY); // open directory stream
         emitter.instruction("b.eq __rt_resource_inventory_reset_directory");    // release the leaked DIR pointer mapping
     }
     emitter.instruction("b __rt_resource_inventory_reset_free");                // other resource kinds have no inventory-owned destructor
@@ -143,7 +143,7 @@ fn emit_insert_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x4, x3");                                          // value high word = resource subtype
     emitter.instruction("mov x3, x2");                                          // value low word = native payload or -id
     emitter.instruction("mov x2, #-1");                                         // key high word -1 marks an inline integer key
-    emitter.instruction("mov x5, #9");                                          // runtime value tag 9 = PHP resource
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::RESOURCE);                                          // runtime value tag 9 = PHP resource
     emitter.instruction("b __rt_hash_set");                                     // return the possibly-grown hash directly
 }
 
@@ -190,7 +190,7 @@ fn emit_get_resources_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [x9]");                                        // size from the highest reserved resource id
     emitter.instruction("lsl x0, x0, #1");                                      // keep hash load below the growth threshold
     emitter.instruction("add x0, x0, #16");                                     // leave headroom for standard resources
-    emitter.instruction("mov x1, #7");                                          // hash values carry independent runtime tags
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // hash values carry independent runtime tags
     abi::emit_call_label(emitter, "__rt_hash_new");
     emitter.instruction("str x0, [sp, #8]");                                    // save the current result hash pointer
 
@@ -203,7 +203,7 @@ fn emit_get_resources_aarch64(emitter: &mut Emitter) {
         emitter.instruction("ldr x0, [sp, #8]");                                // reload the possibly-grown destination hash
         abi::emit_load_int_immediate(emitter, "x1", id);
         abi::emit_load_int_immediate(emitter, "x2", payload);
-        abi::emit_load_int_immediate(emitter, "x3", 1);
+        elephc_memoir::emit_load_resource_kind(emitter, "x3", elephc_memoir::ResourceKind::STREAM);
         abi::emit_call_label(emitter, "__rt_resource_inventory_insert");
         emitter.instruction("str x0, [sp, #8]");                                // retain a grown hash pointer for later insertions
     }
@@ -221,7 +221,7 @@ fn emit_get_resources_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #8]");                                    // destination hash
     emitter.instruction("mov x1, #4");                                          // PHP reserves resource id 4 for the default context
     abi::emit_load_int_immediate(emitter, "x2", DEFAULT_CONTEXT_PAYLOAD);
-    emitter.instruction("mov x3, #10");                                         // subtype 10 = stream-context
+    elephc_memoir::emit_load_resource_kind(emitter, "x3", elephc_memoir::ResourceKind::STREAM_CONTEXT); // implicit stream context
     abi::emit_call_label(emitter, "__rt_resource_inventory_insert");
     emitter.instruction("str x0, [sp, #8]");                                    // save the possibly-grown hash
 
@@ -237,7 +237,7 @@ fn emit_get_resources_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_get_resources_next");                        // skip dead incarnations even in the Unknown filter
     emitter.instruction("cbnz x10, __rt_get_resources_type_unknown");           // closed resources expose the Unknown type
     emitter.instruction(&format!("ldr x10, [x9, #{SUBTYPE_OFFSET}]"));          // load open resource subtype
-    emitter.instruction("cmp x10, #10");                                        // stream-context subtype?
+    elephc_memoir::emit_compare_resource_kind(emitter, "x10", elephc_memoir::ResourceKind::STREAM_CONTEXT); // stream-context subtype?
     emitter.instruction("b.eq __rt_get_resources_type_context");                // select context filter code
     emitter.instruction("cmp x10, #9");                                         // stream filter subtype?
     emitter.instruction("b.eq __rt_get_resources_type_filter");                 // select filter filter code
@@ -266,7 +266,7 @@ fn emit_get_resources_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #-1");                                         // integer PHP id key
     emitter.instruction(&format!("ldr x3, [x9, #{CELL_OFFSET}]"));              // share the canonical Mixed resource cell
     emitter.instruction("mov x4, #0");                                          // boxed cells have no high payload word
-    emitter.instruction("mov x5, #7");                                          // transfer the retained Mixed reference to the hash
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED); // transfer the retained Mixed reference to the hash
     abi::emit_call_label(emitter, "__rt_hash_set");
     emitter.instruction("str x0, [sp, #8]");                                    // save destination after possible growth
     emitter.label("__rt_get_resources_next");
@@ -302,14 +302,14 @@ fn emit_reset_x86_64(emitter: &mut Emitter, features: RuntimeFeatures) {
 /// Emits the compiler-selected closer for the live record supplied by Memoir.
 fn emit_close_open_x86_64(emitter: &mut Emitter, features: RuntimeFeatures) {
     emitter.instruction(&format!("mov r11, QWORD PTR [r10 + {SUBTYPE_OFFSET}]")); // load the resource cleanup subtype
-    emitter.instruction("cmp r11, 1");                                          // kind 1 owns a native stream descriptor
+    elephc_memoir::emit_compare_resource_kind(emitter, "r11", elephc_memoir::ResourceKind::STREAM); // native stream descriptor
     emitter.instruction("je __rt_resource_inventory_reset_stream_x86");         // close a leaked stream descriptor directly
     if features.popen_resource {
-        emitter.instruction("cmp r11, 3");                                      // kind 3 owns a popen pipe
+        elephc_memoir::emit_compare_resource_kind(emitter, "r11", elephc_memoir::ResourceKind::POPEN); // popen pipe
         emitter.instruction("je __rt_resource_inventory_reset_popen_x86");      // close and reap the leaked pipe
     }
     if features.directory_resource {
-        emitter.instruction("cmp r11, 4");                                      // kind 4 owns an open directory stream
+        elephc_memoir::emit_compare_resource_kind(emitter, "r11", elephc_memoir::ResourceKind::DIRECTORY); // open directory stream
         emitter.instruction("je __rt_resource_inventory_reset_directory_x86");  // release the leaked DIR pointer mapping
     }
     emitter.instruction("jmp __rt_resource_inventory_reset_free_x86");          // other resource kinds have no inventory-owned destructor
@@ -392,7 +392,7 @@ fn emit_insert_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, r10");                                        // key low word = resource id
     emitter.instruction("mov rdx, -1");                                         // key high word -1 marks an integer key
     emitter.instruction("mov rcx, r11");                                        // value low word = native payload or -id
-    emitter.instruction("mov r9, 9");                                           // runtime value tag 9 = PHP resource
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::RESOURCE);                                           // runtime value tag 9 = PHP resource
     emitter.instruction("jmp __rt_hash_set");                                   // return the possibly-grown hash directly
 }
 
@@ -443,7 +443,7 @@ fn emit_get_resources_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [r10]");                            // derive capacity from highest reserved id
     emitter.instruction("shl rdi, 1");                                          // keep hash load below growth threshold
     emitter.instruction("add rdi, 16");                                         // headroom for standard entries
-    emitter.instruction("mov rsi, 7");                                          // hash entries carry independent runtime tags
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // hash entries carry independent runtime tags
     abi::emit_call_label(emitter, "__rt_hash_new");
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save destination hash
 
@@ -457,7 +457,7 @@ fn emit_get_resources_x86_64(emitter: &mut Emitter) {
         emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                   // reload destination hash
         abi::emit_load_int_immediate(emitter, "rdi", id);
         abi::emit_load_int_immediate(emitter, "rsi", payload);
-        abi::emit_load_int_immediate(emitter, "rdx", 1);
+        elephc_memoir::emit_load_resource_kind(emitter, "rdx", elephc_memoir::ResourceKind::STREAM);
         abi::emit_call_label(emitter, "__rt_resource_inventory_insert");
         emitter.instruction("mov QWORD PTR [rbp - 16], rax");                   // save possibly-grown hash
     }
@@ -476,7 +476,7 @@ fn emit_get_resources_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // destination hash
     emitter.instruction("mov rdi, 4");                                          // reserved default-context id
     abi::emit_load_int_immediate(emitter, "rsi", DEFAULT_CONTEXT_PAYLOAD);
-    emitter.instruction("mov rdx, 10");                                         // subtype 10 = stream-context
+    elephc_memoir::emit_load_resource_kind(emitter, "rdx", elephc_memoir::ResourceKind::STREAM_CONTEXT); // implicit stream context
     abi::emit_call_label(emitter, "__rt_resource_inventory_insert");
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save possibly-grown hash
 
@@ -493,7 +493,7 @@ fn emit_get_resources_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("cmp QWORD PTR [r10 + {STATE_OFFSET}], 0"));   // inspect closed marker
     emitter.instruction("jne __rt_get_resources_type_unknown_x86");             // closed resources are Unknown
     emitter.instruction(&format!("mov r11, QWORD PTR [r10 + {SUBTYPE_OFFSET}]")); // load open subtype
-    emitter.instruction("cmp r11, 10");                                         // stream-context subtype?
+    elephc_memoir::emit_compare_resource_kind(emitter, "r11", elephc_memoir::ResourceKind::STREAM_CONTEXT); // stream-context subtype?
     emitter.instruction("je __rt_get_resources_type_context_x86");              // select context code
     emitter.instruction("cmp r11, 9");                                          // stream filter subtype?
     emitter.instruction("je __rt_get_resources_type_filter_x86");               // select filter code
@@ -523,7 +523,7 @@ fn emit_get_resources_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, -1");                                         // integer PHP id key
     emitter.instruction(&format!("mov rcx, QWORD PTR [r10 + {CELL_OFFSET}]"));  // share the canonical Mixed resource cell
     emitter.instruction("xor r8d, r8d");                                        // boxed cells have no high payload word
-    emitter.instruction("mov r9, 7");                                           // transfer the retained Mixed reference to the hash
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED); // transfer the retained Mixed reference to the hash
     abi::emit_call_label(emitter, "__rt_hash_set");
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save destination after possible growth
     emitter.label("__rt_get_resources_next_x86");

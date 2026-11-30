@@ -97,11 +97,11 @@ fn emit_mixed_array_get_for_write_aarch64(emitter: &mut Emitter) {
 
     emitter.instruction("cbz x0, __rt_mixed_array_gfw_detached_null");          // null receivers yield a detached Mixed(null); the set drops the write
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
-    emitter.instruction("cmp x9, #4");                                          // is the payload an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the payload an indexed array?
     emitter.instruction("b.eq __rt_mixed_array_gfw_indexed");                   // route indexed payloads to the slot-based write-context lookup
-    emitter.instruction("cmp x9, #5");                                          // is the payload an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the payload an associative array?
     emitter.instruction("b.eq __rt_mixed_array_gfw_assoc");                     // route hash payloads to the key-based write-context lookup
-    emitter.instruction("cmp x9, #8");                                          // is the receiver canonical PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::NULL);                                          // is the receiver canonical PHP null?
     emitter.instruction("b.eq __rt_mixed_array_gfw_autovivify_receiver");       // nested writes autovivify the root null cell
     // Objects and scalars keep the plain reader's behavior:
     // PHP raises for scalar intermediates and elephc's set drops the write.
@@ -151,7 +151,7 @@ fn emit_mixed_array_get_for_write_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [x13, x9, lsl #3]");                           // load the stored boxed cell from the slot
     emitter.instruction("cbz x0, __rt_mixed_array_gfw_fill_slot");              // null gap slots autovivify in place
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x11", "x0");
-    emitter.instruction("cmp x11, #8");                                         // does the slot hold a boxed Mixed(null)?
+    elephc_memoir::emit_compare_value_tag(emitter, "x11", elephc_memoir::ValueTag::NULL);                                         // does the slot hold a boxed Mixed(null)?
     emitter.instruction("b.eq __rt_mixed_array_gfw_replace_null");              // PHP autovivifies null elements: replace the slot cell
     let selection = AttachedPackedSlots { array: 24, index: 32, owner: 0 };
     selection.emit_detach_child(emitter, 40);
@@ -202,11 +202,11 @@ fn emit_mixed_array_get_for_write_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #16]");                                   // reload the normalized key high word
     emitter.instruction("bl __rt_hash_get");                                    // x0=found, x1=value_lo, x2=value_hi, x3=value_tag
     emitter.instruction("cbz x0, __rt_mixed_array_gfw_assoc_create");           // missing keys autovivify a fresh element
-    emitter.instruction("cmp x3, #7");                                          // is the entry already a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::MIXED);                                          // is the entry already a boxed Mixed cell?
     emitter.instruction("b.ne __rt_mixed_array_gfw_assoc_box");                 // typed entries must be boxed and installed before mutation
     emitter.instruction("cbz x1, __rt_mixed_array_gfw_assoc_create");           // defensive: boxed entries without a cell are treated as missing
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x1");
-    emitter.instruction("cmp x9, #8");                                          // does the entry hold a boxed Mixed(null)?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::NULL);                                          // does the entry hold a boxed Mixed(null)?
     emitter.instruction("b.eq __rt_mixed_array_gfw_assoc_create");              // PHP autovivifies null elements: overwrite (hash_set releases it)
     emitter.instruction("mov x0, x1");                                          // pass the existing boxed child to value cloning
     emitter.instruction("bl __rt_mixed_clone");                                 // detach the child zval from copies of the outer hash
@@ -225,7 +225,7 @@ fn emit_mixed_array_get_for_write_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #16]");                                   // reload the normalized key high word
     emitter.instruction("ldr x3, [sp, #32]");                                   // pass the fresh child cell (ownership consumed by the insert)
     emitter.instruction("mov x4, xzr");                                         // boxed Mixed hash values only use the low payload word
-    emitter.instruction("mov x5, #7");                                          // runtime value tag 7 = boxed Mixed
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);                                          // runtime value tag 7 = boxed Mixed
     emitter.instruction("ldr x9, [sp, #48]");                                   // preserve a callback-retained selected hash through insertion
     emitter.instruction("cbnz x9, __rt_mixed_array_gfw_assoc_set_shared");      // bypass the hash_set COW boundary only for that survivor
     emitter.instruction("bl __rt_hash_set");                                    // insert through ordinary associative-array COW
@@ -240,7 +240,7 @@ fn emit_mixed_array_get_for_write_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_mixed_array_gfw_return");                       // finish after installing the autovivified element
 
     emitter.label("__rt_mixed_array_gfw_detached_null");
-    emitter.instruction("mov x0, #8");                                          // tag = 8 (null)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // tag = 8 (null)
     emitter.instruction("mov x1, #0");                                          // value_lo = 0
     emitter.instruction("mov x2, #0");                                          // value_hi = 0
     emitter.instruction("bl __rt_mixed_from_value");                            // box a detached Mixed(null); the following set drops the write
@@ -316,11 +316,11 @@ fn emit_mixed_array_get_for_write_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rdi, rdi");                                       // null receivers yield a detached Mixed(null); the set drops the write
     emitter.instruction("je __rt_mixed_array_gfw_detached_null");               // branch to the detached-null fallback
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
-    emitter.instruction("cmp r10, 4");                                          // is the payload an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the payload an indexed array?
     emitter.instruction("je __rt_mixed_array_gfw_indexed");                     // route indexed payloads to the slot-based write-context lookup
-    emitter.instruction("cmp r10, 5");                                          // is the payload an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the payload an associative array?
     emitter.instruction("je __rt_mixed_array_gfw_assoc");                       // route hash payloads to the key-based write-context lookup
-    emitter.instruction("cmp r10, 8");                                          // is the receiver canonical PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::NULL);                                          // is the receiver canonical PHP null?
     emitter.instruction("je __rt_mixed_array_gfw_autovivify_receiver");         // nested writes autovivify the root null cell
     // Objects and scalars keep the plain reader's behavior.
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the receiver cell for the plain reader
@@ -370,7 +370,7 @@ fn emit_mixed_array_get_for_write_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // null gap slots autovivify in place
     emitter.instruction("je __rt_mixed_array_gfw_fill_slot");                   // branch to the slot-install path
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "rax");
-    emitter.instruction("cmp r11, 8");                                          // does the slot hold a boxed Mixed(null)?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::NULL);                                          // does the slot hold a boxed Mixed(null)?
     emitter.instruction("je __rt_mixed_array_gfw_replace_null");                // PHP autovivifies null elements: replace the slot cell
     let selection = AttachedPackedSlots { array: 32, index: 40, owner: 8 };
     selection.emit_detach_child(emitter, 48);
@@ -422,12 +422,12 @@ fn emit_mixed_array_get_for_write_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_hash_get");                                  // rax=found, rdi=value_lo, rsi=value_hi, rcx=value_tag
     emitter.instruction("test rax, rax");                                       // was the key found?
     emitter.instruction("je __rt_mixed_array_gfw_assoc_create");                // missing keys autovivify a fresh element
-    emitter.instruction("cmp rcx, 7");                                          // is the entry already a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::MIXED);                                          // is the entry already a boxed Mixed cell?
     emitter.instruction("jne __rt_mixed_array_gfw_assoc_box");                  // typed entries must be boxed and installed before mutation
     emitter.instruction("test rdi, rdi");                                       // defensive: boxed entries without a cell are treated as missing
     emitter.instruction("je __rt_mixed_array_gfw_assoc_create");                // branch to the autovivify path
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "rdi");
-    emitter.instruction("cmp r11, 8");                                          // does the entry hold a boxed Mixed(null)?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::NULL);                                          // does the entry hold a boxed Mixed(null)?
     emitter.instruction("je __rt_mixed_array_gfw_assoc_create");                // PHP autovivifies null elements: overwrite (hash_set releases it)
     emitter.instruction("mov rax, rdi");                                        // pass the existing boxed child to value cloning
     emitter.instruction("call __rt_mixed_clone");                               // detach the child zval from copies of the outer hash
@@ -446,7 +446,7 @@ fn emit_mixed_array_get_for_write_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // reload the normalized key high word
     emitter.instruction("mov rcx, QWORD PTR [rbp - 40]");                       // pass the fresh child cell (ownership consumed by the insert)
     emitter.instruction("xor r8, r8");                                          // boxed Mixed hash values only use the low payload word
-    emitter.instruction("mov r9, 7");                                           // runtime value tag 7 = boxed Mixed
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // runtime value tag 7 = boxed Mixed
     emitter.instruction("cmp QWORD PTR [rbp - 56], 0");                         // preserve a callback-retained selected hash through insertion
     emitter.instruction("jne __rt_mixed_array_gfw_assoc_set_shared");           // bypass the hash_set COW boundary only for that survivor
     emitter.instruction("call __rt_hash_set");                                  // insert through ordinary associative-array COW
@@ -463,7 +463,7 @@ fn emit_mixed_array_get_for_write_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_mixed_array_gfw_return");                     // finish after installing the autovivified element
 
     emitter.label("__rt_mixed_array_gfw_detached_null");
-    emitter.instruction("mov rax, 8");                                          // tag = 8 (null) for mixed_from_value
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // tag = 8 (null) for mixed_from_value
     emitter.instruction("mov rdi, 0");                                          // value_lo = 0
     emitter.instruction("mov rsi, 0");                                          // value_hi = 0
     emitter.instruction("call __rt_mixed_from_value");                          // box a detached Mixed(null); the following set drops the write

@@ -53,7 +53,7 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
         stream_tables::emit_load_zip_kind(emitter, "w11", "x10", "x9");      // load the synthetic stream kind
         emitter.instruction("str w11, [sp, #64]");                              // save the wrapper kind
         emitter.instruction("mov x0, #16");                                     // initial capacity
-        emitter.instruction("mov x1, #7");                                      // value type = mixed
+        elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                      // value type = mixed
         emitter.instruction("bl __rt_hash_new");                                // allocate the metadata hash
         emitter.instruction("str x0, [sp, #8]");                                // save the hash pointer
         emit_set_bool_const(emitter, "_meta_key_timed_out", 9, 0);
@@ -156,7 +156,7 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
 
     // -- create the metadata hash (capacity 16, value type = mixed) --
     emitter.instruction("mov x0, #16");                                         // initial capacity
-    emitter.instruction("mov x1, #7");                                          // value type = mixed
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // value type = mixed
     emitter.instruction("bl __rt_hash_new");                                    // allocate the hash; x0 = hash pointer
     emitter.instruction("str x0, [sp, #8]");                                    // save the hash pointer
 
@@ -194,7 +194,7 @@ fn emit_set_wrapper_str_aarch64(
     emitter.instruction("bl __rt_str_persist");                                 // copy into owned storage
     emitter.instruction("mov x3, x1");                                          // value_lo = owned pointer
     emitter.instruction("mov x4, x2");                                          // value_hi = length
-    emitter.instruction("mov x5, #1");                                          // value tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // value tag = string
     emit_hash_put_aarch64(emitter, key_sym, key_len);
 }
 
@@ -211,7 +211,7 @@ fn emit_hash_put_aarch64(emitter: &mut Emitter, key_sym: &str, key_len: i64) {
 fn emit_set_bool_const(emitter: &mut Emitter, key_sym: &str, key_len: i64, value: i64) {
     emitter.instruction(&format!("mov x3, #{}", value));                        // value_lo = boolean payload
     emitter.instruction("mov x4, #0");                                          // value_hi unused for booleans
-    emitter.instruction("mov x5, #3");                                          // value tag = bool
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::BOOL);                                          // value tag = bool
     emit_hash_put_aarch64(emitter, key_sym, key_len);
 }
 
@@ -219,7 +219,7 @@ fn emit_set_bool_const(emitter: &mut Emitter, key_sym: &str, key_len: i64, value
 fn emit_set_bool_slot(emitter: &mut Emitter, key_sym: &str, key_len: i64, slot: i64) {
     emitter.instruction(&format!("ldr x3, [sp, #{}]", slot));                   // value_lo = computed boolean
     emitter.instruction("mov x4, #0");                                          // value_hi unused for booleans
-    emitter.instruction("mov x5, #3");                                          // value tag = bool
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::BOOL);                                          // value tag = bool
     emit_hash_put_aarch64(emitter, key_sym, key_len);
 }
 
@@ -227,7 +227,7 @@ fn emit_set_bool_slot(emitter: &mut Emitter, key_sym: &str, key_len: i64, slot: 
 fn emit_set_int_const(emitter: &mut Emitter, key_sym: &str, key_len: i64) {
     emitter.instruction("mov x3, #0");                                          // value_lo = 0 (elephc keeps no read buffer)
     emitter.instruction("mov x4, #0");                                          // value_hi unused for integers
-    emitter.instruction("mov x5, #0");                                          // value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                          // value tag = int
     emit_hash_put_aarch64(emitter, key_sym, key_len);
 }
 
@@ -235,7 +235,7 @@ fn emit_set_int_const(emitter: &mut Emitter, key_sym: &str, key_len: i64) {
 fn emit_set_str_const(emitter: &mut Emitter, key_sym: &str, key_len: i64, val_sym: &str, val_len: i64) {
     abi::emit_symbol_address(emitter, "x3", val_sym);                           // load page of the value literal
     emitter.instruction(&format!("mov x4, #{}", val_len));                      // value_hi = string length
-    emitter.instruction("mov x5, #1");                                          // value tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // value tag = string
     emit_hash_put_aarch64(emitter, key_sym, key_len);
 }
 
@@ -243,7 +243,7 @@ fn emit_set_str_const(emitter: &mut Emitter, key_sym: &str, key_len: i64, val_sy
 fn emit_set_str_slots(emitter: &mut Emitter, key_sym: &str, key_len: i64, ptr_slot: i64, len_slot: i64) {
     emitter.instruction(&format!("ldr x3, [sp, #{}]", ptr_slot));               // value_lo = string pointer
     emitter.instruction(&format!("ldr x4, [sp, #{}]", len_slot));               // value_hi = string length
-    emitter.instruction("mov x5, #1");                                          // value tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // value tag = string
     emit_hash_put_aarch64(emitter, key_sym, key_len);
 }
 
@@ -277,7 +277,7 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
         stream_tables::emit_load_zip_kind(emitter, "eax", "r10", "r11");     // load the synthetic stream kind
         emitter.instruction("mov QWORD PTR [rbp - 80], rax");                   // save the wrapper kind
         emitter.instruction("mov rdi, 16");                                     // initial capacity
-        emitter.instruction("mov rsi, 7");                                      // value type = mixed
+        elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                      // value type = mixed
         emitter.instruction("call __rt_hash_new");                              // allocate the metadata hash
         emitter.instruction("mov QWORD PTR [rbp - 16], rax");                   // save the hash pointer
         emit_set_bool_const_x86(emitter, "_meta_key_timed_out", 9, 0);
@@ -378,7 +378,7 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
 
     // -- create the metadata hash (capacity 16, value type = mixed) --
     emitter.instruction("mov rdi, 16");                                         // initial capacity
-    emitter.instruction("mov rsi, 7");                                          // value type = mixed
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // value type = mixed
     emitter.instruction("call __rt_hash_new");                                  // allocate the hash; rax = hash pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the hash pointer
 
@@ -413,7 +413,7 @@ fn emit_set_wrapper_str_x86(
     emitter.instruction("call __rt_str_persist");                               // copy into owned storage
     emitter.instruction("mov rcx, rax");                                        // value_lo = owned pointer
     emitter.instruction("mov r8, rdx");                                         // value_hi = length
-    emitter.instruction("mov r9, 1");                                           // value tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // value tag = string
     emit_hash_put_x86(emitter, key_sym, key_len);
 }
 
@@ -430,7 +430,7 @@ fn emit_hash_put_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64) {
 fn emit_set_bool_const_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64, value: i64) {
     emitter.instruction(&format!("mov rcx, {}", value));                        // value_lo = boolean payload
     emitter.instruction("xor r8d, r8d");                                        // value_hi unused for booleans
-    emitter.instruction("mov r9, 3");                                           // value tag = bool
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::BOOL);                                           // value tag = bool
     emit_hash_put_x86(emitter, key_sym, key_len);
 }
 
@@ -438,7 +438,7 @@ fn emit_set_bool_const_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64, v
 fn emit_set_bool_slot_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64, slot: i64) {
     emitter.instruction(&format!("mov rcx, QWORD PTR [rbp - {}]", slot));       // value_lo = computed boolean
     emitter.instruction("xor r8d, r8d");                                        // value_hi unused for booleans
-    emitter.instruction("mov r9, 3");                                           // value tag = bool
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::BOOL);                                           // value tag = bool
     emit_hash_put_x86(emitter, key_sym, key_len);
 }
 
@@ -446,7 +446,7 @@ fn emit_set_bool_slot_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64, sl
 fn emit_set_int_const_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64) {
     emitter.instruction("xor ecx, ecx");                                        // value_lo = 0 (elephc keeps no read buffer)
     emitter.instruction("xor r8d, r8d");                                        // value_hi unused for integers
-    emitter.instruction("xor r9d, r9d");                                        // value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "r9d", elephc_memoir::ValueTag::INT);
     emit_hash_put_x86(emitter, key_sym, key_len);
 }
 
@@ -454,7 +454,7 @@ fn emit_set_int_const_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64) {
 fn emit_set_str_const_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64, val_sym: &str, val_len: i64) {
     abi::emit_symbol_address(emitter, "rcx", val_sym);                          // value_lo = string pointer
     emitter.instruction(&format!("mov r8, {}", val_len));                       // value_hi = string length
-    emitter.instruction("mov r9, 1");                                           // value tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // value tag = string
     emit_hash_put_x86(emitter, key_sym, key_len);
 }
 
@@ -462,6 +462,6 @@ fn emit_set_str_const_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64, va
 fn emit_set_str_slots_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64, ptr_slot: i64, len_slot: i64) {
     emitter.instruction(&format!("mov rcx, QWORD PTR [rbp - {}]", ptr_slot));   // value_lo = string pointer
     emitter.instruction(&format!("mov r8, QWORD PTR [rbp - {}]", len_slot));    // value_hi = string length
-    emitter.instruction("mov r9, 1");                                           // value tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // value tag = string
     emit_hash_put_x86(emitter, key_sym, key_len);
 }

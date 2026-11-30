@@ -300,7 +300,10 @@ pub(super) fn lower_throwable_get_previous(
                 abi::emit_load_int_immediate(ctx.emitter, result_reg, 0);
                 emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Void);
             } else {
-                abi::emit_load_int_immediate(ctx.emitter, result_reg, 0x7fff_ffff_ffff_fffe);
+                elephc_memoir::values::scalar_storage::emit_load_null_sentinel(
+                    ctx.emitter,
+                    result_reg,
+                );
             }
             ctx.emitter.label(&done_label);
         }
@@ -333,7 +336,10 @@ pub(super) fn lower_throwable_get_previous(
                 abi::emit_load_int_immediate(ctx.emitter, result_reg, 0);
                 emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Void);
             } else {
-                abi::emit_load_int_immediate(ctx.emitter, result_reg, 0x7fff_ffff_ffff_fffe);
+                elephc_memoir::values::scalar_storage::emit_load_null_sentinel(
+                    ctx.emitter,
+                    result_reg,
+                );
             }
             ctx.emitter.label(&done_label);
         }

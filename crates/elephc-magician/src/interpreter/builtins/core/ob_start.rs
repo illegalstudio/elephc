@@ -53,12 +53,12 @@ pub(in crate::interpreter) fn eval_ob_start_result(
             // every other shape (string names, closures, arrays, invokables) at
             // invocation time.
             let tag = values.type_tag(callback)?;
-            if matches!(tag, 0 | 2 | 3) {
+            if matches!(tag, EVAL_TAG_INT | EVAL_TAG_FLOAT | EVAL_TAG_BOOL) {
                 eval_ob_echo_line(values, "Warning: ob_start(): no array or string given\n")?;
                 eval_ob_echo_line(values, "Notice: ob_start(): Failed to create buffer\n")?;
                 return values.bool_value(false);
             }
-            name = if tag == 1 {
+            name = if tag == EVAL_TAG_STRING {
                 String::from_utf8_lossy(&values.string_bytes(callback)?).into_owned()
             } else {
                 "Closure::__invoke".to_string()

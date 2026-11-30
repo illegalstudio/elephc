@@ -429,15 +429,15 @@ fn load_optional_length_null_as_max(
         OptionalLengthKind::TaggedScalar => {}
     }
     ctx.load_value_to_result(length)?;
+    let tag = elephc_memoir::values::scalar_storage::tagged_scalar_tag_reg(ctx.emitter);
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, tag, TAGGED_SCALAR_TAG_NULL);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x9", i64::MAX);
-            ctx.emitter.instruction(&format!("cmp x1, #{}", TAGGED_SCALAR_TAG_NULL)); // check whether the optional length carries the runtime null tag
             ctx.emitter.instruction("csel x0, x9, x0, eq");                     // map only runtime null to the through-the-end length
         }
         Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "r11", i64::MAX);
-            ctx.emitter.instruction(&format!("cmp rdx, {}", TAGGED_SCALAR_TAG_NULL)); // check whether the optional length carries the runtime null tag
             ctx.emitter.instruction("cmove rax, r11");                          // map only runtime null to the through-the-end length
         }
     }
@@ -631,7 +631,7 @@ fn emit_substr_count_length_guard(
                 length_kind,
                 OptionalLengthKind::TaggedScalar | OptionalLengthKind::Boxed
             ) {
-                ctx.emitter.instruction(&format!("cmp x7, #{}", TAGGED_SCALAR_TAG_NULL)); // does the saved length tag represent runtime null?
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x7", TAGGED_SCALAR_TAG_NULL); // does the saved length tag represent runtime null?
                 ctx.emitter.instruction("csel x6, x9, x6, eq");                 // runtime null selects all bytes remaining after the offset
             }
             ctx.emitter.instruction("cmp x6, #0");                              // is the requested length measured back from the subject end?
@@ -656,7 +656,7 @@ fn emit_substr_count_length_guard(
                 length_kind,
                 OptionalLengthKind::TaggedScalar | OptionalLengthKind::Boxed
             ) {
-                ctx.emitter.instruction(&format!("cmp r11, {}", TAGGED_SCALAR_TAG_NULL)); // does the saved length tag represent runtime null?
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "r11", TAGGED_SCALAR_TAG_NULL); // does the saved length tag represent runtime null?
                 ctx.emitter.instruction("cmove r9, r10");                       // runtime null selects all bytes remaining after the offset
             }
             ctx.emitter.instruction("cmp r9, 0");                               // is the requested length measured back from the subject end?
@@ -1127,13 +1127,13 @@ pub(super) fn box_search_result(ctx: &mut FunctionContext<'_>, label_prefix: &st
             ctx.emitter.instruction(&format!("b.ge {}", found_label));          // box a found offset as an integer result
             ctx.emitter.instruction("mov x1, #0");                              // use zero as the false payload for the mixed bool box
             ctx.emitter.instruction("mov x2, #0");                              // clear the unused high payload word for bool mixed boxes
-            ctx.emitter.instruction("mov x0, #3");                              // select runtime tag 3 for a boolean false mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("b {}", end_label));               // skip integer boxing after producing the false result
             ctx.emitter.label(&found_label);
             ctx.emitter.instruction("mov x1, x0");                              // move the found offset into the mixed helper payload register
             ctx.emitter.instruction("mov x2, #0");                              // clear the unused high payload word for integer mixed boxes
-            ctx.emitter.instruction("mov x0, #0");                              // select runtime tag 0 for an integer mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                              // select runtime tag 0 for an integer mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&end_label);
         }
@@ -1142,13 +1142,13 @@ pub(super) fn box_search_result(ctx: &mut FunctionContext<'_>, label_prefix: &st
             ctx.emitter.instruction(&format!("jge {}", found_label));           // box a found offset as an integer result
             ctx.emitter.instruction("xor edi, edi");                            // use zero as the false payload for the mixed bool box
             ctx.emitter.instruction("xor esi, esi");                            // clear the unused high payload word for bool mixed boxes
-            ctx.emitter.instruction("mov eax, 3");                              // select runtime tag 3 for a boolean false mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("jmp {}", end_label));             // skip integer boxing after producing the false result
             ctx.emitter.label(&found_label);
             ctx.emitter.instruction("mov rdi, rax");                            // move the found offset into the mixed helper payload register
             ctx.emitter.instruction("xor esi, esi");                            // clear the unused high payload word for integer mixed boxes
-            ctx.emitter.instruction("xor eax, eax");                            // select runtime tag 0 for an integer mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&end_label);
         }

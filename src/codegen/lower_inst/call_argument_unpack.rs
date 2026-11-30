@@ -123,7 +123,7 @@ fn emit_validation_result(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cbz x0, {}", ok));                // status zero means validation completed without mutating either accumulator
-            ctx.emitter.instruction("cmp x0, #1");                              // does the source carry a non-array runtime tag?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                              // does the source carry a non-array runtime tag?
             ctx.emitter.instruction(&format!("b.eq {}", non_array));            // map the runtime tag to PHP's unpack TypeError
             ctx.emitter.instruction("cmp x0, #2");                              // did a string key overwrite an earlier named argument?
             ctx.emitter.instruction(&format!("b.eq {}", duplicate));            // build the duplicate-name Error from the borrowed key
@@ -134,7 +134,7 @@ fn emit_validation_result(ctx: &mut FunctionContext<'_>) {
         Arch::X86_64 => {
             ctx.emitter.instruction("test rax, rax");                           // status zero means validation completed without mutating either accumulator
             ctx.emitter.instruction(&format!("jz {}", ok));                     // continue lowering after a valid unpack source
-            ctx.emitter.instruction("cmp rax, 1");                              // does the source carry a non-array runtime tag?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING);                              // does the source carry a non-array runtime tag?
             ctx.emitter.instruction(&format!("je {}", non_array));              // map the runtime tag to PHP's unpack TypeError
             ctx.emitter.instruction("cmp rax, 2");                              // did a string key overwrite an earlier named argument?
             ctx.emitter.instruction(&format!("je {}", duplicate));              // build the duplicate-name Error from the borrowed key
@@ -180,23 +180,23 @@ fn emit_non_array_type_error(ctx: &mut FunctionContext<'_>) {
     .map(|(tag, name)| (tag, name, ctx.next_label("call_argument_unpack_type")));
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x1, #3");                              // bool needs its payload to distinguish PHP's true and false names
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x1", elephc_memoir::ValueTag::BOOL);                              // bool needs its payload to distinguish PHP's true and false names
             ctx.emitter.instruction(&format!("b.eq {}", bool_case));            // branch to the bool payload dispatch
             for (tag, _, label) in &cases {
                 ctx.emitter.instruction(&format!("cmp x1, #{}", tag));          // compare the rejected Mixed tag with one PHP scalar type
                 ctx.emitter.instruction(&format!("b.eq {}", label));            // select its exact PHP type-name message
             }
-            ctx.emitter.instruction("cmp x1, #6");                              // object errors name the concrete runtime class
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x1", elephc_memoir::ValueTag::OBJECT); // object errors name the concrete runtime class
             ctx.emitter.instruction(&format!("b.eq {}", object_case));          // load that class name from object metadata
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rdi, 3");                              // bool needs its payload to distinguish PHP's true and false names
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rdi", elephc_memoir::ValueTag::BOOL);                              // bool needs its payload to distinguish PHP's true and false names
             ctx.emitter.instruction(&format!("je {}", bool_case));              // branch to the bool payload dispatch
             for (tag, _, label) in &cases {
                 ctx.emitter.instruction(&format!("cmp rdi, {}", tag));          // compare the rejected Mixed tag with one PHP scalar type
                 ctx.emitter.instruction(&format!("je {}", label));              // select its exact PHP type-name message
             }
-            ctx.emitter.instruction("cmp rdi, 6");                              // object errors name the concrete runtime class
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rdi", elephc_memoir::ValueTag::OBJECT); // object errors name the concrete runtime class
             ctx.emitter.instruction(&format!("je {}", object_case));            // load that class name from object metadata
         }
     }

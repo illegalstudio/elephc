@@ -10,9 +10,7 @@
 //! - Equal operands are taken from the left run, so relinking preserves PHP 8 stability.
 
 use crate::codegen_support::runtime::arrays::hash_layout;
-use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
-use crate::codegen_support::sentinels::NULL_SENTINEL;
 
 /// Emits the x86_64 entry stubs, merge-sort engine, comparator, and operand reader.
 pub(super) fn emit(emitter: &mut Emitter) {
@@ -113,7 +111,7 @@ fn emit_sort_links(emitter: &mut Emitter) {
 
     emitter.instruction("test rdi, rdi");                                       // null tables have no links to reorder
     emitter.instruction("jz __rt_hsort_ret");                                   // return before dereferencing a null table
-    abi::emit_load_int_immediate(emitter, "r10", NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "r10");
     emitter.instruction("cmp rdi, r10");                                        // test the in-band null-container sentinel
     emitter.instruction("je __rt_hsort_ret");                                   // sentinel-null tables have no header
     hash_layout::emit_load_header_field(emitter, "r10", "rdi", hash_layout::HeaderField::Count);
@@ -422,24 +420,24 @@ fn emit_sort_triple(emitter: &mut Emitter) {
     hash_layout::emit_load_entry_field(emitter, "r10", "rdi", hash_layout::EntryField::KeyLow);
     emitter.instruction("cmp rdx, -1");                                         // test for a normalized integer key
     emitter.instruction("jne __rt_hsort_triple_key_str");                       // string keys retain pointer and length
-    emitter.instruction("xor eax, eax");                                        // runtime tag zero denotes an integer
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
     emitter.instruction("mov rdi, r10");                                        // publish the integer key payload
     emitter.instruction("mov rdx, -1");                                         // retain the integer-key sentinel
     emitter.instruction("ret");                                                 // return the integer key triple
     emitter.label("__rt_hsort_triple_key_str");
-    emitter.instruction("mov eax, 1");                                          // runtime tag one denotes a string
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag one denotes a string
     emitter.instruction("mov rdi, r10");                                        // publish the borrowed string key pointer
     emitter.instruction("ret");                                                 // return the borrowed string key triple
     emitter.label("__rt_hsort_triple_value");
     hash_layout::emit_load_entry_field(emitter, "r11", "rdi", hash_layout::EntryField::ValueTag);
     hash_layout::emit_load_entry_field(emitter, "r10", "rdi", hash_layout::EntryField::ValueLow);
     hash_layout::emit_load_entry_field(emitter, "rdx", "rdi", hash_layout::EntryField::ValueHigh);
-    emitter.instruction("cmp r11, 11");                                         // does this entry belong to a PHP reference set?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::REFERENCE_CELL); // does this entry belong to a PHP reference set?
     emitter.instruction("jne __rt_hsort_triple_value_tagged");                  // ordinary entries already carry a value payload
     emitter.instruction("mov r10, QWORD PTR [r10]");                            // sort the value the reference cell owns, not the cell
     emitter.instruction("jmp __rt_hsort_triple_value_boxed");                   // the referenced payload is always a boxed Mixed value
     emitter.label("__rt_hsort_triple_value_tagged");
-    emitter.instruction("cmp r11, 7");                                          // test whether the entry holds a boxed Mixed cell
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::MIXED);                                          // test whether the entry holds a boxed Mixed cell
     emitter.instruction("je __rt_hsort_triple_value_boxed");                    // boxed values need unboxing
     emitter.instruction("mov rax, r11");                                        // publish the concrete runtime tag
     emitter.instruction("mov rdi, r10");                                        // publish the borrowed low payload word

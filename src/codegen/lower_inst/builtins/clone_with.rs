@@ -476,16 +476,23 @@ fn emit_clone_properties_type_guard(
     let callable_case = ctx.next_label("clone_properties_callable");
     ctx.load_value_to_result(properties)?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    for tag in [4u8, 5] {
+    for tag in [
+        elephc_memoir::ValueTag::INDEXED_ARRAY,
+        elephc_memoir::ValueTag::ASSOC_ARRAY,
+    ] {
         super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, tag, &valid);
     }
-    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, 0, &int_case);
-    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, 1, &string_case);
-    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, 2, &float_case);
-    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, 3, &bool_case);
-    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, 6, &object_case);
-    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, 9, &resource_case);
-    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, 10, &callable_case);
+    for (tag, label) in [
+        (elephc_memoir::ValueTag::INT, &int_case),
+        (elephc_memoir::ValueTag::STRING, &string_case),
+        (elephc_memoir::ValueTag::FLOAT, &float_case),
+        (elephc_memoir::ValueTag::BOOL, &bool_case),
+        (elephc_memoir::ValueTag::OBJECT, &object_case),
+        (elephc_memoir::ValueTag::RESOURCE, &resource_case),
+        (elephc_memoir::ValueTag::CALLABLE, &callable_case),
+    ] {
+        super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, tag, label);
+    }
     emit_clone_properties_type_error(ctx, "null");
 
     ctx.emitter.label(&int_case);
@@ -1002,7 +1009,11 @@ fn emit_branch_if_nonzero(ctx: &mut FunctionContext<'_>, reg: &str, label: &str)
 
 /// Branches to `label` when an unboxed runtime tag register holds the object tag.
 fn emit_branch_if_tag_is_object(ctx: &mut FunctionContext<'_>, tag_reg: &str, label: &str) {
-    ctx.emitter.instruction(&format!("cmp {tag_reg}, 6"));                      // compare the runtime tag with the object tag
+    elephc_memoir::emit_compare_value_tag(
+        ctx.emitter,
+        tag_reg,
+        elephc_memoir::ValueTag::OBJECT,
+    );                                                                           // compare the runtime tag with the object tag
     match ctx.emitter.target.arch {
         Arch::AArch64 => ctx.emitter.instruction(&format!("b.eq {label}")),     // take the object-specific path
         Arch::X86_64 => ctx.emitter.instruction(&format!("je {label}")),        // take the object-specific path

@@ -164,10 +164,10 @@ fn initialize_answer(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emitter.instruction("movzx edi, dil");                                  // widen the default boolean payload after testing all mode
     }
-    abi::emit_load_int_immediate(emitter, result, 3);
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::BOOL);
     abi::emit_jump(emitter, "__rt_array_predicate_boxed_box_answer");
     emitter.label("__rt_array_predicate_boxed_null_answer");
-    abi::emit_load_int_immediate(emitter, result, 8);
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::NULL);
     abi::emit_load_int_immediate(emitter, value_low_reg(emitter), 0);
     emitter.label("__rt_array_predicate_boxed_box_answer");
     abi::emit_load_int_immediate(emitter, value_high_reg(emitter), 0);
@@ -189,11 +189,22 @@ fn box_key(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, value_low_reg(emitter), KEY_LO);
     abi::load_at_offset(emitter, value_high_reg(emitter), KEY_HI);
     ins(emitter, "cmp x2, #0", "cmp rsi, 0");
-    ins(emitter, "cset x0, ge", "setge al");
-    if emitter.target.arch == Arch::X86_64 {
-        emitter.instruction("movzx eax, al");                                   // integer keys use tag zero and string keys use tag one
-    }
-    abi::emit_branch_if_int_result_nonzero(emitter, "__rt_array_predicate_boxed_string_key");
+    let result = abi::int_result_reg(emitter);
+    elephc_memoir::emit_select_value_tag(
+        emitter,
+        result,
+        abi::secondary_scratch_reg(emitter),
+        elephc_memoir::ValueTag::STRING,
+        elephc_memoir::ValueTag::INT,
+        "ge",
+        "ge",
+    );
+    elephc_memoir::emit_compare_value_tag(emitter, result, elephc_memoir::ValueTag::STRING);
+    ins(
+        emitter,
+        "b.eq __rt_array_predicate_boxed_string_key",
+        "je __rt_array_predicate_boxed_string_key",
+    );
     abi::emit_load_int_immediate(emitter, value_high_reg(emitter), 0);
     emitter.label("__rt_array_predicate_boxed_string_key");
     abi::emit_call_label(emitter, "__rt_mixed_from_value");
@@ -258,7 +269,7 @@ fn decide_match(emitter: &mut Emitter) {
     release_slot(emitter, ANSWER, "__rt_decref_mixed");
     abi::load_at_offset(emitter, value_low_reg(emitter), TRUTH);
     abi::emit_load_int_immediate(emitter, value_high_reg(emitter), 0);
-    abi::emit_load_int_immediate(emitter, result, 3);
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::BOOL);
     abi::emit_call_label(emitter, "__rt_mixed_from_value");
     abi::store_at_offset(emitter, result, ANSWER);
     abi::emit_jump(emitter, "__rt_array_predicate_boxed_cleanup");

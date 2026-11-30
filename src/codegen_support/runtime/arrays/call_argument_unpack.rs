@@ -41,9 +41,9 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cbz x0, __rt_call_argument_validate_null");            // an absent cell is the canonical null rejection
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x1", "x0");
     elephc_memoir::layout::emit_load_mixed_low(emitter, "x2", "x0");
-    emitter.instruction("cmp x1, #4");                                          // packed arrays contain only positional keys
+    elephc_memoir::emit_compare_value_tag(emitter, "x1", elephc_memoir::ValueTag::INDEXED_ARRAY); // packed arrays contain only positional keys
     emitter.instruction("b.eq __rt_call_argument_validate_packed");             // reject them only after an earlier source contributed names
-    emitter.instruction("cmp x1, #5");                                          // hashes may mix positional and named keys
+    elephc_memoir::emit_compare_value_tag(emitter, "x1", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // hashes may mix positional and named keys
     emitter.instruction("b.ne __rt_call_argument_validate_non_array");          // reject every other concrete Mixed tag
     emitter.instruction("str x2, [sp, #8]");                                    // save the borrowed source hash payload
     emitter.instruction("str xzr, [sp, #16]");                                  // initialize its insertion-order cursor
@@ -77,10 +77,10 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_call_argument_validate_done");                  // return without mutating either accumulator
 
     emitter.label("__rt_call_argument_validate_null");
-    emitter.instruction("mov x1, #8");                                          // runtime tag eight names canonical PHP null
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::NULL);                                          // runtime tag eight names canonical PHP null
     emitter.instruction("mov x2, #0");                                          // canonical null has no low payload
     emitter.label("__rt_call_argument_validate_non_array");
-    emitter.instruction("mov x0, #1");                                          // status one carries the rejected runtime tag and payload
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // status one carries the rejected runtime tag and payload
     emitter.instruction("b __rt_call_argument_validate_done");                  // return the non-array status to exception lowering
 
     emitter.label("__rt_call_argument_validate_positional_after_named");
@@ -149,7 +149,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
 
     emitter.label("__rt_call_argument_collect_clone");
     emitter.instruction("ldr x9, [sp, #48]");                                   // reload the borrowed source value tag
-    emitter.instruction("cmp x9, #7");                                          // is the source entry already a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::MIXED);                                          // is the source entry already a boxed Mixed cell?
     emitter.instruction("b.ne __rt_call_argument_collect_box");                 // concrete values need retaining box construction
     emitter.instruction("ldr x0, [sp, #56]");                                   // pass the borrowed Mixed cell to the authoritative clone helper
     emitter.instruction("bl __rt_mixed_clone");                                 // detach references and return one owned Mixed cell
@@ -164,7 +164,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_call_argument_collect_insert");
     emitter.instruction("mov x3, x0");                                          // transfer the owned Mixed cell as the hash value low word
     emitter.instruction("mov x4, #0");                                          // boxed Mixed hash values have no high payload word
-    emitter.instruction("mov x5, #7");                                          // destination hashes store pointers to boxed Mixed cells
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);                                          // destination hashes store pointers to boxed Mixed cells
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the private destination accumulator
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload positional or named collection mode
     emitter.instruction("cbnz x9, __rt_call_argument_collect_named_key");       // named collection preserves the source string key
@@ -200,9 +200,9 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_call_argument_validate_null");                 // an absent cell is the canonical null rejection
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "rdi", "rax");
     elephc_memoir::layout::emit_load_mixed_low(emitter, "rsi", "rax");
-    emitter.instruction("cmp rdi, 4");                                          // packed arrays contain only positional keys
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::INDEXED_ARRAY); // packed arrays contain only positional keys
     emitter.instruction("je __rt_call_argument_validate_packed");               // reject them only after an earlier source contributed names
-    emitter.instruction("cmp rdi, 5");                                          // hashes may mix positional and named keys
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // hashes may mix positional and named keys
     emitter.instruction("jne __rt_call_argument_validate_non_array");           // reject every other concrete Mixed tag
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the borrowed source hash payload
     emitter.instruction("mov QWORD PTR [rbp - 24], 0");                         // initialize its insertion-order cursor
@@ -240,10 +240,10 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_call_argument_validate_done");                // return without mutating either accumulator
 
     emitter.label("__rt_call_argument_validate_null");
-    emitter.instruction("mov rdi, 8");                                          // runtime tag eight names canonical PHP null
+    elephc_memoir::emit_load_value_tag(emitter, "rdi", elephc_memoir::ValueTag::NULL);                                          // runtime tag eight names canonical PHP null
     emitter.instruction("xor esi, esi");                                        // canonical null has no low payload
     emitter.label("__rt_call_argument_validate_non_array");
-    emitter.instruction("mov rax, 1");                                          // status one carries the rejected runtime tag and payload
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // status one carries the rejected runtime tag and payload
     emitter.instruction("jmp __rt_call_argument_validate_done");                // return the non-array status to exception lowering
 
     emitter.label("__rt_call_argument_validate_positional_after_named");
@@ -312,7 +312,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_call_argument_collect_loop");                 // named collection skips integer-keyed entries
 
     emitter.label("__rt_call_argument_collect_clone");
-    emitter.instruction("cmp QWORD PTR [rbp - 56], 7");                         // is the source entry already a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 56]", elephc_memoir::ValueTag::MIXED);                         // is the source entry already a boxed Mixed cell?
     emitter.instruction("jne __rt_call_argument_collect_box");                  // concrete values need retaining box construction
     emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // pass the borrowed Mixed cell to the authoritative clone helper
     emitter.instruction("call __rt_mixed_clone");                               // detach references and return one owned Mixed cell
@@ -327,7 +327,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_call_argument_collect_insert");
     emitter.instruction("mov rcx, rax");                                        // transfer the owned Mixed cell as the hash value low word
     emitter.instruction("xor r8d, r8d");                                        // boxed Mixed hash values have no high payload word
-    emitter.instruction("mov r9d, 7");                                          // destination hashes store pointers to boxed Mixed cells
+    elephc_memoir::emit_load_value_tag(emitter, "r9d", elephc_memoir::ValueTag::MIXED);                                          // destination hashes store pointers to boxed Mixed cells
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the private destination accumulator
     emitter.instruction("cmp QWORD PTR [rbp - 32], 0");                         // choose generated positional or preserved named key
     emitter.instruction("jne __rt_call_argument_collect_named_key");            // named collection preserves the source string key

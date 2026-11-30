@@ -54,8 +54,8 @@ fn save(emitter: &mut Emitter, offset: usize, reg: &str) {
 }
 
 /// Boxes a value supplied in the target's native payload registers.
-fn boxed(emitter: &mut Emitter, tag: i64, slot: usize) {
-    abi::emit_load_int_immediate(emitter, result(emitter), tag);
+fn boxed(emitter: &mut Emitter, tag: elephc_memoir::ValueTag, slot: usize) {
+    elephc_memoir::emit_load_value_tag(emitter, result(emitter), tag);
     abi::emit_call_label(emitter, "__rt_mixed_from_value");
     OWNERS.emit_save(emitter, slot);
 }
@@ -93,16 +93,16 @@ pub fn emit_user_filter_brigade_invoke(emitter: &mut Emitter) {
     OWNERS.emit_save(emitter, BUCKET);
     load(emitter, 8, if arm { "x1" } else { "rdi" });
     load(emitter, 16, if arm { "x2" } else { "rsi" });
-    boxed(emitter, 1, VALUE);
+    boxed(emitter, elephc_memoir::ValueTag::STRING, VALUE);
     property(emitter, BUCKET, VALUE, "_brigade_data_key", 4);
     load(emitter, 16, if arm { "x1" } else { "rdi" });
     abi::emit_load_int_immediate(emitter, if arm { "x2" } else { "rsi" }, 0);
-    boxed(emitter, 0, VALUE);
+    boxed(emitter, elephc_memoir::ValueTag::INT, VALUE);
     property(emitter, BUCKET, VALUE, "_brigade_datalen_key", 7);
     // -- boxing retains each child, so retire its original independent owner --
     load(emitter, OWNERS.owner_offset(BUCKET), if arm { "x1" } else { "rdi" });
     abi::emit_load_int_immediate(emitter, if arm { "x2" } else { "rsi" }, 0);
-    boxed(emitter, 6, BOXED_BUCKET);
+    boxed(emitter, elephc_memoir::ValueTag::OBJECT, BOXED_BUCKET);
     OWNERS.emit_release(emitter, BUCKET);
     abi::emit_load_int_immediate(emitter, arg0, 4);
     abi::emit_load_int_immediate(emitter, arg1, 8);
@@ -117,7 +117,7 @@ pub fn emit_user_filter_brigade_invoke(emitter: &mut Emitter) {
     OWNERS.emit_clear(emitter, BOXED_BUCKET);
     load(emitter, OWNERS.owner_offset(ARRAY), if arm { "x1" } else { "rdi" });
     abi::emit_load_int_immediate(emitter, if arm { "x2" } else { "rsi" }, 0);
-    boxed(emitter, 4, BOXED_ARRAY);
+    boxed(emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, BOXED_ARRAY);
     OWNERS.emit_release(emitter, ARRAY);
     property(emitter, IN, BOXED_ARRAY, "_brigade_buckets_key", 8);
     abi::emit_call_label(emitter, "__rt_stdclass_new");
@@ -141,11 +141,14 @@ pub fn emit_user_filter_brigade_invoke(emitter: &mut Emitter) {
         emitter.instruction(&format!("{} __rt_ufbi_boxed_{cell}", if arm { "b.eq" } else { "jz" }));// raw object parameters borrow the brigade directly
         load(emitter, OWNERS.owner_offset(object), if arm { "x1" } else { "rdi" });
         abi::emit_load_int_immediate(emitter, if arm { "x2" } else { "rsi" }, 0);
-        boxed(emitter, 6, cell);
+        boxed(emitter, elephc_memoir::ValueTag::OBJECT, cell);
         emitter.label(&format!("__rt_ufbi_boxed_{cell}"));
     }
     abi::emit_store_zero_to_address(emitter, frame(emitter), 112);
-    for (bit, tag, slot) in [(4, 0, CONSUMED), (8, 3, CLOSING)] {
+    for (bit, tag, slot) in [
+        (4, elephc_memoir::ValueTag::INT, CONSUMED),
+        (8, elephc_memoir::ValueTag::BOOL, CLOSING),
+    ] {
         load(emitter, 120, if arm { "x9" } else { "r9" });
         emitter.instruction(&if arm { format!("tst x9, #{bit}") } else { format!("test r9, {bit}") });// scalar parameters use their native representation
         emitter.instruction(&format!("{} __rt_ufbi_scalar_{slot}", if arm { "b.eq" } else { "jz" }));// omit unused boxed scalar owners
@@ -190,7 +193,11 @@ pub fn emit_user_filter_brigade_invoke(emitter: &mut Emitter) {
         if arm { "x9" } else { "r9" },
         ret,
     );
-    emitter.instruction(if arm { "cmp x9, #4" } else { "cmp r9, 4" });          // bucket brigades carry indexed arrays
+    elephc_memoir::emit_compare_value_tag(
+        emitter,
+        if arm { "x9" } else { "r9" },
+        elephc_memoir::ValueTag::INDEXED_ARRAY,
+    );                                                                          // bucket brigades carry indexed arrays
     emitter.instruction(if arm { "b.ne __rt_ufbi_done" } else { "jne __rt_ufbi_done" });// ignore malformed output properties
     elephc_memoir::layout::emit_load_mixed_low(
         emitter,
@@ -218,7 +225,11 @@ pub fn emit_user_filter_brigade_invoke(emitter: &mut Emitter) {
         if arm { "x9" } else { "r9" },
         ret,
     );
-    emitter.instruction(if arm { "cmp x9, #6" } else { "cmp r9, 6" });          // every usable bucket is an object
+    elephc_memoir::emit_compare_value_tag(
+        emitter,
+        if arm { "x9" } else { "r9" },
+        elephc_memoir::ValueTag::OBJECT,
+    );                                                                          // every usable bucket is an object
     emitter.instruction(if arm { "b.ne __rt_ufbi_next" } else { "jne __rt_ufbi_next" });// ignore non-object slots
     elephc_memoir::layout::emit_load_mixed_low(emitter, arg0, ret);
     emit_branch_if_null_container(emitter, arg0, if arm { "x9" } else { "r9" }, "__rt_ufbi_next");
