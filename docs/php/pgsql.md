@@ -4,7 +4,7 @@ The procedural PostgreSQL extension uses libpq. A connection takes a libpq conne
 
 ## Build and run
 
-Add the managed native package to the project that owns the PHP source.
+Building the managed libpq package requires a C toolchain, GNU Make, Perl, Bison and Flex. Add the package to the project that owns the PHP source.
 
 ```sh
 elephc native add libpq
