@@ -287,35 +287,22 @@ fn lower_numeric_binary_values(
         );
     }
     if matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor)
+        && program_has_native_int_casts(ctx)
+        && (object_operators::can_contain_object(&ctx.builder.value_php_type(lhs.value))
+            || object_operators::can_contain_object(&ctx.builder.value_php_type(rhs.value)))
+    {
+        if let Some(result) = lower_string_guarded_bitwise(ctx, lhs, rhs, op, left, right, expr) {
+            return result;
+        }
+    }
+    if matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor)
         && (is_gradual_bitwise_operand(ctx, lhs) || is_gradual_bitwise_operand(ctx, rhs))
     {
         let mixed_op = mixed_numeric_op(op).expect("bitwise operations have mixed dispatch");
-        // An object with a native integer cast (SimpleXML) converts to its number first, since
-        // the dispatch would read it as 0; any other operand, two strings included, is carried
-        // over so the dispatch still combines strings byte by byte.
-        let (mut lhs, mut rhs) = (lhs, rhs);
-        let (orig_lhs, orig_rhs) = (lhs, rhs);
-        let (mut left_norm, mut right_norm) = (false, false);
-        if program_has_native_int_casts(ctx) {
-            let pins = pin_in_flight_owners(ctx, &[orig_lhs.value, orig_rhs.value], expr.span);
-            if let Some(v) = object_operators::lower_object_int_or_self(ctx, orig_lhs, Some(left.span)) {
-                lhs = v; left_norm = true;
-            }
-            if let Some(v) = object_operators::lower_object_int_or_self(ctx, orig_rhs, Some(right.span)) {
-                rhs = v; right_norm = true;
-            }
-            unpin_in_flight_owners(ctx, pins, expr.span);
-        }
         let result = lower_mixed_numeric_binary(ctx, lhs, rhs, mixed_op, expr);
         release_binary_operand_temporary(ctx, lhs, expr.span);
         if rhs.value != lhs.value {
             release_binary_operand_temporary(ctx, rhs, expr.span);
-        }
-        if left_norm {
-            release_binary_operand_temporary(ctx, orig_lhs, expr.span);
-        }
-        if right_norm && (!left_norm || orig_rhs.value != orig_lhs.value) {
-            release_binary_operand_temporary(ctx, orig_rhs, expr.span);
         }
         return result;
     }
@@ -464,6 +451,78 @@ fn is_gradual_bitwise_operand(
     let ty = ctx.builder.value_php_type(value.value);
     matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
         && !is_numeric_only_reduction(ctx, value)
+        // An object with a native integer cast (SimpleXML) converts to its number first; the
+        // string-versus-integer dispatch would read the object as 0. `coerce_bitwise_operands`
+        // owns that conversion.
+        && !(object_operators::can_contain_object(&ty) && program_has_native_int_casts(ctx))
+}
+
+/// Lowers `&`, `|` and `^` over boxed operands in a program that links an object with a native
+/// integer cast. Two runtime strings combine byte by byte (php's string operators); every other
+/// pair keeps the integer path that converts such an object to its number first. The guard is two
+/// tag tests, so a non-string pair costs what it did before. Returns `None` when an operand can
+/// never be a string, which leaves the caller's integer path in charge.
+fn lower_string_guarded_bitwise(
+    ctx: &mut LoweringContext<'_, '_>, lhs: LoweredValue, rhs: LoweredValue, op: &BinOp,
+    left: &Expr, right: &Expr, expr: &Expr,
+) -> Option<LoweredValue> {
+    let mixed = IrType::Heap(IrHeapKind::Mixed);
+    let may_be_string = |v: LoweredValue| v.ir_type == mixed || v.ir_type == IrType::Str;
+    if !may_be_string(lhs) || !may_be_string(rhs) || (lhs.ir_type == IrType::Str && rhs.ir_type == IrType::Str) {
+        return None;
+    }
+    let mixed_op = mixed_numeric_op(op)?;
+    let at = expr.span;
+    let mut guard: Option<LoweredValue> = None;
+    for operand in [lhs, rhs] {
+        if operand.ir_type != mixed { continue; }
+        let is_string = ctx.emit_value(
+            Op::TypePredicate, vec![operand.value],
+            Some(Immediate::TypePredicate(crate::ir::PhpTypePredicate::String)),
+            PhpType::Bool, Op::TypePredicate.default_effects(), Some(at),
+        );
+        guard = Some(match guard {
+            None => is_string,
+            Some(previous) => ctx.emit_value(Op::IBitAnd, vec![previous.value, is_string.value],
+                None, PhpType::Bool, Op::IBitAnd.default_effects(), Some(at)),
+        });
+    }
+    let guard = guard?;
+    let temp = ctx.declare_owned_hidden_temp(PhpType::Mixed);
+    let initialized = ctx.initialized_slots_snapshot();
+    let strings = ctx.builder.create_named_block("bitwise.strings", vec![]);
+    let integers = ctx.builder.create_named_block("bitwise.integers", vec![]);
+    let merge = ctx.builder.create_named_block("bitwise.merge", vec![]);
+    ctx.builder.terminate(Terminator::CondBr { cond: guard.value,
+        then_target: strings, then_args: vec![], else_target: integers, else_args: vec![] });
+    ctx.builder.position_at_end(strings);
+    let result = lower_mixed_numeric_binary(ctx, lhs, rhs, mixed_op, expr);
+    release_binary_operand_temporary(ctx, lhs, at);
+    if rhs.value != lhs.value {
+        release_binary_operand_temporary(ctx, rhs, at);
+    }
+    store_value_into_temp(ctx, &temp, PhpType::Mixed, result, at);
+    branch_to(ctx, merge);
+    let strings_initialized = ctx.initialized_slots_snapshot();
+    ctx.builder.position_at_end(integers);
+    ctx.restore_initialized_slots(initialized.clone());
+    let (ilhs, irhs) = coerce_bitwise_operands(ctx, lhs, rhs, left, right, expr);
+    let iop = match op {
+        BinOp::BitAnd => Op::IBitAnd,
+        BinOp::BitOr => Op::IBitOr,
+        _ => Op::IBitXor,
+    };
+    let number = ctx.emit_value(iop, vec![ilhs.value, irhs.value], None, PhpType::Int,
+        arithmetic_effects(iop, right), Some(at));
+    let boxed = ctx.emit_value(Op::MixedBox, vec![number.value], None, PhpType::Mixed,
+        Op::MixedBox.default_effects(), Some(at));
+    store_value_into_temp(ctx, &temp, PhpType::Mixed, boxed, at);
+    branch_to(ctx, merge);
+    let integers_initialized = ctx.initialized_slots_snapshot();
+    ctx.builder.position_at_end(merge);
+    ctx.restore_initialized_slots(merge_initialized_slots_for_expr(&initialized,
+        strings_initialized, true, integers_initialized, true));
+    Some(take_owned_temp(ctx, &temp, at))
 }
 
 /// Whether the program declares a class whose objects convert to integers natively.
