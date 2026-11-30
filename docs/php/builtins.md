@@ -859,6 +859,42 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`curl_unescape()`](./builtins/network/curl_unescape.md) | `(CurlHandle $handle, string $string): string` | `string` | ✓ | ✓ |
 | [`curl_upkeep()`](./builtins/network/curl_upkeep.md) | `(CurlHandle $handle): bool` | `bool` | ✓ | ✓ |
 | [`curl_version()`](./builtins/network/curl_version.md) | `(): mixed` | `mixed` | ✓ | ✓ |
+| [`ftp_alloc()`](./builtins/network/ftp_alloc.md) | `(mixed $ftp, int $size, mixed &$response = null): bool` | `bool` | ✓ | ✓ |
+| [`ftp_append()`](./builtins/network/ftp_append.md) | `(mixed $ftp, string $remote_filename, string $local_filename, int $mode = FTP_BINARY): bool` | `bool` | ✓ | ✓ |
+| [`ftp_cdup()`](./builtins/network/ftp_cdup.md) | `(mixed $ftp): bool` | `bool` | ✓ | ✓ |
+| [`ftp_chdir()`](./builtins/network/ftp_chdir.md) | `(mixed $ftp, string $directory): bool` | `bool` | ✓ | ✓ |
+| [`ftp_chmod()`](./builtins/network/ftp_chmod.md) | `(mixed $ftp, int $permissions, string $filename): int|false` | `int|false` | ✓ | ✓ |
+| [`ftp_close()`](./builtins/network/ftp_close.md) | `(mixed $ftp): bool` | `bool` | ✓ | ✓ |
+| [`ftp_connect()`](./builtins/network/ftp_connect.md) | `(string $hostname, int $port = 21, int $timeout = 90): mixed` | `mixed` | ✓ | ✓ |
+| [`ftp_delete()`](./builtins/network/ftp_delete.md) | `(mixed $ftp, string $filename): bool` | `bool` | ✓ | ✓ |
+| [`ftp_exec()`](./builtins/network/ftp_exec.md) | `(mixed $ftp, string $command): bool` | `bool` | ✓ | ✓ |
+| [`ftp_fget()`](./builtins/network/ftp_fget.md) | `(mixed $ftp, mixed $stream, string $remote_filename, int $mode = FTP_BINARY, int $offset = 0): bool` | `bool` | ✓ | ✓ |
+| [`ftp_fput()`](./builtins/network/ftp_fput.md) | `(mixed $ftp, string $remote_filename, mixed $stream, int $mode = FTP_BINARY, int $offset = 0): bool` | `bool` | ✓ | ✓ |
+| [`ftp_get()`](./builtins/network/ftp_get.md) | `(mixed $ftp, string $local_filename, string $remote_filename, int $mode = FTP_BINARY, int $offset = 0): bool` | `bool` | ✓ | ✓ |
+| [`ftp_get_option()`](./builtins/network/ftp_get_option.md) | `(mixed $ftp, int $option): int|bool` | `int|bool` | ✓ | ✓ |
+| [`ftp_login()`](./builtins/network/ftp_login.md) | `(mixed $ftp, string $username, string $password): bool` | `bool` | ✓ | ✓ |
+| [`ftp_mdtm()`](./builtins/network/ftp_mdtm.md) | `(mixed $ftp, string $filename): int` | `int` | ✓ | ✓ |
+| [`ftp_mkdir()`](./builtins/network/ftp_mkdir.md) | `(mixed $ftp, string $directory): string|false` | `string|false` | ✓ | ✓ |
+| [`ftp_mlsd()`](./builtins/network/ftp_mlsd.md) | `(mixed $ftp, string $directory): array|false` | `array|false` | ✓ | ✓ |
+| [`ftp_nb_continue()`](./builtins/network/ftp_nb_continue.md) | `(mixed $ftp): int` | `int` | ✓ | ✓ |
+| [`ftp_nb_fget()`](./builtins/network/ftp_nb_fget.md) | `(mixed $ftp, mixed $stream, string $remote_filename, int $mode = FTP_BINARY, int $offset = 0): int` | `int` | ✓ | ✓ |
+| [`ftp_nb_fput()`](./builtins/network/ftp_nb_fput.md) | `(mixed $ftp, string $remote_filename, mixed $stream, int $mode = FTP_BINARY, int $offset = 0): int` | `int` | ✓ | ✓ |
+| [`ftp_nb_get()`](./builtins/network/ftp_nb_get.md) | `(mixed $ftp, string $local_filename, string $remote_filename, int $mode = FTP_BINARY, int $offset = 0): int|false` | `int|false` | ✓ | ✓ |
+| [`ftp_nb_put()`](./builtins/network/ftp_nb_put.md) | `(mixed $ftp, string $remote_filename, string $local_filename, int $mode = FTP_BINARY, int $offset = 0): int|false` | `int|false` | ✓ | ✓ |
+| [`ftp_nlist()`](./builtins/network/ftp_nlist.md) | `(mixed $ftp, string $directory): array|false` | `array|false` | ✓ | ✓ |
+| [`ftp_pasv()`](./builtins/network/ftp_pasv.md) | `(mixed $ftp, bool $enable): bool` | `bool` | ✓ | ✓ |
+| [`ftp_put()`](./builtins/network/ftp_put.md) | `(mixed $ftp, string $remote_filename, string $local_filename, int $mode = FTP_BINARY, int $offset = 0): bool` | `bool` | ✓ | ✓ |
+| [`ftp_pwd()`](./builtins/network/ftp_pwd.md) | `(mixed $ftp): string|false` | `string|false` | ✓ | ✓ |
+| [`ftp_quit()`](./builtins/network/ftp_quit.md) | `(mixed $ftp): bool` | `bool` | ✓ | ✓ |
+| [`ftp_raw()`](./builtins/network/ftp_raw.md) | `(mixed $ftp, string $command): ?array` | `?array` | ✓ | ✓ |
+| [`ftp_rawlist()`](./builtins/network/ftp_rawlist.md) | `(mixed $ftp, string $directory, bool $recursive = false): array|false` | `array|false` | ✓ | ✓ |
+| [`ftp_rename()`](./builtins/network/ftp_rename.md) | `(mixed $ftp, string $from, string $to): bool` | `bool` | ✓ | ✓ |
+| [`ftp_rmdir()`](./builtins/network/ftp_rmdir.md) | `(mixed $ftp, string $directory): bool` | `bool` | ✓ | ✓ |
+| [`ftp_set_option()`](./builtins/network/ftp_set_option.md) | `(mixed $ftp, int $option, mixed $value): bool` | `bool` | ✓ | ✓ |
+| [`ftp_site()`](./builtins/network/ftp_site.md) | `(mixed $ftp, string $command): bool` | `bool` | ✓ | ✓ |
+| [`ftp_size()`](./builtins/network/ftp_size.md) | `(mixed $ftp, string $filename): int` | `int` | ✓ | ✓ |
+| [`ftp_ssl_connect()`](./builtins/network/ftp_ssl_connect.md) | `(string $hostname, int $port = 21, int $timeout = 90): mixed` | `mixed` | ✓ | ✓ |
+| [`ftp_systype()`](./builtins/network/ftp_systype.md) | `(mixed $ftp): string|false` | `string|false` | ✓ | ✓ |
 | [`password_algos()`](./builtins/password/password_algos.md) | `(): array` | `array` | ✓ | - |
 | [`password_get_info()`](./builtins/password/password_get_info.md) | `(string $hash): array` | `array` | ✓ | - |
 | [`password_hash()`](./builtins/password/password_hash.md) | `(string $password, string|int|null $algo, array $options = []): string` | `string` | ✓ | - |

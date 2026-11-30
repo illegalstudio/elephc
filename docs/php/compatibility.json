@@ -187,15 +187,15 @@
   ],
   "coverage": {
     "classes": {
-      "have": 206,
+      "have": 207,
       "total": 329
     },
     "constants": {
-      "have": 1784,
+      "have": 1795,
       "total": 3189
     },
     "functions": {
-      "have": 1258,
+      "have": 1294,
       "total": 2175
     }
   },
@@ -339,6 +339,16 @@
       ],
       "notes": "ext/tidy (24 functions, tidy/tidyNode, 161 TIDY_* constants) on a pinned static libtidy 5.8.0 from the native catalog (elephc native add libtidy); auto-linked or forced with --with-tidy; the full php-src ext/tidy case corpus is migrated into Rust codegen tests",
       "php": "https://www.php.net/manual/en/book.tidy.php",
+      "status": "supported"
+    },
+    {
+      "docs": "docs/php/ftp.md",
+      "feature": "FTP",
+      "modules": [
+        "ftp"
+      ],
+      "notes": "ext/ftp (36 functions, FTP\\Connection, 11 FTP_* constants) through a pure-Rust FTP and explicit-FTPS client with no native package: blocking and non-blocking transfers through PHP streams, passive and active mode, IPv6, TLS session reuse on data connections; auto-linked or forced with --with-ftp; the full php-src ext/ftp case corpus is migrated into Rust codegen tests",
+      "php": "https://www.php.net/manual/en/book.ftp.php",
       "status": "supported"
     },
     {
@@ -816,20 +826,20 @@
     },
     {
       "classes": {
-        "eval": 0,
-        "have": 0,
+        "eval": 1,
+        "have": 1,
         "total": 1
       },
       "constants": {
-        "eval": 0,
-        "have": 0,
+        "eval": 11,
+        "have": 11,
         "total": 11
       },
-      "docs": null,
+      "docs": "docs/php/ftp.md#functions",
       "extension": "ftp",
       "functions": {
-        "eval": 0,
-        "have": 0,
+        "eval": 36,
+        "have": 36,
         "total": 36
       },
       "name": "ftp",

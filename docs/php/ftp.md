@@ -198,7 +198,7 @@ Generated from the shared symbol catalog by `scripts/docs/gen_module_sections.py
 
 | Function | Signature | Returns | AOT | eval() |
 |---|---|---|:-:|:-:|
-| [`ftp_alloc()`](./builtins/network/ftp_alloc.md) | `(mixed $ftp, int $size, mixed $response = null): bool` | `bool` | ✓ | ✓ |
+| [`ftp_alloc()`](./builtins/network/ftp_alloc.md) | `(mixed $ftp, int $size, mixed &$response = null): bool` | `bool` | ✓ | ✓ |
 | [`ftp_append()`](./builtins/network/ftp_append.md) | `(mixed $ftp, string $remote_filename, string $local_filename, int $mode = FTP_BINARY): bool` | `bool` | ✓ | ✓ |
 | [`ftp_cdup()`](./builtins/network/ftp_cdup.md) | `(mixed $ftp): bool` | `bool` | ✓ | ✓ |
 | [`ftp_chdir()`](./builtins/network/ftp_chdir.md) | `(mixed $ftp, string $directory): bool` | `bool` | ✓ | ✓ |
