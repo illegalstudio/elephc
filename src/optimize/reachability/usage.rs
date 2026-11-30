@@ -62,6 +62,15 @@ pub struct Hazards {
     /// dynamic hazards. The interpreter still runs it, so the graph roots the core classes the
     /// interpreter can conjure without the fragment naming them.
     pub literal_eval: bool,
+    /// Interpreted code whose contents are not readable here (an `eval` of a runtime string,
+    /// an unparsable fragment, an include inside a fragment) runs, so any function can be
+    /// called by name with arguments nothing visible built.
+    pub unseen_callers: bool,
+    /// A `ReflectionFunction` or `ReflectionMethod` is constructed.
+    pub reflection_callable_class: bool,
+    /// A method named `invoke`, `invokeArgs` or `getClosure` is called, the Reflection ways to
+    /// run a function with an argument list nothing visible built.
+    pub reflection_invoke_name: bool,
 }
 
 impl Usage {
@@ -93,6 +102,9 @@ impl Usage {
         self.hazards.dynamic_method |= other.hazards.dynamic_method;
         self.hazards.dynamic_class |= other.hazards.dynamic_class;
         self.hazards.literal_eval |= other.hazards.literal_eval;
+        self.hazards.unseen_callers |= other.hazards.unseen_callers;
+        self.hazards.reflection_callable_class |= other.hazards.reflection_callable_class;
+        self.hazards.reflection_invoke_name |= other.hazards.reflection_invoke_name;
     }
 
     /// Returns whether a free function is referenced using PHP lookup semantics.
