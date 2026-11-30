@@ -82,7 +82,12 @@ fn lower_ordinary_assignment_expr(
         }
         if position + 1 == prelude.len() {
             if let Some((operation, old)) = incdec {
-                if super::ordinary_property_incdec::scalar_operand(ctx, old)
+                // A named property steps a string, a null or a boxed capture through the kernel
+                // below; only an int or a float (and a runtime-named property, which keeps its
+                // numeric step) takes this plain `old ± 1` path.
+                if (super::ordinary_property_incdec::numeric_operand(ctx, old)
+                    || (!matches!(target.kind, ExprKind::PropertyAccess { .. })
+                        && super::ordinary_property_incdec::scalar_operand(ctx, old)))
                     && (result_target.is_some()
                         || super::ordinary_property_incdec::plain_prefix_readback(ctx, target)) {
                     value = operation;
@@ -118,6 +123,19 @@ fn lower_ordinary_assignment_expr(
                 ) {
                     return result;
                 }
+            }
+        }
+        // The captured step of a property `++`/`--` runs php's kernel when `old` may hold a string,
+        // a null or anything boxed; an int or a float took the plain `old ± 1` fast path above.
+        if let (Some((operation, old)), StmtKind::Assign { name, .. }) = (incdec, &stmt.kind) {
+            // A runtime-named property (`$o->{$name}++`) keeps its numeric step.
+            if position + 1 == prelude.len() && matches!(target.kind, ExprKind::PropertyAccess { .. })
+                && super::ordinary_property_incdec::lower_kernel_step(ctx, operation, old, name, expr) {
+                // A prefix result re-reads ordinary storage after weak property coercion (a
+                // `string` property stepped to `6` reads back `"6"`), as the fast path does.
+                prefix_readback = result_target.is_none()
+                    && super::ordinary_property_incdec::plain_prefix_readback(ctx, target);
+                continue;
             }
         }
         crate::ir_lower::stmt::lower_stmt(ctx, stmt);

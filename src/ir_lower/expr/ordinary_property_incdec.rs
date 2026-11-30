@@ -40,6 +40,46 @@ pub(super) fn captured_arithmetic<'a>(
     Some((operation, old))
 }
 
+/// Steps a captured old value that may hold a string or null with php's incdec kernel.
+///
+/// The parser spells every captured property update `new = old ± 1`, which is the whole operator
+/// for an int or a float and is kept as written. A string, a null or a boxed value steps by the
+/// shared kernel (`StrIncDec`, which answers an int or float payload at once and a string or null
+/// by php's own rule), so `"Az"++` is `"Ba"` and `null--` stays null. The property was read once,
+/// into `old`; the step and a postfix result both use that capture, so a magic getter has run
+/// exactly once. A boxed capture is stepped on a copy: it is also the postfix result, and the
+/// kernel steps a sole-owner int cell in place. Returns false for any other capture type.
+pub(super) fn lower_kernel_step(
+    ctx: &mut LoweringContext<'_, '_>, operation: &Expr, old: &str, new: &str, expr: &Expr,
+) -> bool {
+    let ExprKind::BinaryOp { op, .. } = &operation.kind else { return false; };
+    if !ctx.has_local_slot(old) { return false; }
+    let ty = ctx.local_type(old);
+    let loaded = ctx.load_local(old, Some(expr.span));
+    let (operand, owned) = match ty.codegen_repr() {
+        PhpType::Mixed => (ctx.emit_owned_value(Op::MixedClone, vec![loaded.value], None,
+            PhpType::Mixed, Op::MixedClone.default_effects(), Some(expr.span)), true),
+        PhpType::Str => (loaded, false),
+        PhpType::Void | PhpType::TaggedScalar => (ctx.box_value_as_mixed(loaded, ty, Some(expr.span)), true),
+        _ => return false,
+    };
+    let increment = matches!(op, BinOp::Add);
+    let one = lower_int_literal(ctx, 1, expr);
+    let stepped = object_operators::lower_dynamic_object_binary(ctx, operand, op, one, expr, true,
+        |ctx| lower_str_inc_dec(ctx, operand, increment, expr))
+        .unwrap_or_else(|| lower_str_inc_dec(ctx, operand, increment, expr));
+    if owned { crate::ir_lower::ownership::release_if_owned(ctx, operand, Some(expr.span)); }
+    store_value_into_temp(ctx, new, PhpType::Mixed, stepped, expr.span);
+    crate::ir_lower::scoped_writes::register_store(ctx, new, expr.span);
+    true
+}
+
+/// Whether the old capture is statically a number, which `old ± 1` steps exactly.
+pub(super) fn numeric_operand(ctx: &LoweringContext<'_, '_>, old: &str) -> bool {
+    matches!(ctx.local_type(old).codegen_repr(),
+        PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False)
+}
+
 /// Tests the old capture after its getter ran, preserving opaque and object arithmetic lifetimes.
 pub(super) fn scalar_operand(ctx: &LoweringContext<'_, '_>, old: &str) -> bool {
     scalar_storage(&ctx.local_type(old))

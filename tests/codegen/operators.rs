@@ -1687,6 +1687,94 @@ foreach (["a", "9z"] as $s) {
     assert_eq!(out, expected);
 }
 
+/// Verifies `++`/`--` on declared `int`, `float` and `?int` static properties and an untyped float
+/// one: the numeric guard is decided at compile time for the declared types and the results are
+/// php's, in the statement, postfix and prefix forms. Expected output is `php -n` 8.5.10.
+#[test]
+fn test_typed_static_property_incdec_matches_php() {
+    let out = compile_and_run(
+        r#"<?php
+class T { public static int $i = 5; public static float $f = 1.5; public static ?int $n = null; public static $u = 2.5; }
+T::$i++;
+$a = T::$i++;
+--T::$i;
+$b = T::$f--;
+T::$f--;
+T::$n++;
+T::$u++;
+$c = ++T::$i;
+var_dump(T::$i, $a, $b, T::$f, T::$n, T::$u, $c);
+"#,
+    );
+    assert_eq!(
+        out,
+        "int(7)\nint(6)\nfloat(1.5)\nfloat(-0.5)\nint(1)\nfloat(3.5)\nint(7)\n"
+    );
+}
+
+/// Verifies `++`/`--` on an instance property: a string or null steps by php's kernel, a number
+/// by `± 1`, a typed property keeps its type, and a magic accessor runs `__get` and `__set`
+/// exactly once per operator, in the statement form and in both expression forms.
+/// Expected output is `php -n` 8.5.10.
+#[test]
+fn test_instance_property_incdec_matches_php_with_one_getter_call() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function ($no, $msg, $file, $line) {
+    echo "[$no] $msg @$line\n";
+    return true;
+});
+class Plain { public $s = 'Az'; public $n = 5; public $z = null; public int $t = 1; public ?string $q = 'zz'; }
+class Magic {
+    public int $gets = 0;
+    public int $sets = 0;
+    private array $data = ['s' => 'Az', 'n' => 5, 'z' => null];
+    public function __get($k) { $this->gets++; return $this->data[$k]; }
+    public function __set($k, $v) { $this->sets++; $this->data[$k] = $v; }
+    public function __isset($k) { return isset($this->data[$k]); }
+    public function raw($k) { return $this->data[$k]; }
+}
+$p = new Plain;
+$p->s++;
+var_dump($p->s);
+$r = $p->s++;
+var_dump($r, $p->s);
+$r = ++$p->s;
+var_dump($r, $p->s);
+$p->n++; $p->n--; $r = $p->n++; var_dump($r, $p->n);
+$p->z++; var_dump($p->z);
+$p->z = null; $p->z--; var_dump($p->z);
+$p->t++; $r = $p->t++; var_dump($r, $p->t);
+$p->q++; var_dump($p->q);
+$m = new Magic;
+$m->s++;
+echo "s=", $m->raw('s'), " gets=", $m->gets, " sets=", $m->sets, "\n";
+$r = $m->s++;
+echo "r=$r s=", $m->raw('s'), " gets=", $m->gets, " sets=", $m->sets, "\n";
+$r = ++$m->s;
+echo "r=$r s=", $m->raw('s'), " gets=", $m->gets, " sets=", $m->sets, "\n";
+$m->n++;
+$r = $m->n--;
+echo "r=$r n=", $m->raw('n'), " gets=", $m->gets, " sets=", $m->sets, "\n";
+$m->z--;
+echo "z=", var_export($m->raw('z'), true), " gets=", $m->gets, " sets=", $m->sets, "\n";
+$r = --$m->n;
+echo "r=$r n=", $m->raw('n'), " gets=", $m->gets, " sets=", $m->sets, "\n";
+"#,
+    );
+    let increment = "[8192] Increment on non-numeric string is deprecated, use str_increment() instead";
+    let null = "[2] Decrement on type null has no effect, this will change in the next major version of PHP";
+    let expected = format!(
+        "{increment} @17\nstring(2) \"Ba\"\n{increment} @19\nstring(2) \"Ba\"\nstring(2) \"Bb\"\n\
+         {increment} @21\nstring(2) \"Bc\"\nstring(2) \"Bc\"\nint(5)\nint(6)\nint(1)\n\
+         {null} @25\nNULL\nint(2)\nint(3)\n{increment} @27\nstring(3) \"aaa\"\n\
+         {increment} @29\ns=Ba gets=1 sets=1\n{increment} @31\nr=Ba s=Bb gets=2 sets=2\n\
+         {increment} @33\nr=Bc s=Bc gets=3 sets=3\nr=6 n=5 gets=5 sets=5\n\
+         {null} @38\nz=NULL gets=6 sets=6\nr=4 n=4 gets=7 sets=7\n"
+    );
+    assert_eq!(out, expected);
+}
+
 /// Verifies a numeric operand never raises a `++`/`--` diagnostic: neither a numeric string,
 /// an int, nor a numeric static property, whatever the php profile.
 #[test]

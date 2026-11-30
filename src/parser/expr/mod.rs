@@ -16,7 +16,7 @@ mod prefix;
 mod prefix_complex;
 mod pratt;
 
-pub(crate) use assignment_targets::{compound_assignment_expression, plain_assignment_expression, desugar_scoped_lvalue_incdec, static_property_incdec_stmt};
+pub(crate) use assignment_targets::{compound_assignment_expression, plain_assignment_expression, desugar_scoped_lvalue_incdec, desugar_lvalue_incdec, static_property_incdec_stmt};
 
 use crate::errors::CompileError;
 use crate::lexer::{SpannedToken, Token};

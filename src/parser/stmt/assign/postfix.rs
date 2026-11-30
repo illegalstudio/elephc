@@ -1622,6 +1622,18 @@ pub(crate) fn lower_postfix_incdec_assignment(
         return Ok(Stmt::new(StmtKind::ExprStmt(expression), span));
     }
 
+    if matches!(lhs_expr.kind, ExprKind::PropertyAccess { .. }) {
+        // `$o->p++;` reads the property once (a getter runs once, as in php) and steps that
+        // capture: `+ 1` for a number, php's incdec kernel for a string or null.
+        // A plain receiver needs no scoped capture, which would also route a typed receiver
+        // through the erased-receiver update path.
+        if let Some(expression) = crate::parser::expr::desugar_lvalue_incdec(
+            lhs_expr.clone(), is_increment, false, span,
+        ) {
+            return Ok(Stmt::new(StmtKind::ExprStmt(expression), span));
+        }
+    }
+
     if !can_replay_assignment_target(&lhs_expr) {
         if matches!(&lhs_expr.kind, ExprKind::ArrayAccess { array, .. }
             if matches!(array.kind, ExprKind::StaticPropertyAccess { .. }))

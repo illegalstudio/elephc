@@ -130,31 +130,40 @@ fn test_bracket_assignment_still_selects_destructuring() {
     }
 }
 
-/// Verifies `$this->n++;` parses to the same read-modify-write statement as `$this->n += 1;`.
-/// Regression: the `$this` statement parser used to reject the trailing `++`.
-#[test]
-fn test_this_property_postfix_increment_parses_as_compound_assignment() {
-    assert_eq!(
-        parse_source("<?php $this->n++;"),
-        parse_source("<?php $this->n += 1;")
-    );
-    assert_eq!(
-        parse_source("<?php $this->n--;"),
-        parse_source("<?php $this->n -= 1;")
-    );
+/// Asserts a property `++`/`--` statement reads the property once into a capture and steps it:
+/// the statement is one assignment expression whose prelude holds the single read (`old = target`)
+/// and the step (`new = old ± 1`, which the lowering runs through php's incdec kernel for a string).
+/// The explicit `+=` form keeps its plain read-modify-write, which is not php's `++` on a string.
+fn assert_property_incdec_captures_once(source: &str, compound: &str, op: BinOp) {
+    let statements = parse_source(source);
+    let StmtKind::ExprStmt(Expr { kind: ExprKind::Assignment { target, prelude, .. }, .. }) = &statements[0].kind else {
+        panic!("Expected a captured property update, got {:?}", statements[0].kind);
+    };
+    assert!(matches!(target.kind, ExprKind::PropertyAccess { .. }));
+    let [Stmt { kind: StmtKind::Assign { name: old, value: read }, .. },
+         Stmt { kind: StmtKind::Assign { value: step, .. }, .. }] = prelude.as_slice() else {
+        panic!("Expected one capture and one step, got {prelude:?}");
+    };
+    assert_eq!(read, target.as_ref(), "the property is read once, into the capture");
+    assert!(matches!(&step.kind, ExprKind::BinaryOp { left, op: found, .. }
+        if *found == op && matches!(&left.kind, ExprKind::Variable(name) if name == old)),
+        "Expected the step to read the capture, got {:?}", step.kind);
+    assert!(matches!(parse_source(compound)[0].kind, StmtKind::PropertyAssign { .. }));
 }
 
-/// Property updates retain their lowering while array updates preserve PHP incdec semantics.
+/// Verifies `$this->n++;` captures the property once and steps the capture, where `$this->n += 1;`
+/// stays a plain read-modify-write. Regression: the `$this` statement parser used to reject `++`.
+#[test]
+fn test_this_property_postfix_increment_parses_as_compound_assignment() {
+    assert_property_incdec_captures_once("<?php $this->n++;", "<?php $this->n += 1;", BinOp::Add);
+    assert_property_incdec_captures_once("<?php $this->n--;", "<?php $this->n -= 1;", BinOp::Sub);
+}
+
+/// Property updates capture their value once while array updates preserve PHP incdec semantics.
 #[test]
 fn test_prefix_increment_on_complex_targets_retains_array_incdec() {
-    assert_eq!(
-        parse_source("<?php ++$this->n;"),
-        parse_source("<?php $this->n += 1;")
-    );
-    assert_eq!(
-        parse_source("<?php ++$obj->n;"),
-        parse_source("<?php $obj->n += 1;")
-    );
+    assert_property_incdec_captures_once("<?php ++$this->n;", "<?php $this->n += 1;", BinOp::Add);
+    assert_property_incdec_captures_once("<?php ++$obj->n;", "<?php $obj->n += 1;", BinOp::Add);
     let statements = parse_source("<?php --$a[0];");
     let StmtKind::ArrayAssign { array, index, value } = &statements[0].kind else {
         panic!("Expected array writeback, got {:?}", statements[0].kind);
