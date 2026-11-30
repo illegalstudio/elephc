@@ -63,3 +63,5 @@ mod closure_suppressed_returns;
 mod soundness_dispatch_returns;
 #[path = "regressions/soundness_redeclared_slots.rs"]
 mod soundness_redeclared_slots;
+#[path = "regressions/soundness_return_joins.rs"]
+mod soundness_return_joins;

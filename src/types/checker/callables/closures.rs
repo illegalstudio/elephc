@@ -15,7 +15,6 @@ use crate::parser::ast::{CallableTarget, Expr, ExprKind, StaticReceiver, Stmt, S
 use crate::span::Span;
 use crate::types::{FunctionSig, PhpType, TypeEnv};
 
-use super::super::inference::syntactic::wider_type_syntactic;
 use super::super::Checker;
 
 /// Holds the resolved signature components for a closure: parameters with types, captured
@@ -260,7 +259,7 @@ impl Checker {
 
             let mut inferred_return = all_return_infos[0].ty.clone();
             for return_info in &all_return_infos[1..] {
-                inferred_return = wider_type_syntactic(&inferred_return, &return_info.ty);
+                inferred_return = Self::wider_type(&inferred_return, &return_info.ty);
             }
 
             Ok((
@@ -272,7 +271,7 @@ impl Checker {
         } else {
             let mut inferred_return = all_return_infos[0].ty.clone();
             for return_info in &all_return_infos[1..] {
-                inferred_return = wider_type_syntactic(&inferred_return, &return_info.ty);
+                inferred_return = Self::wider_type(&inferred_return, &return_info.ty);
             }
             Ok((self.caller_visible_direct_call_return(body, inferred_return), false))
         }

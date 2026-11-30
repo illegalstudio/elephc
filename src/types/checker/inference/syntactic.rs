@@ -121,10 +121,11 @@ fn collect_return_types_syntactic(stmt: &Stmt, types: &mut Vec<PhpType>) {
 
 /// Computes the wider of two `PhpType` values for union-type heuristics.
 ///
-/// Takes two types and returns the more general type according to PHP coercion rules:
-/// `Str` dominates numeric and void types; `Float` dominates `Int`; `Never` is identity;
-/// `Void` passes through. Used when merging types from different branches (e.g., ternary,
-/// match arms, coalesce defaults).
+/// Equal types stay, `Never` is identity, `bool` absorbs `false`, and `Void` passes through.
+/// Any other disagreement is `Mixed`: the join describes a VALUE (a returned expression, a
+/// ternary or match arm) that keeps its own type, so letting `Str` or `Float` absorb an `Int`
+/// or an array stored the value in the other arm's slot. Used when merging types from different
+/// branches (e.g., ternary, match arms, returns of a never-called function).
 pub(crate) fn wider_type_syntactic(a: &PhpType, b: &PhpType) -> PhpType {
     if a == b {
         return a.clone();
@@ -138,19 +139,16 @@ pub(crate) fn wider_type_syntactic(a: &PhpType, b: &PhpType) -> PhpType {
     if matches!((a, b), (PhpType::Bool, PhpType::False) | (PhpType::False, PhpType::Bool)) {
         return PhpType::Bool;
     }
-    if *a == PhpType::Str || *b == PhpType::Str {
-        return PhpType::Str;
-    }
-    if *a == PhpType::Float || *b == PhpType::Float {
-        return PhpType::Float;
-    }
     if *a == PhpType::Void {
         return b.clone();
     }
     if *b == PhpType::Void {
         return a.clone();
     }
-    a.clone()
+    // A value keeps its type: `Str` or `Float` absorbing an `Int` or an array stored one arm in
+    // the other's slot (an int returned beside a string printed as `"1"`). Two arms that
+    // disagree have no single scalar representation, so the join is `mixed`.
+    PhpType::Mixed
 }
 
 /// Computes the result type of PHP's `??` / `??=` merge.
@@ -418,15 +416,7 @@ pub fn infer_expr_type_syntactic(expr: &Expr) -> PhpType {
         } => {
             let then_ty = infer_expr_type_syntactic(then_expr);
             let else_ty = infer_expr_type_syntactic(else_expr);
-            if then_ty == else_ty {
-                then_ty
-            } else if then_ty == PhpType::Str || else_ty == PhpType::Str {
-                PhpType::Str
-            } else if then_ty == PhpType::Float || else_ty == PhpType::Float {
-                PhpType::Float
-            } else {
-                then_ty
-            }
+            wider_type_syntactic(&then_ty, &else_ty)
         }
         ExprKind::ShortTernary { value, default } => {
             let value_ty = infer_expr_type_syntactic(value);

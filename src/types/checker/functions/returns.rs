@@ -629,7 +629,9 @@ impl Checker {
     /// - If equal, returns a clone.
     /// - `Never` is absorbed by the other type (it materializes no value).
     /// - `Void` (elephc's spelling of PHP `null`) makes the other type NULLABLE.
-    /// - Str + anything → Str; Float + anything → Float; otherwise → Mixed.
+    /// - `int` + `float` → `int|float`; every other disagreement (a string beside an int, a
+    ///   float beside a string, an array beside a scalar) → Mixed, because a returned value
+    ///   keeps its identity and no single scalar slot holds both.
     ///
     /// The `Void` arm must be tested BEFORE `Str`/`Float`, and `Never` before `Void`.
     /// `Void` used to resolve to the other type outright, which silently deleted the null
@@ -677,8 +679,14 @@ impl Checker {
             (PhpType::Union(_), _) | (_, PhpType::Union(_)) => {
                 normalize_union_members(vec![a.clone(), b.clone()])
             }
-            (PhpType::Str, _) | (_, PhpType::Str) => PhpType::Str,
-            (PhpType::Float, _) | (_, PhpType::Float) => PhpType::Float,
+            // The two arithmetic scalars are a union of their own: a returned `1` is still an
+            // int beside a returned `2.5`, and `var_dump` prints which one it got.
+            (PhpType::Int, PhpType::Float) | (PhpType::Float, PhpType::Int) => {
+                PhpType::Union(vec![PhpType::Int, PhpType::Float])
+            }
+            // Any other pair has no common representation: a returned value keeps its
+            // identity, so `Str` or `Float` must not absorb an `Int` or an array into its own
+            // slot (it printed `1` as "1" and read an array pointer back as a string).
             _ => PhpType::Mixed,
         }
     }

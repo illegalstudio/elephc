@@ -753,9 +753,16 @@ what**, and it is ordered deliberately:
 | `T`, `false` / `bool` | `T\|false` / `T\|bool` | same — a sentinel is not a width |
 | anything with `mixed` | `mixed` | `mixed` admits everything |
 | a union with anything | the normalized union | a union already carries its members |
-| `string`, other scalar | `string` | PHP's coercion order |
-| `float`, other scalar | `float` | PHP's coercion order |
-| otherwise | `mixed` | no honest narrower answer |
+| `int`, `float` | `int\|float` | each returned value keeps its own type |
+| otherwise (`string` beside `int`, `float` beside `string`, an array beside a scalar) | `mixed` | a returned value keeps its identity; no single scalar slot holds both |
+
+A returned value is never converted to a sibling's type: PHP's coercion order is right for
+arithmetic results, where the operands really are coerced to one type, and wrong for a value
+that is handed back as it is. `string` used to absorb `int`, `float` and arrays, so
+`return 1;` beside `return "no";` inferred `string` and `var_dump` printed `"1"`, and `float`
+absorbed `int` the same way (`return 1;` beside `return 2.5;` printed `float(1)`). The closure
+fold (`resolve_closure_return_type`) and the method fold (`update_method_return_type`) use the
+same function.
 
 **Sentinels are never absorbed by a width.** `string` swallowing `false` inferred plain
 `string`, so a function returning `false` on failure lowered that arm as a string and the
