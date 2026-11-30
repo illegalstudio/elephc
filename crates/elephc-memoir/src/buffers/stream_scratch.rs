@@ -114,10 +114,7 @@ pub fn emit_acquire_filter_input(emitter: &mut impl Emitter) {
     emitter.emit_store_to_sp(length, 8);
     emitter.emit_reg_move(kind, pointer);
     emitter.emit_call_label("__rt_heap_kind");
-    emitter.instruction(&match emitter.arch() {
-        Arch::AArch64 => format!("cmp {kind}, #{}", crate::layout::STRING_HEAP_KIND),
-        Arch::X86_64 => format!("cmp {kind}, {}", crate::layout::STRING_HEAP_KIND),
-    });                                                                        // distinguish an owned read reservation from scratch
+    crate::heap_kind::emit_compare_kind(emitter, kind, crate::layout::STRING_KIND); // distinguish an owned read reservation from scratch
     emitter.emit_load_temporary_stack_slot(pointer, 0);
     emitter.emit_load_temporary_stack_slot(length, 8);
     emitter.emit_branch_if_equal_wide(READY);

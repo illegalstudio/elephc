@@ -1442,12 +1442,12 @@ pub(in crate::codegen::lower_inst) fn emit_nullable_receiver_object_payload(
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #8");                              // check whether the nullable receiver holds PHP null
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                              // check whether the nullable receiver holds PHP null
             ctx.emitter.instruction(&format!("b.eq {}", null_label));           // short-circuit property access for nullsafe null receivers
             ctx.emitter.instruction(&format!("mov {}, x1", object_reg));        // promote the unboxed object payload into the property base register
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 8");                              // check whether the nullable receiver holds PHP null
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);                              // check whether the nullable receiver holds PHP null
             ctx.emitter.instruction(&format!("je {}", null_label));             // short-circuit property access for nullsafe null receivers
             ctx.emitter.instruction(&format!("mov {}, rdi", object_reg));       // promote the unboxed object payload into the property base register
         }
@@ -1457,11 +1457,8 @@ pub(in crate::codegen::lower_inst) fn emit_nullable_receiver_object_payload(
 
 /// Boxes a PHP null sentinel as a runtime Mixed cell.
 pub(in crate::codegen::lower_inst) fn emit_boxed_null(ctx: &mut FunctionContext<'_>) {
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        RUNTIME_NULL_SENTINEL,
-    );
+    let result = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
     emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Void);
 }
 

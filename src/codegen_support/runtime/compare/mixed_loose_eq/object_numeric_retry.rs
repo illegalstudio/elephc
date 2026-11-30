@@ -25,7 +25,7 @@ pub(super) fn emit_compare_converted_object(emitter: &mut Emitter, left_object: 
             emitter.instruction("mov x10, #1");                                 // prepare the converted integer payload
             emitter.instruction("fmov d0, #1.0");                               // prepare the converted floating payload
             emitter.instruction("fmov x11, d0");                                // hold the floating one bits in an integer register
-            emitter.instruction("cmp x9, #2");                                  // did the original numeric operand request float conversion?
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT);                                  // did the original numeric operand request float conversion?
             emitter.instruction("csel x10, x11, x10, eq");                      // select the payload matching the saved numeric tag
             emitter.instruction("sub sp, sp, #32");                             // reserve an aligned borrowed Mixed cell
             elephc_memoir::layout::emit_store_mixed_tag(emitter, "x9", "sp");
@@ -48,7 +48,7 @@ pub(super) fn emit_compare_converted_object(emitter: &mut Emitter, left_object: 
             emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");               // preserve structural recursion depth across scalar conversion
             emitter.instruction("mov rax, 1");                                  // prepare the converted integer payload
             emitter.instruction("movabs r10, 0x3ff0000000000000");              // prepare the converted floating payload bits
-            emitter.instruction("cmp rcx, 2");                                  // did the original numeric operand request float conversion?
+            elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::FLOAT);                                  // did the original numeric operand request float conversion?
             emitter.instruction("cmove rax, r10");                              // select the payload matching the saved numeric tag
             emitter.instruction("sub rsp, 32");                                 // reserve an aligned borrowed Mixed cell
             elephc_memoir::layout::emit_store_mixed_tag(emitter, "rcx", "rsp");

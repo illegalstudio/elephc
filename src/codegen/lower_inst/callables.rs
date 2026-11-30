@@ -23,6 +23,7 @@ use crate::ir::{Instruction, Op, ValueDef, ValueId};
 use crate::names::{function_symbol, label_fragment, php_symbol_key};
 use crate::parser::ast::Visibility;
 use crate::types::{FunctionSig, PhpType};
+use elephc_memoir::ValueTag;
 
 use super::super::context::FunctionContext;
 use super::super::shared_state::RuntimeInstanceMethodDescriptorTemplate;
@@ -53,11 +54,6 @@ pub(in crate::codegen) use shared_selector::{emit_pending_callable_selectors, Sh
 use shared_selector::SelectorPolicy;
 
 use elephc_memoir::callables::storage::{MIXED_METHOD_TAG_OFFSET, MIXED_METHOD_PAYLOAD_OFFSET, MIXED_RECEIVER_TAG_OFFSET, MIXED_RECEIVER_PAYLOAD_OFFSET, MIXED_SELECTOR_BYTES, MIXED_VALUE_BYTES, MIXED_VALUE_PAYLOAD_OFFSET, STRING_CLASS_OFFSET, STRING_METHOD_OFFSET, STRING_SELECTOR_BYTES};
-const MIXED_TAG_STRING: i64 = elephc_memoir::ValueTag::STRING.raw() as i64;
-const MIXED_TAG_OBJECT: i64 = elephc_memoir::ValueTag::OBJECT.raw() as i64;
-const MIXED_TAG_CALLABLE: i64 = elephc_memoir::ValueTag::CALLABLE.raw() as i64;
-/// Runtime Mixed tag for a boxed indexed (list) array; payload-low holds the array pointer.
-const MIXED_TAG_INDEXED_ARRAY: i64 = elephc_memoir::ValueTag::INDEXED_ARRAY.raw() as i64;
 
 /// Resolved user function candidate for a runtime string callable.
 struct RuntimeStringFunctionTarget {
@@ -243,14 +239,14 @@ fn lower_closure_union_descriptor_invoke(
         Arch::AArch64 => {
             ctx.load_value_to_reg(callable, "x0")?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction(&format!("cmp x0, #{}", MIXED_TAG_CALLABLE)); // only a Closure descriptor is callable here
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::CALLABLE); // only a Closure descriptor is callable here
             ctx.emitter.instruction(&format!("b.ne {}", not_closure));          // null (or any other tag) is not a valid callback
             ctx.emitter.instruction(&format!("mov {}, x1", descriptor));        // keep the borrowed Closure descriptor for the invoker
         }
         Arch::X86_64 => {
             ctx.load_value_to_reg(callable, "rax")?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction(&format!("cmp rax, {}", MIXED_TAG_CALLABLE)); // only a Closure descriptor is callable here
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::CALLABLE); // only a Closure descriptor is callable here
             ctx.emitter.instruction(&format!("jne {}", not_closure));           // null (or any other tag) is not a valid callback
             ctx.emitter.instruction(&format!("mov {}, rdi", descriptor));       // keep the borrowed Closure descriptor for the invoker
         }
@@ -333,16 +329,16 @@ fn lower_mixed_callable_descriptor_invoke(
         Arch::AArch64 => {
             ctx.load_value_to_reg(callable, "x0")?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");              // unbox → x0=tag, x1=payload lo, x2=payload hi
-            ctx.emitter.instruction(&format!("cmp x0, #{}", MIXED_TAG_STRING)); // is the boxed Mixed payload a string function name?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::STRING); // is the boxed Mixed payload a string function name?
             abi::emit_branch_if_equal_wide(ctx.emitter, &string_label);         // dispatch a boxed string-name callable
-            ctx.emitter.instruction(&format!("cmp x0, #{}", MIXED_TAG_CALLABLE)); // is the boxed Mixed payload a callable descriptor?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::CALLABLE); // is the boxed Mixed payload a callable descriptor?
             abi::emit_branch_if_equal_wide(ctx.emitter, &callable_label);       // dispatch a boxed closure/first-class callable descriptor
             if let Some(array_label) = &array_label {
-                ctx.emitter.instruction(&format!("cmp x0, #{}", MIXED_TAG_INDEXED_ARRAY)); // is the boxed Mixed payload a two-element callable array?
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::INDEXED_ARRAY); // is the boxed Mixed payload a two-element callable array?
                 abi::emit_branch_if_equal_wide(ctx.emitter, array_label);       // dispatch a boxed callable array past the string-name case table
             }
             if let Some(object_label) = &object_label {
-                ctx.emitter.instruction(&format!("cmp x0, #{}", MIXED_TAG_OBJECT)); // is the boxed Mixed payload an invokable object?
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::OBJECT); // is the boxed Mixed payload an invokable object?
                 abi::emit_branch_if_equal_wide(ctx.emitter, object_label);      // dispatch __invoke past the string-name and array dispatch blocks
             }
             abi::emit_jump(ctx.emitter, &fatal_label);
@@ -352,16 +348,16 @@ fn lower_mixed_callable_descriptor_invoke(
         Arch::X86_64 => {
             ctx.load_value_to_reg(callable, "rax")?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");             // unbox → rax=tag, rdi=payload lo, rdx=payload hi
-            ctx.emitter.instruction(&format!("cmp rax, {}", MIXED_TAG_STRING)); // is the boxed Mixed payload a string function name?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::STRING); // is the boxed Mixed payload a string function name?
             ctx.emitter.instruction(&format!("je {}", string_label));           // dispatch a boxed string-name callable
-            ctx.emitter.instruction(&format!("cmp rax, {}", MIXED_TAG_CALLABLE)); // is the boxed Mixed payload a callable descriptor?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::CALLABLE); // is the boxed Mixed payload a callable descriptor?
             ctx.emitter.instruction(&format!("je {}", callable_label));         // dispatch a boxed closure/first-class callable descriptor
             if let Some(array_label) = &array_label {
-                ctx.emitter.instruction(&format!("cmp rax, {}", MIXED_TAG_INDEXED_ARRAY)); // is the boxed Mixed payload a two-element callable array?
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::INDEXED_ARRAY); // is the boxed Mixed payload a two-element callable array?
                 ctx.emitter.instruction(&format!("je {}", array_label));        // dispatch a boxed instance/static-method callable array
             }
             if let Some(object_label) = &object_label {
-                ctx.emitter.instruction(&format!("cmp rax, {}", MIXED_TAG_OBJECT)); // is the boxed Mixed payload an invokable object?
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::OBJECT); // is the boxed Mixed payload an invokable object?
                 ctx.emitter.instruction(&format!("je {}", object_label));       // dispatch the object's public __invoke method
             }
             abi::emit_jump(ctx.emitter, &fatal_label);
@@ -658,32 +654,32 @@ fn emit_inline_mixed_callable_descriptor_value(
         Arch::AArch64 => {
             ctx.load_value_to_reg(callable, "x0")?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction(&format!("cmp x0, #{}", MIXED_TAG_CALLABLE)); // classify an existing callable descriptor
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::CALLABLE); // classify an existing callable descriptor
             abi::emit_branch_if_equal_wide(ctx.emitter, &descriptor_label);     // return the existing descriptor payload
-            ctx.emitter.instruction(&format!("cmp x0, #{}", MIXED_TAG_STRING)); // classify a runtime callable name
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::STRING); // classify a runtime callable name
             abi::emit_branch_if_equal_wide(ctx.emitter, &string_label);         // resolve the callable name through the descriptor table
             if let Some(array_label) = &array_label {
-                ctx.emitter.instruction(&format!("cmp x0, #{}", MIXED_TAG_INDEXED_ARRAY)); // classify a two-element callable array
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::INDEXED_ARRAY); // classify a two-element callable array
                 abi::emit_branch_if_equal_wide(ctx.emitter, array_label);       // resolve an instance/static method descriptor across large string dispatch tables
             }
             if let Some(object_label) = &object_label {
-                ctx.emitter.instruction(&format!("cmp x0, #{}", MIXED_TAG_OBJECT)); // classify an invokable object
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::OBJECT); // classify an invokable object
                 abi::emit_branch_if_equal_wide(ctx.emitter, object_label);      // bind the public __invoke descriptor across large generated dispatch blocks
             }
         }
         Arch::X86_64 => {
             ctx.load_value_to_reg(callable, "rax")?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction(&format!("cmp rax, {}", MIXED_TAG_CALLABLE)); // classify an existing callable descriptor
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::CALLABLE); // classify an existing callable descriptor
             ctx.emitter.instruction(&format!("je {}", descriptor_label));       // return the existing descriptor payload
-            ctx.emitter.instruction(&format!("cmp rax, {}", MIXED_TAG_STRING)); // classify a runtime callable name
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::STRING); // classify a runtime callable name
             ctx.emitter.instruction(&format!("je {}", string_label));           // resolve the callable name through the descriptor table
             if let Some(array_label) = &array_label {
-                ctx.emitter.instruction(&format!("cmp rax, {}", MIXED_TAG_INDEXED_ARRAY)); // classify a two-element callable array
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::INDEXED_ARRAY); // classify a two-element callable array
                 ctx.emitter.instruction(&format!("je {}", array_label));        // resolve an instance/static method descriptor
             }
             if let Some(object_label) = &object_label {
-                ctx.emitter.instruction(&format!("cmp rax, {}", MIXED_TAG_OBJECT)); // classify an invokable object
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::OBJECT); // classify an invokable object
                 ctx.emitter.instruction(&format!("je {}", object_label));       // bind the public __invoke descriptor
             }
         }
@@ -1587,13 +1583,13 @@ fn emit_unlinked_declared_callable_builtin_error_from_mixed(
         Arch::AArch64 => {
             ctx.load_value_to_reg(callable, "x0")?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction(&format!("cmp x0, #{}", MIXED_TAG_STRING)); // only a callable name can be an unlinked builtin
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::STRING); // only a callable name can be an unlinked builtin
             ctx.emitter.instruction(&format!("b.ne {}", not_string));           // other boxed values keep the existing fatal
         }
         Arch::X86_64 => {
             ctx.load_value_to_reg(callable, "rax")?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction(&format!("cmp rax, {}", MIXED_TAG_STRING)); // only a callable name can be an unlinked builtin
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::STRING); // only a callable name can be an unlinked builtin
             ctx.emitter.instruction(&format!("jne {}", not_string));            // other boxed values keep the existing fatal
         }
     }
@@ -2476,15 +2472,15 @@ fn emit_boxed_callable_array_selector_slots(
     );
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp {}, #7", stamp_reg));         // do the array slots contain boxed Mixed cells?
+            elephc_memoir::emit_compare_array_value_type(ctx.emitter, stamp_reg, elephc_memoir::ValueTag::MIXED);         // do the array slots contain boxed Mixed cells?
             ctx.emitter.instruction(&format!("b.eq {}", mixed_label));          // decode each selector through __rt_mixed_unbox
-            ctx.emitter.instruction(&format!("cmp {}, #1", stamp_reg));         // do the array slots contain string pointer/length pairs?
+            elephc_memoir::emit_compare_array_value_type(ctx.emitter, stamp_reg, elephc_memoir::ValueTag::STRING); // do the array slots contain string pointer/length pairs?
             ctx.emitter.instruction(&format!("b.eq {}", string_label));         // synthesize string-tagged selectors from typed slots
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp {}, 7", stamp_reg));          // do the array slots contain boxed Mixed cells?
+            elephc_memoir::emit_compare_array_value_type(ctx.emitter, stamp_reg, elephc_memoir::ValueTag::MIXED);          // do the array slots contain boxed Mixed cells?
             ctx.emitter.instruction(&format!("je {}", mixed_label));            // decode each selector through __rt_mixed_unbox
-            ctx.emitter.instruction(&format!("cmp {}, 1", stamp_reg));          // do the array slots contain string pointer/length pairs?
+            elephc_memoir::emit_compare_array_value_type(ctx.emitter, stamp_reg, elephc_memoir::ValueTag::STRING); // do the array slots contain string pointer/length pairs?
             ctx.emitter.instruction(&format!("je {}", string_label));           // synthesize string-tagged selectors from typed slots
         }
     }
@@ -2518,7 +2514,7 @@ fn emit_push_boxed_string_callable_array_slot(
         ctx.emitter, ptr_reg, len_reg, array_reg, slot,
     );
     abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
-    abi::emit_load_int_immediate(ctx.emitter, tag_reg, MIXED_TAG_STRING);
+    elephc_memoir::emit_load_value_tag(ctx.emitter, tag_reg, ValueTag::STRING);
     abi::emit_push_reg(ctx.emitter, tag_reg);
     Ok(())
 }
@@ -2709,8 +2705,8 @@ fn emit_branch_if_runtime_array_instance_mismatch(
     target: &RuntimeArrayInstanceMethodTarget,
     next_label: &str,
 ) {
-    emit_branch_if_stack_tag_mismatch(ctx, MIXED_RECEIVER_TAG_OFFSET, MIXED_TAG_OBJECT, next_label);
-    emit_branch_if_stack_tag_mismatch(ctx, MIXED_METHOD_TAG_OFFSET, MIXED_TAG_STRING, next_label);
+    emit_branch_if_stack_tag_mismatch(ctx, MIXED_RECEIVER_TAG_OFFSET, ValueTag::OBJECT, next_label);
+    emit_branch_if_stack_tag_mismatch(ctx, MIXED_METHOD_TAG_OFFSET, ValueTag::STRING, next_label);
     emit_branch_if_saved_receiver_class_id_mismatch(
         ctx,
         target.class_id,
@@ -2732,8 +2728,8 @@ fn emit_branch_if_mixed_static_case_mismatch(
     case: &callable_dispatch::RuntimeStaticMethodCallableCase,
     next_label: &str,
 ) {
-    emit_branch_if_stack_tag_mismatch(ctx, MIXED_RECEIVER_TAG_OFFSET, MIXED_TAG_STRING, next_label);
-    emit_branch_if_stack_tag_mismatch(ctx, MIXED_METHOD_TAG_OFFSET, MIXED_TAG_STRING, next_label);
+    emit_branch_if_stack_tag_mismatch(ctx, MIXED_RECEIVER_TAG_OFFSET, ValueTag::STRING, next_label);
+    emit_branch_if_stack_tag_mismatch(ctx, MIXED_METHOD_TAG_OFFSET, ValueTag::STRING, next_label);
     emit_branch_if_static_class_string_mismatch(
         ctx,
         MIXED_RECEIVER_PAYLOAD_OFFSET,
@@ -2776,20 +2772,18 @@ fn emit_branch_if_string_static_case_mismatch(
 fn emit_branch_if_stack_tag_mismatch(
     ctx: &mut FunctionContext<'_>,
     tag_offset: usize,
-    expected_tag: i64,
+    expected_tag: ValueTag,
     next_label: &str,
 ) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", tag_offset);
-            ctx.emitter
-                .instruction(&format!("cmp x9, #{}", expected_tag)); // compare the callable-array selector runtime tag
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x9", expected_tag); // compare the callable-array selector runtime tag
             ctx.emitter.instruction(&format!("b.ne {}", next_label));           // try the next callable-array target when the tag differs
         }
         Arch::X86_64 => {
             abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", tag_offset);
-            ctx.emitter
-                .instruction(&format!("cmp r10, {}", expected_tag)); // compare the callable-array selector runtime tag
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "r10", expected_tag); // compare the callable-array selector runtime tag
             ctx.emitter.instruction(&format!("jne {}", next_label));            // try the next callable-array target when the tag differs
         }
     }
@@ -4038,11 +4032,8 @@ fn store_runtime_string_call_result(
     };
     let result_ty = ctx.value_php_type(result)?;
     if return_ty.codegen_repr() == PhpType::Void || result_ty == PhpType::Void {
-        abi::emit_load_int_immediate(
-            ctx.emitter,
-            abi::int_result_reg(ctx.emitter),
-            0x7fff_ffff_ffff_fffe,
-        );
+        let result_reg = abi::int_result_reg(ctx.emitter);
+        elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result_reg);
         if matches!(result_ty, PhpType::Mixed | PhpType::Union(_)) {
             emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Void);
         }

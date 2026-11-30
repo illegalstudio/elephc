@@ -10,7 +10,11 @@
 use super::*;
 
 /// Calls `__elephc_eval_scope_set` for a boxed value identified by a static name.
-pub(super) fn emit_eval_scope_set_name(ctx: &mut FunctionContext<'_>, name: &str, flags: i64) {
+pub(super) fn emit_eval_scope_set_name(
+    ctx: &mut FunctionContext<'_>,
+    name: &str,
+    flags: EvalScopeFlags,
+) {
     let (name_label, name_len) = ctx.data.add_string(name.as_bytes());
     load_eval_scope_to_arg(ctx, 0);
     let name_arg = abi::int_arg_reg_name(ctx.emitter.target, 1);
@@ -28,7 +32,7 @@ pub(super) fn emit_eval_scope_set_name(ctx: &mut FunctionContext<'_>, name: &str
     abi::emit_load_int_immediate(
         ctx.emitter,
         abi::int_arg_reg_name(ctx.emitter.target, 4),
-        flags,
+        flags.abi_i64(),
     );
     let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_set");
     abi::emit_call_label(ctx.emitter, &symbol);
@@ -36,7 +40,11 @@ pub(super) fn emit_eval_scope_set_name(ctx: &mut FunctionContext<'_>, name: &str
 }
 
 /// Calls `__elephc_eval_scope_set` for one boxed global value.
-pub(super) fn emit_eval_global_scope_set(ctx: &mut FunctionContext<'_>, global: &EvalSyncGlobal, flags: i64) {
+pub(super) fn emit_eval_global_scope_set(
+    ctx: &mut FunctionContext<'_>,
+    global: &EvalSyncGlobal,
+    flags: EvalScopeFlags,
+) {
     let (name_label, name_len) = ctx.data.add_string(global.name.as_bytes());
     load_eval_global_scope_to_arg(ctx, 0);
     let name_arg = abi::int_arg_reg_name(ctx.emitter.target, 1);
@@ -54,7 +62,7 @@ pub(super) fn emit_eval_global_scope_set(ctx: &mut FunctionContext<'_>, global: 
     abi::emit_load_int_immediate(
         ctx.emitter,
         abi::int_arg_reg_name(ctx.emitter.target, 4),
-        flags,
+        flags.abi_i64(),
     );
     let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_set");
     abi::emit_call_label(ctx.emitter, &symbol);
@@ -92,7 +100,11 @@ pub(super) fn mark_eval_scope_global_aliases(ctx: &mut FunctionContext<'_>, alia
 }
 
 /// Calls `__elephc_eval_scope_set` for one boxed local value.
-pub(super) fn emit_eval_scope_set(ctx: &mut FunctionContext<'_>, local: &EvalSyncLocal, flags: i64) {
+pub(super) fn emit_eval_scope_set(
+    ctx: &mut FunctionContext<'_>,
+    local: &EvalSyncLocal,
+    flags: EvalScopeFlags,
+) {
     let (name_label, name_len) = ctx.data.add_string(local.name.as_bytes());
     load_eval_scope_to_arg(ctx, 0);
     let name_arg = abi::int_arg_reg_name(ctx.emitter.target, 1);
@@ -110,7 +122,7 @@ pub(super) fn emit_eval_scope_set(ctx: &mut FunctionContext<'_>, local: &EvalSyn
     abi::emit_load_int_immediate(
         ctx.emitter,
         abi::int_arg_reg_name(ctx.emitter.target, 4),
-        flags,
+        flags.abi_i64(),
     );
     let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_set");
     abi::emit_call_label(ctx.emitter, &symbol);

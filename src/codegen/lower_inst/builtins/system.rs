@@ -210,13 +210,13 @@ pub(super) fn emit_box_hash_pointer_as_assoc_mixed(ctx: &mut FunctionContext<'_>
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x1, x0");                              // Mixed payload low word = hash pointer
             ctx.emitter.instruction("mov x2, #0");                              // associative-array payloads do not use the high word
-            ctx.emitter.instruction("mov x0, #5");                              // runtime tag 5 = associative array
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                              // runtime tag 5 = associative array
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rdi, rax");                            // Mixed payload low word = hash pointer
             ctx.emitter.instruction("xor esi, esi");                            // associative-array payloads do not use the high word
-            ctx.emitter.instruction("mov rax, 5");                              // runtime tag 5 = associative array
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                              // runtime tag 5 = associative array
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
         }
     }
@@ -530,13 +530,13 @@ fn emit_box_strtotime_int_or_false(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("cbz x1, {}", false_label));       // success flag clear → box PHP false instead of an integer
             ctx.emitter.instruction("mov x1, x0");                              // Mixed payload low word = the parsed timestamp
             ctx.emitter.instruction("mov x2, #0");                              // integer payloads do not use the high word
-            ctx.emitter.instruction("mov x0, #0");                              // runtime tag 0 = int
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                              // runtime tag 0 = int
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip the false-boxing path after boxing the integer
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("mov x1, #0");                              // boolean payload for false is zero
             ctx.emitter.instruction("mov x2, #0");                              // boolean payloads do not use the high word
-            ctx.emitter.instruction("mov x0, #3");                              // runtime tag 3 = bool
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = bool
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }
@@ -545,13 +545,13 @@ fn emit_box_strtotime_int_or_false(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("jz {}", false_label));            // success flag clear → box PHP false instead of an integer
             ctx.emitter.instruction("mov rdi, rax");                            // Mixed payload low word = the parsed timestamp
             ctx.emitter.instruction("xor esi, esi");                            // integer payloads do not use the high word
-            ctx.emitter.instruction("mov rax, 0");                              // runtime tag 0 = int
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INT);                              // runtime tag 0 = int
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip the false-boxing path after boxing the integer
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("xor edi, edi");                            // boolean payload for false is zero
             ctx.emitter.instruction("xor esi, esi");                            // boolean payloads do not use the high word
-            ctx.emitter.instruction("mov rax, 3");                              // runtime tag 3 = bool
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = bool
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }
@@ -789,13 +789,17 @@ fn lower_weak_float_exit(ctx: &mut FunctionContext<'_>) -> Result<()> {
 /// raises the null `TypeError` its `string|int` signature requires.
 fn lower_tagged_scalar_exit(ctx: &mut FunctionContext<'_>, strict_php: bool) -> Result<()> {
     let null = ctx.next_label("exit_tagged_null");
+    let tag = elephc_memoir::values::scalar_storage::tagged_scalar_tag_reg(ctx.emitter);
+    elephc_memoir::emit_compare_value_tag(
+        ctx.emitter,
+        tag,
+        crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL,
+    );
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp x1, #{}", crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL)); // does the tagged scalar carry the runtime null tag?
             ctx.emitter.instruction(&format!("b.eq {null}"));                   // null takes the null-status path
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp rdx, {}", crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL)); // does the tagged scalar carry the runtime null tag?
             ctx.emitter.instruction(&format!("je {null}"));                     // null takes the null-status path
         }
     }
@@ -830,15 +834,15 @@ fn lower_mixed_exit(ctx: &mut FunctionContext<'_>, status: ValueId, strict_php: 
     abi::emit_call_label(ctx.emitter, "__rt_mixed_deref_reference");            // a reference cell hands over the value it aliases
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");                      // tag in the result register, payload in the argument registers
     for (tag, label) in [
-        (0u8, &int_case),
-        (1, &string_case),
-        (2, &float_case),
-        (3, &bool_case),
-        (4, &array_case),
-        (5, &array_case),
-        (6, &object_case),
-        (8, &null_case),
-        (9, &resource_case),
+        (elephc_memoir::ValueTag::INT, &int_case),
+        (elephc_memoir::ValueTag::STRING, &string_case),
+        (elephc_memoir::ValueTag::FLOAT, &float_case),
+        (elephc_memoir::ValueTag::BOOL, &bool_case),
+        (elephc_memoir::ValueTag::INDEXED_ARRAY, &array_case),
+        (elephc_memoir::ValueTag::ASSOC_ARRAY, &array_case),
+        (elephc_memoir::ValueTag::OBJECT, &object_case),
+        (elephc_memoir::ValueTag::NULL, &null_case),
+        (elephc_memoir::ValueTag::RESOURCE, &resource_case),
     ] {
         super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, tag, label);
     }

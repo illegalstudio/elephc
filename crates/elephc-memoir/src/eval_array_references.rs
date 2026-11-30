@@ -18,7 +18,7 @@ pub fn emit_eval_array_reference_retirement(emitter: &mut impl Emitter) {
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction("ldrb w9, [x0, #-8]");                          // inspect the allocation kind, not the mutable boxed value tag
-            emitter.instruction("cmp w9, #5");                                  // only Mixed allocations can carry eval array-reference metadata
+            crate::heap_kind::emit_compare_kind(emitter, "w9", crate::layout::MIXED_KIND); // only Mixed allocations can carry eval array-reference metadata
             emitter.instruction("b.ne __rt_heap_free_eval_references_done");    // skip allocations that cannot own this metadata
             abi::emit_symbol_address(emitter, "x10", "_elephc_eval_array_reference_retire_fn");
             emitter.instruction("ldr x10, [x10]");                              // load the optional retirement callback installed by eval
@@ -28,7 +28,7 @@ pub fn emit_eval_array_reference_retirement(emitter: &mut impl Emitter) {
             emitter.instruction("ldp x0, x30, [sp], #16");                      // restore allocator input and the original return address
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp BYTE PTR [rax - 8], 5");                   // only Mixed allocations can carry eval array-reference metadata
+            crate::heap_kind::emit_compare_kind_x86_64(emitter, "rax", crate::layout::MIXED_KIND); // only Mixed allocations can carry eval array-reference metadata
             emitter.instruction("jne __rt_heap_free_eval_references_done");     // skip allocations that cannot own this metadata
             abi::emit_symbol_address(emitter, "r10", "_elephc_eval_array_reference_retire_fn");
             emitter.instruction("mov r10, QWORD PTR [r10]");                    // load the optional retirement callback installed by eval

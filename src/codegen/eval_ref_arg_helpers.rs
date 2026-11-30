@@ -406,7 +406,7 @@ fn emit_x86_64_skip_unchanged_typed_ref_arg(
     abi::emit_load_temporary_stack_slot(emitter, "r10", stack_offset + slot.original_offset);
     abi::emit_load_temporary_stack_slot(emitter, "r11", stack_offset + slot.raw_offset);
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r9", "r10");
-    emitter.instruction(&format!("cmp r9, {}", expected_tag));                  // only skip when the eval cell already has the target scalar tag
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", expected_tag);         // only skip when the eval cell already has the target scalar tag
     emitter.instruction(&format!("jne {}", changed_label));                     // coerce or rewrite cells whose original tag differs
     elephc_memoir::layout::emit_load_mixed_low(emitter, "r9", "r10");
     emitter.instruction("cmp r11, r9");                                         // did the native call leave the raw ref slot unchanged?
@@ -415,7 +415,7 @@ fn emit_x86_64_skip_unchanged_typed_ref_arg(
 }
 
 /// Returns the runtime scalar tag that can skip writeback on exact tag and payload match.
-fn typed_ref_arg_unchanged_runtime_tag(ty: &PhpType) -> Option<u8> {
+fn typed_ref_arg_unchanged_runtime_tag(ty: &PhpType) -> Option<elephc_memoir::ValueTag> {
     match ty.codegen_repr() {
         ty @ (PhpType::Int | PhpType::Bool | PhpType::Float) => Some(runtime_value_tag(&ty)),
         _ => None,

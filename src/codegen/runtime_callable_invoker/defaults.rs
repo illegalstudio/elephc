@@ -15,7 +15,7 @@
 //! - Compiler-generated lazy default Errors bypass constant folding and remain catchable throws.
 //! - Nested lazy Errors use native EIR helpers to preserve prefix effects and unwind cleanup.
 //! - An indexed default for a pointer-element slot stores raw pointer words (null = 0) under
-//!   `POINTER_ARRAY_VALUE_TYPE`, never boxed Mixed cells the callee would read as addresses.
+//!   `ArrayValueType::POINTER_WORD`, never boxed Mixed cells the callee would read as addresses.
 //! - Every refcounted default is FRESHLY allocated per invocation and hands the caller exactly one
 //!   owner, which `InvokerArgumentOwners` adopts and releases on the normal and escape paths alike.
 //! - Object defaults are constructed through the same pair of runtime entry points eval already
@@ -396,7 +396,7 @@ pub(super) fn emit_const_default_to_result(
 
 /// Returns the element type of a strictly indexed target slot. A pointer element (`ptr<T>` or
 /// `?ptr<T>`) comes back as its pointer storage type, so the default holds raw pointer words
-/// under `POINTER_ARRAY_VALUE_TYPE` as the callee's typed reads and writes expect.
+/// under `ArrayValueType::POINTER_WORD` as the callee's typed reads and writes expect.
 fn target_indexed_elem_ty(target_ty: Option<&PhpType>) -> Option<PhpType> {
     match target_ty?.codegen_repr() {
         PhpType::Array(elem) if matches!(elem.codegen_repr(), PhpType::Pointer(_)) => {
@@ -647,10 +647,10 @@ fn emit_hash_array_default(
     data: &mut DataSection,
 ) {
     abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 0), 16);
-    abi::emit_load_int_immediate(
+    elephc_memoir::emit_load_value_tag(
         emitter,
         abi::int_arg_reg_name(emitter.target, 1),
-        runtime_value_tag(&PhpType::Mixed) as i64,
+        runtime_value_tag(&PhpType::Mixed),
     );
     abi::emit_call_label(emitter, "__rt_hash_new");
     for (element, key) in elements.iter().zip(keys) {
@@ -664,10 +664,10 @@ fn emit_hash_array_default(
                 emit_hash_value_aarch64(emitter, &value_ty, !matches!(element.default, InvokerDefaultValue::String(_)));
                 abi::emit_pop_reg_pair(emitter, "x1", "x2");
                 abi::emit_pop_reg(emitter, "x0");
-                abi::emit_load_int_immediate(
+                elephc_memoir::emit_load_value_tag(
                     emitter,
                     "x5",
-                    runtime_value_tag(&value_ty.codegen_repr()) as i64,
+                    runtime_value_tag(&value_ty.codegen_repr()),
                 );
             }
             Arch::X86_64 => {
@@ -678,10 +678,10 @@ fn emit_hash_array_default(
                 emit_hash_value_x86_64(emitter, &value_ty, !matches!(element.default, InvokerDefaultValue::String(_)));
                 abi::emit_pop_reg_pair(emitter, "rsi", "rdx");
                 abi::emit_pop_reg(emitter, "rdi");
-                abi::emit_load_int_immediate(
+                elephc_memoir::emit_load_value_tag(
                     emitter,
                     "r9",
-                    runtime_value_tag(&value_ty.codegen_repr()) as i64,
+                    runtime_value_tag(&value_ty.codegen_repr()),
                 );
             }
         }

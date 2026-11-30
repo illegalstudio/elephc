@@ -29,7 +29,7 @@ pub(super) fn emit(module: &Module, emitter: &mut Emitter, data: &mut DataSectio
             emitter.instruction("str x4, [sp, #40]");                           // retain the active lexical class-scope length
             abi::emit_branch_if_int_result_zero(emitter, fail);
             abi::emit_call_label(emitter, "__rt_mixed_unbox");
-            emitter.instruction("cmp x0, #6");                                  // only an object can own native property storage
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // only an object can own native property storage
             emitter.instruction(&format!("b.ne {fail}"));                       // decline unsupported receiver shapes
             emitter.instruction("str x1, [sp, #16]");                           // preserve the physical object for the selected body
             elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x1");
@@ -47,7 +47,7 @@ pub(super) fn emit(module: &Module, emitter: &mut Emitter, data: &mut DataSectio
             emitter.instruction("mov rax, rdi");                                // adapt the boxed receiver to the internal runtime ABI
             abi::emit_branch_if_int_result_zero(emitter, fail);
             abi::emit_call_label(emitter, "__rt_mixed_unbox");
-            emitter.instruction("cmp rax, 6");                                  // only an object can own native property storage
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // only an object can own native property storage
             emitter.instruction(&format!("jne {fail}"));                        // decline unsupported receiver shapes
             emitter.instruction("mov QWORD PTR [rbp - 24], rdi");               // preserve the physical object for the selected body
             elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "rdi");

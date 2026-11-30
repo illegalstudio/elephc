@@ -11,7 +11,6 @@
 use crate::hash_layout;
 use crate::Emitter;
 use super::gc_candidates::scans;
-use crate::layout::{REFERENCE_CELL_HEAP_KIND, CALLABLE_HEAP_KIND};
 use super::gc_note_child_ref::{X86_INCOMING_MASK, X86_INCOMING_MAX, X86_INCOMING_SHIFT};
 
 mod edge_cache;
@@ -89,7 +88,7 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov r11, QWORD PTR [r8 + 8]");                         // load the full kind word with any stale x86_64 reachable metadata
     emitter.instruction("mov ecx, r11d");                                       // inspect the physical kind without changing persistent string metadata
     emitter.instruction("and ecx, 0xff");                                       // discard header flags before identifying graph nodes
-    emitter.instruction("cmp ecx, 2");                                          // raw buffers and strings never carry incoming graph edges
+    crate::heap_kind::emit_compare_kind(emitter, "ecx", crate::layout::ARRAY_KIND); // raw buffers and strings never carry incoming graph edges
     emitter.instruction("jb __rt_gc_collect_cycles_clear_next");                // preserve identity flags until the allocation is finally released
     emitter.instruction("mov rcx, 0xffffffff8006ffff");                         // preserve heap marker, storage, completed destructors, and pins while clearing marks
     emitter.instruction("and r11, rcx");                                        // clear the x86_64 transient reachable metadata while preserving kind and value_type bits
@@ -124,7 +123,7 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("test r10d, r10d");                                     // is this candidate block live?
     emitter.instruction("jz __rt_gc_collect_cycles_root_next");                 // free-list blocks cannot be GC roots
     emitter.instruction("mov r11, QWORD PTR [r8 + 8]");                         // load the candidate kind word before deciding whether it participates in cycle collection
-    emitter.instruction("cmp r11b, 2");                                         // strings and raw buffers have no cached incoming-edge field
+    crate::heap_kind::emit_compare_kind(emitter, "r11b", crate::layout::ARRAY_KIND); // strings and raw buffers have no cached incoming-edge field
     emitter.instruction("jb __rt_gc_collect_cycles_root_next");                 // preserve their persistent identity metadata before clearing graph counts
     emitter.instruction("mov rcx, r11");                                        // copy the packed incoming count before clearing it
     emitter.instruction(&format!("shr rcx, {X86_INCOMING_SHIFT}"));             // move the incoming field below the heap marker
@@ -137,24 +136,24 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("jnz __rt_gc_collect_cycles_root_next");                // skip unnecessary classification of a reachable child
     emitter.instruction("mov rcx, r11");                                        // preserve the full kind word while isolating the low-byte heap kind tag
     emitter.instruction("and rcx, 0xff");                                       // isolate the low-byte heap kind tag for candidate dispatch
-    emitter.instruction("cmp rcx, 5");                                          // is this candidate within the array/hash/object/mixed range?
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::MIXED_KIND); // is this candidate within the array/hash/object/mixed range?
     emitter.instruction("jbe __rt_gc_collect_cycles_root_known");               // accept existing container candidates
-    emitter.instruction(&format!("cmp rcx, {CALLABLE_HEAP_KIND}"));             // callable descriptors own graph captures
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::CALLABLE_KIND); // callable descriptors own graph captures
     emitter.instruction("je __rt_gc_collect_cycles_root_candidate_ready");      // select callable traversal or ownership dispatch
-    emitter.instruction(&format!("cmp rcx, {REFERENCE_CELL_HEAP_KIND}"));       // owned reference cells can have external local aliases
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::REFERENCE_CELL_KIND); // owned reference cells can have external local aliases
     emitter.instruction("je __rt_gc_collect_cycles_root_candidate_ready");      // compare cell owners against incoming object edges
     emitter.instruction("jmp __rt_gc_collect_cycles_root_next");                // skip non-graph heap kinds
     emitter.label("__rt_gc_collect_cycles_root_known");
-    emitter.instruction("cmp rcx, 2");                                          // is this candidate an indexed array?
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::ARRAY_KIND); // is this candidate an indexed array?
     emitter.instruction("jne __rt_gc_collect_cycles_root_candidate_ready");     // hashes, objects, and mixed boxes remain collector candidates
     emitter.instruction("mov rdx, r11");                                        // preserve the full array kind word while unpacking the runtime array value_type tag
     emitter.instruction("shr rdx, 8");                                          // move the packed array value_type tag into the low bits
     emitter.instruction("and rdx, 0x7f");                                       // isolate the array value_type without the persistent COW flag bit
-    emitter.instruction("cmp rdx, 4");                                          // does this array contain refcounted element payloads?
+    crate::emit_compare_array_value_type(emitter, "rdx", crate::REFCOUNTED_VALUE_TAGS.first()); // does this array contain refcounted element payloads?
     emitter.instruction("jb __rt_gc_collect_cycles_root_next");                 // scalar and string arrays cannot participate in heap cycles
-    emitter.instruction("cmp rdx, 10");                                         // callable slots own descriptors with managed capture graphs
+    crate::emit_compare_array_value_type(emitter, "rdx", crate::ValueTag::CALLABLE); // callable slots own descriptors with managed capture graphs
     emitter.instruction("je __rt_gc_collect_cycles_x86_64_callable_tag_148");   // admit callable ownership without admitting scalar tags
-    emitter.instruction("cmp rdx, 7");                                          // is the array value_type within the supported refcounted range?
+    crate::emit_compare_array_value_type(emitter, "rdx", crate::REFCOUNTED_VALUE_TAGS.last()); // is the array value_type within the supported refcounted range?
     emitter.instruction("ja __rt_gc_collect_cycles_root_next");                 // unknown array payload tags are ignored by the collector
     emitter.label("__rt_gc_collect_cycles_x86_64_callable_tag_148");
     emitter.label("__rt_gc_collect_cycles_root_candidate_ready");
@@ -183,21 +182,21 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov r9, QWORD PTR [rdx + 8]");                         // load the source kind word before dispatching on its outgoing edge layout
     emitter.instruction("mov r10, r9");                                         // preserve the full source kind word while isolating the low-byte heap kind tag
     emitter.instruction("and r10, 0xff");                                       // isolate the source heap kind tag for outgoing-edge dispatch
-    emitter.instruction("cmp r10, 2");                                          // is this source at least an indexed array?
+    crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::ARRAY_KIND); // is this source at least an indexed array?
     emitter.instruction("jb __rt_gc_collect_cycles_count_next");                // strings and raw buffers contribute no outgoing cycle edges
-    emitter.instruction("cmp r10, 5");                                          // is this source within the array/hash/object/mixed range?
+    crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::MIXED_KIND); // is this source within the array/hash/object/mixed range?
     emitter.instruction("jbe __rt_gc_collect_cycles_count_known");              // accept the existing container kind range
-    emitter.instruction(&format!("cmp r10, {CALLABLE_HEAP_KIND}"));             // callable descriptors own graph captures
+    crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::CALLABLE_KIND); // callable descriptors own graph captures
     emitter.instruction("je __rt_gc_collect_cycles_count_callable");            // select callable traversal or ownership dispatch
-    emitter.instruction(&format!("cmp r10, {REFERENCE_CELL_HEAP_KIND}"));       // also trace independently owned reference cells
+    crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::REFERENCE_CELL_KIND); // also trace independently owned reference cells
     emitter.instruction("je __rt_gc_collect_cycles_count_reference");           // count the cell's typed payload edge
     emitter.instruction("jmp __rt_gc_collect_cycles_count_next");               // ignore non-graph heap kinds
     emitter.label("__rt_gc_collect_cycles_count_known");
-    emitter.instruction("cmp r10, 2");                                          // is the source block an indexed array?
+    crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::ARRAY_KIND); // is the source block an indexed array?
     emitter.instruction("je __rt_gc_collect_cycles_count_array");               // yes - scan array child slots
-    emitter.instruction("cmp r10, 3");                                          // is the source block an associative array / hash?
+    crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::HASH_KIND); // is the source block an associative array / hash?
     emitter.instruction("je __rt_gc_collect_cycles_count_hash");                // yes - scan hash entry child payloads
-    emitter.instruction("cmp r10, 5");                                          // is the source block a boxed mixed cell?
+    crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::MIXED_KIND); // is the source block a boxed mixed cell?
     emitter.instruction("je __rt_gc_collect_cycles_count_mixed");               // yes - compare the boxed child pointer against the candidate
     emitter.instruction("jmp __rt_gc_collect_cycles_count_object");             // the remaining refcounted heap kind is an object instance
     emitter.label("__rt_gc_collect_cycles_count_callable");
@@ -217,11 +216,11 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.label("__rt_gc_collect_cycles_count_reference");
     emitter.instruction("shr r9, 8");                                           // read the cell payload descriptor from its header
     emitter.instruction("and r9d, 0x7f");                                       // discard collector flags and the heap marker
-    emitter.instruction("cmp r9, 4");                                           // scalar and string payloads cannot own cyclic graph edges
+    crate::emit_compare_value_tag(emitter, "r9", crate::REFCOUNTED_VALUE_TAGS.first()); // scalar and string payloads cannot own cyclic graph edges
     emitter.instruction("jb __rt_gc_collect_cycles_count_next");                // skip non-graph cell payloads
-    emitter.instruction("cmp r9, 10");                                          // callable slots own descriptors with managed capture graphs
+    crate::emit_compare_value_tag(emitter, "r9", crate::ValueTag::CALLABLE);   // callable slots own descriptors with managed capture graphs
     emitter.instruction("je __rt_gc_collect_cycles_x86_64_callable_tag_198");   // admit callable ownership without admitting scalar tags
-    emitter.instruction("cmp r9, 7");                                           // only container and boxed payloads are collector nodes
+    crate::emit_compare_value_tag(emitter, "r9", crate::REFCOUNTED_VALUE_TAGS.last()); // only container and boxed payloads are collector nodes
     emitter.instruction("ja __rt_gc_collect_cycles_count_next");                // ignore resource and callable scalar descriptors
     emitter.label("__rt_gc_collect_cycles_x86_64_callable_tag_198");
     edge_cache::emit_edge(emitter, "QWORD PTR [rdx + 16]", "__rt_gc_collect_cycles_count_next", "reference");
@@ -231,11 +230,11 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov r10, r9");                                         // preserve the full array kind word while unpacking the runtime array value_type tag
     emitter.instruction("shr r10, 8");                                          // move the packed array value_type tag into the low bits
     emitter.instruction("and r10, 0x7f");                                       // isolate the array value_type without the persistent COW flag bit
-    emitter.instruction("cmp r10, 4");                                          // does this array contain refcounted element payloads?
+    crate::emit_compare_array_value_type(emitter, "r10", crate::REFCOUNTED_VALUE_TAGS.first()); // does this array contain refcounted element payloads?
     emitter.instruction("jb __rt_gc_collect_cycles_count_next");                // scalar and string arrays emit no refcounted outgoing edges
-    emitter.instruction("cmp r10, 10");                                         // callable slots own descriptors with managed capture graphs
+    crate::emit_compare_array_value_type(emitter, "r10", crate::ValueTag::CALLABLE); // callable slots own descriptors with managed capture graphs
     emitter.instruction("je __rt_gc_collect_cycles_x86_64_callable_tag_209");   // admit callable ownership without admitting scalar tags
-    emitter.instruction("cmp r10, 7");                                          // is the array value_type within the supported refcounted range?
+    crate::emit_compare_array_value_type(emitter, "r10", crate::REFCOUNTED_VALUE_TAGS.last()); // is the array value_type within the supported refcounted range?
     emitter.instruction("ja __rt_gc_collect_cycles_count_next");                // unknown array payload tags are ignored by the collector
     emitter.label("__rt_gc_collect_cycles_x86_64_callable_tag_209");
     emitter.instruction("lea r9, [rdx + 16]");                                  // compute the source array user pointer from its heap header
@@ -263,13 +262,13 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("cmp QWORD PTR [r8], 1");                               // is this hash entry occupied?
     emitter.instruction("jne __rt_gc_collect_cycles_count_hash_next");          // skip empty and tombstone entries that carry no outgoing edge
     emitter.instruction("mov rax, QWORD PTR [r8 + 40]");                        // load the runtime value_tag stored for this hash entry
-    emitter.instruction("cmp rax, 4");                                          // does this hash entry hold a heap-backed child?
+    crate::emit_compare_array_value_type(emitter, "rax", crate::REFCOUNTED_VALUE_TAGS.first()); // does this hash entry hold a heap-backed child?
     emitter.instruction("jb __rt_gc_collect_cycles_count_hash_next");           // scalar and string entries contribute no incoming edge to the candidate
-    emitter.instruction("cmp rax, 11");                                         // is this entry a member of a PHP reference set?
+    crate::emit_compare_array_value_type(emitter, "rax", crate::ValueTag::REFERENCE_CELL); // is this entry a member of a PHP reference set?
     emitter.instruction("je __rt_gc_collect_cycles_count_hash_child");          // managed reference cells are ordinary graph edges
-    emitter.instruction("cmp rax, 10");                                         // callable slots own descriptors with managed capture graphs
+    crate::emit_compare_array_value_type(emitter, "rax", crate::ValueTag::CALLABLE); // callable slots own descriptors with managed capture graphs
     emitter.instruction("je __rt_gc_collect_cycles_x86_64_callable_tag_240");   // admit callable ownership without admitting scalar tags
-    emitter.instruction("cmp rax, 7");                                          // is the runtime value_tag within the supported heap-backed range?
+    crate::emit_compare_array_value_type(emitter, "rax", crate::REFCOUNTED_VALUE_TAGS.last()); // is the runtime value layout within the supported heap-backed range?
     emitter.instruction("ja __rt_gc_collect_cycles_count_hash_next");           // unknown runtime tags are ignored by the collector
     emitter.label("__rt_gc_collect_cycles_x86_64_callable_tag_240");
     emitter.label("__rt_gc_collect_cycles_count_hash_child");
@@ -281,11 +280,11 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.label("__rt_gc_collect_cycles_count_mixed");
     emitter.instruction("lea r9, [rdx + 16]");                                  // compute the source mixed-box user pointer from its heap header
     emitter.instruction("mov r10, QWORD PTR [r9]");                             // load the boxed mixed runtime value_tag before comparing the boxed child pointer
-    emitter.instruction("cmp r10, 4");                                          // does this boxed mixed value hold a heap-backed child?
+    crate::emit_compare_value_tag(emitter, "r10", crate::REFCOUNTED_VALUE_TAGS.first()); // does this boxed mixed value hold a heap-backed child?
     emitter.instruction("jb __rt_gc_collect_cycles_count_next");                // scalar, string, and null boxed values contribute no incoming edge
-    emitter.instruction("cmp r10, 10");                                         // callable slots own descriptors with managed capture graphs
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::CALLABLE);  // callable slots own descriptors with managed capture graphs
     emitter.instruction("je __rt_gc_collect_cycles_x86_64_callable_tag_253");   // admit callable ownership without admitting scalar tags
-    emitter.instruction("cmp r10, 7");                                          // is the boxed runtime tag within the supported heap-backed range?
+    crate::emit_compare_value_tag(emitter, "r10", crate::REFCOUNTED_VALUE_TAGS.last()); // is the boxed runtime tag within the supported heap-backed range?
     emitter.instruction("ja __rt_gc_collect_cycles_count_next");                // unknown boxed runtime tags are ignored by the collector
     emitter.label("__rt_gc_collect_cycles_x86_64_callable_tag_253");
     edge_cache::emit_edge(emitter, "QWORD PTR [r9 + 8]", "__rt_gc_collect_cycles_count_next", "mixed");
@@ -332,17 +331,17 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov r8, r10");                                         // preserve the logical property index while scaling it into a byte offset
     emitter.instruction("imul r8, 16");                                         // scale the property index by 16 bytes per object property slot
     emitter.instruction("add r8, 8");                                           // skip the leading class_id field to reach the selected property slot
-    emitter.instruction("cmp rcx, 11");                                         // owned property references point to independent graph nodes
+    crate::emit_compare_value_tag(emitter, "rcx", crate::ValueTag::REFERENCE_CELL); // owned property references point to independent graph nodes
     emitter.instruction("je __rt_gc_collect_cycles_count_object_child");        // count the object-to-cell ownership edge
-    emitter.instruction("cmp rcx, 4");                                          // is this property statically typed as an indexed array?
+    crate::emit_compare_value_tag(emitter, "rcx", crate::ValueTag::INDEXED_ARRAY); // is this property statically typed as an indexed array?
     emitter.instruction("je __rt_gc_collect_cycles_count_object_child");        // yes - compare the direct property child pointer against the current candidate
-    emitter.instruction("cmp rcx, 5");                                          // is this property statically typed as an associative array?
+    crate::emit_compare_value_tag(emitter, "rcx", crate::ValueTag::ASSOC_ARRAY); // is this property statically typed as an associative array?
     emitter.instruction("je __rt_gc_collect_cycles_count_object_child");        // yes - compare the direct property child pointer against the current candidate
-    emitter.instruction("cmp rcx, 6");                                          // is this property statically typed as an object?
+    crate::emit_compare_value_tag(emitter, "rcx", crate::ValueTag::OBJECT);    // is this property statically typed as an object?
     emitter.instruction("je __rt_gc_collect_cycles_count_object_child");        // yes - compare the direct property child pointer against the current candidate
-    emitter.instruction("cmp rcx, 10");                                         // callable slots own descriptors with managed capture graphs
+    crate::emit_compare_value_tag(emitter, "rcx", crate::ValueTag::CALLABLE);  // callable slots own descriptors with managed capture graphs
     emitter.instruction("je __rt_gc_collect_cycles_x86_64_callable_tag_307");   // admit callable ownership without admitting scalar tags
-    emitter.instruction("cmp rcx, 7");                                          // is this property statically typed as a mixed slot?
+    crate::emit_compare_value_tag(emitter, "rcx", crate::ValueTag::MIXED);     // is this property statically typed as a mixed slot?
     emitter.instruction("jne __rt_gc_collect_cycles_count_object_next");        // scalar and string properties contribute no incoming heap edges
     emitter.label("__rt_gc_collect_cycles_x86_64_callable_tag_307");
     // Mixed properties own a boxed cell; its visitor inspects the runtime payload tag.
@@ -427,26 +426,26 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov r11, QWORD PTR [r8 + 8]");                         // load the current kind word before deciding whether this block is a collector candidate
     emitter.instruction("mov rcx, r11");                                        // preserve the full kind word while isolating the low-byte heap kind tag
     emitter.instruction("and rcx, 0xff");                                       // isolate the low-byte heap kind tag for free-pass dispatch
-    emitter.instruction("cmp rcx, 2");                                          // is this block at least an indexed array?
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::ARRAY_KIND); // is this block at least an indexed array?
     emitter.instruction("jb __rt_gc_collect_cycles_free_next");                 // strings and raw buffers are outside the cycle collector set
-    emitter.instruction("cmp rcx, 5");                                          // is this block within the array/hash/object/mixed range?
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::MIXED_KIND); // is this block within the array/hash/object/mixed range?
     emitter.instruction("jbe __rt_gc_collect_cycles_free_known");               // accept existing container candidates
-    emitter.instruction(&format!("cmp rcx, {CALLABLE_HEAP_KIND}"));             // callable descriptors own graph captures
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::CALLABLE_KIND); // callable descriptors own graph captures
     emitter.instruction("je __rt_gc_collect_cycles_free_candidate_ready");      // select callable traversal or ownership dispatch
-    emitter.instruction(&format!("cmp rcx, {REFERENCE_CELL_HEAP_KIND}"));       // owned reference cells are swept independently
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::REFERENCE_CELL_KIND); // owned reference cells are swept independently
     emitter.instruction("je __rt_gc_collect_cycles_free_candidate_ready");      // apply reachability to the cell node
     emitter.instruction("jmp __rt_gc_collect_cycles_free_next");                // skip non-graph heap kinds
     emitter.label("__rt_gc_collect_cycles_free_known");
-    emitter.instruction("cmp rcx, 2");                                          // is this block an indexed array?
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::ARRAY_KIND); // is this block an indexed array?
     emitter.instruction("jne __rt_gc_collect_cycles_free_candidate_ready");     // hashes, objects, and mixed boxes remain collector candidates
     emitter.instruction("mov rdx, r11");                                        // preserve the full array kind word while unpacking the runtime array value_type tag
     emitter.instruction("shr rdx, 8");                                          // move the packed array value_type tag into the low bits
     emitter.instruction("and rdx, 0x7f");                                       // isolate the array value_type without the persistent COW flag bit
-    emitter.instruction("cmp rdx, 4");                                          // does this array contain refcounted element payloads?
+    crate::emit_compare_array_value_type(emitter, "rdx", crate::REFCOUNTED_VALUE_TAGS.first()); // does this array contain refcounted element payloads?
     emitter.instruction("jb __rt_gc_collect_cycles_free_next");                 // scalar and string arrays cannot participate in heap cycles
-    emitter.instruction("cmp rdx, 10");                                         // callable slots own descriptors with managed capture graphs
+    crate::emit_compare_array_value_type(emitter, "rdx", crate::ValueTag::CALLABLE); // callable slots own descriptors with managed capture graphs
     emitter.instruction("je __rt_gc_collect_cycles_x86_64_callable_tag_406");   // admit callable ownership without admitting scalar tags
-    emitter.instruction("cmp rdx, 7");                                          // is the array value_type within the supported refcounted range?
+    crate::emit_compare_array_value_type(emitter, "rdx", crate::REFCOUNTED_VALUE_TAGS.last()); // is the array value_type within the supported refcounted range?
     emitter.instruction("ja __rt_gc_collect_cycles_free_next");                 // unknown array payload tags are ignored by the collector
     emitter.label("__rt_gc_collect_cycles_x86_64_callable_tag_406");
     emitter.label("__rt_gc_collect_cycles_free_candidate_ready");
@@ -455,15 +454,15 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("add QWORD PTR [rbp - 56], 1");                         // count this unreachable graph node in the explicit result
     emitter.instruction("mov DWORD PTR [r8 + 4], 0");                           // pre-clear the doomed node refcount so back-edges released during deep-free cannot recursively reclaim it again
     emitter.instruction("lea rax, [r8 + 16]");                                  // compute the current user pointer before dispatching to the deep-free helper
-    emitter.instruction("cmp rcx, 2");                                          // is this unreachable node an indexed array?
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::ARRAY_KIND); // is this unreachable node an indexed array?
     emitter.instruction("je __rt_gc_collect_cycles_free_array");                // yes - deep-free the unreachable array and its child payloads
-    emitter.instruction("cmp rcx, 3");                                          // is this unreachable node an associative array / hash?
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::HASH_KIND); // is this unreachable node an associative array / hash?
     emitter.instruction("je __rt_gc_collect_cycles_free_hash");                 // yes - deep-free the unreachable hash and its owned entries
-    emitter.instruction("cmp rcx, 5");                                          // is this unreachable node a boxed mixed cell?
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::MIXED_KIND); // is this unreachable node a boxed mixed cell?
     emitter.instruction("je __rt_gc_collect_cycles_free_mixed");                // yes - deep-free the unreachable mixed box and its boxed child
-    emitter.instruction(&format!("cmp rcx, {CALLABLE_HEAP_KIND}"));             // callable descriptors own graph captures
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::CALLABLE_KIND); // callable descriptors own graph captures
     emitter.instruction("je __rt_gc_collect_cycles_free_callable");             // select callable traversal or ownership dispatch
-    emitter.instruction(&format!("cmp rcx, {REFERENCE_CELL_HEAP_KIND}"));       // distinguish cell nodes from ordinary object storage
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::REFERENCE_CELL_KIND); // distinguish cell nodes from ordinary object storage
     emitter.instruction("je __rt_gc_collect_cycles_free_reference");            // retire an unreachable cell with its typed payload
     emitter.instruction("call __rt_object_free_deep");                          // deep-free the remaining unreachable object node and its properties
     emitter.instruction("jmp __rt_gc_collect_cycles_free_next");                // continue scanning from the saved next header after freeing the object node

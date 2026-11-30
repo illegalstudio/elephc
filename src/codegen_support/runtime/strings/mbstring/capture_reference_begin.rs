@@ -91,23 +91,23 @@ pub(super) fn emit(emitter: &mut Emitter) {
         emitter.instruction("ldr x9, [sp, #16]");                               // recover the result before allocation can execute further runtime work
         emitter.instruction("str x0, [x9, #8]");                                // publish the writer owner before destructive initialization
         emitter.instruction("mov x0, #16");                                     // allocate initial capacity for ordered numeric and named captures
-        emitter.instruction("mov x1, #7");                                      // use heterogeneous PHP hash metadata
+        elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED); // use heterogeneous PHP hash metadata
     } else {
         emitter.instruction("mov r10, QWORD PTR [rsp + 16]");                   // recover output ownership storage
         emitter.instruction("mov QWORD PTR [r10 + 8], rax");                    // publish the writer owner before replacing the previous value
         emitter.instruction("mov edi, 16");                                     // allocate initial capacity for ordered captures
-        emitter.instruction("mov esi, 7");                                      // select heterogeneous PHP hash metadata
+        elephc_memoir::emit_load_value_tag(emitter, "esi", elephc_memoir::ValueTag::MIXED); // select heterogeneous PHP hash metadata
     }
     abi::emit_call_label(emitter, "__rt_hash_new");
     if arm {
         emitter.instruction("str x0, [sp, #40]");                               // retain the newly allocated hash owner while boxing it
         emitter.instruction("mov x1, x0");                                      // supply the new hash as the object-independent PHP array payload
-        emitter.instruction("mov x0, #5");                                      // box the associative-array PHP value
+        elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY); // box the associative-array PHP value
         emitter.instruction("mov x2, #0");                                      // associative hashes have no high payload word
     } else {
         emitter.instruction("mov QWORD PTR [rsp + 40], rax");                   // preserve the initial hash owner across boxing
         emitter.instruction("mov rdi, rax");                                    // supply the new hash payload
-        emitter.instruction("mov eax, 5");                                      // select associative-array boxing
+        elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::ASSOC_ARRAY); // select associative-array boxing
         emitter.instruction("xor esi, esi");                                    // associative hashes have no high payload word
     }
     abi::emit_call_label(emitter, "__rt_mixed_from_value");

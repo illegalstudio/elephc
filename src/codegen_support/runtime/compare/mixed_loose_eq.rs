@@ -94,9 +94,9 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x10, x0");                                         // keep the right runtime tag in a scratch register
 
     // -- internal object comparison overrides the ordinary object conversion rules --
-    emitter.instruction("cmp x9, #6");                                          // can the left operand select an internal class adapter?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT); // can the left operand select an internal class adapter?
     emitter.instruction("b.eq __rt_mle_internal_object");                       // ask the program-specific typed dispatcher
-    emitter.instruction("cmp x10, #6");                                         // can the right operand select an internal class adapter?
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::OBJECT); // can the right operand select an internal class adapter?
     emitter.instruction("b.ne __rt_mle_standard");                              // scalar pairs keep the allocation-free comparison table
     emitter.label("__rt_mle_internal_object");
     emitter.instruction("ldp x0, x1, [sp, #0]");                                // borrow both original boxed operands
@@ -111,23 +111,31 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [sp, #48]");                                  // restore the right tag after a possible adapter call
 
     // -- PHP rule 1: a bool operand converts BOTH sides to bool --
-    emitter.instruction("cmp x9, #3");                                          // is the left operand a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::BOOL);                                          // is the left operand a bool?
     emitter.instruction("b.eq __rt_mle_bool");                                  // bool comparisons use truthiness on both sides
-    emitter.instruction("cmp x10, #3");                                         // is the right operand a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::BOOL);                                         // is the right operand a bool?
     emitter.instruction("b.eq __rt_mle_bool");                                  // bool comparisons use truthiness on both sides
 
     // -- PHP rule 2: null converts to "" against a string and to bool otherwise --
-    emitter.instruction("cmp x9, #8");                                          // is the left operand PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::NULL);                                          // is the left operand PHP null?
     emitter.instruction("b.eq __rt_mle_left_null");                             // null has its own conversion rules
-    emitter.instruction("cmp x10, #8");                                         // is the right operand PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::NULL);                                         // is the right operand PHP null?
     emitter.instruction("b.eq __rt_mle_right_null");                            // null has its own conversion rules
 
     // -- PHP rule 3: an array is loosely equal only to another array --
-    emitter.instruction("sub x11, x9, #4");                                     // normalize the left tag against the array range
-    emitter.instruction("cmp x11, #1");                                         // tags 4 and 5 are indexed arrays and hashes
+    elephc_memoir::emit_compare_value_tag_range(
+        emitter,
+        "x11",
+        "x9",
+        elephc_memoir::ARRAY_VALUE_TAGS,
+    );                                                                          // normalize the left tag against the array range
     emitter.instruction("cset x11, ls");                                        // record whether the left operand is array-like
-    emitter.instruction("sub x12, x10, #4");                                    // normalize the right tag against the array range
-    emitter.instruction("cmp x12, #1");                                         // tags 4 and 5 are indexed arrays and hashes
+    elephc_memoir::emit_compare_value_tag_range(
+        emitter,
+        "x12",
+        "x10",
+        elephc_memoir::ARRAY_VALUE_TAGS,
+    );                                                                          // normalize the right tag against the array range
     emitter.instruction("cset x12, ls");                                        // record whether the right operand is array-like
     emitter.instruction("and x13, x11, x12");                                   // are both operands array-like?
     emitter.instruction("cbnz x13, __rt_mle_arrays");                           // two arrays compare structurally
@@ -135,32 +143,32 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cbnz x13, __rt_mle_false");                            // an array never equals a non-array here
 
     // -- PHP rule 4: objects compare by class then by properties --
-    emitter.instruction("cmp x9, #6");                                          // is the left operand an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT); // is the left operand an object?
     emitter.instruction("b.ne __rt_mle_left_not_object");                       // fall through to the string/number rules
-    emitter.instruction("cmp x10, #6");                                         // is the right operand also an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::OBJECT); // is the right operand also an object?
     emitter.instruction("b.eq __rt_mle_objects");                               // two objects compare class-then-property
     emitter.instruction("b __rt_mle_object_vs_number_right");                   // an object only equals the number 1
     emitter.label("__rt_mle_left_not_object");
-    emitter.instruction("cmp x10, #6");                                         // is the right operand an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::OBJECT); // is the right operand an object?
     emitter.instruction("b.eq __rt_mle_object_vs_number_left");                 // an object only equals the number 1
 
-    emitter.instruction("cmp x9, #10");                                         // is the left operand a Closure descriptor?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::CALLABLE);                                         // is the left operand a Closure descriptor?
     emitter.instruction("b.ne __rt_mle_left_not_callable");                     // only the right operand can still be callable
-    emitter.instruction("cmp x10, #10");                                        // two Closure descriptors retain identity comparison
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::CALLABLE);                                        // two Closure descriptors retain identity comparison
     emitter.instruction("b.eq __rt_mle_numeric");                               // compare callable identities without numeric conversion
     emitter.instruction("b __rt_mle_object_vs_number_right");                   // a Closure converts to one against int or float
     emitter.label("__rt_mle_left_not_callable");
-    emitter.instruction("cmp x10, #10");                                        // is the right operand a Closure descriptor?
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::CALLABLE);                                        // is the right operand a Closure descriptor?
     emitter.instruction("b.eq __rt_mle_object_vs_number_left");                 // a Closure converts to one against int or float
 
     // -- PHP rule 5: strings compare with numeric-string promotion --
-    emitter.instruction("cmp x9, #1");                                          // is the left operand a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING); // is the left operand a string?
     emitter.instruction("b.ne __rt_mle_left_not_string");                       // only the right operand can still be a string
-    emitter.instruction("cmp x10, #1");                                         // is the right operand also a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::STRING); // is the right operand also a string?
     emitter.instruction("b.eq __rt_mle_strings");                               // two strings use PHP loose string equality
     emitter.instruction("b __rt_mle_left_string_number");                       // a string vs a number parses the string
     emitter.label("__rt_mle_left_not_string");
-    emitter.instruction("cmp x10, #1");                                         // is the right operand a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::STRING); // is the right operand a string?
     emitter.instruction("b.eq __rt_mle_right_string_number");                   // a number vs a string parses the string
     emitter.instruction("b __rt_mle_numeric");                                  // everything left over compares numerically
 
@@ -179,11 +187,11 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     // -- null on the left --
     emitter.label("__rt_mle_left_null");
     emitter.instruction("ldr x10, [sp, #48]");                                  // reload the right runtime tag
-    emitter.instruction("cmp x10, #8");                                         // is the right operand also null?
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::NULL); // is the right operand also null?
     emitter.instruction("b.eq __rt_mle_true");                                  // null is loosely equal to null
-    emitter.instruction("cmp x10, #2");                                         // float/null equality must stay quiet for NAN
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::FLOAT);                                         // float/null equality must stay quiet for NAN
     emitter.instruction("b.eq __rt_mle_null_float_right");                      // test numeric zero without a boolean conversion
-    emitter.instruction("cmp x10, #1");                                         // is the right operand a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::STRING); // is the right operand a string?
     emitter.instruction("b.ne __rt_mle_null_vs_right_bool");                    // non-string operands coerce to bool
     emitter.instruction("ldr x11, [sp, #64]");                                  // load the right string length
     emitter.instruction("cmp x11, #0");                                         // null converts to "" and equals only the empty string
@@ -198,9 +206,9 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     // -- null on the right --
     emitter.label("__rt_mle_right_null");
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the left runtime tag
-    emitter.instruction("cmp x9, #2");                                          // float/null equality must stay quiet for NAN
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT);                                          // float/null equality must stay quiet for NAN
     emitter.instruction("b.eq __rt_mle_null_float_left");                       // test numeric zero without a boolean conversion
-    emitter.instruction("cmp x9, #1");                                          // is the left operand a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING); // is the left operand a string?
     emitter.instruction("b.ne __rt_mle_null_vs_left_bool");                     // non-string operands coerce to bool
     emitter.instruction("ldr x11, [sp, #40]");                                  // load the left string length
     emitter.instruction("cmp x11, #0");                                         // null converts to "" and equals only the empty string
@@ -233,9 +241,9 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     // -- PHP converts an object to the integer 1 when compared with a number --
     emitter.label("__rt_mle_object_vs_number_right");
     emitter.instruction("ldr x10, [sp, #48]");                                  // reload the right runtime tag
-    emitter.instruction("cmp x10, #0");                                         // is the right operand an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::INT); // is the right operand an int?
     emitter.instruction("b.eq __rt_mle_object_one_right");                      // compare the number against 1
-    emitter.instruction("cmp x10, #2");                                         // is the right operand a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::FLOAT);                                         // is the right operand a float?
     emitter.instruction("b.ne __rt_mle_false");                                 // an object never equals a string or resource
     emitter.label("__rt_mle_object_one_right");
     emit_object_numeric_warning(emitter, true);
@@ -244,9 +252,9 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
 
     emitter.label("__rt_mle_object_vs_number_left");
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the left runtime tag
-    emitter.instruction("cmp x9, #0");                                          // is the left operand an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INT); // is the left operand an int?
     emitter.instruction("b.eq __rt_mle_object_one_left");                       // compare the number against 1
-    emitter.instruction("cmp x9, #2");                                          // is the left operand a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT);                                          // is the left operand a float?
     emitter.instruction("b.ne __rt_mle_false");                                 // an object never equals a string or resource
     emitter.label("__rt_mle_object_one_left");
     emit_object_numeric_warning(emitter, false);
@@ -262,11 +270,11 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
 
     emitter.label("__rt_mle_left_string_number");
     emitter.instruction("ldr x10, [sp, #48]");                                  // reload the right runtime tag
-    emitter.instruction("cmp x10, #0");                                         // is the right operand an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::INT); // is the right operand an int?
     emitter.instruction("b.eq __rt_mle_left_string_parse");                     // parse the string for a numeric comparison
-    emitter.instruction("cmp x10, #9");                                         // is the right operand a resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::RESOURCE);                                         // is the right operand a resource?
     emitter.instruction("b.eq __rt_mle_resource");                              // a resource compares through its display id
-    emitter.instruction("cmp x10, #2");                                         // is the right operand a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::FLOAT);                                         // is the right operand a float?
     emitter.instruction("b.ne __rt_mle_false");                                 // strings never equal callables
     emitter.label("__rt_mle_left_string_parse");
     emitter.instruction("ldp x1, x2, [sp, #32]");                               // reload the left string pointer and length
@@ -282,11 +290,11 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
 
     emitter.label("__rt_mle_right_string_number");
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the left runtime tag
-    emitter.instruction("cmp x9, #0");                                          // is the left operand an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INT); // is the left operand an int?
     emitter.instruction("b.eq __rt_mle_right_string_parse");                    // parse the string for a numeric comparison
-    emitter.instruction("cmp x9, #9");                                          // is the left operand a resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::RESOURCE);                                          // is the left operand a resource?
     emitter.instruction("b.eq __rt_mle_resource");                              // a resource compares through its display id
-    emitter.instruction("cmp x9, #2");                                          // is the left operand a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT);                                          // is the left operand a float?
     emitter.instruction("b.ne __rt_mle_false");                                 // strings never equal callables
     emitter.label("__rt_mle_right_string_parse");
     emitter.instruction("ldp x1, x2, [sp, #56]");                               // reload the right string pointer and length
@@ -306,13 +314,13 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [sp, #48]");                                  // reload the right runtime tag
     emitter.instruction("cmp x9, x10");                                         // do both operands carry the same runtime tag?
     emitter.instruction("b.eq __rt_mle_numeric_same_tag");                      // same-tag payloads may compare word-for-word
-    emitter.instruction("cmp x9, #9");                                          // is the left operand a resource against another tag?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::RESOURCE);                                          // is the left operand a resource against another tag?
     emitter.instruction("b.eq __rt_mle_resource");                              // a resource compares through its display id
-    emitter.instruction("cmp x10, #9");                                         // is the right operand a resource against another tag?
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::RESOURCE);                                         // is the right operand a resource against another tag?
     emitter.instruction("b.eq __rt_mle_resource");                              // a resource compares through its display id
     emitter.instruction("b __rt_mle_numeric_float");                            // mixed int/float pairs promote to double
     emitter.label("__rt_mle_numeric_same_tag");
-    emitter.instruction("cmp x9, #2");                                          // is the shared tag float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT);                                          // is the shared tag float?
     emitter.instruction("b.eq __rt_mle_numeric_float");                         // floats need signed-zero and NaN semantics
     emitter.instruction("ldr x11, [sp, #32]");                                  // reload the left payload word
     emitter.instruction("ldr x12, [sp, #56]");                                  // reload the right payload word
@@ -335,7 +343,7 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_mle_resource");
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the left runtime tag
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the left boxed operand
-    emitter.instruction("cmp x9, #9");                                          // is the left operand the resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::RESOURCE);                                          // is the left operand the resource?
     emitter.instruction("b.ne __rt_mle_resource_left_number");                  // the other side converts through the float cast
     emitter.instruction("bl __rt_mixed_cast_int");                              // a resource converts to its display id
     emitter.instruction("scvtf d0, x0");                                        // widen the display id for the double comparison
@@ -346,7 +354,7 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str d0, [sp, #72]");                                   // save the converted left operand
     emitter.instruction("ldr x10, [sp, #48]");                                  // reload the right runtime tag
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the right boxed operand
-    emitter.instruction("cmp x10, #9");                                         // is the right operand the resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::RESOURCE);                                         // is the right operand the resource?
     emitter.instruction("b.ne __rt_mle_resource_right_number");                 // the other side converts through the float cast
     emitter.instruction("bl __rt_mixed_cast_int");                              // a resource converts to its display id
     emitter.instruction("scvtf d0, x0");                                        // widen the display id for the double comparison
@@ -426,9 +434,9 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r11, rax");                                        // keep the right runtime tag in a scratch register
 
     // -- internal object comparison overrides the ordinary object conversion rules --
-    emitter.instruction("cmp r10, 6");                                          // can the left operand select an internal class adapter?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::OBJECT); // can the left operand select an internal class adapter?
     emitter.instruction("je __rt_mle_internal_object");                         // ask the program-specific typed dispatcher
-    emitter.instruction("cmp r11, 6");                                          // can the right operand select an internal class adapter?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::OBJECT); // can the right operand select an internal class adapter?
     emitter.instruction("jne __rt_mle_standard");                               // scalar pairs keep the allocation-free comparison table
     emitter.label("__rt_mle_internal_object");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // borrow the original left boxed operand
@@ -445,24 +453,32 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r11, QWORD PTR [rbp - 56]");                       // restore the right tag after a possible adapter call
 
     // -- PHP rule 1: a bool operand converts BOTH sides to bool --
-    emitter.instruction("cmp r10, 3");                                          // is the left operand a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::BOOL);                                          // is the left operand a bool?
     emitter.instruction("je __rt_mle_bool");                                    // bool comparisons use truthiness on both sides
-    emitter.instruction("cmp r11, 3");                                          // is the right operand a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::BOOL);                                          // is the right operand a bool?
     emitter.instruction("je __rt_mle_bool");                                    // bool comparisons use truthiness on both sides
 
     // -- PHP rule 2: null converts to "" against a string and to bool otherwise --
-    emitter.instruction("cmp r10, 8");                                          // is the left operand PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::NULL);                                          // is the left operand PHP null?
     emitter.instruction("je __rt_mle_left_null");                               // null has its own conversion rules
-    emitter.instruction("cmp r11, 8");                                          // is the right operand PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::NULL);                                          // is the right operand PHP null?
     emitter.instruction("je __rt_mle_right_null");                              // null has its own conversion rules
 
     // -- PHP rule 3: an array is loosely equal only to another array --
-    emitter.instruction("lea rax, [r10 - 4]");                                  // normalize the left tag against the array range
-    emitter.instruction("cmp rax, 1");                                          // tags 4 and 5 are indexed arrays and hashes
+    elephc_memoir::emit_compare_value_tag_range(
+        emitter,
+        "rax",
+        "r10",
+        elephc_memoir::ARRAY_VALUE_TAGS,
+    );                                                                          // normalize the left tag against the array range
     emitter.instruction("setbe al");                                            // record whether the left operand is array-like
     emitter.instruction("movzx rax, al");                                       // widen the left array-like predicate
-    emitter.instruction("lea rcx, [r11 - 4]");                                  // normalize the right tag against the array range
-    emitter.instruction("cmp rcx, 1");                                          // tags 4 and 5 are indexed arrays and hashes
+    elephc_memoir::emit_compare_value_tag_range(
+        emitter,
+        "rcx",
+        "r11",
+        elephc_memoir::ARRAY_VALUE_TAGS,
+    );                                                                          // normalize the right tag against the array range
     emitter.instruction("setbe cl");                                            // record whether the right operand is array-like
     emitter.instruction("movzx rcx, cl");                                       // widen the right array-like predicate
     emitter.instruction("mov rsi, rax");                                        // copy the left predicate for the combined tests
@@ -472,32 +488,32 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jnz __rt_mle_false");                                  // an array never equals a non-array here
 
     // -- PHP rule 4: objects compare by class then by properties --
-    emitter.instruction("cmp r10, 6");                                          // is the left operand an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::OBJECT); // is the left operand an object?
     emitter.instruction("jne __rt_mle_left_not_object");                        // fall through to the string/number rules
-    emitter.instruction("cmp r11, 6");                                          // is the right operand also an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::OBJECT); // is the right operand also an object?
     emitter.instruction("je __rt_mle_objects");                                 // two objects compare class-then-property
     emitter.instruction("jmp __rt_mle_object_vs_number_right");                 // an object only equals the number 1
     emitter.label("__rt_mle_left_not_object");
-    emitter.instruction("cmp r11, 6");                                          // is the right operand an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::OBJECT); // is the right operand an object?
     emitter.instruction("je __rt_mle_object_vs_number_left");                   // an object only equals the number 1
 
-    emitter.instruction("cmp r10, 10");                                         // is the left operand a Closure descriptor?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::CALLABLE);                                         // is the left operand a Closure descriptor?
     emitter.instruction("jne __rt_mle_left_not_callable");                      // only the right operand can still be callable
-    emitter.instruction("cmp r11, 10");                                         // two Closure descriptors retain identity comparison
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::CALLABLE);                                         // two Closure descriptors retain identity comparison
     emitter.instruction("je __rt_mle_numeric");                                 // compare callable identities without numeric conversion
     emitter.instruction("jmp __rt_mle_object_vs_number_right");                 // a Closure converts to one against int or float
     emitter.label("__rt_mle_left_not_callable");
-    emitter.instruction("cmp r11, 10");                                         // is the right operand a Closure descriptor?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::CALLABLE);                                         // is the right operand a Closure descriptor?
     emitter.instruction("je __rt_mle_object_vs_number_left");                   // a Closure converts to one against int or float
 
     // -- PHP rule 5: strings compare with numeric-string promotion --
-    emitter.instruction("cmp r10, 1");                                          // is the left operand a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING); // is the left operand a string?
     emitter.instruction("jne __rt_mle_left_not_string");                        // only the right operand can still be a string
-    emitter.instruction("cmp r11, 1");                                          // is the right operand also a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::STRING); // is the right operand also a string?
     emitter.instruction("je __rt_mle_strings");                                 // two strings use PHP loose string equality
     emitter.instruction("jmp __rt_mle_left_string_number");                     // a string vs a number parses the string
     emitter.label("__rt_mle_left_not_string");
-    emitter.instruction("cmp r11, 1");                                          // is the right operand a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::STRING); // is the right operand a string?
     emitter.instruction("je __rt_mle_right_string_number");                     // a number vs a string parses the string
     emitter.instruction("jmp __rt_mle_numeric");                                // everything left over compares numerically
 
@@ -516,11 +532,11 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     // -- null on the left --
     emitter.label("__rt_mle_left_null");
     emitter.instruction("mov r11, QWORD PTR [rbp - 56]");                       // reload the right runtime tag
-    emitter.instruction("cmp r11, 8");                                          // is the right operand also null?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::NULL); // is the right operand also null?
     emitter.instruction("je __rt_mle_true");                                    // null is loosely equal to null
-    emitter.instruction("cmp r11, 2");                                          // float/null equality must stay quiet for NAN
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::FLOAT);                                          // float/null equality must stay quiet for NAN
     emitter.instruction("je __rt_mle_null_float_right");                        // test numeric zero without a boolean conversion
-    emitter.instruction("cmp r11, 1");                                          // is the right operand a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::STRING); // is the right operand a string?
     emitter.instruction("jne __rt_mle_null_vs_right_bool");                     // non-string operands coerce to bool
     emitter.instruction("cmp QWORD PTR [rbp - 72], 0");                         // null converts to "" and equals only the empty string
     emitter.instruction("sete al");                                             // materialize the null-versus-string result
@@ -535,9 +551,9 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     // -- null on the right --
     emitter.label("__rt_mle_right_null");
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the left runtime tag
-    emitter.instruction("cmp r10, 2");                                          // float/null equality must stay quiet for NAN
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::FLOAT);                                          // float/null equality must stay quiet for NAN
     emitter.instruction("je __rt_mle_null_float_left");                         // test numeric zero without a boolean conversion
-    emitter.instruction("cmp r10, 1");                                          // is the left operand a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING); // is the left operand a string?
     emitter.instruction("jne __rt_mle_null_vs_left_bool");                      // non-string operands coerce to bool
     emitter.instruction("cmp QWORD PTR [rbp - 48], 0");                         // null converts to "" and equals only the empty string
     emitter.instruction("sete al");                                             // materialize the string-versus-null result
@@ -571,9 +587,9 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     // -- PHP converts an object to the integer 1 when compared with a number --
     emitter.label("__rt_mle_object_vs_number_right");
     emitter.instruction("mov r11, QWORD PTR [rbp - 56]");                       // reload the right runtime tag
-    emitter.instruction("cmp r11, 0");                                          // is the right operand an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::INT); // is the right operand an int?
     emitter.instruction("je __rt_mle_object_one_right");                        // compare the number against 1
-    emitter.instruction("cmp r11, 2");                                          // is the right operand a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::FLOAT);                                          // is the right operand a float?
     emitter.instruction("jne __rt_mle_false");                                  // an object never equals a string or resource
     emitter.label("__rt_mle_object_one_right");
     emit_object_numeric_warning(emitter, true);
@@ -582,9 +598,9 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_mle_object_vs_number_left");
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the left runtime tag
-    emitter.instruction("cmp r10, 0");                                          // is the left operand an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INT); // is the left operand an int?
     emitter.instruction("je __rt_mle_object_one_left");                         // compare the number against 1
-    emitter.instruction("cmp r10, 2");                                          // is the left operand a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::FLOAT);                                          // is the left operand a float?
     emitter.instruction("jne __rt_mle_false");                                  // an object never equals a string or resource
     emitter.label("__rt_mle_object_one_left");
     emit_object_numeric_warning(emitter, false);
@@ -602,11 +618,11 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_mle_left_string_number");
     emitter.instruction("mov r11, QWORD PTR [rbp - 56]");                       // reload the right runtime tag
-    emitter.instruction("cmp r11, 0");                                          // is the right operand an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::INT); // is the right operand an int?
     emitter.instruction("je __rt_mle_left_string_parse");                       // parse the string for a numeric comparison
-    emitter.instruction("cmp r11, 9");                                          // is the right operand a resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::RESOURCE);                                          // is the right operand a resource?
     emitter.instruction("je __rt_mle_resource");                                // a resource compares through its display id
-    emitter.instruction("cmp r11, 2");                                          // is the right operand a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::FLOAT);                                          // is the right operand a float?
     emitter.instruction("jne __rt_mle_false");                                  // strings never equal callables
     emitter.label("__rt_mle_left_string_parse");
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the left string pointer
@@ -622,11 +638,11 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_mle_right_string_number");
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the left runtime tag
-    emitter.instruction("cmp r10, 0");                                          // is the left operand an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INT); // is the left operand an int?
     emitter.instruction("je __rt_mle_right_string_parse");                      // parse the string for a numeric comparison
-    emitter.instruction("cmp r10, 9");                                          // is the left operand a resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::RESOURCE);                                          // is the left operand a resource?
     emitter.instruction("je __rt_mle_resource");                                // a resource compares through its display id
-    emitter.instruction("cmp r10, 2");                                          // is the left operand a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::FLOAT);                                          // is the left operand a float?
     emitter.instruction("jne __rt_mle_false");                                  // strings never equal callables
     emitter.label("__rt_mle_right_string_parse");
     emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // reload the right string pointer
@@ -646,13 +662,13 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r11, QWORD PTR [rbp - 56]");                       // reload the right runtime tag
     emitter.instruction("cmp r10, r11");                                        // do both operands carry the same runtime tag?
     emitter.instruction("je __rt_mle_numeric_same_tag");                        // same-tag payloads may compare word-for-word
-    emitter.instruction("cmp r10, 9");                                          // is the left operand a resource against another tag?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::RESOURCE);                                          // is the left operand a resource against another tag?
     emitter.instruction("je __rt_mle_resource");                                // a resource compares through its display id
-    emitter.instruction("cmp r11, 9");                                          // is the right operand a resource against another tag?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::RESOURCE);                                          // is the right operand a resource against another tag?
     emitter.instruction("je __rt_mle_resource");                                // a resource compares through its display id
     emitter.instruction("jmp __rt_mle_numeric_float");                          // mixed int/float pairs promote to double
     emitter.label("__rt_mle_numeric_same_tag");
-    emitter.instruction("cmp r10, 2");                                          // is the shared tag float?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::FLOAT);                                          // is the shared tag float?
     emitter.instruction("je __rt_mle_numeric_float");                           // floats need signed-zero and NaN semantics
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the left payload word
     emitter.instruction("cmp rax, QWORD PTR [rbp - 64]");                       // compare int/resource/callable payloads exactly
@@ -679,7 +695,7 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     // -- a resource against a number or string: PHP converts both sides to numbers --
     emitter.label("__rt_mle_resource");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the left boxed operand
-    emitter.instruction("cmp QWORD PTR [rbp - 32], 9");                         // is the left operand the resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 32]", elephc_memoir::ValueTag::RESOURCE);                         // is the left operand the resource?
     emitter.instruction("jne __rt_mle_resource_left_number");                   // the other side converts through the float cast
     abi::emit_call_label(emitter, "__rt_mixed_cast_int"); // a resource converts to its display id
     emitter.instruction("cvtsi2sd xmm0, rax");                                  // widen the display id for the double comparison
@@ -689,7 +705,7 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mle_resource_left_done");
     emitter.instruction("movsd QWORD PTR [rbp - 80], xmm0");                    // save the converted left operand
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the right boxed operand
-    emitter.instruction("cmp QWORD PTR [rbp - 56], 9");                         // is the right operand the resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 56]", elephc_memoir::ValueTag::RESOURCE);                         // is the right operand the resource?
     emitter.instruction("jne __rt_mle_resource_right_number");                  // the other side converts through the float cast
     abi::emit_call_label(emitter, "__rt_mixed_cast_int"); // a resource converts to its display id
     emitter.instruction("cvtsi2sd xmm0, rax");                                  // widen the display id for the double comparison
@@ -759,14 +775,15 @@ fn emit_object_numeric_warning(emitter: &mut Emitter, left_object: bool) {
         Arch::AArch64 => {
             let (object, tag) = if left_object { (32, 24) } else { (56, 48) };
             emitter.instruction(&format!("ldr x0, [sp, #{tag}]"));              // identify the value form before any warning can run PHP
-            emitter.instruction("cmp x0, #10");                                 // only descriptors can represent non-object callables
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                                 // only descriptors can represent non-object callables
             emitter.instruction(&format!("b.ne {checked}"));                    // ordinary objects keep their numeric conversion
             emitter.instruction(&format!("ldr x0, [sp, #{object}]"));           // borrow the descriptor for the allocation-free handle lookup
             crate::codegen_support::callable_descriptor::emit_require_object_handle(emitter, "x0", "__rt_mle_false");
         }
         Arch::X86_64 => {
             let (object, tag) = if left_object { (40, 32) } else { (64, 56) };
-            emitter.instruction(&format!("cmp QWORD PTR [rbp - {tag}], 10"));   // only descriptors can represent non-object callables
+            emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {tag}]")); // load the concrete object or callable tag
+            elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::CALLABLE); // only descriptors can represent non-object callables
             emitter.instruction(&format!("jne {checked}"));                     // ordinary objects keep their numeric conversion
             emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {object}]")); // borrow the descriptor for the allocation-free handle lookup
             crate::codegen_support::callable_descriptor::emit_require_object_handle(emitter, "rax", "__rt_mle_false");
@@ -780,7 +797,7 @@ fn emit_object_numeric_warning(emitter: &mut Emitter, left_object: bool) {
             emitter.instruction(&format!("ldr x1, [sp, #{numeric_tag}]"));      // zero selects int and tag two selects float wording
             emitter.instruction("mov x2, #0");                                  // let the helper discover an eval object owner context
             emitter.instruction(&format!("ldr x3, [sp, #{object_tag}]"));       // recover the object or callable runtime tag
-            emitter.instruction("cmp x3, #10");                                 // callable descriptors report the Closure class
+            elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::CALLABLE);                                 // callable descriptors report the Closure class
             emitter.instruction("cset x3, eq");                                 // select fixed Closure spelling without inspecting a descriptor
             abi::emit_call_label(emitter, "__rt_sprintf_warn_object_numeric");
         }

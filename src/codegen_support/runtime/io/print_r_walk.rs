@@ -299,21 +299,21 @@ pub fn emit_print_r_value(emitter: &mut Emitter) {
     emitter.instruction("str x2, [sp, #8]");                                    // save the value high word
     emitter.instruction("str x3, [sp, #16]");                                   // save the nested paren base indent
 
-    emitter.instruction("cmp x0, #7");                                          // boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED);                                          // boxed Mixed cell?
     emitter.instruction("b.eq __rt_pr_val_mixed");                              // unbox then redispatch
-    emitter.instruction("cmp x0, #0");                                          // tag 0 = int
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // tag 0 = int
     emitter.instruction("b.eq __rt_pr_val_int");                                // render the integer
-    emitter.instruction("cmp x0, #1");                                          // tag 1 = string
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // tag 1 = string
     emitter.instruction("b.eq __rt_pr_val_str");                                // render the string
-    emitter.instruction("cmp x0, #2");                                          // tag 2 = float
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // tag 2 = float
     emitter.instruction("b.eq __rt_pr_val_flt");                                // render the float
-    emitter.instruction("cmp x0, #3");                                          // tag 3 = bool
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // tag 3 = bool
     emitter.instruction("b.eq __rt_pr_val_bool");                               // render the bool
-    emitter.instruction("cmp x0, #4");                                          // tag 4 = indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag 4 = indexed array
     emitter.instruction("b.eq __rt_pr_val_arr");                                // recurse into the indexed walker
-    emitter.instruction("cmp x0, #5");                                          // tag 5 = hash
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag 5 = hash
     emitter.instruction("b.eq __rt_pr_val_hash");                               // recurse into the hash walker
-    emitter.instruction("cmp x0, #6");                                          // tag 6 = object
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // tag 6 = object
     emitter.instruction("b.eq __rt_pr_val_obj");                                // recurse into the object walker
     emitter.instruction("b __rt_pr_val_done");                                  // tag 8 null → render nothing
 
@@ -395,21 +395,21 @@ fn emit_print_r_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], rcx");                       // save the nested paren base indent
     emitter.instruction("mov rax, rdi");                                        // tag → dispatch register
 
-    emitter.instruction("cmp rax, 7");                                          // boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::MIXED);                                          // boxed Mixed cell?
     emitter.instruction("je __rt_pr_val_mixed_x86");                            // unbox then redispatch
-    emitter.instruction("cmp rax, 0");                                          // tag 0 = int
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // tag 0 = int
     emitter.instruction("je __rt_pr_val_int_x86");                              // render the integer
-    emitter.instruction("cmp rax, 1");                                          // tag 1 = string
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // tag 1 = string
     emitter.instruction("je __rt_pr_val_str_x86");                              // render the string
-    emitter.instruction("cmp rax, 2");                                          // tag 2 = float
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // tag 2 = float
     emitter.instruction("je __rt_pr_val_flt_x86");                              // render the float
-    emitter.instruction("cmp rax, 3");                                          // tag 3 = bool
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // tag 3 = bool
     emitter.instruction("je __rt_pr_val_bool_x86");                             // render the bool
-    emitter.instruction("cmp rax, 4");                                          // tag 4 = indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag 4 = indexed array
     emitter.instruction("je __rt_pr_val_arr_x86");                              // recurse into the indexed walker
-    emitter.instruction("cmp rax, 5");                                          // tag 5 = hash
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag 5 = hash
     emitter.instruction("je __rt_pr_val_hash_x86");                             // recurse into the hash walker
-    emitter.instruction("cmp rax, 6");                                          // tag 6 = object
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // tag 6 = object
     emitter.instruction("je __rt_pr_val_obj_x86");                              // recurse into the object walker
     emitter.instruction("jmp __rt_pr_val_done_x86");                            // tag 8 null → render nothing
 
@@ -504,8 +504,8 @@ pub fn emit_print_r_indexed(emitter: &mut Emitter) {
     // indent in x1 exactly as this one does, so it is a tail jump. The conditional branch
     // skips OVER an unconditional one because AArch64 cannot name an external label in one.
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
-    emitter.instruction("and x9, x9, #0xff");                                   // isolate the low-byte heap kind
-    emitter.instruction("cmp x9, #3");                                          // kind 3 = associative hash storage
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "x9", "x9");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::HASH_KIND);                                          // kind 3 = associative hash storage
     emitter.instruction("b.ne __rt_print_r_indexed_packed");                    // packed storage walks inline below
     emitter.instruction("b __rt_print_r_hash");                                 // hash storage is the hash walker's job
     emitter.label("__rt_print_r_indexed_packed");
@@ -523,8 +523,7 @@ pub fn emit_print_r_indexed(emitter: &mut Emitter) {
     emitter.instruction("str x10, [sp, #24]");                                  // save the element count
     emitter.instruction("str xzr, [sp, #32]");                                  // index = 0
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x11", "x0");
-    emitter.instruction("lsr x11, x11, #8");                                    // shift the value_type stamp into the low byte
-    emitter.instruction("and x11, x11, #0x0f");                                 // isolate the value_type field (low nibble), dropping the COW bit
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x11", "x11");
     emitter.instruction("str x11, [sp, #40]");                                  // save the element value_type stamp
 
     emitter.instruction("ldr x0, [sp, #8]");                                    // base → open helper argument
@@ -543,9 +542,9 @@ pub fn emit_print_r_indexed(emitter: &mut Emitter) {
     emitter.instruction("ldr x12, [sp, #40]");                                  // reload the element stamp
     emitter.instruction("ldr x13, [sp, #0]");                                   // reload the array pointer
     emitter.instruction("ldr x14, [sp, #32]");                                  // reload the current index
-    emitter.instruction("cmp x12, #1");                                         // string elements use a 16-byte stride
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::STRING); // string elements use a 16-byte stride
     emitter.instruction("b.eq __rt_pr_idx_str");                                // handle string elements
-    emitter.instruction("cmp x12, #7");                                         // mixed elements are boxed cells
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::MIXED); // mixed elements are boxed cells
     emitter.instruction("b.eq __rt_pr_idx_mixed");                              // handle mixed cells
 
     // 8-byte-stride elements: int(0) / float(2) / bool(3) / array(4) / hash(5) / object(6).
@@ -564,7 +563,7 @@ pub fn emit_print_r_indexed(emitter: &mut Emitter) {
     emitter.instruction("add x15, x13, x15");                                   // element address
     emitter.instruction("ldr x1, [x15]");                                       // string ptr → value low
     emitter.instruction("ldr x2, [x15, #8]");                                   // string len → value high
-    emitter.instruction("mov x0, #1");                                          // tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // tag = string
     emitter.instruction("ldr x3, [sp, #16]");                                   // entry indent
     emitter.instruction("add x3, x3, #4");                                      // nested base = entry indent + 4
     emitter.instruction("bl __rt_print_r_value");                               // render the element
@@ -606,8 +605,8 @@ fn emit_print_r_indexed_linux_x86_64(emitter: &mut Emitter) {
     // Same runtime-promotion probe as the AArch64 path; the hash walker takes the array in
     // rdi and the base indent in rsi exactly as this one does.
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "rax", "rdi");
-    emitter.instruction("and rax, 0xff");                                       // isolate the low-byte heap kind
-    emitter.instruction("cmp rax, 3");                                          // kind 3 = associative hash storage
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "rax", "rax");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::HASH_KIND);                                          // kind 3 = associative hash storage
     emitter.instruction("jne __rt_print_r_indexed_packed");                     // packed storage walks inline below
     emitter.instruction("jmp __rt_print_r_hash");                               // hash storage is the hash walker's job
     emitter.label("__rt_print_r_indexed_packed");
@@ -626,8 +625,7 @@ fn emit_print_r_indexed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the element count
     emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // index = 0
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "rax", "rdi");
-    emitter.instruction("shr rax, 8");                                          // shift the value_type stamp into the low byte
-    emitter.instruction("and rax, 0x0f");                                       // isolate the value_type field (low nibble), dropping the COW bit
+    elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "rax", "rax");
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the element value_type stamp
 
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // base → open helper argument
@@ -646,9 +644,9 @@ fn emit_print_r_indexed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the element stamp
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the array pointer
     emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // reload the current index
-    emitter.instruction("cmp r10, 1");                                          // string elements use a 16-byte stride
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::STRING); // string elements use a 16-byte stride
     emitter.instruction("je __rt_pr_idx_str_x86");                              // handle string elements
-    emitter.instruction("cmp r10, 7");                                          // mixed elements are boxed cells
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::MIXED); // mixed elements are boxed cells
     emitter.instruction("je __rt_pr_idx_mixed_x86");                            // handle mixed cells
 
     // 8-byte-stride elements: int(0) / float(2) / bool(3) / array(4) / hash(5) / object(6).
@@ -669,7 +667,7 @@ fn emit_print_r_indexed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rax, r9");                                         // element address
     emitter.instruction("mov rsi, QWORD PTR [rax]");                            // string ptr → value low
     emitter.instruction("mov rdx, QWORD PTR [rax + 8]");                        // string len → value high
-    emitter.instruction("mov rdi, 1");                                          // tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "rdi", elephc_memoir::ValueTag::STRING);                                          // tag = string
     emitter.instruction("mov rcx, QWORD PTR [rbp - 24]");                       // entry indent
     emitter.instruction("add rcx, 4");                                          // nested base = entry indent + 4
     emitter.instruction("call __rt_print_r_value");                             // render the element

@@ -263,13 +263,13 @@ pub(super) fn emit_mixed_borrowed_string_aarch64(ctx: &mut FunctionContext<'_>, 
     let done = ctx.next_label("mixed_arg_string_done");
     load_value_to_first_int_arg(ctx, value)?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    ctx.emitter.instruction("cmp x0, #0");                                      // check whether the boxed argument is an integer payload
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT); // check whether the boxed argument is an integer payload
     ctx.emitter.instruction(&format!("b.eq {}", from_int));                     // stringify integer payloads through the concat-backed itoa helper
-    ctx.emitter.instruction("cmp x0, #1");                                      // check whether the boxed argument already holds a string payload
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING); // check whether the boxed argument already holds a string payload
     ctx.emitter.instruction(&format!("b.eq {}", from_string));                  // borrow string payloads directly from the boxed cell
-    ctx.emitter.instruction("cmp x0, #2");                                      // check whether the boxed argument is a float payload
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                      // check whether the boxed argument is a float payload
     ctx.emitter.instruction(&format!("b.eq {}", from_float));                   // stringify float payloads through the concat-backed ftoa helper
-    ctx.emitter.instruction("cmp x0, #3");                                      // check whether the boxed argument is a boolean payload
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                                      // check whether the boxed argument is a boolean payload
     ctx.emitter.instruction(&format!("b.eq {}", from_bool));                    // stringify boolean payloads using PHP scalar rules
     ctx.emitter.instruction("mov x1, xzr");                                     // use an empty string pointer for null or unsupported boxed payloads
     ctx.emitter.instruction("mov x2, xzr");                                     // use zero length for null or unsupported boxed payloads
@@ -313,13 +313,13 @@ pub(super) fn emit_mixed_borrowed_string_x86_64(ctx: &mut FunctionContext<'_>, v
     let done = ctx.next_label("mixed_arg_string_done");
     load_value_to_first_int_arg(ctx, value)?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    ctx.emitter.instruction("cmp rax, 0");                                      // check whether the boxed argument is an integer payload
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INT); // check whether the boxed argument is an integer payload
     ctx.emitter.instruction(&format!("je {}", from_int));                       // stringify integer payloads through the concat-backed itoa helper
-    ctx.emitter.instruction("cmp rax, 1");                                      // check whether the boxed argument already holds a string payload
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING); // check whether the boxed argument already holds a string payload
     ctx.emitter.instruction(&format!("je {}", from_string));                    // borrow string payloads directly from the boxed cell
-    ctx.emitter.instruction("cmp rax, 2");                                      // check whether the boxed argument is a float payload
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                      // check whether the boxed argument is a float payload
     ctx.emitter.instruction(&format!("je {}", from_float));                     // stringify float payloads through the concat-backed ftoa helper
-    ctx.emitter.instruction("cmp rax, 3");                                      // check whether the boxed argument is a boolean payload
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::BOOL);                                      // check whether the boxed argument is a boolean payload
     ctx.emitter.instruction(&format!("je {}", from_bool));                      // stringify boolean payloads using PHP scalar rules
     ctx.emitter.instruction("xor eax, eax");                                    // use an empty string pointer for null or unsupported boxed payloads
     ctx.emitter.instruction("xor edx, edx");                                    // use zero length for null or unsupported boxed payloads

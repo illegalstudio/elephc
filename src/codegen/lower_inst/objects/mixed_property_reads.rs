@@ -759,12 +759,12 @@ pub(super) fn declared_mixed_property_candidates(
 pub(super) fn emit_mixed_object_payload_or_null(ctx: &mut FunctionContext<'_>, null_label: &str) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #6");                              // check whether the Mixed receiver holds an object payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // check whether the Mixed receiver holds an object payload
             ctx.emitter.instruction(&format!("b.ne {}", null_label));           // non-object Mixed receivers produce a null property result
             ctx.emitter.instruction("mov x0, x1");                              // promote the unboxed object payload for class-id dispatch
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 6");                              // check whether the Mixed receiver holds an object payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                              // check whether the Mixed receiver holds an object payload
             ctx.emitter.instruction(&format!("jne {}", null_label));            // non-object Mixed receivers produce a null property result
             ctx.emitter.instruction("mov rax, rdi");                            // promote the unboxed object payload for class-id dispatch
         }
@@ -875,11 +875,11 @@ pub(super) fn emit_stdclass_get_from_loaded_object(ctx: &mut FunctionContext<'_>
 pub(super) fn emit_branch_if_mixed_unboxed_object(ctx: &mut FunctionContext<'_>, object_label: &str) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #6");                              // runtime tag 6 means the boxed union holds an object payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // runtime tag 6 means the boxed union holds an object payload
             ctx.emitter.instruction(&format!("b.eq {}", object_label));         // read the declared property only for object payloads
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 6");                              // runtime tag 6 means the boxed union holds an object payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                              // runtime tag 6 means the boxed union holds an object payload
             ctx.emitter.instruction(&format!("je {}", object_label));           // read the declared property only for object payloads
         }
     }

@@ -418,11 +418,10 @@ fn emit_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmp x9, #2");                                          // callable arrays must have receiver and method entries
     emitter.instruction("b.ne __rt_is_callable_array_false");                   // reject arrays without exactly two entries
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
-    emitter.instruction("lsr x9, x9, #8");                                      // move array value-type tag into low bits
-    emitter.instruction("and x9, x9, #0x7f");                                   // isolate array value-type tag without ownership flags
-    emitter.instruction("cmp x9, #7");                                          // are indexed slots boxed Mixed pointers?
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x9", "x9");
+    elephc_memoir::emit_compare_array_value_type(emitter, "x9", elephc_memoir::ValueTag::MIXED);                                          // are indexed slots boxed Mixed pointers?
     emitter.instruction("b.eq __rt_is_callable_array_mixed_slots");             // Mixed arrays may hold object/string method callables
-    emitter.instruction("cmp x9, #1");                                          // are indexed slots raw string pointer/length pairs?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x9", elephc_memoir::ValueTag::STRING); // are indexed slots raw string pointer/length pairs?
     emitter.instruction("b.eq __rt_is_callable_array_string_slots");            // string arrays may hold [class-name, static-method] callables
     emitter.instruction("b __rt_is_callable_array_false");                      // other homogeneous arrays cannot represent callable arrays
 
@@ -438,9 +437,9 @@ fn emit_array_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_is_callable_array_mixed_slots");
     elephc_memoir::values::packed_slots::emit_load_packed_word(emitter, "x0", "x0", 0);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");                          // unwrap receiver slot to runtime tag and payload
-    emitter.instruction("cmp x0, #6");                                          // is the receiver slot an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // is the receiver slot an object?
     emitter.instruction("b.eq __rt_is_callable_array_receiver_object");         // object receivers use public instance method lookup
-    emitter.instruction("cmp x0, #1");                                          // is the receiver slot a class-name string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // is the receiver slot a class-name string?
     emitter.instruction("b.eq __rt_is_callable_array_receiver_string");         // string receivers use public static method lookup
     emitter.instruction("b __rt_is_callable_array_false");                      // reject receiver slots that are neither object nor string
 
@@ -460,10 +459,10 @@ fn emit_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload indexed array pointer
     elephc_memoir::values::packed_slots::emit_load_packed_word(emitter, "x0", "x9", 1);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");                          // unwrap method-name slot to runtime tag and payload
-    emitter.instruction("cmp x0, #1");                                          // method slot must contain a string
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // method slot must contain a string
     emitter.instruction("b.ne __rt_is_callable_array_false");                   // reject non-string method slots
     emitter.instruction("ldr x9, [sp, #24]");                                   // load saved receiver kind
-    emitter.instruction("cmp x9, #6");                                          // should this be dispatched as an object method?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT); // should this be dispatched as an object method?
     emitter.instruction("b.eq __rt_is_callable_array_dispatch_object");         // object receiver uses instance method metadata
     emitter.instruction("mov x3, x2");                                          // move method string length into static lookup argument 3
     emitter.instruction("mov x2, x1");                                          // move method string pointer into static lookup argument 2
@@ -505,11 +504,11 @@ fn emit_assoc_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #-1");                                         // key_hi = -1 marks integer hash key
     abi::emit_call_label(emitter, "__rt_hash_get");                             // fetch entry 0 from the hash table
     emitter.instruction("cbz x0, __rt_is_callable_assoc_false");                // missing receiver entry rejects the callable array
-    emitter.instruction("cmp x3, #7");                                          // is receiver entry a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::MIXED);                                          // is receiver entry a boxed Mixed cell?
     emitter.instruction("b.eq __rt_is_callable_assoc_first_mixed");             // unwrap boxed receiver entries before checking type
-    emitter.instruction("cmp x3, #6");                                          // is the direct receiver entry an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::OBJECT); // is the direct receiver entry an object?
     emitter.instruction("b.eq __rt_is_callable_assoc_first_object");            // object receivers use public instance method lookup
-    emitter.instruction("cmp x3, #1");                                          // is the direct receiver entry a class-name string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::STRING); // is the direct receiver entry a class-name string?
     emitter.instruction("b.eq __rt_is_callable_assoc_first_string");            // string receivers use public static method lookup
     emitter.instruction("b __rt_is_callable_assoc_false");                      // reject direct receiver entries that are neither object nor string
 
@@ -529,9 +528,9 @@ fn emit_assoc_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_is_callable_assoc_first_mixed");
     emitter.instruction("mov x0, x1");                                          // pass boxed receiver Mixed pointer to unbox helper
     abi::emit_call_label(emitter, "__rt_mixed_unbox");                          // unwrap receiver entry to runtime tag and payload
-    emitter.instruction("cmp x0, #6");                                          // is the boxed receiver an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // is the boxed receiver an object?
     emitter.instruction("b.eq __rt_is_callable_assoc_first_mixed_object");      // object receivers use public instance method lookup
-    emitter.instruction("cmp x0, #1");                                          // is the boxed receiver a class-name string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // is the boxed receiver a class-name string?
     emitter.instruction("b.eq __rt_is_callable_assoc_first_mixed_string");      // string receivers use public static method lookup
     emitter.instruction("b __rt_is_callable_assoc_false");                      // reject boxed receiver entries that are neither object nor string
 
@@ -553,21 +552,21 @@ fn emit_assoc_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #-1");                                         // key_hi = -1 marks integer hash key
     abi::emit_call_label(emitter, "__rt_hash_get");                             // fetch entry 1 from the hash table
     emitter.instruction("cbz x0, __rt_is_callable_assoc_false");                // missing method entry rejects the callable array
-    emitter.instruction("cmp x3, #7");                                          // is method entry a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::MIXED);                                          // is method entry a boxed Mixed cell?
     emitter.instruction("b.eq __rt_is_callable_assoc_second_mixed");            // unwrap boxed method entries before checking type
-    emitter.instruction("cmp x3, #1");                                          // direct method entry must contain a string
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::STRING); // direct method entry must contain a string
     emitter.instruction("b.ne __rt_is_callable_assoc_false");                   // reject direct non-string method entries
     emitter.instruction("b __rt_is_callable_assoc_dispatch");                   // dispatch direct method string against the saved receiver kind
 
     emitter.label("__rt_is_callable_assoc_second_mixed");
     emitter.instruction("mov x0, x1");                                          // pass boxed method Mixed pointer to unbox helper
     abi::emit_call_label(emitter, "__rt_mixed_unbox");                          // unwrap method entry to runtime tag and payload
-    emitter.instruction("cmp x0, #1");                                          // boxed method entry must contain a string
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // boxed method entry must contain a string
     emitter.instruction("b.ne __rt_is_callable_assoc_false");                   // reject boxed non-string method entries
 
     emitter.label("__rt_is_callable_assoc_dispatch");
     emitter.instruction("ldr x9, [sp, #24]");                                   // load saved receiver kind
-    emitter.instruction("cmp x9, #6");                                          // should this be dispatched as an object method?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT); // should this be dispatched as an object method?
     emitter.instruction("b.eq __rt_is_callable_assoc_dispatch_object");         // object receiver uses instance method metadata
     emitter.instruction("mov x3, x2");                                          // move method string length into static lookup argument 3
     emitter.instruction("mov x2, x1");                                          // move method string pointer into static lookup argument 2
@@ -606,15 +605,15 @@ fn emit_mixed_aarch64(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #16]");                             // save caller frame pointer and return address around nested helpers
     emitter.instruction("add x29, sp, #16");                                    // establish this helper's frame pointer
     abi::emit_call_label(emitter, "__rt_mixed_unbox");                          // unwrap nested Mixed cells into a concrete tag and payload
-    emitter.instruction("cmp x0, #1");                                          // is the mixed payload a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // is the mixed payload a string?
     emitter.instruction("b.eq __rt_is_callable_mixed_string");                  // strings use runtime function-name lookup
-    emitter.instruction("cmp x0, #4");                                          // is the mixed payload an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the mixed payload an indexed array?
     emitter.instruction("b.eq __rt_is_callable_mixed_array");                   // indexed arrays may be [object, method] callables
-    emitter.instruction("cmp x0, #5");                                          // is the mixed payload an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the mixed payload an associative array?
     emitter.instruction("b.eq __rt_is_callable_mixed_assoc");                   // associative arrays may carry numeric 0/1 callable keys
-    emitter.instruction("cmp x0, #6");                                          // is the mixed payload an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // is the mixed payload an object?
     emitter.instruction("b.eq __rt_is_callable_mixed_object");                  // objects may be invokable through public __invoke
-    emitter.instruction("cmp x0, #10");                                         // is the mixed payload a callable descriptor?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                                         // is the mixed payload a callable descriptor?
     emitter.instruction("b.eq __rt_is_callable_mixed_true");                    // boxed closure and first-class descriptors are callable
     emitter.instruction("mov x0, #0");                                          // unsupported mixed payloads are not callable
     emitter.instruction("b __rt_is_callable_mixed_done");                       // restore frame before returning false
@@ -663,13 +662,13 @@ fn emit_heap_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #16");                                    // establish this helper's frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save original heap pointer before heap_kind rewrites x0
     abi::emit_call_label(emitter, "__rt_heap_kind");                            // identify indexed array, hash, object, or mixed heap payloads
-    emitter.instruction("cmp x0, #2");                                          // heap kind 2 = indexed array
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::ARRAY_KIND);                                          // heap kind 2 = indexed array
     emitter.instruction("b.eq __rt_is_callable_heap_array");                    // indexed arrays may be method callables
-    emitter.instruction("cmp x0, #3");                                          // heap kind 3 = associative array
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::HASH_KIND);                                          // heap kind 3 = associative array
     emitter.instruction("b.eq __rt_is_callable_heap_assoc");                    // associative arrays may be method callables
-    emitter.instruction("cmp x0, #4");                                          // heap kind 4 = object
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::OBJECT_KIND);                                          // heap kind 4 = object
     emitter.instruction("b.eq __rt_is_callable_heap_object");                   // objects may be invokable
-    emitter.instruction("cmp x0, #5");                                          // heap kind 5 = boxed Mixed cell
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::MIXED_KIND);                                          // heap kind 5 = boxed Mixed cell
     emitter.instruction("b.eq __rt_is_callable_heap_mixed");                    // Mixed cells dispatch by runtime value tag
     emitter.instruction("mov x0, #0");                                          // other heap payloads are not callable
     emitter.instruction("b __rt_is_callable_heap_done");                        // restore frame before returning false
@@ -1098,9 +1097,9 @@ fn emit_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_is_callable_array_false_x86_64");             // reject arrays without exactly two entries
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "r10", "rdi");
     elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "r10", "r10");
-    emitter.instruction("cmp r10, 7");                                          // are indexed slots boxed Mixed pointers?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::MIXED);                                          // are indexed slots boxed Mixed pointers?
     emitter.instruction("je __rt_is_callable_array_mixed_slots_x86_64");        // Mixed arrays may hold object/string method callables
-    emitter.instruction("cmp r10, 1");                                          // are indexed slots raw string pointer/length pairs?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::STRING); // are indexed slots raw string pointer/length pairs?
     emitter.instruction("je __rt_is_callable_array_string_slots_x86_64");       // string arrays may hold [class-name, static-method] callables
     emitter.instruction("jmp __rt_is_callable_array_false_x86_64");             // other homogeneous arrays cannot represent callable arrays
 
@@ -1116,9 +1115,9 @@ fn emit_array_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_is_callable_array_mixed_slots_x86_64");
     elephc_memoir::values::packed_slots::emit_load_packed_word(emitter, "rax", "rdi", 0);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");                          // unwrap receiver slot to runtime tag and payload
-    emitter.instruction("cmp rax, 6");                                          // is the receiver slot an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // is the receiver slot an object?
     emitter.instruction("je __rt_is_callable_array_receiver_object_x86_64");    // object receivers use public instance method lookup
-    emitter.instruction("cmp rax, 1");                                          // is the receiver slot a class-name string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // is the receiver slot a class-name string?
     emitter.instruction("je __rt_is_callable_array_receiver_string_x86_64");    // string receivers use public static method lookup
     emitter.instruction("jmp __rt_is_callable_array_false_x86_64");             // reject receiver slots that are neither object nor string
 
@@ -1136,9 +1135,9 @@ fn emit_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload indexed array pointer
     elephc_memoir::values::packed_slots::emit_load_packed_word(emitter, "rax", "r10", 1);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");                          // unwrap method-name slot to runtime tag and payload
-    emitter.instruction("cmp rax, 1");                                          // method slot must contain a string
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // method slot must contain a string
     emitter.instruction("jne __rt_is_callable_array_false_x86_64");             // reject non-string method slots
-    emitter.instruction("cmp QWORD PTR [rbp - 32], 6");                         // should this be dispatched as an object method?
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 32]", elephc_memoir::ValueTag::OBJECT); // should this be dispatched as an object method?
     emitter.instruction("je __rt_is_callable_array_dispatch_object_x86_64");    // object receiver uses instance method metadata
     emitter.instruction("mov rcx, rdx");                                        // move method string length into static lookup argument 3
     emitter.instruction("mov rdx, rdi");                                        // move method string pointer into static lookup argument 2
@@ -1183,11 +1182,11 @@ fn emit_assoc_x86_64(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_hash_get");                             // fetch entry 0 from hash table
     emitter.instruction("test rax, rax");                                       // found flag reports whether receiver key exists
     emitter.instruction("je __rt_is_callable_assoc_false_x86_64");              // missing receiver entry rejects callable array
-    emitter.instruction("cmp rcx, 7");                                          // is receiver entry a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::MIXED);                                          // is receiver entry a boxed Mixed cell?
     emitter.instruction("je __rt_is_callable_assoc_first_mixed_x86_64");        // unwrap boxed receiver entries before checking type
-    emitter.instruction("cmp rcx, 6");                                          // is the direct receiver entry an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::OBJECT); // is the direct receiver entry an object?
     emitter.instruction("je __rt_is_callable_assoc_first_object_x86_64");       // object receivers use public instance method lookup
-    emitter.instruction("cmp rcx, 1");                                          // is the direct receiver entry a class-name string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::STRING); // is the direct receiver entry a class-name string?
     emitter.instruction("je __rt_is_callable_assoc_first_string_x86_64");       // string receivers use public static method lookup
     emitter.instruction("jmp __rt_is_callable_assoc_false_x86_64");             // reject direct receiver entries that are neither object nor string
 
@@ -1205,9 +1204,9 @@ fn emit_assoc_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_is_callable_assoc_first_mixed_x86_64");
     emitter.instruction("mov rax, rdi");                                        // pass boxed receiver Mixed pointer to unbox helper
     abi::emit_call_label(emitter, "__rt_mixed_unbox");                          // unwrap receiver entry to runtime tag and payload
-    emitter.instruction("cmp rax, 6");                                          // is the boxed receiver an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // is the boxed receiver an object?
     emitter.instruction("je __rt_is_callable_assoc_first_mixed_object_x86_64"); // object receivers use public instance method lookup
-    emitter.instruction("cmp rax, 1");                                          // is the boxed receiver a class-name string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // is the boxed receiver a class-name string?
     emitter.instruction("je __rt_is_callable_assoc_first_mixed_string_x86_64"); // string receivers use public static method lookup
     emitter.instruction("jmp __rt_is_callable_assoc_false_x86_64");             // reject boxed receiver entries that are neither object nor string
 
@@ -1228,21 +1227,21 @@ fn emit_assoc_x86_64(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_hash_get");                             // fetch entry 1 from hash table
     emitter.instruction("test rax, rax");                                       // found flag reports whether method key exists
     emitter.instruction("je __rt_is_callable_assoc_false_x86_64");              // missing method entry rejects callable array
-    emitter.instruction("cmp rcx, 7");                                          // is method entry a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::MIXED);                                          // is method entry a boxed Mixed cell?
     emitter.instruction("je __rt_is_callable_assoc_second_mixed_x86_64");       // unwrap boxed method entries before checking type
-    emitter.instruction("cmp rcx, 1");                                          // direct method entry must contain a string
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::STRING); // direct method entry must contain a string
     emitter.instruction("jne __rt_is_callable_assoc_false_x86_64");             // reject direct non-string method entries
     emitter.instruction("jmp __rt_is_callable_assoc_dispatch_x86_64");          // dispatch direct method string against the saved receiver kind
 
     emitter.label("__rt_is_callable_assoc_second_mixed_x86_64");
     emitter.instruction("mov rax, rdi");                                        // pass boxed method Mixed pointer to unbox helper
     abi::emit_call_label(emitter, "__rt_mixed_unbox");                          // unwrap method entry to runtime tag and payload
-    emitter.instruction("cmp rax, 1");                                          // boxed method entry must contain a string
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // boxed method entry must contain a string
     emitter.instruction("jne __rt_is_callable_assoc_false_x86_64");             // reject boxed non-string method entries
     emitter.instruction("mov rsi, rdx");                                        // move unboxed method string length beside its pointer for shared dispatch
 
     emitter.label("__rt_is_callable_assoc_dispatch_x86_64");
-    emitter.instruction("cmp QWORD PTR [rbp - 32], 6");                         // should this be dispatched as an object method?
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 32]", elephc_memoir::ValueTag::OBJECT); // should this be dispatched as an object method?
     emitter.instruction("je __rt_is_callable_assoc_dispatch_object_x86_64");    // object receiver uses instance method metadata
     emitter.instruction("mov rcx, rsi");                                        // move method string length into static lookup argument 3
     emitter.instruction("mov rdx, rdi");                                        // move method string pointer into static lookup argument 2
@@ -1283,15 +1282,15 @@ fn emit_mixed_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish stable frame base for nested calls
     emitter.instruction("mov rax, rdi");                                        // move boxed Mixed pointer into mixed_unbox input register
     abi::emit_call_label(emitter, "__rt_mixed_unbox");                          // unwrap nested Mixed cells into concrete tag and payload
-    emitter.instruction("cmp rax, 1");                                          // is the mixed payload a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // is the mixed payload a string?
     emitter.instruction("je __rt_is_callable_mixed_string_x86_64");             // strings use runtime function-name lookup
-    emitter.instruction("cmp rax, 4");                                          // is the mixed payload an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the mixed payload an indexed array?
     emitter.instruction("je __rt_is_callable_mixed_array_x86_64");              // indexed arrays may be method callables
-    emitter.instruction("cmp rax, 5");                                          // is the mixed payload an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the mixed payload an associative array?
     emitter.instruction("je __rt_is_callable_mixed_assoc_x86_64");              // associative arrays may be method callables
-    emitter.instruction("cmp rax, 6");                                          // is the mixed payload an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // is the mixed payload an object?
     emitter.instruction("je __rt_is_callable_mixed_object_x86_64");             // objects may be invokable through public __invoke
-    emitter.instruction("cmp rax, 10");                                         // is the mixed payload a callable descriptor?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::CALLABLE);                                         // is the mixed payload a callable descriptor?
     emitter.instruction("je __rt_is_callable_mixed_true_x86_64");               // boxed closure and first-class descriptors are callable
     emitter.instruction("xor eax, eax");                                        // unsupported mixed payloads are not callable
     emitter.instruction("jmp __rt_is_callable_mixed_done_x86_64");              // restore frame before returning false
@@ -1336,13 +1335,13 @@ fn emit_heap_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save original heap pointer before heap_kind rewrites rax
     emitter.instruction("mov rax, rdi");                                        // move candidate pointer into heap_kind input register
     abi::emit_call_label(emitter, "__rt_heap_kind");                            // identify indexed array, hash, object, or mixed heap payloads
-    emitter.instruction("cmp rax, 2");                                          // heap kind 2 = indexed array
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::ARRAY_KIND);                                          // heap kind 2 = indexed array
     emitter.instruction("je __rt_is_callable_heap_array_x86_64");               // indexed arrays may be method callables
-    emitter.instruction("cmp rax, 3");                                          // heap kind 3 = associative array
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::HASH_KIND);                                          // heap kind 3 = associative array
     emitter.instruction("je __rt_is_callable_heap_assoc_x86_64");               // associative arrays may be method callables
-    emitter.instruction("cmp rax, 4");                                          // heap kind 4 = object
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::OBJECT_KIND);                                          // heap kind 4 = object
     emitter.instruction("je __rt_is_callable_heap_object_x86_64");              // objects may be invokable
-    emitter.instruction("cmp rax, 5");                                          // heap kind 5 = boxed Mixed cell
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::MIXED_KIND);                                          // heap kind 5 = boxed Mixed cell
     emitter.instruction("je __rt_is_callable_heap_mixed_x86_64");               // Mixed cells dispatch by runtime value tag
     emitter.instruction("xor eax, eax");                                        // other heap payloads are not callable
     emitter.instruction("jmp __rt_is_callable_heap_done_x86_64");               // restore frame before returning false

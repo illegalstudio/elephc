@@ -44,14 +44,14 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.bl_c("localtime");                                          // localtime(&ts) → x0 = struct tm
             emitter.instruction("str x0, [sp, #8]");                            // save the struct tm pointer
             emitter.instruction("mov x0, #16");                                 // capacity 16 (>= 9 entries, avoids a realloc)
-            emitter.instruction("mov x1, #7");                                  // value type = mixed
+            elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                  // value type = mixed
             emitter.instruction("bl __rt_hash_new");                            // → x0 = new hash table
             emitter.instruction("str x0, [sp, #16]");                           // save the hash table pointer
             emitter.instruction("ldr x9, [sp, #8]");                            // reload struct tm pointer for tm_sec
             emitter.instruction("ldr w3, [x9, #0]");                            // load the raw tm_sec field
             emitter.instruction("sxtw x3, w3");                                 // sign-extend the 32-bit field to 64 bits
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
-            emitter.instruction("mov x5, #0");                                  // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // value tag = int
             emitter.instruction("ldr x10, [sp, #24]");                          // reload the associative-keys flag
             emitter.instruction("cbz x10, __rt_localtime_num_0");               // flag clear → use the numeric key
             crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_lt_k_tm_sec");
@@ -68,7 +68,7 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("ldr w3, [x9, #4]");                            // load the raw tm_min field
             emitter.instruction("sxtw x3, w3");                                 // sign-extend the 32-bit field to 64 bits
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
-            emitter.instruction("mov x5, #0");                                  // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // value tag = int
             emitter.instruction("ldr x10, [sp, #24]");                          // reload the associative-keys flag
             emitter.instruction("cbz x10, __rt_localtime_num_1");               // flag clear → use the numeric key
             crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_lt_k_tm_min");
@@ -85,7 +85,7 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("ldr w3, [x9, #8]");                            // load the raw tm_hour field
             emitter.instruction("sxtw x3, w3");                                 // sign-extend the 32-bit field to 64 bits
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
-            emitter.instruction("mov x5, #0");                                  // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // value tag = int
             emitter.instruction("ldr x10, [sp, #24]");                          // reload the associative-keys flag
             emitter.instruction("cbz x10, __rt_localtime_num_2");               // flag clear → use the numeric key
             crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_lt_k_tm_hour");
@@ -102,7 +102,7 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("ldr w3, [x9, #12]");                           // load the raw tm_mday field
             emitter.instruction("sxtw x3, w3");                                 // sign-extend the 32-bit field to 64 bits
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
-            emitter.instruction("mov x5, #0");                                  // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // value tag = int
             emitter.instruction("ldr x10, [sp, #24]");                          // reload the associative-keys flag
             emitter.instruction("cbz x10, __rt_localtime_num_3");               // flag clear → use the numeric key
             crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_lt_k_tm_mday");
@@ -119,7 +119,7 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("ldr w3, [x9, #16]");                           // load the raw tm_mon field
             emitter.instruction("sxtw x3, w3");                                 // sign-extend the 32-bit field to 64 bits
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
-            emitter.instruction("mov x5, #0");                                  // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // value tag = int
             emitter.instruction("ldr x10, [sp, #24]");                          // reload the associative-keys flag
             emitter.instruction("cbz x10, __rt_localtime_num_4");               // flag clear → use the numeric key
             crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_lt_k_tm_mon");
@@ -136,7 +136,7 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("ldr w3, [x9, #20]");                           // load the raw tm_year field
             emitter.instruction("sxtw x3, w3");                                 // sign-extend the 32-bit field to 64 bits
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
-            emitter.instruction("mov x5, #0");                                  // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // value tag = int
             emitter.instruction("ldr x10, [sp, #24]");                          // reload the associative-keys flag
             emitter.instruction("cbz x10, __rt_localtime_num_5");               // flag clear → use the numeric key
             crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_lt_k_tm_year");
@@ -153,7 +153,7 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("ldr w3, [x9, #24]");                           // load the raw tm_wday field
             emitter.instruction("sxtw x3, w3");                                 // sign-extend the 32-bit field to 64 bits
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
-            emitter.instruction("mov x5, #0");                                  // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // value tag = int
             emitter.instruction("ldr x10, [sp, #24]");                          // reload the associative-keys flag
             emitter.instruction("cbz x10, __rt_localtime_num_6");               // flag clear → use the numeric key
             crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_lt_k_tm_wday");
@@ -170,7 +170,7 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("ldr w3, [x9, #28]");                           // load the raw tm_yday field
             emitter.instruction("sxtw x3, w3");                                 // sign-extend the 32-bit field to 64 bits
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
-            emitter.instruction("mov x5, #0");                                  // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // value tag = int
             emitter.instruction("ldr x10, [sp, #24]");                          // reload the associative-keys flag
             emitter.instruction("cbz x10, __rt_localtime_num_7");               // flag clear → use the numeric key
             crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_lt_k_tm_yday");
@@ -187,7 +187,7 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("ldr w3, [x9, #32]");                           // load the raw tm_isdst field
             emitter.instruction("sxtw x3, w3");                                 // sign-extend the 32-bit field to 64 bits
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
-            emitter.instruction("mov x5, #0");                                  // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // value tag = int
             emitter.instruction("ldr x10, [sp, #24]");                          // reload the associative-keys flag
             emitter.instruction("cbz x10, __rt_localtime_num_8");               // flag clear → use the numeric key
             crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_lt_k_tm_isdst");
@@ -221,13 +221,13 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("call localtime");                              // localtime(&ts) → rax = struct tm
             emitter.instruction("mov QWORD PTR [rbp - 16], rax");               // save the struct tm pointer
             emitter.instruction("mov rdi, 16");                                 // capacity 16 (>= 9 entries, avoids a realloc)
-            emitter.instruction("mov rsi, 7");                                  // value type = mixed
+            elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                  // value type = mixed
             emitter.instruction("call __rt_hash_new");                          // → rax = new hash table
             emitter.instruction("mov QWORD PTR [rbp - 24], rax");               // save the hash table pointer
             emitter.instruction("mov r10, QWORD PTR [rbp - 16]");               // reload struct tm pointer for tm_sec
             emitter.instruction("movsxd rcx, DWORD PTR [r10 + 0]");             // load and sign-extend the raw tm_sec field
             emitter.instruction("mov r8, 0");                                   // value_hi = 0
-            emitter.instruction("mov r9, 0");                                   // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // value tag = int
             emitter.instruction("mov r11, QWORD PTR [rbp - 32]");               // reload the associative-keys flag
             emitter.instruction("test r11, r11");                               // flag clear → use the numeric key
             emitter.instruction("jz __rt_localtime_num_0_x86");                 // numeric key path
@@ -244,7 +244,7 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("mov r10, QWORD PTR [rbp - 16]");               // reload struct tm pointer for tm_min
             emitter.instruction("movsxd rcx, DWORD PTR [r10 + 4]");             // load and sign-extend the raw tm_min field
             emitter.instruction("mov r8, 0");                                   // value_hi = 0
-            emitter.instruction("mov r9, 0");                                   // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // value tag = int
             emitter.instruction("mov r11, QWORD PTR [rbp - 32]");               // reload the associative-keys flag
             emitter.instruction("test r11, r11");                               // flag clear → use the numeric key
             emitter.instruction("jz __rt_localtime_num_1_x86");                 // numeric key path
@@ -261,7 +261,7 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("mov r10, QWORD PTR [rbp - 16]");               // reload struct tm pointer for tm_hour
             emitter.instruction("movsxd rcx, DWORD PTR [r10 + 8]");             // load and sign-extend the raw tm_hour field
             emitter.instruction("mov r8, 0");                                   // value_hi = 0
-            emitter.instruction("mov r9, 0");                                   // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // value tag = int
             emitter.instruction("mov r11, QWORD PTR [rbp - 32]");               // reload the associative-keys flag
             emitter.instruction("test r11, r11");                               // flag clear → use the numeric key
             emitter.instruction("jz __rt_localtime_num_2_x86");                 // numeric key path
@@ -278,7 +278,7 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("mov r10, QWORD PTR [rbp - 16]");               // reload struct tm pointer for tm_mday
             emitter.instruction("movsxd rcx, DWORD PTR [r10 + 12]");            // load and sign-extend the raw tm_mday field
             emitter.instruction("mov r8, 0");                                   // value_hi = 0
-            emitter.instruction("mov r9, 0");                                   // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // value tag = int
             emitter.instruction("mov r11, QWORD PTR [rbp - 32]");               // reload the associative-keys flag
             emitter.instruction("test r11, r11");                               // flag clear → use the numeric key
             emitter.instruction("jz __rt_localtime_num_3_x86");                 // numeric key path
@@ -295,7 +295,7 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("mov r10, QWORD PTR [rbp - 16]");               // reload struct tm pointer for tm_mon
             emitter.instruction("movsxd rcx, DWORD PTR [r10 + 16]");            // load and sign-extend the raw tm_mon field
             emitter.instruction("mov r8, 0");                                   // value_hi = 0
-            emitter.instruction("mov r9, 0");                                   // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // value tag = int
             emitter.instruction("mov r11, QWORD PTR [rbp - 32]");               // reload the associative-keys flag
             emitter.instruction("test r11, r11");                               // flag clear → use the numeric key
             emitter.instruction("jz __rt_localtime_num_4_x86");                 // numeric key path
@@ -312,7 +312,7 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("mov r10, QWORD PTR [rbp - 16]");               // reload struct tm pointer for tm_year
             emitter.instruction("movsxd rcx, DWORD PTR [r10 + 20]");            // load and sign-extend the raw tm_year field
             emitter.instruction("mov r8, 0");                                   // value_hi = 0
-            emitter.instruction("mov r9, 0");                                   // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // value tag = int
             emitter.instruction("mov r11, QWORD PTR [rbp - 32]");               // reload the associative-keys flag
             emitter.instruction("test r11, r11");                               // flag clear → use the numeric key
             emitter.instruction("jz __rt_localtime_num_5_x86");                 // numeric key path
@@ -329,7 +329,7 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("mov r10, QWORD PTR [rbp - 16]");               // reload struct tm pointer for tm_wday
             emitter.instruction("movsxd rcx, DWORD PTR [r10 + 24]");            // load and sign-extend the raw tm_wday field
             emitter.instruction("mov r8, 0");                                   // value_hi = 0
-            emitter.instruction("mov r9, 0");                                   // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // value tag = int
             emitter.instruction("mov r11, QWORD PTR [rbp - 32]");               // reload the associative-keys flag
             emitter.instruction("test r11, r11");                               // flag clear → use the numeric key
             emitter.instruction("jz __rt_localtime_num_6_x86");                 // numeric key path
@@ -346,7 +346,7 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("mov r10, QWORD PTR [rbp - 16]");               // reload struct tm pointer for tm_yday
             emitter.instruction("movsxd rcx, DWORD PTR [r10 + 28]");            // load and sign-extend the raw tm_yday field
             emitter.instruction("mov r8, 0");                                   // value_hi = 0
-            emitter.instruction("mov r9, 0");                                   // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // value tag = int
             emitter.instruction("mov r11, QWORD PTR [rbp - 32]");               // reload the associative-keys flag
             emitter.instruction("test r11, r11");                               // flag clear → use the numeric key
             emitter.instruction("jz __rt_localtime_num_7_x86");                 // numeric key path
@@ -363,7 +363,7 @@ pub fn emit_localtime(emitter: &mut Emitter) {
             emitter.instruction("mov r10, QWORD PTR [rbp - 16]");               // reload struct tm pointer for tm_isdst
             emitter.instruction("movsxd rcx, DWORD PTR [r10 + 32]");            // load and sign-extend the raw tm_isdst field
             emitter.instruction("mov r8, 0");                                   // value_hi = 0
-            emitter.instruction("mov r9, 0");                                   // value tag = int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // value tag = int
             emitter.instruction("mov r11, QWORD PTR [rbp - 32]");               // reload the associative-keys flag
             emitter.instruction("test r11, r11");                               // flag clear → use the numeric key
             emitter.instruction("jz __rt_localtime_num_8_x86");                 // numeric key path

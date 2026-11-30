@@ -47,12 +47,12 @@ pub enum ResourceCleanupKind {
 }
 
 impl ResourceCleanupKind {
-    /// Returns the value written into the Mixed high payload word for this kind.
-    pub const fn stamp(self) -> u64 {
+    /// Returns the Memoir identity written into the Mixed high payload word.
+    pub const fn resource_kind(self) -> elephc_memoir::ResourceKind {
         match self {
-            Self::StreamFd => 1,
-            Self::PopenPipe => 3,
-            Self::Directory => 4,
+            Self::StreamFd => elephc_memoir::ResourceKind::STREAM,
+            Self::PopenPipe => elephc_memoir::ResourceKind::POPEN,
+            Self::Directory => elephc_memoir::ResourceKind::DIRECTORY,
         }
     }
 }
@@ -2774,7 +2774,7 @@ impl RuntimeFnId {
 
     /// Returns the scope-cleanup kind stamped into the resource this operation boxes.
     ///
-    /// Read twice, and that is the point: the lowering stamps `Some(kind).stamp()` into the
+    /// Read twice, and that is the point: the lowering stamps `Some(kind).resource_kind()` into the
     /// Mixed high payload word, and `lowered_runtime_features` turns the same answer into the
     /// runtime feature bit that decides whether `__rt_mixed_free_deep` emits the matching arm.
     /// One table, so the producer and the destructor cannot drift apart.

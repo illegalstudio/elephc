@@ -9,6 +9,11 @@
 
 use crate::{abi, Emitter};
 
+/// Bytes reserved for `number_format`'s ungrouped native render.
+pub const NUMBER_FORMAT_RAW_BUFFER_BYTES: i64 = 384;
+/// Bytes reserved for `number_format`'s grouped result.
+pub const NUMBER_FORMAT_GROUPED_RESULT_BYTES: i64 = 512;
+
 /// Number of 32-byte integer spill slots. The power of two permits cursor masking.
 const ITOA_SPILL_SLOTS: usize = 8;
 
@@ -81,4 +86,17 @@ pub fn append_spill_rings(out: &mut String, target: &impl crate::data::DataTarge
     out.push_str(&target.common("_itoa_spill_index", 8));
     out.push_str(&target.common("_float_spill_ring", FLOAT_WINDOW_BYTES * FLOAT_SPILL_SLOTS));
     out.push_str(&target.common("_float_spill_index", 8));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The grouped numeric window can hold the widest raw render plus separators.
+    #[test]
+    fn number_format_grouped_window_exceeds_its_raw_buffer() {
+        assert!(NUMBER_FORMAT_GROUPED_RESULT_BYTES > NUMBER_FORMAT_RAW_BUFFER_BYTES);
+        assert_eq!(NUMBER_FORMAT_RAW_BUFFER_BYTES % 16, 0);
+        assert_eq!(NUMBER_FORMAT_GROUPED_RESULT_BYTES % 16, 0);
+    }
 }

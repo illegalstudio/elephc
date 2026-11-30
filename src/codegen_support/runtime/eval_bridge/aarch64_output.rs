@@ -140,7 +140,7 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
     emitter.instruction("str x2, [sp, #8]");                                    // save the caller's out_len storage address
     emitter.instruction("str x0, [sp, #16]");                                   // preserve the source cell for non-string conversion
     emitter.instruction("bl __rt_mixed_unbox");                                 // inspect the final tag and borrow any existing string payload
-    emitter.instruction("cmp x0, #1");                                          // string payloads are already stable while Rust copies their bytes
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // string payloads are already stable while Rust copies their bytes
     emitter.instruction("b.eq __elephc_eval_value_string_bytes_store");         // skip the allocating string cast for existing strings
     emitter.instruction("ldr x0, [sp, #16]");                                   // restore non-string input for the borrowed scalar formatting path
     emitter.instruction("bl __rt_mixed_cast_string");                           // cast the boxed eval value to a PHP string pair

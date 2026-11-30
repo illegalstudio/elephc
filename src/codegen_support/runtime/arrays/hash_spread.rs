@@ -126,17 +126,17 @@ pub fn emit_hash_spread(emitter: &mut Emitter) {
 
     // -- retain the source value so the destination owns an independent copy --
     emitter.instruction("ldr x5, [sp, #64]");                                   // reload the source value runtime tag
-    emitter.instruction("cmp x5, #11");                                         // is the source value a managed PHP reference cell?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x5", elephc_memoir::ValueTag::REFERENCE_CELL); // is the source value a managed PHP reference cell?
     emitter.instruction("b.eq __rt_hash_spread_value_reference");               // retain the shared cell instead of copying its value
-    emitter.instruction("cmp x5, #1");                                          // is the source value a string payload?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x5", elephc_memoir::ValueTag::STRING); // is the source value a string payload?
     emitter.instruction("b.eq __rt_hash_spread_value_str");                     // strings need a persisted copy for the destination owner
-    emitter.instruction("cmp x5, #4");                                          // is the source value a refcounted indexed array?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x5", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the source value a refcounted indexed array?
     emitter.instruction("b.eq __rt_hash_spread_value_ref");                     // refcounted children need a reference bump
-    emitter.instruction("cmp x5, #5");                                          // is the source value a refcounted associative array?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x5", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the source value a refcounted associative array?
     emitter.instruction("b.eq __rt_hash_spread_value_ref");                     // refcounted children need a reference bump
-    emitter.instruction("cmp x5, #6");                                          // is the source value a refcounted object?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x5", elephc_memoir::ValueTag::OBJECT); // is the source value a refcounted object?
     emitter.instruction("b.eq __rt_hash_spread_value_ref");                     // refcounted children need a reference bump
-    emitter.instruction("cmp x5, #7");                                          // is the source value a boxed mixed cell?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x5", elephc_memoir::ValueTag::MIXED);                                          // is the source value a boxed mixed cell?
     emitter.instruction("b.eq __rt_hash_spread_value_ref");                     // refcounted children need a reference bump
     let payload = HashPayloadSlots { low: 48, reload_later: true };
     payload.emit_reload(emitter);
@@ -294,17 +294,17 @@ fn emit_hash_spread_linux_x86_64(emitter: &mut Emitter) {
 
     // -- retain the source value so the destination owns an independent copy --
     emitter.instruction("mov r9, QWORD PTR [rbp - 72]");                        // reload the source value runtime tag
-    emitter.instruction("cmp r9, 11");                                          // is the source value a managed PHP reference cell?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r9", elephc_memoir::ValueTag::REFERENCE_CELL); // is the source value a managed PHP reference cell?
     emitter.instruction("je __rt_hash_spread_x86_value_reference");             // retain the shared cell instead of copying its value
-    emitter.instruction("cmp r9, 1");                                           // is the source value a string payload?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r9", elephc_memoir::ValueTag::STRING); // is the source value a string payload?
     emitter.instruction("je __rt_hash_spread_x86_value_str");                   // strings need a persisted copy for the destination owner
-    emitter.instruction("cmp r9, 4");                                           // is the source value a refcounted indexed array?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                           // is the source value a refcounted indexed array?
     emitter.instruction("je __rt_hash_spread_x86_value_ref");                   // refcounted children need a reference bump
-    emitter.instruction("cmp r9, 5");                                           // is the source value a refcounted associative array?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                           // is the source value a refcounted associative array?
     emitter.instruction("je __rt_hash_spread_x86_value_ref");                   // refcounted children need a reference bump
-    emitter.instruction("cmp r9, 6");                                           // is the source value a refcounted object?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r9", elephc_memoir::ValueTag::OBJECT); // is the source value a refcounted object?
     emitter.instruction("je __rt_hash_spread_x86_value_ref");                   // refcounted children need a reference bump
-    emitter.instruction("cmp r9, 7");                                           // is the source value a boxed mixed cell?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // is the source value a boxed mixed cell?
     emitter.instruction("je __rt_hash_spread_x86_value_ref");                   // refcounted children need a reference bump
     let payload = HashPayloadSlots { low: 56, reload_later: true };
     payload.emit_reload(emitter);

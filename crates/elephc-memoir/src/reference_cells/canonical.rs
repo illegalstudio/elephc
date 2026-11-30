@@ -31,15 +31,14 @@ pub fn resolve_scalar_property(
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction(&format!("ldr {tag}, [{address}, #-8]"));       // inspect the metadata-authenticated cell header
-            emitter.instruction(&format!("ubfx {tag}, {tag}, #8, #7"));         // isolate the live cell's physical payload descriptor
-            emitter.instruction(&format!("cmp {tag}, #7"));                     // promoted scalar cells own a Mixed PHPRef wrapper
+            crate::emit_extract_value_tag_from_metadata(emitter, tag, tag);
+            crate::emit_compare_value_tag(emitter, tag, crate::ValueTag::MIXED); // promoted scalar cells own a Mixed PHPRef wrapper
             emitter.instruction(&format!("b.ne {raw}"));                        // raw scalars and strings retain their logical row tag
         }
         Arch::X86_64 => {
             emitter.instruction(&format!("mov {tag}, QWORD PTR [{address} - 8]")); // inspect the metadata-authenticated cell header
-            emitter.instruction(&format!("shr {tag}, 8"));                      // position the live cell's physical payload descriptor
-            emitter.instruction(&format!("and {tag}, 127"));                    // remove heap and collector flags
-            emitter.instruction(&format!("cmp {tag}, 7"));                      // promoted scalar cells own a Mixed PHPRef wrapper
+            crate::emit_extract_value_tag_from_metadata(emitter, tag, tag);
+            crate::emit_compare_value_tag(emitter, tag, crate::ValueTag::MIXED); // promoted scalar cells own a Mixed PHPRef wrapper
             emitter.instruction(&format!("jne {raw}"));                         // raw scalars and strings retain their logical row tag
         }
     }
@@ -50,10 +49,10 @@ pub fn resolve_scalar_property(
             emitter.instruction(&format!("cmp {marker}, {tag}"));               // unset owned cells carry a low-word initialization sentinel
             emitter.instruction(&format!("b.eq {raw}"));                        // preserve uninitialized detection before any wrapper dereference
             emitter.instruction(&format!("ldrb {tag}, [{marker}, #-8]", tag = word_register(tag))); // confirm the physical Mixed allocation kind
-            emitter.instruction(&format!("cmp {tag}, #5"));                     // raw Iterable containers are never canonical scalar wrappers
+            crate::heap_kind::emit_compare_kind(emitter, tag, crate::layout::MIXED_KIND); // raw Iterable containers are never canonical scalar wrappers
             emitter.instruction(&format!("b.ne {raw}"));                        // leave other managed payload shapes unchanged
             emitter.instruction(&format!("ldr {tag}, [{marker}]"));             // inspect the wrapper's logical tag
-            emitter.instruction(&format!("cmp {tag}, #7"));                     // canonical aliases own a nested Mixed child
+            crate::emit_compare_value_tag(emitter, tag, crate::ValueTag::MIXED); // canonical aliases own a nested Mixed child
             emitter.instruction(&format!("b.ne {raw}"));                        // ordinary value boxes are not persistent aliases
             emitter.instruction(&format!("ldr {tag}, [{marker}, #16]"));        // inspect the persistent-reference ABI marker
             emitter.instruction(&format!("cmp {tag}, #1"));                     // only marker one owns reference identity
@@ -63,9 +62,9 @@ pub fn resolve_scalar_property(
         Arch::X86_64 => {
             emitter.instruction(&format!("cmp {marker}, {tag}"));               // unset owned cells carry a low-word initialization sentinel
             emitter.instruction(&format!("je {raw}"));                          // preserve uninitialized detection before any wrapper dereference
-            emitter.instruction(&format!("cmp BYTE PTR [{marker} - 8], 5"));    // confirm the physical Mixed allocation kind
+            crate::heap_kind::emit_compare_kind_x86_64(emitter, marker, crate::layout::MIXED_KIND); // confirm the physical Mixed allocation kind
             emitter.instruction(&format!("jne {raw}"));                         // leave other managed payload shapes unchanged
-            emitter.instruction(&format!("cmp QWORD PTR [{marker}], 7"));       // canonical aliases own a nested Mixed child
+            crate::emit_compare_value_tag(emitter, &format!("QWORD PTR [{marker}]"), crate::ValueTag::MIXED); // canonical aliases own a nested Mixed child
             emitter.instruction(&format!("jne {raw}"));                         // ordinary value boxes are not persistent aliases
             emitter.instruction(&format!("cmp QWORD PTR [{marker} + 16], 1"));  // only marker one owns reference identity
             emitter.instruction(&format!("jne {raw}"));                         // preserve ordinary nested Mixed values
@@ -73,13 +72,50 @@ pub fn resolve_scalar_property(
         }
     }
     abi::emit_pop_reg(emitter, tag);
-    abi::emit_load_int_immediate(emitter, tag, 7);
+    crate::emit_load_value_tag(emitter, tag, crate::ValueTag::MIXED);
     abi::emit_load_from_address(emitter, marker, address, 0);
     abi::emit_jump(emitter, &done);
     emitter.label(&raw);
     abi::emit_pop_reg(emitter, tag);
     abi::emit_load_from_address(emitter, marker, address, 0);
     emitter.label(&done);
+}
+
+/// Resolves a native property descriptor to its payload slot and initialization marker.
+pub fn resolve_property_payload(
+    emitter: &mut impl Emitter,
+    address: &str,
+    tag: &str,
+    marker: &str,
+    prefix: &str,
+    reference_flag: u64,
+    scalar_flag: u64,
+) {
+    let reference = format!("{prefix}_reference");
+    let done = format!("{prefix}_resolved");
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("tst {tag}, #{reference_flag}"));     // distinguish a cell pointer from an inline value
+            emitter.instruction(&format!("b.ne {reference}"));                 // indirect cells use their low-word sentinel
+            emitter.instruction(&format!("ldr {marker}, [{address}, #8]"));    // inline slots carry their initialization marker in the high word
+            emitter.instruction(&format!("b {done}"));                         // preserve the inline payload address
+            emitter.label(&reference);
+            emitter.instruction(&format!("ldr {address}, [{address}]"));       // follow the object's native reference-cell pointer
+            emitter.instruction(&format!("ldr {marker}, [{address}]"));        // the low word is either the value or the uninitialized sentinel
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("test {tag}, {reference_flag}"));     // distinguish a cell pointer from an inline value
+            emitter.instruction(&format!("jnz {reference}"));                  // indirect cells use their low-word sentinel
+            emitter.instruction(&format!("mov {marker}, QWORD PTR [{address} + 8]")); // inline slots carry their initialization marker in the high word
+            emitter.instruction(&format!("jmp {done}"));                       // preserve the inline payload address
+            emitter.label(&reference);
+            emitter.instruction(&format!("mov {address}, QWORD PTR [{address}]")); // follow the object's native reference-cell pointer
+            emitter.instruction(&format!("mov {marker}, QWORD PTR [{address}]")); // the low word is either the value or the uninitialized sentinel
+        }
+    }
+    resolve_scalar_property(emitter, address, tag, marker, prefix, scalar_flag);
+    emitter.label(&done);
+    crate::values::property_descriptor::emit_extract_value_tag(emitter, tag, tag);
 }
 
 /// Selects the 32-bit ARM register spelling used by a byte-sized heap-kind load.
@@ -101,15 +137,14 @@ pub fn emit(emitter: &mut impl Emitter) {
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction("ldr x9, [x0, #-8]");                           // inspect only an authenticated managed cell header
-            emitter.instruction("ubfx x9, x9, #8, #7");                         // isolate the physical payload descriptor
-            emitter.instruction("cmp x9, #7");                                  // a canonical cell owns a boxed Mixed payload
+            crate::emit_extract_value_tag_from_metadata(emitter, "x9", "x9");
+            crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::MIXED); // a canonical cell owns a boxed Mixed payload
             emitter.instruction(&format!("b.ne {none}"));                       // raw scalar and string words cannot be wrapper pointers
         }
         Arch::X86_64 => {
             emitter.instruction("mov r10, QWORD PTR [rax - 8]");                // inspect only an authenticated managed cell header
-            emitter.instruction("shr r10, 8");                                  // position the physical payload descriptor
-            emitter.instruction("and r10d, 0x7f");                              // discard collector flags and the heap marker
-            emitter.instruction("cmp r10, 7");                                  // a canonical cell owns a boxed Mixed payload
+            crate::emit_extract_value_tag_from_metadata(emitter, "r10", "r10");
+            crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::MIXED); // a canonical cell owns a boxed Mixed payload
             emitter.instruction(&format!("jne {none}"));                        // raw scalar and string words cannot be wrapper pointers
         }
     }
@@ -130,19 +165,19 @@ pub fn emit(emitter: &mut impl Emitter) {
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction("ldrb w9, [x0, #-8]");                          // descriptor seven also permits raw iterable containers
-            emitter.instruction("cmp w9, #5");                                  // only managed Mixed allocations can hold a PHPRef wrapper
+            crate::heap_kind::emit_compare_kind(emitter, "w9", crate::layout::MIXED_KIND); // only managed Mixed allocations can hold a PHPRef wrapper
             emitter.instruction(&format!("b.ne {none}"));                       // reject arrays, objects and other owned payload kinds
             emitter.instruction("ldr x9, [x0]");                                // inspect the logical Mixed tag after heap authentication
-            emitter.instruction("cmp x9, #7");                                  // persistent aliases own a nested boxed child
+            crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::MIXED); // persistent aliases own a nested boxed child
             emitter.instruction(&format!("b.ne {none}"));                       // ordinary concrete boxes keep their raw cell representation
             emitter.instruction("ldr x9, [x0, #16]");                           // distinguish aliases from ordinary nested Mixed values
             emitter.instruction("cmp x9, #1");                                  // marker one is the persistent PHP reference ABI
             emitter.instruction(&format!("b.ne {none}"));                       // never promote an ordinary nested value into an alias
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp BYTE PTR [rax - 8], 5");                   // only managed Mixed allocations can hold a PHPRef wrapper
+            crate::heap_kind::emit_compare_kind_x86_64(emitter, "rax", crate::layout::MIXED_KIND); // only managed Mixed allocations can hold a PHPRef wrapper
             emitter.instruction(&format!("jne {none}"));                        // raw iterable containers share descriptor seven
-            emitter.instruction("cmp QWORD PTR [rax], 7");                      // persistent aliases own a nested boxed child
+            crate::emit_compare_value_tag(emitter, "QWORD PTR [rax]", crate::ValueTag::MIXED); // persistent aliases own a nested boxed child
             emitter.instruction(&format!("jne {none}"));                        // ordinary concrete boxes keep their raw cell representation
             emitter.instruction("cmp QWORD PTR [rax + 16], 1");                 // marker one distinguishes aliases from ordinary nested values
             emitter.instruction(&format!("jne {none}"));                        // never promote an ordinary nested value into an alias

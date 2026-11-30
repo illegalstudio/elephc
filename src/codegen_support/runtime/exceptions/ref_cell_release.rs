@@ -13,7 +13,7 @@ pub use elephc_memoir::reference_cells::local_release::*;
 use crate::codegen_support::{emit::Emitter};
 
 #[cfg(test)]
-use crate::codegen_support::sentinels::REFERENCE_CELL_HEAP_KIND;
+use elephc_memoir::layout::REFERENCE_CELL_HEAP_KIND;
 
 #[cfg(test)]
 mod tests {

@@ -156,7 +156,7 @@ pub(super) fn emit_x86_64_output(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // preserve the source cell for non-string conversion
     emitter.instruction("mov rax, rdi");                                        // move the boxed eval value into mixed_cast_string input
     emitter.instruction("call __rt_mixed_unbox");                               // inspect the final tag and borrow any existing string payload
-    emitter.instruction("cmp rax, 1");                                          // string payloads are already stable while Rust copies their bytes
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // string payloads are already stable while Rust copies their bytes
     emitter.instruction("jne __elephc_eval_value_string_bytes_convert");        // non-string scalar casts use borrowed formatting storage
     emitter.instruction("mov rax, rdi");                                        // return the existing string pointer without allocating a copy
     // mixed_unbox already returns the string length in rdx; rsi still holds out_ptr.

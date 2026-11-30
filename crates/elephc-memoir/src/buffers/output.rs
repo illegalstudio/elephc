@@ -5,7 +5,7 @@
 //! - The compiler's output-buffering runtime and web request reset.
 //!
 //! Key details:
-//! - The compiler chooses capacity policy, handler phases and output routing.
+//! - Memoir owns slot capacity policy; the compiler chooses handler phases and output routing.
 //! - A closed slot is detached before payload releases and before its handler can reenter.
 //! - These routines emit target assembly from the compiler.
 
@@ -15,6 +15,55 @@ use crate::{Arch, Emitter};
 
 /// Number of slots in the output-buffer stack.
 pub const MAX_LEVELS: i64 = 64;
+/// Initial bytes allocated for an output buffer without an automatic-flush chunk size.
+pub const DEFAULT_CAPACITY: usize = 16_384;
+/// Power-of-two page shift used to size a chunked output buffer.
+const CHUNK_PAGE_SHIFT: usize = 12;
+
+/// Returns the initial byte capacity for a requested automatic-flush chunk size.
+pub const fn initial_capacity_for_chunk(chunk: usize) -> usize {
+    if chunk == 0 {
+        DEFAULT_CAPACITY
+    } else {
+        ((chunk >> CHUNK_PAGE_SHIFT) + 1) << CHUNK_PAGE_SHIFT
+    }
+}
+
+/// Selects the initial byte capacity from the requested automatic-flush chunk size.
+pub fn emit_select_initial_capacity(
+    emitter: &mut impl Emitter,
+    chunk: &str,
+    result: &str,
+    chunk_label: &str,
+    ready_label: &str,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("cbnz {chunk}, {chunk_label}"));
+            emitter.instruction(&format!("mov {result}, #{DEFAULT_CAPACITY}"));
+            emitter.instruction(&format!("b {ready_label}"));
+            emitter.label(chunk_label);
+            emitter.instruction(&format!(
+                "lsr {result}, {chunk}, #{CHUNK_PAGE_SHIFT}"
+            ));
+            emitter.instruction(&format!("add {result}, {result}, #1"));
+            emitter.instruction(&format!(
+                "lsl {result}, {result}, #{CHUNK_PAGE_SHIFT}"
+            ));
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("test {chunk}, {chunk}"));
+            emitter.instruction(&format!("jnz {chunk_label}"));
+            emitter.instruction(&format!("mov {result}, {DEFAULT_CAPACITY}"));
+            emitter.instruction(&format!("jmp {ready_label}"));
+            emitter.label(chunk_label);
+            emitter.instruction(&format!("mov {result}, {chunk}"));
+            emitter.instruction(&format!("shr {result}, {CHUNK_PAGE_SHIFT}"));
+            emitter.instruction(&format!("add {result}, 1"));
+            emitter.instruction(&format!("shl {result}, {CHUNK_PAGE_SHIFT}"));
+        }
+    }
+}
 
 /// One field of the per-level native output storage.
 pub enum BufferField {
@@ -687,7 +736,7 @@ pub fn emit_handler_queries(emitter: &mut impl Emitter) {
         emitter.emit_symbol_address("x9", "_ob_level");       // materialize the address of the buffer-stack depth
         emitter.instruction("ldr x10, [x9]");                                   // load the current buffer-stack depth
         emitter.instruction("cmp x0, x10");                                     // is the requested slot index within the stack?
-        emitter.instruction("b.hs __elephc_eval_ob_slot_meta_none");            // out-of-range index — report failure
+        emitter.instruction("b.hs __elephc_eval_ob_slot_meta_none");            // out-of-range index, report failure
         emitter.emit_symbol_address("x11", "_ob_chunk_sizes"); // materialize the chunk-size slot array
         emitter.instruction("ldr x12, [x11, x0, lsl #3]");                      // load the slot's chunk size
         emitter.instruction("str x12, [x1]");                                   // store it through the caller's out_chunk
@@ -714,7 +763,7 @@ pub fn emit_handler_queries(emitter: &mut impl Emitter) {
         emitter.emit_symbol_address("x9", "_ob_level");       // materialize the address of the buffer-stack depth
         emitter.instruction("ldr x10, [x9]");                                   // load the current buffer-stack depth
         emitter.instruction("cmp x0, x10");                                     // is the requested slot index within the stack?
-        emitter.instruction("b.hs __elephc_eval_ob_slot_name_none");            // out-of-range index — report failure
+        emitter.instruction("b.hs __elephc_eval_ob_slot_name_none");            // out-of-range index, report failure
         emitter.emit_symbol_address("x11", "_ob_name_ptrs");  // materialize the handler-name pointer array
         emitter.instruction("ldr x12, [x11, x0, lsl #3]");                      // load the slot's display-name pointer
         emitter.instruction("str x12, [x1]");                                   // store it through the caller's out_ptr
@@ -731,7 +780,7 @@ pub fn emit_handler_queries(emitter: &mut impl Emitter) {
         emitter.emit_symbol_address("r9", "_ob_level");       // materialize the address of the buffer-stack depth
         emitter.instruction("mov r10, QWORD PTR [r9]");                         // load the current buffer-stack depth
         emitter.instruction("cmp rdi, r10");                                    // is the requested slot index within the stack?
-        emitter.instruction("jae __elephc_eval_ob_slot_meta_none_x86");         // out-of-range index — report failure
+        emitter.instruction("jae __elephc_eval_ob_slot_meta_none_x86");         // out-of-range index, report failure
         emitter.emit_symbol_address("r11", "_ob_chunk_sizes"); // materialize the chunk-size slot array
         emitter.instruction("mov rax, QWORD PTR [r11 + rdi*8]");                // load the slot's chunk size
         emitter.instruction("mov QWORD PTR [rsi], rax");                        // store it through the caller's out_chunk
@@ -760,7 +809,7 @@ pub fn emit_handler_queries(emitter: &mut impl Emitter) {
         emitter.emit_symbol_address("r9", "_ob_level");       // materialize the address of the buffer-stack depth
         emitter.instruction("mov r10, QWORD PTR [r9]");                         // load the current buffer-stack depth
         emitter.instruction("cmp rdi, r10");                                    // is the requested slot index within the stack?
-        emitter.instruction("jae __elephc_eval_ob_slot_name_none_x86");         // out-of-range index — report failure
+        emitter.instruction("jae __elephc_eval_ob_slot_name_none_x86");         // out-of-range index, report failure
         emitter.emit_symbol_address("r11", "_ob_name_ptrs");  // materialize the handler-name pointer array
         emitter.instruction("mov rax, QWORD PTR [r11 + rdi*8]");                // load the slot's display-name pointer
         emitter.instruction("mov QWORD PTR [rsi], rax");                        // store it through the caller's out_ptr
@@ -876,4 +925,18 @@ pub fn emit_discard_eval_handlers(emitter: &mut impl Emitter, entry: &str) {
     emitter.emit_jump("__rt_throw_current");
     emitter.label(&done);
     emitter.emit_return();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Output-buffer capacity selection keeps the default and next-page chunk policy.
+    #[test]
+    fn initial_capacity_policy_matches_the_native_storage_contract() {
+        assert_eq!(initial_capacity_for_chunk(0), DEFAULT_CAPACITY);
+        assert_eq!(initial_capacity_for_chunk(1), 4_096);
+        assert_eq!(initial_capacity_for_chunk(4_095), 4_096);
+        assert_eq!(initial_capacity_for_chunk(4_096), 8_192);
+    }
 }

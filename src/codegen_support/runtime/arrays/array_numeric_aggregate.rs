@@ -63,8 +63,13 @@ fn emit_aggregate(emitter: &mut Emitter, product: bool) {
     abi::store_at_offset(emitter, arg1, WARNINGS);
     abi::emit_reg_move(emitter, result, arg0);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    ins(emitter, "sub x10, x0, #4", "lea r10, [rax - 4]");
-    ins(emitter, "cmp x10, #1", "cmp r10, 1");
+    let normalized_tag = abi::secondary_scratch_reg(emitter);
+    elephc_memoir::emit_compare_value_tag_range(
+        emitter,
+        normalized_tag,
+        result,
+        elephc_memoir::ARRAY_VALUE_TAGS,
+    );
     branch(emitter, "hi", "a", &format!("{prefix}_invalid"));
     sentinels::emit_branch_if_null_container(emitter, low, abi::secondary_scratch_reg(emitter), &format!("{prefix}_invalid"));
     abi::store_at_offset(emitter, low, PAYLOAD);
@@ -76,7 +81,7 @@ fn emit_aggregate(emitter: &mut Emitter, product: bool) {
     abi::load_at_offset(emitter, result, BORROWED);
     elephc_memoir::values::mixed_from_value::emit_snapshot_borrowed_cell(emitter);
     abi::store_at_offset(emitter, result, SOURCE);
-    abi::emit_load_int_immediate(emitter, result, 0);
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::INT);
     abi::emit_load_int_immediate(emitter, low, i64::from(product));
     abi::emit_load_int_immediate(emitter, if emitter.target.arch == Arch::AArch64 { "x2" } else { "rsi" }, 0);
     abi::emit_call_label(emitter, "__rt_mixed_from_value");
@@ -206,8 +211,8 @@ fn emit_packed_int_sum_fast_path(emitter: &mut Emitter, prefix: &str) {
     match emitter.target.arch {
         Arch::AArch64 => {
             elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
-            emitter.instruction("and w9, w9, #0xff");                           // isolate the storage kind
-            emitter.instruction("cmp w9, #2");                                  // kind 2 = indexed packed array
+            elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "w9", "w9");
+            elephc_memoir::heap_kind::emit_compare_kind(emitter, "w9", elephc_memoir::layout::ARRAY_KIND);                                  // kind 2 = indexed packed array
             emitter.instruction(&format!("b.ne {generic}"));                    // other storage keeps the generic fold
             elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
             elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x9", "x9");
@@ -222,8 +227,8 @@ fn emit_packed_int_sum_fast_path(emitter: &mut Emitter, prefix: &str) {
         }
         Arch::X86_64 => {
             elephc_memoir::heap_kind::emit_load_metadata(emitter, "r10", "rax");
-            emitter.instruction("and r10d, 0xff");                              // isolate the storage kind
-            emitter.instruction("cmp r10d, 2");                                 // kind 2 = indexed packed array
+            elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "r10d", "r10d");
+            elephc_memoir::heap_kind::emit_compare_kind(emitter, "r10d", elephc_memoir::layout::ARRAY_KIND);                                 // kind 2 = indexed packed array
             emitter.instruction(&format!("jne {generic}"));                     // other storage keeps the generic fold
             elephc_memoir::heap_kind::emit_load_metadata(emitter, "r10", "rax");
             elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "r10", "r10d");

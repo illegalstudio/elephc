@@ -38,7 +38,7 @@
 use super::dump_dynamic_props::emit_load_dump_dyn_hash;
 use crate::codegen_support::abi;
 use crate::codegen_support::sentinels::{
-    emit_branch_if_null_container, emit_resolve_tagged_scalar_property_tag, NULL_SENTINEL,
+    emit_branch_if_null_container, emit_resolve_tagged_scalar_property_tag,
 };
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use elephc_memoir::hash_layout::{self, HeaderField};
@@ -255,10 +255,10 @@ pub fn emit_obj_prop_value(emitter: &mut Emitter) {
     emit_resolve_tagged_scalar_property_tag(emitter, "x0", "x2");
 
     emitter.label("__rt_obj_prop_value_tagged");
-    emitter.instruction("cmp x0, #4");                                          // only pointer-shaped tags can carry a null payload
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY); // only pointer-shaped tags can carry a null payload
     emitter.instruction("b.lt __rt_obj_prop_value_box");                        // scalar payloads box exactly as stored
     emit_branch_if_null_container(emitter, "x1", "x9", "__rt_obj_prop_value_null"); // a zero/sentinel pointer is PHP null
-    emitter.instruction("cmp x0, #7");                                          // does the slot already hold a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED);                                          // does the slot already hold a boxed Mixed cell?
     emitter.instruction("b.ne __rt_obj_prop_value_box");                        // a direct payload boxes as-is
     emitter.instruction("mov x0, x1");                                          // pass the existing cell to the unboxer
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0=inner tag, x1=lo, x2=hi — re-box for a fresh copy
@@ -277,8 +277,8 @@ pub fn emit_obj_prop_value(emitter: &mut Emitter) {
     emitter.instruction("b __rt_obj_prop_value_tagged");                        // box a fresh copy exactly like a declared slot
 
     emitter.label("__rt_obj_prop_value_null");
-    emitter.instruction("mov x0, #8");                                          // runtime tag 8 = canonical PHP null
-    abi::emit_load_int_immediate(emitter, "x1", NULL_SENTINEL);                 // null payload uses the shared in-band sentinel
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = canonical PHP null
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x1"); // null payload uses the shared in-band sentinel
     emitter.instruction("mov x2, #0");                                          // null carries no high payload word
     emitter.instruction("bl __rt_mixed_from_value");                            // box PHP null for the caller
 
@@ -326,10 +326,10 @@ fn emit_obj_prop_value_linux_x86_64(emitter: &mut Emitter) {
     emit_resolve_tagged_scalar_property_tag(emitter, "rax", "rsi");
 
     emitter.label("__rt_obj_prop_value_tagged_x86");
-    emitter.instruction("cmp rax, 4");                                          // only pointer-shaped tags can carry a null payload
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY); // only pointer-shaped tags can carry a null payload
     emitter.instruction("jl __rt_obj_prop_value_box_x86");                      // scalar payloads box exactly as stored
     emit_branch_if_null_container(emitter, "rdi", "r9", "__rt_obj_prop_value_null_x86"); // a zero/sentinel pointer is PHP null
-    emitter.instruction("cmp rax, 7");                                          // does the slot already hold a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::MIXED);                                          // does the slot already hold a boxed Mixed cell?
     emitter.instruction("jne __rt_obj_prop_value_box_x86");                     // a direct payload boxes as-is
     emitter.instruction("mov rax, rdi");                                        // pass the existing cell to the unboxer
     emitter.instruction("call __rt_mixed_unbox");                               // rax=inner tag, rdi=lo, rdx=hi
@@ -350,8 +350,8 @@ fn emit_obj_prop_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_obj_prop_value_tagged_x86");                  // box a fresh copy exactly like a declared slot
 
     emitter.label("__rt_obj_prop_value_null_x86");
-    emitter.instruction("mov rax, 8");                                          // runtime tag 8 = canonical PHP null
-    abi::emit_load_int_immediate(emitter, "rdi", NULL_SENTINEL);                // null payload uses the shared in-band sentinel
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = canonical PHP null
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "rdi"); // null payload uses the shared in-band sentinel
     emitter.instruction("xor esi, esi");                                        // null carries no high payload word
     emitter.instruction("call __rt_mixed_from_value");                          // box PHP null for the caller
 

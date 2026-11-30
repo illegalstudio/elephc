@@ -168,7 +168,7 @@ pub(crate) fn emit_read_arm64<F>(
     emitter.instruction("add sp, sp, #160");                                    // release the scratch frame
     emitter.instruction("mov x1, x0");                                          // resource payload = the descriptor
     emitter.instruction("mov x2, #0");                                          // resource mixed payloads have no high word
-    emitter.instruction("mov x0, #9");                                          // runtime tag 9 = resource
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // runtime tag 9 = resource
     abi::emit_call_label(emitter, "__rt_mixed_from_value"); // re-box the stream as the filter resource
 }
 
@@ -297,6 +297,6 @@ pub(crate) fn emit_read_x86_64<F>(
     emitter.instruction("mov rdi, QWORD PTR [rsp + 0]");                        // reload the stream descriptor
     emitter.instruction("add rsp, 160");                                        // release the scratch frame
     emitter.instruction("xor esi, esi");                                        // resource mixed payloads have no high word
-    emitter.instruction("mov eax, 9");                                          // runtime tag 9 = resource
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                                          // runtime tag 9 = resource
     abi::emit_call_label(emitter, "__rt_mixed_from_value"); // re-box the stream as the filter resource
 }

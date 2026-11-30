@@ -16,7 +16,6 @@
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::abi;
-use crate::codegen_support::sentinels::POINTER_ARRAY_VALUE_TYPE;
 
 /// Emits the `__rt_json_encode_assoc` runtime helper for encoding PHP associative arrays as JSON objects.
 /// Input:  x0 = hash table pointer.
@@ -253,25 +252,29 @@ pub(crate) fn emit_json_encode_assoc(emitter: &mut Emitter) {
     emitter.label("__rt_json_assoc_after_key_prefix");
     // -- encode the value according to its per-entry runtime tag --
     emitter.instruction("ldr x12, [sp, #88]");                                  // load the saved per-entry value_tag
-    emitter.instruction("cmp x12, #0");                                         // is this value an integer?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::INT); // is this value an integer?
     emitter.instruction("b.eq __rt_json_assoc_value_int");                      // encode integers via itoa
-    emitter.instruction("cmp x12, #1");                                         // is this value a string?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::STRING); // is this value a string?
     emitter.instruction("b.eq __rt_json_assoc_value_str");                      // encode strings with JSON escaping
-    emitter.instruction("cmp x12, #2");                                         // is this value a float?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::FLOAT);                                         // is this value a float?
     emitter.instruction("b.eq __rt_json_assoc_value_float");                    // encode floats via ftoa
-    emitter.instruction("cmp x12, #3");                                         // is this value a bool?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::BOOL);                                         // is this value a bool?
     emitter.instruction("b.eq __rt_json_assoc_value_bool");                     // encode bools via json_encode_bool
-    emitter.instruction("cmp x12, #4");                                         // is this value an indexed array?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::INDEXED_ARRAY);                                         // is this value an indexed array?
     emitter.instruction("b.eq __rt_json_assoc_value_array");                    // encode arrays via the indexed-array JSON helpers
-    emitter.instruction("cmp x12, #5");                                         // is this value an associative array?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::ASSOC_ARRAY);                                         // is this value an associative array?
     emitter.instruction("b.eq __rt_json_assoc_value_assoc");                    // encode nested associative arrays recursively
-    emitter.instruction("cmp x12, #6");                                         // is this value an object instance?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::OBJECT); // is this value an object instance?
     emitter.instruction("b.eq __rt_json_assoc_value_object");                   // encode objects via the descriptor walker
-    emitter.instruction("cmp x12, #7");                                         // is this value a boxed mixed payload?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::MIXED);                                         // is this value a boxed mixed payload?
     emitter.instruction("b.eq __rt_json_assoc_value_mixed");                    // encode boxed mixed payloads recursively
-    emitter.instruction("cmp x12, #8");                                         // is this value null?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::NULL); // is this value null?
     emitter.instruction("b.eq __rt_json_assoc_value_null");                     // encode null via json_encode_null
-    emitter.instruction(&format!("cmp x12, #{}", POINTER_ARRAY_VALUE_TYPE));    // is this value a raw ?ptr<T> word?
+    elephc_memoir::emit_compare_array_value_type(
+        emitter,
+        "x12",
+        elephc_memoir::ArrayValueType::POINTER_WORD,
+    );                                                                           // is this value a raw nullable pointer word?
     emitter.instruction("b.ne __rt_json_assoc_value_null");                     // unsupported tags currently encode as null
     emitter.instruction("ldr x9, [sp, #64]");                                   // load the raw pointer word from value_lo
     emitter.instruction("cbz x9, __rt_json_assoc_value_null");                  // a null pointer word encodes as JSON null
@@ -730,25 +733,29 @@ fn emit_json_encode_assoc_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_json_assoc_after_key_prefix");
     emitter.instruction("mov r10, QWORD PTR [rbp - 80]");                       // reload the saved associative-array runtime value tag for runtime JSON dispatch
-    emitter.instruction("cmp r10, 0");                                          // is the associative-array value an integer?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::INT); // is the associative-array value an integer?
     emitter.instruction("je __rt_json_assoc_value_int");                        // encode integer payloads through the decimal integer helper
-    emitter.instruction("cmp r10, 1");                                          // is the associative-array value a string?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::STRING); // is the associative-array value a string?
     emitter.instruction("je __rt_json_assoc_value_str");                        // encode string payloads through the JSON string helper
-    emitter.instruction("cmp r10, 2");                                          // is the associative-array value a float?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::FLOAT);                                          // is the associative-array value a float?
     emitter.instruction("je __rt_json_assoc_value_float");                      // encode float payloads through the decimal float helper
-    emitter.instruction("cmp r10, 3");                                          // is the associative-array value a bool?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::BOOL);                                          // is the associative-array value a bool?
     emitter.instruction("je __rt_json_assoc_value_bool");                       // encode bool payloads through the JSON bool helper
-    emitter.instruction("cmp r10, 4");                                          // is the associative-array value a nested indexed array?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the associative-array value a nested indexed array?
     emitter.instruction("je __rt_json_assoc_value_array");                      // encode nested indexed arrays recursively
-    emitter.instruction("cmp r10, 5");                                          // is the associative-array value a nested associative array?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the associative-array value a nested associative array?
     emitter.instruction("je __rt_json_assoc_value_assoc");                      // encode nested associative arrays recursively
-    emitter.instruction("cmp r10, 6");                                          // is the associative-array value an object instance?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::OBJECT); // is the associative-array value an object instance?
     emitter.instruction("je __rt_json_assoc_value_object");                     // encode objects through the object descriptor walker
-    emitter.instruction("cmp r10, 7");                                          // is the associative-array value a boxed mixed payload?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::MIXED);                                          // is the associative-array value a boxed mixed payload?
     emitter.instruction("je __rt_json_assoc_value_mixed");                      // encode boxed mixed payloads through the mixed JSON helper
-    emitter.instruction("cmp r10, 8");                                          // is the associative-array value explicit null?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::NULL); // is the associative-array value explicit null?
     emitter.instruction("je __rt_json_assoc_value_null");                       // encode explicit null payloads through the shared helper
-    emitter.instruction(&format!("cmp r10, {}", POINTER_ARRAY_VALUE_TYPE));     // is the value a raw ?ptr<T> word?
+    elephc_memoir::emit_compare_array_value_type(
+        emitter,
+        "r10",
+        elephc_memoir::ArrayValueType::POINTER_WORD,
+    );                                                                           // is the value a raw nullable pointer word?
     emitter.instruction("jne __rt_json_assoc_value_null");                      // unsupported payload families currently degrade to JSON null
     emitter.instruction("cmp QWORD PTR [rbp - 64], 0");                         // is the raw pointer word null?
     emitter.instruction("je __rt_json_assoc_value_null");                       // a null pointer word encodes as JSON null

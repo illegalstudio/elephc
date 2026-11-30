@@ -256,14 +256,22 @@ pub(super) fn emit_boxed_stream_resource(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x1, x0");                              // use the descriptor as the resource payload
-            ctx.emitter.instruction("mov x2, #9");                              // resource subtype 9 identifies a stream filter
-            ctx.emitter.instruction("mov x0, #9");                              // runtime tag 9 = resource
+            elephc_memoir::emit_load_resource_kind(
+                ctx.emitter,
+                "x2",
+                elephc_memoir::ResourceKind::STREAM_FILTER,
+            );
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                              // runtime tag 9 = resource
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rdi, rax");                            // use the descriptor as the resource payload
-            ctx.emitter.instruction("mov esi, 9");                              // resource subtype 9 identifies a stream filter
-            ctx.emitter.instruction("mov eax, 9");                              // runtime tag 9 = resource
+            elephc_memoir::emit_load_resource_kind(
+                ctx.emitter,
+                "esi",
+                elephc_memoir::ResourceKind::STREAM_FILTER,
+            );
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                              // runtime tag 9 = resource
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
         }
     }

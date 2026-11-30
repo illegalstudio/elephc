@@ -8,8 +8,8 @@
 //! - Inputs already carry the owner being transferred into the cell.
 //! - Result validation and tag selection happen at the call site.
 
-use crate::layout::{MIXED_CELL_SIZE, MIXED_HEAP_KIND};
-use crate::{Arch, AssemblyEmitter, Emitter, FrameOffset, HeapKind, TargetAbi, ValueTag, abi};
+use crate::layout::MIXED_CELL_SIZE;
+use crate::{Arch, AssemblyEmitter, Emitter, FrameOffset, TargetAbi, ValueTag, abi};
 
 const STRING_TAG: ValueTag = ValueTag::STRING;
 
@@ -138,9 +138,7 @@ pub fn emit_owned_pointer_from_x86_frame_before_kind(
     abi::emit_load_int_immediate(emitter, "rax", MIXED_CELL_SIZE as i64);
     abi::emit_call_label(emitter, "__rt_heap_alloc");
     abi::load_at_offset(emitter, "r10", source.bytes());
-    let word = crate::layout::x86_64_heap_kind_word(MIXED_HEAP_KIND);
-    emitter.instruction(&format!("mov r11, 0x{word:x}"));                       // prepare the heap kind while retaining the owner in r10
-    emitter.instruction("mov QWORD PTR [rax - 8], r11");                        // stamp the complete x86_64 kind word
+    crate::heap_kind::emit_store_kind(emitter, "rax", crate::layout::MIXED_KIND, "r11"); // classify the box while retaining the owner in r10
     emitter.instruction(&format!("mov QWORD PTR [rax], {tag}"));                // publish the caller's payload tag
     emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // transfer the staged owner
     emitter.instruction("mov QWORD PTR [rax + 16], 0");                         // clear the unused high word
@@ -182,7 +180,7 @@ fn spill_string(emitter: &mut (impl AssemblyEmitter + TargetAbi)) {
 /// Allocates one Mixed cell and stamps its uniform heap header.
 fn emit_cell_allocation(emitter: &mut (impl AssemblyEmitter + TargetAbi)) {
     emitter.emit_load_int_immediate(emitter.int_result_reg(), MIXED_CELL_SIZE as i64);
-    crate::heap_alloc::emit_fresh_with_kind(emitter, HeapKind::new(MIXED_HEAP_KIND));
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::MIXED_KIND);
 }
 
 /// Writes the storage tag using the scratch register selected by the spill sequence.
@@ -213,7 +211,8 @@ pub fn render_staged_box(arch: Arch, payload: StagedBox) -> String {
     match arch {
         Arch::AArch64 => {
             let mut assembly = format!(
-                "    mov x0, #{MIXED_CELL_SIZE}\n    bl __rt_heap_alloc\n    mov x9, #{MIXED_HEAP_KIND}\n    str x9, [x0, #-8]\n    mov x9, #{tag}\n    str x9, [x0]\n"
+                "    mov x0, #{MIXED_CELL_SIZE}\n    bl __rt_heap_alloc\n    mov x9, #{}\n    str x9, [x0, #-8]\n    mov x9, #{tag}\n    str x9, [x0]\n",
+                crate::layout::MIXED_KIND.raw(),
             );
             if has_length {
                 assembly.push_str(&format!(
@@ -227,7 +226,7 @@ pub fn render_staged_box(arch: Arch, payload: StagedBox) -> String {
             assembly
         }
         Arch::X86_64 => {
-            let kind = crate::layout::x86_64_heap_kind_word(MIXED_HEAP_KIND);
+            let kind = crate::layout::x86_64_heap_kind_word(crate::layout::MIXED_KIND.raw());
             let mut assembly = format!(
                 "    mov rax, {MIXED_CELL_SIZE}\n    call __rt_heap_alloc\n    mov r10, 0x{kind:x}\n    mov QWORD PTR [rax - 8], r10\n    mov QWORD PTR [rax], {tag}\n    mov r10, QWORD PTR [rbp - {pointer}]\n    mov QWORD PTR [rax + 8], r10\n"
             );

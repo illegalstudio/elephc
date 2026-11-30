@@ -166,7 +166,7 @@ pub(in crate::interpreter) fn stage_native_function_ref_arg(
             // write past this Rust allocation after its marker enters an Array(Mixed) collector.
             let slot = InvokerSlot::pin(InvokerSlotWords::new(original, 0));
             let marker = values.invoker_raw_ref_cell(
-                slot.as_ref().as_ptr().cast(), tag,
+                slot.as_ref().as_ptr().cast(), tag.abi_u64(),
             )?;
             Ok((marker, BoundNativeFunctionRefSlot::RawWord {
                 tag,
@@ -234,7 +234,7 @@ pub(in crate::interpreter) fn stage_native_function_ref_arg(
 
 /// Describes native function by-reference parameters that can use typed raw slots.
 enum NativeFunctionRawRefKind {
-    Scalar { tag: u64 },
+    Scalar { tag: elephc_memoir::ValueTag },
     String,
     OwnedHeap,
 }
@@ -252,9 +252,15 @@ fn native_function_raw_ref_kind(param_type: Option<&EvalParameterType>) -> Optio
         | EvalParameterTypeVariant::Object => None,
         EvalParameterTypeVariant::Iterable => Some(NativeFunctionRawRefKind::OwnedHeap),
         EvalParameterTypeVariant::Array => None,
-        EvalParameterTypeVariant::Bool => Some(NativeFunctionRawRefKind::Scalar { tag: EVAL_TAG_BOOL }),
-        EvalParameterTypeVariant::Float => Some(NativeFunctionRawRefKind::Scalar { tag: EVAL_TAG_FLOAT }),
-        EvalParameterTypeVariant::Int => Some(NativeFunctionRawRefKind::Scalar { tag: EVAL_TAG_INT }),
+        EvalParameterTypeVariant::Bool => Some(NativeFunctionRawRefKind::Scalar {
+            tag: elephc_memoir::ValueTag::BOOL,
+        }),
+        EvalParameterTypeVariant::Float => Some(NativeFunctionRawRefKind::Scalar {
+            tag: elephc_memoir::ValueTag::FLOAT,
+        }),
+        EvalParameterTypeVariant::Int => Some(NativeFunctionRawRefKind::Scalar {
+            tag: elephc_memoir::ValueTag::INT,
+        }),
         EvalParameterTypeVariant::String => Some(NativeFunctionRawRefKind::String),
         _ => None,
     }

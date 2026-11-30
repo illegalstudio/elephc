@@ -68,17 +68,17 @@ pub fn emit_array_clone_shallow(emitter: &mut impl Emitter) {
     emitter.label("__rt_array_clone_shallow_fixup");
     emitter.instruction("lsr x9, x22, #8");                                     // move the packed array value_type tag into the low bits
     emitter.instruction("and x9, x9, #0x7f");                                   // isolate the value_type without the persistent COW flag
-    emitter.instruction("cmp x9, #1");                                          // is this a string array?
+    crate::emit_compare_array_value_type(emitter, "x9", crate::ValueTag::STRING); // is this a string array?
     emitter.instruction("b.eq __rt_array_clone_shallow_strings");               // string slots need fresh persisted payloads
-    emitter.instruction("cmp x9, #4");                                          // is this an array of indexed arrays?
+    crate::emit_compare_array_value_type(emitter, "x9", crate::ValueTag::INDEXED_ARRAY); // is this an array of indexed arrays?
     emitter.instruction("b.eq __rt_array_clone_shallow_refs");                  // nested refcounted payloads need retains
-    emitter.instruction("cmp x9, #5");                                          // is this an array of associative arrays?
+    crate::emit_compare_array_value_type(emitter, "x9", crate::ValueTag::ASSOC_ARRAY); // is this an array of associative arrays?
     emitter.instruction("b.eq __rt_array_clone_shallow_refs");                  // nested refcounted payloads need retains
-    emitter.instruction("cmp x9, #6");                                          // is this an array of objects?
+    crate::emit_compare_array_value_type(emitter, "x9", crate::ValueTag::OBJECT); // is this an array of objects?
     emitter.instruction("b.eq __rt_array_clone_shallow_refs");                  // nested refcounted payloads need retains
-    emitter.instruction("cmp x9, #7");                                          // is this an array of boxed mixed values?
+    crate::emit_compare_array_value_type(emitter, "x9", crate::ValueTag::MIXED); // is this an array of boxed mixed values?
     emitter.instruction("b.eq __rt_array_clone_shallow_refs");                  // boxed mixed payloads also need retains
-    emitter.instruction("cmp x9, #10");                                         // is this an array of callable descriptors?
+    crate::emit_compare_array_value_type(emitter, "x9", crate::ValueTag::CALLABLE); // is this an array of callable descriptors?
     emitter.instruction("b.eq __rt_array_clone_shallow_refs");                  // callable descriptor slots need retains for the clone
     emitter.instruction("b __rt_array_clone_shallow_done");                     // scalar payloads are already correct after the byte copy
 
@@ -112,7 +112,7 @@ pub fn emit_array_clone_shallow(emitter: &mut impl Emitter) {
     emitter.instruction("ldr x0, [x24, x23, lsl #3]");                          // load the cloned child pointer from the copied payload
     emitter.instruction("lsr x9, x22, #8");                                     // recover the array slot storage tag
     emitter.instruction("and x9, x9, #0x7f");                                   // remove the persistent COW flag
-    emitter.instruction("cmp x9, #7");                                          // only boxed slots can contain PHP references
+    crate::emit_compare_array_value_type(emitter, "x9", crate::ValueTag::MIXED); // only boxed slots can contain PHP references
     emitter.instruction("b.ne __rt_array_clone_shallow_retain_child");          // typed payloads retain their ordinary child
     emitter.instruction("bl __rt_reference_array_copy");                        // detach orphan references and retain shared reference identities
     emitter.instruction("str x0, [x24, x23, lsl #3]");                          // publish the cloned boxed slot owner
@@ -187,17 +187,17 @@ fn emit_array_clone_shallow_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov r9, r15");                                         // copy the packed heap-kind metadata before isolating the runtime indexed-array value_type tag
     emitter.instruction("shr r9, 8");                                           // move the runtime indexed-array value_type tag into the low bits for dispatch
     emitter.instruction("and r9, 0x7f");                                        // isolate the runtime indexed-array value_type tag without the persistent container flag
-    emitter.instruction("cmp r9, 1");                                           // does the clone store string slots that need fresh owned payloads after the shallow copy?
+    crate::emit_compare_array_value_type(emitter, "r9", crate::ValueTag::STRING); // does the clone store string slots that need fresh owned payloads after the shallow copy?
     emitter.instruction("je __rt_array_clone_shallow_strings");                 // duplicate every string slot so the cloned indexed array owns its own persisted payloads
-    emitter.instruction("cmp r9, 4");                                           // does the clone store indexed-array child pointers that need a retain for the cloned owner?
+    crate::emit_compare_array_value_type(emitter, "r9", crate::ValueTag::INDEXED_ARRAY); // does the clone store indexed-array child pointers that need a retain for the cloned owner?
     emitter.instruction("je __rt_array_clone_shallow_refs");                    // retain every live child pointer for indexed-array payloads
-    emitter.instruction("cmp r9, 5");                                           // does the clone store associative-array child pointers that need a retain for the cloned owner?
+    crate::emit_compare_array_value_type(emitter, "r9", crate::ValueTag::ASSOC_ARRAY); // does the clone store associative-array child pointers that need a retain for the cloned owner?
     emitter.instruction("je __rt_array_clone_shallow_refs");                    // retain every live child pointer for associative-array payloads
-    emitter.instruction("cmp r9, 6");                                           // does the clone store object child pointers that need a retain for the cloned owner?
+    crate::emit_compare_array_value_type(emitter, "r9", crate::ValueTag::OBJECT); // does the clone store object child pointers that need a retain for the cloned owner?
     emitter.instruction("je __rt_array_clone_shallow_refs");                    // retain every live child pointer for object payloads
-    emitter.instruction("cmp r9, 7");                                           // does the clone store boxed mixed child pointers that need a retain for the cloned owner?
+    crate::emit_compare_array_value_type(emitter, "r9", crate::ValueTag::MIXED); // does the clone store boxed mixed child pointers that need a retain for the cloned owner?
     emitter.instruction("je __rt_array_clone_shallow_refs");                    // retain every live child pointer for boxed mixed payloads
-    emitter.instruction("cmp r9, 10");                                          // does the clone store callable descriptors that need a retain for the cloned owner?
+    crate::emit_compare_array_value_type(emitter, "r9", crate::ValueTag::CALLABLE); // does the clone store callable descriptors that need a retain for the cloned owner?
     emitter.instruction("je __rt_array_clone_shallow_refs");                    // retain every callable descriptor for callable payloads
     emitter.instruction("jmp __rt_array_clone_shallow_done");                   // scalar and float payloads are already correct after the shallow byte copy
     emitter.label("__rt_array_clone_shallow_strings");
@@ -234,7 +234,7 @@ fn emit_array_clone_shallow_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov r9, r15");                                         // recover packed array slot metadata
     emitter.instruction("shr r9, 8");                                           // move the value tag into the low bits
     emitter.instruction("and r9, 0x7f");                                        // remove the persistent COW flag
-    emitter.instruction("cmp r9, 7");                                           // only boxed slots can contain PHP references
+    crate::emit_compare_array_value_type(emitter, "r9", crate::ValueTag::MIXED); // only boxed slots can contain PHP references
     emitter.instruction("jne __rt_array_clone_shallow_retain_child");           // typed payloads retain their ordinary child
     emitter.instruction("call __rt_reference_array_copy");                      // detach orphan references and retain shared identities
     emitter.instruction("mov r10, QWORD PTR [rbp - 56]");                       // recover the copied slot index

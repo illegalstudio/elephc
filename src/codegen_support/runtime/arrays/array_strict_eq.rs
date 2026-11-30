@@ -139,48 +139,25 @@ fn emit_array_iter_next_aarch64(emitter: &mut Emitter) {
     emitter.label_global("__rt_array_iter_next");
 
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
-    emitter.instruction("and x9, x9, #0xff");                                   // isolate the low heap-kind byte (2 = packed, 3 = hash)
-    emitter.instruction("cmp x9, #3");                                          // is the operand a hash (associative) container?
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "x9", "x9");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::HASH_KIND); // is the operand a hash container?
     emitter.instruction("b.eq __rt_array_iter_next_hash");                      // hashes delegate to the ordered hash iterator
 
     // -- packed indexed array: keys are the sequential indices 0..len-1 --
     packed_slots::emit_load_length(emitter, "x10", "x0");
     emitter.instruction("cmp x1, x10");                                         // has the cursor walked past the last element?
     emitter.instruction("b.ge __rt_array_iter_next_done");                      // exhausted packed arrays report the done sentinel
-    elephc_memoir::heap_kind::emit_load_metadata(emitter, "x11", "x0");
-    emitter.instruction("lsr x11, x11, #8");                                    // shift the array-wide value_type into the low bits
-    emitter.instruction("and x11, x11, #0x7f");                                 // isolate the value_type, dropping the copy-on-write bit
-    packed_slots::emit_packed_payload_aarch64(emitter, "x12", "x0");
     emitter.instruction("add x13, x1, #1");                                     // x13 = next cursor = index + 1
-    emitter.instruction("cmp x11, #1");                                         // is the array a string array (16-byte {ptr,len} slots)?
-    emitter.instruction("b.eq __rt_array_iter_next_packed_str");                // strings load a pointer/length pair
-    emitter.instruction("cmp x11, #11");                                        // is the array a tagged-scalar array (per-slot tag)?
-    emitter.instruction("b.eq __rt_array_iter_next_packed_tagged");             // tagged scalars carry a per-slot runtime tag
-
-    // -- 8-byte-slot value types (int/float/bool inline, or array/object/mixed/callable pointer) --
-    emitter.instruction("lsl x14, x1, #3");                                     // byte offset = index * 8
-    emitter.instruction("ldr x4, [x12, x14]");                                  // value low word = data[index]
-    emitter.instruction("mov x5, #0");                                          // value high word unused for 8-byte slots
-    emitter.instruction("mov x3, x11");                                         // value tag = the array-wide value_type
-    emitter.instruction("b __rt_array_iter_next_packed_ret");                   // return the synthesized packed entry
-
-    emitter.label("__rt_array_iter_next_packed_str");
-    emitter.instruction("lsl x14, x1, #4");                                     // byte offset = index * 16
-    emitter.instruction("add x14, x12, x14");                                   // address of the string slot
-    emitter.instruction("ldr x4, [x14]");                                       // value low word = string pointer
-    emitter.instruction("ldr x5, [x14, #8]");                                   // value high word = string length
-    emitter.instruction("mov x3, #1");                                          // value tag = string
-    emitter.instruction("b __rt_array_iter_next_packed_ret");                   // return the synthesized packed string entry
-
-    emitter.label("__rt_array_iter_next_packed_tagged");
-    emitter.instruction("lsl x14, x1, #4");                                     // byte offset = index * 16
-    emitter.instruction("add x14, x12, x14");                                   // address of the tagged-scalar slot
-    emitter.instruction("ldr x4, [x14]");                                       // value low word = tagged-scalar payload
-    emitter.instruction("ldr x3, [x14, #8]");                                   // value tag = the per-slot runtime tag
-    emitter.instruction("mov x5, #0");                                          // value high word unused for tagged scalars
-    emitter.instruction("b __rt_array_iter_next_packed_ret");                   // return the synthesized tagged-scalar entry
-
-    emitter.label("__rt_array_iter_next_packed_ret");
+    packed_slots::emit_project_runtime_value(
+        emitter,
+        "x0",
+        "x1",
+        "x3",
+        "x4",
+        "x5",
+        "x14",
+        "__rt_array_iter_next_packed_project",
+    );
     crate::codegen_support::sentinels::emit_normalize_pointer_word_tag(emitter, "x3", "x4", "x9", "__rt_array_iter_next_packed_tag_ready");
     emitter.instruction("mov x0, x13");                                         // x0 = next cursor
     emitter.instruction("mov x2, #-1");                                         // key high word = -1 marks an integer key
@@ -301,49 +278,25 @@ fn emit_array_strict_eq_linux_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_array_iter_next");
 
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "rax", "rdi");
-    emitter.instruction("and rax, 0xff");                                       // isolate the low heap-kind byte (2 = packed, 3 = hash)
-    emitter.instruction("cmp rax, 3");                                          // is the operand a hash (associative) container?
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "rax", "rax");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::HASH_KIND); // is the operand a hash container?
     emitter.instruction("je __rt_array_iter_next_hash");                        // hashes delegate to the ordered hash iterator
 
     packed_slots::emit_load_length(emitter, "rax", "rdi");
     emitter.instruction("cmp rsi, rax");                                        // has the cursor walked past the last element?
     emitter.instruction("jge __rt_array_iter_next_done");                       // exhausted packed arrays report the done sentinel
-    elephc_memoir::heap_kind::emit_load_metadata(emitter, "r11", "rdi");
-    elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "r11", "r11");
     emitter.instruction("mov rcx, rsi");                                        // key low word = the integer index
     emitter.instruction("mov rdx, -1");                                         // key high word = -1 marks an integer key
-    emitter.instruction("cmp r11, 1");                                          // is the array a string array (16-byte {ptr,len} slots)?
-    emitter.instruction("je __rt_array_iter_next_packed_str");                  // strings load a pointer/length pair
-    emitter.instruction("cmp r11, 11");                                         // is the array a tagged-scalar array (per-slot tag)?
-    emitter.instruction("je __rt_array_iter_next_packed_tagged");               // tagged scalars carry a per-slot runtime tag
-
-    emitter.instruction("mov r8, r11");                                         // value tag = the array-wide value_type
-    emitter.instruction("mov r11, rsi");                                        // scratch index for the byte-offset computation
-    emitter.instruction("shl r11, 3");                                          // byte offset = index * 8
-    emitter.instruction("add r11, rdi");                                        // address of the 8-byte slot within the data region
-    elephc_memoir::values::packed_slots::emit_load_packed_word(emitter, "r9", "r11", 0);
-    emitter.instruction("xor r10d, r10d");                                      // value high word unused for 8-byte slots
-    emitter.instruction("jmp __rt_array_iter_next_packed_ret");                 // return the synthesized packed entry
-
-    emitter.label("__rt_array_iter_next_packed_str");
-    emitter.instruction("mov r11, rsi");                                        // scratch index for the byte-offset computation
-    emitter.instruction("shl r11, 4");                                          // byte offset = index * 16
-    emitter.instruction("add r11, rdi");                                        // address of the string slot base
-    elephc_memoir::values::packed_slots::emit_load_packed_word(emitter, "r9", "r11", 0);
-    emitter.instruction("mov r10, QWORD PTR [r11 + 32]");                       // value high word = string length
-    emitter.instruction("mov r8, 1");                                           // value tag = string
-    emitter.instruction("jmp __rt_array_iter_next_packed_ret");                 // return the synthesized packed string entry
-
-    emitter.label("__rt_array_iter_next_packed_tagged");
-    emitter.instruction("mov r11, rsi");                                        // scratch index for the byte-offset computation
-    emitter.instruction("shl r11, 4");                                          // byte offset = index * 16
-    emitter.instruction("add r11, rdi");                                        // address of the tagged-scalar slot base
-    elephc_memoir::values::packed_slots::emit_load_packed_word(emitter, "r9", "r11", 0);
-    emitter.instruction("mov r8, QWORD PTR [r11 + 32]");                        // value tag = the per-slot runtime tag
-    emitter.instruction("xor r10d, r10d");                                      // value high word unused for tagged scalars
-    emitter.instruction("jmp __rt_array_iter_next_packed_ret");                 // return the synthesized tagged-scalar entry
-
-    emitter.label("__rt_array_iter_next_packed_ret");
+    packed_slots::emit_project_runtime_value(
+        emitter,
+        "rdi",
+        "rsi",
+        "r8",
+        "r9",
+        "r10",
+        "r11",
+        "__rt_array_iter_next_packed_project",
+    );
     crate::codegen_support::sentinels::emit_normalize_pointer_word_tag(emitter, "r8", "r9", "r11", "__rt_array_iter_next_packed_tag_ready");
     emitter.instruction("lea rax, [rsi + 1]");                                  // next cursor = index + 1
     emitter.instruction("ret");                                                 // rcx/rdx carry the integer key; r8/r9/r10 the value

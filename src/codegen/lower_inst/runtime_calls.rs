@@ -672,7 +672,7 @@ fn lower_auto_vivify_array(
                 result_ty
             )));
         };
-        (0, crate::codegen::runtime_value_tag(&value.codegen_repr()) as i64)
+        (0, Some(crate::codegen::runtime_value_tag(&value.codegen_repr())))
     } else {
         let PhpType::Array(element) = &result_ty else {
             return Err(CodegenIrError::unsupported(format!(
@@ -684,7 +684,7 @@ fn lower_auto_vivify_array(
             PhpType::Str => 16,
             PhpType::Void | PhpType::Never => 0,
             _ => 8,
-        }, 0)
+        }, None)
     };
     let existing = ctx.next_label("array_auto_vivify_existing");
     let done = ctx.next_label("array_auto_vivify_done");
@@ -693,20 +693,12 @@ fn lower_auto_vivify_array(
     // It is not a container; treat it like the zero an unbound local loads.
     match ctx.emitter.target.arch {
         crate::codegen_support::platform::Arch::AArch64 => {
-            abi::emit_load_int_immediate(
-                ctx.emitter,
-                "x9",
-                crate::codegen::sentinels::NULL_SENTINEL,
-            );
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "x9");
             ctx.emitter.instruction("cmp x0, x9");                              // is the killed slot holding the unset null marker?
             ctx.emitter.instruction("csel x0, xzr, x0, eq");                    // an unset binding starts from an empty container
         }
         crate::codegen_support::platform::Arch::X86_64 => {
-            abi::emit_load_int_immediate(
-                ctx.emitter,
-                "r10",
-                crate::codegen::sentinels::NULL_SENTINEL,
-            );
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "r10");
             ctx.emitter.instruction("xor r11d, r11d");                          // materialize the empty-container replacement
             ctx.emitter.instruction("cmp rax, r10");                            // is the killed slot holding the unset null marker?
             ctx.emitter.instruction("cmove rax, r11");                          // an unset binding starts from an empty container
@@ -716,11 +708,19 @@ fn lower_auto_vivify_array(
     match ctx.emitter.target.arch {
         crate::codegen_support::platform::Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x0", 0);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", if hash { value_tag } else { stride });
+            if let Some(tag) = value_tag {
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "x1", tag);
+            } else {
+                abi::emit_load_int_immediate(ctx.emitter, "x1", stride);
+            }
         }
         crate::codegen_support::platform::Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "rdi", 0);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", if hash { value_tag } else { stride });
+            if let Some(tag) = value_tag {
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "rsi", tag);
+            } else {
+                abi::emit_load_int_immediate(ctx.emitter, "rsi", stride);
+            }
         }
     }
     abi::emit_call_label(ctx.emitter, if hash { "__rt_hash_new" } else { "__rt_array_new" });

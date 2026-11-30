@@ -149,9 +149,9 @@ pub fn emit_array_ptr_key(emitter: &mut Emitter) {
     emitter.instruction("b.lt __rt_aptr_key_null");                             // invalid cursors have no key
     emitter.instruction("cmp x1, x11");                                         // is the cursor past the last ordinal?
     emitter.instruction("b.ge __rt_aptr_key_null");                             // invalid cursors have no key
-    emitter.instruction("cmp x12, #3");                                         // is the container an associative hash?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x12", elephc_memoir::layout::HASH_KIND);                                         // is the container an associative hash?
     emitter.instruction("b.eq __rt_aptr_key_hash");                             // hashes read the key out of the ordinal's entry
-    emitter.instruction("mov x0, #0");                                          // dense indexed keys are the ordinal: tag 0 (integer)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // dense indexed keys are the ordinal: tag 0 (integer)
     emitter.instruction("mov x2, #0");                                          // value_hi unused for integers
     emitter.instruction("b __rt_mixed_from_value");                             // box the integer key and return it to the caller
     emitter.label("__rt_aptr_key_hash");
@@ -159,17 +159,17 @@ pub fn emit_array_ptr_key(emitter: &mut Emitter) {
     hash_layout::emit_entry_key(emitter, "x10", "x13", "x9");
     emitter.instruction("cmn x9, #1");                                          // is the entry keyed by an integer?
     emitter.instruction("b.eq __rt_aptr_key_int");                              // integer keys box with tag 0
-    emitter.instruction("mov x0, #1");                                          // value_tag = 1 (string)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // value_tag = 1 (string)
     emitter.instruction("mov x1, x13");                                         // value_lo = key string pointer
     emitter.instruction("mov x2, x9");                                          // value_hi = key string length
     emitter.instruction("b __rt_mixed_from_value");                             // box (and persist) the string key and return it
     emitter.label("__rt_aptr_key_int");
-    emitter.instruction("mov x0, #0");                                          // value_tag = 0 (integer)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // value_tag = 0 (integer)
     emitter.instruction("mov x1, x13");                                         // value_lo = integer key
     emitter.instruction("mov x2, #0");                                          // value_hi unused for integers
     emitter.instruction("b __rt_mixed_from_value");                             // box the integer key and return it to the caller
     emitter.label("__rt_aptr_key_null");
-    emitter.instruction("mov x0, #8");                                          // value_tag = 8 (null)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // value_tag = 8 (null)
     emitter.instruction("mov x1, #0");                                          // canonical null has no low payload word
     emitter.instruction("mov x2, #0");                                          // value_hi unused
     emitter.instruction("b __rt_mixed_from_value");                             // box canonical null and return it to the caller
@@ -188,11 +188,11 @@ fn emit_array_ptr_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rsi, r11");                                        // is the cursor past the last ordinal?
     emitter.instruction("jge __rt_aptr_key_null");                              // invalid cursors have no key
     elephc_memoir::heap_kind::emit_load_kind_byte(emitter, "eax", "rdi");
-    emitter.instruction("cmp eax, 3");                                          // is the container an associative hash?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "eax", elephc_memoir::layout::HASH_KIND);                                          // is the container an associative hash?
     emitter.instruction("je __rt_aptr_key_hash");                               // hashes read the key out of the ordinal's entry
     emitter.instruction("mov rdi, rsi");                                        // dense indexed keys are the ordinal itself
     emitter.instruction("xor esi, esi");                                        // value_hi unused for integers
-    emitter.instruction("mov rax, 0");                                          // value_tag = 0 (integer)
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // value_tag = 0 (integer)
     emitter.instruction("jmp __rt_mixed_from_value");                           // box the integer key and return it to the caller
     emitter.label("__rt_aptr_key_hash");
     emit_hash_ordinal_x86_64(emitter, "__rt_aptr_key", "__rt_aptr_key_null");
@@ -201,17 +201,17 @@ fn emit_array_ptr_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_aptr_key_int");                                // integer keys box with tag 0
     emitter.instruction("mov rdi, r9");                                         // value_lo = key string pointer
     emitter.instruction("mov rsi, r8");                                         // value_hi = key string length
-    emitter.instruction("mov rax, 1");                                          // value_tag = 1 (string)
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // value_tag = 1 (string)
     emitter.instruction("jmp __rt_mixed_from_value");                           // box (and persist) the string key and return it
     emitter.label("__rt_aptr_key_int");
     emitter.instruction("mov rdi, r9");                                         // value_lo = integer key
     emitter.instruction("xor esi, esi");                                        // value_hi unused for integers
-    emitter.instruction("mov rax, 0");                                          // value_tag = 0 (integer)
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // value_tag = 0 (integer)
     emitter.instruction("jmp __rt_mixed_from_value");                           // box the integer key and return it to the caller
     emitter.label("__rt_aptr_key_null");
     emitter.instruction("xor edi, edi");                                        // canonical null has no low payload word
     emitter.instruction("xor esi, esi");                                        // value_hi unused
-    emitter.instruction("mov rax, 8");                                          // value_tag = 8 (null)
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // value_tag = 8 (null)
     emitter.instruction("jmp __rt_mixed_from_value");                           // box canonical null and return it to the caller
 }
 
@@ -237,7 +237,7 @@ pub fn emit_array_ptr_value(emitter: &mut Emitter) {
     emitter.instruction("b.lt __rt_aptr_val_false");                            // invalid cursors have no value
     emitter.instruction("cmp x1, x11");                                         // is the cursor past the last ordinal?
     emitter.instruction("b.ge __rt_aptr_val_false");                            // invalid cursors have no value
-    emitter.instruction("cmp x12, #3");                                         // is the container an associative hash?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x12", elephc_memoir::layout::HASH_KIND);                                         // is the container an associative hash?
     emitter.instruction("b.eq __rt_aptr_val_hash");                             // hashes box the entry payload directly
     emitter.instruction("mov x2, #-1");                                         // key_hi = -1 marks an integer indexed key
     emitter.instruction("mov x3, #0");                                          // never warn: the cursor was already bounds-checked
@@ -245,7 +245,7 @@ pub fn emit_array_ptr_value(emitter: &mut Emitter) {
     emitter.label("__rt_aptr_val_hash");
     emit_hash_ordinal_aarch64(emitter, "__rt_aptr_val", "__rt_aptr_val_false");
     hash_layout::emit_entry_value(emitter, "x10", "x14", "x9", "x13");
-    emitter.instruction("cmp x14, #7");                                         // is the payload already a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x14", elephc_memoir::ValueTag::MIXED);                                         // is the payload already a boxed Mixed cell?
     emitter.instruction("b.eq __rt_aptr_val_hash_boxed");                       // then it IS the value; boxing it again nests a Mixed in a Mixed
     emitter.instruction("mov x0, x14");                                         // value_tag = the entry's runtime tag
     emitter.instruction("mov x1, x9");                                          // value_lo = the entry's low payload word
@@ -256,7 +256,7 @@ pub fn emit_array_ptr_value(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x9");                                          // the entry payload IS the Mixed cell the caller wants
     emitter.instruction("b __rt_incref");                                       // retain it and return it; incref preserves x0
     emitter.label("__rt_aptr_val_false");
-    emitter.instruction("mov x0, #3");                                          // value_tag = 3 (bool)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // value_tag = 3 (bool)
     emitter.instruction("mov x1, #0");                                          // value_lo = 0 (false)
     emitter.instruction("mov x2, #0");                                          // value_hi unused
     emitter.instruction("b __rt_mixed_from_value");                             // box PHP false and return it to the caller
@@ -275,7 +275,7 @@ fn emit_array_ptr_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rsi, r11");                                        // is the cursor past the last ordinal?
     emitter.instruction("jge __rt_aptr_val_false");                             // invalid cursors have no value
     elephc_memoir::heap_kind::emit_load_kind_byte(emitter, "eax", "rdi");
-    emitter.instruction("cmp eax, 3");                                          // is the container an associative hash?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "eax", elephc_memoir::layout::HASH_KIND);                                          // is the container an associative hash?
     emitter.instruction("je __rt_aptr_val_hash");                               // hashes box the entry payload directly
     emitter.instruction("mov rdx, -1");                                         // key_hi = -1 marks an integer indexed key
     emitter.instruction("xor ecx, ecx");                                        // never warn: the cursor was already bounds-checked
@@ -283,7 +283,7 @@ fn emit_array_ptr_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_aptr_val_hash");
     emit_hash_ordinal_x86_64(emitter, "__rt_aptr_val", "__rt_aptr_val_false");
     hash_layout::emit_entry_value(emitter, "r10", "rax", "r8", "r9");
-    emitter.instruction("cmp rax, 7");                                          // is the payload already a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::MIXED);                                          // is the payload already a boxed Mixed cell?
     emitter.instruction("je __rt_aptr_val_hash_boxed");                         // then it IS the value; boxing it again nests a Mixed in a Mixed
     emitter.instruction("mov rdi, r8");                                         // value_lo = the entry's low payload word
     emitter.instruction("mov rsi, r9");                                         // value_hi = the entry's high payload word
@@ -295,6 +295,6 @@ fn emit_array_ptr_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_aptr_val_false");
     emitter.instruction("xor edi, edi");                                        // value_lo = 0 (false)
     emitter.instruction("xor esi, esi");                                        // value_hi unused
-    emitter.instruction("mov rax, 3");                                          // value_tag = 3 (bool)
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // value_tag = 3 (bool)
     emitter.instruction("jmp __rt_mixed_from_value");                           // box PHP false and return it to the caller
 }

@@ -232,8 +232,12 @@ macro_rules! impl_lifecycle_scalar_ops {
         crate::runtime_hooks::owner_frames::with_runtime_owners(&resource, || {
             if let Some(context) = unsafe { self.context.as_ref() } {
                 let subtype = match context.stream_resources().resource_type(value) {
-                    Some("stream-context") => Some(10),
-                    Some("stream filter") => Some(9),
+                    Some("stream-context") => {
+                        Some(elephc_memoir::ResourceKind::STREAM_CONTEXT.abi_i64())
+                    }
+                    Some("stream filter") => {
+                        Some(elephc_memoir::ResourceKind::STREAM_FILTER.abi_i64())
+                    }
                     Some("Unknown") => Some(-1),
                     _ => None,
                 };

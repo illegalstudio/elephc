@@ -508,11 +508,8 @@ fn store_element_value(ctx: &mut FunctionContext<'_>, elem_ty: &PhpType, address
 
 /// Materializes the EIR void/null sentinel for a `buffer_free()` result.
 fn emit_void_result(ctx: &mut FunctionContext<'_>) {
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        0x7fff_ffff_ffff_fffe,
-    );
+    let result = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
 }
 
 /// Verifies a value is a concrete integer.

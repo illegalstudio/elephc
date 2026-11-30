@@ -379,7 +379,7 @@ fn emit_constructor_aarch64(
     super::eval_callable_helpers::argument_owners::begin(emitter, 64, 48);
     emitter.instruction(&format!("cbz x0, {}", success_label));                 // a null object pointer means there is nothing to construct
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose receiver tag and object payload
-    emitter.instruction("cmp x0, #6");                                          // runtime tag 6 means the Mixed receiver is an object
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means the Mixed receiver is an object
     emitter.instruction(&format!("b.ne {}", success_label));                    // non-object values have no constructor to run
     emitter.instruction("str x1, [sp, #16]");                                   // save the unboxed object pointer for constructor calls
     emit_aarch64_builtin_throwable_constructor_dispatch(
@@ -441,7 +441,7 @@ fn emit_constructor_x86_64(
     emitter.instruction(&format!("jz {}", success_label));                      // a null object pointer means there is nothing to construct
     emitter.instruction("mov rax, rdi");                                        // move the receiver into the mixed-unbox input register
     emitter.instruction("call __rt_mixed_unbox");                               // expose receiver tag and object payload
-    emitter.instruction("cmp rax, 6");                                          // runtime tag 6 means the Mixed receiver is an object
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means the Mixed receiver is an object
     emitter.instruction(&format!("jne {}", success_label));                     // non-object values have no constructor to run
     emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // save the unboxed object pointer for constructor calls
     emit_x86_64_builtin_throwable_constructor_dispatch(
@@ -693,14 +693,14 @@ fn emit_aarch64_builtin_throwable_previous_arg(
     emit_aarch64_load_eval_arg(module, emitter, 2, fail_label);
     emitter.instruction("ldr x0, [x29, #-16]");                                 // reload the boxed previous argument for inspection
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the nullable previous payload
-    emitter.instruction("cmp x0, #8");                                          // runtime tag 8 means the previous argument is null
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 means the previous argument is null
     emitter.instruction(&format!("b.eq {}", success_label));                    // keep the default raw null previous pointer
-    emitter.instruction("cmp x0, #6");                                          // runtime tag 6 means the previous argument is an object
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means the previous argument is an object
     emitter.instruction(&format!("b.ne {}", fail_label));                       // reject malformed non-object previous arguments
     emitter.instruction("ldr x9, [sp, #16]");                                   // inspect the actual receiver allocated by AOT or the by-name eval bridge
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x10", "x9");
-    emitter.instruction("and x10, x10, #0xff");                                 // discard collector and ownership flags
-    emitter.instruction("cmp x10, #6");                                         // only compact Throwable payloads own a raw previous pointer
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "x10", "x10");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x10", elephc_memoir::layout::THROWABLE_KIND);                                         // only compact Throwable payloads own a raw previous pointer
     emitter.instruction("ldr x0, [x29, #-16]");                                 // ordinary objects retain the nullable property's Mixed argument cell
     emitter.instruction("csel x0, x1, x0, eq");                                 // compact objects instead retain the unboxed previous object
     abi::emit_call_label(emitter, "__rt_incref");
@@ -722,14 +722,14 @@ fn emit_x86_64_builtin_throwable_previous_arg(
     emit_x86_64_load_eval_arg(module, emitter, 2, fail_label);
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed previous argument for inspection
     emitter.instruction("call __rt_mixed_unbox");                               // expose the nullable previous payload
-    emitter.instruction("cmp rax, 8");                                          // runtime tag 8 means the previous argument is null
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 means the previous argument is null
     emitter.instruction(&format!("je {}", success_label));                      // keep the default raw null previous pointer
-    emitter.instruction("cmp rax, 6");                                          // runtime tag 6 means the previous argument is an object
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means the previous argument is an object
     emitter.instruction(&format!("jne {}", fail_label));                        // reject malformed non-object previous arguments
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // inspect the receiver allocated by AOT or the by-name eval bridge
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "r10", "r11");
-    emitter.instruction("and r10, 0xff");                                       // discard the heap marker and collector flags
-    emitter.instruction("cmp r10, 6");                                          // compact Throwable payloads own raw previous pointers
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "r10", "r10");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "r10", elephc_memoir::layout::THROWABLE_KIND);                                          // compact Throwable payloads own raw previous pointers
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // ordinary objects retain the nullable property's Mixed argument cell
     emitter.instruction("cmove rax, rdi");                                      // compact objects instead retain the unboxed previous object
     abi::emit_call_label(emitter, "__rt_incref");
@@ -748,7 +748,7 @@ fn emit_aarch64_validate_builtin_throwable_arg_count(
     let array_len_symbol = module.target.extern_symbol("__elephc_eval_value_array_len");
     abi::emit_call_label(emitter, &array_len_symbol);
     emitter.instruction("str x0, [sp, #40]");                                   // preserve argc outside the eval argument scratch slot
-    emitter.instruction("cmp x0, #3");                                          // compact Throwable initialization supports message/code/previous
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::THROWABLE_KIND);                                          // compact Throwable initialization supports message/code/previous
     emitter.instruction(&format!("b.gt {}", fail_label));                       // reject excess builtin Throwable arguments from eval
 }
 
@@ -762,7 +762,7 @@ fn emit_x86_64_validate_builtin_throwable_arg_count(
     let array_len_symbol = module.target.extern_symbol("__elephc_eval_value_array_len");
     abi::emit_call_label(emitter, &array_len_symbol);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save constructor argc for message/code initialization
-    emitter.instruction("cmp rax, 3");                                          // compact Throwable initialization supports message/code/previous
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::THROWABLE_KIND);                                          // compact Throwable initialization supports message/code/previous
     emitter.instruction(&format!("jg {}", fail_label));                         // reject excess builtin Throwable arguments from eval
 }
 
@@ -1425,16 +1425,28 @@ fn emit_aarch64_cast_eval_arg(
         PhpType::Object(_) => {
             emitter.instruction("ldr x0, [x29, #-16]");                         // reload the boxed eval argument for object unboxing
             emitter.instruction("bl __rt_mixed_unbox");                         // expose the eval object payload for the constructor ABI
-            emitter.instruction("cmp x0, #6");                                  // runtime tag 6 means the eval argument is an object
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                  // runtime tag 6 means the eval argument is an object
             emitter.instruction(&format!("b.ne {}", fail_label));               // reject malformed non-object constructor arguments
             emitter.instruction("mov x0, x1");                                  // move the unboxed object payload into the result register
             emit_acquire_staged_constructor_arg(emitter, param_ty, owner);
         }
         PhpType::Array(_) => {
-            emit_aarch64_cast_eval_array_arg(emitter, param_ty, 4, fail_label, owner);
+            emit_aarch64_cast_eval_array_arg(
+                emitter,
+                param_ty,
+                elephc_memoir::ValueTag::INDEXED_ARRAY,
+                fail_label,
+                owner,
+            );
         }
         PhpType::AssocArray { .. } => {
-            emit_aarch64_cast_eval_array_arg(emitter, param_ty, 5, fail_label, owner);
+            emit_aarch64_cast_eval_array_arg(
+                emitter,
+                param_ty,
+                elephc_memoir::ValueTag::ASSOC_ARRAY,
+                fail_label,
+                owner,
+            );
         }
         PhpType::Iterable => {
             emit_aarch64_cast_eval_iterable_arg(
@@ -1452,7 +1464,7 @@ fn emit_aarch64_cast_eval_tagged_scalar_arg(emitter: &mut Emitter, label_prefix:
     emitter.instruction("ldr x0, [x29, #-16]");                                 // reload the boxed eval argument for nullable-int inspection
     emitter.instruction("str x0, [sp, #-16]!");                                 // preserve the boxed eval argument across tag inspection
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the concrete eval argument tag and payload words
-    emitter.instruction("cmp x0, #8");                                          // runtime tag 8 means the nullable-int argument is null
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 means the nullable-int argument is null
     emitter.instruction(&format!("b.eq {}", null_label));                       // materialize a tagged null for null eval arguments
     emitter.instruction("ldr x0, [sp]");                                        // reload the boxed eval argument for integer coercion
     emitter.instruction("bl __rt_mixed_cast_int");                              // coerce the non-null eval argument to a PHP int payload
@@ -1468,7 +1480,7 @@ fn emit_aarch64_cast_eval_tagged_scalar_arg(emitter: &mut Emitter, label_prefix:
 fn emit_aarch64_cast_eval_array_arg(
     emitter: &mut Emitter,
     param_ty: &PhpType,
-    expected_tag: i64,
+    expected_tag: elephc_memoir::ValueTag,
     fail_label: &str,
     owner: ConstructorArgOwner,
 ) {
@@ -1478,8 +1490,7 @@ fn emit_aarch64_cast_eval_array_arg(
         return;
     }
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the eval array payload for the constructor ABI
-    abi::emit_load_int_immediate(emitter, "x9", expected_tag);
-    emitter.instruction("cmp x0, x9");                                          // compare the eval payload tag with the expected array ABI
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", expected_tag);         // compare the eval payload tag with the expected array ABI
     emitter.instruction(&format!("b.ne {}", fail_label));                       // reject array payloads with an incompatible ABI shape
     emitter.instruction("mov x0, x1");                                          // move the unboxed array payload into the result register
     emit_acquire_staged_constructor_arg(emitter, param_ty, owner);
@@ -1500,11 +1511,11 @@ fn emit_aarch64_cast_eval_iterable_arg(
     let done = format!("{}_iterable_done", label_prefix);
     emitter.instruction("ldr x0, [x29, #-16]");                                 // reload the boxed eval argument for iterable unboxing
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the concrete iterable payload tag and pointer
-    emitter.instruction("cmp x0, #4");                                          // runtime tag 4 means indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means indexed array
     emitter.instruction(&format!("b.eq {}", payload_ok));                       // indexed arrays satisfy iterable parameters
-    emitter.instruction("cmp x0, #5");                                          // runtime tag 5 means associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // runtime tag 5 means associative array
     emitter.instruction(&format!("b.eq {}", payload_ok));                       // associative arrays satisfy iterable parameters
-    emitter.instruction("cmp x0, #6");                                          // runtime tag 6 means object
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means object
     emitter.instruction(&format!("b.eq {}", object_case));                      // object values need Traversable interface validation
     emitter.instruction(&format!("b {}", fail_label));                          // reject scalar values for iterable parameters
     emitter.label(&payload_ok);
@@ -1595,16 +1606,28 @@ fn emit_x86_64_cast_eval_arg(
         PhpType::Object(_) => {
             emitter.instruction("mov rax, QWORD PTR [rbp - 40]");               // reload the boxed eval argument for object unboxing
             emitter.instruction("call __rt_mixed_unbox");                       // expose the eval object payload for the constructor ABI
-            emitter.instruction("cmp rax, 6");                                  // runtime tag 6 means the eval argument is an object
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                  // runtime tag 6 means the eval argument is an object
             emitter.instruction(&format!("jne {}", fail_label));                // reject malformed non-object constructor arguments
             emitter.instruction("mov rax, rdi");                                // move the unboxed object payload into the result register
             emit_acquire_staged_constructor_arg(emitter, param_ty, owner);
         }
         PhpType::Array(_) => {
-            emit_x86_64_cast_eval_array_arg(emitter, param_ty, 4, fail_label, owner);
+            emit_x86_64_cast_eval_array_arg(
+                emitter,
+                param_ty,
+                elephc_memoir::ValueTag::INDEXED_ARRAY,
+                fail_label,
+                owner,
+            );
         }
         PhpType::AssocArray { .. } => {
-            emit_x86_64_cast_eval_array_arg(emitter, param_ty, 5, fail_label, owner);
+            emit_x86_64_cast_eval_array_arg(
+                emitter,
+                param_ty,
+                elephc_memoir::ValueTag::ASSOC_ARRAY,
+                fail_label,
+                owner,
+            );
         }
         PhpType::Iterable => {
             emit_x86_64_cast_eval_iterable_arg(
@@ -1621,7 +1644,7 @@ fn emit_x86_64_cast_eval_tagged_scalar_arg(emitter: &mut Emitter, label_prefix: 
     let done_label = format!("{}_tagged_scalar_done", label_prefix);
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed eval argument for nullable-int inspection
     emitter.instruction("call __rt_mixed_unbox");                               // expose the concrete eval argument tag and payload words
-    emitter.instruction("cmp rax, 8");                                          // runtime tag 8 means the nullable-int argument is null
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 means the nullable-int argument is null
     emitter.instruction(&format!("je {}", null_label));                         // materialize a tagged null for null eval arguments
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed eval argument for integer coercion
     emitter.instruction("call __rt_mixed_cast_int");                            // coerce the non-null eval argument to a PHP int payload
@@ -1636,7 +1659,7 @@ fn emit_x86_64_cast_eval_tagged_scalar_arg(emitter: &mut Emitter, label_prefix: 
 fn emit_x86_64_cast_eval_array_arg(
     emitter: &mut Emitter,
     param_ty: &PhpType,
-    expected_tag: i64,
+    expected_tag: elephc_memoir::ValueTag,
     fail_label: &str,
     owner: ConstructorArgOwner,
 ) {
@@ -1646,8 +1669,7 @@ fn emit_x86_64_cast_eval_array_arg(
         return;
     }
     emitter.instruction("call __rt_mixed_unbox");                               // expose the eval array payload for the constructor ABI
-    abi::emit_load_int_immediate(emitter, "r10", expected_tag);
-    emitter.instruction("cmp rax, r10");                                        // compare the eval payload tag with the expected array ABI
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", expected_tag);        // compare the eval payload tag with the expected array ABI
     emitter.instruction(&format!("jne {}", fail_label));                        // reject array payloads with an incompatible ABI shape
     emitter.instruction("mov rax, rdi");                                        // move the unboxed array payload into the result register
     emit_acquire_staged_constructor_arg(emitter, param_ty, owner);
@@ -1668,11 +1690,11 @@ fn emit_x86_64_cast_eval_iterable_arg(
     let done = format!("{}_iterable_done", label_prefix);
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed eval argument for iterable unboxing
     emitter.instruction("call __rt_mixed_unbox");                               // expose the concrete iterable payload tag and pointer
-    emitter.instruction("cmp rax, 4");                                          // runtime tag 4 means indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means indexed array
     emitter.instruction(&format!("je {}", payload_ok));                         // indexed arrays satisfy iterable parameters
-    emitter.instruction("cmp rax, 5");                                          // runtime tag 5 means associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // runtime tag 5 means associative array
     emitter.instruction(&format!("je {}", payload_ok));                         // associative arrays satisfy iterable parameters
-    emitter.instruction("cmp rax, 6");                                          // runtime tag 6 means object
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means object
     emitter.instruction(&format!("je {}", object_case));                        // object values need Traversable interface validation
     emitter.instruction(&format!("jmp {}", fail_label));                        // reject scalar values for iterable parameters
     emitter.label(&payload_ok);

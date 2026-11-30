@@ -55,21 +55,21 @@ pub fn emit_mixed_cast_string(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #16");                                    // establish the helper stack frame
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0=tag, x1=value_lo, x2=value_hi for the boxed payload
-    emitter.instruction("cmp x0, #0");                                          // does the mixed payload hold an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT); // does the mixed payload hold an int?
     emitter.instruction("b.eq __rt_mixed_cast_string_from_int");                // ints cast through itoa
-    emitter.instruction("cmp x0, #1");                                          // does the mixed payload already hold a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // does the mixed payload already hold a string?
     emitter.instruction("b.eq __rt_mixed_cast_string_from_string");             // strings need detaching from the source mixed owner
-    emitter.instruction("cmp x0, #2");                                          // does the mixed payload hold a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // does the mixed payload hold a float?
     emitter.instruction("b.eq __rt_mixed_cast_string_from_float");              // floats cast through ftoa
-    emitter.instruction("cmp x0, #3");                                          // does the mixed payload hold a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // does the mixed payload hold a bool?
     emitter.instruction("b.eq __rt_mixed_cast_string_from_bool");               // bools cast to "1" or ""
-    emitter.instruction("cmp x0, #4");                                          // does the mixed payload hold an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // does the mixed payload hold an indexed array?
     emitter.instruction("b.eq __rt_mixed_cast_string_from_array");              // arrays warn and cast to the literal "Array"
-    emitter.instruction("cmp x0, #5");                                          // does the mixed payload hold an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // does the mixed payload hold an associative array?
     emitter.instruction("b.eq __rt_mixed_cast_string_from_array");              // hashes share PHP's array stringification behavior
-    emitter.instruction("cmp x0, #9");                                          // does the mixed payload hold a resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // does the mixed payload hold a resource?
     emitter.instruction("b.eq __rt_mixed_cast_string_from_resource");           // resources render as PHP's "Resource id #N"
-    emitter.instruction("cmp x0, #6");                                          // does the mixed payload hold an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // does the mixed payload hold an object?
     emitter.instruction("b.eq __rt_mixed_cast_string_from_object");             // objects render through their own __toString
     emitter.instruction("mov x1, xzr");                                         // unsupported and null payloads produce an empty string pointer
     emitter.instruction("mov x2, xzr");                                         // unsupported and null payloads produce an empty string length
@@ -168,21 +168,21 @@ fn emit_mixed_cast_string_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer while mixed string casting uses nested helpers
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the helper
     emitter.instruction("call __rt_mixed_unbox");                               // rax=tag, rdi=value_lo, rdx=value_hi for the boxed payload
-    emitter.instruction("cmp rax, 0");                                          // does the mixed payload hold an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT); // does the mixed payload hold an int?
     emitter.instruction("je __rt_mixed_cast_string_from_int");                  // ints cast through itoa
-    emitter.instruction("cmp rax, 1");                                          // does the mixed payload already hold a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // does the mixed payload already hold a string?
     emitter.instruction("je __rt_mixed_cast_string_from_string");               // strings need detaching from the source mixed owner
-    emitter.instruction("cmp rax, 2");                                          // does the mixed payload hold a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // does the mixed payload hold a float?
     emitter.instruction("je __rt_mixed_cast_string_from_float");                // floats cast through ftoa
-    emitter.instruction("cmp rax, 3");                                          // does the mixed payload hold a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // does the mixed payload hold a bool?
     emitter.instruction("je __rt_mixed_cast_string_from_bool");                 // bools cast to \"1\" or \"\"
-    emitter.instruction("cmp rax, 4");                                          // does the mixed payload hold an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // does the mixed payload hold an indexed array?
     emitter.instruction("je __rt_mixed_cast_string_from_array");                // arrays warn and cast to the literal \"Array\"
-    emitter.instruction("cmp rax, 5");                                          // does the mixed payload hold an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // does the mixed payload hold an associative array?
     emitter.instruction("je __rt_mixed_cast_string_from_array");                // hashes share PHP's array stringification behavior
-    emitter.instruction("cmp rax, 9");                                          // does the mixed payload hold a resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::RESOURCE);                                          // does the mixed payload hold a resource?
     emitter.instruction("je __rt_mixed_cast_string_from_resource");             // resources render as PHP's \"Resource id #N\"
-    emitter.instruction("cmp rax, 6");                                          // does the mixed payload hold an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // does the mixed payload hold an object?
     emitter.instruction("je __rt_mixed_cast_string_from_object");               // objects render through their own __toString
     emitter.instruction("xor rax, rax");                                        // unsupported and null payloads produce an empty string pointer
     emitter.instruction("xor rdx, rdx");                                        // unsupported and null payloads produce an empty string length

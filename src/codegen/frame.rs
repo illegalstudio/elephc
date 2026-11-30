@@ -612,12 +612,12 @@ fn normalize_nullable_pointer_param(ctx: &mut FunctionContext<'_>, offset: usize
     abi::emit_load(ctx.emitter, &PhpType::Int, offset);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "x9", crate::codegen::sentinels::NULL_SENTINEL);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "x9");
             ctx.emitter.instruction("cmp x0, x9");                              // did the caller bind PHP null to this pointer parameter?
             ctx.emitter.instruction("csel x0, xzr, x0, eq");                    // turn the null sentinel into the null pointer word
         }
         Arch::X86_64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "r11", crate::codegen::sentinels::NULL_SENTINEL);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "r11");
             ctx.emitter.instruction("cmp rax, r11");                            // did the caller bind PHP null to this pointer parameter?
             abi::emit_load_int_immediate(ctx.emitter, "r11", 0);
             ctx.emitter.instruction("cmove rax, r11");                          // turn the null sentinel into the null pointer word
@@ -639,7 +639,7 @@ fn normalize_nullable_pointer_ref_param(ctx: &mut FunctionContext<'_>, offset: u
         Arch::AArch64 => {
             abi::load_at_offset(ctx.emitter, "x10", offset);
             abi::emit_load_from_address(ctx.emitter, "x0", "x10", 0);
-            abi::emit_load_int_immediate(ctx.emitter, "x9", crate::codegen::sentinels::NULL_SENTINEL);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "x9");
             ctx.emitter.instruction("cmp x0, x9");                              // does the caller's variable hold PHP null?
             ctx.emitter.instruction("csel x0, xzr, x0, eq");                    // turn the null sentinel into the null pointer word
             abi::emit_store_to_address(ctx.emitter, "x0", "x10", 0);
@@ -647,7 +647,7 @@ fn normalize_nullable_pointer_ref_param(ctx: &mut FunctionContext<'_>, offset: u
         Arch::X86_64 => {
             abi::load_at_offset(ctx.emitter, "r10", offset);
             abi::emit_load_from_address(ctx.emitter, "rax", "r10", 0);
-            abi::emit_load_int_immediate(ctx.emitter, "r11", crate::codegen::sentinels::NULL_SENTINEL);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "r11");
             ctx.emitter.instruction("cmp rax, r11");                            // does the caller's variable hold PHP null?
             abi::emit_load_int_immediate(ctx.emitter, "r11", 0);
             ctx.emitter.instruction("cmove rax, r11");                          // turn the null sentinel into the null pointer word
@@ -1431,11 +1431,13 @@ fn initialize_nullable_scalar_locals(ctx: &mut FunctionContext<'_>) {
     for slot in slots {
         let offset = ctx.local_offset(slot).expect("declared nullable frame slot");
         let scratch = abi::secondary_scratch_reg(ctx.emitter);
-        abi::emit_load_int_immediate(ctx.emitter, scratch,
-            crate::codegen_support::sentinels::NULL_SENTINEL);
+        elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, scratch);
         abi::store_at_offset(ctx.emitter, scratch, offset);
-        abi::emit_load_int_immediate(ctx.emitter, scratch,
-            crate::codegen_support::sentinels::TAGGED_SCALAR_TAG_NULL);
+        elephc_memoir::emit_load_value_tag(
+            ctx.emitter,
+            scratch,
+            crate::codegen_support::sentinels::TAGGED_SCALAR_TAG_NULL,
+        );
         abi::store_at_offset(ctx.emitter, scratch, offset - 8);
     }
 }
@@ -2485,7 +2487,11 @@ fn emit_probe_init(ctx: &mut FunctionContext<'_>) {
     // allocation deltas to the stack it samples — the same shape as Go's heap
     // profile. A pointer rather than the symbol, so `_gc_allocs` stays a name only
     // the emitted assembly resolves.
-    abi::emit_symbol_address(ctx.emitter, scratch, "_gc_allocs");
+    elephc_memoir::memory::emit_metric_address(
+        ctx.emitter,
+        scratch,
+        elephc_memoir::memory::HeapMetric::Allocations,
+    );
     abi::emit_store_reg_to_symbol(
         ctx.emitter,
         scratch,
@@ -2550,7 +2556,11 @@ fn emit_instr_init(ctx: &mut FunctionContext<'_>) {
     // the timeline carries the heap's size when it ended. An address rather
     // than the symbol, the same way the sampler gets `_gc_allocs`.
     let live_scratch = abi::int_arg_reg_name(target, 0);
-    abi::emit_symbol_address(ctx.emitter, live_scratch, "_gc_live");
+    elephc_memoir::memory::emit_metric_address(
+        ctx.emitter,
+        live_scratch,
+        elephc_memoir::memory::HeapMetric::LiveBytes,
+    );
     abi::emit_store_reg_to_symbol(
         ctx.emitter,
         live_scratch,
@@ -2834,9 +2844,17 @@ pub(super) fn emit_instr_hook_args(ctx: &mut FunctionContext<'_>, id: usize) {
     let id_arg = abi::int_arg_reg_name(target, 0);
     abi::emit_load_int_immediate(ctx.emitter, id_arg, id as i64);
     let allocs_arg = abi::int_arg_reg_name(target, 1);
-    abi::emit_load_symbol_to_reg(ctx.emitter, allocs_arg, "_gc_allocs", 0);
+    elephc_memoir::memory::emit_load_metric(
+        ctx.emitter,
+        allocs_arg,
+        elephc_memoir::memory::HeapMetric::Allocations,
+    );
     let frees_arg = abi::int_arg_reg_name(target, 2);
-    abi::emit_load_symbol_to_reg(ctx.emitter, frees_arg, "_gc_frees", 0);
+    elephc_memoir::memory::emit_load_metric(
+        ctx.emitter,
+        frees_arg,
+        elephc_memoir::memory::HeapMetric::Frees,
+    );
     // Last, because the symbol loads above borrow a scratch register and this
     // one must survive to the call.
     let frame_arg = abi::int_arg_reg_name(target, 3);
@@ -2941,12 +2959,20 @@ fn emit_gc_stats(ctx: &mut FunctionContext<'_>) {
     let (allocs_label, allocs_len) = ctx.data.add_string(b"GC: allocs=");
     emit_write_literal_stderr(ctx.emitter, &allocs_label, allocs_len);
     let int_result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_symbol_to_reg(ctx.emitter, int_result_reg, "_gc_allocs", 0);
+    elephc_memoir::memory::emit_load_metric(
+        ctx.emitter,
+        int_result_reg,
+        elephc_memoir::memory::HeapMetric::Allocations,
+    );
     abi::emit_call_label(ctx.emitter, "__rt_itoa");
     emit_write_current_string_stderr(ctx.emitter);
     let (frees_label, frees_len) = ctx.data.add_string(b" frees=");
     emit_write_literal_stderr(ctx.emitter, &frees_label, frees_len);
-    abi::emit_load_symbol_to_reg(ctx.emitter, int_result_reg, "_gc_frees", 0);
+    elephc_memoir::memory::emit_load_metric(
+        ctx.emitter,
+        int_result_reg,
+        elephc_memoir::memory::HeapMetric::Frees,
+    );
     abi::emit_call_label(ctx.emitter, "__rt_itoa");
     emit_write_current_string_stderr(ctx.emitter);
     let (newline_label, _) = ctx.data.add_string(b"\n");

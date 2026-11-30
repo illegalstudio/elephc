@@ -28,27 +28,34 @@ pub(crate) use elephc_memoir::callables::storage::{
     emit_copy_descriptor_header_to_runtime,
 };
 
-pub(crate) const CALLABLE_DESC_KIND_CLOSURE: u64 = CallableDescriptorShape::Closure as u64;
+pub(crate) const CALLABLE_DESC_KIND_CLOSURE: u64 =
+    elephc_memoir::callables::layout::DescriptorKind::CLOSURE.abi_u64();
 pub(crate) const CALLABLE_DESC_KIND_FIRST_CLASS: u64 =
-    CallableDescriptorShape::FirstClass as u64;
+    elephc_memoir::callables::layout::DescriptorKind::FIRST_CLASS.abi_u64();
 pub(crate) const CALLABLE_DESC_KIND_CALLBACK_ADAPTER: u64 =
-    CallableDescriptorShape::CallbackAdapter as u64;
+    elephc_memoir::callables::layout::DescriptorKind::CALLBACK_ADAPTER.abi_u64();
 pub(crate) const CALLABLE_DESC_KIND_OBJECT_INVOKE: u64 =
-    CallableDescriptorShape::ObjectInvoke as u64;
-pub(crate) const CALLABLE_DESC_KIND_FUNCTION: u64 = CallableDescriptorShape::Function as u64;
-pub(crate) const CALLABLE_DESC_KIND_BUILTIN: u64 = CallableDescriptorShape::Builtin as u64;
-pub(crate) const CALLABLE_DESC_KIND_EXTERN: u64 = CallableDescriptorShape::Extern as u64;
+    elephc_memoir::callables::layout::DescriptorKind::OBJECT_INVOKE.abi_u64();
+pub(crate) const CALLABLE_DESC_KIND_FUNCTION: u64 =
+    elephc_memoir::callables::layout::DescriptorKind::FUNCTION.abi_u64();
+pub(crate) const CALLABLE_DESC_KIND_BUILTIN: u64 =
+    elephc_memoir::callables::layout::DescriptorKind::BUILTIN.abi_u64();
+pub(crate) const CALLABLE_DESC_KIND_EXTERN: u64 =
+    elephc_memoir::callables::layout::DescriptorKind::EXTERN.abi_u64();
 pub(crate) const CALLABLE_DESC_KIND_STATIC_METHOD: u64 =
-    CallableDescriptorShape::StaticMethod as u64;
+    elephc_memoir::callables::layout::DescriptorKind::STATIC_METHOD.abi_u64();
 pub(crate) const CALLABLE_DESC_KIND_INSTANCE_METHOD: u64 =
-    CallableDescriptorShape::InstanceMethod as u64;
+    elephc_memoir::callables::layout::DescriptorKind::INSTANCE_METHOD.abi_u64();
 
 /// Mask selecting the descriptor kind from its kind word.
-pub(crate) const CALLABLE_DESC_KIND_MASK: u64 = 0xff;
+pub(crate) const CALLABLE_DESC_KIND_MASK: u64 =
+    elephc_memoir::callables::layout::DESCRIPTOR_KIND_MASK;
 /// Kind-word flag: this implicit callable stands for a PHP string (`'strlen'`, `'Cls::m'`).
-pub(crate) const CALLABLE_DESC_ORIGIN_STRING: u64 = 1 << 8;
+pub(crate) const CALLABLE_DESC_ORIGIN_STRING: u64 =
+    elephc_memoir::callables::layout::DESCRIPTOR_ORIGIN_STRING;
 /// Kind-word flag: this implicit callable stands for a PHP array (`[$obj, 'm']`, `['Cls', 'm']`).
-pub(crate) const CALLABLE_DESC_ORIGIN_ARRAY: u64 = 1 << 9;
+pub(crate) const CALLABLE_DESC_ORIGIN_ARRAY: u64 =
+    elephc_memoir::callables::layout::DESCRIPTOR_ORIGIN_ARRAY;
 
 pub(crate) use elephc_memoir::callables::layout::{
     ENTRY_OFFSET as CALLABLE_DESC_ENTRY_OFFSET,
@@ -57,21 +64,12 @@ pub(crate) use elephc_memoir::callables::layout::{
     NAME_OFFSET as CALLABLE_DESC_NAME_OFFSET,
 };
 use elephc_memoir::callables::layout::{
-    BindingTag, DescriptorBinding, DescriptorEnvironment, DescriptorHeader, DescriptorSignature,
-    BINDING_WORDS, NO_VARIADIC_PARAMETER, PARAM_NAME_WORDS, PARAM_TYPE_WORDS,
+    BindingTag, DefaultValueKind, DescriptorBinding, DescriptorEnvironment, DescriptorHeader,
+    DescriptorSignature, DescriptorTypeTag, BINDING_WORDS, NO_VARIADIC_PARAMETER,
+    PARAM_NAME_WORDS, PARAM_TYPE_WORDS,
 };
 
-const CALLABLE_DESC_DEFAULT_NONE: u64 = 0;
-const CALLABLE_DESC_DEFAULT_INT: u64 = 1;
-const CALLABLE_DESC_DEFAULT_STRING: u64 = 2;
-const CALLABLE_DESC_DEFAULT_FLOAT: u64 = 3;
-const CALLABLE_DESC_DEFAULT_BOOL: u64 = 4;
-const CALLABLE_DESC_DEFAULT_NULL: u64 = 5;
-const CALLABLE_DESC_DEFAULT_EMPTY_ARRAY: u64 = 6;
-const CALLABLE_DESC_DEFAULT_COMPLEX: u64 = 255;
-
 #[derive(Clone, Copy, Debug)]
-#[repr(u64)]
 #[allow(dead_code)]
 /// Runtime callable shapes encoded in descriptor metadata.
 ///
@@ -79,17 +77,37 @@ const CALLABLE_DESC_DEFAULT_COMPLEX: u64 = 255;
 /// callable storage already emits. Later values describe callable forms that
 /// can be selected by runtime dispatch or future descriptor materialization.
 pub(crate) enum CallableDescriptorShape {
-    Closure = 1,
-    FirstClass = 2,
-    CallbackAdapter = 3,
-    String = 4,
-    Array = 5,
-    ObjectInvoke = 6,
-    StaticMethod = 7,
-    InstanceMethod = 8,
-    Builtin = 9,
-    Extern = 10,
-    Function = 11,
+    Closure,
+    FirstClass,
+    CallbackAdapter,
+    String,
+    Array,
+    ObjectInvoke,
+    StaticMethod,
+    InstanceMethod,
+    Builtin,
+    Extern,
+    Function,
+}
+
+impl CallableDescriptorShape {
+    /// Maps compiler call semantics to Memoir's physical descriptor identity.
+    const fn descriptor_kind(self) -> elephc_memoir::callables::layout::DescriptorKind {
+        use elephc_memoir::callables::layout::DescriptorKind;
+        match self {
+            Self::Closure => DescriptorKind::CLOSURE,
+            Self::FirstClass => DescriptorKind::FIRST_CLASS,
+            Self::CallbackAdapter => DescriptorKind::CALLBACK_ADAPTER,
+            Self::String => DescriptorKind::STRING,
+            Self::Array => DescriptorKind::ARRAY,
+            Self::ObjectInvoke => DescriptorKind::OBJECT_INVOKE,
+            Self::StaticMethod => DescriptorKind::STATIC_METHOD,
+            Self::InstanceMethod => DescriptorKind::INSTANCE_METHOD,
+            Self::Builtin => DescriptorKind::BUILTIN,
+            Self::Extern => DescriptorKind::EXTERN,
+            Self::Function => DescriptorKind::FUNCTION,
+        }
+    }
 }
 
 /// Metadata describing how the descriptor should invoke or adapt the target.
@@ -449,7 +467,7 @@ fn signature_record(data: &mut DataSection, sig: &FunctionSig) -> String {
         required_count: DataWord::U64(required_count as u64),
         regular_count: DataWord::U64(regular_param_count as u64),
         variadic_index: DataWord::U64(variadic_index),
-        return_tag: DataWord::U64(type_tag(&sig.return_type)),
+        return_tag: DataWord::U64(type_tag(&sig.return_type).raw()),
         return_words: DataWord::U64(sig.return_type.codegen_repr().register_count() as u64),
         return_flags: DataWord::U64(flags),
         param_names,
@@ -487,7 +505,7 @@ fn invocation_record(
     let (method_word, method_len) = optional_string_word(data, invocation.method_name.as_deref());
     let (aux_word, aux_len) = optional_string_word(data, invocation.aux_name.as_deref());
     data.add_words(vec![
-        DataWord::U64(invocation.shape as u64),
+        DataWord::U64(invocation.shape.descriptor_kind().abi_u64()),
         receiver_word,
         DataWord::U64(receiver_len),
         method_word,
@@ -519,7 +537,7 @@ fn param_type_table(data: &mut DataSection, params: &[(String, PhpType)]) -> Opt
     let mut words = Vec::with_capacity(params.len() * PARAM_TYPE_WORDS);
     for (_, ty) in params {
         let repr = ty.codegen_repr();
-        words.push(DataWord::U64(type_tag(&repr)));
+        words.push(DataWord::U64(type_tag(&repr).raw()));
         words.push(DataWord::U64(repr.stack_size() as u64));
         words.push(DataWord::U64(repr.register_count() as u64));
     }
@@ -534,7 +552,7 @@ fn default_table(data: &mut DataSection, defaults: &[Option<Expr>]) -> Option<St
     let mut words = Vec::with_capacity(defaults.len() * 3);
     for default in defaults {
         let encoded = encode_default_value(data, default.as_ref());
-        words.push(DataWord::U64(encoded.kind));
+        words.push(DataWord::U64(encoded.kind.raw()));
         words.push(encoded.lo);
         words.push(DataWord::U64(encoded.hi));
     }
@@ -567,7 +585,7 @@ fn binding_table(
         let (name_word, name_len) = optional_string_word(data, Some(name));
         let tag = if ty.codegen_repr() == PhpType::TaggedScalar {
             BindingTag::TAGGED_SCALAR.raw()
-        } else { type_tag(&ty.codegen_repr()) };
+        } else { type_tag(&ty.codegen_repr()).raw() };
         let binding = DescriptorBinding {
             name: name_word,
             name_len: DataWord::U64(name_len),
@@ -597,7 +615,7 @@ fn optional_symbol(label: Option<String>) -> DataWord {
 
 /// Encoded default literal metadata used by callable signature records.
 struct EncodedDefault {
-    kind: u64,
+    kind: DefaultValueKind,
     lo: DataWord,
     hi: u64,
 }
@@ -605,29 +623,29 @@ struct EncodedDefault {
 /// Encodes PHP default expressions that can be represented in static metadata.
 fn encode_default_value(data: &mut DataSection, default: Option<&Expr>) -> EncodedDefault {
     let Some(default) = default else {
-        return encoded_default(CALLABLE_DESC_DEFAULT_NONE, DataWord::U64(0), 0);
+        return encoded_default(DefaultValueKind::NONE, DataWord::U64(0), 0);
     };
 
     match &default.kind {
         ExprKind::IntLiteral(value) => {
-            encoded_default(CALLABLE_DESC_DEFAULT_INT, DataWord::U64(*value as u64), 0)
+            encoded_default(DefaultValueKind::INT, DataWord::U64(*value as u64), 0)
         }
         ExprKind::FloatLiteral(value) => {
-            encoded_default(CALLABLE_DESC_DEFAULT_FLOAT, DataWord::U64(value.to_bits()), 0)
+            encoded_default(DefaultValueKind::FLOAT, DataWord::U64(value.to_bits()), 0)
         }
         ExprKind::StringLiteral(value) => {
             let (label, len) = data.add_string(value.as_bytes());
-            encoded_default(CALLABLE_DESC_DEFAULT_STRING, DataWord::Symbol(label), len as u64)
+            encoded_default(DefaultValueKind::STRING, DataWord::Symbol(label), len as u64)
         }
         ExprKind::BoolLiteral(value) => {
-            encoded_default(CALLABLE_DESC_DEFAULT_BOOL, DataWord::U64(u64::from(*value)), 0)
+            encoded_default(DefaultValueKind::BOOL, DataWord::U64(u64::from(*value)), 0)
         }
-        ExprKind::Null => encoded_default(CALLABLE_DESC_DEFAULT_NULL, DataWord::U64(0), 0),
+        ExprKind::Null => encoded_default(DefaultValueKind::NULL, DataWord::U64(0), 0),
         ExprKind::ArrayLiteral(items) if items.is_empty() => {
-            encoded_default(CALLABLE_DESC_DEFAULT_EMPTY_ARRAY, DataWord::U64(0), 0)
+            encoded_default(DefaultValueKind::EMPTY_ARRAY, DataWord::U64(0), 0)
         }
         ExprKind::Negate(inner) => encode_negated_default(data, inner),
-        _ => encoded_default(CALLABLE_DESC_DEFAULT_COMPLEX, DataWord::U64(0), 0),
+        _ => encoded_default(DefaultValueKind::COMPLEX, DataWord::U64(0), 0),
     }
 }
 
@@ -635,40 +653,42 @@ fn encode_default_value(data: &mut DataSection, default: Option<&Expr>) -> Encod
 fn encode_negated_default(data: &mut DataSection, expr: &Expr) -> EncodedDefault {
     match &expr.kind {
         ExprKind::IntLiteral(value) => {
-            encoded_default(CALLABLE_DESC_DEFAULT_INT, DataWord::U64((-*value) as u64), 0)
+            encoded_default(DefaultValueKind::INT, DataWord::U64((-*value) as u64), 0)
         }
         ExprKind::FloatLiteral(value) => {
-            encoded_default(CALLABLE_DESC_DEFAULT_FLOAT, DataWord::U64((-*value).to_bits()), 0)
+            encoded_default(DefaultValueKind::FLOAT, DataWord::U64((-*value).to_bits()), 0)
         }
         _ => encode_default_value(data, Some(expr)),
     }
 }
 
 /// Creates an encoded default record from its raw metadata fields.
-fn encoded_default(kind: u64, lo: DataWord, hi: u64) -> EncodedDefault {
+fn encoded_default(kind: DefaultValueKind, lo: DataWord, hi: u64) -> EncodedDefault {
     EncodedDefault { kind, lo, hi }
 }
 
 /// Returns the callable descriptor type tag for a PHP codegen type.
-fn type_tag(ty: &PhpType) -> u64 {
+fn type_tag(ty: &PhpType) -> DescriptorTypeTag {
     match ty.codegen_repr() {
-        PhpType::Int | PhpType::Narrow(_) => 0,
-        PhpType::Str => 1,
-        PhpType::Float => 2,
-        PhpType::Bool | PhpType::False => 3,
-        PhpType::Array(_) => 4,
-        PhpType::AssocArray { .. } => 5,
-        PhpType::Object(_) => 6,
-        PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) => 7,
-        PhpType::Void => 8,
-        PhpType::Resource(_) => 9,
-        PhpType::Callable => 10,
-        PhpType::Pointer(_) => 11,
-        PhpType::Iterable => 12,
-        PhpType::Buffer(_) => 13,
-        PhpType::Packed(_) => 14,
-        PhpType::Never => 15,
-        PhpType::TaggedScalar => 7,
+        PhpType::Int | PhpType::Narrow(_) => DescriptorTypeTag::INT,
+        PhpType::Str => DescriptorTypeTag::STRING,
+        PhpType::Float => DescriptorTypeTag::FLOAT,
+        PhpType::Bool | PhpType::False => DescriptorTypeTag::BOOL,
+        PhpType::Array(_) => DescriptorTypeTag::INDEXED_ARRAY,
+        PhpType::AssocArray { .. } => DescriptorTypeTag::ASSOC_ARRAY,
+        PhpType::Object(_) => DescriptorTypeTag::OBJECT,
+        PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) => {
+            DescriptorTypeTag::MIXED
+        }
+        PhpType::Void => DescriptorTypeTag::NULL,
+        PhpType::Resource(_) => DescriptorTypeTag::RESOURCE,
+        PhpType::Callable => DescriptorTypeTag::CALLABLE,
+        PhpType::Pointer(_) => DescriptorTypeTag::POINTER,
+        PhpType::Iterable => DescriptorTypeTag::ITERABLE,
+        PhpType::Buffer(_) => DescriptorTypeTag::BUFFER,
+        PhpType::Packed(_) => DescriptorTypeTag::PACKED,
+        PhpType::Never => DescriptorTypeTag::NEVER,
+        PhpType::TaggedScalar => DescriptorTypeTag::MIXED,
     }
 }
 

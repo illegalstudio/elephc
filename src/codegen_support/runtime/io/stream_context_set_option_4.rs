@@ -68,7 +68,7 @@ pub fn emit_stream_context_set_option_4(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [x9]");                                       // x10 = current top hash (may be null)
     emitter.instruction("cbnz x10, __rt_scso4_top_ok");                         // already initialised → skip allocation
     emitter.instruction("mov x0, #4");                                          // initial capacity for the wrapper-keyed top hash
-    emitter.instruction("mov x1, #7");                                          // value tag = Mixed (the top hash holds Mixed-boxed sub-hashes)
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // value tag = Mixed (the top hash holds Mixed-boxed sub-hashes)
     emitter.instruction("bl __rt_hash_new");                                    // call runtime helper
     elephc_memoir::buffers::stream_context_owners::emit_options_address(emitter, "x9");
     emitter.instruction("str x0, [x9]");                                        // publish the fresh top hash
@@ -85,7 +85,7 @@ pub fn emit_stream_context_set_option_4(emitter: &mut Emitter) {
     emitter.instruction("cbnz x0, __rt_scso4_sub_found");                       // branch when the checked value is nonzero or different
     // Not found → allocate a new sub-hash.
     emitter.instruction("mov x0, #4");                                          // initial capacity for the option sub-hash
-    emitter.instruction("mov x1, #7");                                          // value tag = Mixed (per-option boxed values)
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // value tag = Mixed (per-option boxed values)
     emitter.instruction("bl __rt_hash_new");                                    // call runtime helper
     emitter.instruction("str x0, [sp, #56]");                                   // save the new sub-hash
     emitter.instruction("b __rt_scso4_have_sub");                               // continue at target label
@@ -100,7 +100,7 @@ pub fn emit_stream_context_set_option_4(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #24]");                                   // opt_len
     emitter.instruction("ldr x3, [sp, #32]");                                   // val_ptr → value_lo
     emitter.instruction("ldr x4, [sp, #40]");                                   // val_len → value_hi
-    emitter.instruction("mov x5, #1");                                          // value tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // value tag = string
     emitter.instruction("bl __rt_hash_set");                                    // x0 = possibly-grown sub-hash
     emitter.instruction("str x0, [sp, #56]");                                   // record the updated sub-hash
 
@@ -115,7 +115,7 @@ pub fn emit_stream_context_set_option_4(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #8]");                                    // wrapper_len
     emitter.instruction("ldr x3, [sp, #56]");                                   // updated sub-hash → value_lo
     emitter.instruction("mov x4, #0");                                          // value_hi unused for refcounted heap pointers
-    emitter.instruction("mov x5, #5");                                          // value tag = assoc array
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // value tag = assoc array
     emitter.instruction("bl __rt_hash_set");                                    // x0 = possibly-grown top hash
     elephc_memoir::buffers::stream_context_owners::emit_options_address(emitter, "x9");
     emitter.instruction("str x0, [x9]");                                        // publish any new top pointer
@@ -156,7 +156,7 @@ fn emit_stream_context_set_option_4_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // check whether the runtime value is zero
     emitter.instruction("jnz __rt_scso4_top_ok_x86");                           // branch when the checked value is nonzero or different
     emitter.instruction("mov edi, 4");                                          // initial capacity
-    emitter.instruction("mov esi, 7");                                          // value tag = Mixed
+    elephc_memoir::emit_load_value_tag(emitter, "esi", elephc_memoir::ValueTag::MIXED);                                          // value tag = Mixed
     emitter.instruction("call __rt_hash_new");                                  // call runtime helper
     elephc_memoir::buffers::stream_context_owners::emit_store_options(emitter, "rax");
     emitter.comment("rax already holds the fresh top hash __rt_incref reads from its input register"); // no SysV rdi shuffle: the incref helper is not a SysV callee
@@ -186,7 +186,7 @@ fn emit_stream_context_set_option_4_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // opt_len
     emitter.instruction("mov rcx, QWORD PTR [rbp - 40]");                       // val_ptr → value_lo
     emitter.instruction("mov r8, QWORD PTR [rbp - 48]");                        // val_len → value_hi
-    emitter.instruction("mov r9, 1");                                           // value tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // value tag = string
     emitter.instruction("call __rt_hash_set");                                  // rax = possibly-grown sub-hash
     emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // store runtime value
 
@@ -199,7 +199,7 @@ fn emit_stream_context_set_option_4_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // prepare SysV call argument
     emitter.instruction("mov rcx, QWORD PTR [rbp - 64]");                       // updated sub-hash
     emitter.instruction("xor r8, r8");                                          // clear register value
-    emitter.instruction("mov r9, 5");                                           // value tag = assoc array
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                           // value tag = assoc array
     emitter.instruction("call __rt_hash_set");                                  // rax = updated top
     elephc_memoir::buffers::stream_context_owners::emit_store_options(emitter, "rax");
 

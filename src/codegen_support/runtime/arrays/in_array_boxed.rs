@@ -33,14 +33,22 @@ pub fn emit_in_array_boxed(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("sub x9, x0, #4");                              // fold valid packed/hash tags into zero and one
-            emitter.instruction("cmp x9, #1");                                  // only PHP arrays may be traversed
+            elephc_memoir::emit_compare_value_tag_range(
+                emitter,
+                "x9",
+                "x0",
+                elephc_memoir::ARRAY_VALUE_TAGS,
+            );                                                                  // only PHP arrays may be traversed
             emitter.instruction("b.hi __rt_in_array_boxed_invalid");            // reject scalar, object and null payloads before dereference
             abi::emit_store_to_sp(emitter, "x1", PAYLOAD);
         }
         Arch::X86_64 => {
-            emitter.instruction("lea r10, [rax - 4]");                          // fold valid packed/hash tags into zero and one
-            emitter.instruction("cmp r10, 1");                                  // only PHP arrays may be traversed
+            elephc_memoir::emit_compare_value_tag_range(
+                emitter,
+                "r10",
+                "rax",
+                elephc_memoir::ARRAY_VALUE_TAGS,
+            );                                                                  // only PHP arrays may be traversed
             emitter.instruction("ja __rt_in_array_boxed_invalid");              // reject scalar, object and null payloads before dereference
             abi::emit_store_to_sp(emitter, "rdi", PAYLOAD);
         }

@@ -52,7 +52,7 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x9, x1, x2");                                      // advance the cursor past the complete string payload
     emitter.instruction("sub x10, x10, x2");                                    // subtract the consumed bytes from the remaining range
     emitter.instruction("stp x9, x10, [sp]");                                   // preserve framing state across runtime allocation
-    emitter.instruction("mov x0, #1");                                          // select the runtime string tag for the borrowed payload
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // select the runtime string tag for the borrowed payload
     emitter.instruction("bl __rt_mixed_from_value");                            // copy the bytes into a fresh owned string cell
     packed_mixed_prefix::emit_append_from_stack(emitter, 32, 24);
     emitter.instruction("b __rt_mbstring_array_loop");                          // materialize the next binary string
@@ -108,7 +108,7 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub r11, rsi");                                        // subtract the consumed bytes from the remaining range
     emitter.instruction("mov QWORD PTR [rsp], r10");                            // preserve the next cursor across runtime allocation
     emitter.instruction("mov QWORD PTR [rsp + 8], r11");                        // preserve the remaining range across runtime allocation
-    emitter.instruction("mov eax, 1");                                          // select the runtime string tag for the borrowed payload
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // select the runtime string tag for the borrowed payload
     emitter.instruction("call __rt_mixed_from_value");                          // copy the bytes into a fresh owned string cell
     packed_mixed_prefix::emit_append_from_stack(emitter, 32, 24);
     emitter.instruction("jmp __rt_mbstring_array_loop");                        // materialize the next binary string

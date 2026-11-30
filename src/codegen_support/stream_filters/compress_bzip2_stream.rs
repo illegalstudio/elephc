@@ -139,7 +139,7 @@ where
     emitter.instruction("add sp, sp, #96");                                     // release the bzip2 scratch frame
     emitter.instruction("mov x1, x0");                                          // resource payload = fd
     emitter.instruction("mov x2, #0");                                          // resource mixed payloads have no high word
-    emitter.instruction("mov x0, #9");                                          // tag 9 = resource
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // tag 9 = resource
     abi::emit_call_label(emitter, "__rt_mixed_from_value");
 }
 
@@ -245,6 +245,6 @@ where
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("mov rdi, rax");                                        // resource payload = fd
     emitter.instruction("xor esi, esi");                                        // resource mixed payloads have no high word
-    emitter.instruction("mov eax, 9");                                          // tag 9 = resource
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                                          // tag 9 = resource
     abi::emit_call_label(emitter, "__rt_mixed_from_value");
 }

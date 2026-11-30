@@ -290,7 +290,7 @@ pub(super) fn lower_str_char_at(ctx: &mut FunctionContext<'_>, inst: &Instructio
                 abi::emit_call_label(ctx.emitter, "__rt_warn_string_offset");
                 abi::emit_pop_reg(ctx.emitter, "x1");
             } else {
-                abi::emit_load_int_immediate(ctx.emitter, "x1", crate::codegen::NULL_SENTINEL);
+                elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "x1");
             }
             ctx.emitter.instruction("mov x2, #0");                              // a missing offset has no string bytes
             ctx.emitter.label(&end);
@@ -319,7 +319,7 @@ pub(super) fn lower_str_char_at(ctx: &mut FunctionContext<'_>, inst: &Instructio
                 abi::emit_call_label(ctx.emitter, "__rt_warn_string_offset");
                 abi::emit_pop_reg(ctx.emitter, "rax");
             } else {
-                abi::emit_load_int_immediate(ctx.emitter, "rax", crate::codegen::NULL_SENTINEL);
+                elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "rax");
             }
             ctx.emitter.instruction("mov rdx, 0");                              // a missing offset has no string bytes
             ctx.emitter.label(&end);

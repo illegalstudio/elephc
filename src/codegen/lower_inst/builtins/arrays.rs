@@ -149,7 +149,7 @@ enum SpliceReplacement {
     Array(ValueId),
     /// An indexed array of typed scalars each boxed into a Mixed cell before insertion,
     /// carrying the runtime value_type tag those payloads are boxed with.
-    BoxedArray(ValueId, u8),
+    BoxedArray(ValueId, elephc_memoir::ValueTag),
     /// An indexed array of boxed Mixed cells read back as plain integers before insertion.
     UnboxedArray(ValueId),
     /// A single scalar wrapped in a one-element array before the insertion.
@@ -161,7 +161,7 @@ enum SpliceReplacement {
     Scalar {
         value: ValueId,
         scalar_ty: PhpType,
-        boxed_tag: Option<u8>,
+        boxed_tag: Option<elephc_memoir::ValueTag>,
     },
 }
 
@@ -187,7 +187,7 @@ fn array_chunk_result_inner_hash_value_type(result_elem_ty: &PhpType) -> Result<
 /// Only `Int`, `Str`, and boxed `Mixed` elements can produce a PHP array key. Every other
 /// element type is reported with its own tag so the helper warns and skips each entry the way
 /// php-src does, instead of reading a float payload as a pointer.
-fn array_count_values_element_tag(source_ty: &PhpType) -> Result<u8> {
+fn array_count_values_element_tag(source_ty: &PhpType) -> Result<elephc_memoir::ValueTag> {
     match source_ty {
         PhpType::Array(elem) => runtime_value_tag("array_count_values", &elem.codegen_repr()),
         other => Err(CodegenIrError::unsupported(format!(
@@ -400,7 +400,7 @@ fn emit_splice_boxing_tag(ctx: &mut FunctionContext<'_>, replacement: &SpliceRep
         return;
     };
     let reg = abi::int_arg_reg_name(ctx.emitter.target, 3);
-    abi::emit_load_int_immediate(ctx.emitter, reg, i64::from(tag));
+    elephc_memoir::emit_load_value_tag(ctx.emitter, reg, tag);
 }
 
 /// Materializes the replacement's indexed-array pointer into the integer result register.
@@ -610,7 +610,7 @@ fn lower_hash_link_sort_with_flags(
     let result = if inst.result_php_type.codegen_repr() == PhpType::Bool {
         1
     } else {
-        0x7fff_ffff_ffff_fffe
+        elephc_memoir::layout::NULL_SENTINEL
     };
     abi::emit_load_int_immediate(
         ctx.emitter,
@@ -683,11 +683,11 @@ fn resolve_slice_length_present_to_result(
     }
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #8");                              // runtime tag 8 marks a boxed PHP null length argument
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                              // runtime tag 8 marks a boxed PHP null length argument
             ctx.emitter.instruction("cset x0, ne");                             // report a length only when the boxed payload is not null
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 8");                              // runtime tag 8 marks a boxed PHP null length argument
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);                              // runtime tag 8 marks a boxed PHP null length argument
             ctx.emitter.instruction("setne al");                                // report a length only when the boxed payload is not null
             ctx.emitter.instruction("movzx rax, al");                           // widen the length-present flag to a full integer argument word
         }
@@ -947,7 +947,7 @@ impl SpliceReplacement {
     }
 
     /// Returns the runtime value_type tag the boxing insert helper reads, when boxing applies.
-    fn boxing_tag(&self) -> Option<u8> {
+    fn boxing_tag(&self) -> Option<elephc_memoir::ValueTag> {
         match self {
             Self::BoxedArray(_, tag) => Some(*tag),
             Self::Scalar { boxed_tag, .. } => *boxed_tag,

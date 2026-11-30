@@ -93,15 +93,15 @@ pub fn emit_hash_chunk(emitter: &mut Emitter) {
     emitter.label("__rt_hash_chunk_have_chunk");
     // -- the chunk becomes a new owner of this value, so take a reference for it --
     emitter.instruction("ldr x9, [sp, #88]");                                   // reload the value runtime tag
-    emitter.instruction("cmp x9, #1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("b.eq __rt_hash_chunk_string");                         // strings need an independent heap copy
-    emitter.instruction("cmp x9, #4");                                          // is the value below the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the value below the heap-backed tag range?
     emitter.instruction("b.lt __rt_hash_chunk_insert");                         // scalar values need no retain
-    emitter.instruction("cmp x9, #10");                                         // is this entry's value a callable descriptor?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::CALLABLE);                                         // is this entry's value a callable descriptor?
     emitter.instruction("b.eq __rt_hash_chunk_value_ref");                      // runtime descriptors need retains; static descriptors are ignored by incref
-    emitter.instruction("cmp x9, #11");                                         // is this entry a member of a PHP reference set?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::REFERENCE_CELL); // is this entry a member of a PHP reference set?
     emitter.instruction("b.eq __rt_hash_chunk_reference_cell");                 // singleton cells separate while externally aliased reference sets remain shared
-    emitter.instruction("cmp x9, #7");                                          // is the value above the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::MIXED);                                          // is the value above the heap-backed tag range?
     emitter.instruction("b.gt __rt_hash_chunk_insert");                         // non-heap tags need no retain
     emitter.label("__rt_hash_chunk_value_ref");
     emitter.instruction("ldr x0, [sp, #72]");                                   // load the heap-backed value pointer
@@ -224,15 +224,15 @@ fn emit_hash_chunk_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_hash_chunk_have_chunk");
     // -- the chunk becomes a new owner of this value, so take a reference for it --
     emitter.instruction("mov r10, QWORD PTR [rbp - 96]");                       // reload the value runtime tag
-    emitter.instruction("cmp r10, 1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("je __rt_hash_chunk_string");                           // strings need an independent heap copy
-    emitter.instruction("cmp r10, 4");                                          // is the value below the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the value below the heap-backed tag range?
     emitter.instruction("jl __rt_hash_chunk_insert");                           // scalar values need no retain
-    emitter.instruction("cmp r10, 10");                                         // is this entry's value a callable descriptor?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::CALLABLE);                                         // is this entry's value a callable descriptor?
     emitter.instruction("je __rt_hash_chunk_value_ref");                        // runtime descriptors need retains; static descriptors are ignored by incref
-    emitter.instruction("cmp r10, 11");                                         // is this entry a member of a PHP reference set?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::REFERENCE_CELL); // is this entry a member of a PHP reference set?
     emitter.instruction("je __rt_hash_chunk_reference_cell");                   // singleton cells separate while externally aliased reference sets remain shared
-    emitter.instruction("cmp r10, 7");                                          // is the value above the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::MIXED);                                          // is the value above the heap-backed tag range?
     emitter.instruction("jg __rt_hash_chunk_insert");                           // non-heap tags need no retain
     emitter.label("__rt_hash_chunk_value_ref");
     emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // load the heap-backed value pointer into the incref input register

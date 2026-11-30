@@ -221,11 +221,11 @@ pub(super) fn eval_class_relation_kind(name: &str) -> Result<i64> {
 pub(super) fn emit_branch_if_eval_unboxed_not_object(ctx: &mut FunctionContext<'_>, label: &str) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #6");                              // runtime tag 6 means the Mixed value contains an object
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // runtime tag 6 means the Mixed value contains an object
             ctx.emitter.instruction(&format!("b.ne {}", label));                // non-object values use the native false/empty fallback
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 6");                              // runtime tag 6 means the Mixed value contains an object
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                              // runtime tag 6 means the Mixed value contains an object
             ctx.emitter.instruction(&format!("jne {}", label));                 // non-object values use the native false/empty fallback
         }
     }
@@ -236,16 +236,16 @@ pub(super) fn emit_validate_eval_dynamic_instanceof_target(ctx: &mut FunctionCon
     let ok_label = ctx.next_label("eval_object_is_a_dynamic_target_ok");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #1");                              // runtime tag 1 means the dynamic target is a string
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                              // runtime tag 1 means the dynamic target is a string
             ctx.emitter.instruction(&format!("b.eq {}", ok_label));             // accept string targets for dynamic instanceof
-            ctx.emitter.instruction("cmp x0, #6");                              // runtime tag 6 means the dynamic target is an object
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // runtime tag 6 means the dynamic target is an object
             ctx.emitter.instruction(&format!("b.eq {}", ok_label));             // accept object targets for dynamic instanceof
             ctx.emitter.instruction(&format!("b {}", label));                   // reject every other dynamic instanceof target kind
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 1");                              // runtime tag 1 means the dynamic target is a string
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING);                              // runtime tag 1 means the dynamic target is a string
             ctx.emitter.instruction(&format!("je {}", ok_label));               // accept string targets for dynamic instanceof
-            ctx.emitter.instruction("cmp rax, 6");                              // runtime tag 6 means the dynamic target is an object
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                              // runtime tag 6 means the dynamic target is an object
             ctx.emitter.instruction(&format!("je {}", ok_label));               // accept object targets for dynamic instanceof
             ctx.emitter.instruction(&format!("jmp {}", label));                 // reject every other dynamic instanceof target kind
         }

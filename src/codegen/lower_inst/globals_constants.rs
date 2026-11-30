@@ -206,11 +206,8 @@ pub(super) fn lower_const_null(ctx: &mut FunctionContext<'_>, inst: &Instruction
     if inst.result_php_type.codegen_repr() == PhpType::TaggedScalar {
         crate::codegen::sentinels::emit_tagged_scalar_null(ctx.emitter);
     } else {
-        abi::emit_load_int_immediate(
-            ctx.emitter,
-            abi::int_result_reg(ctx.emitter),
-            0x7fff_ffff_ffff_fffe,
-        );
+        let result = abi::int_result_reg(ctx.emitter);
+        elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
     }
     store_if_result(ctx, inst)
 }
@@ -305,17 +302,22 @@ pub(super) fn lower_invoker_ref_arg(ctx: &mut FunctionContext<'_>, inst: &Instru
     let marker_tag_reg = abi::tertiary_scratch_reg(ctx.emitter);
     let source_tag_reg = abi::symbol_scratch_reg(ctx.emitter);
     ctx.materialize_local_storage_address(slot, ref_cell_reg)?;
-    abi::emit_load_int_immediate(
+    elephc_memoir::emit_load_value_tag(
         ctx.emitter,
         marker_tag_reg,
         callable_invoker_args::INVOKER_ARG_REF_CELL_TAG,
     );
-    abi::emit_load_int_immediate(
+    let source_shape = if matches!(source_ty, PhpType::TaggedScalar) {
+        callable_invoker_args::INVOKER_ARG_TAGGED_SCALAR_SOURCE
+    } else {
+        elephc_memoir::reference_cells::invoker_marker::InvokerSourceShape::from_value_tag(
+            crate::codegen::runtime_value_tag(&source_ty),
+        )
+    };
+    elephc_memoir::reference_cells::invoker_marker::emit_load_source_shape(
         ctx.emitter,
         source_tag_reg,
-        if matches!(source_ty, PhpType::TaggedScalar) {
-            callable_invoker_args::INVOKER_ARG_TAGGED_SCALAR_SOURCE
-        } else { crate::codegen::runtime_value_tag(&source_ty) as i64 },
+        source_shape,
     );
     ctx.emitter.comment("cufa_invoker_ref_cell");
     emit_box_runtime_payload_as_mixed(ctx.emitter, marker_tag_reg, ref_cell_reg, source_tag_reg);

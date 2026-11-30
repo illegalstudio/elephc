@@ -115,7 +115,7 @@ pub fn emit_pdo_call_agg_step(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #248]");                                  // reload the accumulator pointer to store
     emitter.instruction("b __rt_pdo_call_agg_step_slot0_store");                // retained accumulator in x0 → store it into slot 0
     emitter.label("__rt_pdo_call_agg_step_slot0_null");
-    emitter.instruction("mov x0, #8");                                          // runtime tag 8 = Void/NULL
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = Void/NULL
     emitter.instruction("mov x1, #0");                                          // value_lo unused
     emitter.instruction("mov x2, #0");                                          // value_hi unused
     emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed PHP null
@@ -126,7 +126,7 @@ pub fn emit_pdo_call_agg_step(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_publish_length(emitter, "x10", "x11"); // update the array length field
 
     // -- slot 1: the row number boxed as a Mixed int --
-    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = int
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("ldr x1, [sp, #256]");                                  // value_lo = row number
     emitter.instruction("mov x2, #0");                                          // value_hi unused
     emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed(int) row number
@@ -156,22 +156,22 @@ pub fn emit_pdo_call_agg_step(emitter: &mut Emitter) {
     emitter.instruction("cmp x14, #4");                                         // SQLITE_BLOB?
     emitter.instruction("b.eq __rt_pdo_call_agg_step_box_str");                 // yes → blobs box as Mixed strings too
     // -- tag 0 (SQLITE_NULL) or any unexpected code → PHP null (Mixed tag 8) --
-    emitter.instruction("mov x0, #8");                                          // runtime tag 8 = Void/NULL
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = Void/NULL
     emitter.instruction("mov x1, #0");                                          // value_lo unused
     emitter.instruction("mov x2, #0");                                          // value_hi unused
     emitter.instruction("b __rt_pdo_call_agg_step_box_call");                   // box the PHP null via the shared boxing tail
     emitter.label("__rt_pdo_call_agg_step_box_int");
-    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = int
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("ldr x1, [x11, #8]");                                   // value_lo = ElephcVal.i
     emitter.instruction("mov x2, #0");                                          // value_hi unused
     emitter.instruction("b __rt_pdo_call_agg_step_box_call");                   // box the int via the shared boxing tail
     emitter.label("__rt_pdo_call_agg_step_box_float");
-    emitter.instruction("mov x0, #2");                                          // runtime tag 2 = float
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = float
     emitter.instruction("ldr x1, [x11, #16]");                                  // value_lo = ElephcVal.f raw f64 bit-pattern
     emitter.instruction("mov x2, #0");                                          // value_hi unused
     emitter.instruction("b __rt_pdo_call_agg_step_box_call");                   // box the float via the shared boxing tail
     emitter.label("__rt_pdo_call_agg_step_box_str");
-    emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string (binary-safe)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string (binary-safe)
     emitter.instruction("ldr x1, [x11, #24]");                                  // value_lo = ElephcVal.ptr
     emitter.instruction("ldr x2, [x11, #32]");                                  // value_hi = ElephcVal.len
     emitter.instruction("b __rt_pdo_call_agg_step_box_call");                   // box the string via the shared boxing tail
@@ -184,7 +184,7 @@ pub fn emit_pdo_call_agg_step(emitter: &mut Emitter) {
     // -- box the indexed array as a Mixed cell (tag 4 increfs the array) --
     emitter.instruction("ldr x1, [sp, #288]");                                  // raw args array pointer → payload lo
     emitter.instruction("mov x2, #0");                                          // payload hi unused for an array
-    emitter.instruction("mov x0, #4");                                          // runtime tag 4 = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
     emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed argument cell
     emitter.instruction("str x0, [sp, #296]");                                  // save the boxed Mixed argument cell
 
@@ -289,7 +289,7 @@ fn emit_pdo_call_agg_step_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_pdo_call_agg_step_slot0_null_x86");
     emitter.instruction("mov rdi, 0");                                          // value_lo unused
     emitter.instruction("mov rsi, 0");                                          // value_hi unused
-    emitter.instruction("mov eax, 8");                                          // runtime tag 8 = Void/NULL
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = Void/NULL
     emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed PHP null
     emitter.label("__rt_pdo_call_agg_step_slot0_store_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 56]");                       // args array pointer
@@ -299,7 +299,7 @@ fn emit_pdo_call_agg_step_linux_x86_64(emitter: &mut Emitter) {
     // -- slot 1: the row number boxed as a Mixed int --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // value_lo = row number
     emitter.instruction("xor esi, esi");                                        // value_hi unused
-    emitter.instruction("mov eax, 0");                                          // runtime tag 0 = int
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed(int) row number
     emitter.instruction("mov r10, QWORD PTR [rbp - 56]");                       // args array pointer
     emitter.instruction("mov QWORD PTR [r10 + 32], rax");                       // store the row number into slot 1
@@ -325,22 +325,22 @@ fn emit_pdo_call_agg_step_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r8, 4");                                           // SQLITE_BLOB?
     emitter.instruction("je __rt_pdo_call_agg_step_box_str_x86");               // yes → blobs box as Mixed strings too
     // -- tag 0 (SQLITE_NULL) or any unexpected code → PHP null (Mixed tag 8) --
-    emitter.instruction("mov eax, 8");                                          // runtime tag 8 = Void/NULL
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = Void/NULL
     emitter.instruction("xor edi, edi");                                        // value_lo unused
     emitter.instruction("xor esi, esi");                                        // value_hi unused
     emitter.instruction("jmp __rt_pdo_call_agg_step_box_call_x86");             // box the PHP null via the shared boxing tail
     emitter.label("__rt_pdo_call_agg_step_box_int_x86");
-    emitter.instruction("mov eax, 0");                                          // runtime tag 0 = int
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("mov rdi, QWORD PTR [r11 + 8]");                        // value_lo = ElephcVal.i
     emitter.instruction("xor esi, esi");                                        // value_hi unused
     emitter.instruction("jmp __rt_pdo_call_agg_step_box_call_x86");             // box the int via the shared boxing tail
     emitter.label("__rt_pdo_call_agg_step_box_float_x86");
-    emitter.instruction("mov eax, 2");                                          // runtime tag 2 = float
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = float
     emitter.instruction("mov rdi, QWORD PTR [r11 + 16]");                       // value_lo = ElephcVal.f raw f64 bit-pattern
     emitter.instruction("xor esi, esi");                                        // value_hi unused
     emitter.instruction("jmp __rt_pdo_call_agg_step_box_call_x86");             // box the float via the shared boxing tail
     emitter.label("__rt_pdo_call_agg_step_box_str_x86");
-    emitter.instruction("mov eax, 1");                                          // runtime tag 1 = string (binary-safe)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string (binary-safe)
     emitter.instruction("mov rdi, QWORD PTR [r11 + 24]");                       // value_lo = ElephcVal.ptr
     emitter.instruction("mov rsi, QWORD PTR [r11 + 32]");                       // value_hi = ElephcVal.len
     emitter.instruction("jmp __rt_pdo_call_agg_step_box_call_x86");             // box the string via the shared boxing tail
@@ -353,7 +353,7 @@ fn emit_pdo_call_agg_step_linux_x86_64(emitter: &mut Emitter) {
     // -- box the indexed array as a Mixed cell (tag 4 increfs the array) --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 56]");                       // raw args array pointer → payload lo
     emitter.instruction("xor esi, esi");                                        // payload hi unused for an array
-    emitter.instruction("mov eax, 4");                                          // runtime tag 4 = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
     emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed argument cell
     emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // save the boxed Mixed argument cell
 

@@ -26,7 +26,7 @@ pub(super) fn emit_write(emitter: &mut Emitter) {
         Arch::AArch64 => {
             emitter.label("__rt_hash_set_persistent_write");
             emitter.instruction("ldr x0, [sp, #40]");                           // recover the incoming value's runtime tag
-            emitter.instruction("cmp x0, #7");                                  // an owned Mixed input is already boxed
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED); // an owned Mixed input is already boxed
             emitter.instruction("b.eq __rt_hash_set_persistent_ready");         // retain its owner until publication finishes
             emitter.instruction("ldr x1, [sp, #24]");                           // supply the owned raw low payload
             emitter.instruction("ldr x2, [sp, #32]");                           // supply the owned raw high payload
@@ -43,7 +43,7 @@ pub(super) fn emit_write(emitter: &mut Emitter) {
         }
         Arch::X86_64 => {
             emitter.label("__rt_hash_set_persistent_write_x");
-            emitter.instruction("cmp QWORD PTR [rbp - 48], 7");                 // an owned Mixed input is already boxed
+            elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 48]", elephc_memoir::ValueTag::MIXED); // an owned Mixed input is already boxed
             emitter.instruction("je __rt_hash_set_persistent_ready_x");         // retain its owner until publication finishes
             emitter.instruction("mov rax, QWORD PTR [rbp - 48]");               // recover the incoming value's runtime tag
             emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");               // supply the owned raw low payload

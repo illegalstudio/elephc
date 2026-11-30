@@ -288,10 +288,10 @@ pub(super) fn lower_allow_dynamic_prop_set(
             abi::emit_load_int_immediate(ctx.emitter, "x2", key_len as i64);
             ctx.emitter.instruction(&format!("mov x3, {}", boxed_reg));         // pass the boxed Mixed cell as the hash value payload
             ctx.emitter.instruction("mov x4, xzr");                             // boxed Mixed hash entries do not use the high payload word
-            abi::emit_load_int_immediate(
+            elephc_memoir::emit_load_value_tag(
                 ctx.emitter,
                 "x5",
-                runtime_value_tag(&PhpType::Mixed) as i64,
+                runtime_value_tag(&PhpType::Mixed),
             );
             abi::emit_call_label(ctx.emitter, "__rt_hash_set");
             abi::emit_pop_reg(ctx.emitter, object_reg);
@@ -309,10 +309,10 @@ pub(super) fn lower_allow_dynamic_prop_set(
             abi::emit_load_int_immediate(ctx.emitter, "rdx", key_len as i64);
             ctx.emitter.instruction(&format!("mov rcx, {}", boxed_reg));        // pass the boxed Mixed cell as the hash value payload
             ctx.emitter.instruction("xor r8, r8");                              // boxed Mixed hash entries do not use the high payload word
-            abi::emit_load_int_immediate(
+            elephc_memoir::emit_load_value_tag(
                 ctx.emitter,
                 "r9",
-                runtime_value_tag(&PhpType::Mixed) as i64,
+                runtime_value_tag(&PhpType::Mixed),
             );
             abi::emit_call_label(ctx.emitter, "__rt_hash_set");
             abi::emit_pop_reg(ctx.emitter, object_reg);
@@ -363,10 +363,10 @@ pub(super) fn lower_runtime_allow_dynamic_prop_set(
     );
     abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(target, 3), &boxed_reg);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 4), 0);
-    abi::emit_load_int_immediate(
+    elephc_memoir::emit_load_value_tag(
         ctx.emitter,
         abi::int_arg_reg_name(target, 5),
-        runtime_value_tag(&PhpType::Mixed) as i64,
+        runtime_value_tag(&PhpType::Mixed),
     );
     abi::emit_call_label(ctx.emitter, "__rt_hash_set");
     // The helper can reallocate, so the receiver is reloaded and the fresh table stored back.
@@ -413,10 +413,10 @@ pub(super) fn lower_stacked_named_dynamic_prop_set(
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 2), key_len as i64);
     abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(target, 3), &boxed_reg);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 4), 0);
-    abi::emit_load_int_immediate(
+    elephc_memoir::emit_load_value_tag(
         ctx.emitter,
         abi::int_arg_reg_name(target, 5),
-        runtime_value_tag(&PhpType::Mixed) as i64,
+        runtime_value_tag(&PhpType::Mixed),
     );
     abi::emit_call_label(ctx.emitter, "__rt_hash_set");
     // The helper can reallocate, so the receiver is reloaded and the fresh table stored back.

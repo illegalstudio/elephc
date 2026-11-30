@@ -9,7 +9,7 @@
 //! - Per-walk native identity sets deduplicate slot addresses, never value identities.
 //! - Pure cost mode reads no PHP values and allocates no slot table.
 
-use super::gc_candidates::{op, proofs, restore, save};
+use super::gc_candidates::{compare_value_tag, op, proofs, restore, save};
 use crate::{abi, Emitter, Arch};
 
 /// Publishes native frame slots using the same pure slot visitor as generated PHP frames.
@@ -53,13 +53,13 @@ pub fn emit_gc_frame_slots(e: &mut impl Emitter) {
     abi::emit_call_label(e, "__rt_gc_candidate_live");
     abi::emit_branch_if_int_result_zero(e, "__rt_gc_frame_slot_done");
     op(e, "ldr x9, [sp, #8]", "mov r10, QWORD PTR [rsp + 8]", "raw fallback reference cells describe their separately owned payload");
-    op(e, "cmp x9, #128", "cmp r10, 128", "ordinary locals and managed reference cells remain direct graph owners");
+    op(e, &format!("cmp x9, #{}", crate::frame_owners::RAW_REFERENCE_MARKER), &format!("cmp r10, {}", crate::frame_owners::RAW_REFERENCE_MARKER), "ordinary locals and managed reference cells remain direct graph owners");
     op(e, "b.lo __rt_gc_frame_slot_ready", "jb __rt_gc_frame_slot_ready", "direct owners need no reference-cell payload normalization");
     op(e, "ldrb w10, [x0, #-8]", "movzx r11d, BYTE PTR [rax - 8]", "recognize raw storage only after exact allocation validation");
     op(e, "cmp x10, #0", "test r11, r11", "managed cells already own their payload through ordinary graph traversal");
     op(e, "b.ne __rt_gc_frame_slot_ready", "jnz __rt_gc_frame_slot_ready", "preserve independent managed cell aliases as distinct frame owners");
-    op(e, "and x9, x9, #127", "and r10, 127", "recover the raw fallback cell's payload representation");
-    op(e, "cmp x9, #4", "cmp r10, 4", "scalar and string reference payloads cannot establish graph cycles");
+    op(e, &format!("and x9, x9, #{}", crate::frame_owners::RAW_REFERENCE_TAG_MASK), &format!("and r10, {}", crate::frame_owners::RAW_REFERENCE_TAG_MASK), "recover the raw fallback cell's payload representation");
+    compare_value_tag(e, "x9", "r10", crate::ValueTag::INDEXED_ARRAY, "scalar and string reference payloads cannot establish graph cycles");
     op(e, "b.lo __rt_gc_frame_slot_done", "jb __rt_gc_frame_slot_done", "leave non-graph raw payloads to normal cancellation cleanup");
     save(e, 0);
     op(e, "ldr x0, [x0]", "mov rax, QWORD PTR [rax]", "the raw cell's first word is its single owning payload slot");

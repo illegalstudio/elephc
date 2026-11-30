@@ -60,9 +60,9 @@ fn emit_slot(emitter: &mut impl Emitter, hash: bool) {
 fn emit_indexed_aarch64(emitter: &mut impl Emitter, bad: &str) {
     emitter.instruction("ldr x10, [x0, #-8]");                                  // load indexed allocation metadata
     emitter.instruction("ubfx x10, x10, #8, #7");                               // decode the packed element tag
-    emitter.instruction("cmp x10, #11");                                        // tagged scalar slots carry a per-slot tag
+    crate::emit_compare_array_value_type(emitter, "x10", crate::ArrayValueType::TAGGED_SCALAR); // tagged scalar slots carry a per-slot tag
     emitter.instruction("cset x11, eq");                                        // flag a tagged scalar as read-only to this bridge
-    emitter.instruction("cmp x10, #1");                                         // strings also use two words
+    crate::emit_compare_array_value_type(emitter, "x10", crate::ValueTag::STRING); // strings also use two words
     emitter.instruction("cset x12, eq");                                        // detect a string slot without clobbering its tag
     emitter.instruction("orr x12, x12, x11");                                   // combine the two wide slot shapes
     emitter.instruction("add x12, x12, #1");                                    // convert the shape into the number of words
@@ -88,10 +88,10 @@ fn emit_indexed_x86_64(emitter: &mut impl Emitter, bad: &str) {
     emitter.instruction("shr r9, 8");                                           // position the packed element tag
     emitter.instruction("and r9d, 127");                                        // isolate the element tag
     emitter.instruction("xor r10d, r10d");                                      // default to a writable homogeneous slot
-    emitter.instruction("cmp r9, 11");                                          // tagged scalars carry a per-slot tag
+    crate::emit_compare_array_value_type(emitter, "r9", crate::ArrayValueType::TAGGED_SCALAR); // tagged scalars carry a per-slot tag
     emitter.instruction("sete r10b");                                           // flag a tagged scalar as read-only to this bridge
     emitter.instruction("xor ecx, ecx");                                        // default to a one-word stride
-    emitter.instruction("cmp r9, 1");                                           // strings also use two words
+    crate::emit_compare_array_value_type(emitter, "r9", crate::ValueTag::STRING); // strings also use two words
     emitter.instruction("sete cl");                                             // detect string slots without clobbering their tag
     emitter.instruction("or rcx, r10");                                         // combine the two wide slot shapes
     emitter.instruction("lea rcx, [8 + rcx * 8]");                              // convert the shape into a byte stride

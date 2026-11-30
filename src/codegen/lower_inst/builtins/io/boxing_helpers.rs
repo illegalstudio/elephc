@@ -11,6 +11,68 @@ use super::*;
 use crate::ir::ResourceCleanupKind;
 use elephc_memoir::{ValueTag, values::owned_payload};
 
+/// Boxes a `readline()` result: `false` at EOF, otherwise the line WITHOUT its
+/// trailing newline.
+///
+/// Not `box_stream_string_or_false_on_empty_result`, and the difference is the
+/// ORDER. That helper reads an empty result as EOF, which is right for `fgets`
+/// because `fgets` keeps the newline — an empty line comes back as `"\n"`, one
+/// byte, and only EOF is zero. `readline` STRIPS the newline, so stripping first
+/// would turn an empty line into zero bytes and report EOF for a line the user
+/// actually typed.
+///
+/// So: test for EOF on the raw length, then strip. Measured against `php -n`,
+/// one call per input: `"abc\n"` → `"abc"`, `"abc"` unterminated → `"abc"`,
+/// `"\n"` → `""`, nothing → `false`. Exactly one `\n` is removed and a `\r`
+/// before it is KEPT — php answers `string(4)` for `"abc\r\n"`.
+pub(in crate::codegen::lower_inst::builtins) fn box_readline_result(ctx: &mut FunctionContext<'_>, label_prefix: &str) {
+    let false_label = ctx.next_label(&format!("{}_false", label_prefix));
+    let keep_label = ctx.next_label(&format!("{}_keep", label_prefix));
+    let done_label = ctx.next_label(&format!("{}_done", label_prefix));
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x2, #0");                              // no bytes at all is EOF, tested BEFORE any stripping
+            ctx.emitter.instruction(&format!("b.le {}", false_label));          // box false when the read produced no bytes
+            ctx.emitter.instruction("sub x9, x2, #1");                          // offset of the last byte read
+            ctx.emitter.instruction("ldrb w10, [x1, x9]");                      // load it to see whether it terminates the line
+            ctx.emitter.instruction("cmp w10, #10");                            // 10 = '\n'
+            ctx.emitter.instruction(&format!("b.ne {}", keep_label));           // an unterminated last line keeps every byte
+            ctx.emitter.instruction("mov x2, x9");                              // drop the newline by shortening the string
+            ctx.emitter.label(&keep_label);
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                              // runtime tag 1 = string
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            ctx.emitter.instruction(&format!("b {}", done_label));              // skip the false path after boxing the line
+            ctx.emitter.label(&false_label);
+            ctx.emitter.instruction("mov x1, #0");                              // false carries no payload
+            ctx.emitter.instruction("mov x2, #0");                              // false has no high payload word
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean false
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            ctx.emitter.label(&done_label);
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rdx, 0");                              // no bytes at all is EOF, tested BEFORE any stripping
+            ctx.emitter.instruction(&format!("jle {}", false_label));           // box false when the read produced no bytes
+            ctx.emitter.instruction("lea r10, [rdx - 1]");                      // offset of the last byte read
+            ctx.emitter.instruction("mov cl, BYTE PTR [rax + r10]");            // load it to see whether it terminates the line
+            ctx.emitter.instruction("cmp cl, 10");                              // 10 = '\n'
+            ctx.emitter.instruction(&format!("jne {}", keep_label));            // an unterminated last line keeps every byte
+            ctx.emitter.instruction("mov rdx, r10");                            // drop the newline by shortening the string
+            ctx.emitter.label(&keep_label);
+            ctx.emitter.instruction("mov rdi, rax");                            // Mixed low payload = the line pointer
+            ctx.emitter.instruction("mov rsi, rdx");                            // Mixed high payload = its length
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::STRING);                              // runtime tag 1 = string
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip the false path after boxing the line
+            ctx.emitter.label(&false_label);
+            ctx.emitter.instruction("xor edi, edi");                            // false carries no payload
+            ctx.emitter.instruction("xor esi, esi");                            // false has no high payload word
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean false
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            ctx.emitter.label(&done_label);
+        }
+    }
+}
+
 /// Boxes stream output and retires any independent buffer copied into the Mixed result.
 pub(super) fn box_stream_string_or_false_on_empty_result(
     ctx: &mut FunctionContext<'_>,
@@ -24,13 +86,13 @@ pub(super) fn box_stream_string_or_false_on_empty_result(
             abi::emit_push_reg_pair(ctx.emitter, "x1", "x2");
             ctx.emitter.instruction("cmp x2, #0");                              // test whether the stream read produced bytes
             ctx.emitter.instruction(&format!("b.le {}", false_label));          // box false when the stream hit EOF or read failure
-            ctx.emitter.instruction("mov x0, #1");                              // select runtime tag 1 for the stream string
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                              // select runtime tag 1 for the stream string
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip false boxing after building the string result
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("mov x1, #0");                              // use zero as the false payload for stream EOF
             ctx.emitter.instruction("mov x2, #0");                              // bool Mixed payloads do not use a high word
-            ctx.emitter.instruction("mov x0, #3");                              // select runtime tag 3 for boolean false
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for boolean false
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
             abi::emit_push_reg(ctx.emitter, "x0");
@@ -49,13 +111,13 @@ pub(super) fn box_stream_string_or_false_on_empty_result(
             ctx.emitter.instruction(&format!("jle {}", false_label));           // box false when the stream hit EOF or read failure
             ctx.emitter.instruction("mov rdi, rax");                            // pass the stream string pointer as the Mixed low payload word
             ctx.emitter.instruction("mov rsi, rdx");                            // pass the stream string length as the Mixed high payload word
-            ctx.emitter.instruction("mov eax, 1");                              // select runtime tag 1 for the stream string
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::STRING);                              // select runtime tag 1 for the stream string
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip false boxing after building the string result
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("xor edi, edi");                            // use zero as the false payload for stream EOF
             ctx.emitter.instruction("xor esi, esi");                            // bool Mixed payloads do not use a high word
-            ctx.emitter.instruction("mov eax, 3");                              // select runtime tag 3 for boolean false
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for boolean false
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
             abi::emit_push_reg(ctx.emitter, "rax");
@@ -94,7 +156,7 @@ pub(super) fn box_stream_fd_or_false_result_kind(
     label_prefix: &str,
     cleanup: ResourceCleanupKind,
 ) {
-    let kind = cleanup.stamp();
+    let kind = cleanup.resource_kind();
     let false_label = ctx.next_label(&format!("{}_false", label_prefix));
     let done_label = ctx.next_label(&format!("{}_done", label_prefix));
     match ctx.emitter.target.arch {
@@ -103,14 +165,14 @@ pub(super) fn box_stream_fd_or_false_result_kind(
             ctx.emitter.instruction(&format!("b.lt {}", false_label));          // box PHP false when stream creation failed
             abi::emit_call_label(ctx.emitter, "__rt_resource_id_mint");         // mint a FRESH resource id: the kernel reuses descriptor numbers, PHP never reuses ids
             ctx.emitter.instruction("mov x1, x0");                              // pass the native stream fd as the Mixed low payload word
-            ctx.emitter.instruction(&format!("mov x2, #{}", kind));             // resource-kind subtype in the Mixed high word (1=fd,3=popen,4=dir)
-            ctx.emitter.instruction("mov x0, #9");                              // select runtime tag 9 for a stream resource
+            elephc_memoir::emit_load_resource_kind(ctx.emitter, "x2", kind);  // resource cleanup subtype in the Mixed high word
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                              // select runtime tag 9 for a stream resource
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip false boxing after building the resource result
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("mov x1, #0");                              // use zero as the false payload for fopen failure
             ctx.emitter.instruction("mov x2, #0");                              // bool Mixed payloads do not use a high word
-            ctx.emitter.instruction("mov x0, #3");                              // select runtime tag 3 for a boolean false value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }
@@ -119,14 +181,14 @@ pub(super) fn box_stream_fd_or_false_result_kind(
             ctx.emitter.instruction(&format!("js {}", false_label));            // box PHP false when stream creation failed
             abi::emit_call_label(ctx.emitter, "__rt_resource_id_mint");         // mint a FRESH resource id: the kernel reuses descriptor numbers, PHP never reuses ids
             ctx.emitter.instruction("mov rdi, rax");                            // pass the native stream fd as the Mixed low payload word
-            ctx.emitter.instruction(&format!("mov esi, {}", kind));             // resource-kind subtype in the Mixed high word (1=fd,3=popen,4=dir)
-            ctx.emitter.instruction("mov eax, 9");                              // select runtime tag 9 for a stream resource
+            elephc_memoir::emit_load_resource_kind(ctx.emitter, "esi", kind); // resource cleanup subtype in the Mixed high word
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                              // select runtime tag 9 for a stream resource
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip false boxing after building the resource result
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("xor edi, edi");                            // use zero as the false payload for fopen failure
             ctx.emitter.instruction("xor esi, esi");                            // bool Mixed payloads do not use a high word
-            ctx.emitter.instruction("mov eax, 3");                              // select runtime tag 3 for a boolean false value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }
@@ -140,7 +202,7 @@ pub(super) fn box_stream_socket_pair_result(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cbz x0, {}", false_label));       // null pointer means socketpair failed
-            ctx.emitter.instruction("mov x1, #9");                              // resource tag: each fd becomes Mixed(resource)
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x1", elephc_memoir::ValueTag::RESOURCE);                              // resource tag: each fd becomes Mixed(resource)
             abi::emit_call_label(ctx.emitter, "__rt_array_to_mixed");
             emit_box_current_value_as_mixed(
                 ctx.emitter,
@@ -156,7 +218,7 @@ pub(super) fn box_stream_socket_pair_result(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("test rax, rax");                           // null pointer means socketpair failed
             ctx.emitter.instruction(&format!("jz {}", false_label));            // box PHP false when socketpair failed
             ctx.emitter.instruction("mov rdi, rax");                            // pass the descriptor array to array_to_mixed
-            ctx.emitter.instruction("mov esi, 9");                              // resource tag: each fd becomes Mixed(resource)
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "esi", elephc_memoir::ValueTag::RESOURCE);                              // resource tag: each fd becomes Mixed(resource)
             abi::emit_call_label(ctx.emitter, "__rt_array_to_mixed");
             emit_box_current_value_as_mixed(
                 ctx.emitter,
@@ -183,7 +245,7 @@ pub(in crate::codegen::lower_inst::builtins) fn box_owned_string_or_false_result
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("mov x1, #0");                              // use zero as the false payload for the Mixed bool box
             ctx.emitter.instruction("mov x2, #0");                              // clear the unused high payload word for bool Mixed boxes
-            ctx.emitter.instruction("mov x0, #3");                              // select runtime tag 3 for a boolean false Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }
@@ -195,7 +257,7 @@ pub(in crate::codegen::lower_inst::builtins) fn box_owned_string_or_false_result
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("xor edi, edi");                            // use zero as the false payload for the Mixed bool box
             ctx.emitter.instruction("xor esi, esi");                            // clear the unused high payload word for bool Mixed boxes
-            ctx.emitter.instruction("mov eax, 3");                              // select runtime tag 3 for a boolean false Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }
@@ -213,13 +275,13 @@ pub(super) fn box_readfile_result(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("b.eq {}", false_label));          // box PHP false for open failure
             ctx.emitter.instruction("mov x1, x0");                              // pass the streamed byte count as the Mixed integer payload
             ctx.emitter.instruction("mov x2, #0");                              // integer Mixed payloads do not use a high word
-            ctx.emitter.instruction("mov x0, #0");                              // select runtime tag 0 for an integer Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                              // select runtime tag 0 for an integer Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip false boxing after building the integer result
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("mov x1, #0");                              // use zero as the false payload for readfile failure
             ctx.emitter.instruction("mov x2, #0");                              // clear the unused high payload word for bool Mixed boxes
-            ctx.emitter.instruction("mov x0, #3");                              // select runtime tag 3 for a boolean false Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }
@@ -228,13 +290,13 @@ pub(super) fn box_readfile_result(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("je {}", false_label));            // box PHP false for open failure
             ctx.emitter.instruction("mov rdi, rax");                            // pass the streamed byte count as the Mixed integer payload
             ctx.emitter.instruction("xor esi, esi");                            // integer Mixed payloads do not use a high word
-            ctx.emitter.instruction("xor eax, eax");                            // select runtime tag 0 for an integer Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip false boxing after building the integer result
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("xor edi, edi");                            // use zero as the false payload for readfile failure
             ctx.emitter.instruction("xor esi, esi");                            // clear the unused high payload word for bool Mixed boxes
-            ctx.emitter.instruction("mov eax, 3");                              // select runtime tag 3 for a boolean false Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }
@@ -251,13 +313,13 @@ pub(super) fn box_negative_int_or_false_result(ctx: &mut FunctionContext<'_>, la
             ctx.emitter.instruction(&format!("b.lt {}", false_label));          // box PHP false when the lookup did not find an entry
             ctx.emitter.instruction("mov x1, x0");                              // pass the lookup integer as the Mixed low payload word
             ctx.emitter.instruction("mov x2, #0");                              // integer Mixed payloads do not use a high word
-            ctx.emitter.instruction("mov x0, #0");                              // select runtime tag 0 for an integer Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                              // select runtime tag 0 for an integer Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip false boxing after building the integer Mixed result
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("mov x1, #0");                              // use zero as the false payload for the Mixed bool box
             ctx.emitter.instruction("mov x2, #0");                              // clear the unused high payload word for bool Mixed boxes
-            ctx.emitter.instruction("mov x0, #3");                              // select runtime tag 3 for a boolean false Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }
@@ -266,13 +328,13 @@ pub(super) fn box_negative_int_or_false_result(ctx: &mut FunctionContext<'_>, la
             ctx.emitter.instruction(&format!("js {}", false_label));            // box PHP false when the lookup did not find an entry
             ctx.emitter.instruction("mov rdi, rax");                            // pass the lookup integer as the Mixed low payload word
             ctx.emitter.instruction("xor esi, esi");                            // integer Mixed payloads do not use a high word
-            ctx.emitter.instruction("xor eax, eax");                            // select runtime tag 0 for an integer Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip false boxing after building the integer Mixed result
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("xor edi, edi");                            // use zero as the false payload for the Mixed bool box
             ctx.emitter.instruction("xor esi, esi");                            // clear the unused high payload word for bool Mixed boxes
-            ctx.emitter.instruction("mov eax, 3");                              // select runtime tag 3 for a boolean false Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }
@@ -300,13 +362,13 @@ pub(super) fn box_float_or_false_result(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("cbz x0, {}", false_label));       // box PHP false when the runtime success flag is unset
             ctx.emitter.instruction("fmov x1, d0");                             // pass the double's bit pattern as the Mixed low payload word
             ctx.emitter.instruction("mov x2, xzr");                             // float Mixed payloads do not use a high word
-            ctx.emitter.instruction("mov x0, #2");                              // select runtime tag 2 for a floating-point Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::FLOAT);                              // select runtime tag 2 for a floating-point Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip false boxing after building the float Mixed result
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("mov x1, #0");                              // use zero as the false payload for the Mixed bool box
             ctx.emitter.instruction("mov x2, #0");                              // clear the unused high payload word for bool Mixed boxes
-            ctx.emitter.instruction("mov x0, #3");                              // select runtime tag 3 for a boolean false Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }
@@ -315,13 +377,13 @@ pub(super) fn box_float_or_false_result(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("jz {}", false_label));            // box PHP false when the disk-space helper failed
             ctx.emitter.instruction("movq rdi, xmm0");                          // pass the double's bit pattern as the Mixed low payload word
             ctx.emitter.instruction("xor esi, esi");                            // float Mixed payloads do not use a high word
-            ctx.emitter.instruction("mov eax, 2");                              // select runtime tag 2 for a floating-point Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::FLOAT);                              // select runtime tag 2 for a floating-point Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip false boxing after building the float Mixed result
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("xor edi, edi");                            // use zero as the false payload for the Mixed bool box
             ctx.emitter.instruction("xor esi, esi");                            // clear the unused high payload word for bool Mixed boxes
-            ctx.emitter.instruction("mov eax, 3");                              // select runtime tag 3 for a boolean false Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }
@@ -337,13 +399,13 @@ pub(super) fn box_stat_int_or_false_result(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("cbz x1, {}", false_label));       // box PHP false when the runtime success flag is unset
             ctx.emitter.instruction("mov x2, xzr");                             // integer Mixed payloads do not use a high word
             ctx.emitter.instruction("mov x1, x0");                              // pass the stat integer as the Mixed low payload word
-            ctx.emitter.instruction("mov x0, #0");                              // select runtime tag 0 for an integer Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                              // select runtime tag 0 for an integer Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip false boxing after building the integer Mixed result
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("mov x1, #0");                              // use zero as the false payload for the Mixed bool box
             ctx.emitter.instruction("mov x2, #0");                              // clear the unused high payload word for bool Mixed boxes
-            ctx.emitter.instruction("mov x0, #3");                              // select runtime tag 3 for a boolean false Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }
@@ -352,13 +414,13 @@ pub(super) fn box_stat_int_or_false_result(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("jz {}", false_label));            // box PHP false when the stat helper failed
             ctx.emitter.instruction("mov rdi, rax");                            // pass the stat integer as the Mixed low payload word
             ctx.emitter.instruction("xor esi, esi");                            // integer Mixed payloads do not use a high word
-            ctx.emitter.instruction("xor eax, eax");                            // select runtime tag 0 for an integer Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip false boxing after building the integer Mixed result
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("xor edi, edi");                            // use zero as the false payload for the Mixed bool box
             ctx.emitter.instruction("xor esi, esi");                            // clear the unused high payload word for bool Mixed boxes
-            ctx.emitter.instruction("mov eax, 3");                              // select runtime tag 3 for a boolean false Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }
@@ -396,7 +458,7 @@ fn box_array_or_false_result(ctx: &mut FunctionContext<'_>, tag: ValueTag, label
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("mov x1, #0");                              // use zero as the false payload for the Mixed bool box
             ctx.emitter.instruction("mov x2, #0");                              // clear the unused high payload word for bool Mixed boxes
-            ctx.emitter.instruction("mov x0, #3");                              // select runtime tag 3 for a boolean false Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }
@@ -408,7 +470,7 @@ fn box_array_or_false_result(ctx: &mut FunctionContext<'_>, tag: ValueTag, label
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("xor edi, edi");                            // use zero as the false payload for the Mixed bool box
             ctx.emitter.instruction("xor esi, esi");                            // clear the unused high payload word for bool Mixed boxes
-            ctx.emitter.instruction("mov eax, 3");                              // select runtime tag 3 for a boolean false Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }
@@ -422,13 +484,13 @@ pub(super) fn box_stat_string_or_false_result(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cbz x1, {}", false_label));       // box PHP false when the runtime returned a null string pointer
-            ctx.emitter.instruction("mov x0, #1");                              // select runtime tag 1 for a string Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                              // select runtime tag 1 for a string Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip false boxing after building the string Mixed result
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("mov x1, #0");                              // use zero as the false payload for the Mixed bool box
             ctx.emitter.instruction("mov x2, #0");                              // clear the unused high payload word for bool Mixed boxes
-            ctx.emitter.instruction("mov x0, #3");                              // select runtime tag 3 for a boolean false Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }
@@ -437,13 +499,13 @@ pub(super) fn box_stat_string_or_false_result(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("jz {}", false_label));            // box PHP false when filetype failed
             ctx.emitter.instruction("mov rdi, rax");                            // pass the filetype string pointer as the Mixed low payload word
             ctx.emitter.instruction("mov rsi, rdx");                            // pass the filetype string length as the Mixed high payload word
-            ctx.emitter.instruction("mov eax, 1");                              // select runtime tag 1 for a string Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::STRING);                              // select runtime tag 1 for a string Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip false boxing after building the string Mixed result
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("xor edi, edi");                            // use zero as the false payload for the Mixed bool box
             ctx.emitter.instruction("xor esi, esi");                            // clear the unused high payload word for bool Mixed boxes
-            ctx.emitter.instruction("mov eax, 3");                              // select runtime tag 3 for a boolean false Mixed value
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // select runtime tag 3 for a boolean false Mixed value
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }

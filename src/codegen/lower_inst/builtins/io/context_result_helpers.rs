@@ -97,11 +97,11 @@ fn normalize_application_options(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #5");                              // heap kind five denotes Mixed storage, independently of its PHP value tag
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::MIXED_KIND);                              // heap kind five denotes Mixed storage, independently of its PHP value tag
             ctx.emitter.instruction(&format!("b.eq {boxed}"));                  // unwrap managed Mixed cells before storing options
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 5");                              // distinguish Mixed heap cells from concrete containers
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::MIXED_KIND);                              // distinguish Mixed heap cells from concrete containers
             ctx.emitter.instruction(&format!("je {boxed}"));                    // leave raw packed and associative storage unchanged
         }
     }
@@ -110,18 +110,13 @@ fn normalize_application_options(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.label(&boxed);
     abi::emit_pop_reg(ctx.emitter, value);
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    for tag in [4, 5, 8] {
-        let label = if tag == 8 { &null } else { &array };
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction(&format!("cmp x0, #{tag}"));            // accept arrays and the optional null default
-                ctx.emitter.instruction(&format!("b.eq {label}"));              // select the payload representation
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction(&format!("cmp rax, {tag}"));            // inspect the unboxed PHP value tag
-                ctx.emitter.instruction(&format!("je {label}"));                // distinguish array payloads from null
-            }
-        }
+    for (tag, label) in [
+        (elephc_memoir::ValueTag::INDEXED_ARRAY, &array),
+        (elephc_memoir::ValueTag::ASSOC_ARRAY, &array),
+        (elephc_memoir::ValueTag::NULL, &null),
+    ] {
+        elephc_memoir::emit_compare_value_tag(ctx.emitter, abi::int_result_reg(ctx.emitter), tag); // accept arrays and the optional null default
+        abi::emit_branch_if_equal_wide(ctx.emitter, label);                      // select the payload representation
     }
     crate::codegen::lower_inst::exceptions::emit_type_error(ctx, "Stream context options must be of type array");
     ctx.emitter.label(&array);
@@ -208,11 +203,11 @@ pub(super) fn emit_empty_mixed_hash(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x0, #1");                              // pass the empty hash's initial capacity
-            ctx.emitter.instruction("mov x1, #7");                              // select Mixed values for the empty hash
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x1", elephc_memoir::ValueTag::MIXED); // select Mixed values for the empty hash
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov edi, 1");                              // pass the empty hash's initial capacity
-            ctx.emitter.instruction("mov esi, 7");                              // select Mixed values for the empty hash
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "esi", elephc_memoir::ValueTag::MIXED); // select Mixed values for the empty hash
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_hash_new");

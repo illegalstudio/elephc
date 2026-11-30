@@ -190,7 +190,7 @@ pub fn emit_print_r_object(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "x1", "x13"); // slot low word to value renderer
     elephc_memoir::values::object_storage::emit_load_slot_high(emitter, "x2", "x13"); // slot high word to value renderer
     emit_resolve_tagged_scalar_property_tag(emitter, "x0", "x2");
-    emitter.instruction("cmp x0, #4");                                          // only pointer-shaped tags (4-7) can carry a null payload
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY); // only pointer-shaped tags can carry a null payload
     emitter.instruction("b.lt __rt_pr_obj_value");                              // scalar payloads keep their exact bit pattern
     crate::codegen_support::sentinels::emit_branch_if_null_container(
         emitter,
@@ -200,7 +200,7 @@ pub fn emit_print_r_object(emitter: &mut Emitter) {
     );
     emitter.instruction("b __rt_pr_obj_value");                                 // a real pointer renders through its own tag
     emitter.label("__rt_pr_obj_value_null");
-    emitter.instruction("mov x0, #8");                                          // canonical PHP null: print_r renders the empty string
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // canonical PHP null: print_r renders the empty string
     emitter.label("__rt_pr_obj_value");
     emitter.instruction("ldr x3, [sp, #16]");                                   // entry indent
     emitter.instruction("add x3, x3, #4");                                      // nested container base = entry indent + 4
@@ -353,7 +353,7 @@ fn emit_print_r_object_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "rsi", "r10"); // slot low word to value renderer
     elephc_memoir::values::object_storage::emit_load_slot_high(emitter, "rdx", "r10"); // slot high word to value renderer
     emit_resolve_tagged_scalar_property_tag(emitter, "rdi", "rdx");
-    emitter.instruction("cmp rdi, 4");                                          // only pointer-shaped tags (4-7) can carry a null payload
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::INDEXED_ARRAY); // only pointer-shaped tags can carry a null payload
     emitter.instruction("jl __rt_pr_obj_value_x86");                            // scalar payloads keep their exact bit pattern
     crate::codegen_support::sentinels::emit_branch_if_null_container(
         emitter,
@@ -363,7 +363,7 @@ fn emit_print_r_object_linux_x86_64(emitter: &mut Emitter) {
     );
     emitter.instruction("jmp __rt_pr_obj_value_x86");                           // a real pointer renders through its own tag
     emitter.label("__rt_pr_obj_value_null_x86");
-    emitter.instruction("mov rdi, 8");                                          // canonical PHP null: print_r renders the empty string
+    elephc_memoir::emit_load_value_tag(emitter, "rdi", elephc_memoir::ValueTag::NULL);                                          // canonical PHP null: print_r renders the empty string
     emitter.label("__rt_pr_obj_value_x86");
     emitter.instruction("mov rcx, QWORD PTR [rbp - 24]");                       // entry indent
     emitter.instruction("add rcx, 4");                                          // nested container base = entry indent + 4

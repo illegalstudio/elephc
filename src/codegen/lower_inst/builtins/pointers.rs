@@ -879,11 +879,8 @@ fn emit_width_store(ctx: &mut FunctionContext<'_>, width: PointerWidth) {
 
 /// Materializes the EIR void/null sentinel for storing a void write result.
 fn emit_void_result(ctx: &mut FunctionContext<'_>) {
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        0x7fff_ffff_ffff_fffe,
-    );
+    let result = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
 }
 
 /// Verifies a pointer builtin received the expected number of operands.

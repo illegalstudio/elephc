@@ -47,16 +47,16 @@ fn emit_instr_throw_hook(emitter: &mut Emitter) {
         abi::emit_load_symbol_to_reg(emitter, "rax", &slot, 0);
         emitter.instruction("test rax, rax");                                   // is the exact profiler linked into this binary?
         emitter.instruction(&format!("jz {skip}"));                             // no capability: skip the hook entirely
-        abi::emit_load_symbol_to_reg(emitter, "rdi", "_gc_allocs", 0);          // arg 0: allocations so far, sampled at the throw
-        abi::emit_load_symbol_to_reg(emitter, "rsi", "_gc_frees", 0);           // arg 1: frees so far, sampled at the throw
+        elephc_memoir::memory::emit_load_metric(emitter, "rdi", elephc_memoir::memory::HeapMetric::Allocations); // arg 0: allocations so far, sampled at the throw
+        elephc_memoir::memory::emit_load_metric(emitter, "rsi", elephc_memoir::memory::HeapMetric::Frees); // arg 1: frees so far, sampled at the throw
         emitter.instruction("call rax");                                        // record that an unwind started, and where the counters stood
     } else {
         abi::emit_load_symbol_to_reg(emitter, "x9", &slot, 0);
         emitter.instruction(&format!("cbz x9, {skip}"));                        // no capability: skip the hook entirely
         // Both AArch64 symbol loads borrow x9, which is holding the slot.
         emitter.instruction("mov x10, x9");                                     // keep the hook address clear of the loads below
-        abi::emit_load_symbol_to_reg(emitter, "x0", "_gc_allocs", 0);           // arg 0: allocations so far, sampled at the throw
-        abi::emit_load_symbol_to_reg(emitter, "x1", "_gc_frees", 0);            // arg 1: frees so far, sampled at the throw
+        elephc_memoir::memory::emit_load_metric(emitter, "x0", elephc_memoir::memory::HeapMetric::Allocations); // arg 0: allocations so far, sampled at the throw
+        elephc_memoir::memory::emit_load_metric(emitter, "x1", elephc_memoir::memory::HeapMetric::Frees); // arg 1: frees so far, sampled at the throw
         emitter.instruction("blr x10");                                         // record that an unwind started, and where the counters stood
     }
     emitter.label(skip);
@@ -159,7 +159,7 @@ fn emit_uncaught_exception_handler_aarch64(emitter: &mut Emitter) {
     abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_value", 0);
     abi::emit_load_symbol_to_reg(emitter, "x21", "_exc_value", 0);
 
-    emitter.instruction("mov x0, #6");                                          // runtime tag 6 boxes the thrown object for the handler argument
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 boxes the thrown object for the handler argument
     emitter.instruction("mov x1, x21");                                         // pass the active Throwable payload
     emitter.instruction("mov x2, #0");                                          // object values have no high payload word
     emitter.instruction("bl __rt_mixed_from_value");                            // create the boxed Throwable argument
@@ -210,7 +210,7 @@ fn emit_uncaught_exception_handler_x86_64(emitter: &mut Emitter) {
     abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_value", 0);
     abi::emit_load_symbol_to_reg(emitter, "r15", "_exc_value", 0);
 
-    emitter.instruction("mov rax, 6");                                          // runtime tag 6 boxes the thrown object
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 boxes the thrown object
     emitter.instruction("mov rdi, r15");                                        // pass the active Throwable payload
     emitter.instruction("xor esi, esi");                                        // object values have no high payload word
     emitter.instruction("call __rt_mixed_from_value");                          // create the boxed Throwable argument

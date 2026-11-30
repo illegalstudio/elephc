@@ -45,11 +45,11 @@ pub fn emit_mixed_numeric_pow(emitter: &mut Emitter) {
 
     // -- integer exponentiation only when both payloads are genuine integers --
     emitter.instruction("bl __rt_mixed_unbox");                                 // inspect the left boxed payload tag
-    emitter.instruction("cmp x0, #0");                                          // runtime tag 0 = integer
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
     emitter.instruction("b.ne __rt_mixed_numeric_pow_float");                   // any other payload uses the double path
     emitter.instruction("ldr x0, [sp, #8]");                                    // load the boxed right operand pointer
     emitter.instruction("bl __rt_mixed_unbox");                                 // inspect the right boxed payload tag
-    emitter.instruction("cmp x0, #0");                                          // runtime tag 0 = integer
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
     emitter.instruction("b.ne __rt_mixed_numeric_pow_float");                   // any other payload uses the double path
 
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the boxed left operand before casting to integer
@@ -74,7 +74,7 @@ pub fn emit_mixed_numeric_pow(emitter: &mut Emitter) {
     emitter.bl_c("pow");                                                        // pow(base, exponent)
     emitter.instruction("fmov x1, d0");                                         // move the double bits into the Mixed helper payload register
     emitter.instruction("mov x2, xzr");                                         // double payloads do not use a high word
-    emitter.instruction("mov x0, #2");                                          // runtime tag 2 = double
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = double
     emitter.instruction("bl __rt_mixed_from_value");                            // box the double result into a Mixed cell
 
     emitter.label("__rt_mixed_numeric_pow_done");
@@ -99,11 +99,11 @@ fn emit_mixed_numeric_pow_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // save the boxed right operand pointer
 
     emitter.instruction("call __rt_mixed_unbox");                               // inspect the left boxed payload tag
-    emitter.instruction("cmp rax, 0");                                          // runtime tag 0 = integer
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
     emitter.instruction("jne __rt_mixed_numeric_pow_float_x");                  // any other payload uses the double path
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // load the boxed right operand pointer
     emitter.instruction("call __rt_mixed_unbox");                               // inspect the right boxed payload tag
-    emitter.instruction("cmp rax, 0");                                          // runtime tag 0 = integer
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
     emitter.instruction("jne __rt_mixed_numeric_pow_float_x");                  // any other payload uses the double path
 
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the boxed left operand before casting to integer
@@ -127,7 +127,7 @@ fn emit_mixed_numeric_pow_linux_x86_64(emitter: &mut Emitter) {
     emitter.bl_c("pow");                                                        // pow(base, exponent)
     emitter.instruction("movq rdi, xmm0");                                      // move the double bits into the Mixed helper payload register
     emitter.instruction("xor rsi, rsi");                                        // double payloads do not use a high word
-    emitter.instruction("mov rax, 2");                                          // runtime tag 2 = double
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = double
     emitter.instruction("call __rt_mixed_from_value");                          // box the double result into a Mixed cell
 
     emitter.label("__rt_mixed_numeric_pow_done_x");

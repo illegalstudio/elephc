@@ -50,16 +50,6 @@ mod native_origins;
 
 use elephc_memoir::values::iterator_storage::{self, ITER_SOURCE_OFFSET_DELTA, ITER_CURSOR_OFFSET_DELTA, ITER_KEY_LO_OFFSET_DELTA, ITER_KEY_HI_OFFSET_DELTA, ITER_VALUE_LO_OFFSET_DELTA, ITER_VALUE_HI_OFFSET_DELTA, ITER_VALUE_TAG_OFFSET_DELTA, ITER_VALUE_ADDR_OFFSET_DELTA, ITER_SNAPSHOT_LEN_OFFSET_DELTA, ITER_TABLE_SNAPSHOT_OFFSET_DELTA, ITER_NEXT_KEY_LO_OFFSET_DELTA, ITER_NEXT_KEY_HI_OFFSET_DELTA, ITER_FALLBACK_KEY_LO_OFFSET_DELTA, ITER_FALLBACK_KEY_HI_OFFSET_DELTA};
 
-/// The runtime value tag `__rt_warn_foreach_non_iterable` reads as "null".
-///
-/// Matches `crate::codegen_support::value_boxing::runtime_value_tag(&PhpType::Void)`.
-const NULL_VALUE_TAG: i64 = elephc_memoir::ValueTag::NULL.raw() as i64;
-
-/// The runtime value tag for a boolean, whose warning text depends on the payload.
-///
-/// Matches `crate::codegen_support::value_boxing::runtime_value_tag(&PhpType::Bool)`.
-const BOOL_VALUE_TAG: u8 = elephc_memoir::ValueTag::BOOL.raw();
-
 enum IteratorSourceKind {
     Indexed { elem: PhpType },
     Hash,
@@ -73,7 +63,7 @@ enum IteratorSourceKind {
     /// iterator state empty so `IterNext` reports "no more elements" on its first probe.
     NonIterable {
         /// Runtime value tag naming the offending value in the warning.
-        value_tag: u8,
+        value_tag: elephc_memoir::ValueTag,
     },
     Object {
         class_name: String,
@@ -446,7 +436,7 @@ fn initialize_dynamic_iterable_iterator(
     // The STATIC type here is `array`/`iterable`, so the only PHP-reachable value that
     // misses every heap kind is a null container (a missed read, or an uninitialized
     // `iterable` local); report it as `null given`.
-    emit_foreach_non_iterable_warning(ctx, NULL_VALUE_TAG);
+    emit_foreach_non_iterable_warning(ctx, elephc_memoir::ValueTag::NULL);
     emit_empty_iterator_state(ctx, offset);
     abi::emit_jump(ctx.emitter, &done);
 
@@ -550,10 +540,10 @@ fn initialize_dynamic_mixed_iterator(
 fn initialize_non_iterable_iterator(
     ctx: &mut FunctionContext<'_>,
     offset: usize,
-    value_tag: u8,
+    value_tag: elephc_memoir::ValueTag,
     source: ValueId,
 ) -> Result<()> {
-    if value_tag == BOOL_VALUE_TAG {
+    if value_tag == elephc_memoir::ValueTag::BOOL {
         let result_reg = abi::int_result_reg(ctx.emitter);
         ctx.load_value_to_reg(source, result_reg)?;
         match ctx.emitter.target.arch {
@@ -571,10 +561,10 @@ fn initialize_non_iterable_iterator(
         };
         abi::emit_load_int_immediate(ctx.emitter, payload_reg, 0);
     }
-    abi::emit_load_int_immediate(
+    elephc_memoir::emit_load_value_tag(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        i64::from(value_tag),
+        value_tag,
     );
     abi::emit_call_label(ctx.emitter, "__rt_warn_foreach_non_iterable");
     emit_empty_iterator_state(ctx, offset);
@@ -582,13 +572,20 @@ fn initialize_non_iterable_iterator(
 }
 
 /// Emits the PHP `foreach()` non-iterable warning for a statically known runtime value tag.
-fn emit_foreach_non_iterable_warning(ctx: &mut FunctionContext<'_>, value_tag: i64) {
+fn emit_foreach_non_iterable_warning(
+    ctx: &mut FunctionContext<'_>,
+    value_tag: elephc_memoir::ValueTag,
+) {
     let payload_reg = match ctx.emitter.target.arch {
         Arch::AArch64 => "x1",
         Arch::X86_64 => "rdi",
     };
     abi::emit_load_int_immediate(ctx.emitter, payload_reg, 0);
-    abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), value_tag);
+    elephc_memoir::emit_load_value_tag(
+        ctx.emitter,
+        abi::int_result_reg(ctx.emitter),
+        value_tag,
+    );
     abi::emit_call_label(ctx.emitter, "__rt_warn_foreach_non_iterable");
 }
 
@@ -830,11 +827,11 @@ fn emit_reload_live_iter_source(
     abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #5");                              // heap kind 5 identifies a boxed Mixed value
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::MIXED_KIND);                              // heap kind 5 identifies a boxed Mixed value
             ctx.emitter.instruction(&format!("b.ne {}", normalized));           // an unboxed container is already the right pointer
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 5");                              // heap kind 5 identifies a boxed Mixed value
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::MIXED_KIND);                              // heap kind 5 identifies a boxed Mixed value
             ctx.emitter.instruction(&format!("jne {}", normalized));            // an unboxed container is already the right pointer
         }
     }
@@ -877,15 +874,15 @@ fn emit_reload_live_iter_source(
     ctx.emitter.label(&classified);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #3");                              // heap kind 3 identifies associative table storage
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // heap kind 3 identifies associative table storage
             ctx.emitter.instruction(&format!("b.eq {}", stable));               // the separate anchor validator rebuilds associative cursors once
-            ctx.emitter.instruction("cmp x0, #2");                              // heap kind 2 identifies indexed-array storage
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::ARRAY_KIND);                              // heap kind 2 identifies indexed-array storage
             ctx.emitter.instruction(&format!("b.eq {}", indexed));              // a positional cursor survives indexed reallocation
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 3");                              // heap kind 3 identifies associative table storage
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // heap kind 3 identifies associative table storage
             ctx.emitter.instruction(&format!("je {}", stable));                 // the separate anchor validator rebuilds associative cursors once
-            ctx.emitter.instruction("cmp rax, 2");                              // heap kind 2 identifies indexed-array storage
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::ARRAY_KIND);                              // heap kind 2 identifies indexed-array storage
             ctx.emitter.instruction(&format!("je {}", indexed));                // a positional cursor survives indexed reallocation
         }
     }
@@ -932,7 +929,7 @@ fn emit_validate_hash_cursor_anchor(ctx: &mut FunctionContext<'_>, offset: usize
     abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #3");                              // heap kind 3 is associative storage
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // heap kind 3 is associative storage
             ctx.emitter.instruction(&format!("b.ne {done}"));                   // indexed and parked sources have no hash cursor
             abi::load_at_offset(ctx.emitter, "x0", offset - ITER_SOURCE_OFFSET_DELTA);
             abi::load_at_offset(ctx.emitter, "x1", offset - ITER_NEXT_KEY_LO_OFFSET_DELTA);
@@ -941,7 +938,7 @@ fn emit_validate_hash_cursor_anchor(ctx: &mut FunctionContext<'_>, offset: usize
             abi::load_at_offset(ctx.emitter, "x4", offset - ITER_FALLBACK_KEY_HI_OFFSET_DELTA);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 3");                              // heap kind 3 is associative storage
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // heap kind 3 is associative storage
             ctx.emitter.instruction(&format!("jne {done}"));                    // indexed and parked sources have no hash cursor
             abi::load_at_offset(ctx.emitter, "rdi", offset - ITER_SOURCE_OFFSET_DELTA);
             abi::load_at_offset(ctx.emitter, "rsi", offset - ITER_NEXT_KEY_LO_OFFSET_DELTA);
@@ -962,7 +959,7 @@ fn emit_validate_hash_cursor_anchor(ctx: &mut FunctionContext<'_>, offset: usize
             ctx.emitter.instruction(&format!("b.eq {done}"));                   // nothing to resume from after an exhausted walk
             abi::load_at_offset(ctx.emitter, "x0", offset - ITER_SOURCE_OFFSET_DELTA);
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-            ctx.emitter.instruction("cmp x0, #3");                              // heap kind 3 is associative storage
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // heap kind 3 is associative storage
             ctx.emitter.instruction(&format!("b.ne {done}"));                   // a parked source has no hash cursor
             abi::load_at_offset(ctx.emitter, "x0", offset - ITER_SOURCE_OFFSET_DELTA);
             abi::load_at_offset(ctx.emitter, "x1", offset - ITER_NEXT_KEY_LO_OFFSET_DELTA);
@@ -974,7 +971,7 @@ fn emit_validate_hash_cursor_anchor(ctx: &mut FunctionContext<'_>, offset: usize
             ctx.emitter.instruction(&format!("je {done}"));                     // nothing to resume from after an exhausted walk
             abi::load_at_offset(ctx.emitter, "rax", offset - ITER_SOURCE_OFFSET_DELTA);
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-            ctx.emitter.instruction("cmp rax, 3");                              // heap kind 3 is associative storage
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // heap kind 3 is associative storage
             ctx.emitter.instruction(&format!("jne {done}"));                    // a parked source has no hash cursor
             abi::load_at_offset(ctx.emitter, "rdi", offset - ITER_SOURCE_OFFSET_DELTA);
             abi::load_at_offset(ctx.emitter, "rsi", offset - ITER_NEXT_KEY_LO_OFFSET_DELTA);
@@ -1053,7 +1050,7 @@ pub(super) fn convert_loaded_indexed_source_to_hash(ctx: &mut FunctionContext<'_
         Arch::AArch64 => {
             abi::emit_push_reg(ctx.emitter, "x0");
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-            ctx.emitter.instruction("cmp x0, #3");                              // detect a source already promoted by addressable-source lowering
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // detect a source already promoted by addressable-source lowering
             ctx.emitter.instruction(&format!("b.eq {}", already_hash));         // never reinterpret an existing hash as indexed storage
             abi::emit_pop_reg(ctx.emitter, "x0");
             abi::emit_push_reg(ctx.emitter, "x0");
@@ -1073,7 +1070,7 @@ pub(super) fn convert_loaded_indexed_source_to_hash(ctx: &mut FunctionContext<'_
             ctx.emitter.instruction("mov rdi, rax");                            // pass the indexed source to hash promotion
             abi::emit_push_reg(ctx.emitter, "rdi");
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-            ctx.emitter.instruction("cmp rax, 3");                              // detect a source already promoted by addressable-source lowering
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // detect a source already promoted by addressable-source lowering
             ctx.emitter.instruction(&format!("je {}", already_hash));           // never reinterpret an existing hash as indexed storage
             abi::emit_pop_reg(ctx.emitter, "rdi");
             abi::emit_push_reg(ctx.emitter, "rdi");
@@ -1526,19 +1523,19 @@ fn branch_on_heap_kind_result(
 ) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #2");                              // heap kind 2 identifies indexed arrays
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::ARRAY_KIND);                              // heap kind 2 identifies indexed arrays
             ctx.emitter.instruction(&format!("b.eq {}", indexed_case));         // dispatch to the indexed-array iterator path
-            ctx.emitter.instruction("cmp x0, #3");                              // heap kind 3 identifies associative arrays
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // heap kind 3 identifies associative arrays
             ctx.emitter.instruction(&format!("b.eq {}", hash_case));            // dispatch to the associative-array iterator path
-            ctx.emitter.instruction("cmp x0, #4");                              // heap kind 4 identifies object payloads
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::OBJECT_KIND);                              // heap kind 4 identifies object payloads
             ctx.emitter.instruction(&format!("b.eq {}", object_case));          // dispatch to the object Iterator protocol path
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 2");                              // heap kind 2 identifies indexed arrays
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::ARRAY_KIND);                              // heap kind 2 identifies indexed arrays
             ctx.emitter.instruction(&format!("je {}", indexed_case));           // dispatch to the indexed-array iterator path
-            ctx.emitter.instruction("cmp rax, 3");                              // heap kind 3 identifies associative arrays
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // heap kind 3 identifies associative arrays
             ctx.emitter.instruction(&format!("je {}", hash_case));              // dispatch to the associative-array iterator path
-            ctx.emitter.instruction("cmp rax, 4");                              // heap kind 4 identifies object payloads
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::OBJECT_KIND);                              // heap kind 4 identifies object payloads
             ctx.emitter.instruction(&format!("je {}", object_case));            // dispatch to the object Iterator protocol path
         }
     }
@@ -1563,7 +1560,7 @@ fn branch_on_mixed_iterable_tag(
     let tag_not_indexed = ctx.next_label("iter_mixed_tag_not_indexed");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #4");                              // mixed tag 4 identifies indexed arrays
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                              // mixed tag 4 identifies indexed arrays
             ctx.emitter.instruction(&format!("b.ne {}", tag_not_indexed));      // only the indexed tag needs the promotion probe
             // The payload is the only live value across the probe: `__rt_heap_kind` answers in
             // x0, which is where the tag was, and the tag is not read again on any path this
@@ -1573,17 +1570,17 @@ fn branch_on_mixed_iterable_tag(
             ctx.emitter.instruction("mov x0, x1");                              // hand the payload to the heap-kind probe
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
             abi::emit_pop_reg(ctx.emitter, "x1");                               // restore the payload the iterator state is built from
-            ctx.emitter.instruction("cmp x0, #3");                              // heap kind 3 = storage promoted to an associative hash
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // heap kind 3 = storage promoted to an associative hash
             ctx.emitter.instruction(&format!("b.eq {}", hash_case));            // a promoted array iterates through the hash path
             abi::emit_jump(ctx.emitter, indexed_case);                          // genuinely packed storage keeps the indexed path
             ctx.emitter.label(&tag_not_indexed);
-            ctx.emitter.instruction("cmp x0, #5");                              // mixed tag 5 identifies associative arrays
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                              // mixed tag 5 identifies associative arrays
             ctx.emitter.instruction(&format!("b.eq {}", hash_case));            // dispatch to the associative-array iterator path
-            ctx.emitter.instruction("cmp x0, #6");                              // mixed tag 6 identifies object payloads
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // mixed tag 6 identifies object payloads
             ctx.emitter.instruction(&format!("b.eq {}", object_case));          // dispatch to the object Iterator protocol path
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 4");                              // mixed tag 4 identifies indexed arrays
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                              // mixed tag 4 identifies indexed arrays
             ctx.emitter.instruction(&format!("jne {}", tag_not_indexed));       // only the indexed tag needs the promotion probe
             // See the AArch64 arm: the payload lives in rdi here, and the pop MUST precede the
             // compare because `emit_pop_reg` ends in an `add rsp, 16` that sets the flags.
@@ -1591,13 +1588,13 @@ fn branch_on_mixed_iterable_tag(
             ctx.emitter.instruction("mov rax, rdi");                            // hand the payload to the heap-kind probe
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
             abi::emit_pop_reg(ctx.emitter, "rdi");                              // restore the payload the iterator state is built from
-            ctx.emitter.instruction("cmp rax, 3");                              // heap kind 3 = storage promoted to an associative hash
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // heap kind 3 = storage promoted to an associative hash
             ctx.emitter.instruction(&format!("je {}", hash_case));              // a promoted array iterates through the hash path
             abi::emit_jump(ctx.emitter, indexed_case);                          // genuinely packed storage keeps the indexed path
             ctx.emitter.label(&tag_not_indexed);
-            ctx.emitter.instruction("cmp rax, 5");                              // mixed tag 5 identifies associative arrays
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                              // mixed tag 5 identifies associative arrays
             ctx.emitter.instruction(&format!("je {}", hash_case));              // dispatch to the associative-array iterator path
-            ctx.emitter.instruction("cmp rax, 6");                              // mixed tag 6 identifies object payloads
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                              // mixed tag 6 identifies object payloads
             ctx.emitter.instruction(&format!("je {}", object_case));            // dispatch to the object Iterator protocol path
         }
     }
@@ -2277,12 +2274,12 @@ fn load_current_hash_key_as_mixed_aarch64(ctx: &mut FunctionContext<'_>, offset:
     abi::load_at_offset(ctx.emitter, "x2", offset - ITER_KEY_HI_OFFSET_DELTA);
     ctx.emitter.instruction("cmn x2, #1");                                      // check whether this normalized hash key is integer-backed
     ctx.emitter.instruction(&format!("b.ne {}", key_string));                   // branch to string-key boxing when key_hi is not the integer sentinel
-    ctx.emitter.instruction("mov x0, #0");                                      // runtime tag 0 = integer mixed key
+    elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                                      // runtime tag 0 = integer mixed key
     ctx.emitter.instruction("mov x2, xzr");                                     // integer mixed payloads do not use a high word
     abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
     ctx.emitter.instruction(&format!("b {}", key_done));                        // skip string-key boxing after producing the integer key box
     ctx.emitter.label(&key_string);
-    ctx.emitter.instruction("mov x0, #1");                                      // runtime tag 1 = string mixed key
+    elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                                      // runtime tag 1 = string mixed key
     abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
     ctx.emitter.label(&key_done);
 }
@@ -2296,12 +2293,12 @@ fn load_current_hash_key_as_mixed_x86_64(ctx: &mut FunctionContext<'_>, offset: 
     ctx.emitter.instruction("cmp rdx, -1");                                     // check whether this normalized hash key is integer-backed
     ctx.emitter.instruction(&format!("jne {}", key_string));                    // branch to string-key boxing when key_hi is not the integer sentinel
     ctx.emitter.instruction("xor esi, esi");                                    // integer mixed payloads do not use a high word
-    ctx.emitter.instruction("mov eax, 0");                                      // runtime tag 0 = integer mixed key
+    elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);                                      // runtime tag 0 = integer mixed key
     abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
     ctx.emitter.instruction(&format!("jmp {}", key_done));                      // skip string-key boxing after producing the integer key box
     ctx.emitter.label(&key_string);
     ctx.emitter.instruction("mov rsi, rdx");                                    // move the string key length into the mixed helper high-word register
-    ctx.emitter.instruction("mov eax, 1");                                      // runtime tag 1 = string mixed key
+    elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::STRING);                                      // runtime tag 1 = string mixed key
     abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
     ctx.emitter.label(&key_done);
 }
@@ -2325,12 +2322,12 @@ fn load_current_hash_call_value_as_mixed(
                     ctx.emitter.instruction("mov x10, x0");                     // carry the managed cell into the descriptor marker
                 } else {
                     hash_layout::emit_load_value_tag_from_value_address(ctx.emitter, "x9", "x10");
-                    ctx.emitter.instruction("cmp x9, #11");                     // only a PHP reference shares caller storage
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x9", elephc_memoir::ValueTag::REFERENCE_CELL); // only a PHP reference shares caller storage
                     ctx.emitter.instruction(&format!("b.ne {ordinary}"));       // ordinary entries keep their by-value result
                     hash_layout::emit_load_value_owner_from_value_address(ctx.emitter, "x10", "x10");
                 }
-                ctx.emitter.instruction("mov x9, #11");                         // encode a descriptor reference marker
-                ctx.emitter.instruction("mov x11, #7");                         // its referenced PHP value is boxed Mixed
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "x9", elephc_memoir::ValueTag::REFERENCE_CELL); // encode a descriptor reference marker
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "x11", elephc_memoir::ValueTag::MIXED);                         // its referenced PHP value is boxed Mixed
                 emit_box_runtime_payload_as_mixed(ctx.emitter, "x9", "x10", "x11");
             }
             Arch::X86_64 => {
@@ -2341,12 +2338,12 @@ fn load_current_hash_call_value_as_mixed(
                     ctx.emitter.instruction("mov rcx, rax");                    // carry the managed cell into the descriptor marker
                 } else {
                     hash_layout::emit_load_value_tag_from_value_address(ctx.emitter, "r9", "r10");
-                    ctx.emitter.instruction("cmp r9, 11");                      // only a PHP reference shares caller storage
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "r9", elephc_memoir::ValueTag::REFERENCE_CELL); // only a PHP reference shares caller storage
                     ctx.emitter.instruction(&format!("jne {ordinary}"));        // ordinary entries keep their by-value result
                     hash_layout::emit_load_value_owner_from_value_address(ctx.emitter, "rcx", "r10");
                 }
-                ctx.emitter.instruction("mov r9, 11");                          // encode a descriptor reference marker
-                ctx.emitter.instruction("mov r8, 7");                           // its referenced PHP value is boxed Mixed
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "r9", elephc_memoir::ValueTag::REFERENCE_CELL); // encode a descriptor reference marker
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "r8", elephc_memoir::ValueTag::MIXED);                           // its referenced PHP value is boxed Mixed
                 emit_box_runtime_payload_as_mixed(ctx.emitter, "r9", "rcx", "r8");
             }
         }
@@ -2385,7 +2382,7 @@ fn load_current_hash_value_as_mixed_x86_64(ctx: &mut FunctionContext<'_>, offset
 fn box_hash_payload_as_mixed_aarch64(ctx: &mut FunctionContext<'_>) {
     let inspect_tagged_box = ctx.next_label("iter_hash_value_inspect_box");
     let done = ctx.next_label("iter_hash_value_boxed");
-    ctx.emitter.instruction("cmp x5, #7");                                      // does the hash entry use the Mixed-or-iterable runtime tag?
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x5", elephc_memoir::ValueTag::MIXED);                                      // does the hash entry use the Mixed-or-iterable runtime tag?
     ctx.emitter.instruction(&format!("b.eq {}", inspect_tagged_box));           // inspect tag-7 payloads because iterable hashes also use that tag
     emit_box_runtime_payload_as_mixed(ctx.emitter, "x5", "x3", "x4");
     ctx.emitter.instruction(&format!("b {}", done));                            // skip tag-7 inspection after boxing a concrete payload
@@ -2403,7 +2400,7 @@ fn box_tagged_hash_payload_as_mixed_aarch64(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.instruction("str x3, [sp, #-16]!");                             // preserve the tag-7 payload while probing its heap kind
     ctx.emitter.instruction("mov x0, x3");                                      // pass the tag-7 payload to the heap-kind probe
     abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-    ctx.emitter.instruction("cmp x0, #5");                                      // heap kind 5 means the payload is already a boxed Mixed cell
+    elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::MIXED_KIND);                                      // heap kind 5 means the payload is already a boxed Mixed cell
     ctx.emitter.instruction(&format!("b.eq {}", reuse_box));                    // retain existing Mixed boxes instead of nesting them
     ctx.emitter.instruction("ldr x0, [sp], #16");                               // restore the raw iterable payload before boxing it as Mixed
     emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Iterable);
@@ -2426,7 +2423,7 @@ fn box_tagged_hash_payload_as_mixed_aarch64(ctx: &mut FunctionContext<'_>) {
 fn box_hash_payload_as_mixed_x86_64(ctx: &mut FunctionContext<'_>) {
     let inspect_tagged_box = ctx.next_label("iter_hash_value_inspect_box");
     let done = ctx.next_label("iter_hash_value_boxed");
-    ctx.emitter.instruction("cmp r9, 7");                                       // does the hash entry use the Mixed-or-iterable runtime tag?
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "r9", elephc_memoir::ValueTag::MIXED);                                       // does the hash entry use the Mixed-or-iterable runtime tag?
     ctx.emitter.instruction(&format!("je {}", inspect_tagged_box));             // inspect tag-7 payloads because iterable hashes also use that tag
     emit_box_runtime_payload_as_mixed(ctx.emitter, "r9", "rcx", "r8");
     ctx.emitter.instruction(&format!("jmp {}", done));                          // skip tag-7 inspection after boxing a concrete payload
@@ -2444,7 +2441,7 @@ fn box_tagged_hash_payload_as_mixed_x86_64(ctx: &mut FunctionContext<'_>) {
     abi::emit_push_reg(ctx.emitter, "rcx");
     ctx.emitter.instruction("mov rax, rcx");                                    // pass the tag-7 payload to the heap-kind probe
     abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-    ctx.emitter.instruction("cmp rax, 5");                                      // heap kind 5 means the payload is already a boxed Mixed cell
+    elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::MIXED_KIND);                                      // heap kind 5 means the payload is already a boxed Mixed cell
     ctx.emitter.instruction(&format!("je {}", reuse_box));                      // retain existing Mixed boxes instead of nesting them
     abi::emit_pop_reg(ctx.emitter, "rax");
     emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Iterable);
@@ -2477,9 +2474,8 @@ fn load_current_dynamic_indexed_value_as_mixed_aarch64(
     abi::load_at_offset_scratch(ctx.emitter, "x11", offset - ITER_SOURCE_OFFSET_DELTA, "x9");
     abi::load_at_offset(ctx.emitter, "x0", offset - ITER_CURSOR_OFFSET_DELTA);
     elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x5", "x11");
-    ctx.emitter.instruction("lsr x5, x5, #8");                                  // move the runtime value_type tag into the low bits
-    ctx.emitter.instruction("and x5, x5, #0x7f");                               // isolate the indexed-array value_type tag
-    ctx.emitter.instruction("cmp x5, #1");                                      // does this indexed array store string slots?
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(ctx.emitter, "x5", "x5");
+    elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x5", elephc_memoir::ValueTag::STRING); // does this indexed array store string slots?
     ctx.emitter.instruction(&format!("b.eq {}", string_case));                  // branch to the 16-byte string-slot loader
     packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x11", "x11");
     ctx.emitter.instruction("ldr x3, [x11, x0, lsl #3]");                       // load the scalar or pointer payload from the selected indexed slot
@@ -2494,7 +2490,7 @@ fn load_current_dynamic_indexed_value_as_mixed_aarch64(
     ctx.emitter.instruction("ldr x4, [x11, #8]");                               // load the string length payload
 
     ctx.emitter.label(&loaded);
-    ctx.emitter.instruction("cmp x5, #7");                                      // does the slot already hold a boxed Mixed value?
+    elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x5", elephc_memoir::ValueTag::MIXED);                                      // does the slot already hold a boxed Mixed value?
     ctx.emitter.instruction(&format!("b.eq {}", reuse_box));                    // retain existing Mixed boxes instead of nesting them
     emit_box_runtime_payload_as_mixed(ctx.emitter, "x5", "x3", "x4");
     ctx.emitter.instruction(&format!("b {}", done));                            // skip the existing-box retention path
@@ -2525,7 +2521,7 @@ fn load_current_dynamic_indexed_value_as_mixed_x86_64(
     abi::load_at_offset(ctx.emitter, "r10", offset - ITER_CURSOR_OFFSET_DELTA);
     elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "r9", "r11");
     elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(ctx.emitter, "r9", "r9");
-    ctx.emitter.instruction("cmp r9, 1");                                       // does this indexed array store string slots?
+    elephc_memoir::emit_compare_array_value_type(ctx.emitter, "r9", elephc_memoir::ValueTag::STRING); // does this indexed array store string slots?
     ctx.emitter.instruction(&format!("je {}", string_case));                    // branch to the 16-byte string-slot loader
     packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r11", "r11");
     ctx.emitter.instruction("mov rcx, QWORD PTR [r11 + r10 * 8]");              // load the scalar or pointer payload from the selected indexed slot
@@ -2540,7 +2536,7 @@ fn load_current_dynamic_indexed_value_as_mixed_x86_64(
     ctx.emitter.instruction("mov r8, QWORD PTR [r11 + 8]");                     // load the string length payload
 
     ctx.emitter.label(&loaded);
-    ctx.emitter.instruction("cmp r9, 7");                                       // does the slot already hold a boxed Mixed value?
+    elephc_memoir::emit_compare_array_value_type(ctx.emitter, "r9", elephc_memoir::ValueTag::MIXED);                                       // does the slot already hold a boxed Mixed value?
     ctx.emitter.instruction(&format!("je {}", reuse_box));                      // retain existing Mixed boxes instead of nesting them
     emit_box_runtime_payload_as_mixed(ctx.emitter, "r9", "rcx", "r8");
     ctx.emitter.instruction(&format!("jmp {}", done));                          // skip the existing-box retention path

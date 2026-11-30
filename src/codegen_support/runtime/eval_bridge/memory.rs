@@ -112,14 +112,14 @@ fn query_body(emitter: &mut Emitter, peak: bool) {
     emitter.bl_c("__elephc_eval_value_type_tag");
     // -- admit only weak scalar bool parameters and null --
     if arm {
-        emitter.instruction("cmp x0, #3");                                      // scalar tags zero through three admit boolean coercion
+        elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                      // scalar tags zero through three admit boolean coercion
         emitter.instruction(&format!("b.ls {prefix}_convert"));                 // preserve the scalar conversion path
-        emitter.instruction("cmp x0, #8");                                      // null coerces to false in weak builtin calls
+        elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL); // null coerces to false in weak builtin calls
         emitter.instruction(&format!("b.ne {prefix}_unsupported"));             // defer container TypeErrors to the interpreter adapter
     } else {
-        emitter.instruction("cmp rax, 3");                                      // scalar tags zero through three are supported natively
+        elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL); // scalar tags zero through three are supported natively
         emitter.instruction(&format!("jbe {prefix}_convert"));                  // retain PHP truthiness for valid scalars
-        emitter.instruction("cmp rax, 8");                                      // null also satisfies the weak boolean boundary
+        elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL); // null also satisfies the weak boolean boundary
         emitter.instruction(&format!("jne {prefix}_unsupported"));              // return without crossing Rust with a native throw
     }
     emitter.label(&format!("{prefix}_convert"));

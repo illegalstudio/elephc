@@ -102,11 +102,11 @@ pub(in crate::codegen::lower_inst) fn lower_closure_class_check(
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #6");                              // runtime tag 6 is an object, possibly an eval closure
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // runtime tag 6 is an object, possibly an eval closure
             ctx.emitter.instruction(&format!("b.eq {eval_object}"));            // ask the eval bridge about an object subject
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 6");                              // runtime tag 6 is an object, possibly an eval closure
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                              // runtime tag 6 is an object, possibly an eval closure
             ctx.emitter.instruction(&format!("je {eval_object}"));              // ask the eval bridge about an object subject
         }
     }
@@ -154,7 +154,7 @@ fn emit_incomplete_class_instanceof(
             let done = ctx.next_label("incomplete_instanceof_done");
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
-                    ctx.emitter.instruction("cmp x0, #6");                      // runtime tag 6 = object payload
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                      // runtime tag 6 = object payload
                     ctx.emitter.instruction(&format!("b.ne {}", false_label));  // non-objects are not instances
                     elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "x1", "x1");
                     ctx.emitter.instruction("cmn x1, #2");                      // class id -2 marks an incomplete object
@@ -165,7 +165,7 @@ fn emit_incomplete_class_instanceof(
                     ctx.emitter.label(&done);
                 }
                 Arch::X86_64 => {
-                    ctx.emitter.instruction("cmp rax, 6");                      // runtime tag 6 = object payload
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                      // runtime tag 6 = object payload
                     ctx.emitter.instruction(&format!("jne {}", false_label));   // non-objects are not instances
                     elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "rdi", "rdi");
                     ctx.emitter.instruction("cmp rdi, -2");                     // class id -2 marks an incomplete object

@@ -38,13 +38,7 @@ pub fn emit_array_set_mixed(emitter: &mut impl Emitter) {
 
     emitter.instruction("ldr x11, [x0]");                                       // load the original logical length for overwrite and extension checks
     emitter.instruction("str x11, [sp, #40]");                                  // preserve the original logical length across helper calls
-    emitter.instruction("ldr x12, [x0, #-8]");                                  // load the packed indexed-array metadata
-    emitter.instruction("mov x13, #0x80ff");                                    // preserve indexed-array kind and persistent COW bits
-    emitter.instruction("and x12, x12, x13");                                   // clear stale value_type metadata before stamping Mixed slots
-    emitter.instruction("mov x13, #7");                                         // runtime value_type 7 = boxed Mixed
-    emitter.instruction("lsl x13, x13, #8");                                    // move the Mixed tag into the packed value_type byte
-    emitter.instruction("orr x12, x12, x13");                                   // combine stable indexed-array metadata with the Mixed slot tag
-    emitter.instruction("str x12, [x0, #-8]");                                  // persist boxed-Mixed indexed-array metadata
+    super::array_header::emit_array_value_type_stamp(emitter, "x0", crate::ValueTag::MIXED);
     emitter.instruction("mov x12, #8");                                         // boxed Mixed slots store one heap pointer
     emitter.instruction("str x12, [x0, #16]");                                  // persist the pointer-sized slot width
     emitter.instruction("ldr x9, [sp, #8]");                                    // reload the target index after metadata stamping
@@ -122,11 +116,7 @@ fn emit_array_set_mixed_linux_x86_64(emitter: &mut impl Emitter) {
 
     emitter.instruction("mov r11, QWORD PTR [rax]");                            // load the original logical length for overwrite and extension checks
     emitter.instruction("mov QWORD PTR [rbp - 48], r11");                       // preserve the original logical length across helper calls
-    emitter.instruction("mov r10, QWORD PTR [rax - 8]");                        // load the packed indexed-array metadata
-    emitter.instruction("mov r11, 0xffffffff000080ff");                         // preserve heap marker, indexed-array kind, and persistent COW bits
-    emitter.instruction("and r10, r11");                                        // clear stale value_type metadata before stamping Mixed slots
-    emitter.instruction("or r10, 0x700");                                       // encode runtime value_type 7 = boxed Mixed
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // persist boxed-Mixed indexed-array metadata
+    super::array_header::emit_array_value_type_stamp(emitter, "rax", crate::ValueTag::MIXED);
     emitter.instruction("mov QWORD PTR [rax + 16], 8");                         // boxed Mixed slots store one heap pointer
     emitter.instruction("mov r9, QWORD PTR [rbp - 16]");                        // reload the target index after metadata stamping
     emitter.instruction("mov QWORD PTR [rbp - 40], r9");                        // preserve the target index across growth and release helpers

@@ -129,13 +129,13 @@ fn box_base_to_number_result(ctx: &mut FunctionContext<'_>, name: &str) {
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cbnz x0, {}", float_label));      // a widened result is boxed from the float register instead
             ctx.emitter.instruction("mov x2, xzr");                             // integer mixed payloads do not use a high word
-            ctx.emitter.instruction("mov x0, #0");                              // runtime tag 0 = integer
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                              // runtime tag 0 = integer
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip float boxing after producing the integer result
             ctx.emitter.label(&float_label);
             ctx.emitter.instruction("fmov x1, d0");                             // move the widened float bits into the mixed helper payload register
             ctx.emitter.instruction("mov x2, xzr");                             // float mixed payloads do not use a high word
-            ctx.emitter.instruction("mov x0, #2");                              // runtime tag 2 = float
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::FLOAT);                              // runtime tag 2 = float
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }
@@ -144,13 +144,13 @@ fn box_base_to_number_result(ctx: &mut FunctionContext<'_>, name: &str) {
             ctx.emitter.instruction(&format!("jnz {}", float_label));           // a widened result is boxed from the float register instead
             ctx.emitter.instruction("mov rdi, rdx");                            // move the parsed integer into the mixed helper payload register
             ctx.emitter.instruction("xor esi, esi");                            // integer mixed payloads do not use a high word
-            ctx.emitter.instruction("xor eax, eax");                            // runtime tag 0 = integer
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip float boxing after producing the integer result
             ctx.emitter.label(&float_label);
             ctx.emitter.instruction("movq rdi, xmm0");                          // move the widened float bits into the mixed helper payload register
             ctx.emitter.instruction("xor esi, esi");                            // float mixed payloads do not use a high word
-            ctx.emitter.instruction("mov eax, 2");                              // runtime tag 2 = float
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::FLOAT);                              // runtime tag 2 = float
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }

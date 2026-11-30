@@ -792,18 +792,25 @@ fn refined_untyped_mixed_write_refusal(
 /// (scalars, string, object, iterable). An array/hash or callable refined slot is left to the
 /// unconditional refusal, because that store path would publish the box pointer instead of the
 /// payload. A packed field or a reference cell has its own store path, so it is refused too.
-fn refined_untyped_store_tags(slot: &PropertySlot) -> &'static [i64] {
+fn refined_untyped_store_tags(slot: &PropertySlot) -> &'static [elephc_memoir::ValueTag] {
     if slot.is_packed || slot.is_reference {
         return &[];
     }
     match slot.php_type.codegen_repr() {
-        PhpType::Int => &[0],
-        PhpType::Str => &[1],
-        PhpType::Float => &[2],
-        PhpType::Bool => &[3],
-        PhpType::Object(_) => &[6],
-        PhpType::TaggedScalar => &[0, 8],
-        PhpType::Iterable => &[4, 5, 6],
+        PhpType::Int => &[elephc_memoir::ValueTag::INT],
+        PhpType::Str => &[elephc_memoir::ValueTag::STRING],
+        PhpType::Float => &[elephc_memoir::ValueTag::FLOAT],
+        PhpType::Bool => &[elephc_memoir::ValueTag::BOOL],
+        PhpType::Object(_) => &[elephc_memoir::ValueTag::OBJECT],
+        PhpType::TaggedScalar => &[
+            elephc_memoir::ValueTag::INT,
+            elephc_memoir::ValueTag::NULL,
+        ],
+        PhpType::Iterable => &[
+            elephc_memoir::ValueTag::INDEXED_ARRAY,
+            elephc_memoir::ValueTag::ASSOC_ARRAY,
+            elephc_memoir::ValueTag::OBJECT,
+        ],
         _ => &[],
     }
 }
@@ -837,14 +844,7 @@ fn emit_refined_untyped_tag_guard(
         return emit_refined_untyped_object_class_guard(ctx, box_reg, tag_reg, &class_name, store_label);
     }
     for tag in tags {
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction(&format!("cmp {}, #{}", tag_reg, tag)); // compare the runtime tag with a storable shape
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction(&format!("cmp {}, {}", tag_reg, tag));  // compare the runtime tag with a storable shape
-            }
-        }
+        elephc_memoir::emit_compare_value_tag(ctx.emitter, tag_reg, *tag);      // compare the runtime tag with a storable shape
         match ctx.emitter.target.arch {
             Arch::AArch64 => ctx.emitter.instruction(&format!("b.eq {}", store_label)), // take the store arm when the tag matches
             Arch::X86_64 => ctx.emitter.instruction(&format!("je {}", store_label)), // take the store arm when the tag matches
@@ -878,7 +878,7 @@ fn emit_refined_untyped_object_class_guard(
     let done = ctx.next_label("refined_untyped_object_refuse");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp {}, #6", tag_reg));           // only an object payload can occupy an object slot
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, tag_reg, elephc_memoir::ValueTag::OBJECT);           // only an object payload can occupy an object slot
             ctx.emitter.instruction(&format!("b.ne {}", done));                 // a non-object value falls through to the refusal
             abi::emit_load_from_address(ctx.emitter, "x0", box_reg, 8);         // unbox the object pointer (boxed low word)
             abi::emit_load_int_immediate(ctx.emitter, "x1", class_id as i64);   // the refined class the slot's layout belongs to
@@ -888,7 +888,7 @@ fn emit_refined_untyped_object_class_guard(
             ctx.emitter.label(&done);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp {}, 6", tag_reg));            // only an object payload can occupy an object slot
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, tag_reg, elephc_memoir::ValueTag::OBJECT);            // only an object payload can occupy an object slot
             ctx.emitter.instruction(&format!("jne {}", done));                  // a non-object value falls through to the refusal
             abi::emit_load_from_address(ctx.emitter, "rdi", box_reg, 8);        // unbox the object pointer (boxed low word)
             abi::emit_load_int_immediate(ctx.emitter, "rsi", class_id as i64);  // the refined class the slot's layout belongs to
@@ -1724,11 +1724,11 @@ pub(super) fn declared_mixed_property_set_candidates(
 pub(super) fn emit_branch_if_mixed_unboxed_not_object(ctx: &mut FunctionContext<'_>, target_label: &str) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #6");                              // check whether the boxed receiver holds an object payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // check whether the boxed receiver holds an object payload
             ctx.emitter.instruction(&format!("b.ne {}", target_label));         // non-object dynamic property writes are ignored
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 6");                              // check whether the boxed receiver holds an object payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                              // check whether the boxed receiver holds an object payload
             ctx.emitter.instruction(&format!("jne {}", target_label));          // non-object dynamic property writes are ignored
         }
     }

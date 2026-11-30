@@ -38,17 +38,16 @@ pub fn emit_array_walk_recursive(emitter: &mut Emitter) {
     emitter.instruction("mov x20, x2");                                         // x20 = optional callback environment (callee-saved)
     emitter.instruction("str x1, [sp, #0]");                                    // save the current array pointer
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x1");
-    emitter.instruction("and x10, x9, #0xff");                                  // isolate the low-byte heap kind
-    emitter.instruction("cmp x10, #3");                                         // is the container an associative hash?
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "x10", "x9");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x10", elephc_memoir::layout::HASH_KIND);                                         // is the container an associative hash?
     emitter.instruction("b.eq __rt_array_walk_recursive_hash");                 // hashes iterate in insertion order
-    emitter.instruction("lsr x11, x9, #8");                                     // shift the packed indexed-array value_type into the low bits
-    emitter.instruction("and x11, x11, #0x7f");                                 // isolate the indexed-array value_type tag
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x11", "x9");
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "x12", "x1"); // load the indexed-array length
     emitter.instruction("str x12, [sp, #8]");                                   // save the length for the loop bound
     emitter.instruction("str xzr, [sp, #16]");                                  // index i = 0
-    emitter.instruction("cmp x11, #4");                                         // are the elements indexed sub-arrays?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x11", elephc_memoir::ValueTag::INDEXED_ARRAY); // are the elements indexed sub-arrays?
     emitter.instruction("b.eq __rt_array_walk_recursive_idx_rec");              // recurse into indexed sub-array elements
-    emitter.instruction("cmp x11, #5");                                         // are the elements associative sub-arrays?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x11", elephc_memoir::ValueTag::ASSOC_ARRAY); // are the elements associative sub-arrays?
     emitter.instruction("b.eq __rt_array_walk_recursive_idx_rec");              // recurse into associative sub-array elements
     emitter.label("__rt_array_walk_recursive_idx_leaf");
     emitter.instruction("ldr x12, [sp, #8]");                                   // reload the length
@@ -90,9 +89,9 @@ pub fn emit_array_walk_recursive(emitter: &mut Emitter) {
     emitter.instruction("cmn x0, #1");                                          // has iteration reached the end (cursor == -1)?
     emitter.instruction("b.eq __rt_array_walk_recursive_done");                 // finish once every entry is visited
     emitter.instruction("str x0, [sp, #16]");                                   // save the next iterator cursor
-    emitter.instruction("cmp x5, #4");                                          // is the value an indexed sub-array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::INDEXED_ARRAY); // is the value an indexed sub-array?
     emitter.instruction("b.eq __rt_array_walk_recursive_hash_rec");             // recurse into indexed sub-array values
-    emitter.instruction("cmp x5, #5");                                          // is the value an associative sub-array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::ASSOC_ARRAY); // is the value an associative sub-array?
     emitter.instruction("b.eq __rt_array_walk_recursive_hash_rec");             // recurse into associative sub-array values
     emitter.instruction("mov x0, x3");                                          // scalar leaf value goes in the first callback argument
     emitter.instruction("cbz x20, __rt_array_walk_recursive_hash_call");        // no environment keeps the one-argument callback ABI
@@ -132,16 +131,16 @@ fn emit_array_walk_recursive_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], rsi");                       // save the current array pointer
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "r10", "rsi");
     emitter.instruction("mov r11, r10");                                        // copy the header word before masking the heap kind
-    emitter.instruction("and r11, 255");                                        // isolate the low-byte heap kind
-    emitter.instruction("cmp r11, 3");                                          // is the container an associative hash?
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "r11", "r11");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "r11", elephc_memoir::layout::HASH_KIND);                                          // is the container an associative hash?
     emitter.instruction("je __rt_array_walk_recursive_hash");                   // hashes iterate in insertion order
     elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "r10", "r10");
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "rax", "rsi"); // load the indexed-array length
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the length for the loop bound
     emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // index i = 0
-    emitter.instruction("cmp r10, 4");                                          // are the elements indexed sub-arrays?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY); // are the elements indexed sub-arrays?
     emitter.instruction("je __rt_array_walk_recursive_idx_rec");                // recurse into indexed sub-array elements
-    emitter.instruction("cmp r10, 5");                                          // are the elements associative sub-arrays?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::ASSOC_ARRAY); // are the elements associative sub-arrays?
     emitter.instruction("je __rt_array_walk_recursive_idx_rec");                // recurse into associative sub-array elements
     emitter.label("__rt_array_walk_recursive_idx_leaf");
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // reload the index
@@ -181,9 +180,9 @@ fn emit_array_walk_recursive_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_array_walk_recursive_done");                   // finish once every entry is visited
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the next iterator cursor
     emitter.instruction("mov QWORD PTR [rbp - 40], rcx");                       // stash the value low word in the hash-path-unused length slot
-    emitter.instruction("cmp r9, 4");                                           // is the value an indexed sub-array?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::INDEXED_ARRAY); // is the value an indexed sub-array?
     emitter.instruction("je __rt_array_walk_recursive_hash_rec");               // recurse into indexed sub-array values
-    emitter.instruction("cmp r9, 5");                                           // is the value an associative sub-array?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::ASSOC_ARRAY); // is the value an associative sub-array?
     emitter.instruction("je __rt_array_walk_recursive_hash_rec");               // recurse into associative sub-array values
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // scalar leaf value goes in the first callback argument
     emitter.instruction("test r14, r14");                                       // is a callback environment present?

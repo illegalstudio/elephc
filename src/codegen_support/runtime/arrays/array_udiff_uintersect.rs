@@ -160,11 +160,22 @@ fn box_key(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, value_low_reg(emitter), KEY_LO);
     abi::load_at_offset(emitter, value_high_reg(emitter), KEY_HI);
     ins(emitter, "cmp x2, #0", "cmp rsi, 0");
-    ins(emitter, "cset x0, ge", "setge al");
-    if emitter.target.arch == Arch::X86_64 {
-        emitter.instruction("movzx eax, al");                                   // select integer or string key tag without stale upper bits
-    }
-    abi::emit_branch_if_int_result_nonzero(emitter, "__rt_array_udiff_uintersect_string_key");
+    let result = abi::int_result_reg(emitter);
+    elephc_memoir::emit_select_value_tag(
+        emitter,
+        result,
+        abi::secondary_scratch_reg(emitter),
+        elephc_memoir::ValueTag::STRING,
+        elephc_memoir::ValueTag::INT,
+        "ge",
+        "ge",
+    );
+    elephc_memoir::emit_compare_value_tag(emitter, result, elephc_memoir::ValueTag::STRING);
+    ins(
+        emitter,
+        "b.eq __rt_array_udiff_uintersect_string_key",
+        "je __rt_array_udiff_uintersect_string_key",
+    );
     abi::emit_load_int_immediate(emitter, value_high_reg(emitter), 0);
     emitter.label("__rt_array_udiff_uintersect_string_key");
     abi::emit_call_label(emitter, "__rt_mixed_from_value");

@@ -8,7 +8,6 @@
 //! Key details:
 //! - Symbol relocations differ by platform and refcounted stores must preserve ownership cleanup.
 
-use crate::codegen_support::NULL_SENTINEL;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::types::PhpType;
 
@@ -561,7 +560,7 @@ pub(crate) fn emit_store_result_to_symbol_then(
         }
         PhpType::Void => {
             let null_reg = secondary_scratch_reg(emitter);
-            emit_load_int_immediate(emitter, null_reg, NULL_SENTINEL);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, null_reg);
             emit_store_reg_to_symbol(emitter, null_reg, symbol, 0); // store the null sentinel result into symbol storage
         }
         PhpType::TaggedScalar => {

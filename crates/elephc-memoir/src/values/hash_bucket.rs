@@ -115,7 +115,7 @@ pub fn emit_branch_if_shared_reference(emitter: &mut impl Emitter, absent: &str,
             emitter.instruction("mov x6, x4");                                  // keep the matching bucket during the probe
             emitter.instruction("ldr x3, [x6, #24]");                           // load the managed cell pointer for a reference entry
             emitter.instruction("ldr x5, [x6, #40]");                           // load the stored payload tag
-            emitter.instruction("cmp x5, #11");                                 // check for the managed reference-cell tag
+            crate::emit_compare_array_value_type(emitter, "x5", crate::ValueTag::REFERENCE_CELL); // check for the managed reference-cell layout
             emitter.instruction(&format!("b.ne {absent}"));                     // other entries carry values
             emitter.instruction("ldr w10, [x3, #-12]");                         // read its unadjusted physical owner count
             emitter.instruction("cmp w10, #1");                                 // count owners beyond the entry itself
@@ -127,7 +127,7 @@ pub fn emit_branch_if_shared_reference(emitter: &mut impl Emitter, absent: &str,
             emitter.instruction("mov r10, r8");                                 // keep the matching bucket during the probe
             emitter.instruction("mov rcx, QWORD PTR [r10 + 24]");               // load the managed cell pointer for a reference entry
             emitter.instruction("mov r9, QWORD PTR [r10 + 40]");                // load the stored payload tag
-            emitter.instruction("cmp r9, 11");                                  // check for the managed reference-cell tag
+            crate::emit_compare_array_value_type(emitter, "r9", crate::ValueTag::REFERENCE_CELL); // check for the managed reference-cell layout
             emitter.instruction(&format!("jne {absent}"));                      // other entries carry values
             emitter.instruction("mov r10d, DWORD PTR [rcx - 12]");              // read the unadjusted physical owner count
             emitter.instruction("cmp r10d, 1");                                 // count owners beyond the entry itself
@@ -143,7 +143,7 @@ pub fn emit_detach_reference_owner(emitter: &mut impl Emitter) {
             emitter.instruction("ldr x0, [x4, #24]");                           // load the managed reference cell this entry owns
             emitter.instruction("str xzr, [x4, #24]");                          // retire the detached payload before releasing it
             emitter.instruction("str xzr, [x4, #32]");                          // reference entries carry no high payload word
-            emitter.instruction("mov x9, #8");                                  // runtime value tag 8 = null
+            crate::emit_load_array_value_type(emitter, "x9", crate::ValueTag::NULL); // publish the null entry layout
             emitter.instruction("str x9, [x4, #40]");                           // the slot reads as null until the replacement lands
             emitter.instruction("bl __rt_decref_any");                          // drop this table's ownership of the reference cell
         }
@@ -151,7 +151,7 @@ pub fn emit_detach_reference_owner(emitter: &mut impl Emitter) {
             emitter.instruction("mov rax, QWORD PTR [r8 + 24]");                // load the managed reference cell this entry owns
             emitter.instruction("mov QWORD PTR [r8 + 24], 0");                  // retire the detached payload before releasing it
             emitter.instruction("mov QWORD PTR [r8 + 32], 0");                  // reference entries carry no high payload word
-            emitter.instruction("mov QWORD PTR [r8 + 40], 8");                  // the slot reads as null until the replacement lands
+            crate::emit_store_array_value_type(emitter, "r8", 40, crate::ValueTag::NULL); // the slot reads as null until the replacement lands
             emitter.instruction("call __rt_decref_any");                        // drop this table's ownership of the reference cell
         }
     }
@@ -161,14 +161,14 @@ pub fn emit_detach_reference_owner(emitter: &mut impl Emitter) {
 pub fn emit_probe_persistent_wrapper(emitter: &mut impl Emitter, ordinary: &str, persistent: &str) {
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction("cmp x15, #7");                                 // persistent references use a nested Mixed box
+            crate::emit_compare_value_tag(emitter, "x15", crate::ValueTag::MIXED); // persistent references use a nested Mixed box
             emitter.instruction(&format!("b.ne {ordinary}"));                   // ordinary boxes keep the existing replacement path
             emitter.instruction("ldr x15, [x14, #16]");                         // inspect the persistent-reference marker
             emitter.instruction("cmp x15, #1");                                 // only marker one carries PHP reference identity
             emitter.instruction(&format!("b.eq {persistent}"));                 // preserve the wrapper and update its child
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp QWORD PTR [r14], 7");                      // persistent references use a nested Mixed box
+            crate::emit_compare_value_tag(emitter, "QWORD PTR [r14]", crate::ValueTag::MIXED); // persistent references use a nested Mixed box
             emitter.instruction(&format!("jne {ordinary}"));                    // ordinary boxes keep the existing replacement path
             emitter.instruction("cmp QWORD PTR [r14 + 16], 1");                 // only marker one carries PHP reference identity
             emitter.instruction(&format!("je {persistent}"));                   // preserve the wrapper and update its child
@@ -180,32 +180,32 @@ pub fn emit_probe_persistent_wrapper(emitter: &mut impl Emitter, ordinary: &str,
 pub fn emit_value_detach_probe(emitter: &mut impl Emitter, detach: &str, forward: &str) {
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction("cmp x9, #11");                                 // raw managed reference entries also detach
+            crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::REFERENCE_CELL); // raw managed reference entries also detach
             emitter.instruction(&format!("b.eq {detach}"));                     // clear the bucket before releasing its cell owner
-            emitter.instruction("cmp x9, #7");                                  // boxed references carry the ordinary Mixed entry tag
+            crate::emit_compare_array_value_type(emitter, "x9", crate::ValueTag::MIXED); // boxed references carry the ordinary Mixed entry layout
             emitter.instruction(&format!("b.ne {forward}"));                    // ordinary entries need no detachment
             emitter.instruction("ldr x10, [x4, #24]");                          // inspect the existing box without changing ownership
             emitter.instruction(&format!("cbz x10, {forward}"));                // a null Mixed handle is an ordinary value
             emitter.instruction("ldr x11, [x10]");                              // distinguish invoker markers and persistent wrappers
-            emitter.instruction("cmp x11, #11");                                // boxed invoker references also detach for array builders
+            crate::emit_compare_value_tag(emitter, "x11", crate::ValueTag::REFERENCE_CELL); // boxed invoker references also detach for array builders
             emitter.instruction(&format!("b.eq {detach}"));                     // preserve their caller's original storage
-            emitter.instruction("cmp x11, #7");                                 // only a nested Mixed box can be a persistent reference
+            crate::emit_compare_value_tag(emitter, "x11", crate::ValueTag::MIXED); // only a nested Mixed box can be a persistent reference
             emitter.instruction(&format!("b.ne {forward}"));                    // ordinary boxed values keep their existing replacement path
             emitter.instruction("ldr x11, [x10, #16]");                         // inspect the persistent-reference marker
             emitter.instruction("cmp x11, #1");                                 // marker one identifies writable PHP reference identity
             emitter.instruction(&format!("b.ne {forward}"));                    // ordinary nested values need no detachment
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp QWORD PTR [r8 + 40], 11");                 // raw managed reference entries also detach
+            crate::emit_compare_value_tag(emitter, "QWORD PTR [r8 + 40]", crate::ValueTag::REFERENCE_CELL); // raw managed reference entries also detach
             emitter.instruction(&format!("je {detach}"));                       // clear the bucket before releasing its cell owner
-            emitter.instruction("cmp QWORD PTR [r8 + 40], 7");                  // boxed references carry the ordinary Mixed entry tag
+            crate::emit_compare_array_value_type(emitter, "QWORD PTR [r8 + 40]", crate::ValueTag::MIXED); // boxed references carry the ordinary Mixed entry layout
             emitter.instruction(&format!("jne {forward}"));                     // ordinary entries need no detachment
             emitter.instruction("mov r10, QWORD PTR [r8 + 24]");                // inspect the existing box without changing ownership
             emitter.instruction("test r10, r10");                               // a null Mixed handle is an ordinary value
             emitter.instruction(&format!("jz {forward}"));                      // skip absent boxed storage
-            emitter.instruction("cmp QWORD PTR [r10], 11");                     // boxed invoker references also detach for array builders
+            crate::emit_compare_value_tag(emitter, "QWORD PTR [r10]", crate::ValueTag::REFERENCE_CELL); // boxed invoker references also detach for array builders
             emitter.instruction(&format!("je {detach}"));                       // preserve their caller's original storage
-            emitter.instruction("cmp QWORD PTR [r10], 7");                      // only a nested Mixed box can be a persistent reference
+            crate::emit_compare_value_tag(emitter, "QWORD PTR [r10]", crate::ValueTag::MIXED); // only a nested Mixed box can be a persistent reference
             emitter.instruction(&format!("jne {forward}"));                     // ordinary boxed values keep their existing replacement path
             emitter.instruction("cmp QWORD PTR [r10 + 16], 1");                 // marker one identifies writable PHP reference identity
             emitter.instruction(&format!("jne {forward}"));                     // ordinary nested values need no detachment
