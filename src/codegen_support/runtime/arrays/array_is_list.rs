@@ -30,12 +30,12 @@ pub fn emit_array_is_list(emitter: &mut Emitter) {
     emitter.comment("--- runtime: array_is_list ---");
     emitter.label_global("__rt_array_is_list");
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
-    emitter.instruction("and x9, x9, #0xff");                                   // isolate the low-byte heap kind
-    emitter.instruction("cmp x9, #2");                                          // is the value an indexed array?
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "x9", "x9");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::ARRAY_KIND);                                          // is the value an indexed array?
     emitter.instruction("b.eq __rt_array_is_list_one");                         // indexed arrays are always lists
-    emitter.instruction("cmp x9, #5");                                          // is the value a boxed mixed cell?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::MIXED_KIND);                                          // is the value a boxed mixed cell?
     emitter.instruction("b.eq __rt_array_is_list_mixed");                       // mixed cells must be unwrapped before inspection
-    emitter.instruction("cmp x9, #3");                                          // is the value an associative hash?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::HASH_KIND); // is the value an associative hash?
     emitter.instruction("b.ne __rt_array_is_list_zero");                        // any other kind is not a PHP array
     emitter.comment("-- walk the hash insertion-order chain checking keys 0,1,2,... --");
     emitter.instruction("mov x10, #0");                                         // expected next integer key starts at 0
@@ -80,11 +80,11 @@ fn emit_array_is_list_linux_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: array_is_list ---");
     emitter.label_global("__rt_array_is_list");
     elephc_memoir::heap_kind::emit_load_kind_byte(emitter, "eax", "rdi");
-    emitter.instruction("cmp eax, 2");                                          // is the value an indexed array?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "eax", elephc_memoir::layout::ARRAY_KIND);                                          // is the value an indexed array?
     emitter.instruction("je __rt_array_is_list_one");                           // indexed arrays are always lists
-    emitter.instruction("cmp eax, 5");                                          // is the value a boxed mixed cell?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "eax", elephc_memoir::layout::MIXED_KIND);                                          // is the value a boxed mixed cell?
     emitter.instruction("je __rt_array_is_list_mixed");                         // mixed cells must be unwrapped before inspection
-    emitter.instruction("cmp eax, 3");                                          // is the value an associative hash?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "eax", elephc_memoir::layout::HASH_KIND); // is the value an associative hash?
     emitter.instruction("jne __rt_array_is_list_zero");                         // any other kind is not a PHP array
     emitter.comment("-- walk the hash insertion-order chain checking keys 0,1,2,... --");
     emitter.instruction("xor r10, r10");                                        // expected next integer key starts at 0

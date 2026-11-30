@@ -7,7 +7,8 @@
 //! Key details:
 //! - The logical length is published after the stored replacement slots are initialized.
 
-use crate::{Arch, Emitter};
+use crate::values::array_header::emit_array_value_type_stamp;
+use crate::{Arch, Emitter, ValueTag};
 use super::{emit_open_string_gap, emit_open_word_gap};
 
 /// Emits `__rt_array_splice_insert` for the active target.
@@ -209,12 +210,7 @@ pub fn emit_array_splice_insert_boxed(emitter: &mut impl Emitter) {
     emitter.instruction("cbz x9, __rt_asib_done");                              // an empty replacement inserts nothing
 
     // -- the destination stores boxed Mixed cells whatever the replacement slots hold --
-    emitter.instruction("ldr x10, [x0, #-8]");                                  // load the destination packed array kind word
-    emitter.instruction("mov x12, #0x80ff");                                    // preserve the destination kind byte and persistent COW flag
-    emitter.instruction("and x10, x10, x12");                                   // drop stale destination value_type bits before restamping
-    emitter.instruction("mov x11, #0x700");                                     // runtime value_type tag 7 marks boxed Mixed payload slots
-    emitter.instruction("orr x10, x10, x11");                                   // combine the destination kind bits with the Mixed value_type tag
-    emitter.instruction("str x10, [x0, #-8]");                                  // persist the boxed Mixed value_type tag
+    emit_array_value_type_stamp(emitter, "x0", ValueTag::MIXED);
 
     emit_open_word_gap(emitter, "__rt_asib");
 
@@ -227,7 +223,7 @@ pub fn emit_array_splice_insert_boxed(emitter: &mut impl Emitter) {
     emitter.instruction("b.ge __rt_asib_set_len");                              // yes, publish the extended destination length
     emitter.instruction("add x5, x2, #24");                                     // compute the replacement payload base address
     emitter.instruction("ldr x8, [sp, #40]");                                   // reload the replacement slot value_type tag
-    emitter.instruction("cmp x8, #1");                                          // do the replacement slots hold string pointer/length pairs?
+    crate::emit_compare_array_value_type(emitter, "x8", crate::ValueTag::STRING); // do the replacement slots hold string pointer/length pairs?
     emitter.instruction("b.eq __rt_asib_copy_string");                          // string slots need a wider load
     emitter.instruction("ldr x1, [x5, x4, lsl #3]");                            // load the raw replacement payload from its 8-byte slot
     emitter.instruction("mov x2, xzr");                                         // scalar Mixed payloads leave the high payload word clear
@@ -496,11 +492,7 @@ fn emit_array_splice_insert_boxed_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("jz __rt_asib_done_x86");                               // an empty replacement inserts nothing
 
     // -- the destination stores boxed Mixed cells whatever the replacement slots hold --
-    emitter.instruction("mov r9, QWORD PTR [rdi - 8]");                         // load the destination packed array kind word
-    emitter.instruction("mov r11, 0xffffffff000080ff");                         // materialize the destination preservation mask
-    emitter.instruction("and r9, r11");                                         // keep the heap marker, kind byte, and persistent COW bit
-    emitter.instruction("or r9, 0x700");                                        // runtime value_type tag 7 marks boxed Mixed payload slots
-    emitter.instruction("mov QWORD PTR [rdi - 8], r9");                         // persist the boxed Mixed value_type tag
+    emit_array_value_type_stamp(emitter, "rdi", ValueTag::MIXED);
 
     emit_open_word_gap(emitter, "__rt_asib");
 
@@ -513,7 +505,7 @@ fn emit_array_splice_insert_boxed_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("jge __rt_asib_set_len_x86");                           // yes, publish the extended destination length
     emitter.instruction("lea r9, [rdx + 24]");                                  // compute the replacement payload base address
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // reload the replacement slot value_type tag
-    emitter.instruction("cmp rax, 1");                                          // do the replacement slots hold string pointer/length pairs?
+    crate::emit_compare_array_value_type(emitter, "rax", crate::ValueTag::STRING); // do the replacement slots hold string pointer/length pairs?
     emitter.instruction("je __rt_asib_copy_string_x86");                        // string slots need a wider load
     emitter.instruction("mov rdi, QWORD PTR [r9 + rcx * 8]");                   // load the raw replacement payload from its 8-byte slot
     emitter.instruction("xor esi, esi");                                        // scalar Mixed payloads leave the high payload word clear
@@ -668,12 +660,7 @@ pub fn emit_array_splice_insert_str(emitter: &mut impl Emitter) {
     emitter.label("__rt_asis_shape_ready");
 
     // -- the destination stores string pointer/length pairs whatever it held before --
-    emitter.instruction("ldr x10, [x0, #-8]");                                  // load the destination packed array kind word
-    emitter.instruction("mov x12, #0x80ff");                                    // preserve the destination kind byte and persistent COW flag
-    emitter.instruction("and x10, x10, x12");                                   // drop stale destination value_type bits before restamping
-    emitter.instruction("mov x11, #0x100");                                     // runtime value_type tag 1 marks string payload slots
-    emitter.instruction("orr x10, x10, x11");                                   // combine the destination kind bits with the string value_type tag
-    emitter.instruction("str x10, [x0, #-8]");                                  // persist the string value_type tag
+    emit_array_value_type_stamp(emitter, "x0", ValueTag::STRING);
 
     emit_open_string_gap(emitter);
 
@@ -755,11 +742,7 @@ fn emit_array_splice_insert_str_x86_64(emitter: &mut impl Emitter) {
     emitter.label("__rt_asis_shape_ready_x86");
 
     // -- the destination stores string pointer/length pairs whatever it held before --
-    emitter.instruction("mov r10, QWORD PTR [rdi - 8]");                        // load the destination packed array kind word
-    emitter.instruction("mov r11, 0xffffffff000080ff");                         // preserve heap marker, indexed-array kind, and persistent COW metadata
-    emitter.instruction("and r10, r11");                                        // drop stale destination value_type bits before restamping
-    emitter.instruction("or r10, 0x100");                                       // runtime value_type tag 1 marks string payload slots
-    emitter.instruction("mov QWORD PTR [rdi - 8], r10");                        // persist the string value_type tag
+    emit_array_value_type_stamp(emitter, "rdi", ValueTag::STRING);
 
     emit_open_string_gap(emitter);
 

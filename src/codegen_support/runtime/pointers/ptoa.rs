@@ -197,7 +197,7 @@ fn emit_ptoa_linux_x86_64(emitter: &mut Emitter) {
 
 #[cfg(test)]
 mod tests {
-    use crate::codegen_support::sentinels::CONCAT_TEMP_HEAP_KIND;
+    use elephc_memoir::layout::CONCAT_TEMP_HEAP_KIND;
     use super::*;
     use crate::codegen_support::platform::Target;
 

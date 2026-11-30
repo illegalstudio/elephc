@@ -37,7 +37,7 @@ pub(super) fn emit_unserialize_magic_call(emitter: &mut Emitter) {
     };
     abi::load_at_offset(emitter, lo, data);
     abi::emit_load_int_immediate(emitter, hi, 0);
-    abi::emit_load_int_immediate(emitter, result, 5);
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::ASSOC_ARRAY);
     abi::emit_call_label(emitter, "__rt_mixed_from_value");
     abi::store_at_offset(emitter, result, temporary);
     abi::load_at_offset(emitter, result, data);

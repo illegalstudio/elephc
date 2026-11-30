@@ -336,7 +336,7 @@ pub(super) fn promote_local_slot_for_property_ref(
     capture_ty: &PhpType,
     suffix_label: &str,
     suffix_len: usize,
-    type_code: u8,
+    type_code: elephc_memoir::PropertyReferenceType,
 ) -> Result<()> {
     promote_local_slot_for_ref_cell(
         ctx,
@@ -355,7 +355,7 @@ fn promote_local_slot_for_ref_cell(
     owner_slot: Option<LocalSlotId>,
     capture_ty: &PhpType,
     release_replaced_value: bool,
-    property_metadata: Option<(&str, usize, u8)>,
+    property_metadata: Option<(&str, usize, elephc_memoir::PropertyReferenceType)>,
 ) -> Result<()> {
     reject_multiword_ref_param_local(capture_ty, "capture")?;
     let local_ty = ctx.local_php_type(slot)?;
@@ -363,7 +363,7 @@ fn promote_local_slot_for_ref_cell(
     abi::emit_load(ctx.emitter, &local_ty, offset);
     retain_promoted_ref_cell_value(ctx, &local_ty);
     abi::emit_push_result_value(ctx.emitter, &local_ty);
-    abi::emit_load_int_immediate(
+    elephc_memoir::emit_load_value_tag(
         ctx.emitter,
         abi::int_arg_reg_name(ctx.emitter.target, 0),
         crate::codegen_support::runtime::reference_cells::payload_tag(&local_ty),
@@ -382,7 +382,7 @@ fn promote_local_slot_for_ref_cell(
         abi::emit_load_int_immediate(
             ctx.emitter,
             abi::int_arg_reg_name(ctx.emitter.target, 3),
-            type_code as i64,
+            type_code.abi_i64(),
         );
         abi::emit_call_label(ctx.emitter, "__rt_property_reference_cell_new");
     } else {

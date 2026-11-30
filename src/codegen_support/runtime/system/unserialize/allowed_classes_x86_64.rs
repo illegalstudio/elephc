@@ -23,11 +23,11 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // null Mixed cannot carry an options hash
     emitter.instruction("jz __rt_unser_options_type_error_x");                  // null is not a valid options array
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rax");
-    emitter.instruction("cmp r10, 4");                                          // Mixed(indexed array) is valid default options
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // Mixed(indexed array) is valid default options
     emitter.instruction("jne __rt_unser_options_mixed_assoc_x");                // keep the conditional jump on an assembler-local target
     emitter.instruction("jmp __rt_unserialize_set_options_indexed");            // enter the exported indexed-options helper unconditionally
     emitter.label("__rt_unser_options_mixed_assoc_x");
-    emitter.instruction("cmp r10, 5");                                          // only Mixed(assoc array) can represent the options map
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::ASSOC_ARRAY); // only Mixed(assoc array) can represent the options map
     emitter.instruction("jne __rt_unser_options_type_error_x");                 // reject other tags before payload reads
     elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "rax");
     emitter.instruction("jmp __rt_unserialize_set_options");                    // scan a trusted options hash
@@ -45,30 +45,30 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("call __rt_hash_get");                                  // rax=found, rdi=payload, rcx=tag
     emitter.instruction("test rax, rax");                                       // did options include allowed_classes?
     emitter.instruction("jz __rt_unser_options_done_x");                        // absent option preserves allow-all policy
-    emitter.instruction("cmp rcx, 7");                                          // heterogeneous option hashes store a boxed Mixed value
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::MIXED);                                          // heterogeneous option hashes store a boxed Mixed value
     emitter.instruction("jne __rt_unser_options_unboxed_x");                    // direct typed payload needs no unwrap
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "rcx", "rdi");
     elephc_memoir::layout::emit_load_mixed_low(emitter, "rdi", "rdi");
     emitter.label("__rt_unser_options_unboxed_x");
-    emitter.instruction("cmp rcx, 3");                                          // boolean option?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::BOOL);                                          // boolean option?
     emitter.instruction("jne __rt_unser_options_list_x");                       // arrays are allow-lists
     emitter.instruction("test rdi, rdi");                                       // false blocks all object hydration
     emitter.instruction("jnz __rt_unser_options_done_x");                       // true preserves allow-all policy
     emitter.instruction("mov QWORD PTR [rip + _unser_allowed_mode], 1");        // mode 1 = no class hydration
     emitter.instruction("jmp __rt_unser_options_done_x");                       // restore the options helper frame
     emitter.label("__rt_unser_options_list_x");
-    emitter.instruction("cmp rcx, 4");                                          // indexed array allow-list?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // indexed array allow-list?
     emitter.instruction("je __rt_unser_options_indexed_list_setup_x");          // normalize packed values in index order
-    emitter.instruction("cmp rcx, 5");                                          // associative array allow-list?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // associative array allow-list?
     emitter.instruction("jne __rt_unser_allowed_classes_policy_type_error_x");  // PHP accepts only bool or either PHP array shape
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve associative source hash across allocation
     emitter.instruction("call __rt_hash_count");                                // capacity equals the number of values to normalize
     emitter.instruction("mov rdi, rax");                                        // array_new capacity argument
-    emitter.instruction("mov r10, 5");                                          // source kind 5 = associative hash
+    elephc_memoir::emit_load_value_tag(emitter, "r10", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // source kind 5 = associative hash
     emitter.instruction("jmp __rt_unser_options_list_allocate_x");              // share normalized string-array allocation
     emitter.label("__rt_unser_options_indexed_list_setup_x");
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve indexed source array across allocation
-    emitter.instruction("mov r10, 4");                                          // source kind 4 = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // source kind 4 = indexed array
     packed_slots::emit_load_length(emitter, "rdi", "rdi");
     emitter.label("__rt_unser_options_list_allocate_x");
     emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // remember source shape for iterator dispatch
@@ -79,7 +79,11 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rip + _unser_allowed_list_mixed], 0");  // membership scans direct string pairs only
     emitter.instruction("mov QWORD PTR [rip + _unser_allowed_mode], 2");        // publish named allow-list mode before validation
     emitter.instruction("mov QWORD PTR [rip + _unser_allowed_list], rax");      // errors now release the partial normalized owner through end
-    emitter.instruction("cmp QWORD PTR [rbp - 32], 5");                         // associative source?
+    elephc_memoir::emit_compare_value_tag(
+        emitter,
+        "QWORD PTR [rbp - 32]",
+        elephc_memoir::ValueTag::ASSOC_ARRAY,
+    );                                                                          // associative source?
     emitter.instruction("je __rt_unser_options_hash_list_loop_x");              // hash keys are ignored; values supply class names
 
     emitter.label("__rt_unser_options_indexed_list_loop_x");
@@ -92,20 +96,20 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], r10");                       // preserve next index across conversion helpers
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "r11", "r8");
     elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "r11", "r11");
-    emitter.instruction("cmp r11, 1");                                          // direct string payload?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::STRING); // direct string payload?
     emitter.instruction("je __rt_unser_options_indexed_string_x");              // direct strings append without conversion
-    emitter.instruction("cmp r11, 6");                                          // direct object pointer payload?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::OBJECT); // direct object pointer payload?
     emitter.instruction("je __rt_unser_options_indexed_object_x");              // objects convert through __toString
-    emitter.instruction("cmp r11, 7");                                          // heterogeneous packed values use boxed Mixed cells
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::MIXED);                                          // heterogeneous packed values use boxed Mixed cells
     emitter.instruction("jne __rt_unser_allowed_classes_entry_metadata_error_x"); // other homogeneous values are invalid class names
     packed_slots::emit_load_indexed_word(emitter, "r8", "r9", "r10", "r11");
     emitter.instruction("test r10, r10");                                       // null/malformed cell?
     emitter.instruction("jz __rt_unser_allowed_classes_entry_null_error_x");    // report PHP null
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "r10");
     elephc_memoir::layout::emit_load_mixed_pair(emitter, "rsi", "rdx", "r10");
-    emitter.instruction("cmp r11, 1");                                          // boxed string entry?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::STRING); // boxed string entry?
     emitter.instruction("je __rt_unser_options_append_borrowed_x");             // append the boxed string's borrowed bytes
-    emitter.instruction("cmp r11, 6");                                          // boxed object entry?
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::OBJECT); // boxed object entry?
     emitter.instruction("je __rt_unser_options_boxed_object_x");                // unwrap the object for __toString conversion
     emitter.instruction("mov rax, r11");                                        // forward invalid boxed runtime tag
     emitter.instruction("mov rdi, rsi");                                        // forward invalid boxed low payload
@@ -134,7 +138,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, -1");                                         // exhausted every associative value?
     emitter.instruction("je __rt_unser_options_done_x");                        // normalized policy is ready
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve next iterator cursor
-    emitter.instruction("cmp r9, 7");                                           // boxed Mixed hash value?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // boxed Mixed hash value?
     emitter.instruction("jne __rt_unser_options_hash_unboxed_x");               // direct typed values skip the unwrap
     emitter.instruction("test rcx, rcx");                                       // null boxed cell?
     emitter.instruction("jz __rt_unser_allowed_classes_entry_null_error_x");    // report PHP null
@@ -142,9 +146,9 @@ pub(super) fn emit(emitter: &mut Emitter) {
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r9", "r10");
     elephc_memoir::layout::emit_load_mixed_pair(emitter, "rcx", "r8", "r10");
     emitter.label("__rt_unser_options_hash_unboxed_x");
-    emitter.instruction("cmp r9, 1");                                           // string hash value?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING); // string hash value?
     emitter.instruction("je __rt_unser_options_hash_string_x");                 // strings append without conversion
-    emitter.instruction("cmp r9, 6");                                           // object hash value?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::OBJECT); // object hash value?
     emitter.instruction("je __rt_unser_options_hash_object_x");                 // objects convert through __toString
     emitter.instruction("mov rax, r9");                                         // forward invalid value runtime tag
     emitter.instruction("mov rdi, rcx");                                        // forward invalid low payload
@@ -171,7 +175,11 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("call __rt_array_push_str");                            // persist and append converted class name
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // retain possibly-grown destination
     emitter.instruction("mov QWORD PTR [rip + _unser_allowed_list], rax");      // keep cleanup owner current after possible growth
-    emitter.instruction("cmp QWORD PTR [rbp - 56], 7");                         // did push_str take over a concat temporary in place?
+    elephc_memoir::heap_kind::emit_compare_kind(
+        emitter,
+        "QWORD PTR [rbp - 56]",
+        elephc_memoir::layout::CONCAT_TEMP_KIND,
+    );                                                                          // did push_str take over a concat temporary in place?
     emitter.instruction("je __rt_unser_options_list_continue_x");               // transferred storage is now owned by the normalized array
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // recover transient __toString return owner
     emitter.instruction("call __rt_heap_free_safe");                            // release it after array_push_str copied the bytes
@@ -250,7 +258,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "rax", "rax");
     emitter.instruction("jmp __rt_unser_options_type_dispatch_x");              // compose the options TypeError message
     emitter.label("__rt_unser_options_type_null_error_x");
-    emitter.instruction("mov eax, 8");                                          // runtime null tag
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime null tag
     emitter.instruction("xor edi, edi");                                        // null has no payload
     emitter.label("__rt_unser_options_type_dispatch_x");
     emitter.instruction("lea rsi, [rip + _unser_options_type_prefix]");         // options diagnostic prefix
@@ -262,7 +270,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_unser_throw_type_error");                     // helper closes context and throws exactly once
 
     emitter.label("__rt_unser_allowed_classes_entry_null_error_x");
-    emitter.instruction("mov eax, 8");                                          // forward the invalid null-entry tag directly
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // forward the invalid null-entry tag directly
     emitter.instruction("xor edi, edi");                                        // null has no payload
     emitter.instruction("jmp __rt_unser_allowed_classes_entry_type_error_x");   // share the entry TypeError cleanup path
     emitter.label("__rt_unser_allowed_classes_entry_metadata_error_x");

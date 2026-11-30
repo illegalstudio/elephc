@@ -442,7 +442,7 @@ fn try_lower_ord(
             ctx.emitter.instruction(&format!("cbz x2, {fallback}"));            // an empty subject raises the bridge's ValueError
             ctx.emitter.instruction("ldrb w1, [x1]");                           // the first ASCII byte is the codepoint
             ctx.emitter.instruction("mov x2, xzr");                             // integer payloads have no high word
-            ctx.emitter.instruction("mov x0, xzr");                             // runtime tag 0 = integer
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
         }
         Arch::X86_64 => {
@@ -450,7 +450,7 @@ fn try_lower_ord(
             ctx.emitter.instruction(&format!("jz {fallback}"));                 // an empty subject raises the bridge's ValueError
             ctx.emitter.instruction("movzx edi, BYTE PTR [rax]");               // the first ASCII byte is the codepoint
             ctx.emitter.instruction("xor esi, esi");                            // integer payloads have no high word
-            ctx.emitter.instruction("xor eax, eax");                            // runtime tag 0 = integer
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
         }
     }
@@ -620,13 +620,13 @@ fn try_lower_string_setting_bool(
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x1, x0");                              // pass the boolean payload
             ctx.emitter.instruction("mov x2, xzr");                             // boolean payloads have no high word
-            ctx.emitter.instruction("mov x0, #3");                              // runtime tag 3 = boolean
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rdi, rax");                            // pass the boolean payload
             ctx.emitter.instruction("xor esi, esi");                            // boolean payloads have no high word
-            ctx.emitter.instruction("mov eax, 3");                              // runtime tag 3 = boolean
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
         }
     }
@@ -677,13 +677,13 @@ fn try_lower_substitute_character(
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x1, x0");                              // pass the boolean payload
             ctx.emitter.instruction("mov x2, xzr");                             // boolean payloads have no high word
-            ctx.emitter.instruction("mov x0, #3");                              // runtime tag 3 = boolean
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rdi, rax");                            // pass the boolean payload
             ctx.emitter.instruction("xor esi, esi");                            // boolean payloads have no high word
-            ctx.emitter.instruction("mov eax, 3");                              // runtime tag 3 = boolean
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
         }
     }
@@ -1222,13 +1222,13 @@ pub(super) fn lower_detect_order_single(
             Arch::AArch64 => {
                 ctx.emitter.instruction("mov x1, x0");                          // pass the boolean payload
                 ctx.emitter.instruction("mov x2, xzr");                         // boolean payloads have no high word
-                ctx.emitter.instruction("mov x0, #3");                          // runtime tag 3 = boolean
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                          // runtime tag 3 = boolean
                 abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             }
             Arch::X86_64 => {
                 ctx.emitter.instruction("mov rdi, rax");                        // pass the boolean payload
                 ctx.emitter.instruction("xor esi, esi");                        // boolean payloads have no high word
-                ctx.emitter.instruction("mov eax, 3");                          // runtime tag 3 = boolean
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                          // runtime tag 3 = boolean
                 abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             }
         }
@@ -1690,8 +1690,8 @@ fn verify_full_decimal_map(
         Arch::AArch64 => {
             ctx.load_value_to_reg(map, "x9")?;
             elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x10", "x9");
-            ctx.emitter.instruction("and w11, w10, #0xff");                     // isolate the top-level heap kind
-            ctx.emitter.instruction("cmp w11, #2");                             // is this a packed indexed array?
+            elephc_memoir::heap_kind::emit_extract_kind_byte(ctx.emitter, "w11", "w10");
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "w11", elephc_memoir::layout::ARRAY_KIND);                             // is this a packed indexed array?
             ctx.emitter.instruction(&format!("b.ne {fallback}"));               // other array shapes use the bridge
             elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(ctx.emitter, "x10", "x10");
             ctx.emitter.instruction(&format!("cbnz x10, {fallback}"));          // non-int arrays use the bridge
@@ -1738,7 +1738,7 @@ fn verify_full_decimal_map(
             ctx.load_value_to_reg(map, "r10")?;
             elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "r11", "r10");
             ctx.emitter.instruction("movzx eax, r11b");                         // isolate the top-level heap kind
-            ctx.emitter.instruction("cmp eax, 2");                              // is this a packed indexed array?
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "eax", elephc_memoir::layout::ARRAY_KIND);                              // is this a packed indexed array?
             ctx.emitter.instruction(&format!("jne {fallback}"));                // other array shapes use the bridge
             elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(ctx.emitter, "r11", "r11d");
             ctx.emitter.instruction(&format!("jnz {fallback}"));                // non-int arrays use the bridge
@@ -1858,9 +1858,9 @@ fn emit_boxed_array_length_and_release(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("sub sp, sp, #32");                         // reserve the cell and its count
             ctx.emitter.instruction("str x0, [sp, #0]");                        // save the boxed array-or-false result
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction("cmp x0, #4");                              // is the split result an array container?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY); // is the split result an array container?
             ctx.emitter.instruction(&format!("b.eq {countable}"));              // array results proceed to the count
-            ctx.emitter.instruction("cmp x0, #5");                              // is the split result an array container?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY); // is the split result an array container?
             ctx.emitter.instruction(&format!("b.eq {countable}"));              // array results proceed to the count
             ctx.emitter.instruction("ldr x0, [sp, #0]");                        // release the owned false cell before throwing
             abi::emit_call_label(ctx.emitter, "__rt_decref_any");
@@ -1879,9 +1879,9 @@ fn emit_boxed_array_length_and_release(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("sub rsp, 32");                             // reserve the cell and its count
             ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                // save the boxed array-or-false result
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction("cmp rax, 4");                              // is the split result an array container?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY); // is the split result an array container?
             ctx.emitter.instruction(&format!("je {countable}"));                // array results proceed to the count
-            ctx.emitter.instruction("cmp rax, 5");                              // is the split result an array container?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY); // is the split result an array container?
             ctx.emitter.instruction(&format!("je {countable}"));                // array results proceed to the count
             ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");                // release the owned false cell before throwing
             abi::emit_call_label(ctx.emitter, "__rt_decref_any");
@@ -2409,7 +2409,7 @@ fn emit_boxed_string_length(ctx: &mut FunctionContext<'_>) {
             abi::emit_call_label(ctx.emitter, "__rt_decref_any");
             ctx.emitter.instruction("ldr x0, [sp, #16]");                       // start with the string byte length
             ctx.emitter.instruction("ldr x9, [sp, #8]");                        // reload the runtime tag
-            ctx.emitter.instruction("cmp x9, #1");                              // is this a boxed string?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x9", elephc_memoir::ValueTag::STRING); // is this a boxed string?
             ctx.emitter.instruction("csel x0, xzr, x0, ne");                    // false and null have length zero
             ctx.emitter.instruction("add sp, sp, #32");                         // release the unboxing spill slots
         }
@@ -2423,7 +2423,7 @@ fn emit_boxed_string_length(ctx: &mut FunctionContext<'_>) {
             abi::emit_call_label(ctx.emitter, "__rt_decref_any");
             ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 16]");           // start with the string byte length
             ctx.emitter.instruction("mov r10, QWORD PTR [rsp + 8]");            // reload the runtime tag
-            ctx.emitter.instruction("cmp r10, 1");                              // is this a boxed string?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "r10", elephc_memoir::ValueTag::STRING); // is this a boxed string?
             ctx.emitter.instruction("mov r11, 0");                              // materialize the zero length for false and null
             ctx.emitter.instruction("cmovne rax, r11");                         // false and null have length zero
             ctx.emitter.instruction("add rsp, 32");                             // release the unboxing spill slots

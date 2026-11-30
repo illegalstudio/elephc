@@ -129,8 +129,7 @@ fn validate_source_and_acquire_snapshot(emitter: &mut Emitter) {
     let invalid = "__rt_array_map_boxed_invalid";
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("sub x9, x0, #4");                              // map array/hash tags onto zero and one
-            emitter.instruction("cmp x9, #1");                                  // reject all scalar and object payloads
+            elephc_memoir::emit_compare_value_tag_range(emitter, "x9", "x0", elephc_memoir::ARRAY_VALUE_TAGS); // accept packed and hash tags only
             emitter.instruction(&format!("b.hi {invalid}"));                    // return no result before acquiring any owner
             emit_branch_if_null_container(emitter, "x1", "x9", invalid);
             abi::store_at_offset(emitter, "x0", LAYOUT);
@@ -138,8 +137,7 @@ fn validate_source_and_acquire_snapshot(emitter: &mut Emitter) {
             emitter.instruction("mov x2, #0");                                  // array payloads have no high word
         }
         Arch::X86_64 => {
-            emitter.instruction("lea r10, [rax - 4]");                          // map the two supported layout tags onto zero and one
-            emitter.instruction("cmp r10, 1");                                  // validate before allocating a snapshot or result
+            elephc_memoir::emit_compare_value_tag_range(emitter, "r10", "rax", elephc_memoir::ARRAY_VALUE_TAGS); // validate before allocating a snapshot or result
             emitter.instruction(&format!("ja {invalid}"));                      // let the caller report a catchable argument TypeError
             emit_branch_if_null_container(emitter, "rdi", "r10", invalid);
             abi::store_at_offset(emitter, "rax", LAYOUT);
@@ -158,13 +156,13 @@ fn initialize_cursor(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, payload, PAYLOAD);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #4");                                  // packed sources use a numeric slot cursor
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY); // packed sources use a numeric slot cursor
             emitter.instruction("mov x0, #0");                                  // begin with index zero for a packed source
             emitter.instruction("b.eq __rt_array_map_boxed_cursor");            // keep that index instead of reading a hash header
             hash_layout::emit_order_edge(emitter, "x0", "x10", false);
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 4");                                  // discriminate the source header layout
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY); // discriminate the source header layout
             emitter.instruction("mov eax, 0");                                  // seed the packed cursor without changing comparison flags
             emitter.instruction("je __rt_array_map_boxed_cursor");              // preserve zero for packed sources
             hash_layout::emit_order_edge(emitter, "rax", "r10", false);
@@ -179,7 +177,7 @@ fn read_aarch64_entry(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, "x11", PAYLOAD);
     abi::load_at_offset(emitter, "x10", CURSOR);
     abi::load_at_offset(emitter, "x9", LAYOUT);
-    emitter.instruction("cmp x9, #4");                                          // choose packed indexing or live hash traversal
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY); // choose packed indexing or live hash traversal
     emitter.instruction("b.ne __rt_array_map_boxed_hash");                      // a hash cursor names a bucket instead of a dense slot
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x11");
     emitter.instruction("cmp x10, x9");                                         // stop before reading the last slot's successor
@@ -257,12 +255,12 @@ fn read_x86_64_entry(emitter: &mut Emitter) {
 fn acquire_input_cell(emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #7");                                  // existing boxed cells need only another owner
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED); // existing boxed cells need only another owner
             emitter.instruction("b.ne __rt_array_map_boxed_box_input");         // raw values must be boxed using their real tag
             emitter.instruction("mov x0, x1");                                  // retain the source's Mixed pointer
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rdx, 7");                                  // distinguish boxed cells from raw values
+            elephc_memoir::emit_compare_value_tag(emitter, "rdx", elephc_memoir::ValueTag::MIXED); // distinguish boxed cells from raw values
             emitter.instruction("mov rax, rdx");                                // Mixed construction receives the element tag in rax
             emitter.instruction("jne __rt_array_map_boxed_box_input");          // construct a new box for raw entries
             emitter.instruction("mov rax, rdi");                                // the retain helper receives the Mixed pointer in rax
@@ -284,9 +282,9 @@ fn box_callback_result(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, tag, RESULT_TAG);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x10, #7");                                 // descriptor callbacks already return an owned Mixed cell
+            elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::MIXED); // descriptor callbacks already return an owned Mixed cell
             emitter.instruction(&format!("b.eq {ready}"));                      // transfer that owner without nesting another box
-            emitter.instruction("cmp x10, #1");                                 // string callbacks return their payload in x1/x2
+            elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::STRING); // string callbacks return their payload in x1/x2
             emitter.instruction("b.eq __rt_array_map_boxed_box_output");        // preserve the existing string pair
             emitter.instruction("mov x1, x0");                                  // move an integer or boolean into the box payload
             emitter.instruction("mov x2, #0");                                  // scalar results have no high word
@@ -294,11 +292,11 @@ fn box_callback_result(emitter: &mut Emitter) {
             emitter.instruction("mov x0, x10");                                 // use the direct callback's declared scalar or string tag
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp r10, 7");                                  // descriptor results already own their returned box
+            elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::MIXED); // descriptor results already own their returned box
             emitter.instruction(&format!("je {ready}"));                        // preserve that exact Mixed result owner
             emitter.instruction("mov rdi, rax");                                // both scalars and strings use rax for their low word
             emitter.instruction("xor esi, esi");                                // scalar results have no high word
-            emitter.instruction("cmp r10, 1");                                  // strings also carry their length in rdx
+            elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING); // strings also carry their length in rdx
             emitter.instruction("jne __rt_array_map_boxed_box_output");         // skip string-only return registers for scalar callbacks
             emitter.instruction("mov rsi, rdx");                                // preserve the returned string length
             emitter.label("__rt_array_map_boxed_box_output");

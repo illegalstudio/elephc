@@ -8,7 +8,28 @@
 //! - Clearing the slot before destruction makes repeated cleanup safe.
 //! - The caller supplies the release entry and its surrounding exception handling.
 
-use crate::{abi, Arch, Emitter, FrameOffset, RecordOffset, TargetAbi};
+use crate::{abi, Arch, Emitter, FrameOffset, RecordOffset, TargetAbi, ValueTag};
+
+pub(crate) const RAW_REFERENCE_MARKER: u8 = 0x80;
+pub(crate) const RAW_REFERENCE_TAG_MASK: u8 = RAW_REFERENCE_MARKER - 1;
+
+/// A suspended-frame slot traversal descriptor consumed by Memoir's GC visitor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct FrameSlotVisitTag(u8);
+
+impl FrameSlotVisitTag {
+    /// Visits an ordinary direct owner slot without payload normalization.
+    pub const DIRECT: Self = Self(0);
+
+    /// Visits a raw fallback reference cell whose payload uses this runtime tag.
+    pub const fn raw_reference_payload(tag: ValueTag) -> Self {
+        Self(RAW_REFERENCE_MARKER | tag.raw())
+    }
+
+    /// Returns the private traversal descriptor passed to the runtime visitor.
+    const fn raw(self) -> u8 { self.0 }
+}
 
 /// Clears a pointer-sized owner slot without disturbing the native result register.
 pub fn emit_clear(emitter: &mut impl TargetAbi, offset: FrameOffset) {
@@ -190,9 +211,13 @@ pub fn emit_load_visit_context(emitter: &mut impl Emitter) {
 }
 
 /// Passes the real slot address, its normalization tag and the suspended-frame visitor context.
-pub fn emit_visit_frame_slot(emitter: &mut impl Emitter, offset: usize, tag: i64) {
+pub fn emit_visit_frame_slot(
+    emitter: &mut impl Emitter,
+    offset: usize,
+    tag: FrameSlotVisitTag,
+) {
     emitter.emit_frame_slot_address(emitter.int_arg_reg_name(0), offset);
-    emitter.emit_load_int_immediate(emitter.int_arg_reg_name(1), tag);
+    emitter.emit_load_int_immediate(emitter.int_arg_reg_name(1), i64::from(tag.raw()));
     emit_load_visit_context(emitter);
     emitter.emit_call_label("__rt_gc_frame_owner_slot");
 }
@@ -204,4 +229,18 @@ pub fn emit_release_stacked_mixed_preserving_result(emitter: &mut impl TargetAbi
     emitter.emit_load_temporary_stack_slot(result, offset + 16);
     emitter.emit_call_label("__rt_decref_mixed");
     emitter.emit_pop_reg(result);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FrameSlotVisitTag;
+    use crate::ValueTag;
+
+    /// Frame traversal descriptors preserve the private GC visitor ABI.
+    #[test]
+    fn frame_slot_visit_tags_keep_their_abi_identities() {
+        assert_eq!(FrameSlotVisitTag::DIRECT.raw(), 0);
+        assert_eq!(FrameSlotVisitTag::raw_reference_payload(ValueTag::INT).raw(), 0x80);
+        assert_eq!(FrameSlotVisitTag::raw_reference_payload(ValueTag::MIXED).raw(), 0x87);
+    }
 }

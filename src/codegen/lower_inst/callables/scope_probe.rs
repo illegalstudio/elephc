@@ -17,11 +17,6 @@
 
 use super::*;
 
-/// Indexed-array value-type stamp of slots holding boxed `Mixed` cells.
-const ARRAY_STAMP_MIXED: i64 = elephc_memoir::ValueTag::MIXED.raw() as i64;
-/// Indexed-array value-type stamp of slots holding string pointer/length pairs.
-const ARRAY_STAMP_STRING: i64 = elephc_memoir::ValueTag::STRING.raw() as i64;
-
 /// Turns a false public `is_callable()` verdict in the integer result register into true when
 /// `value` is a callable array naming a method only the lexical class can call.
 pub(in crate::codegen) fn emit_scope_is_callable_probe(
@@ -54,11 +49,11 @@ pub(in crate::codegen) fn emit_scope_is_callable_probe(
         abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
-                ctx.emitter.instruction(&format!("cmp x0, #{}", MIXED_TAG_INDEXED_ARRAY)); // only an indexed array can name a method here
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::INDEXED_ARRAY); // only an indexed array can name a method here
                 ctx.emitter.instruction(&format!("b.ne {}", miss));             // any other boxed value keeps the public verdict
             }
             Arch::X86_64 => {
-                ctx.emitter.instruction(&format!("cmp rax, {}", MIXED_TAG_INDEXED_ARRAY)); // only an indexed array can name a method here
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::INDEXED_ARRAY); // only an indexed array can name a method here
                 ctx.emitter.instruction(&format!("jne {}", miss));              // any other boxed value keeps the public verdict
             }
         }
@@ -81,9 +76,9 @@ pub(in crate::codegen) fn emit_scope_is_callable_probe(
                 array_reg,
                 "x10",
             );
-            ctx.emitter.instruction(&format!("cmp x10, #{}", ARRAY_STAMP_MIXED)); // do the slots hold boxed Mixed cells?
+            elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x10", elephc_memoir::ValueTag::MIXED); // do the slots hold boxed Mixed cells?
             ctx.emitter.instruction(&format!("b.eq {}", shaped));               // read them as Mixed selectors
-            ctx.emitter.instruction(&format!("cmp x10, #{}", ARRAY_STAMP_STRING)); // do the slots hold string pairs?
+            elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x10", elephc_memoir::ValueTag::STRING); // do the slots hold string pairs?
             ctx.emitter.instruction(&format!("b.ne {}", miss));                 // no other slot type can name a method
         }
         Arch::X86_64 => {
@@ -101,9 +96,9 @@ pub(in crate::codegen) fn emit_scope_is_callable_probe(
                 array_reg,
                 "r10",
             );
-            ctx.emitter.instruction(&format!("cmp r10, {}", ARRAY_STAMP_MIXED)); // do the slots hold boxed Mixed cells?
+            elephc_memoir::emit_compare_array_value_type(ctx.emitter, "r10", elephc_memoir::ValueTag::MIXED); // do the slots hold boxed Mixed cells?
             ctx.emitter.instruction(&format!("je {}", shaped));                 // read them as Mixed selectors
-            ctx.emitter.instruction(&format!("cmp r10, {}", ARRAY_STAMP_STRING)); // do the slots hold string pairs?
+            elephc_memoir::emit_compare_array_value_type(ctx.emitter, "r10", elephc_memoir::ValueTag::STRING); // do the slots hold string pairs?
             ctx.emitter.instruction(&format!("jne {}", miss));                  // no other slot type can name a method
         }
     }

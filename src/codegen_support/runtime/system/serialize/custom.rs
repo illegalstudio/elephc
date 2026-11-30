@@ -119,17 +119,17 @@ pub(super) fn emit(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #8");                                  // a null result serializes the whole object as PHP null
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                  // a null result serializes the whole object as PHP null
             emitter.instruction("b.eq __rt_serializable_null");                 // skip the C envelope for a null hook result
-            emitter.instruction("cmp x0, #1");                                  // every other accepted result must be a PHP string
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                  // every other accepted result must be a PHP string
             emitter.instruction("b.ne __rt_serializable_invalid_box");          // release a boxed invalid result before throwing
             abi::store_at_offset(emitter, "x1", 56);
             abi::store_at_offset(emitter, "x2", 64);
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 8");                                  // a null result serializes the whole object as PHP null
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                  // a null result serializes the whole object as PHP null
             emitter.instruction("je __rt_serializable_null");                   // skip the C envelope for a null hook result
-            emitter.instruction("cmp rax, 1");                                  // every other accepted result must be a PHP string
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                  // every other accepted result must be a PHP string
             emitter.instruction("jne __rt_serializable_invalid_box");           // release a boxed invalid result before throwing
             abi::store_at_offset(emitter, "rdi", 56);
             abi::store_at_offset(emitter, "rdx", 64);
@@ -181,11 +181,11 @@ pub(super) fn emit(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, result, tag_slot);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #8");                                  // only the nullable integer's null arm satisfies Serializable
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL); // only the nullable integer's null arm satisfies Serializable
             emitter.instruction("b.ne __rt_serializable_invalid");              // reject an integer payload without treating it as a heap owner
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 8");                                  // only the nullable integer's null arm satisfies Serializable
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL); // only the nullable integer's null arm satisfies Serializable
             emitter.instruction("jne __rt_serializable_invalid");               // reject an integer payload without heap cleanup
         }
     }

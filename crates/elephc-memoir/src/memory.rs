@@ -13,6 +13,90 @@ use crate::abi;
 use crate::Emitter;
 use crate::Arch;
 
+/// Smallest arena accepted by compiler/runtime configuration.
+pub const MIN_HEAP_BYTES: usize = 65_536;
+
+/// Default managed arena capacity, matching PHP's traditional 128 MiB limit.
+pub const DEFAULT_HEAP_BYTES: usize = 128 * 1024 * 1024;
+
+/// Largest arena addressable by every supported target's emitted data layout.
+pub const MAX_HEAP_BYTES: usize = 1 << 30;
+
+/// One allocator metric or capacity word exposed to compiler integrations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeapMetric {
+    /// Currently live managed bytes.
+    LiveBytes,
+    /// Peak live managed bytes.
+    PeakBytes,
+    /// Cumulative managed allocation count.
+    Allocations,
+    /// Cumulative managed release count.
+    Frees,
+    /// Reserved managed arena capacity.
+    Capacity,
+}
+
+/// One process-level switch controlling managed-heap validation behavior.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeapControlFlag {
+    /// Enables the full allocator validation and poisoning path.
+    DebugValidation,
+    /// Enables the low-cost double-free guard used by web workers.
+    WebDoubleFreeGuard,
+}
+
+impl HeapControlFlag {
+    /// Returns the private runtime symbol selected by this typed control.
+    const fn symbol(self) -> &'static str {
+        match self {
+            Self::DebugValidation => "_heap_debug_enabled",
+            Self::WebDoubleFreeGuard => "_web_heap_guard_enabled",
+        }
+    }
+}
+
+impl HeapMetric {
+    /// Returns the private runtime symbol selected by this typed metric.
+    const fn symbol(self) -> &'static str {
+        match self {
+            Self::LiveBytes => "_gc_live",
+            Self::PeakBytes => "_gc_peak",
+            Self::Allocations => "_gc_allocs",
+            Self::Frees => "_gc_frees",
+            Self::Capacity => "_heap_max",
+        }
+    }
+}
+
+/// Loads one allocator metric without exposing its runtime symbol to the caller.
+pub fn emit_load_metric(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    metric: HeapMetric,
+) {
+    abi::emit_load_symbol_to_reg(emitter, destination, metric.symbol(), 0);
+}
+
+/// Forms the address of one allocator metric for a read-only instrumentation consumer.
+pub fn emit_metric_address(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    metric: HeapMetric,
+) {
+    abi::emit_symbol_address(emitter, destination, metric.symbol());
+}
+
+/// Enables one managed-heap control without exposing its storage symbol to the host compiler.
+pub fn emit_enable_control(
+    emitter: &mut impl Emitter,
+    control: HeapControlFlag,
+    scratch: &str,
+) {
+    abi::emit_load_int_immediate(emitter, scratch, 1);
+    abi::emit_store_reg_to_symbol(emitter, scratch, control.symbol(), 0);
+}
+
 /// Branches when an unsigned allocation size exceeds the configured arena capacity.
 pub fn emit_branch_if_size_exceeds_heap(
     emitter: &mut impl Emitter,
@@ -20,7 +104,7 @@ pub fn emit_branch_if_size_exceeds_heap(
     scratch: &str,
     overflow: &str,
 ) {
-    abi::emit_load_symbol_to_reg(emitter, scratch, "_heap_max", 0);
+    emit_load_metric(emitter, scratch, HeapMetric::Capacity);
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction(&format!("cmp {size}, {scratch}"));             // compare the requested byte count with the managed arena

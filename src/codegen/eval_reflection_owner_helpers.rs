@@ -624,7 +624,7 @@ fn emit_reflection_owner_new_aarch64(emitter: &mut Emitter, layouts: &Reflection
         box_label,
     );
     emitter.label(box_label);
-    emitter.instruction("mov x0, #6");                                          // runtime tag 6 = object
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 = object
     emitter.instruction("ldr x1, [sp, #32]");                                   // move the Reflection owner object pointer into the Mixed payload
     emitter.instruction("mov x2, xzr");                                         // object payloads do not use a high word
     emitter.instruction("bl __rt_mixed_from_value");                            // box the Reflection owner object for eval
@@ -838,7 +838,7 @@ fn emit_reflection_owner_new_x86_64(emitter: &mut Emitter, layouts: &ReflectionO
     emitter.label(box_label);
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // move the Reflection owner object pointer into the Mixed payload
     emitter.instruction("xor esi, esi");                                        // object payloads do not use a high word
-    emitter.instruction("mov eax, 6");                                          // runtime tag 6 = object
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 = object
     emitter.instruction("call __rt_mixed_from_value");                          // box the Reflection owner object for eval
     elephc_memoir::values::object_storage::emit_commit_object_construction(emitter, 40);
     emitter.instruction(&format!("jmp {}", done_label));                        // skip the fail-closed return path after boxing
@@ -1928,7 +1928,7 @@ fn emit_set_owner_parameter_default_constant_name_property_aarch64(
     emitter.instruction("ldr x0, [sp, #56]");                                   // reload the boxed ReflectionParameter default-constant name
     emitter.instruction(&format!("cbz x0, {}", fail_label));                    // reject malformed null default-constant metadata
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the default-constant name string payload
-    emitter.instruction("cmp x0, #1");                                          // runtime tag 1 means string
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 means string
     emitter.instruction(&format!("b.ne {}", fail_label));                       // reject non-string default-constant metadata
     emitter.instruction("bl __rt_str_persist");                                 // copy the default-constant name bytes for parameter storage
     emitter.instruction("ldr x9, [sp, #32]");                                   // reload the ReflectionParameter object pointer
@@ -2155,7 +2155,7 @@ fn emit_set_owner_parameter_default_constant_name_property_x86_64(
     emitter.instruction("test rax, rax");                                       // check whether the boxed default-constant name is null
     emitter.instruction(&format!("jz {}", fail_label));                         // reject malformed null default-constant metadata
     emitter.instruction("call __rt_mixed_unbox");                               // expose the default-constant name string payload
-    emitter.instruction("cmp rax, 1");                                          // runtime tag 1 means string
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 means string
     emitter.instruction(&format!("jne {}", fail_label));                        // reject non-string default-constant metadata
     emitter.instruction("mov rax, rdi");                                        // move the string pointer into the x86_64 persist argument
     emitter.instruction("call __rt_str_persist");                               // copy the default-constant name bytes for parameter storage
@@ -2229,7 +2229,7 @@ fn emit_set_owner_metadata_array_slot_aarch64(
     emitter.instruction(&format!("ldr x0, [sp, #{}]", boxed_slot));             // reload the boxed ReflectionClass metadata-name array
     emitter.instruction(&format!("cbz x0, {}", fail_label));                    // reject malformed null metadata-name arrays
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the metadata-name array tag and payload pointer
-    emitter.instruction("cmp x0, #4");                                          // runtime tag 4 means indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means indexed array
     emitter.instruction(&format!("b.ne {}", fail_label));                       // reject non-array metadata-name metadata
     emitter.instruction("str x1, [sp, #40]");                                   // save the unboxed metadata-name array across incref
     emitter.instruction("mov x0, x1");                                          // move the array payload into the incref argument register
@@ -2284,7 +2284,7 @@ fn emit_set_owner_metadata_array_slot_x86_64(
     emitter.instruction("test rax, rax");                                       // check whether the boxed metadata-name array is null
     emitter.instruction(&format!("jz {}", fail_label));                         // reject malformed null metadata-name arrays
     emitter.instruction("call __rt_mixed_unbox");                               // expose the metadata-name array tag and payload pointer
-    emitter.instruction("cmp rax, 4");                                          // runtime tag 4 means indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means indexed array
     emitter.instruction(&format!("jne {}", fail_label));                        // reject non-array metadata-name metadata
     emitter.instruction("mov QWORD PTR [rbp - 48], rdi");                       // save the unboxed metadata-name array across incref
     emitter.instruction("mov rax, rdi");                                        // move the array payload into the incref argument register
@@ -2360,7 +2360,7 @@ fn emit_set_owner_parent_class_property_aarch64(
     };
     emitter.instruction("ldr x0, [sp, #136]");                                  // reload the boxed declaring-class name
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the name's pointer, length and runtime tag
-    emitter.instruction("cmp x0, #1");                                          // runtime tag 1 means string
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 means string
     emitter.instruction(&format!("b.ne {}", fail_label));                       // reject malformed declaring-class metadata
     emitter.instruction("bl __rt_str_persist");                                 // give the mutable public class mirror independent storage
     elephc_memoir::reference_cells::property::emit_store_owned_string_property(
@@ -2400,7 +2400,7 @@ fn emit_set_owner_parent_class_property_x86_64(
     };
     emitter.instruction("mov rax, QWORD PTR [rbp - 144]");                      // reload the boxed declaring-class name
     emitter.instruction("call __rt_mixed_unbox");                               // expose the name's pointer, length and runtime tag
-    emitter.instruction("cmp rax, 1");                                          // runtime tag 1 means string
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 means string
     emitter.instruction(&format!("jne {}", fail_label));                        // reject malformed declaring-class metadata
     emitter.instruction("mov rax, rdi");                                        // pass the declaring-class name pointer for an independent copy
     emitter.instruction("call __rt_str_persist");                               // give the mutable public class mirror independent storage
@@ -2584,7 +2584,7 @@ fn emit_set_owner_attrs_property_aarch64(
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload the boxed ReflectionAttribute array
     emitter.instruction(&format!("cbz x0, {}", fail_label));                    // reject malformed null attribute arrays
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the attribute array tag and payload pointer
-    emitter.instruction("cmp x0, #4");                                          // runtime tag 4 means indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means indexed array
     emitter.instruction(&format!("b.ne {}", fail_label));                       // reject non-array attribute metadata
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload the boxed attribute array for object ownership
     emitter.instruction("bl __rt_incref");                                      // retain the boxed array for Reflection owner storage
@@ -2604,7 +2604,7 @@ fn emit_set_owner_attrs_property_x86_64(
     emitter.instruction("test rax, rax");                                       // check whether the boxed attribute array is null
     emitter.instruction(&format!("jz {}", fail_label));                         // reject malformed null attribute arrays
     emitter.instruction("call __rt_mixed_unbox");                               // expose the attribute array tag and payload pointer
-    emitter.instruction("cmp rax, 4");                                          // runtime tag 4 means indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means indexed array
     emitter.instruction(&format!("jne {}", fail_label));                        // reject non-array attribute metadata
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the boxed attribute array for object ownership
     emitter.instruction("call __rt_incref");                                    // retain the boxed array for Reflection owner storage

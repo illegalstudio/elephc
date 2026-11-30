@@ -126,25 +126,25 @@ pub fn emit_pdo_call_scalar(emitter: &mut Emitter) {
     emitter.instruction("cmp x14, #4");                                         // SQLITE_BLOB?
     emitter.instruction("b.eq __rt_pdo_call_scalar_box_str");                   // yes → blobs box as Mixed strings too
     // -- tag 0 (SQLITE_NULL) or any unexpected code → PHP null (Mixed tag 8) --
-    emitter.instruction("mov x0, #8");                                          // runtime tag 8 = Void/NULL
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = Void/NULL
     emitter.instruction("mov x1, #0");                                          // value_lo unused
     emitter.instruction("mov x2, #0");                                          // value_hi unused
     emitter.instruction("b __rt_pdo_call_scalar_box_call");                     // box the PHP null via the shared boxing tail
     // -- SQLITE_INTEGER → Mixed int (tag 0) --
     emitter.label("__rt_pdo_call_scalar_box_int");
-    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = int
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("ldr x1, [x11, #8]");                                   // value_lo = ElephcVal.i
     emitter.instruction("mov x2, #0");                                          // value_hi unused
     emitter.instruction("b __rt_pdo_call_scalar_box_call");                     // box the int via the shared boxing tail
     // -- SQLITE_FLOAT → Mixed float (tag 2); the f64 bit-pattern travels in lo --
     emitter.label("__rt_pdo_call_scalar_box_float");
-    emitter.instruction("mov x0, #2");                                          // runtime tag 2 = float
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = float
     emitter.instruction("ldr x1, [x11, #16]");                                  // value_lo = ElephcVal.f raw f64 bit-pattern (integer reg, not FP)
     emitter.instruction("mov x2, #0");                                          // value_hi unused
     emitter.instruction("b __rt_pdo_call_scalar_box_call");                     // box the float via the shared boxing tail
     // -- SQLITE_TEXT/BLOB → Mixed string (tag 1); from_value deep-copies the bytes --
     emitter.label("__rt_pdo_call_scalar_box_str");
-    emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string (binary-safe: no separate blob tag)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string (binary-safe: no separate blob tag)
     emitter.instruction("ldr x1, [x11, #24]");                                  // value_lo = ElephcVal.ptr (byte pointer)
     emitter.instruction("ldr x2, [x11, #32]");                                  // value_hi = ElephcVal.len (explicit byte length)
     emitter.instruction("b __rt_pdo_call_scalar_box_call");                     // box the string via the shared boxing tail
@@ -158,7 +158,7 @@ pub fn emit_pdo_call_scalar(emitter: &mut Emitter) {
     // -- box the indexed array as a Mixed cell (tag 4 increfs the array) --
     emitter.instruction("ldr x1, [sp, #272]");                                  // raw args array pointer → payload lo
     emitter.instruction("mov x2, #0");                                          // payload hi unused for an array
-    emitter.instruction("mov x0, #4");                                          // runtime tag 4 = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
     emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed argument cell
     emitter.instruction("str x0, [sp, #280]");                                  // save the boxed Mixed argument cell
 
@@ -186,21 +186,21 @@ pub fn emit_pdo_call_scalar(emitter: &mut Emitter) {
     // -- type-preserving decode: unbox once and dispatch on the runtime tag --
     emitter.instruction("ldr x0, [sp, #288]");                                  // boxed return
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0 = tag, x1 = lo, x2 = hi (tag-7 wrappers peeled)
-    emitter.instruction("cmp x0, #0");                                          // Mixed int?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT); // Mixed int?
     emitter.instruction("b.eq __rt_pdo_call_scalar_ret_int");                   // yes → emit an INT result
-    emitter.instruction("cmp x0, #2");                                          // Mixed float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // Mixed float?
     emitter.instruction("b.eq __rt_pdo_call_scalar_ret_float");                 // yes → emit a FLOAT result
-    emitter.instruction("cmp x0, #1");                                          // Mixed string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // Mixed string?
     emitter.instruction("b.eq __rt_pdo_call_scalar_ret_string");                // yes → stage the bytes and emit TEXT
-    emitter.instruction("cmp x0, #3");                                          // Mixed bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // Mixed bool?
     emitter.instruction("b.eq __rt_pdo_call_scalar_ret_bool");                  // yes → emit a BOOL result
-    emitter.instruction("cmp x0, #4");                                          // Mixed indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // Mixed indexed array?
     emitter.instruction("b.eq __rt_pdo_call_scalar_ret_array");                 // yes → report an unsupported array
-    emitter.instruction("cmp x0, #5");                                          // Mixed associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // Mixed associative array?
     emitter.instruction("b.eq __rt_pdo_call_scalar_ret_array");                 // yes → report an unsupported array
-    emitter.instruction("cmp x0, #6");                                          // Mixed object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // Mixed object?
     emitter.instruction("b.eq __rt_pdo_call_scalar_ret_object");                // yes → report an unsupported object
-    emitter.instruction("cmp x0, #10");                                         // Mixed callable descriptor?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                                         // Mixed callable descriptor?
     emitter.instruction("b.eq __rt_pdo_call_scalar_ret_object");                // yes → report an unsupported callable
     // -- tag 8 (null) or an unknown tag → SQL NULL --
     emitter.instruction("ldr x11, [sp, #264]");                                 // out pointer
@@ -327,25 +327,25 @@ fn emit_pdo_call_scalar_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r8, 4");                                           // SQLITE_BLOB?
     emitter.instruction("je __rt_pdo_call_scalar_box_str_x86");                 // yes → blobs box as Mixed strings too
     // -- tag 0 (SQLITE_NULL) or any unexpected code → PHP null (Mixed tag 8) --
-    emitter.instruction("mov eax, 8");                                          // runtime tag 8 = Void/NULL
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = Void/NULL
     emitter.instruction("xor edi, edi");                                        // value_lo unused
     emitter.instruction("xor esi, esi");                                        // value_hi unused
     emitter.instruction("jmp __rt_pdo_call_scalar_box_call_x86");               // box the PHP null via the shared boxing tail
     // -- SQLITE_INTEGER → Mixed int (tag 0) --
     emitter.label("__rt_pdo_call_scalar_box_int_x86");
-    emitter.instruction("mov eax, 0");                                          // runtime tag 0 = int
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("mov rdi, QWORD PTR [r11 + 8]");                        // value_lo = ElephcVal.i
     emitter.instruction("xor esi, esi");                                        // value_hi unused
     emitter.instruction("jmp __rt_pdo_call_scalar_box_call_x86");               // box the int via the shared boxing tail
     // -- SQLITE_FLOAT → Mixed float (tag 2); the f64 bit-pattern travels in lo --
     emitter.label("__rt_pdo_call_scalar_box_float_x86");
-    emitter.instruction("mov eax, 2");                                          // runtime tag 2 = float
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = float
     emitter.instruction("mov rdi, QWORD PTR [r11 + 16]");                       // value_lo = ElephcVal.f raw f64 bit-pattern (integer reg, not xmm)
     emitter.instruction("xor esi, esi");                                        // value_hi unused
     emitter.instruction("jmp __rt_pdo_call_scalar_box_call_x86");               // box the float via the shared boxing tail
     // -- SQLITE_TEXT/BLOB → Mixed string (tag 1); from_value deep-copies the bytes --
     emitter.label("__rt_pdo_call_scalar_box_str_x86");
-    emitter.instruction("mov eax, 1");                                          // runtime tag 1 = string (binary-safe: no separate blob tag)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string (binary-safe: no separate blob tag)
     emitter.instruction("mov rdi, QWORD PTR [r11 + 24]");                       // value_lo = ElephcVal.ptr (byte pointer)
     emitter.instruction("mov rsi, QWORD PTR [r11 + 32]");                       // value_hi = ElephcVal.len (explicit byte length)
     emitter.instruction("jmp __rt_pdo_call_scalar_box_call_x86");               // box the string via the shared boxing tail
@@ -359,7 +359,7 @@ fn emit_pdo_call_scalar_linux_x86_64(emitter: &mut Emitter) {
     // -- box the indexed array as a Mixed cell (tag 4 increfs the array) --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // raw args array pointer → payload lo
     emitter.instruction("xor esi, esi");                                        // payload hi unused for an array
-    emitter.instruction("mov eax, 4");                                          // runtime tag 4 = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
     emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed argument cell
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the boxed Mixed argument cell
 
@@ -385,21 +385,21 @@ fn emit_pdo_call_scalar_linux_x86_64(emitter: &mut Emitter) {
     // -- type-preserving decode: unbox once and dispatch on the runtime tag --
     emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // boxed return (unbox reads RAX)
     emitter.instruction("call __rt_mixed_unbox");                               // rax = tag, rdi = lo, rdx = hi (tag-7 wrappers peeled)
-    emitter.instruction("cmp rax, 0");                                          // Mixed int?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT); // Mixed int?
     emitter.instruction("je __rt_pdo_call_scalar_ret_int_x86");                 // yes → emit an INT result
-    emitter.instruction("cmp rax, 2");                                          // Mixed float?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // Mixed float?
     emitter.instruction("je __rt_pdo_call_scalar_ret_float_x86");               // yes → emit a FLOAT result
-    emitter.instruction("cmp rax, 1");                                          // Mixed string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // Mixed string?
     emitter.instruction("je __rt_pdo_call_scalar_ret_string_x86");              // yes → stage the bytes and emit TEXT
-    emitter.instruction("cmp rax, 3");                                          // Mixed bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // Mixed bool?
     emitter.instruction("je __rt_pdo_call_scalar_ret_bool_x86");                // yes → emit a BOOL result
-    emitter.instruction("cmp rax, 4");                                          // Mixed indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // Mixed indexed array?
     emitter.instruction("je __rt_pdo_call_scalar_ret_array_x86");               // yes → report an unsupported array
-    emitter.instruction("cmp rax, 5");                                          // Mixed associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // Mixed associative array?
     emitter.instruction("je __rt_pdo_call_scalar_ret_array_x86");               // yes → report an unsupported array
-    emitter.instruction("cmp rax, 6");                                          // Mixed object?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // Mixed object?
     emitter.instruction("je __rt_pdo_call_scalar_ret_object_x86");              // yes → report an unsupported object
-    emitter.instruction("cmp rax, 10");                                         // Mixed callable descriptor?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::CALLABLE);                                         // Mixed callable descriptor?
     emitter.instruction("je __rt_pdo_call_scalar_ret_object_x86");              // yes → report an unsupported callable
     // -- tag 8 (null) or an unknown tag → SQL NULL --
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // out pointer

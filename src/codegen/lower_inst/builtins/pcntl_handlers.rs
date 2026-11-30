@@ -17,14 +17,13 @@ use crate::codegen_support::{
 };
 use crate::ir::Instruction;
 use crate::types::PhpType;
+use elephc_memoir::ValueTag;
 
 use super::super::callables;
 use super::super::predicates;
 use super::strings::load_as_int;
 use super::{ensure_arg_count_between, expect_operand, store_if_result};
 
-const MIXED_TAG_INT: i64 = elephc_memoir::ValueTag::INT.raw() as i64;
-const MIXED_TAG_BOOL: i64 = elephc_memoir::ValueTag::BOOL.raw() as i64;
 const SIGALRM: i64 = 14;
 
 /// Lowers `pcntl_signal()` and transfers one descriptor retain to the handler table on success.
@@ -413,17 +412,17 @@ fn emit_push_mixed_handler_pair(
         Arch::AArch64 => {
             ctx.load_value_to_reg(handler, "x0")?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction(&format!("cmp x0, #{MIXED_TAG_INT}"));      // detect an integer signal disposition
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::INT); // detect an integer signal disposition
             abi::emit_branch_if_equal_wide(ctx.emitter, &scalar);               // normalize an integer past the runtime-name case tables
-            ctx.emitter.instruction(&format!("cmp x0, #{MIXED_TAG_BOOL}"));     // detect PHP's rejected boolean case
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::BOOL); // detect PHP's rejected boolean case
             abi::emit_branch_if_equal_wide(ctx.emitter, &bool_error);           // throw the callable-or-int type error past those tables
         }
         Arch::X86_64 => {
             ctx.load_value_to_reg(handler, "rax")?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction(&format!("cmp rax, {MIXED_TAG_INT}"));      // detect an integer signal disposition
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::INT); // detect an integer signal disposition
             ctx.emitter.instruction(&format!("je {scalar}"));                   // normalize an integer through the scalar path
-            ctx.emitter.instruction(&format!("cmp rax, {MIXED_TAG_BOOL}"));     // detect PHP's rejected boolean case
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::BOOL); // detect PHP's rejected boolean case
             ctx.emitter.instruction(&format!("je {bool_error}"));               // throw the callable-or-int type error
         }
     }

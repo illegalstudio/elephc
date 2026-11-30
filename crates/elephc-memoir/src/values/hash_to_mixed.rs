@@ -16,7 +16,7 @@
 //!   owned-box helper is unchanged, so an integer 0 written through `__rt_hash_set` stays one.
 
 use crate::{Arch, Emitter};
-use crate::layout::{emit_branch_if_null_container, POINTER_ARRAY_VALUE_TYPE};
+use crate::layout::emit_branch_if_null_container;
 
 
 /// Emits the `__rt_hash_to_mixed` runtime helper.
@@ -60,15 +60,15 @@ pub fn emit_hash_to_mixed(emitter: &mut impl Emitter) {
     emitter.instruction("str x4, [sp, #24]");                                   // save the entry value high payload word
     emitter.instruction("str x5, [sp, #32]");                                   // save the entry runtime value tag
     emitter.instruction("str x6, [sp, #40]");                                   // save the mutable entry value address
-    emitter.instruction("cmp x5, #11");                                         // is this entry already a member of a PHP reference set?
+    crate::emit_compare_value_tag(emitter, "x5", crate::ValueTag::REFERENCE_CELL); // is this entry already a member of a PHP reference set?
     emitter.instruction("b.eq __rt_hash_to_mixed_loop");                        // reference entries own a managed cell and must never be restamped
-    emitter.instruction("cmp x5, #7");                                          // does this entry already hold a boxed Mixed cell?
+    crate::emit_compare_value_tag(emitter, "x5", crate::ValueTag::MIXED);     // does this entry already hold a boxed Mixed cell?
     emitter.instruction("b.eq __rt_hash_to_mixed_borrowed_box");                // a releasing owner may expose an already-boxed borrowed value
     emitter.instruction("ldr x0, [sp, #0]");                                    // identify the selected hash before replacing this entry
     emitter.instruction("bl __rt_hash_write_guard_claim");                      // notify an active protected release that conversion publishes a new owner
     emitter.instruction("cbnz x0, __rt_hash_to_mixed_owned_value");             // ordinary entries transfer their existing owner
     emitter.instruction("ldr x9, [sp, #32]");                                   // inspect the borrowed payload tag
-    emitter.instruction("cmp x9, #6");                                          // object storage can survive a destructor callback
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::OBJECT);    // object storage can survive a destructor callback
     emitter.instruction("b.ne __rt_hash_to_mixed_owned_value");                 // only a borrowed object needs a new owner here
     emitter.instruction("ldr x0, [sp, #16]");                                   // recover the object exposed by the releasing entry
     emitter.instruction("bl __rt_incref");                                      // own the object independently of the active release
@@ -77,9 +77,9 @@ pub fn emit_hash_to_mixed(emitter: &mut impl Emitter) {
     emitter.instruction("ldr x4, [sp, #24]");                                   // restore the high payload word
     emitter.instruction("ldr x5, [sp, #32]");                                   // restore the runtime tag
     // -- a ?ptr<T> entry boxes 0 as PHP null and any other address as an integer --
-    emitter.instruction(&format!("cmp x5, #{}", POINTER_ARRAY_VALUE_TYPE));     // is this entry a raw ?ptr<T> word?
+    crate::emit_compare_array_value_type(emitter, "x5", crate::ArrayValueType::POINTER_WORD); // is this entry a raw pointer word?
     emitter.instruction("b.ne __rt_hash_to_mixed_box_value");                   // every other entry keeps its stored tag
-    emitter.instruction("mov x9, #8");                                          // runtime tag 8 = PHP null for the null pointer word
+    crate::emit_load_value_tag(emitter, "x9", crate::ValueTag::NULL);          // select PHP null for the null pointer word
     emitter.instruction("cmp x3, #0");                                          // is this entry the null pointer word?
     emitter.instruction("csel x5, x9, xzr, eq");                                // box 0 as PHP null and any address as an integer
     emitter.label("__rt_hash_to_mixed_box_value");
@@ -111,14 +111,13 @@ pub fn emit_hash_to_mixed(emitter: &mut impl Emitter) {
 
     emitter.label("__rt_hash_to_mixed_entry_ready");
     emitter.instruction("ldr x6, [sp, #40]");                                   // reload the mutable entry value address
-    emitter.instruction("mov x9, #7");                                          // runtime value tag 7 = boxed Mixed
+    crate::emit_load_value_tag(emitter, "x9", crate::ValueTag::MIXED);         // select the boxed Mixed runtime tag
     emitter.instruction("str x9, [x6, #16]");                                   // stamp the entry payload as boxed Mixed
     emitter.instruction("b __rt_hash_to_mixed_loop");                           // continue converting insertion-order entries
 
     emitter.label("__rt_hash_to_mixed_stamp");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the unique hash pointer for return
-    emitter.instruction("mov x9, #7");                                          // runtime value_type 7 = boxed Mixed
-    emitter.instruction("str x9, [x0, #16]");                                   // stamp the hash header value_type as Mixed
+    crate::emit_store_array_value_type(emitter, "x0", 16, crate::ValueTag::MIXED); // stamp the hash header value_type as Mixed
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #96");                                     // release the conversion frame
     emitter.instruction("ret");                                                 // return the converted hash pointer
@@ -129,9 +128,9 @@ pub fn emit_hash_to_mixed(emitter: &mut impl Emitter) {
     emitter.instruction("ret");                                                 // return the null-like source unchanged
 
     emitter.label_shared("__rt_hash_to_mixed_box_owned");
-    emitter.instruction("cmp x0, #4");                                          // only container-shaped tags can carry the null sentinel
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::INDEXED_ARRAY); // only container-shaped tags can carry the null sentinel
     emitter.instruction("b.lt __rt_hash_to_mixed_box_owned_frame");             // preserve scalar payloads verbatim
-    emitter.instruction("cmp x0, #6");                                          // indexed arrays, hashes, and objects occupy tags 4 through 6
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::OBJECT);     // indexed arrays through objects are container-shaped
     emitter.instruction("b.gt __rt_hash_to_mixed_box_owned_frame");             // nested Mixed and other tags use their ordinary payload
     emit_branch_if_null_container(
         emitter,
@@ -141,7 +140,7 @@ pub fn emit_hash_to_mixed(emitter: &mut impl Emitter) {
     );
     emitter.instruction("b __rt_hash_to_mixed_box_owned_frame");                // box the valid transferred container payload
     emitter.label("__rt_hash_to_mixed_box_owned_null");
-    emitter.instruction("mov x0, #8");                                          // normalize the transferred entry to canonical PHP null
+    crate::emit_load_value_tag(emitter, "x0", crate::ValueTag::NULL);          // normalize the transferred entry to canonical PHP null
     emitter.instruction("mov x1, #0");                                          // canonical null has no low payload word
     emitter.instruction("mov x2, #0");                                          // canonical null has no high payload word
     emitter.label("__rt_hash_to_mixed_box_owned_frame");
@@ -151,9 +150,7 @@ pub fn emit_hash_to_mixed(emitter: &mut impl Emitter) {
     emitter.instruction("str x0, [sp, #0]");                                    // save the runtime value tag
     emitter.instruction("stp x1, x2, [sp, #8]");                                // save the payload words that transfer into the Mixed box
     emitter.instruction("mov x0, #24");                                         // Mixed cells store tag plus two payload words
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the boxed Mixed cell
-    emitter.instruction("mov x9, #5");                                          // low byte 5 = boxed Mixed heap kind
-    emitter.instruction("str x9, [x0, #-8]");                                   // stamp the heap allocation as a Mixed cell
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::MIXED_KIND); // allocate and classify the boxed Mixed cell
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the saved runtime value tag
     emitter.instruction("str x10, [x0]");                                       // store the runtime value tag in the Mixed cell
     emitter.instruction("ldp x11, x12, [sp, #8]");                              // reload the payload words
@@ -197,16 +194,16 @@ fn emit_hash_to_mixed_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], r8");                        // save the entry value high payload word
     emitter.instruction("mov QWORD PTR [rbp - 40], r9");                        // save the entry runtime value tag
     emitter.instruction("mov QWORD PTR [rbp - 48], r10");                       // save the mutable entry value address
-    emitter.instruction("cmp r9, 11");                                          // is this entry already a member of a PHP reference set?
+    crate::emit_compare_value_tag(emitter, "r9", crate::ValueTag::REFERENCE_CELL); // is this entry already a member of a PHP reference set?
     emitter.instruction("je __rt_hash_to_mixed_x86_loop");                      // reference entries own a managed cell and must never be restamped
-    emitter.instruction("cmp r9, 7");                                           // does this entry already hold a boxed Mixed cell?
+    crate::emit_compare_value_tag(emitter, "r9", crate::ValueTag::MIXED);     // does this entry already hold a boxed Mixed cell?
     emitter.instruction("je __rt_hash_to_mixed_x86_borrowed_box");              // a releasing owner may expose an already-boxed borrowed value
     emitter.instruction("mov rsi, rdi");                                        // pass the entry key after the hash argument
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // identify the selected hash before replacing this entry
     emitter.instruction("call __rt_hash_write_guard_claim");                    // notify an active protected release that conversion publishes a new owner
     emitter.instruction("test rax, rax");                                       // inspect whether the previous owner belongs to a releasing writer
     emitter.instruction("jne __rt_hash_to_mixed_x86_owned_value");              // ordinary entries transfer their existing owner
-    emitter.instruction("cmp QWORD PTR [rbp - 40], 6");                         // object storage can survive a destructor callback
+    crate::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 40]", crate::ValueTag::OBJECT); // object storage can survive a destructor callback
     emitter.instruction("jne __rt_hash_to_mixed_x86_owned_value");              // only a borrowed object needs a new owner here
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // recover the object exposed by the releasing entry
     emitter.instruction("call __rt_incref");                                    // own it independently of the active release
@@ -215,10 +212,10 @@ fn emit_hash_to_mixed_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov r8, QWORD PTR [rbp - 32]");                        // restore the high payload word
     emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                        // restore the runtime tag
     // -- a ?ptr<T> entry boxes 0 as PHP null and any other address as an integer --
-    emitter.instruction(&format!("cmp r9, {}", POINTER_ARRAY_VALUE_TYPE));      // is this entry a raw ?ptr<T> word?
+    crate::emit_compare_array_value_type(emitter, "r9", crate::ArrayValueType::POINTER_WORD); // is this entry a raw pointer word?
     emitter.instruction("jne __rt_hash_to_mixed_x86_box_value");                // every other entry keeps its stored tag
     emitter.instruction("xor r9d, r9d");                                        // runtime tag 0 = integer for a live pointer address
-    emitter.instruction("mov r10, 8");                                          // runtime tag 8 = PHP null for the null pointer word
+    crate::emit_load_value_tag(emitter, "r10", crate::ValueTag::NULL);         // select PHP null for the null pointer word
     emitter.instruction("test rcx, rcx");                                       // is this entry the null pointer word?
     emitter.instruction("cmovz r9, r10");                                       // box 0 as PHP null
     emitter.label("__rt_hash_to_mixed_x86_box_value");
@@ -253,12 +250,12 @@ fn emit_hash_to_mixed_linux_x86_64(emitter: &mut impl Emitter) {
 
     emitter.label("__rt_hash_to_mixed_x86_entry_ready");
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the mutable entry value address
-    emitter.instruction("mov QWORD PTR [r10 + 16], 7");                         // stamp the entry payload as boxed Mixed
+    crate::emit_store_value_tag(emitter, "r10", 16, crate::ValueTag::MIXED);   // stamp the entry payload as boxed Mixed
     emitter.instruction("jmp __rt_hash_to_mixed_x86_loop");                     // continue converting insertion-order entries
 
     emitter.label("__rt_hash_to_mixed_x86_stamp");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the unique hash pointer for return
-    emitter.instruction("mov QWORD PTR [rax + 16], 7");                         // stamp the hash header value_type as Mixed
+    crate::emit_store_array_value_type(emitter, "rax", 16, crate::ValueTag::MIXED); // stamp the hash header value_type as Mixed
     emitter.instruction("add rsp, 64");                                         // release the conversion frame slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the converted hash pointer
@@ -269,9 +266,9 @@ fn emit_hash_to_mixed_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("ret");                                                 // return the null-like source unchanged
 
     emitter.label_shared("__rt_hash_to_mixed_x86_box_owned");
-    emitter.instruction("cmp rax, 4");                                          // only container-shaped tags can carry the null sentinel
+    crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::INDEXED_ARRAY); // only container-shaped tags can carry the null sentinel
     emitter.instruction("jl __rt_hash_to_mixed_x86_box_owned_frame");           // preserve scalar payloads verbatim
-    emitter.instruction("cmp rax, 6");                                          // indexed arrays, hashes, and objects occupy tags 4 through 6
+    crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::OBJECT);    // indexed arrays through objects are container-shaped
     emitter.instruction("jg __rt_hash_to_mixed_x86_box_owned_frame");           // nested Mixed and other tags use their ordinary payload
     emit_branch_if_null_container(
         emitter,
@@ -281,7 +278,7 @@ fn emit_hash_to_mixed_linux_x86_64(emitter: &mut impl Emitter) {
     );
     emitter.instruction("jmp __rt_hash_to_mixed_x86_box_owned_frame");          // box the valid transferred container payload
     emitter.label("__rt_hash_to_mixed_x86_box_owned_null");
-    emitter.instruction("mov rax, 8");                                          // normalize the transferred entry to canonical PHP null
+    crate::emit_load_value_tag(emitter, "rax", crate::ValueTag::NULL);         // normalize the transferred entry to canonical PHP null
     emitter.instruction("xor edi, edi");                                        // canonical null has no low payload word
     emitter.instruction("xor esi, esi");                                        // canonical null has no high payload word
     emitter.label("__rt_hash_to_mixed_x86_box_owned_frame");
@@ -292,9 +289,7 @@ fn emit_hash_to_mixed_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // save the low payload word
     emitter.instruction("mov QWORD PTR [rbp - 24], rsi");                       // save the high payload word
     emitter.instruction("mov rax, 24");                                         // Mixed cells store tag plus two payload words
-    emitter.instruction("call __rt_heap_alloc");                                // allocate the boxed Mixed cell
-    emitter.instruction(&format!("mov r10, 0x{:x}", crate::layout::x86_64_heap_kind_word(5))); // materialize the x86_64 Mixed heap kind word
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the heap allocation as a Mixed cell
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::MIXED_KIND); // allocate and classify the boxed Mixed cell
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the saved runtime value tag
     emitter.instruction("mov QWORD PTR [rax], r10");                            // store the runtime value tag in the Mixed cell
     emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the low payload word

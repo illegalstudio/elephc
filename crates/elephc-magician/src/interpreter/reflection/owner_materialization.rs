@@ -603,23 +603,20 @@ fn eval_reflection_store_enum_backing(
     else {
         return Ok(());
     };
-    let is_backed = RuntimeOwnerSlot::new(values.bool_value(true)?);
-    let metadata = eval_reflection_enum_backing_type_metadata(backing_type);
-    let type_object = match eval_reflection_type_object_result(&metadata, values) {
-        Ok(type_object) => RuntimeOwnerSlot::new(type_object),
-        Err(status) => {
-            let _ = values.release(is_backed.take());
-            return Err(status);
-        }
-    };
-    with_runtime_owners(&(&is_backed, &type_object), || {
-        let stored = eval_reflection_with_declaring_class_scope("ReflectionEnum", context, |_| {
-            values.property_set(object, "__is_backed", is_backed.borrowed())?;
-            values.property_set(object, "__backing_type", type_object.borrowed())
-        });
-        let is_backed_released = values.release(is_backed.take());
-        let type_object_released = values.release(type_object.take());
-        stored.and(is_backed_released).and(type_object_released)
+    let temporaries = StagedRuntimeOwners::default();
+    with_runtime_owners(&temporaries, || {
+        let stored = (|| {
+            let is_backed = temporaries.stage(values.bool_value(true)?).borrowed();
+            let metadata = eval_reflection_enum_backing_type_metadata(backing_type);
+            let type_object = temporaries
+                .stage(eval_reflection_type_object_result(&metadata, values)?)
+                .borrowed();
+            eval_reflection_with_declaring_class_scope("ReflectionEnum", context, |_| {
+                values.property_set(object, "__is_backed", is_backed)?;
+                values.property_set(object, "__backing_type", type_object)
+            })
+        })();
+        temporaries.release(stored, |value| values.release(value))
     })
 }
 
@@ -628,13 +625,15 @@ fn eval_reflection_store_dump(
     object: RuntimeCellHandle, owner: &str, rendered: &str,
     context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    let text = RuntimeOwnerSlot::new(values.string(rendered)?);
-    with_runtime_owners(&text, || {
-        let result = eval_reflection_with_declaring_class_scope(owner, context, |_| {
-            values.property_set(object, "__string", text.borrowed())
-        });
-        let released = values.release(text.take());
-        result.and(released)
+    let temporaries = StagedRuntimeOwners::default();
+    with_runtime_owners(&temporaries, || {
+        let result = (|| {
+            let text = temporaries.stage(values.string(rendered)?).borrowed();
+            eval_reflection_with_declaring_class_scope(owner, context, |_| {
+                values.property_set(object, "__string", text)
+            })
+        })();
+        temporaries.release(result, |value| values.release(value))
     })
 }
 
@@ -792,30 +791,25 @@ pub(super) fn eval_reflection_aot_parent_class_name(
     class_name: &str,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<String>, EvalStatus> {
-    let runtime_class_name = class_name.trim_start_matches('\\');
-    let class_cell = values.string(runtime_class_name)?;
-    let parent_cell = match values.parent_class_name(class_cell) {
-        Ok(parent_cell) => parent_cell,
-        Err(err) => {
-            values.release(class_cell)?;
-            return Err(err);
-        }
-    };
-    values.release(class_cell)?;
-    let parent_bytes = match values.string_bytes(parent_cell) {
-        Ok(parent_bytes) => parent_bytes,
-        Err(err) => {
-            values.release(parent_cell)?;
-            return Err(err);
-        }
-    };
-    values.release(parent_cell)?;
-    let parent_name = String::from_utf8(parent_bytes).map_err(|_| EvalStatus::RuntimeFatal)?;
-    if parent_name.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(parent_name))
-    }
+    let temporaries = StagedRuntimeOwners::default();
+    with_runtime_owners(&temporaries, || {
+        let result = (|| {
+            let runtime_class_name = class_name.trim_start_matches('\\');
+            let class_cell = temporaries.stage(values.string(runtime_class_name)?).borrowed();
+            let parent_cell = temporaries
+                .stage(values.parent_class_name(class_cell)?)
+                .borrowed();
+            let parent_bytes = values.string_bytes(parent_cell)?;
+            let parent_name =
+                String::from_utf8(parent_bytes).map_err(|_| EvalStatus::RuntimeFatal)?;
+            if parent_name.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(parent_name))
+            }
+        })();
+        temporaries.complete(result, |value| values.release(value))
+    })
 }
 
 /// Builds an indexed PHP string array for ReflectionClass metadata names.

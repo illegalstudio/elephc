@@ -9,9 +9,8 @@
 //! - A recycled payload may use an old queue slot only if it is independently queued again.
 //! - Buffer growth uses libc storage and preserves runtime caller registers.
 
-use super::{load, op, restore, save};
+use super::{compare_array_value_type, compare_heap_kind, load, op, restore, save};
 use crate::{abi, Emitter, Arch};
-use crate::layout::{REFERENCE_CELL_HEAP_KIND, CALLABLE_HEAP_KIND};
 
 /// Emits validity, append, register-preserving release hooks, and raw buffer growth.
 pub fn emit(e: &mut impl Emitter) {
@@ -76,23 +75,23 @@ fn emit_append(e: &mut impl Emitter, name: &str, vector: &str, bit: u32, header:
     // -- accept only allocation shapes that can own graph edges --
     op(e, "and x10, x9, #0xff", "mov r11, r10", "isolate the physical allocation kind for graph filtering");
     if e.arch() == Arch::X86_64 { op(e, "", "and r11d, 0xff", "remove transient collector metadata from the kind"); }
-    op(e, &format!("cmp x10, #{CALLABLE_HEAP_KIND}"), &format!("cmp r11d, {CALLABLE_HEAP_KIND}"), "recognize independently managed callable captures");
+    compare_heap_kind(e, "x10", "r11d", crate::layout::CALLABLE_KIND, "recognize independently managed callable captures");
     op(e, &format!("b.eq {prefix}_kind"), &format!("je {prefix}_kind"), "accept callable captures as graph identities");
-    op(e, &format!("cmp x10, #{REFERENCE_CELL_HEAP_KIND}"), &format!("cmp r11d, {REFERENCE_CELL_HEAP_KIND}"), "recognize independently managed reference cells");
+    compare_heap_kind(e, "x10", "r11d", crate::layout::REFERENCE_CELL_KIND, "recognize independently managed reference cells");
     op(e, &format!("b.eq {prefix}_kind"), &format!("je {prefix}_kind"), "accept reference cells as graph identities");
-    op(e, "cmp x10, #2", "cmp r11d, 2", "exclude raw storage and strings from graph discovery");
+    compare_heap_kind(e, "x10", "r11d", crate::layout::ARRAY_KIND, "exclude raw storage and strings from graph discovery");
     op(e, &format!("b.lo {done}"), &format!("jb {done}"), "return when the allocation cannot own graph edges");
-    op(e, "cmp x10, #5", "cmp r11d, 5", "bound ordinary graph kinds by the Mixed wrapper kind");
+    compare_heap_kind(e, "x10", "r11d", crate::layout::MIXED_KIND, "bound ordinary graph kinds by the Mixed wrapper kind");
     op(e, &format!("b.hi {done}"), &format!("ja {done}"), "exclude non-container allocation kinds");
-    op(e, "cmp x10, #2", "cmp r11d, 2", "check whether array element typing needs additional filtering");
+    compare_heap_kind(e, "x10", "r11d", crate::layout::ARRAY_KIND, "check whether array element typing needs additional filtering");
     op(e, &format!("b.ne {prefix}_kind"), &format!("jne {prefix}_kind"), "accept non-array graph containers directly");
     op(e, "ubfx x10, x9, #8, #7", "shr r10, 8", "recover the array's packed element descriptor");
     if e.arch() == Arch::X86_64 { op(e, "", "and r10d, 0x7f", "remove array flags from the element descriptor"); }
-    op(e, "cmp x10, #4", "cmp r10d, 4", "exclude arrays containing only scalar or string values");
+    compare_array_value_type(e, "x10", "r10d", crate::ValueTag::INDEXED_ARRAY, "exclude arrays containing only scalar or string values");
     op(e, &format!("b.lo {done}"), &format!("jb {done}"), "return when no element can own a graph child");
-    op(e, "cmp x10, #10", "cmp r10d, 10", "callable arrays own descriptor nodes rather than scalar data");
+    compare_array_value_type(e, "x10", "r10d", crate::ValueTag::CALLABLE, "callable arrays own descriptor nodes rather than scalar data");
     op(e, &format!("b.eq {prefix}_kind"), &format!("je {prefix}_kind"), "include callable array cycles in the candidate snapshot");
-    op(e, "cmp x10, #7", "cmp r10d, 7", "bound supported reference-bearing element descriptors");
+    compare_array_value_type(e, "x10", "r10d", crate::ValueTag::MIXED, "bound supported reference-bearing element descriptors");
     op(e, &format!("b.hi {done}"), &format!("ja {done}"), "exclude unknown element representations");
     // -- deduplicate membership and reserve a non-owning vector slot --
     e.label(&format!("{prefix}_kind"));

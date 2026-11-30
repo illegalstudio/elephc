@@ -82,20 +82,53 @@ pub fn emit_branch_if_null_container(
 
 /// Bytes in a Mixed cell: one tag word and two payload words.
 pub const MIXED_CELL_SIZE: usize = 24;
-/// Descriptor tag for a reference cell owning a string pair.
-pub const STRING_REFERENCE_PAYLOAD_TAG: i64 = crate::ValueTag::STRING.raw() as i64;
-
 /// Bytes in the payload of a managed native reference cell.
 pub const REFERENCE_CELL_SIZE: usize = 16;
-/// Indexed-array header tag for inline scalar slots storing a payload and tag pair.
-pub const TAGGED_SCALAR_ARRAY_VALUE_TYPE: i64 = 11;
-/// Raw nullable pointer-container tag, normalized to integer/null before boxing.
-pub const POINTER_ARRAY_VALUE_TYPE: i64 = 13;
-
-/// Typed indexed-array storage kind used by memory eligibility probes.
+/// Typed persistent-string storage kind.
+pub const STRING_KIND: crate::HeapKind = crate::HeapKind::new(STRING_HEAP_KIND);
+/// Typed indexed-array storage kind.
 pub const ARRAY_KIND: crate::HeapKind = crate::HeapKind::new(ARRAY_HEAP_KIND);
-/// Typed boxed-cell storage kind used by memory eligibility probes.
+/// Typed associative-hash storage kind.
+pub const HASH_KIND: crate::HeapKind = crate::HeapKind::new(HASH_HEAP_KIND);
+/// Typed object storage kind.
+pub const OBJECT_KIND: crate::HeapKind = crate::HeapKind::new(OBJECT_HEAP_KIND);
+/// Typed boxed-cell storage kind.
 pub const MIXED_KIND: crate::HeapKind = crate::HeapKind::new(MIXED_HEAP_KIND);
+/// Typed Throwable storage kind.
+pub const THROWABLE_KIND: crate::HeapKind = crate::HeapKind::new(THROWABLE_HEAP_KIND);
+/// Typed transient concatenation storage kind.
+pub const CONCAT_TEMP_KIND: crate::HeapKind = crate::HeapKind::new(CONCAT_TEMP_HEAP_KIND);
+/// Typed managed reference-cell storage kind.
+pub const REFERENCE_CELL_KIND: crate::HeapKind = crate::HeapKind::new(REFERENCE_CELL_HEAP_KIND);
+/// Typed callable-descriptor storage kind.
+pub const CALLABLE_KIND: crate::HeapKind = crate::HeapKind::new(CALLABLE_HEAP_KIND);
+
+/// Complete uniform managed-heap kind namespace.
+pub const MANAGED_HEAP_KINDS: [crate::HeapKind; 9] = [
+    STRING_KIND,
+    ARRAY_KIND,
+    HASH_KIND,
+    OBJECT_KIND,
+    MIXED_KIND,
+    THROWABLE_KIND,
+    CONCAT_TEMP_KIND,
+    REFERENCE_CELL_KIND,
+    CALLABLE_KIND,
+];
+
+/// Rejects duplicate or zero heap-kind registrations at compile time.
+const _: () = {
+    let mut left = 0;
+    while left < MANAGED_HEAP_KINDS.len() {
+        assert!(MANAGED_HEAP_KINDS[left].raw() > 0);
+        let mut right = left + 1;
+        while right < MANAGED_HEAP_KINDS.len() {
+            assert!(MANAGED_HEAP_KINDS[left].raw() != MANAGED_HEAP_KINDS[right].raw());
+            right += 1;
+        }
+        left += 1;
+    }
+};
 
 /// Returns the byte offset of a declared slot following the class id.
 /// At the declared slot count this is also the end of the fixed object payload.
@@ -222,16 +255,7 @@ pub fn emit_store_mixed_tag_immediate(
     tag: crate::ValueTag,
     cell: &str,
 ) {
-    let scratch = [
-        emitter.secondary_scratch_reg(),
-        emitter.symbol_scratch_reg(),
-        emitter.tertiary_scratch_reg(),
-    ]
-    .into_iter()
-    .find(|register| *register != cell)
-    .expect("the target ABI must expose a tag scratch register");
-    emitter.emit_load_int_immediate(scratch, i64::from(tag.raw()));
-    emit_store_mixed_tag(emitter, scratch, cell);
+    crate::emit_store_value_tag(emitter, cell, 0, tag);
 }
 
 /// Clears the unused high word of a pointer-backed Mixed value.
@@ -269,4 +293,29 @@ pub fn emit_publish_mixed_pointer(
     emit_store_mixed_tag(emitter, scratch, cell);
     emit_store_mixed_low(emitter, payload, cell);
     emit_clear_mixed_high(emitter, cell);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NULL_SENTINEL;
+
+    /// Locks the canonical null sentinel bit pattern shared by every producer and consumer.
+    #[test]
+    fn null_sentinel_constant_value() {
+        assert_eq!(NULL_SENTINEL, 0x7fff_ffff_ffff_fffe_u64 as i64);
+        assert_eq!(NULL_SENTINEL, i64::MAX - 1);
+    }
+
+    /// Keeps the floating-point view distinct from PHP's canonical NaN value.
+    #[test]
+    fn null_sentinel_reads_as_a_distinct_quiet_nan() {
+        let sentinel = f64::from_bits(NULL_SENTINEL as u64);
+        assert!(sentinel.is_nan(), "float miss marker must be a NaN");
+        assert_ne!(NULL_SENTINEL as u64 & (1 << 51), 0, "must be a quiet NaN");
+        assert_ne!(
+            NULL_SENTINEL as u64,
+            f64::NAN.to_bits(),
+            "must not collide with the canonical NAN a PHP program can store"
+        );
+    }
 }

@@ -73,9 +73,9 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("stp x0, x2, [sp, #48]");                               // preserve both payload words across native helpers
     emitter.instruction("ldr x9, [sp, #64]");                                   // inspect the selected array representation
     emitter.instruction("cbnz x9, __rt_mbstring_build_list_value");             // box borrowed descriptors directly for indexed arrays
-    emitter.instruction("cmp x10, #1");                                         // recognize borrowed binary strings
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::STRING); // recognize borrowed binary strings
     emitter.instruction("b.eq __rt_mbstring_build_string");                     // copy string bytes before the Rust buffer can be released
-    emitter.instruction("cmp x10, #5");                                         // recognize already completed child arrays
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::ASSOC_ARRAY); // recognize already completed child arrays
     emitter.instruction("b.hi __rt_mbstring_build_value_ready");                // immediate values above the array tags carry no child ownership
     emitter.instruction("cmp x10, #4");                                         // accept completed indexed and associative children
     emitter.instruction("b.lo __rt_mbstring_build_value_ready");                // immediate scalars require no ownership acquisition
@@ -164,9 +164,9 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rsp + 56], rdx");                       // preserve the high payload across native helpers
     emitter.instruction("cmp QWORD PTR [rsp + 64], 0");                         // inspect the selected array representation
     emitter.instruction("jne __rt_mbstring_build_list_value");                  // box borrowed descriptors directly for indexed arrays
-    emitter.instruction("cmp r11, 1");                                          // recognize borrowed binary strings
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::STRING); // recognize borrowed binary strings
     emitter.instruction("je __rt_mbstring_build_string");                       // copy string bytes before the Rust buffer can be released
-    emitter.instruction("cmp r11, 5");                                          // recognize already completed child arrays
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::ASSOC_ARRAY); // recognize already completed child arrays
     emitter.instruction("ja __rt_mbstring_build_value_ready");                  // values above array tags carry no child ownership
     emitter.instruction("cmp r11, 4");                                          // accept completed indexed and associative children
     emitter.instruction("jb __rt_mbstring_build_value_ready");                  // immediate scalars require no ownership acquisition

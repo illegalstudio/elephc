@@ -10,7 +10,6 @@
 
 use crate::Emitter;
 use crate::Arch;
-use crate::layout::{REFERENCE_CELL_HEAP_KIND, CALLABLE_HEAP_KIND};
 
 /// First bit available for transient incoming counts below the x86 heap marker.
 pub const X86_INCOMING_SHIFT: u32 = 19;
@@ -62,13 +61,13 @@ pub fn emit_gc_note_child_ref(emitter: &mut impl Emitter) {
     emitter.instruction("ldr x12, [x0, #-8]");                                  // inspect the child snapshot metadata
     emitter.instruction("tbz x12, #17, __rt_gc_note_child_ref_done");           // edges outside the prepared snapshot remain external roots
     emitter.instruction("and x13, x12, #0xff");                                 // isolate the low-byte heap kind tag
-    emitter.instruction("cmp x13, #2");                                         // is this at least an indexed array?
+    crate::heap_kind::emit_compare_kind(emitter, "x13", crate::layout::ARRAY_KIND); // is this at least an indexed array?
     emitter.instruction("b.lo __rt_gc_note_child_ref_done");                    // strings/raw buffers do not participate in cycle accounting
-    emitter.instruction(&format!("cmp x13, #{CALLABLE_HEAP_KIND}"));            // callable descriptors own graph captures
+    crate::heap_kind::emit_compare_kind(emitter, "x13", crate::layout::CALLABLE_KIND); // callable descriptors own graph captures
     emitter.instruction("b.eq __rt_gc_note_child_ref_record");                  // select callable traversal or ownership dispatch
-    emitter.instruction(&format!("cmp x13, #{REFERENCE_CELL_HEAP_KIND}"));      // owned reference cells participate in incoming-edge accounting
+    crate::heap_kind::emit_compare_kind(emitter, "x13", crate::layout::REFERENCE_CELL_KIND); // owned reference cells participate in incoming-edge accounting
     emitter.instruction("b.eq __rt_gc_note_child_ref_record");                  // count the cell owner rather than shortcutting its payload
-    emitter.instruction("cmp x13, #5");                                         // include boxed Mixed nodes as well as arrays, hashes, and objects
+    crate::heap_kind::emit_compare_kind(emitter, "x13", crate::layout::MIXED_KIND); // include boxed Mixed nodes as well as arrays, hashes, and objects
     emitter.instruction("b.hi __rt_gc_note_child_ref_done");                    // ignore unknown/raw heap kinds
 
     // -- bump the transient incoming-edge counter stored in the high 32 bits of the kind word --
@@ -119,13 +118,13 @@ fn emit_gc_note_child_ref_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("jz __rt_gc_note_child_ref_done");                      // new allocations are outside this edge-counting pass
     emitter.instruction("mov r11, r10");                                        // isolate the kind without disturbing the packed count
     emitter.instruction("and r11d, 0xff");                                      // discard storage and collector metadata
-    emitter.instruction("cmp r11d, 2");                                         // strings and raw blocks own no cyclic graph identity
+    crate::heap_kind::emit_compare_kind(emitter, "r11d", crate::layout::ARRAY_KIND); // strings and raw blocks own no cyclic graph identity
     emitter.instruction("jb __rt_gc_note_child_ref_done");                      // do not count non-graph payloads
-    emitter.instruction(&format!("cmp r11d, {CALLABLE_HEAP_KIND}"));            // callable descriptors own graph captures
+    crate::heap_kind::emit_compare_kind(emitter, "r11d", crate::layout::CALLABLE_KIND); // callable descriptors own graph captures
     emitter.instruction("je __rt_gc_note_child_ref_record");                    // select callable traversal or ownership dispatch
-    emitter.instruction(&format!("cmp r11d, {REFERENCE_CELL_HEAP_KIND}"));      // independently owned reference cells are graph nodes
+    crate::heap_kind::emit_compare_kind(emitter, "r11d", crate::layout::REFERENCE_CELL_KIND); // independently owned reference cells are graph nodes
     emitter.instruction("je __rt_gc_note_child_ref_record");                    // record the edge to the cell rather than its payload
-    emitter.instruction("cmp r11d, 5");                                         // arrays, hashes, objects, and Mixed cells are supported
+    crate::heap_kind::emit_compare_kind(emitter, "r11d", crate::layout::MIXED_KIND); // arrays, hashes, objects, and Mixed cells are supported
     emitter.instruction("ja __rt_gc_note_child_ref_done");                      // ignore resources and other non-graph kinds
 
     // -- saturate instead of allowing a count to carry into the heap marker --

@@ -10,7 +10,7 @@
 //!   then unboxes it, so the bound value matches the former `IterCurrentValue` + `MixedUnbox` pair.
 
 use super::*;
-use crate::codegen::lower_inst::objects::OBJECT_TAG;
+use elephc_memoir::ValueTag;
 
 /// Emits the owned object current value of a hash iterator into the integer result register.
 pub(super) fn load_current_hash_object_value(
@@ -29,15 +29,10 @@ pub(super) fn load_current_hash_object_value(
             Arch::X86_64 => ("r10", "r11"),
         };
         abi::load_at_offset(ctx.emitter, tag, offset - ITER_VALUE_TAG_OFFSET_DELTA);
+        elephc_memoir::emit_compare_value_tag(ctx.emitter, tag, ValueTag::OBJECT); // is the saved hash entry a plain object payload?
         match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction(&format!("cmp {tag}, #{OBJECT_TAG}"));  // is the saved hash entry a plain object payload?
-                ctx.emitter.instruction(&format!("b.ne {boxed}"));              // references and other tags keep the boxed path
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction(&format!("cmp {tag}, {OBJECT_TAG}"));   // is the saved hash entry a plain object payload?
-                ctx.emitter.instruction(&format!("jne {boxed}"));               // references and other tags keep the boxed path
-            }
+            Arch::AArch64 => ctx.emitter.instruction(&format!("b.ne {boxed}")), // references and other tags keep the boxed path
+            Arch::X86_64 => ctx.emitter.instruction(&format!("jne {boxed}")),   // references and other tags keep the boxed path
         }
         abi::load_at_offset(ctx.emitter, result, offset - ITER_VALUE_LO_OFFSET_DELTA);
         crate::codegen::sentinels::emit_branch_if_null_container(ctx.emitter, result, scratch, &boxed);

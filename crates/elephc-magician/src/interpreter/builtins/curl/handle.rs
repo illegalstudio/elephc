@@ -410,7 +410,7 @@ pub(in crate::interpreter) fn eval_curl_setopt_apply(
                 let (_, item) = stage_collection_entry(value, position, values, owners)?;
                 // AOT throws a catchable `\TypeError` for an array/object/null item instead
                 // of silently casting it (`crate::curl_prelude::curl_setopt`'s own `is_array
-                // ($item) || is_object($item) || is_null($item)` guard) — an eval-side
+                // ($item) || is_object($item) || is_null($item)` guard), an eval-side
                 // `(string)` cast of an array is a warning plus `"Array"`, not the same
                 // failure, so this checks the item's tag before ever reaching `cast_string`.
                 let item_tag = values.type_tag(item)?;

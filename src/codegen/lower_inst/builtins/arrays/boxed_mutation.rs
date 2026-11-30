@@ -150,9 +150,12 @@ fn load_boxed_hash_payload(ctx: &mut FunctionContext<'_>, array: ValueId) -> Res
 pub(super) fn install_boxed_array_payload(
     ctx: &mut FunctionContext<'_>,
     array: ValueId,
-    tag: u8,
+    tag: elephc_memoir::ValueTag,
 ) -> Result<()> {
-    debug_assert!(matches!(tag, 4 | 5));
+    debug_assert!(matches!(
+        tag,
+        elephc_memoir::ValueTag::INDEXED_ARRAY | elephc_memoir::ValueTag::ASSOC_ARRAY
+    ));
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.load_value_to_reg(array, "x9")?;
@@ -161,7 +164,7 @@ pub(super) fn install_boxed_array_payload(
             elephc_memoir::layout::emit_store_mixed_low(ctx.emitter, "x10", "x9");
             elephc_memoir::layout::emit_store_mixed_tag_immediate(
                 ctx.emitter,
-                elephc_memoir::ValueTag::new(tag),
+                tag,
                 "x9",
             );
             elephc_memoir::layout::emit_clear_mixed_high(ctx.emitter, "x9");
@@ -173,7 +176,7 @@ pub(super) fn install_boxed_array_payload(
             elephc_memoir::layout::emit_store_mixed_low(ctx.emitter, "r11", "r10");
             elephc_memoir::layout::emit_store_mixed_tag_immediate(
                 ctx.emitter,
-                elephc_memoir::ValueTag::new(tag),
+                tag,
                 "r10",
             );
             elephc_memoir::layout::emit_clear_mixed_high(ctx.emitter, "r10");
@@ -267,7 +270,7 @@ pub(super) fn lower_boxed_array_sort(
     load_boxed_hash_payload(ctx, array)?;
     abi::emit_call_label(ctx.emitter, "__rt_hash_reindex_dense");
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    install_boxed_array_payload(ctx, array, 5)?;
+    install_boxed_array_payload(ctx, array, elephc_memoir::ValueTag::ASSOC_ARRAY)?;
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
     store_if_result(ctx, inst)?;
@@ -285,7 +288,7 @@ pub(super) fn lower_boxed_array_sort(
     abi::emit_reg_move(ctx.emitter, arg0, result);
     abi::emit_call_label(ctx.emitter, "__rt_array_ensure_unique");
     abi::emit_push_reg(ctx.emitter, result);
-    install_boxed_array_payload(ctx, array, 4)?;
+    install_boxed_array_payload(ctx, array, elephc_memoir::ValueTag::INDEXED_ARRAY)?;
     abi::emit_load_temporary_stack_slot(ctx.emitter, arg0, 0);
     super::sort_dispatch::emit_mixed_slot_sort(ctx, name)?;
     abi::emit_release_temporary_stack(ctx.emitter, 16);

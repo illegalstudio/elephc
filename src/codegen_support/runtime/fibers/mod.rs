@@ -81,7 +81,3 @@ pub(crate) const FIBER_STATE_RUNNING: i32 = 1;
 pub(crate) const FIBER_STATE_SUSPENDED: i32 = 2;
 /// Fiber's callable has returned or an exception escaped uncaught; getReturn() is valid.
 pub(crate) const FIBER_STATE_TERMINATED: i32 = 3;
-
-// ── Default per-fiber stack size ─────────────────────────────────────
-/// Default usable stack size in bytes for a newly constructed Fiber (256 KiB; excludes the guard page).
-pub(crate) const FIBER_DEFAULT_STACK_SIZE: i32 = 256 * 1024;

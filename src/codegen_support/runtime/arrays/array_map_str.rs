@@ -57,7 +57,7 @@ pub fn emit_array_map_str(emitter: &mut Emitter) {
     // -- read source array metadata --
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x1"); // x9 = source array length
     emitter.instruction("str x9, [sp, #16]");                                   // save length to stack
-    emitter.instruction("ldr x10, [x1, #16]");                                  // x10 = source elem_size (8=int, 16=str)
+    elephc_memoir::values::packed_slots::emit_load_stride(emitter, "x10", "x1"); // x10 = source elem_size (8=int, 16=str)
     emitter.instruction("str x10, [sp, #24]");                                  // save source elem_size to stack
 
     // -- create new result array with elem_size=16 (string output) --
@@ -164,7 +164,7 @@ pub fn emit_array_map_str_owned(emitter: &mut Emitter) {
     // -- read source array metadata --
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x1"); // read source array length
     emitter.instruction("str x9, [sp, #16]");                                   // save source length across callback calls
-    emitter.instruction("ldr x10, [x1, #16]");                                  // read source element width for callback ABI dispatch
+    elephc_memoir::values::packed_slots::emit_load_stride(emitter, "x10", "x1"); // read source element width for callback ABI dispatch
     emitter.instruction("str x10, [sp, #24]");                                  // save source element width across callback calls
 
     // -- create new result array with string slots --
@@ -320,7 +320,7 @@ fn emit_array_map_str_owned_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // save descriptor callback environment pointer
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "r10", "rsi"); // load source array length
     emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // save source length across destination allocation
-    emitter.instruction("mov r11, QWORD PTR [rsi + 16]");                       // load source element width for ABI dispatch
+    elephc_memoir::values::packed_slots::emit_load_stride(emitter, "r11", "rsi"); // load source element width for ABI dispatch
     emitter.instruction("mov QWORD PTR [rbp - 56], r11");                       // save source element width across callback calls
     emitter.instruction("mov rdi, r10");                                        // pass source length as destination capacity
     emitter.instruction("mov rsi, 16");                                         // request 16-byte string slots for destination values

@@ -154,11 +154,11 @@ pub(super) fn lower_runtime_target(
                 abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
                 match ctx.emitter.target.arch {
                     Arch::AArch64 => {
-                        ctx.emitter.instruction("cmp x0, #6");                  // runtime tag 6 means the subject is an object
+                        elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                  // runtime tag 6 means the subject is an object
                         ctx.emitter.instruction(&format!("b.eq {object_label}")); // ask the eval bridge about an object subject
                     }
                     Arch::X86_64 => {
-                        ctx.emitter.instruction("cmp rax, 6");                  // runtime tag 6 means the subject is an object
+                        elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                  // runtime tag 6 means the subject is an object
                         ctx.emitter.instruction(&format!("je {object_label}")); // ask the eval bridge about an object subject
                     }
                 }
@@ -253,11 +253,11 @@ fn emit_runtime_target(
             let mixed_closure = ctx.next_label("class_relation_mixed_closure");
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
-                    ctx.emitter.instruction("cmp x0, #6");                      // runtime tag 6 means the subject is an object
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                      // runtime tag 6 means the subject is an object
                     ctx.emitter.instruction(&format!("b.eq {object_label}"));   // match an object subject by its class id
-                    ctx.emitter.instruction("cmp x0, #10");                     // runtime tag 10 means the subject is a Closure
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                     // runtime tag 10 means the subject is a Closure
                     ctx.emitter.instruction(&format!("b.eq {mixed_closure}"));  // match a callable descriptor that is a Closure
-                    ctx.emitter.instruction("cmp x0, #1");                      // runtime tag 1 means the subject is a class name
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                      // runtime tag 1 means the subject is a class name
                     ctx.emitter.instruction(&format!("b.ne {unrelated}"));      // any other value names no class
                     ctx.emitter.instruction("str x1, [sp, #0]");                // save the unboxed subject name pointer
                     ctx.emitter.instruction("str x2, [sp, #8]");                // save the unboxed subject name length
@@ -269,11 +269,11 @@ fn emit_runtime_target(
                     ctx.emitter.instruction("mov x0, x1");                      // move the unboxed object pointer into the result register
                 }
                 Arch::X86_64 => {
-                    ctx.emitter.instruction("cmp rax, 6");                      // runtime tag 6 means the subject is an object
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                      // runtime tag 6 means the subject is an object
                     ctx.emitter.instruction(&format!("je {object_label}"));     // match an object subject by its class id
-                    ctx.emitter.instruction("cmp rax, 10");                     // runtime tag 10 means the subject is a Closure
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::CALLABLE);                     // runtime tag 10 means the subject is a Closure
                     ctx.emitter.instruction(&format!("je {mixed_closure}"));    // match a callable descriptor that is a Closure
-                    ctx.emitter.instruction("cmp rax, 1");                      // runtime tag 1 means the subject is a class name
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING);                      // runtime tag 1 means the subject is a class name
                     ctx.emitter.instruction(&format!("jne {unrelated}"));       // any other value names no class
                     ctx.emitter.instruction("mov QWORD PTR [rsp], rdi");        // save the unboxed subject name pointer
                     ctx.emitter.instruction("mov QWORD PTR [rsp + 8], rdx");    // save the unboxed subject name length

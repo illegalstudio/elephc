@@ -8,7 +8,6 @@
 //! - The caller supplies the descriptor metadata and manages capture values and handles.
 //! - Fresh captures must be zeroed before the heap header publishes the descriptor as callable.
 
-use crate::layout::{CALLABLE_HEAP_KIND, x86_64_heap_kind_word};
 use crate::{abi, Arch, Emitter};
 
 pub use super::layout::{
@@ -232,8 +231,7 @@ pub fn emit_initialize_runtime_descriptor(emitter: &mut impl Emitter, dest: &str
             emitter.instruction("add x10, x10, #8");                            // initialize the next capture word, including metadata halves
             emitter.instruction("b 1b");                                        // finish initialization before publishing the graph kind
             emitter.label("2");
-            emitter.instruction(&format!("mov x9, #{CALLABLE_HEAP_KIND}"));     // register callable ownership independently from raw helper buffers
-            emitter.instruction(&format!("str x9, [{dest}, #-8]"));             // publish the canonical managed callable kind
+            crate::heap_kind::emit_store_kind(emitter, dest, crate::layout::CALLABLE_KIND, "x9"); // register callable ownership independently from raw helper buffers
         }
         Arch::X86_64 => {
             emitter.instruction(&format!("mov r11d, DWORD PTR [{dest} - 16]")); // bound initialization by the allocator's actual payload capacity
@@ -245,8 +243,7 @@ pub fn emit_initialize_runtime_descriptor(emitter: &mut impl Emitter, dest: &str
             emitter.instruction("add r10, 8");                                  // initialize the next capture word, including metadata halves
             emitter.instruction("jmp 1b");                                      // finish initialization before publishing the graph kind
             emitter.label("2");
-            emitter.instruction(&format!("mov r10, 0x{:x}", x86_64_heap_kind_word(CALLABLE_HEAP_KIND))); // preserve canonical heap magic while registering callable ownership
-            emitter.instruction(&format!("mov QWORD PTR [{dest} - 8], r10"));   // publish the canonical managed callable kind
+            crate::heap_kind::emit_store_kind(emitter, dest, crate::layout::CALLABLE_KIND, "r10"); // preserve heap ownership while registering callable storage
         }
     }
 }

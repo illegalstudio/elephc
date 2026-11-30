@@ -47,7 +47,7 @@ pub fn emit_array_flip(emitter: &mut Emitter) {
     emitter.instruction("mov x9, #16");                                         // x9 = minimum capacity
     emitter.instruction("cmp x0, x9");                                          // compare with minimum
     emitter.instruction("csel x0, x9, x0, lt");                                 // if length*2 < 16, use 16
-    emitter.instruction("mov x1, #0");                                          // value_type = 0 (int)
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::INT);                                          // value_type = 0 (int)
     emitter.instruction("bl __rt_hash_new");                                    // create hash table, x0 = hash ptr
     emitter.instruction("str x0, [sp, #8]");                                    // save hash table pointer
 
@@ -71,7 +71,7 @@ pub fn emit_array_flip(emitter: &mut Emitter) {
     // x1/x2 = normalized integer key
     emitter.instruction("ldr x3, [sp, #16]");                                   // x3 = value_lo = index i
     emitter.instruction("mov x4, #0");                                          // x4 = value_hi = 0
-    emitter.instruction("mov x5, #0");                                          // x5 = value_tag = integer
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                          // x5 = value_tag = integer
     emitter.instruction("bl __rt_hash_set");                                    // insert key-value pair
     emitter.instruction("str x0, [sp, #8]");                                    // update hash table pointer after possible growth
 
@@ -105,7 +105,7 @@ fn emit_array_flip_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jge __rt_array_flip_capacity_x86");                    // keep the doubled source length when it already meets the minimum bucket count
     emitter.instruction("mov rdi, 16");                                         // fall back to the minimum destination hash capacity for very small indexed arrays
     emitter.label("__rt_array_flip_capacity_x86");
-    emitter.instruction("mov rsi, 0");                                          // request integer payload tags in the destination hash because array_flip stores source indices as values
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::INT); // request integer payload tags in the destination hash because array_flip stores source indices as values
     emitter.instruction("call __rt_hash_new");                                  // allocate the destination hash table through the shared x86_64 hash constructor
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the destination hash pointer across repeated integer-to-string and insertion helper calls
     emitter.instruction("mov QWORD PTR [rbp - 24], 0");                         // initialize the array-flip loop index to the first payload slot of the source indexed array
@@ -122,7 +122,7 @@ fn emit_array_flip_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the current source index after __rt_itoa clobbered caller-saved registers
     emitter.instruction("mov rcx, r10");                                        // move the current source index into the low-word hash insertion register because array_flip stores indices as values
     emitter.instruction("xor r8d, r8d");                                        // clear the high-word hash insertion register because array_flip stores integer indices as values
-    emitter.instruction("mov r9, 0");                                           // request integer payload tags in the destination hash because array_flip stores source indices as values
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT); // request integer payload tags in the destination hash because array_flip stores source indices as values
     emitter.instruction("call __rt_hash_set");                                  // insert the flipped key/value pair into the destination hash table
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // persist the possibly-grown destination hash pointer after hash insertion
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the array-flip loop index after helper calls clobbered caller-saved registers

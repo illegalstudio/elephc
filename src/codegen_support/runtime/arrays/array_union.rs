@@ -53,8 +53,7 @@ pub fn emit_array_union(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #16]");                                   // save the evolving result indexed-array pointer
     emitter.instruction("ldr x11, [sp, #8]");                                   // reload the right indexed-array pointer
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x12", "x11");
-    emitter.instruction("lsr x12, x12, #8");                                    // move the right value_type tag into the low bits
-    emitter.instruction("and x12, x12, #0x7f");                                 // isolate the right value_type tag
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x12", "x12");
     emitter.instruction("str x12, [sp, #40]");                                  // save the right value_type tag for append dispatch
 
     // -- append each right entry whose numeric key does not exist on the left --
@@ -64,14 +63,14 @@ pub fn emit_array_union(emitter: &mut Emitter) {
     emitter.instruction("cmp x9, x10");                                         // have all missing right keys been copied?
     emitter.instruction("b.ge __rt_array_union_done");                          // finish once the right suffix is exhausted
     emitter.instruction("ldr x12, [sp, #40]");                                  // reload the right value_type tag
-    emitter.instruction("cmp x12, #1");                                         // is the right array storing string slots?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::STRING); // is the right array storing string slots?
     emitter.instruction("b.eq __rt_array_union_push_string");                   // strings need pointer+length loads and persistence
     emitter.instruction("ldr x11, [sp, #8]");                                   // reload the right indexed-array pointer
     elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x11", "x11");
     emitter.instruction("ldr x1, [x11, x9, lsl #3]");                           // load the right scalar or pointer payload for this numeric key
-    emitter.instruction("cmp x12, #4");                                         // is the payload tag in the refcounted range?
+    elephc_memoir::emit_compare_value_tag(emitter, "x12", elephc_memoir::ValueTag::INDEXED_ARRAY);                                         // is the payload tag in the refcounted range?
     emitter.instruction("b.lo __rt_array_union_push_scalar");                   // scalar payloads can be byte-copied through the int append helper
-    emitter.instruction("cmp x12, #7");                                         // is the payload tag still a supported refcounted value?
+    elephc_memoir::emit_compare_value_tag(emitter, "x12", elephc_memoir::ValueTag::MIXED);                                         // is the payload tag still a supported refcounted value?
     emitter.instruction("b.hi __rt_array_union_push_scalar");                   // unknown high tags fall back to scalar copying
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the current result indexed-array pointer
     emitter.instruction("bl __rt_array_push_refcounted");                       // append and retain the borrowed right-side heap payload
@@ -146,13 +145,13 @@ fn emit_array_union_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r10, r11");                                        // have all missing right keys been copied?
     emitter.instruction("jae __rt_array_union_x86_done");                       // finish once the right suffix is exhausted
     emitter.instruction("mov r9, QWORD PTR [rbp - 48]");                        // reload the right value_type tag
-    emitter.instruction("cmp r9, 1");                                           // is the right array storing string slots?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r9", elephc_memoir::ValueTag::STRING); // is the right array storing string slots?
     emitter.instruction("je __rt_array_union_x86_push_string");                 // strings need pointer+length loads and persistence
     emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                       // reload the right indexed-array pointer
     elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r11", "r10", "rsi", "r11");
-    emitter.instruction("cmp r9, 4");                                           // is the payload tag in the refcounted range?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                           // is the payload tag in the refcounted range?
     emitter.instruction("jb __rt_array_union_x86_push_scalar");                 // scalar payloads can be byte-copied through the int append helper
-    emitter.instruction("cmp r9, 7");                                           // is the payload tag still a supported refcounted value?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // is the payload tag still a supported refcounted value?
     emitter.instruction("ja __rt_array_union_x86_push_scalar");                 // unknown high tags fall back to scalar copying
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // reload the current result indexed-array pointer
     emitter.instruction("call __rt_array_push_refcounted");                     // append and retain the borrowed right-side heap payload

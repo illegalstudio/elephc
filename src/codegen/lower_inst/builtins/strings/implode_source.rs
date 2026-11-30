@@ -66,20 +66,20 @@ pub(super) fn emit_boxed_implode_array_type_guard(
 
     ctx.load_value_to_result(array)?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    emit_branch_on_gettype_mixed_tag(ctx, 4, &is_array);
-    emit_branch_on_gettype_mixed_tag(ctx, 5, &is_array);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::INDEXED_ARRAY, &is_array);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::ASSOC_ARRAY, &is_array);
     if matches!(inst.immediate, Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::PositionalImplode))) {
         super::super::exceptions::emit_type_error(ctx, &overload_error);
         ctx.emitter.label(&is_array);
         return Ok(());
     }
-    emit_branch_on_gettype_mixed_tag(ctx, 0, &int_case);
-    emit_branch_on_gettype_mixed_tag(ctx, 1, &string_case);
-    emit_branch_on_gettype_mixed_tag(ctx, 2, &float_case);
-    emit_branch_on_gettype_mixed_tag(ctx, 3, &bool_case);
-    emit_branch_on_gettype_mixed_tag(ctx, 6, &object_case);
-    emit_branch_on_gettype_mixed_tag(ctx, 9, &resource_case);
-    emit_branch_on_gettype_mixed_tag(ctx, 10, &callable_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::INT, &int_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::STRING, &string_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::FLOAT, &float_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::BOOL, &bool_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::OBJECT, &object_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::RESOURCE, &resource_case);
+    emit_branch_on_gettype_mixed_tag(ctx, elephc_memoir::ValueTag::CALLABLE, &callable_case);
     // Mixed unboxing canonicalizes null container sentinels to PHP's null tag.
     if single && strict {
         emit_implode_type_error(ctx, name, prefix, "null");

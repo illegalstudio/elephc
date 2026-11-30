@@ -224,7 +224,7 @@ fn write_back_native_function_ref_slot(
             let Some(target) = target else {
                 return Ok(());
             };
-            let value = values.raw_word_value(*tag, word)?;
+            let value = values.raw_word_value(tag.abi_u64(), word)?;
             write_back_owned_ref_target(target, value, context, values)
         }
         BoundNativeFunctionRefSlot::TaggedScalar { original, slot, target } => {

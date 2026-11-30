@@ -36,11 +36,11 @@ pub(crate) fn lower_array_filter(ctx: &mut FunctionContext<'_>, inst: &Instructi
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #8");                              // null callbacks select PHP's empty-value filtering
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL); // null callbacks select PHP's empty-value filtering
             abi::emit_branch_if_equal_wide(ctx.emitter, &null_callback);        // omit callback normalization and its runtime-name case tables
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 8");                              // null callbacks select PHP's empty-value filtering
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL); // null callbacks select PHP's empty-value filtering
             ctx.emitter.instruction(&format!("je {null_callback}"));            // omit callback normalization only for null
         }
     }

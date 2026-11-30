@@ -355,9 +355,14 @@ fn materialize_boxed_nullable_cstr_arg(
     // -- dispatch on the boxed runtime tag of the ?string argument --
     ctx.load_value_to_result(value)?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    emit_branch_if_unboxed_tag(ctx, 8, &null_label);
-    emit_branch_if_unboxed_tag(ctx, 1, &string_label);
-    for scalar_tag in [0, 2, 3, 9] {
+    emit_branch_if_unboxed_tag(ctx, elephc_memoir::ValueTag::NULL, &null_label);
+    emit_branch_if_unboxed_tag(ctx, elephc_memoir::ValueTag::STRING, &string_label);
+    for scalar_tag in [
+        elephc_memoir::ValueTag::INT,
+        elephc_memoir::ValueTag::FLOAT,
+        elephc_memoir::ValueTag::BOOL,
+        elephc_memoir::ValueTag::RESOURCE,
+    ] {
         emit_branch_if_unboxed_tag(ctx, scalar_tag, &scalar_label);
     }
     emit_nullable_cstr_arg_type_fatal(ctx, param, extern_name);
@@ -382,15 +387,12 @@ fn materialize_boxed_nullable_cstr_arg(
 
 /// Branches to `label` when the runtime tag `__rt_mixed_unbox` left in the integer result
 /// register equals `tag`, with the wide AArch64 branch range.
-fn emit_branch_if_unboxed_tag(ctx: &mut FunctionContext<'_>, tag: u8, label: &str) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp x0, #{}", tag));              // compare the unboxed ?string argument tag with the expected runtime tag
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp rax, {}", tag));              // compare the unboxed ?string argument tag with the expected runtime tag
-        }
-    }
+fn emit_branch_if_unboxed_tag(
+    ctx: &mut FunctionContext<'_>,
+    tag: elephc_memoir::ValueTag,
+    label: &str,
+) {
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, abi::int_result_reg(ctx.emitter), tag);
     abi::emit_branch_if_equal_wide(ctx.emitter, label);
 }
 

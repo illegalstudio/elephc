@@ -8,7 +8,7 @@
 //! - The emitted helpers build, separate and publish storage while callers select the write semantics.
 
 use crate::{abi, Arch, Emitter};
-use crate::layout::{emit_branch_if_null_container, x86_64_heap_kind_word, MIXED_HEAP_KIND};
+use crate::layout::emit_branch_if_null_container;
 
 /// Selects payload-only survival for an append whose cell has no stored owner.
 pub fn emit_pending_append_mode(emitter: &mut impl Emitter) {
@@ -18,9 +18,9 @@ pub fn emit_pending_append_mode(emitter: &mut impl Emitter) {
             emitter.instruction("cbz x3, __rt_mixed_array_gfw_mode_ready");     // only pending appends inspect payload-only survival
             emitter.instruction("cbz x0, __rt_mixed_array_gfw_mode_ready");     // absent cells have no payload identity to preserve
             emitter.instruction("ldr x9, [x0]");                                // load the candidate cell tag
-            emitter.instruction("cmp x9, #4");                                  // indexed arrays can have a separately boxed payload owner
+            crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::INDEXED_ARRAY); // indexed arrays can have a separately boxed payload owner
             emitter.instruction("b.eq __rt_mixed_array_gfw_mode_array");        // inspect their cell and payload counts
-            emitter.instruction("cmp x9, #5");                                  // hashes follow the same ownership rule
+            crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::ASSOC_ARRAY); // hashes follow the same ownership rule
             emitter.instruction("b.ne __rt_mixed_array_gfw_mode_ready");        // scalar and object receivers use ordinary semantics
             emitter.label("__rt_mixed_array_gfw_mode_array");
             crate::heap_refcount::emit_load_owner_count(emitter, "w9", "x0");
@@ -40,9 +40,9 @@ pub fn emit_pending_append_mode(emitter: &mut impl Emitter) {
             emitter.instruction("test rdi, rdi");                               // absent cells have no payload identity to preserve
             emitter.instruction("jz __rt_mixed_array_gfw_mode_ready");          // keep the detached-null path unchanged
             emitter.instruction("mov r10, QWORD PTR [rdi]");                    // load the candidate cell tag
-            emitter.instruction("cmp r10, 4");                                  // indexed arrays can have separately boxed payload owners
+            crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::INDEXED_ARRAY); // indexed arrays can have separately boxed payload owners
             emitter.instruction("je __rt_mixed_array_gfw_mode_array");          // inspect their cell and payload counts
-            emitter.instruction("cmp r10, 5");                                  // hashes follow the same ownership rule
+            crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::ASSOC_ARRAY); // hashes follow the same ownership rule
             emitter.instruction("jne __rt_mixed_array_gfw_mode_ready");         // scalar and object receivers use ordinary semantics
             emitter.label("__rt_mixed_array_gfw_mode_array");
             crate::heap_refcount::emit_compare_owner_count_x86_64(emitter, "rdi", 1);
@@ -75,7 +75,7 @@ pub fn emit_promote_unique_indexed_payload(emitter: &mut impl Emitter, failed: &
         emitter.instruction("mov QWORD PTR [rsp + 8], rax");                    // preserve the old payload until conversion completes
     }
     abi::emit_call_label(emitter, "__rt_heap_kind");
-    emitter.instruction(if arm { "cmp x0, #2" } else { "cmp eax, 2" });         // require a real indexed allocation before inspecting its ownership
+    crate::heap_kind::emit_compare_kind(emitter, if arm { "x0" } else { "eax" }, crate::layout::ARRAY_KIND); // require a real indexed allocation before inspecting its ownership
     emitter.instruction(&if arm { format!("b.ne {failed}") } else { format!("jne {failed}") }); // preserve the old cell when the payload cannot be promoted
     if arm {
         emitter.instruction("ldr x0, [sp, #8]");                                // recover the verified indexed allocation
@@ -89,7 +89,7 @@ pub fn emit_promote_unique_indexed_payload(emitter: &mut impl Emitter, failed: &
     abi::emit_call_label(emitter, "__rt_array_to_hash");
     if arm {
         emitter.instruction("str x0, [sp, #16]");                               // preserve the new owned hash across old-container release
-        emitter.instruction("mov x9, #7");                                      // subsequent captures can mix strings, false, and preserved elements
+        crate::emit_load_value_tag(emitter, "x9", crate::ValueTag::MIXED);    // subsequent captures can mix strings, false, and preserved elements
         emitter.instruction("str x9, [x0, #16]");                               // declare heterogeneous hash payloads
         emitter.instruction("ldr x9, [sp]");                                    // recover the existing terminal Mixed cell
         crate::layout::emit_store_mixed_low(emitter, "x0", "x9");
@@ -98,7 +98,7 @@ pub fn emit_promote_unique_indexed_payload(emitter: &mut impl Emitter, failed: &
         emitter.instruction("ldr x0, [sp, #8]");                                // consume the old container after all children acquired new owners
     } else {
         emitter.instruction("mov QWORD PTR [rsp + 16], rax");                   // preserve the new owned hash across old-container release
-        emitter.instruction("mov QWORD PTR [rax + 16], 7");                     // subsequent captures use heterogeneous entry tags
+        crate::emit_store_array_value_type(emitter, "rax", 16, crate::ValueTag::MIXED); // subsequent captures use heterogeneous entry tags
         emitter.instruction("mov r10, QWORD PTR [rsp]");                        // recover the existing terminal Mixed cell
         crate::layout::emit_store_mixed_low(emitter, "rax", "r10");
         crate::layout::emit_store_mixed_tag_immediate(emitter, crate::ValueTag::ASSOC_ARRAY, "r10");
@@ -147,8 +147,7 @@ pub fn emit_cell_ensure_unique(emitter: &mut impl Emitter) {
         Arch::AArch64 => {
             emitter.instruction("cbz x0, __rt_array_cell_invalid");             // null is not a boxed PHP array
             emitter.instruction("ldr x9, [x0]");                                // validate the cell tag before reading allocation metadata
-            emitter.instruction("sub x9, x9, #4");                              // array and hash tags become zero and one
-            emitter.instruction("cmp x9, #1");                                  // only the two PHP array layouts can be mutated
+            crate::emit_compare_value_tag_range(emitter, "x9", "x9", crate::ARRAY_VALUE_TAGS); // only the two PHP array layouts can be mutated
             emitter.instruction("b.hi __rt_array_cell_invalid");                // reject scalar, object and resource cells
             emitter.instruction("ldr w9, [x0, #-12]");                          // inspect the outer cell's owner count
             emitter.instruction("cmp w9, #1");                                  // unique cells can retain their address
@@ -158,8 +157,7 @@ pub fn emit_cell_ensure_unique(emitter: &mut impl Emitter) {
             emitter.instruction("test rax, rax");                               // null is not a boxed PHP array
             emitter.instruction("jz __rt_array_cell_invalid");                  // reject null before dereferencing its tag
             emitter.instruction("mov r10, QWORD PTR [rax]");                    // validate the cell tag before reading allocation metadata
-            emitter.instruction("sub r10, 4");                                  // array and hash tags become zero and one
-            emitter.instruction("cmp r10, 1");                                  // only the two PHP array layouts can be mutated
+            crate::emit_compare_value_tag_range(emitter, "r10", "r10", crate::ARRAY_VALUE_TAGS); // only the two PHP array layouts can be mutated
             emitter.instruction("ja __rt_array_cell_invalid");                  // reject scalar, object and resource cells
             emitter.instruction("cmp DWORD PTR [rax - 12], 1");                 // inspect the outer cell's owner count
             emitter.instruction("jbe __rt_array_cell_unique");                  // skip allocation when no value alias shares this cell
@@ -202,7 +200,7 @@ fn emit_mixed_cell_autovivify_array_aarch64(emitter: &mut impl Emitter) {
     emitter.instruction("mov x1, #8");                                          // autovivified arrays store boxed Mixed pointers
     emitter.instruction("bl __rt_array_new");                                   // allocate the fresh empty indexed array
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the existing Mixed cell
-    emitter.instruction("mov x10, #4");                                         // runtime value tag 4 = indexed-array payload
+    crate::emit_load_value_tag(emitter, "x10", crate::ValueTag::INDEXED_ARRAY); // identify the indexed-array payload
     emitter.instruction("str x10, [x9]");                                       // retag the receiver cell as an indexed array
     emitter.instruction("str x0, [x9, #8]");                                    // transfer the fresh array reference into the cell
     emitter.instruction("str xzr, [x9, #16]");                                  // clear the unused high payload word
@@ -225,7 +223,7 @@ fn emit_mixed_cell_autovivify_array_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov rsi, 8");                                          // autovivified arrays store boxed Mixed pointers
     emitter.instruction("call __rt_array_new");                                 // allocate the fresh empty indexed array
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the existing Mixed cell
-    emitter.instruction("mov QWORD PTR [r10], 4");                              // retag the receiver cell as an indexed array
+    crate::emit_store_value_tag(emitter, "r10", 0, crate::ValueTag::INDEXED_ARRAY); // retag the receiver cell as an indexed array
     emitter.instruction("mov QWORD PTR [r10 + 8], rax");                        // transfer the fresh array reference into the cell
     emitter.instruction("mov QWORD PTR [r10 + 16], 0");                         // clear the unused high payload word
     emitter.instruction("mov rsp, rbp");                                        // release the helper frame
@@ -251,10 +249,8 @@ fn emit_mixed_new_empty_array_cell_aarch64(emitter: &mut impl Emitter) {
     emitter.instruction("bl __rt_array_new");                                   // allocate the empty indexed array (refcount 1)
     emitter.instruction("str x0, [sp, #0]");                                    // save the fresh array across the cell allocation
     emitter.instruction("mov x0, #24");                                         // mixed cells store tag plus two payload words
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the mixed cell storage (refcount 1)
-    emitter.instruction("mov x9, #5");                                          // low byte 5 = mixed cell heap kind
-    emitter.instruction("str x9, [x0, #-8]");                                   // install the mixed-cell heap kind in the uniform header
-    emitter.instruction("mov x9, #4");                                          // runtime value tag 4 = indexed array payload
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::MIXED_KIND); // allocate and classify the mixed cell storage
+    crate::emit_load_value_tag(emitter, "x9", crate::ValueTag::INDEXED_ARRAY); // identify the indexed-array payload
     emitter.instruction("str x9, [x0]");                                        // store the indexed-array tag at mixed[0]
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the fresh empty array
     emitter.instruction("str x9, [x0, #8]");                                    // transfer the array's initial reference into the cell payload
@@ -285,9 +281,9 @@ fn emit_mixed_cell_promote_to_hash_aarch64(emitter: &mut impl Emitter) {
     emitter.instruction("cbz x0, __rt_mixed_cell_promote_to_hash_invalid");     // reject a missing boxed cell before reading its tag
     emitter.instruction("str x0, [sp, #0]");                                    // save the boxed Mixed cell being promoted
     emitter.instruction("ldr x9, [x0]");                                        // load the runtime payload tag before selecting its ownership path
-    emitter.instruction("cmp x9, #5");                                          // is the cell already an associative array?
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::ASSOC_ARRAY); // is the cell already an associative array?
     emitter.instruction("b.eq __rt_mixed_cell_promote_to_hash_hash");           // ensure and republish an installed hash before returning its borrow
-    emitter.instruction("cmp x9, #4");                                          // is the cell an indexed array eligible for promotion?
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::INDEXED_ARRAY); // is the cell an indexed array eligible for promotion?
     emitter.instruction("b.ne __rt_mixed_cell_promote_to_hash_invalid");        // scalars and null cells are invalid key-sort receivers
     emitter.instruction("ldr x0, [x0, #8]");                                    // load the indexed-array payload from the tag-4 cell
     emit_branch_if_null_container(
@@ -301,7 +297,7 @@ fn emit_mixed_cell_promote_to_hash_aarch64(emitter: &mut impl Emitter) {
     emitter.instruction("bl __rt_hash_to_mixed");                               // box any raw scalar entries so the hash holds uniform Mixed cells
     emitter.instruction("str x0, [sp, #16]");                                   // save the promoted hash across the source release
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the boxed Mixed cell
-    emitter.instruction("mov x10, #5");                                         // runtime value tag 5 = associative array payload
+    crate::emit_load_value_tag(emitter, "x10", crate::ValueTag::ASSOC_ARRAY); // identify the associative-array payload
     emitter.instruction("str x10, [x9]");                                       // retag the cell as an associative payload
     emitter.instruction("str x0, [x9, #8]");                                    // install the promoted hash into the cell payload
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the replaced indexed payload
@@ -345,10 +341,9 @@ fn emit_mixed_new_empty_array_cell_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("call __rt_array_new");                                 // allocate the empty indexed array (refcount 1)
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the fresh array across the cell allocation
     emitter.instruction("mov rax, 24");                                         // mixed cells store tag plus two payload words
-    emitter.instruction("call __rt_heap_alloc");                                // allocate the mixed cell storage (refcount 1)
-    emitter.instruction(&format!("mov r10, 0x{:x}", x86_64_heap_kind_word(MIXED_HEAP_KIND))); // materialize the mixed-cell heap kind word with the x86_64 marker
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // install the mixed-cell heap kind in the uniform header
-    emitter.instruction("mov QWORD PTR [rax], 4");                              // store the indexed-array tag at mixed[0]
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::MIXED_KIND); // allocate and classify the mixed cell storage
+    crate::emit_load_value_tag(emitter, "r10", crate::ValueTag::INDEXED_ARRAY);
+    emitter.instruction("mov QWORD PTR [rax], r10");                            // store the indexed-array tag at mixed[0]
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the fresh empty array
     emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // transfer the array's initial reference into the cell payload
     emitter.instruction("mov QWORD PTR [rax + 16], 0");                         // clear the unused high payload word
@@ -373,9 +368,9 @@ fn emit_mixed_cell_promote_to_hash_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("jz __rt_mixed_cell_promote_to_hash_invalid");          // route null cells to the controlled EIR type-error guard
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the boxed Mixed cell being promoted
     emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the runtime payload tag before selecting its ownership path
-    emitter.instruction("cmp r10, 5");                                          // is the cell already an associative array?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::ASSOC_ARRAY); // is the cell already an associative array?
     emitter.instruction("je __rt_mixed_cell_promote_to_hash_hash");             // ensure and republish an installed hash before returning its borrow
-    emitter.instruction("cmp r10, 4");                                          // is the cell an indexed array eligible for promotion?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::INDEXED_ARRAY); // is the cell an indexed array eligible for promotion?
     emitter.instruction("jne __rt_mixed_cell_promote_to_hash_invalid");         // scalars and null cells are invalid key-sort receivers
     emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                        // load the indexed-array payload from the tag-4 cell
     emit_branch_if_null_container(
@@ -390,7 +385,7 @@ fn emit_mixed_cell_promote_to_hash_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("call __rt_hash_to_mixed");                             // box any raw scalar entries so the hash holds uniform Mixed cells
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the promoted hash across the source release
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the boxed Mixed cell
-    emitter.instruction("mov QWORD PTR [r10], 5");                              // retag the cell as an associative payload
+    crate::emit_store_value_tag(emitter, "r10", 0, crate::ValueTag::ASSOC_ARRAY); // retag the cell as an associative payload
     emitter.instruction("mov QWORD PTR [r10 + 8], rax");                        // install the promoted hash into the cell payload
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the replaced indexed payload
     emitter.instruction("call __rt_decref_array");                              // release the cell's reference to the replaced indexed array
@@ -439,18 +434,18 @@ pub fn emit_normalize_array_aarch64(emitter: &mut impl Emitter, prefix: &str, in
     emitter.instruction(&format!("b.eq {}", invalid));                          // sentinel-null containers are never positionable
     crate::heap_kind::emit_load_metadata(emitter, "x9", "x0");
     emitter.instruction("and x9, x9, #0xff");                                   // isolate the low-byte heap kind
-    emitter.instruction("cmp x9, #5");                                          // is the container a boxed mixed cell?
+    crate::heap_kind::emit_compare_kind(emitter, "x9", crate::layout::MIXED_KIND); // is the container a boxed mixed cell?
     emitter.instruction(&format!("b.eq {}_unbox", prefix));                     // mixed cells are unwrapped before anything else
-    emitter.instruction("cmp x9, #2");                                          // is the container an indexed array?
+    crate::heap_kind::emit_compare_kind(emitter, "x9", crate::layout::ARRAY_KIND); // is the container an indexed array?
     emitter.instruction(&format!("b.eq {}_live", prefix));                      // indexed arrays keep their count at header word 0
-    emitter.instruction("cmp x9, #3");                                          // is the container an associative hash?
+    crate::heap_kind::emit_compare_kind(emitter, "x9", crate::layout::HASH_KIND); // is the container an associative hash?
     emitter.instruction(&format!("b.eq {}_live", prefix));                      // hashes also keep their count at header word 0
     emitter.instruction(&format!("b {}", invalid));                             // any other kind is not iterable here
     emitter.label(&format!("{}_unbox", prefix));
     emitter.instruction("ldr x10, [x0]");                                       // load the boxed mixed value tag
-    emitter.instruction("cmp x10, #4");                                         // does the cell box an indexed array?
+    crate::emit_compare_value_tag(emitter, "x10", crate::ValueTag::INDEXED_ARRAY); // does the cell box an indexed array?
     emitter.instruction(&format!("b.eq {}_unwrap", prefix));                    // unwrap indexed array payloads
-    emitter.instruction("cmp x10, #5");                                         // does the cell box an associative array?
+    crate::emit_compare_value_tag(emitter, "x10", crate::ValueTag::ASSOC_ARRAY); // does the cell box an associative array?
     emitter.instruction(&format!("b.ne {}", invalid));                          // non-array mixed payloads are never positionable
     emitter.label(&format!("{}_unwrap", prefix));
     emitter.instruction("ldr x0, [x0, #8]");                                    // unbox the container pointer from mixed[8]
@@ -479,18 +474,18 @@ pub fn emit_normalize_array_x86_64(emitter: &mut impl Emitter, prefix: &str, inv
     emitter.instruction("cmp rdi, r10");                                        // does the container carry the in-band null sentinel?
     emitter.instruction(&format!("je {}", invalid));                            // sentinel-null containers are never positionable
     crate::heap_kind::emit_load_kind_byte(emitter, "eax", "rdi");
-    emitter.instruction("cmp eax, 5");                                          // is the container a boxed mixed cell?
+    crate::heap_kind::emit_compare_kind(emitter, "eax", crate::layout::MIXED_KIND); // is the container a boxed mixed cell?
     emitter.instruction(&format!("je {}_unbox", prefix));                       // mixed cells are unwrapped before anything else
-    emitter.instruction("cmp eax, 2");                                          // is the container an indexed array?
+    crate::heap_kind::emit_compare_kind(emitter, "eax", crate::layout::ARRAY_KIND); // is the container an indexed array?
     emitter.instruction(&format!("je {}_live", prefix));                        // indexed arrays keep their count at header word 0
-    emitter.instruction("cmp eax, 3");                                          // is the container an associative hash?
+    crate::heap_kind::emit_compare_kind(emitter, "eax", crate::layout::HASH_KIND); // is the container an associative hash?
     emitter.instruction(&format!("je {}_live", prefix));                        // hashes also keep their count at header word 0
     emitter.instruction(&format!("jmp {}", invalid));                           // any other kind is not iterable here
     emitter.label(&format!("{}_unbox", prefix));
     emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the boxed mixed value tag
-    emitter.instruction("cmp r10, 4");                                          // does the cell box an indexed array?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::INDEXED_ARRAY); // does the cell box an indexed array?
     emitter.instruction(&format!("je {}_unwrap", prefix));                      // unwrap indexed array payloads
-    emitter.instruction("cmp r10, 5");                                          // does the cell box an associative array?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::ASSOC_ARRAY); // does the cell box an associative array?
     emitter.instruction(&format!("jne {}", invalid));                           // non-array mixed payloads are never positionable
     emitter.label(&format!("{}_unwrap", prefix));
     emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                        // unbox the container pointer from mixed[8]
@@ -504,12 +499,12 @@ pub fn emit_normalize_array_x86_64(emitter: &mut impl Emitter, prefix: &str, inv
 pub fn emit_acquire_entry_result(emitter: &mut impl Emitter, box_value: &str, owned: &str) {
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #7");                                  // a nested Mixed already has its own cell
+            crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::MIXED); // a nested Mixed already has its own cell
             emitter.instruction(&format!("b.ne {box_value}"));                  // box a concrete payload
             emitter.instruction("mov x0, x1");                                  // acquire an independent owner of the existing cell
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 7");                                  // a nested Mixed already has its own cell
+            crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::MIXED); // a nested Mixed already has its own cell
             emitter.instruction(&format!("jne {box_value}"));                   // box a concrete payload
             emitter.instruction("mov rax, rdi");                                // acquire an independent owner of the existing cell
         }

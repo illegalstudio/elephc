@@ -14,7 +14,7 @@
 //!   and lookbehind see the original subject.
 
 use elephc_memoir::strings::scratch_window::ScratchWindow;
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 const PREG_REPLACE_NMATCH: usize = 100;
 
@@ -299,18 +299,18 @@ pub(crate) fn emit_preg_replace(emitter: &mut Emitter) {
     emitter.label("__rt_preg_replace_bad_pattern");
     emitter.instruction("b __rt_preg_replace_fail");                            // a rejected pattern fails like a failed compile
     emitter.label("__rt_preg_replace_fail");
-    abi::emit_load_int_immediate(emitter, "x1", crate::codegen_support::sentinels::NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x1");
     emitter.instruction("mov x2, #0");                                          // null has no payload bytes
 
     emitter.label("__rt_preg_replace_ret");
-    abi::emit_load_int_immediate(emitter, "x9", crate::codegen_support::sentinels::NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x9");
     emitter.instruction("cmp x1, x9");                                          // did the replacement fail and produce PHP null?
     emitter.instruction("b.eq __rt_preg_replace_box_null");                     // box a null Mixed cell on the failure path
-    emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("bl __rt_mixed_from_value");                            // box the replacement string for the Mixed result contract
     emitter.instruction("b __rt_preg_replace_boxed");                           // return the boxed result
     emitter.label("__rt_preg_replace_box_null");
-    emitter.instruction("mov x0, #8");                                          // runtime tag 8 = null
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null
     emitter.instruction("mov x1, #0");                                          // null has no low payload word
     emitter.instruction("mov x2, #0");                                          // null has no high payload word
     emitter.instruction("bl __rt_mixed_from_value");                            // box the null result
@@ -578,22 +578,22 @@ fn emit_preg_replace_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_preg_replace_bad_pattern_linux_x86_64");
     emitter.instruction("jmp __rt_preg_replace_fail_linux_x86_64");             // a rejected pattern fails like a failed compile
     emitter.label("__rt_preg_replace_fail_linux_x86_64");
-    abi::emit_load_int_immediate(emitter, "rax", crate::codegen_support::sentinels::NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "rax");
     emitter.instruction("xor edx, edx");                                        // null has no payload bytes
 
     emitter.label("__rt_preg_replace_ret_linux_x86_64");
-    abi::emit_load_int_immediate(emitter, "r8", crate::codegen_support::sentinels::NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "r8");
     emitter.instruction("cmp rax, r8");                                         // did the replacement fail and produce PHP null?
     emitter.instruction("je __rt_preg_replace_box_null_linux_x86_64");          // box a null Mixed cell on the failure path
     emitter.instruction("mov rdi, rax");                                        // low payload = string pointer
     emitter.instruction("mov rsi, rdx");                                        // high payload = string length
-    emitter.instruction("mov rax, 1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("call __rt_mixed_from_value");                          // box the replacement string for the Mixed result contract
     emitter.instruction("jmp __rt_preg_replace_boxed_linux_x86_64");            // return the boxed result
     emitter.label("__rt_preg_replace_box_null_linux_x86_64");
     emitter.instruction("xor edi, edi");                                        // null has no low payload word
     emitter.instruction("xor esi, esi");                                        // null has no high payload word
-    emitter.instruction("mov rax, 8");                                          // runtime tag 8 = null
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = null
     emitter.instruction("call __rt_mixed_from_value");                          // box the null result
     emitter.label("__rt_preg_replace_boxed_linux_x86_64");
     emitter.instruction(&format!("add rsp, {}", stack_size));                   // release the opaque-handle, fixed-pair, and replacement spill storage

@@ -24,7 +24,7 @@ fn aarch64(emitter: &mut impl Emitter) {
     emitter.label("__rt_mixed_deref_loop");
     emitter.instruction("cbz x0, __rt_mixed_deref_done");                       // null has no nested cell
     emitter.instruction("ldr x9, [x0]");                                        // inspect the current boxed tag
-    emitter.instruction("cmp x9, #7");                                          // nested Mixed and reference cells share a traced child pointer
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::MIXED);     // nested Mixed and reference cells share a traced child pointer
     emitter.instruction("b.ne __rt_mixed_deref_done");                          // return the concrete boxed value without changing ownership
     emitter.instruction("ldr x0, [x0, #8]");                                    // follow the owned child cell
     emitter.instruction("b __rt_mixed_deref_loop");                             // peel another nested wrapper
@@ -34,9 +34,9 @@ fn aarch64(emitter: &mut impl Emitter) {
     emitter.label("__rt_mixed_deref_reference_loop");
     emitter.instruction("cbz x0, __rt_mixed_deref_reference_done");             // null has no nested cell
     emitter.instruction("ldr x9, [x0]");                                        // inspect the current boxed tag
-    emitter.instruction("cmp x9, #7");                                          // persistent wrappers own their child box
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::MIXED);     // persistent wrappers own their child box
     emitter.instruction("b.eq __rt_mixed_deref_reference_nested");              // follow the persistent wrapper
-    emitter.instruction("cmp x9, #11");                                         // hash entries store a managed reference cell
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::REFERENCE_CELL); // hash entries store a managed reference cell
     emitter.instruction("b.ne __rt_mixed_deref_reference_done");                // ordinary values are already concrete
     emitter.instruction("ldr x0, [x0, #8]");                                    // read the managed reference cell behind the marker
     emitter.instruction("ldr x0, [x0]");                                        // read the boxed value the cell owns
@@ -49,7 +49,7 @@ fn aarch64(emitter: &mut impl Emitter) {
     emitter.label_global("__rt_reference_is");
     emitter.instruction("cbz x0, __rt_reference_is_false");                     // null is not a persistent reference
     emitter.instruction("ldr x9, [x0]");                                        // inspect the raw wrapper tag
-    emitter.instruction("cmp x9, #7");                                          // only nested Mixed wrappers can carry reference identity
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::MIXED);     // only nested Mixed wrappers can carry reference identity
     emitter.instruction("b.ne __rt_reference_is_false");                        // ordinary values have no shared writable reference cell
     emitter.instruction("ldr x9, [x0, #16]");                                   // read the reserved reference marker
     emitter.instruction("cmp x9, #1");                                          // recognize the persistent reference ABI marker
@@ -65,7 +65,7 @@ fn aarch64(emitter: &mut impl Emitter) {
     emitter.instruction("bl __rt_mixed_clone");                                 // take an independent PHP value before publishing a reference
     emitter.instruction("str x0, [sp]");                                        // retain the owned current value across wrapper allocation
     emitter.instruction("mov x1, x0");                                          // provide the owned child cell to nested boxing
-    emitter.instruction("mov x0, #7");                                          // select the GC-traced nested Mixed tag
+    crate::emit_load_value_tag(emitter, "x0", crate::ValueTag::MIXED);         // select the GC-traced nested Mixed tag
     emitter.instruction("mov x2, #1");                                          // mark the wrapper as a persistent PHP reference
     emitter.instruction("bl __rt_mixed_from_value");                            // allocate the wrapper and retain its child
     emitter.instruction("str x0, [sp, #8]");                                    // preserve the completed reference across temporary cleanup
@@ -97,7 +97,7 @@ fn x86_64(emitter: &mut impl Emitter) {
     emitter.label("__rt_mixed_deref_loop");
     emitter.instruction("test rax, rax");                                       // recognize a null boxed value
     emitter.instruction("jz __rt_mixed_deref_done");                            // null contains no nested value
-    emitter.instruction("cmp QWORD PTR [rax], 7");                              // recognize a nested Mixed or persistent reference wrapper
+    crate::emit_compare_value_tag(emitter, "QWORD PTR [rax]", crate::ValueTag::MIXED); // recognize a nested Mixed or persistent reference wrapper
     emitter.instruction("jne __rt_mixed_deref_done");                           // return the concrete borrowed cell
     emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // follow the owned boxed child
     emitter.instruction("jmp __rt_mixed_deref_loop");                           // peel the remaining nested wrappers
@@ -107,9 +107,9 @@ fn x86_64(emitter: &mut impl Emitter) {
     emitter.label("__rt_mixed_deref_reference_loop");
     emitter.instruction("test rax, rax");                                       // null has no nested cell
     emitter.instruction("jz __rt_mixed_deref_reference_done");                  // return the concrete boxed value
-    emitter.instruction("cmp QWORD PTR [rax], 7");                              // persistent wrappers own their child box
+    crate::emit_compare_value_tag(emitter, "QWORD PTR [rax]", crate::ValueTag::MIXED); // persistent wrappers own their child box
     emitter.instruction("je __rt_mixed_deref_reference_nested");                // follow the persistent wrapper
-    emitter.instruction("cmp QWORD PTR [rax], 11");                             // hash entries store a managed reference cell
+    crate::emit_compare_value_tag(emitter, "QWORD PTR [rax]", crate::ValueTag::REFERENCE_CELL); // hash entries store a managed reference cell
     emitter.instruction("jne __rt_mixed_deref_reference_done");                 // ordinary values are already concrete
     emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // read the managed reference cell behind the marker
     emitter.instruction("mov rax, QWORD PTR [rax]");                            // read the boxed value the cell owns
@@ -122,7 +122,7 @@ fn x86_64(emitter: &mut impl Emitter) {
     emitter.label_global("__rt_reference_is");
     emitter.instruction("test rax, rax");                                       // recognize a null input
     emitter.instruction("jz __rt_reference_is_false");                          // null is not a reference
-    emitter.instruction("cmp QWORD PTR [rax], 7");                              // only nested Mixed wrappers can be reference cells
+    crate::emit_compare_value_tag(emitter, "QWORD PTR [rax]", crate::ValueTag::MIXED); // only nested Mixed wrappers can be reference cells
     emitter.instruction("jne __rt_reference_is_false");                         // ordinary boxed values carry no reference marker
     emitter.instruction("cmp QWORD PTR [rax + 16], 1");                         // inspect the persistent reference ABI marker
     emitter.instruction("sete al");                                             // normalize the reference predicate
@@ -138,7 +138,7 @@ fn x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("call __rt_mixed_clone");                               // detach the borrowed PHP value before creating reference storage
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // retain the initial owned value across allocation
     emitter.instruction("mov rdi, rax");                                        // pass the child cell to nested value boxing
-    emitter.instruction("mov rax, 7");                                          // select GC-traced nested Mixed storage
+    crate::emit_load_value_tag(emitter, "rax", crate::ValueTag::MIXED);        // select GC-traced nested Mixed storage
     emitter.instruction("mov rsi, 1");                                          // mark the wrapper as a persistent PHP reference
     emitter.instruction("call __rt_mixed_from_value");                          // allocate a wrapper that retains its child
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the completed reference during temporary cleanup
@@ -170,7 +170,7 @@ fn emit_array_reference_copy(emitter: &mut impl Emitter) {
         emitter.instruction("ldr w9, [x0, #-12]");                              // recognize a borrowed cell still visible during protected child release
         emitter.instruction("cbz w9, __rt_reference_array_copy_clone");         // copy the PHP value without reviving its dying Mixed allocation
         emitter.instruction("ldr x9, [x0]");                                    // inspect the boxed slot tag
-        emitter.instruction("cmp x9, #7");                                      // only nested wrappers may carry reference identity
+        crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::MIXED); // only nested wrappers may carry reference identity
         emitter.instruction("b.ne __rt_reference_array_copy_retain");           // retain ordinary boxed slots
         emitter.instruction("ldr x9, [x0, #16]");                               // inspect the persistent reference marker
         emitter.instruction("cmp x9, #1");                                      // recognize a PHP reference wrapper
@@ -193,7 +193,7 @@ fn emit_array_reference_copy(emitter: &mut impl Emitter) {
         emitter.instruction("jz __rt_incref");                                  // preserve absent slot pointers
         emitter.instruction("cmp DWORD PTR [rax - 12], 0");                     // recognize a borrowed cell still visible during protected child release
         emitter.instruction("je __rt_mixed_clone");                             // copy the PHP value without reviving its dying Mixed allocation
-        emitter.instruction("cmp QWORD PTR [rax], 7");                          // only nested wrappers may carry reference identity
+        crate::emit_compare_value_tag(emitter, "QWORD PTR [rax]", crate::ValueTag::MIXED); // only nested wrappers may carry reference identity
         emitter.instruction("jne __rt_incref");                                 // retain ordinary boxed slots
         emitter.instruction("cmp QWORD PTR [rax + 16], 1");                     // recognize the persistent reference marker
         emitter.instruction("jne __rt_incref");                                 // retain ordinary nested Mixed values

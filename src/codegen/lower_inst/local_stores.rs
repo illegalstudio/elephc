@@ -370,7 +370,7 @@ pub(super) fn lower_bind_ref_cell_ptr(ctx: &mut FunctionContext<'_>, inst: &Inst
         // so the following foreach can warn for null and skip safely.
         crate::codegen::literal_defaults::emit_boxed_null_literal_to_result(ctx);
         abi::emit_push_reg(ctx.emitter, pointer_reg);
-        abi::emit_load_int_immediate(
+        elephc_memoir::emit_load_value_tag(
             ctx.emitter,
             abi::int_arg_reg_name(ctx.emitter.target, 0),
             crate::codegen_support::runtime::reference_cells::payload_tag(&PhpType::Mixed),
@@ -777,11 +777,8 @@ pub(super) fn lower_unset_local(ctx: &mut FunctionContext<'_>, inst: &Instructio
         clear_local_slot_storage(ctx, slot, offset)?;
         return Ok(());
     }
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        0x7fff_ffff_ffff_fffe,
-    );
+    let result = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
     abi::store_at_offset(ctx.emitter, abi::int_result_reg(ctx.emitter), offset);
     if matches!(ctx.local_php_type(slot)?.codegen_repr(), PhpType::Str) {
         abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);

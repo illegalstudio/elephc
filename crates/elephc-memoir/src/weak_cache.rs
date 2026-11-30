@@ -36,9 +36,7 @@ fn emit_aarch64<E: AssemblyEmitter + TargetAbi>(emitter: &mut E, class_id_symbol
     emitter.instruction("b __rt_weak_reference_create_done");                   // transfer the acquired wrapper owner to the caller
     emitter.label("__rt_weak_reference_create_fresh");
     emitter.instruction("mov x0, #24");                                         // allocate a class id and one integer property slot
-    abi::emit_call_label(emitter, "__rt_heap_alloc");
-    emitter.instruction("mov x9, #4");                                          // classify the wrapper as an ordinary managed object
-    emitter.instruction("str x9, [x0, #-8]");                                   // publish the object heap kind before handle binding
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::OBJECT_KIND); // allocate and classify the managed wrapper object
     abi::emit_call_label(emitter, "__rt_object_handle_acquire");
     abi::emit_load_symbol_to_reg(emitter, "x9", class_id_symbol, 0);
     emitter.instruction("str x9, [x0]");                                        // stamp the public WeakReference class identity
@@ -66,7 +64,7 @@ fn emit_aarch64<E: AssemblyEmitter + TargetAbi>(emitter: &mut E, class_id_symbol
     emitter.instruction("ldr x12, [x11, x10, lsl #3]");                         // fetch the non-owning wrapper for this referent
     emitter.instruction("cbz x12, __rt_weak_reference_retire_wrapper");         // an unobserved object needs no wrapper invalidation
     emitter.instruction("str xzr, [x12, #8]");                                  // invalidate the referent before freeing its bytes
-    emitter.instruction("mov x10, #8");                                         // a cleared observer returns boxed null
+    crate::emit_load_value_tag(emitter, "x10", crate::ValueTag::NULL);         // a cleared observer returns boxed null
     emitter.instruction("str x10, [x12, #16]");                                 // retire Closure tags together with their payload
     abi::emit_symbol_address(emitter, "x9", "_heap_buf");
     emitter.instruction("sub x10, x0, x9");                                     // restore the granule after preparing the null tag
@@ -75,7 +73,7 @@ fn emit_aarch64<E: AssemblyEmitter + TargetAbi>(emitter: &mut E, class_id_symbol
     emitter.label("__rt_weak_reference_retire_wrapper");
     emitter.instruction("ldr x12, [x0, #-8]");                                  // Closure descriptors are not ordinary class instances
     emitter.instruction("and x12, x12, #0xff");                                 // isolate the allocation's heap kind
-    emitter.instruction("cmp x12, #4");                                         // only ordinary objects can be WeakReference wrappers
+    crate::heap_kind::emit_compare_kind(emitter, "x12", crate::layout::OBJECT_KIND); // only ordinary objects can be WeakReference wrappers
     emitter.instruction("b.ne __rt_weak_reference_retire_done");                // skip reverse wrapper inspection for native Closures
     abi::emit_load_symbol_to_reg(emitter, "x10", class_id_symbol, 0);
     emitter.instruction("ldr x12, [x0]");                                       // determine whether the reclaimed object is itself a wrapper
@@ -115,9 +113,7 @@ fn emit_x86_64<E: AssemblyEmitter + TargetAbi>(emitter: &mut E, class_id_symbol:
     emitter.instruction("jmp __rt_weak_reference_create_done");                 // return the acquired existing wrapper owner
     emitter.label("__rt_weak_reference_create_fresh");
     emitter.instruction("mov rax, 24");                                         // allocate a class id and one integer property slot
-    abi::emit_call_label(emitter, "__rt_heap_alloc");
-    emitter.instruction(&format!("mov r10, 0x{:x}", crate::layout::x86_64_heap_kind_word(4))); // classify the allocation as a managed object
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // publish the object heap kind before binding its handle
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::OBJECT_KIND); // allocate and classify the managed wrapper object
     abi::emit_call_label(emitter, "__rt_object_handle_acquire");
     abi::emit_load_symbol_to_reg(emitter, "r10", class_id_symbol, 0);
     emitter.instruction("mov QWORD PTR [rax], r10");                            // stamp the public WeakReference class identity
@@ -147,12 +143,18 @@ fn emit_x86_64<E: AssemblyEmitter + TargetAbi>(emitter: &mut E, class_id_symbol:
     emitter.instruction("test r11, r11");                                       // unobserved objects have no weak wrapper
     emitter.instruction("jz __rt_weak_reference_retire_wrapper");               // skip absent wrapper invalidation
     emitter.instruction("mov QWORD PTR [r11 + 8], 0");                          // invalidate the referent before storage reuse
-    emitter.instruction("mov QWORD PTR [r11 + 16], 8");                         // clear both object and Closure observers to boxed null
+    crate::emit_store_value_tag_with_scratch(
+        emitter,
+        "r11",
+        16,
+        "r9",
+        crate::ValueTag::NULL,
+    );                                                                         // clear both object and Closure observers to boxed null
     emitter.instruction("mov QWORD PTR [r8 + r10 * 8], 0");                     // clear the non-owning cache entry
     emitter.label("__rt_weak_reference_retire_wrapper");
     emitter.instruction("mov r10, QWORD PTR [rax - 8]");                        // Closure descriptors have no ordinary class layout
     emitter.instruction("and r10d, 0xff");                                      // isolate the heap allocation kind
-    emitter.instruction("cmp r10d, 4");                                         // reverse wrapper edges belong only to ordinary objects
+    crate::heap_kind::emit_compare_kind(emitter, "r10d", crate::layout::OBJECT_KIND); // reverse wrapper edges belong only to ordinary objects
     emitter.instruction("jne __rt_weak_reference_retire_done");                 // skip class-id inspection for native Closure storage
     abi::emit_load_symbol_to_reg(emitter, "r10", class_id_symbol, 0);
     emitter.instruction("cmp QWORD PTR [rax], r10");                            // only WeakReference owns a raw referent slot

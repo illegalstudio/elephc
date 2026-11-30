@@ -108,7 +108,7 @@ pub fn emit_raw_hash_iter(emitter: &mut impl Emitter) {
     // -- no more entries --
     emitter.label("__rt_hash_iter_end");
     emitter.instruction("mov x0, #-1");                                         // return -1 to signal end of iteration
-    emitter.instruction("mov x5, #8");                                          // value_tag = null when iteration is done
+    crate::emit_load_value_tag(emitter, "x5", crate::ValueTag::NULL);          // value_tag = null when iteration is done
     emitter.instruction("ret");                                                 // return to caller
 
 }
@@ -185,7 +185,7 @@ fn emit_hash_iter_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("xor edx, edx");                                        // clear the borrowed key length when iteration is done
     emitter.instruction("xor ecx, ecx");                                        // clear the low payload word when iteration is done
     emitter.instruction("xor r8d, r8d");                                        // clear the high payload word when iteration is done
-    emitter.instruction("mov r9, 8");                                           // return runtime value tag 8 = null when iteration is done
+    crate::emit_load_value_tag(emitter, "r9", crate::ValueTag::NULL);          // return the null tag when iteration is done
     emitter.instruction("ret");                                                 // return the terminal iterator state to the caller
 }
 

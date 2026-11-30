@@ -31,15 +31,11 @@
 use elephc_memoir::buffers::native_words;
 use elephc_memoir::strings::str_new_owned::emit_allocate_owned_string;
 use elephc_memoir::buffers::offset_pairs;
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 /// Emits the target's in-band null string pair into the given pointer/length registers.
 fn emit_preg_replace_callback_null(emitter: &mut Emitter, ptr_reg: &str, len_reg: &str) {
-    crate::codegen_support::abi::emit_load_int_immediate(
-        emitter,
-        ptr_reg,
-        crate::codegen_support::sentinels::NULL_SENTINEL,
-    );
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, ptr_reg);
     match emitter.target.arch {
         Arch::AArch64 => emitter.instruction(&format!("mov {}, #0", len_reg)),  // null has no string bytes
         Arch::X86_64 => emitter.instruction(&format!("xor {}, {}", len_reg, len_reg)), // null has no string bytes
@@ -387,14 +383,10 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
 
     // -- box a string cell, or a real PHP null when the pointer is the null sentinel --
     emitter.label("__rt_preg_replace_callback_ret");
-    abi::emit_load_int_immediate(
-        emitter,
-        "x9",
-        crate::codegen_support::sentinels::NULL_SENTINEL,
-    );
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x9");
     emitter.instruction("cmp x1, x9");                                          // did pattern validation fail and produce the null sentinel?
     emitter.instruction("b.eq __rt_preg_replace_callback_box_null");            // box tag 8 instead of a null-sentinel string
-    emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("bl __rt_mixed_from_value");                            // persist and box the replacement string
     emitter.instruction(&format!("str x0, [sp, #{}]", callback_result_ptr_off)); // keep the boxed cell across the output-buffer release
     emitter.instruction(&format!("ldr x0, [sp, #{}]", output_start_off));       // reload the owned output block copied into the cell
@@ -402,7 +394,7 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x0, [sp, #{}]", callback_result_ptr_off)); // restore the boxed string cell
     emitter.instruction("b __rt_preg_replace_callback_boxed");                  // return the boxed string cell
     emitter.label("__rt_preg_replace_callback_box_null");
-    emitter.instruction("mov x0, #8");                                          // runtime tag 8 = PHP null
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = PHP null
     emitter.instruction("mov x1, #0");                                          // null has no low payload word
     emitter.instruction("mov x2, #0");                                          // null has no high payload word
     emitter.instruction("bl __rt_mixed_from_value");                            // box a real null Mixed cell
@@ -762,16 +754,12 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
 
     // -- box a string cell, or a real PHP null when the pointer is the null sentinel --
     emitter.label("__rt_preg_replace_callback_ret_linux_x86_64");
-    abi::emit_load_int_immediate(
-        emitter,
-        "r8",
-        crate::codegen_support::sentinels::NULL_SENTINEL,
-    );
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "r8");
     emitter.instruction("cmp rax, r8");                                         // did pattern validation fail and produce the null sentinel?
     emitter.instruction("je __rt_preg_replace_callback_box_null_linux_x86_64"); // box tag 8 instead of a null-sentinel string
     emitter.instruction("mov rdi, rax");                                        // low payload = string pointer
     emitter.instruction("mov rsi, rdx");                                        // high payload = string length
-    emitter.instruction("mov rax, 1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("call __rt_mixed_from_value");                          // persist and box the replacement string
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", callback_result_ptr_off)); // keep the boxed cell across the output-buffer release
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", output_start_off)); // reload the owned output block copied into the cell
@@ -781,7 +769,7 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_preg_replace_callback_box_null_linux_x86_64");
     emitter.instruction("xor edi, edi");                                        // null has no low payload word
     emitter.instruction("xor esi, esi");                                        // null has no high payload word
-    emitter.instruction("mov rax, 8");                                          // runtime tag 8 = PHP null
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = PHP null
     emitter.instruction("call __rt_mixed_from_value");                          // box a real null Mixed cell
     emitter.label("__rt_preg_replace_callback_boxed_linux_x86_64");
     emitter.instruction(&format!("mov r12, QWORD PTR [rsp + {}]", saved_r12_off)); // restore the caller's output base register

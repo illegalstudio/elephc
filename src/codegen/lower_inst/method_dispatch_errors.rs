@@ -58,7 +58,7 @@ pub(super) fn emit_mixed_non_object_method_fatal(
     let mut arms = Vec::new();
     for (tag, type_name) in super::objects::RUNTIME_TAGS
         .iter()
-        .filter(|(tag, _)| *tag != super::objects::BOOL_TAG)
+        .filter(|(tag, _)| *tag != elephc_memoir::ValueTag::BOOL)
     {
         arms.push((
             *tag,
@@ -70,7 +70,7 @@ pub(super) fn emit_mixed_non_object_method_fatal(
         super::enums::emit_mixed_tag_branch(
             ctx,
             tag_reg,
-            elephc_memoir::ValueTag::new(*tag),
+            *tag,
             label,
         );
     }

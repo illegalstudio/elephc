@@ -77,7 +77,7 @@ pub fn emit_get_string_context_option(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #24]");                                   // opt_len
     emitter.instruction("bl __rt_hash_get");                                    // x0=found, x1=lo, x2=hi, x3=tag
     emitter.instruction("cbz x0, __rt_gsco_miss");                              // branch when the checked value is zero or equal
-    emitter.instruction("cmp x3, #1");                                          // require string tag
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::STRING);                                          // require string tag
     emitter.instruction("b.ne __rt_gsco_miss");                                 // branch when the checked value is nonzero or different
 
     // -- write (ptr, len) through the caller's output addresses --

@@ -14,9 +14,8 @@ use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 
 use super::common::emit_box_null_mixed;
-use super::super::switch::{fiber_initial_entry_offset, fiber_initial_stack_frame_bytes};
 use super::super::{
-    FIBER_CALLER_OFFSET, FIBER_DEFAULT_STACK_SIZE, FIBER_STATE_NOT_STARTED, FIBER_STATE_OFFSET, FIBER_STATE_RUNNING, FIBER_STATE_SUSPENDED,
+    FIBER_CALLER_OFFSET, FIBER_STATE_NOT_STARTED, FIBER_STATE_OFFSET, FIBER_STATE_RUNNING, FIBER_STATE_SUSPENDED,
     FIBER_STATE_TERMINATED, };
 
 
@@ -52,9 +51,6 @@ pub(super) fn emit_throw_state_error_x86_64(emitter: &mut Emitter) {
 /// Returns a pointer to the freshly built Fiber object in rax.
 /// On stack allocation failure branches to `__rt_fiber_throw_state_error` (no return).
 pub(super) fn emit_construct_x86_64(emitter: &mut Emitter) {
-    let initial_frame_bytes = fiber_initial_stack_frame_bytes(emitter.target.arch);
-    let initial_entry_offset = fiber_initial_entry_offset(emitter.target.arch);
-
     emitter.blank();
     emitter.comment("--- runtime: fiber_construct ---");
     emitter.label_global("__rt_fiber_construct");
@@ -70,9 +66,7 @@ pub(super) fn emit_construct_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r13, rsi");                                        // r13 = Fiber class_id
     emitter.instruction("mov r15, rdx");                                        // r15 = generated Fiber wrapper pointer
 
-    elephc_memoir::coroutine_storage::emit_payload_and_stack(
-        emitter, FIBER_DEFAULT_STACK_SIZE, initial_frame_bytes, initial_entry_offset,
-    );
+    elephc_memoir::coroutine_storage::emit_payload_and_stack(emitter);
 
     // -- finish: state = NotStarted and return the new Fiber pointer --
     emitter.instruction(&format!("mov QWORD PTR [r14 + {}], {}", FIBER_STATE_OFFSET, FIBER_STATE_NOT_STARTED)); // state = NotStarted
@@ -290,11 +284,11 @@ pub(super) fn emit_get_current_x86_64(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, "rdi", "_fiber_current", 0);          // rdi = pointer to the currently running fiber
     emitter.instruction("test rdi, rdi");                                       // is this call running on the main thread?
     emitter.instruction("je __rt_fiber_get_current_null");                      // main-thread calls return boxed PHP null
-    emitter.instruction("mov rax, 6");                                          // runtime tag 6 = object
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 = object
     emitter.instruction("xor esi, esi");                                        // object payloads use only the low word
     emitter.instruction("jmp __rt_mixed_from_value");                           // tail-call the boxer so the caller's return address is preserved
     emitter.label("__rt_fiber_get_current_null");
-    emitter.instruction("mov rax, 8");                                          // runtime tag 8 = PHP null
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = PHP null
     emitter.instruction("xor edi, edi");                                        // null has no low payload word
     emitter.instruction("xor esi, esi");                                        // null has no high payload word
     emitter.instruction("jmp __rt_mixed_from_value");                           // tail-call the boxer so the caller's return address is preserved

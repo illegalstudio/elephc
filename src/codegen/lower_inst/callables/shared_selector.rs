@@ -226,15 +226,15 @@ pub(super) fn emit_scope_extras(
             ctx.load_value_to_reg(callable, "x0")?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
             if let Some(label) = &string_label {
-                ctx.emitter.instruction(&format!("cmp x0, #{}", MIXED_TAG_STRING)); // classify a scope-private static method name
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::STRING); // classify a scope-private static method name
                 abi::emit_branch_if_equal_wide(ctx.emitter, label);             // try the scope's own static method names
             }
             if let Some(label) = &array_label {
-                ctx.emitter.instruction(&format!("cmp x0, #{}", MIXED_TAG_INDEXED_ARRAY)); // classify a callable array
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::INDEXED_ARRAY); // classify a callable array
                 abi::emit_branch_if_equal_wide(ctx.emitter, label);             // try the scope's own instance and static methods
             }
             if let Some(label) = &object_label {
-                ctx.emitter.instruction(&format!("cmp x0, #{}", MIXED_TAG_OBJECT)); // classify an invokable object
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", ValueTag::OBJECT); // classify an invokable object
                 abi::emit_branch_if_equal_wide(ctx.emitter, label);             // try a scope-visible non-public __invoke
             }
         }
@@ -242,15 +242,15 @@ pub(super) fn emit_scope_extras(
             ctx.load_value_to_reg(callable, "rax")?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
             if let Some(label) = &string_label {
-                ctx.emitter.instruction(&format!("cmp rax, {}", MIXED_TAG_STRING)); // classify a scope-private static method name
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::STRING); // classify a scope-private static method name
                 ctx.emitter.instruction(&format!("je {}", label));              // try the scope's own static method names
             }
             if let Some(label) = &array_label {
-                ctx.emitter.instruction(&format!("cmp rax, {}", MIXED_TAG_INDEXED_ARRAY)); // classify a callable array
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::INDEXED_ARRAY); // classify a callable array
                 ctx.emitter.instruction(&format!("je {}", label));              // try the scope's own instance and static methods
             }
             if let Some(label) = &object_label {
-                ctx.emitter.instruction(&format!("cmp rax, {}", MIXED_TAG_OBJECT)); // classify an invokable object
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", ValueTag::OBJECT); // classify an invokable object
                 ctx.emitter.instruction(&format!("je {}", label));              // try a scope-visible non-public __invoke
             }
         }

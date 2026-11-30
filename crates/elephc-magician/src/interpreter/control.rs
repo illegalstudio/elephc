@@ -12,6 +12,7 @@
 use crate::context::{pcntl_runtime::EvalPcntlContextLease, EvalReferenceTarget};
 use crate::value::RuntimeCellHandle;
 use elephc_memoir::{
+    ValueTag,
     owner_layout::InvokerSlotWords,
     runtime_invoker_slots::{InvokerMixedSlot, InvokerSlot, InvokerValidationPin},
     runtime_owners::RuntimeOwners,
@@ -118,7 +119,7 @@ pub(super) enum BoundNativeFunctionRefSlot {
         target: Option<EvalReferenceTarget>,
     },
     RawWord {
-        tag: u64,
+        tag: ValueTag,
         original: u64,
         slot: Pin<Box<InvokerSlot>>,
         target: Option<EvalReferenceTarget>,

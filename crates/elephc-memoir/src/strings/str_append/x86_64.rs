@@ -37,7 +37,7 @@ pub(super) fn emit(emitter: &mut impl Emitter, mbstring: bool) {
     emitter.instruction("mov QWORD PTR [rbp - 64], 0");                         // nonowned inputs have no reusable capacity
     emitter.instruction("call __rt_heap_kind");                                 // classify the original pointer without dereferencing foreign memory
     emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // remember whether an old string owner must be retired
-    emitter.instruction("cmp eax, 1");                                          // only ordinary owned strings permit destructive append
+    crate::heap_kind::emit_compare_kind(emitter, "eax", crate::layout::STRING_KIND); // only ordinary owned strings permit destructive append
     emitter.instruction("jne __rt_str_append_allocate");                        // copy literals, scratch, views and other nonowned inputs
     emitter.instruction("mov r8, QWORD PTR [rbp - 8]");                         // reload the old payload pointer
     emitter.instruction("mov ecx, DWORD PTR [r8 - 16]");                        // read the allocator's payload capacity
@@ -80,9 +80,7 @@ pub(super) fn emit(emitter: &mut impl Emitter, mbstring: bool) {
     emitter.instruction("jae __rt_str_append_reserve");                         // capacities of at least sixteen bytes are ready
     emitter.instruction("mov rax, 16");                                         // start small strings with sixteen bytes of capacity
     emitter.label("__rt_str_append_reserve");
-    emitter.instruction("call __rt_heap_alloc");                                // allocate before consuming any old ownership
-    emitter.instruction(&format!("mov r10, 0x{:x}", crate::layout::x86_64_heap_kind_word(1))); // stamp ordinary string ownership with the x86 heap marker
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // publish the new allocation's string kind
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::STRING_KIND); // allocate and classify storage before consuming old ownership
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // preserve the replacement payload across further calls
     // -- detach lazy metadata before mutating the result bytes --
     emitter.label("__rt_str_append_prepare");

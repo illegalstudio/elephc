@@ -13,7 +13,6 @@
 use crate::abi;
 use crate::Emitter;
 use crate::Arch;
-use crate::layout::REFERENCE_CELL_HEAP_KIND;
 
 /// Enables automatic collection at a new application request boundary.
 pub fn emit_enable_automatic_collection(emitter: &mut impl Emitter) {
@@ -240,21 +239,21 @@ fn emit_gc_roots_aarch64(emitter: &mut impl Emitter) {
     emitter.instruction("cbz w12, __rt_gc_status_roots_next");                  // free blocks are not roots
     emitter.instruction("ldr x13, [x9, #8]");                                   // load heap kind and indexed-array value type
     emitter.instruction("and x14, x13, #0xff");                                 // isolate the heap kind
-    emitter.instruction("cmp x14, #3");                                         // hashes, objects, and mixed boxes are candidates
+    crate::heap_kind::emit_compare_kind(emitter, "x14", crate::layout::HASH_KIND); // hashes, objects, and mixed boxes are candidates
     emitter.instruction("b.hs __rt_gc_status_roots_kind_high");                 // inspect the upper candidate range
-    emitter.instruction("cmp x14, #2");                                         // indexed arrays need value-type qualification
+    crate::heap_kind::emit_compare_kind(emitter, "x14", crate::layout::ARRAY_KIND); // indexed arrays need value-type qualification
     emitter.instruction("b.ne __rt_gc_status_roots_next");                      // strings and raw blocks are not candidates
     emitter.instruction("lsr x13, x13, #8");                                    // move the indexed-array value type into low bits
     emitter.instruction("and x13, x13, #0x7f");                                 // remove the persistent COW flag
-    emitter.instruction("cmp x13, #4");                                         // refcounted element types begin at nested arrays
+    crate::emit_compare_array_value_type(emitter, "x13", crate::REFCOUNTED_VALUE_TAGS.first()); // refcounted element types begin at nested arrays
     emitter.instruction("b.lo __rt_gc_status_roots_next");                      // scalar arrays cannot form cycles
-    emitter.instruction("cmp x13, #7");                                         // mixed is the final supported refcounted element type
+    crate::emit_compare_array_value_type(emitter, "x13", crate::REFCOUNTED_VALUE_TAGS.last()); // mixed is the final supported refcounted element type
     emitter.instruction("b.ls __rt_gc_status_roots_count");                     // count this refcounted indexed array
     emitter.instruction("b __rt_gc_status_roots_next");                         // ignore unknown value types
     emitter.label("__rt_gc_status_roots_kind_high");
-    emitter.instruction(&format!("cmp x14, #{REFERENCE_CELL_HEAP_KIND}"));      // owned reference cells also participate in cycle collection
+    crate::heap_kind::emit_compare_kind(emitter, "x14", crate::layout::REFERENCE_CELL_KIND); // owned reference cells also participate in cycle collection
     emitter.instruction("b.eq __rt_gc_status_roots_count");                     // include this live cell candidate
-    emitter.instruction("cmp x14, #5");                                         // kind 5 is the last collector-managed shape
+    crate::heap_kind::emit_compare_kind(emitter, "x14", crate::layout::MIXED_KIND); // mixed is the last contiguous collector-managed shape
     emitter.instruction("b.hi __rt_gc_status_roots_next");                      // ignore other heap kinds
     emitter.label("__rt_gc_status_roots_count");
     emitter.instruction("add x0, x0, #1");                                      // include this live collector candidate
@@ -283,21 +282,21 @@ fn emit_gc_roots_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [r8 + 8]");                         // load heap kind and indexed-array value type
     emitter.instruction("mov rcx, rdx");                                        // preserve the packed kind while isolating its low byte
     emitter.instruction("and rcx, 0xff");                                       // isolate the heap kind
-    emitter.instruction("cmp rcx, 3");                                          // hashes, objects, and mixed boxes are candidates
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::HASH_KIND); // hashes, objects, and mixed boxes are candidates
     emitter.instruction("jae __rt_gc_status_roots_kind_high");                  // inspect the upper candidate range
-    emitter.instruction("cmp rcx, 2");                                          // indexed arrays need value-type qualification
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::ARRAY_KIND); // indexed arrays need value-type qualification
     emitter.instruction("jne __rt_gc_status_roots_next");                       // strings and raw blocks are not candidates
     emitter.instruction("shr rdx, 8");                                          // move the indexed-array value type into low bits
     emitter.instruction("and rdx, 0x7f");                                       // remove the persistent COW flag
-    emitter.instruction("cmp rdx, 4");                                          // refcounted element types begin at nested arrays
+    crate::emit_compare_array_value_type(emitter, "rdx", crate::REFCOUNTED_VALUE_TAGS.first()); // refcounted element types begin at nested arrays
     emitter.instruction("jb __rt_gc_status_roots_next");                        // scalar arrays cannot form cycles
-    emitter.instruction("cmp rdx, 7");                                          // mixed is the final supported refcounted element type
+    crate::emit_compare_array_value_type(emitter, "rdx", crate::REFCOUNTED_VALUE_TAGS.last()); // mixed is the final supported refcounted element type
     emitter.instruction("jbe __rt_gc_status_roots_count");                      // count this refcounted indexed array
     emitter.instruction("jmp __rt_gc_status_roots_next");                       // ignore unknown value types
     emitter.label("__rt_gc_status_roots_kind_high");
-    emitter.instruction(&format!("cmp rcx, {REFERENCE_CELL_HEAP_KIND}"));       // owned reference cells also participate in cycle collection
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::REFERENCE_CELL_KIND); // owned reference cells also participate in cycle collection
     emitter.instruction("je __rt_gc_status_roots_count");                       // include this live cell candidate
-    emitter.instruction("cmp rcx, 5");                                          // kind 5 is the last collector-managed shape
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::MIXED_KIND); // mixed is the last contiguous collector-managed shape
     emitter.instruction("ja __rt_gc_status_roots_next");                        // ignore other heap kinds
     emitter.label("__rt_gc_status_roots_count");
     emitter.instruction("add rax, 1");                                          // include this live collector candidate

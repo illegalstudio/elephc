@@ -275,19 +275,19 @@ pub fn emit_object_free_deep(emitter: &mut impl Emitter, features: ValueFeatures
     emitter.instruction("ldr x14, [x9, x10]");                                  // load the property payload pointer / low word
     emitter.instruction("ldr x11, [sp, #8]");                                   // reload the descriptor pointer for this property slot
     emitter.instruction("ldrb w15, [x11, x12]");                                // load the compile-time property tag
-    emitter.instruction("cmp x15, #1");                                         // is this a compile-time string property?
+    crate::emit_compare_value_tag(emitter, "x15", crate::ValueTag::STRING);   // is this a compile-time string property?
     emitter.instruction("b.eq __rt_object_free_deep_release_runtime");          // strings always release through the uniform helper
-    emitter.instruction("cmp x15, #4");                                         // is this a compile-time indexed-array property?
+    crate::emit_compare_value_tag(emitter, "x15", crate::ValueTag::INDEXED_ARRAY); // is this a compile-time indexed-array property?
     emitter.instruction("b.eq __rt_object_free_deep_release_runtime");          // arrays always release through the uniform helper
-    emitter.instruction("cmp x15, #5");                                         // is this a compile-time associative-array property?
+    crate::emit_compare_value_tag(emitter, "x15", crate::ValueTag::ASSOC_ARRAY); // is this a compile-time associative-array property?
     emitter.instruction("b.eq __rt_object_free_deep_release_runtime");          // hashes always release through the uniform helper
-    emitter.instruction("cmp x15, #6");                                         // is this a compile-time object property?
+    crate::emit_compare_value_tag(emitter, "x15", crate::ValueTag::OBJECT);   // is this a compile-time object property?
     emitter.instruction("b.eq __rt_object_free_deep_release_runtime");          // objects always release through the uniform helper
-    emitter.instruction("cmp x15, #7");                                         // is this a compile-time mixed property?
+    crate::emit_compare_value_tag(emitter, "x15", crate::ValueTag::MIXED);    // is this a compile-time mixed property?
     emitter.instruction("b.eq __rt_object_free_deep_release_runtime");          // mixed payloads may or may not be heap-backed, but decref_any handles both safely
-    emitter.instruction("cmp x15, #11");                                        // owned property references hold managed cell pointers
+    crate::emit_compare_value_tag(emitter, "x15", crate::ValueTag::REFERENCE_CELL); // owned property references hold managed cell pointers
     emitter.instruction("b.eq __rt_object_free_deep_release_runtime");          // retire the object's cell owner through uniform dispatch
-    emitter.instruction("cmp x15, #10");                                        // is this a compile-time callable descriptor property?
+    crate::emit_compare_value_tag(emitter, "x15", crate::ValueTag::CALLABLE); // is this a compile-time callable descriptor property?
     emitter.instruction("b.eq __rt_object_free_deep_release_callable");         // callable descriptors require capture-aware release
     emitter.instruction("b __rt_object_free_deep_next");                        // scalars and nulls need no cleanup
 
@@ -365,9 +365,9 @@ fn emit_object_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Valu
     emitter.instruction(&format!("cmp r11d, 0x{:x}", crate::layout::X86_64_HEAP_MAGIC_HI32)); // ignore foreign pointers that do not carry the elephc x86_64 heap marker
     emitter.instruction("jne __rt_object_free_deep_done");                      // only elephc-owned objects participate in x86_64 deep-free bookkeeping
     emitter.instruction("and r10, 0xff");                                       // isolate the low-byte uniform heap kind tag for a final ownership sanity check
-    emitter.instruction("cmp r10, 4");                                          // is this heap-backed payload a plain object instance?
+    crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::OBJECT_KIND); // is this heap-backed payload a plain object instance?
     emitter.instruction("je __rt_object_free_deep_kind_ok");                    // plain objects release through the shared deep-free walk
-    emitter.instruction("cmp r10, 6");                                          // is this heap-backed payload a throwable object instance (issue #448)?
+    crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::THROWABLE_KIND); // is this heap-backed payload a throwable object instance (issue #448)?
     emitter.instruction("jne __rt_object_free_deep_done");                      // other heap kinds must not be released through the object deep-free helper
 
     emitter.label("__rt_object_free_deep_kind_ok");
@@ -560,19 +560,19 @@ fn emit_object_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Valu
     emitter.instruction("mov rax, QWORD PTR [r11 + rcx]");                      // load the low word of the current property slot as the potential heap-backed child pointer
     emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                       // reload the per-class property-tag descriptor pointer after any nested helper call
     emitter.instruction("movzx r8, BYTE PTR [r11 + r10]");                      // load the compile-time property tag for the current property slot
-    emitter.instruction("cmp r8, 1");                                           // does the property hold a persisted string pointer?
+    crate::emit_compare_value_tag(emitter, "r8", crate::ValueTag::STRING);    // does the property hold a persisted string pointer?
     emitter.instruction("je __rt_object_free_deep_release_runtime");            // strings release through the uniform x86_64 decref_any helper
-    emitter.instruction("cmp r8, 4");                                           // does the property hold a nested indexed-array pointer?
+    crate::emit_compare_value_tag(emitter, "r8", crate::ValueTag::INDEXED_ARRAY); // does the property hold a nested indexed-array pointer?
     emitter.instruction("je __rt_object_free_deep_release_runtime");            // indexed arrays release through the uniform x86_64 decref_any helper
-    emitter.instruction("cmp r8, 5");                                           // does the property hold a nested associative-array pointer?
+    crate::emit_compare_value_tag(emitter, "r8", crate::ValueTag::ASSOC_ARRAY); // does the property hold a nested associative-array pointer?
     emitter.instruction("je __rt_object_free_deep_release_runtime");            // associative arrays release through the uniform x86_64 decref_any helper
-    emitter.instruction("cmp r8, 6");                                           // does the property hold a nested object pointer?
+    crate::emit_compare_value_tag(emitter, "r8", crate::ValueTag::OBJECT);    // does the property hold a nested object pointer?
     emitter.instruction("je __rt_object_free_deep_release_runtime");            // objects release through the uniform x86_64 decref_any helper
-    emitter.instruction("cmp r8, 7");                                           // does the property hold a boxed mixed pointer?
+    crate::emit_compare_value_tag(emitter, "r8", crate::ValueTag::MIXED);     // does the property hold a boxed mixed pointer?
     emitter.instruction("je __rt_object_free_deep_release_runtime");            // mixed cells release through the uniform x86_64 decref_any helper
-    emitter.instruction("cmp r8, 11");                                          // owned property references hold managed cell pointers
+    crate::emit_compare_value_tag(emitter, "r8", crate::ValueTag::REFERENCE_CELL); // owned property references hold managed cell pointers
     emitter.instruction("je __rt_object_free_deep_release_runtime");            // retire the object's cell owner through uniform dispatch
-    emitter.instruction("cmp r8, 10");                                          // does the property hold a callable descriptor pointer?
+    crate::emit_compare_value_tag(emitter, "r8", crate::ValueTag::CALLABLE);  // does the property hold a callable descriptor pointer?
     emitter.instruction("je __rt_object_free_deep_release_callable");           // callable descriptors require capture-aware release on x86_64
     emitter.instruction("jmp __rt_object_free_deep_next");                      // scalar, float, and null property slots need no heap cleanup
 

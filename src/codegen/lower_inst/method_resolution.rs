@@ -258,10 +258,10 @@ pub(super) fn store_call_result(
         let box_ty = crate::types::mixed_box_php_type(return_ty);
         let return_ty = return_ty.codegen_repr();
         if return_ty == PhpType::Void || result_ty == PhpType::Void {
-            abi::emit_load_int_immediate(
+            let result_reg = abi::int_result_reg(ctx.emitter);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(
                 ctx.emitter,
-                abi::int_result_reg(ctx.emitter),
-                0x7fff_ffff_ffff_fffe,
+                result_reg,
             );
             if matches!(result_ty, PhpType::Mixed | PhpType::Union(_)) {
                 emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Void);

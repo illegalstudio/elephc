@@ -30,7 +30,7 @@ pub fn emit_mixed_clone(emitter: &mut impl Emitter) {
     emitter.instruction("bl __rt_mixed_deref");                                 // detach reference wrappers before selecting the resource owner
     emitter.instruction("str x0, [sp]");                                        // preserve the borrowed source cell across unboxing
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the concrete tag and payload for value cloning
-    emitter.instruction("cmp x0, #9");                                          // does the value carry PHP resource identity?
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::RESOURCE);  // does the value carry PHP resource identity?
     emitter.instruction("b.ne __rt_mixed_clone_value");                         // non-resources receive an independent zval cell
     emitter.instruction("ldr x0, [sp]");                                        // reload the shared resource cell
     emitter.instruction("bl __rt_incref");                                      // give the caller its own reference to the resource cell
@@ -56,7 +56,7 @@ fn emit_mixed_clone_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("call __rt_mixed_deref");                               // preserve the concrete resource cell independently from any reference wrapper
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // preserve the borrowed source cell across unboxing
     emitter.instruction("call __rt_mixed_unbox");                               // expose the concrete tag and payload for value cloning
-    emitter.instruction("cmp rax, 9");                                          // does the value carry PHP resource identity?
+    crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::RESOURCE); // does the value carry PHP resource identity?
     emitter.instruction("jne __rt_mixed_clone_value");                          // non-resources receive an independent zval cell
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the shared resource cell
     emitter.instruction("call __rt_incref");                                    // give the caller its own reference to the resource cell

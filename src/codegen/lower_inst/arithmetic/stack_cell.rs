@@ -251,7 +251,7 @@ pub(super) fn store_guarded(ctx: &mut FunctionContext<'_>, inst: &Instruction, o
             ctx.emitter.instruction(&format!("cbz {payload}, {owned}"));        // a null cell is materialized as PHP null on the heap
             elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, tag, payload);
             ctx.emitter.instruction(&format!("cbz {tag}, {numeric}"));          // an integer winner fits the frame cell
-            ctx.emitter.instruction(&format!("cmp {tag}, #2"));                 // is the winner a float?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, tag, elephc_memoir::ValueTag::FLOAT);                 // is the winner a float?
             ctx.emitter.instruction(&format!("b.eq {numeric}"));                // a float winner fits the frame cell
         }
         Arch::X86_64 => {
@@ -260,7 +260,7 @@ pub(super) fn store_guarded(ctx: &mut FunctionContext<'_>, inst: &Instruction, o
             elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, tag, payload);
             ctx.emitter.instruction(&format!("test {tag}, {tag}"));             // is the winner an integer?
             ctx.emitter.instruction(&format!("jz {numeric}"));                  // an integer winner fits the frame cell
-            ctx.emitter.instruction(&format!("cmp {tag}, 2"));                  // is the winner a float?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, tag, elephc_memoir::ValueTag::FLOAT);                  // is the winner a float?
             ctx.emitter.instruction(&format!("je {numeric}"));                  // a float winner fits the frame cell
         }
     }
@@ -357,9 +357,9 @@ fn write_scalar(ctx: &mut FunctionContext<'_>, value: crate::ir::ValueId, cell: 
     // -- tag the scalar payload in the frame-local Mixed cell --
     let tag = if ty == PhpType::Float {
         abi::emit_reg_move(ctx.emitter, result, abi::float_result_reg(ctx.emitter));
-        2
+        elephc_memoir::ValueTag::FLOAT
     } else {
-        0
+        elephc_memoir::ValueTag::INT
     };
     store(ctx, cell, tag);
     abi::emit_frame_slot_address(ctx.emitter, result, cell);
@@ -407,7 +407,7 @@ fn tagged(ctx: &mut FunctionContext<'_>, inst: &Instruction, offset: usize, op: 
     };
     ctx.emitter.instruction(float);                                             // preserve PHP floating-point arithmetic after promotion
     abi::emit_reg_move(ctx.emitter, left, abi::float_result_reg(ctx.emitter));
-    store(ctx, offset, 2);
+    store(ctx, offset, elephc_memoir::ValueTag::FLOAT);
     ctx.emit_branch(&done);
     ctx.emitter.label(&integer);
     match ctx.emitter.target.arch {
@@ -420,7 +420,7 @@ fn tagged(ctx: &mut FunctionContext<'_>, inst: &Instruction, offset: usize, op: 
 }
 
 /// Writes the current scalar bits and its concrete runtime tag to the reserved cell.
-fn store(ctx: &mut FunctionContext<'_>, offset: usize, tag: i64) {
+fn store(ctx: &mut FunctionContext<'_>, offset: usize, tag: elephc_memoir::ValueTag) {
     let result = abi::int_result_reg(ctx.emitter);
     emit_scalar_cell(ctx.emitter, FrameOffset::new(offset), result, CellTag::Immediate(tag));
 }
@@ -443,7 +443,7 @@ fn arm64(ctx: &mut FunctionContext<'_>, op: Op, offset: usize, overflow: &str, d
         ctx.emitter.instruction(&format!("b.vs {overflow}"));                   // promote an overflowing signed sum or difference to PHP float
     }
     ctx.emitter.instruction("mov x0, x11");                                     // publish the fitting integer bits for the frame-local Mixed cell
-    store(ctx, offset, 0);
+    store(ctx, offset, elephc_memoir::ValueTag::INT);
     ctx.emitter.instruction(&format!("b {done}"));                              // skip float conversion after the integer result has been stored
     ctx.emitter.label(overflow);
     // -- reproduce PHP promotion from the original signed operands --
@@ -451,7 +451,7 @@ fn arm64(ctx: &mut FunctionContext<'_>, op: Op, offset: usize, overflow: &str, d
     ctx.emitter.instruction("scvtf d1, x10");                                   // convert the original right integer with signed semantics
     ctx.emitter.instruction(&format!("{float} d0, d0, d1"));                    // compute the promoted PHP floating-point result
     ctx.emitter.instruction("fmov x0, d0");                                     // store double bits in the Mixed payload word
-    store(ctx, offset, 2);
+    store(ctx, offset, elephc_memoir::ValueTag::FLOAT);
 }
 
 /// Uses an independent x86 result register so signed overflow keeps both original inputs.
@@ -467,7 +467,7 @@ fn x86_64(ctx: &mut FunctionContext<'_>, op: Op, offset: usize, overflow: &str, 
     ctx.emitter.instruction(&format!("{integer} r11, r10"));                    // compute the checked integer result in a separate scratch register
     ctx.emitter.instruction(&format!("jo {overflow}"));                         // promote when the signed arithmetic does not fit in an integer
     ctx.emitter.instruction("mov rax, r11");                                    // publish the fitting integer bits for the frame-local Mixed cell
-    store(ctx, offset, 0);
+    store(ctx, offset, elephc_memoir::ValueTag::INT);
     ctx.emitter.instruction(&format!("jmp {done}"));                            // skip float conversion after the integer result has been stored
     ctx.emitter.label(overflow);
     // -- reproduce PHP promotion from the original signed operands --
@@ -475,5 +475,5 @@ fn x86_64(ctx: &mut FunctionContext<'_>, op: Op, offset: usize, overflow: &str, 
     ctx.emitter.instruction("cvtsi2sd xmm1, r10");                              // convert the original signed right operand into a second double
     ctx.emitter.instruction(&format!("{float} xmm0, xmm1"));                    // compute the promoted PHP floating-point result
     ctx.emitter.instruction("movq rax, xmm0");                                  // store double bits in the Mixed payload word
-    store(ctx, offset, 2);
+    store(ctx, offset, elephc_memoir::ValueTag::FLOAT);
 }

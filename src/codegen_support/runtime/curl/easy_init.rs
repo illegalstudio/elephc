@@ -71,7 +71,8 @@ pub(crate) fn emit_curl_easy_from_id(emitter: &mut Emitter) {
 
 /// The `__rt_mixed_free_deep` resource kind that owns a libcurl EASY handle
 /// (`CurlHandle`). Kind 7 is its multi sibling — see `super::multi`.
-pub(super) const CURL_EASY_RESOURCE_KIND: u8 = 6;
+pub(super) const CURL_EASY_RESOURCE_KIND: elephc_memoir::ResourceKind =
+    elephc_memoir::ResourceKind::CURL_EASY;
 
 /// Emits one handle-producing helper: probe the slot, call it with whatever the caller
 /// left in the C argument registers, box the returned `i64` id as a Mixed cell of
@@ -82,7 +83,7 @@ pub(super) fn emit_handle_producer(
     label: &str,
     slot: Option<&str>,
     description: &str,
-    kind: u8,
+    kind: elephc_memoir::ResourceKind,
 ) {
     let false_label = format!("{label}_false");
     let false_label_x86 = format!("{label}_false_x86");
@@ -106,9 +107,9 @@ pub(super) fn emit_handle_producer(
 
             emitter.instruction("mov x1, x0");                                  // Mixed payload = the bridge handle id
 
-            emitter.instruction(&format!("mov x2, #{kind}"));                   // resource kind 6 = CurlHandle, 7 = CurlMultiHandle (high payload word)
+            elephc_memoir::emit_load_resource_kind(emitter, "x2", kind);      // stamp the handle subtype in the high payload word
 
-            emitter.instruction("mov x0, #9");                                  // runtime tag 9 = resource
+            elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                  // runtime tag 9 = resource
 
             emitter.instruction("bl __rt_mixed_from_value");                    // box the id as the cell that owns the handle
 
@@ -123,7 +124,7 @@ pub(super) fn emit_handle_producer(
 
             emitter.instruction("mov x2, #0");                                  // booleans carry no high payload word
 
-            emitter.instruction("mov x0, #3");                                  // runtime tag 3 = boolean
+            elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                  // runtime tag 3 = boolean
 
             emitter.instruction("bl __rt_mixed_from_value");                    // box PHP false, the failure answer curl_init() gives
 
@@ -152,9 +153,9 @@ pub(super) fn emit_handle_producer(
 
             emitter.instruction("mov rdi, rax");                                // Mixed payload = the bridge handle id
 
-            emitter.instruction(&format!("mov esi, {kind}"));                   // resource kind 6 = CurlHandle, 7 = CurlMultiHandle (high payload word)
+            elephc_memoir::emit_load_resource_kind(emitter, "esi", kind);     // stamp the handle subtype in the high payload word
 
-            emitter.instruction("mov eax, 9");                                  // runtime tag 9 = resource
+            elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                                  // runtime tag 9 = resource
 
             emitter.instruction("call __rt_mixed_from_value");                  // box the id as the cell that owns the handle
 
@@ -169,7 +170,7 @@ pub(super) fn emit_handle_producer(
 
             emitter.instruction("xor esi, esi");                                // booleans carry no high payload word
 
-            emitter.instruction("mov eax, 3");                                  // runtime tag 3 = boolean
+            elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::BOOL);                                  // runtime tag 3 = boolean
 
             emitter.instruction("call __rt_mixed_from_value");                  // box PHP false, the failure answer curl_init() gives
 

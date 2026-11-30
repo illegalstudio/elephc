@@ -49,7 +49,7 @@ fn body_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_deref");                                 // inspect the current cell behind any PHP reference
     emitter.instruction(&format!("cbz x0, {unsupported}"));                     // absent cells cannot expose attached SPL storage
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
-    emitter.instruction("cmp x9, #6");                                          // runtime tag 6 denotes an object payload
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 denotes an object payload
     emitter.instruction(&format!("b.ne {unsupported}"));                        // only object receivers can use the private selector
     elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emit_branch_if_null_container(emitter, "x9", "x10", unsupported);
@@ -80,7 +80,7 @@ fn body_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("cbz x0, {set_value}"));                       // absent cells retain the setter's ordinary drop behavior
     emitter.instruction(&format!("str x0, [sp, #{}]", TRY_HANDLER_SLOT_SIZE + 8));  // retain the concrete writable cell for the setter
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
-    emitter.instruction("cmp x9, #3");                                          // runtime tag 3 denotes boolean
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::BOOL);                                          // runtime tag 3 denotes boolean
     emitter.instruction(&format!("b.ne {set_value}"));                          // arrays, null, and strings need no bridge conversion
     elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emitter.instruction(&format!("cbnz x9, {set_value}"));                      // Rust rejects true before reaching this bridge
@@ -130,7 +130,7 @@ fn body_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // absent cells cannot expose attached SPL storage
     emitter.instruction(&format!("jz {unsupported}"));                          // reject the absent receiver before metadata reads
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r9", "rax");
-    emitter.instruction("cmp r9, 6");                                           // runtime tag 6 denotes an object payload
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::OBJECT);                                           // runtime tag 6 denotes an object payload
     emitter.instruction(&format!("jne {unsupported}"));                         // only object receivers can use the private selector
     elephc_memoir::layout::emit_load_mixed_low(emitter, "r9", "rax");
     emit_branch_if_null_container(emitter, "r9", "r10", unsupported);
@@ -163,7 +163,7 @@ fn body_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("jz {set_value}"));                            // leave the original nullable receiver slot unchanged
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", TRY_HANDLER_SLOT_SIZE + 8));  // retain the concrete writable cell for the setter
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r9", "rax");
-    emitter.instruction("cmp r9, 3");                                           // runtime tag 3 denotes boolean
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::BOOL);                                           // runtime tag 3 denotes boolean
     emitter.instruction(&format!("jne {set_value}"));                           // arrays, null, and strings need no bridge conversion
     elephc_memoir::layout::emit_load_mixed_low(emitter, "r9", "rax");
     emitter.instruction("cmp r9, 0");                                           // distinguish deprecated false from invalid true

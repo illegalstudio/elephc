@@ -91,15 +91,15 @@ fn emit_magic_body(emitter: &mut Emitter) {
     abi::emit_frame_prologue(emitter, 32);
     abi::store_at_offset(emitter, result, 8);
     abi::emit_call_label(emitter, "__rt_heap_kind");
-    branch_if_tag(emitter, 5, "__rt_serialize_magic_body_boxed");
-    branch_if_tag(emitter, 2, "__rt_serialize_magic_body_raw_indexed");
-    branch_if_tag(emitter, 3, "__rt_serialize_magic_body_raw_hash");
+    branch_if_heap_kind(emitter, elephc_memoir::layout::MIXED_KIND, "__rt_serialize_magic_body_boxed");
+    branch_if_heap_kind(emitter, elephc_memoir::layout::ARRAY_KIND, "__rt_serialize_magic_body_raw_indexed");
+    branch_if_heap_kind(emitter, elephc_memoir::layout::HASH_KIND, "__rt_serialize_magic_body_raw_hash");
     abi::emit_jump(emitter, "__rt_serialize_magic_body_invalid");
     emitter.label("__rt_serialize_magic_body_boxed");
     abi::load_at_offset(emitter, result, 8);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    branch_if_tag(emitter, 4, "__rt_serialize_magic_body_boxed_indexed");
-    branch_if_tag(emitter, 5, "__rt_serialize_magic_body_boxed_hash");
+    branch_if_value_tag(emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, "__rt_serialize_magic_body_boxed_indexed");
+    branch_if_value_tag(emitter, elephc_memoir::ValueTag::ASSOC_ARRAY, "__rt_serialize_magic_body_boxed_hash");
     abi::emit_jump(emitter, "__rt_serialize_magic_body_invalid");
     for (suffix, body, boxed) in [
         ("raw_indexed", "__rt_serialize_indexed_body", false),
@@ -120,17 +120,23 @@ fn emit_magic_body(emitter: &mut Emitter) {
     emit_invalid_result(emitter);
 }
 
-/// Branches within the current helper without creating cross-atom conditional relocations.
-fn branch_if_tag(emitter: &mut Emitter, tag: usize, label: &str) {
+/// Branches on a managed heap identity without creating cross-atom conditional relocations.
+fn branch_if_heap_kind(emitter: &mut Emitter, kind: elephc_memoir::HeapKind, label: &str) {
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, abi::int_result_reg(emitter), kind);
+    branch_if_equal(emitter, label);
+}
+
+/// Branches on a runtime value identity without creating cross-atom conditional relocations.
+fn branch_if_value_tag(emitter: &mut Emitter, tag: elephc_memoir::ValueTag, label: &str) {
+    elephc_memoir::emit_compare_value_tag(emitter, abi::int_result_reg(emitter), tag);
+    branch_if_equal(emitter, label);
+}
+
+/// Dispatches after one typed physical-identity comparison.
+fn branch_if_equal(emitter: &mut Emitter, label: &str) {
     match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp x0, #{tag}"));                    // check the storage or boxed runtime tag
-            emitter.instruction(&format!("b.eq {label}"));                      // dispatch only to a local validation label
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp rax, {tag}"));                    // check the storage or boxed runtime tag
-            emitter.instruction(&format!("je {label}"));                        // dispatch only to a local validation label
-        }
+        Arch::AArch64 => emitter.instruction(&format!("b.eq {label}")),        // dispatch only to a local validation label
+        Arch::X86_64 => emitter.instruction(&format!("je {label}")),            // dispatch only to a local validation label
     }
 }
 

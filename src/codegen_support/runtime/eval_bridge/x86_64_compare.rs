@@ -31,7 +31,7 @@ pub(super) fn emit_x86_64_compare(emitter: &mut Emitter) {
     emitter.instruction("call __rt_concat");                                    // concatenate the two PHP string pairs
     emitter.instruction("mov rdi, rax");                                        // move the concat string pointer into mixed value_lo
     emitter.instruction("mov rsi, rdx");                                        // move the concat string length into mixed value_hi
-    emitter.instruction("mov eax, 1");                                          // runtime tag 1 = string for boxing the concat result
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string for boxing the concat result
     emitter.instruction("call __rt_mixed_from_value");                          // persist and box the concatenated string
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the independent result across cast cleanup
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // recover the left string cast result
@@ -139,7 +139,7 @@ pub(super) fn emit_x86_64_compare(emitter: &mut Emitter) {
     emitter.instruction("xor eax, eax");                                        // unordered NaN makes every PHP relational predicate false
     emitter.label("__elephc_eval_value_compare_box");
     emitter.instruction("mov rdi, rax");                                        // move the comparison boolean into the Mixed payload register
-    emitter.instruction("mov eax, 3");                                          // runtime tag 3 = bool
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::BOOL);                                          // runtime tag 3 = bool
     emitter.instruction("xor esi, esi");                                        // bool payloads do not use a high word
     emitter.instruction("call __rt_mixed_from_value");                          // box the comparison result as a Mixed bool
     emitter.instruction("add rsp, 64");                                         // release the comparison wrapper slots
@@ -163,27 +163,27 @@ pub(super) fn emit_x86_64_compare(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 56], rdi");                       // save the right low payload word
     emitter.instruction("mov QWORD PTR [rbp - 64], rdx");                       // save the right high payload word
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the left runtime tag for equality dispatch
-    emitter.instruction("cmp r10, 3");                                          // does the left operand have PHP bool semantics?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::BOOL);                                          // does the left operand have PHP bool semantics?
     emitter.instruction("je __elephc_eval_mixed_loose_eq_bool");                // bool comparisons use truthiness on both operands
-    emitter.instruction("cmp rax, 3");                                          // does the right operand have PHP bool semantics?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // does the right operand have PHP bool semantics?
     emitter.instruction("je __elephc_eval_mixed_loose_eq_bool");                // bool comparisons use truthiness on both operands
     emitter.instruction("cmp r10, rax");                                        // do the operands have the same runtime tag?
     emitter.instruction("je __elephc_eval_mixed_loose_eq_same_tag");            // same-tag scalars use focused payload comparisons
-    emitter.instruction("cmp r10, 8");                                          // is the left operand null?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::NULL); // is the left operand null?
     emitter.instruction("je __elephc_eval_mixed_loose_eq_left_null");           // null compares equal only to empty strings before numeric fallback
-    emitter.instruction("cmp rax, 8");                                          // is the right operand null?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL); // is the right operand null?
     emitter.instruction("je __elephc_eval_mixed_loose_eq_right_null");          // null compares equal only to empty strings before numeric fallback
-    emitter.instruction("cmp r10, 1");                                          // is a non-matching left operand a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING); // is a non-matching left operand a string?
     emitter.instruction("je __elephc_eval_mixed_loose_eq_left_string");         // compare numeric strings against numeric scalars
-    emitter.instruction("cmp rax, 1");                                          // is a non-matching right operand a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // is a non-matching right operand a string?
     emitter.instruction("je __elephc_eval_mixed_loose_eq_right_string");        // compare numeric strings against numeric scalars
     emitter.instruction("jmp __elephc_eval_mixed_loose_eq_numeric");            // remaining scalar mismatches compare numerically
     emitter.label("__elephc_eval_mixed_loose_eq_same_tag");
-    emitter.instruction("cmp r10, 8");                                          // are both operands null?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::NULL); // are both operands null?
     emitter.instruction("je __elephc_eval_mixed_loose_eq_true");                // null loosely equals null
-    emitter.instruction("cmp r10, 1");                                          // are both operands strings?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING); // are both operands strings?
     emitter.instruction("je __elephc_eval_mixed_loose_eq_strings");             // strings use PHP loose string equality
-    emitter.instruction("cmp r10, 2");                                          // are both operands floats?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::FLOAT);                                          // are both operands floats?
     emitter.instruction("je __elephc_eval_mixed_loose_eq_floats");              // floats compare with native floating equality
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // reload the left low payload word
     emitter.instruction("cmp r11, QWORD PTR [rbp - 56]");                       // compare low payload words for int and pointer-like scalars
@@ -210,14 +210,14 @@ pub(super) fn emit_x86_64_compare(emitter: &mut Emitter) {
     emitter.instruction("movzx rax, al");                                       // widen the float equality result
     emitter.instruction("jmp __elephc_eval_mixed_loose_eq_done");               // return the float equality result
     emitter.label("__elephc_eval_mixed_loose_eq_left_null");
-    emitter.instruction("cmp rax, 1");                                          // is null being compared with a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // is null being compared with a string?
     emitter.instruction("jne __elephc_eval_mixed_loose_eq_numeric");            // non-string null comparisons fall back to numeric zero
     emitter.instruction("cmp QWORD PTR [rbp - 64], 0");                         // null loosely equals only the empty string
     emitter.instruction("sete al");                                             // materialize the null/string equality result
     emitter.instruction("movzx rax, al");                                       // widen the null/string equality result
     emitter.instruction("jmp __elephc_eval_mixed_loose_eq_done");               // return the null/string equality result
     emitter.label("__elephc_eval_mixed_loose_eq_right_null");
-    emitter.instruction("cmp r10, 1");                                          // is null being compared with a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING); // is null being compared with a string?
     emitter.instruction("jne __elephc_eval_mixed_loose_eq_numeric");            // non-string null comparisons fall back to numeric zero
     emitter.instruction("cmp QWORD PTR [rbp - 40], 0");                         // null loosely equals only the empty string
     emitter.instruction("sete al");                                             // materialize the string/null equality result
@@ -226,7 +226,7 @@ pub(super) fn emit_x86_64_compare(emitter: &mut Emitter) {
     emitter.label("__elephc_eval_mixed_loose_eq_left_string");
     emitter.instruction("cmp rax, 0");                                          // can the right operand be compared numerically as an int?
     emitter.instruction("je __elephc_eval_mixed_loose_eq_left_string_numeric"); // parse the left string for numeric equality
-    emitter.instruction("cmp rax, 2");                                          // can the right operand be compared numerically as a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // can the right operand be compared numerically as a float?
     emitter.instruction("je __elephc_eval_mixed_loose_eq_left_string_numeric"); // parse the left string for numeric equality
     emitter.instruction("jmp __elephc_eval_mixed_loose_eq_false");              // non-numeric string mismatches are not loosely equal here
     emitter.label("__elephc_eval_mixed_loose_eq_left_string_numeric");
@@ -249,7 +249,7 @@ pub(super) fn emit_x86_64_compare(emitter: &mut Emitter) {
     emitter.label("__elephc_eval_mixed_loose_eq_right_string");
     emitter.instruction("cmp r10, 0");                                          // can the left operand be compared numerically as an int?
     emitter.instruction("je __elephc_eval_mixed_loose_eq_right_string_numeric"); // parse the right string for numeric equality
-    emitter.instruction("cmp r10, 2");                                          // can the left operand be compared numerically as a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::FLOAT);                                          // can the left operand be compared numerically as a float?
     emitter.instruction("je __elephc_eval_mixed_loose_eq_right_string_numeric"); // parse the right string for numeric equality
     emitter.instruction("jmp __elephc_eval_mixed_loose_eq_false");              // non-numeric string mismatches are not loosely equal here
     emitter.label("__elephc_eval_mixed_loose_eq_right_string_numeric");
@@ -314,9 +314,9 @@ pub(super) fn emit_x86_64_compare(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the boxed right key
     emitter.instruction("mov rax, rdi");                                        // move the left key into the internal unbox input register
     emitter.instruction("call __rt_mixed_unbox");                               // unbox the left integer or string key
-    emitter.instruction("cmp rax, 0");                                          // does the left key carry the integer runtime tag?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // does the left key carry the integer runtime tag?
     emitter.instruction("je __elephc_eval_value_regular_key_left_int_x86");     // normalize integer keys to the hash sentinel representation
-    emitter.instruction("cmp rax, 1");                                          // does the left key carry the string runtime tag?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // does the left key carry the string runtime tag?
     emitter.instruction("jne __elephc_eval_value_regular_key_invalid_x86");     // reject values that cannot be normalized array keys
     emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // save the left string pointer
     emitter.instruction("mov QWORD PTR [rbp - 32], rdx");                       // save the left bounded string length
@@ -327,9 +327,9 @@ pub(super) fn emit_x86_64_compare(emitter: &mut Emitter) {
     emitter.label("__elephc_eval_value_regular_key_right_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the boxed right key for unboxing
     emitter.instruction("call __rt_mixed_unbox");                               // unbox the right integer or string key
-    emitter.instruction("cmp rax, 0");                                          // does the right key carry the integer runtime tag?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // does the right key carry the integer runtime tag?
     emitter.instruction("je __elephc_eval_value_regular_key_right_int_x86");    // normalize integer keys to the hash sentinel representation
-    emitter.instruction("cmp rax, 1");                                          // does the right key carry the string runtime tag?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // does the right key carry the string runtime tag?
     emitter.instruction("jne __elephc_eval_value_regular_key_invalid_x86");     // reject values that cannot be normalized array keys
     emitter.instruction("mov rcx, rdx");                                        // pass the right bounded string length as key_hi
     emitter.instruction("jmp __elephc_eval_value_regular_key_call_x86");        // compare the two normalized key pairs
@@ -369,7 +369,7 @@ pub(super) fn emit_x86_64_compare(emitter: &mut Emitter) {
     emitter.instruction("call __rt_php_compare");                               // compute PHP's normalized spaceship ordering
     emitter.instruction("mov rdi, rax");                                        // move the ordering result into the Mixed integer payload
     emitter.instruction("xor esi, esi");                                        // integer payloads do not use a high word
-    emitter.instruction("mov eax, 0");                                          // runtime tag 0 = integer
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
     emitter.instruction("call __rt_mixed_from_value");                          // box the spaceship result into a Mixed cell
     emitter.instruction("add rsp, 48");                                         // release the spaceship wrapper slots
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer

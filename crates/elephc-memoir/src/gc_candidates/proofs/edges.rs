@@ -8,8 +8,8 @@
 //! - Hash proofs store logical slot indexes, so rehashing never leaves borrowed entry pointers.
 //! - Every typed edge is checked again; a pointer-shaped scalar cannot establish ownership.
 
-use super::super::{load, op};
-use crate::{abi, Emitter, Arch, layout::{REFERENCE_CELL_HEAP_KIND, CALLABLE_HEAP_KIND}};
+use super::super::{compare_heap_kind, compare_value_tag, load, op};
+use crate::{Arch, Emitter, abi};
 
 /// Emits a leaf predicate with parent in x0/rax, logical slot in x1/rdi, child in x2/rsi.
 pub fn emit(e: &mut impl Emitter) {
@@ -19,11 +19,17 @@ pub fn emit(e: &mut impl Emitter) {
     // -- select the parent's actual ownership representation --
     op(e, "ldr w9, [x0, #-16]", "mov r8d, DWORD PTR [rax - 16]", "bound in-payload edge accesses by the current allocation capacity");
     op(e, "ldrb w10, [x0, #-8]", "movzx r9d, BYTE PTR [rax - 8]", "dispatch using the current physical layout, including reused addresses");
-    for (kind, label) in [(2, "array"), (3, "hash"), (4, "object"), (5, "box"), (REFERENCE_CELL_HEAP_KIND as u64, "reference")] {
-        op(e, &format!("cmp x10, #{kind}"), &format!("cmp r9, {kind}"), "recognize this graph representation before validating its logical slot");
+    for (kind, label) in [
+        (crate::layout::ARRAY_KIND, "array"),
+        (crate::layout::HASH_KIND, "hash"),
+        (crate::layout::OBJECT_KIND, "object"),
+        (crate::layout::MIXED_KIND, "box"),
+        (crate::layout::REFERENCE_CELL_KIND, "reference"),
+    ] {
+        compare_heap_kind(e, "x10", "r9", kind, "recognize this graph representation before validating its logical slot");
         abi::emit_branch_if_equal_wide(e, &format!("__rt_gc_proof_edge_{label}"));
     }
-    op(e, &format!("cmp x10, #{CALLABLE_HEAP_KIND}"), &format!("cmp r9, {CALLABLE_HEAP_KIND}"), "native callable captures have their own typed logical slot predicate");
+    compare_heap_kind(e, "x10", "r9", crate::layout::CALLABLE_KIND, "native callable captures have their own typed logical slot predicate");
     op(e, "b.ne __rt_gc_proof_edge_invalid", "jne __rt_gc_proof_edge_invalid", "reject unsupported physical representations without reading their payloads");
     abi::emit_jump(e, "__rt_gc_proof_callable_edge");
 
@@ -134,10 +140,10 @@ fn descriptor(e: &mut impl Emitter) {
 /// Requires a graph-bearing descriptor, optionally including managed reference entries.
 fn graph_tag(e: &mut impl Emitter, reference: bool, name: &str) {
     let next = format!("__rt_gc_proof_edge_tag_{name}");
-    op(e, "cmp x10, #10", "cmp r9, 10", "a current callable slot owns its managed descriptor");
+    compare_value_tag(e, "x10", "r9", crate::ValueTag::CALLABLE, "a current callable slot owns its managed descriptor");
     abi::emit_branch_if_equal_wide(e, &next);
     if reference {
-        op(e, "cmp x10, #11", "cmp r9, 11", "accept a managed reference cell as an independent owning edge");
+        compare_value_tag(e, "x10", "r9", crate::ValueTag::REFERENCE_CELL, "accept a managed reference cell as an independent owning edge");
         abi::emit_branch_if_equal_wide(e, &next);
     }
     tag_range(e);
@@ -146,9 +152,9 @@ fn graph_tag(e: &mut impl Emitter, reference: bool, name: &str) {
 
 /// Restricts tags to array, hash, object or boxed Mixed ownership representations.
 fn tag_range(e: &mut impl Emitter) {
-    op(e, "cmp x10, #4", "cmp r9, 4", "exclude scalar, string and null values from ownership proofs");
+    compare_value_tag(e, "x10", "r9", crate::ValueTag::INDEXED_ARRAY, "exclude scalar, string and null values from ownership proofs");
     branch(e, "lo", "b", "invalid");
-    op(e, "cmp x10, #7", "cmp r9, 7", "exclude unsupported or non-owning payload representations");
+    compare_value_tag(e, "x10", "r9", crate::ValueTag::MIXED, "exclude unsupported or non-owning payload representations");
     branch(e, "hi", "a", "invalid");
 }
 

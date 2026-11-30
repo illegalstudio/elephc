@@ -99,6 +99,38 @@ pub fn emit_apply_stream_filter(emitter: &mut Emitter) {
     // x2 already holds the input (and output) length for stateless transforms.
     emitter.instruction("ret");                                                 // return to the stream-filter caller
 
+    // -- string.strip_tags: state-machine compaction. Output ≤ input;
+    //    returns the compacted length in x0 so fread/fwrite can use it. --
+    emitter.label("__rt_asf_strip_tags");
+    emitter.instruction("mov x5, #0");                                          // read index
+    emitter.instruction("mov x6, #0");                                          // write index
+    elephc_memoir::emit_load_value_tag(emitter, "x7", elephc_memoir::ValueTag::INT);                                          // in_tag flag (0 = outside tag, 1 = inside)
+    emitter.label("__rt_asf_strip_loop");
+    emitter.instruction("cmp x5, x2");                                          // check whether the current cursor reached its bound
+    emitter.instruction("b.ge __rt_asf_strip_done");                            // finish the strip-tags operation when the bound is reached
+    emitter.instruction("ldrb w8, [x1, x5]");                                   // load the next byte from the stream buffer
+    emitter.instruction("cbnz x7, __rt_asf_strip_in_tag");                      // use the active-state path when the flag is set
+    // not in tag: '<' enters tag; everything else is written.
+    emitter.instruction("cmp w8, #60");                                         // test for '<' to enter an HTML tag
+    emitter.instruction("b.eq __rt_asf_strip_enter");                           // dispatch to __rt_asf_strip_enter when the comparison matches
+    emitter.instruction("strb w8, [x1, x6]");                                   // write byte
+    emitter.instruction("add x6, x6, #1");                                      // advance the write cursor
+    emitter.instruction("b __rt_asf_strip_advance");                            // continue at __rt_asf_strip_advance
+    emitter.label("__rt_asf_strip_enter");
+    emitter.instruction("mov x7, #1");                                          // initialize the filter accumulator or state flag
+    emitter.instruction("b __rt_asf_strip_advance");                            // continue at __rt_asf_strip_advance
+    emitter.label("__rt_asf_strip_in_tag");
+    // inside tag: '>' exits; otherwise skip the byte.
+    emitter.instruction("cmp w8, #62");                                         // test for '>' to leave an HTML tag
+    emitter.instruction("b.ne __rt_asf_strip_advance");                         // continue scanning when the delimiter was not found
+    emitter.instruction("mov x7, #0");                                          // initialize the filter accumulator or state flag
+    emitter.label("__rt_asf_strip_advance");
+    emitter.instruction("add x5, x5, #1");                                      // advance the read cursor
+    emitter.instruction("b __rt_asf_strip_loop");                               // continue the strip-tags loop
+    emitter.label("__rt_asf_strip_done");
+    emitter.instruction("mov x2, x6");                                          // return compacted length via the same register fread/fwrite use for length
+    emitter.instruction("ret");                                                 // return to the stream-filter caller
+
     // -- convert.base64-decode: walk 4-char groups, emit 3 bytes each.
     //    Non-base64 bytes (whitespace, '=' padding, others) are skipped.
     //    Output ≤ input, so in-place compaction is safe. --

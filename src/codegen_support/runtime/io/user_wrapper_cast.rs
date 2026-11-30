@@ -22,13 +22,11 @@
 //!   verbatim: stream_select only sets bits for fds in `0..63`, so a boxed/large
 //!   or out-of-range return is harmlessly skipped there rather than dereferenced.
 
-use elephc_memoir::buffers::stream_tables;
+use elephc_memoir::buffers::stream_tables::{self, UserWrapperMethod};
 
 use elephc_memoir::heap_kind::{HeapStart, emit_branch_outside_heap};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
-/// vtable slot index of `stream_cast` (see `USER_WRAPPER_METHOD_NAMES`).
-const VTABLE_SLOT_CAST: usize = 10;
 /// The synthetic user-wrapper fd marker bit (`0x40000000 | slot`).
 const FD_WRAPPER_BIT: u32 = 0x4000_0000;
 
@@ -69,9 +67,9 @@ pub fn emit_user_wrapper_stream_cast(emitter: &mut Emitter) {
     emitter.instruction("cbz x0, __rt_uwcast_neg1");                            // null/false-ish → not selectable
     emit_branch_outside_heap(emitter, HeapStart::Arena, "__rt_uwcast_ret");
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
-    emitter.instruction("cmp x9, #0");                                          // tag 0 = int?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INT);                                          // tag 0 = int?
     emitter.instruction("b.eq __rt_uwcast_unbox");                              // unbox the integer payload as the fd
-    emitter.instruction("cmp x9, #9");                                          // tag 9 = resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::RESOURCE);                                          // tag 9 = resource?
     emitter.instruction("b.eq __rt_uwcast_unbox");                              // unbox the resource payload as the fd
     emitter.instruction("mov x0, #-1");                                         // any other boxed kind (bool false/null/string) → not selectable
     emitter.instruction("b __rt_uwcast_ret");                                   // return the not-selectable sentinel
@@ -110,7 +108,12 @@ fn emit_method_lookup(emitter: &mut Emitter, missing_label: &str) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x10", "x0");
     abi::emit_symbol_address(emitter, "x11", "_user_wrapper_vtable_ptrs");
     emitter.instruction("ldr x11, [x11, x10, lsl #3]");                         // per-class user-wrapper vtable for the resolved class
-    emitter.instruction(&format!("ldr x11, [x11, #{}]", VTABLE_SLOT_CAST * 8)); // load the stream_cast method pointer (slot 10)
+    stream_tables::emit_load_user_wrapper_method(
+        emitter,
+        "x11",
+        "x11",
+        UserWrapperMethod::StreamCast,
+    );
     emitter.instruction(&format!("cbz x11, {}", missing_label));                // method absent: not selectable
 }
 
@@ -135,7 +138,12 @@ fn emit_user_wrapper_stream_cast_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rdi");
     abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class user-wrapper vtable pointer table
     emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-wrapper vtable for the resolved class
-    emitter.instruction(&format!("mov r11, QWORD PTR [r11 + {}]", VTABLE_SLOT_CAST * 8)); // load the stream_cast method pointer (slot 10)
+    stream_tables::emit_load_user_wrapper_method(
+        emitter,
+        "r11",
+        "r11",
+        UserWrapperMethod::StreamCast,
+    );
     emitter.instruction("test r11, r11");                                       // is stream_cast missing?
     emitter.instruction("jz __rt_uwcast_neg1_x86");                             // method absent: not selectable
 
@@ -147,9 +155,9 @@ fn emit_user_wrapper_stream_cast_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_uwcast_neg1_x86");                             // → not selectable
     emit_branch_outside_heap(emitter, HeapStart::Arena, "__rt_uwcast_ret_x86");
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rax");
-    emitter.instruction("cmp r10, 0");                                          // tag 0 = int?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INT);                                          // tag 0 = int?
     emitter.instruction("je __rt_uwcast_unbox_x86");                            // unbox the integer payload as the fd
-    emitter.instruction("cmp r10, 9");                                          // tag 9 = resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::RESOURCE);                                          // tag 9 = resource?
     emitter.instruction("je __rt_uwcast_unbox_x86");                            // unbox the resource payload as the fd
     emitter.instruction("mov rax, -1");                                         // other boxed kind → not selectable
     emitter.instruction("jmp __rt_uwcast_ret_x86");                             // return the not-selectable sentinel

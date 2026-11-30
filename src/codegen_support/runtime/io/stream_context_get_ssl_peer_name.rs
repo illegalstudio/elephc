@@ -68,7 +68,7 @@ pub fn emit_get_ssl_peer_name(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #9");                                          // strlen("peer_name") = 9
     emitter.instruction("bl __rt_hash_get");                                    // x0=found, x1=lo, x2=hi, x3=tag
     emitter.instruction("cbz x0, __rt_gspn_miss");                              // no "peer_name" in ssl sub-hash
-    emitter.instruction("cmp x3, #1");                                          // require string tag
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::STRING);                                          // require string tag
     emitter.instruction("b.ne __rt_gspn_miss");                                 // non-string peer_name → miss
 
     // -- write the (ptr, len) pair through the caller's output addresses --
@@ -122,7 +122,7 @@ fn emit_get_ssl_peer_name_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_hash_get");                                  // rax=found, rdi=lo, rsi=hi, rcx=tag
     emitter.instruction("test rax, rax");                                       // check whether the runtime value is zero
     emitter.instruction("jz __rt_gspn_miss_x86");                               // branch when the checked value is zero or equal
-    emitter.instruction("cmp rcx, 1");                                          // require string tag
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::STRING);                                          // require string tag
     emitter.instruction("jne __rt_gspn_miss_x86");                              // branch when the checked value is nonzero or different
 
     // -- write through the caller's output addresses --

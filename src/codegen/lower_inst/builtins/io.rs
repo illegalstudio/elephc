@@ -9,20 +9,17 @@
 //! - Path operands are already evaluated by EIR and are materialized into the
 //!   string result registers expected by the shared runtime helpers.
 
-use crate::codegen::{abi, callable_descriptor, emit_box_current_value_as_mixed, NULL_SENTINEL};
+use crate::codegen::{abi, callable_descriptor, emit_box_current_value_as_mixed};
 use crate::codegen::platform::Arch;
 use crate::codegen::{CodegenIrError, Result};
 use crate::ir::{Immediate, Instruction, LocalSlotId, Op, ValueDef, ValueId};
 use crate::types::PhpType;
+use elephc_memoir::buffers::stream_tables::UserWrapperMethod;
 
 use super::super::super::context::FunctionContext;
 use super::{expect_operand, load_value_to_first_int_arg, store_if_result};
 use super::super::resolve_int_operand_to_result;
 
-const STREAM_METADATA_SLOT: usize = 14;
-const STREAM_WRAPPER_UNLINK_SLOT: usize = 15;
-const STREAM_WRAPPER_MKDIR_SLOT: usize = 17;
-const STREAM_WRAPPER_RMDIR_SLOT: usize = 18;
 const STREAM_META_TOUCH: usize = 1;
 const STREAM_META_OWNER_NAME: usize = 2;
 const STREAM_META_OWNER: usize = 3;

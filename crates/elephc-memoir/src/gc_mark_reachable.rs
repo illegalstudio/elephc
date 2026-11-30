@@ -11,9 +11,7 @@
 use crate::{hash_layout, gc_candidates::proofs};
 use crate::Emitter;
 use crate::Arch;
-use crate::layout::{
-    emit_branch_if_null_container, REFERENCE_CELL_HEAP_KIND, CALLABLE_HEAP_KIND,
-};
+use crate::layout::emit_branch_if_null_container;
 
 /// Emits the `__rt_gc_mark_reachable` runtime helper.
 ///
@@ -84,13 +82,13 @@ pub fn emit_gc_mark_reachable(emitter: &mut impl Emitter) {
     emitter.instruction("cbz w11, __rt_gc_mark_reachable_done");                // freed blocks are not part of the live graph
     emitter.instruction("ldr x11, [x0, #-8]");                                  // load the full kind word with transient GC metadata
     emitter.instruction("and x12, x11, #0xff");                                 // isolate the low-byte heap kind tag
-    emitter.instruction("cmp x12, #2");                                         // is this at least an indexed array?
+    crate::heap_kind::emit_compare_kind(emitter, "x12", crate::layout::ARRAY_KIND); // is this at least an indexed array?
     emitter.instruction("b.lo __rt_gc_mark_reachable_done");                    // strings/raw values are not traversed by cycle collection
-    emitter.instruction("cmp x12, #5");                                         // is this within the array/hash/object/mixed range?
+    crate::heap_kind::emit_compare_kind(emitter, "x12", crate::layout::MIXED_KIND); // is this within the array/hash/object/mixed range?
     emitter.instruction("b.ls __rt_gc_mark_reachable_known");                   // accept existing graph containers
-    emitter.instruction(&format!("cmp x12, #{CALLABLE_HEAP_KIND}"));            // callable descriptors own graph captures
+    crate::heap_kind::emit_compare_kind(emitter, "x12", crate::layout::CALLABLE_KIND); // callable descriptors own graph captures
     emitter.instruction("b.eq __rt_gc_mark_reachable_known");                   // accept callable nodes before the reference-cell fallback
-    emitter.instruction(&format!("cmp x12, #{REFERENCE_CELL_HEAP_KIND}"));      // include independently owned reference cells
+    crate::heap_kind::emit_compare_kind(emitter, "x12", crate::layout::REFERENCE_CELL_KIND); // include independently owned reference cells
     emitter.instruction("b.ne __rt_gc_mark_reachable_done");                    // other heap shapes have no traced children
     emitter.label("__rt_gc_mark_reachable_known");
     if emitter.arch() == Arch::AArch64 {
@@ -134,15 +132,15 @@ pub fn emit_gc_mark_reachable(emitter: &mut impl Emitter) {
 
     // -- dispatch on the uniform heap kind --
     emitter.instruction("and x12, x11, #0xff");                                 // reload the low-byte heap kind tag
-    emitter.instruction("cmp x12, #2");                                         // is this an indexed array?
+    crate::heap_kind::emit_compare_kind(emitter, "x12", crate::layout::ARRAY_KIND); // is this an indexed array?
     emitter.instruction("b.eq __rt_gc_mark_reachable_array");                   // traverse array children
-    emitter.instruction("cmp x12, #3");                                         // is this an associative array / hash?
+    crate::heap_kind::emit_compare_kind(emitter, "x12", crate::layout::HASH_KIND); // is this an associative array / hash?
     emitter.instruction("b.eq __rt_gc_mark_reachable_hash");                    // traverse hash children
-    emitter.instruction("cmp x12, #5");                                         // is this a boxed mixed cell?
+    crate::heap_kind::emit_compare_kind(emitter, "x12", crate::layout::MIXED_KIND); // is this a boxed mixed cell?
     emitter.instruction("b.eq __rt_gc_mark_reachable_mixed");                   // traverse the boxed mixed child if it is heap-backed
-    emitter.instruction(&format!("cmp x12, #{CALLABLE_HEAP_KIND}"));            // callable descriptors own graph captures
+    crate::heap_kind::emit_compare_kind(emitter, "x12", crate::layout::CALLABLE_KIND); // callable descriptors own graph captures
     emitter.instruction("b.eq __rt_gc_mark_reachable_callable");                // select callable traversal or ownership dispatch
-    emitter.instruction(&format!("cmp x12, #{REFERENCE_CELL_HEAP_KIND}"));      // cell nodes store a typed low-word child
+    crate::heap_kind::emit_compare_kind(emitter, "x12", crate::layout::REFERENCE_CELL_KIND); // cell nodes store a typed low-word child
     emitter.instruction("b.eq __rt_gc_mark_reachable_reference");               // trace the reference payload without object metadata
     emitter.instruction("b __rt_gc_mark_reachable_object");                     // remaining refcounted kind 4 is an object
     emitter.label("__rt_gc_mark_reachable_callable");
@@ -152,11 +150,11 @@ pub fn emit_gc_mark_reachable(emitter: &mut impl Emitter) {
     emitter.instruction("b __rt_gc_mark_reachable_return");                     // preserve the ordinary visitor frame and return contract
     emitter.label("__rt_gc_mark_reachable_reference");
     emitter.instruction("ubfx x12, x11, #8, #7");                               // read the reference cell payload shape
-    emitter.instruction("cmp x12, #4");                                         // scalar and string cell payloads cannot own graph edges
+    crate::emit_compare_value_tag(emitter, "x12", crate::REFCOUNTED_VALUE_TAGS.first()); // scalar and string cell payloads cannot own graph edges
     emitter.instruction("b.lo __rt_gc_mark_reachable_return");                  // the cell itself is marked and has no traced child
-    emitter.instruction("cmp x12, #10");                                        // callable slots own descriptors with managed capture graphs
+    crate::emit_compare_value_tag(emitter, "x12", crate::ValueTag::CALLABLE);  // callable slots own descriptors with managed capture graphs
     emitter.instruction("b.eq __rt_gc_mark_reachable_callable_tag_150");        // admit callable ownership without admitting scalar tags
-    emitter.instruction("cmp x12, #7");                                         // only container and boxed children require tracing
+    crate::emit_compare_value_tag(emitter, "x12", crate::REFCOUNTED_VALUE_TAGS.last()); // only container and boxed children require tracing
     emitter.instruction("b.hi __rt_gc_mark_reachable_return");                  // ignore non-graph payload descriptors
     emitter.label("__rt_gc_mark_reachable_callable_tag_150");
     proofs::slot(emitter, "reference", None, 0);
@@ -168,15 +166,15 @@ pub fn emit_gc_mark_reachable(emitter: &mut impl Emitter) {
     emitter.label("__rt_gc_mark_reachable_array");
     emitter.instruction("lsr x12, x11, #8");                                    // move the packed array value_type tag into the low bits
     emitter.instruction("and x12, x12, #0x7f");                                 // isolate the packed array value_type tag without the persistent COW flag
-    emitter.instruction("cmp x12, #4");                                         // is this an array-of-arrays payload?
+    crate::emit_compare_array_value_type(emitter, "x12", crate::ValueTag::INDEXED_ARRAY); // is this an array-of-arrays payload?
     emitter.instruction("b.eq __rt_gc_mark_reachable_array_setup");             // traverse nested array payloads
-    emitter.instruction("cmp x12, #5");                                         // is this an array-of-hashes payload?
+    crate::emit_compare_array_value_type(emitter, "x12", crate::ValueTag::ASSOC_ARRAY); // is this an array-of-hashes payload?
     emitter.instruction("b.eq __rt_gc_mark_reachable_array_setup");             // traverse nested hash payloads
-    emitter.instruction("cmp x12, #6");                                         // is this an array-of-objects payload?
+    crate::emit_compare_array_value_type(emitter, "x12", crate::ValueTag::OBJECT); // is this an array-of-objects payload?
     emitter.instruction("b.eq __rt_gc_mark_reachable_array_setup");             // traverse nested object payloads
-    emitter.instruction("cmp x12, #10");                                        // callable slots own descriptors with managed capture graphs
+    crate::emit_compare_array_value_type(emitter, "x12", crate::ValueTag::CALLABLE); // callable slots own descriptors with managed capture graphs
     emitter.instruction("b.eq __rt_gc_mark_reachable_callable_tag_167");        // admit callable ownership without admitting scalar tags
-    emitter.instruction("cmp x12, #7");                                         // is this an array-of-mixed payload?
+    crate::emit_compare_array_value_type(emitter, "x12", crate::ValueTag::MIXED); // is this an array-of-mixed payload?
     emitter.instruction("b.ne __rt_gc_mark_reachable_return");                  // scalar/string arrays contribute no refcounted edges
     emitter.label("__rt_gc_mark_reachable_callable_tag_167");
 
@@ -225,13 +223,13 @@ pub fn emit_gc_mark_reachable(emitter: &mut impl Emitter) {
     emitter.instruction("cmp x12, #1");                                         // is this hash slot occupied?
     emitter.instruction("b.ne __rt_gc_mark_reachable_hash_next");               // skip empty or tombstone slots
     emitter.instruction("ldr x12, [x11, #40]");                                 // load this entry's runtime value_tag
-    emitter.instruction("cmp x12, #4");                                         // does this entry hold a heap-backed child?
+    crate::emit_compare_array_value_type(emitter, "x12", crate::REFCOUNTED_VALUE_TAGS.first()); // does this entry hold a heap-backed child?
     emitter.instruction("b.lo __rt_gc_mark_reachable_hash_next");               // scalar/string entries contribute no graph edges
-    emitter.instruction("cmp x12, #11");                                        // is this entry a member of a PHP reference set?
+    crate::emit_compare_array_value_type(emitter, "x12", crate::ValueTag::REFERENCE_CELL); // is this entry a member of a PHP reference set?
     emitter.instruction("b.eq __rt_gc_mark_reachable_hash_child");              // managed reference cells are ordinary graph edges
-    emitter.instruction("cmp x12, #10");                                        // callable slots own descriptors with managed capture graphs
+    crate::emit_compare_array_value_type(emitter, "x12", crate::ValueTag::CALLABLE); // callable slots own descriptors with managed capture graphs
     emitter.instruction("b.eq __rt_gc_mark_reachable_callable_tag_219");        // admit callable ownership without admitting scalar tags
-    emitter.instruction("cmp x12, #7");                                         // do the entry tags stay within the heap-backed range?
+    crate::emit_compare_array_value_type(emitter, "x12", crate::REFCOUNTED_VALUE_TAGS.last()); // do the entry tags stay within the heap-backed range?
     emitter.instruction("b.hi __rt_gc_mark_reachable_hash_next");               // unknown tags are ignored by the cycle collector
     emitter.label("__rt_gc_mark_reachable_callable_tag_219");
     emitter.label("__rt_gc_mark_reachable_hash_child");
@@ -248,11 +246,11 @@ pub fn emit_gc_mark_reachable(emitter: &mut impl Emitter) {
     // -- mixed traversal: boxed mixed values contribute at most one heap edge --
     emitter.label("__rt_gc_mark_reachable_mixed");
     emitter.instruction("ldr x12, [x0]");                                       // load the boxed mixed runtime value_tag
-    emitter.instruction("cmp x12, #4");                                         // does the boxed value hold a heap-backed child?
+    crate::emit_compare_value_tag(emitter, "x12", crate::REFCOUNTED_VALUE_TAGS.first()); // does the boxed value hold a heap-backed child?
     emitter.instruction("b.lo __rt_gc_mark_reachable_return");                  // scalar/string/null mixed payloads contribute no graph edges
-    emitter.instruction("cmp x12, #10");                                        // callable slots own descriptors with managed capture graphs
+    crate::emit_compare_value_tag(emitter, "x12", crate::ValueTag::CALLABLE);  // callable slots own descriptors with managed capture graphs
     emitter.instruction("b.eq __rt_gc_mark_reachable_callable_tag_237");        // admit callable ownership without admitting scalar tags
-    emitter.instruction("cmp x12, #7");                                         // do boxed mixed tags stay within the heap-backed range?
+    crate::emit_compare_value_tag(emitter, "x12", crate::REFCOUNTED_VALUE_TAGS.last()); // do boxed mixed tags stay within the heap-backed range?
     emitter.instruction("b.hi __rt_gc_mark_reachable_return");                  // unknown boxed tags are ignored by the collector
     emitter.label("__rt_gc_mark_reachable_callable_tag_237");
     proofs::slot(emitter, "box", None, 8);
@@ -296,17 +294,17 @@ pub fn emit_gc_mark_reachable(emitter: &mut impl Emitter) {
     emitter.instruction("add x11, x11, #8");                                    // skip the leading class_id field
     emitter.instruction("ldr x13, [sp, #32]");                                  // reload the descriptor pointer for this property slot
     emitter.instruction("ldrb w13, [x13, x9]");                                 // load the compile-time property tag
-    emitter.instruction("cmp x13, #11");                                        // owned property references are cell graph edges
+    crate::emit_compare_value_tag(emitter, "x13", crate::ValueTag::REFERENCE_CELL); // owned property references are cell graph edges
     emitter.instruction("b.eq __rt_gc_mark_reachable_object_child");            // follow the object-to-cell ownership edge
-    emitter.instruction("cmp x13, #4");                                         // is this a compile-time indexed-array property?
+    crate::emit_compare_value_tag(emitter, "x13", crate::ValueTag::INDEXED_ARRAY); // is this a compile-time indexed-array property?
     emitter.instruction("b.eq __rt_gc_mark_reachable_object_child");            // recurse into nested array properties
-    emitter.instruction("cmp x13, #5");                                         // is this a compile-time associative-array property?
+    crate::emit_compare_value_tag(emitter, "x13", crate::ValueTag::ASSOC_ARRAY); // is this a compile-time associative-array property?
     emitter.instruction("b.eq __rt_gc_mark_reachable_object_child");            // recurse into nested hash properties
-    emitter.instruction("cmp x13, #6");                                         // is this a compile-time object property?
+    crate::emit_compare_value_tag(emitter, "x13", crate::ValueTag::OBJECT);    // is this a compile-time object property?
     emitter.instruction("b.eq __rt_gc_mark_reachable_object_child");            // recurse into compile-time object properties
-    emitter.instruction("cmp x13, #10");                                        // callable slots own descriptors with managed capture graphs
+    crate::emit_compare_value_tag(emitter, "x13", crate::ValueTag::CALLABLE);  // callable slots own descriptors with managed capture graphs
     emitter.instruction("b.eq __rt_gc_mark_reachable_callable_tag_288");        // admit callable ownership without admitting scalar tags
-    emitter.instruction("cmp x13, #7");                                         // is this a compile-time mixed property?
+    crate::emit_compare_value_tag(emitter, "x13", crate::ValueTag::MIXED);     // is this a compile-time mixed property?
     emitter.instruction("b.ne __rt_gc_mark_reachable_object_next");             // scalar and string properties contribute no refcounted edges
     emitter.label("__rt_gc_mark_reachable_callable_tag_288");
     // Mixed properties own a boxed cell; its visitor inspects the runtime payload tag.
@@ -410,13 +408,13 @@ fn emit_gc_mark_reachable_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov r11, QWORD PTR [rax - 8]");                        // load the full kind word with any transient GC metadata
     emitter.instruction("mov rcx, r11");                                        // preserve the full kind word while isolating the uniform heap kind tag
     emitter.instruction("and rcx, 0xff");                                       // isolate the low-byte uniform heap kind tag from the packed metadata word
-    emitter.instruction("cmp rcx, 2");                                          // is this at least an indexed array?
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::ARRAY_KIND); // is this at least an indexed array?
     emitter.instruction("jb __rt_gc_mark_reachable_done");                      // strings and raw buffers do not participate in cycle traversal
-    emitter.instruction("cmp rcx, 5");                                          // is this within the array/hash/object/mixed range?
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::MIXED_KIND); // is this within the array/hash/object/mixed range?
     emitter.instruction("jbe __rt_gc_mark_reachable_known");                    // accept existing graph containers
-    emitter.instruction(&format!("cmp rcx, {CALLABLE_HEAP_KIND}"));             // callable descriptors own graph captures
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::CALLABLE_KIND); // callable descriptors own graph captures
     emitter.instruction("je __rt_gc_mark_reachable_known");                     // accept callable nodes before the reference-cell fallback
-    emitter.instruction(&format!("cmp rcx, {REFERENCE_CELL_HEAP_KIND}"));       // include independently owned reference cells
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::REFERENCE_CELL_KIND); // include independently owned reference cells
     emitter.instruction("jne __rt_gc_mark_reachable_done");                     // other heap shapes have no traced children
     emitter.label("__rt_gc_mark_reachable_known");
     if emitter.arch() == Arch::AArch64 {
@@ -451,15 +449,15 @@ fn emit_gc_mark_reachable_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], r11");                       // save the full kind word so packed array metadata remains available after recursion
 
     // -- dispatch on the uniform heap kind --
-    emitter.instruction("cmp rcx, 2");                                          // is this an indexed array node?
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::ARRAY_KIND); // is this an indexed array node?
     emitter.instruction("je __rt_gc_mark_reachable_array");                     // yes - traverse array children
-    emitter.instruction("cmp rcx, 3");                                          // is this an associative-array / hash node?
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::HASH_KIND); // is this an associative-array / hash node?
     emitter.instruction("je __rt_gc_mark_reachable_hash");                      // yes - traverse hash entry children
-    emitter.instruction("cmp rcx, 5");                                          // is this a boxed mixed cell?
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::MIXED_KIND); // is this a boxed mixed cell?
     emitter.instruction("je __rt_gc_mark_reachable_mixed");                     // yes - traverse the boxed child pointer if it is heap-backed
-    emitter.instruction(&format!("cmp rcx, {CALLABLE_HEAP_KIND}"));             // callable descriptors own graph captures
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::CALLABLE_KIND); // callable descriptors own graph captures
     emitter.instruction("je __rt_gc_mark_reachable_callable");                  // select callable traversal or ownership dispatch
-    emitter.instruction(&format!("cmp rcx, {REFERENCE_CELL_HEAP_KIND}"));       // cell nodes store a typed low-word child
+    crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::REFERENCE_CELL_KIND); // cell nodes store a typed low-word child
     emitter.instruction("je __rt_gc_mark_reachable_reference");                 // trace the reference payload without object metadata
     emitter.instruction("jmp __rt_gc_mark_reachable_object");                   // the remaining refcounted heap kind is an object instance
     emitter.label("__rt_gc_mark_reachable_callable");
@@ -472,11 +470,11 @@ fn emit_gc_mark_reachable_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // reload the reference cell header
     emitter.instruction("shr rcx, 8");                                          // position the payload descriptor
     emitter.instruction("and ecx, 0x7f");                                       // discard collector flags and the heap marker
-    emitter.instruction("cmp rcx, 4");                                          // scalar and string cell payloads cannot own graph edges
+    crate::emit_compare_value_tag(emitter, "rcx", crate::REFCOUNTED_VALUE_TAGS.first()); // scalar and string cell payloads cannot own graph edges
     emitter.instruction("jb __rt_gc_mark_reachable_return");                    // the cell itself is marked and has no traced child
-    emitter.instruction("cmp rcx, 10");                                         // callable slots own descriptors with managed capture graphs
+    crate::emit_compare_value_tag(emitter, "rcx", crate::ValueTag::CALLABLE);  // callable slots own descriptors with managed capture graphs
     emitter.instruction("je __rt_gc_mark_reachable_callable_tag_448");          // admit callable ownership without admitting scalar tags
-    emitter.instruction("cmp rcx, 7");                                          // only container and boxed children require tracing
+    crate::emit_compare_value_tag(emitter, "rcx", crate::REFCOUNTED_VALUE_TAGS.last()); // only container and boxed children require tracing
     emitter.instruction("ja __rt_gc_mark_reachable_return");                    // ignore non-graph payload descriptors
     emitter.label("__rt_gc_mark_reachable_callable_tag_448");
     proofs::slot(emitter, "reference", None, 0);
@@ -489,11 +487,11 @@ fn emit_gc_mark_reachable_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // reload the full array kind word before unpacking its runtime value_type tag
     emitter.instruction("shr rcx, 8");                                          // move the packed array value_type tag down into the low bits
     emitter.instruction("and rcx, 0x7f");                                       // isolate the array value_type without the persistent COW flag bit
-    emitter.instruction("cmp rcx, 4");                                          // is this an array-of-arrays payload?
+    crate::emit_compare_array_value_type(emitter, "rcx", crate::ValueTag::INDEXED_ARRAY); // is this an array-of-arrays payload?
     emitter.instruction("jb __rt_gc_mark_reachable_return");                    // scalar and string arrays contribute no refcounted graph edges
-    emitter.instruction("cmp rcx, 10");                                         // callable slots own descriptors with managed capture graphs
+    crate::emit_compare_array_value_type(emitter, "rcx", crate::ValueTag::CALLABLE); // callable slots own descriptors with managed capture graphs
     emitter.instruction("je __rt_gc_mark_reachable_callable_tag_462");          // admit callable ownership without admitting scalar tags
-    emitter.instruction("cmp rcx, 7");                                          // is this within the refcounted array payload range?
+    crate::emit_compare_array_value_type(emitter, "rcx", crate::REFCOUNTED_VALUE_TAGS.last()); // is this within the refcounted array payload range?
     emitter.instruction("ja __rt_gc_mark_reachable_return");                    // unknown array payload tags are ignored by the collector
     emitter.label("__rt_gc_mark_reachable_callable_tag_462");
     emitter.instruction("mov rdx, QWORD PTR [rbp - 8]");                        // reload the current array pointer before reading the array length
@@ -535,13 +533,13 @@ fn emit_gc_mark_reachable_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("cmp QWORD PTR [rdx], 1");                              // is this hash entry occupied?
     emitter.instruction("jne __rt_gc_mark_reachable_hash_next");                // skip empty or tombstone slots that carry no outgoing graph edge
     emitter.instruction("mov r8, QWORD PTR [rdx + 40]");                        // load the runtime value_tag stored for this hash entry
-    emitter.instruction("cmp r8, 4");                                           // does this hash entry hold a heap-backed child?
+    crate::emit_compare_array_value_type(emitter, "r8", crate::REFCOUNTED_VALUE_TAGS.first()); // does this hash entry hold a heap-backed child?
     emitter.instruction("jb __rt_gc_mark_reachable_hash_next");                 // scalar and string hash entries contribute no refcounted graph edges
-    emitter.instruction("cmp r8, 11");                                          // is this entry a member of a PHP reference set?
+    crate::emit_compare_array_value_type(emitter, "r8", crate::ValueTag::REFERENCE_CELL); // is this entry a member of a PHP reference set?
     emitter.instruction("je __rt_gc_mark_reachable_hash_child");                // managed reference cells are ordinary graph edges
-    emitter.instruction("cmp r8, 10");                                          // callable slots own descriptors with managed capture graphs
+    crate::emit_compare_array_value_type(emitter, "r8", crate::ValueTag::CALLABLE); // callable slots own descriptors with managed capture graphs
     emitter.instruction("je __rt_gc_mark_reachable_callable_tag_507");          // admit callable ownership without admitting scalar tags
-    emitter.instruction("cmp r8, 7");                                           // is the value_tag within the supported heap-backed range?
+    crate::emit_compare_array_value_type(emitter, "r8", crate::REFCOUNTED_VALUE_TAGS.last()); // is the value layout within the supported heap-backed range?
     emitter.instruction("ja __rt_gc_mark_reachable_hash_next");                 // unknown runtime tags are ignored by the collector
     emitter.label("__rt_gc_mark_reachable_callable_tag_507");
     emitter.label("__rt_gc_mark_reachable_hash_child");
@@ -558,11 +556,11 @@ fn emit_gc_mark_reachable_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.label("__rt_gc_mark_reachable_mixed");
     emitter.instruction("mov rdx, QWORD PTR [rbp - 8]");                        // reload the current mixed-box pointer before inspecting the boxed runtime tag
     emitter.instruction("mov rcx, QWORD PTR [rdx]");                            // load the boxed mixed runtime value_tag from the mixed cell header
-    emitter.instruction("cmp rcx, 4");                                          // does the boxed mixed value hold a heap-backed child?
+    crate::emit_compare_value_tag(emitter, "rcx", crate::REFCOUNTED_VALUE_TAGS.first()); // does the boxed mixed value hold a heap-backed child?
     emitter.instruction("jb __rt_gc_mark_reachable_return");                    // scalar, string, and null boxed payloads contribute no graph edges
-    emitter.instruction("cmp rcx, 10");                                         // callable slots own descriptors with managed capture graphs
+    crate::emit_compare_value_tag(emitter, "rcx", crate::ValueTag::CALLABLE);  // callable slots own descriptors with managed capture graphs
     emitter.instruction("je __rt_gc_mark_reachable_callable_tag_525");          // admit callable ownership without admitting scalar tags
-    emitter.instruction("cmp rcx, 7");                                          // is the boxed mixed runtime tag within the supported heap-backed range?
+    crate::emit_compare_value_tag(emitter, "rcx", crate::REFCOUNTED_VALUE_TAGS.last()); // is the boxed mixed runtime tag within the supported heap-backed range?
     emitter.instruction("ja __rt_gc_mark_reachable_return");                    // unknown boxed runtime tags are ignored by the collector
     emitter.label("__rt_gc_mark_reachable_callable_tag_525");
     proofs::slot(emitter, "box", None, 8);
@@ -606,17 +604,17 @@ fn emit_gc_mark_reachable_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("add r8, 8");                                           // skip the leading class_id field to reach the selected property slot
     emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                        // reload the per-class descriptor pointer for the selected property slot
     emitter.instruction("movzx r9d, BYTE PTR [r9 + rcx]");                      // load the compile-time property tag for the selected object property
-    emitter.instruction("cmp r9, 11");                                          // owned property references are cell graph edges
+    crate::emit_compare_value_tag(emitter, "r9", crate::ValueTag::REFERENCE_CELL); // owned property references are cell graph edges
     emitter.instruction("je __rt_gc_mark_reachable_object_child");              // follow the object-to-cell ownership edge
-    emitter.instruction("cmp r9, 4");                                           // is this property statically typed as an indexed array?
+    crate::emit_compare_value_tag(emitter, "r9", crate::ValueTag::INDEXED_ARRAY); // is this property statically typed as an indexed array?
     emitter.instruction("je __rt_gc_mark_reachable_object_child");              // yes - recurse into the nested array property payload
-    emitter.instruction("cmp r9, 5");                                           // is this property statically typed as an associative array?
+    crate::emit_compare_value_tag(emitter, "r9", crate::ValueTag::ASSOC_ARRAY); // is this property statically typed as an associative array?
     emitter.instruction("je __rt_gc_mark_reachable_object_child");              // yes - recurse into the nested hash property payload
-    emitter.instruction("cmp r9, 6");                                           // is this property statically typed as an object?
+    crate::emit_compare_value_tag(emitter, "r9", crate::ValueTag::OBJECT);     // is this property statically typed as an object?
     emitter.instruction("je __rt_gc_mark_reachable_object_child");              // yes - recurse into the nested object property payload
-    emitter.instruction("cmp r9, 10");                                          // callable slots own descriptors with managed capture graphs
+    crate::emit_compare_value_tag(emitter, "r9", crate::ValueTag::CALLABLE);   // callable slots own descriptors with managed capture graphs
     emitter.instruction("je __rt_gc_mark_reachable_callable_tag_576");          // admit callable ownership without admitting scalar tags
-    emitter.instruction("cmp r9, 7");                                           // is this property statically typed as a mixed slot?
+    crate::emit_compare_value_tag(emitter, "r9", crate::ValueTag::MIXED);      // is this property statically typed as a mixed slot?
     emitter.instruction("jne __rt_gc_mark_reachable_object_next");              // scalar and string properties contribute no refcounted graph edges
     emitter.label("__rt_gc_mark_reachable_callable_tag_576");
     // Mixed properties own a boxed cell; its visitor inspects the runtime payload tag.

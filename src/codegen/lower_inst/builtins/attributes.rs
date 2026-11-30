@@ -445,10 +445,10 @@ fn emit_mixed_array_fill_aarch64(
         emit_box_arg(ctx, &entry.value)?;
         ctx.emitter.instruction("mov x3, x0");                                  // pass the boxed argument as the hash value payload
         ctx.emitter.instruction("mov x4, xzr");                                 // boxed Mixed hash entries do not use a high payload word
-        abi::emit_load_int_immediate(
+        elephc_memoir::emit_load_value_tag(
             ctx.emitter,
             "x5",
-            crate::codegen::runtime_value_tag(&PhpType::Mixed) as i64,
+            crate::codegen::runtime_value_tag(&PhpType::Mixed),
         );
         ctx.emitter.instruction("ldr x0, [sp]");                                // reload the attribute-arg hash for this insertion
         emit_attribute_arg_key_aarch64(ctx, index, entry);
@@ -470,10 +470,10 @@ fn emit_mixed_array_fill_x86_64(
         emit_box_arg(ctx, &entry.value)?;
         ctx.emitter.instruction("mov rcx, rax");                                // pass the boxed argument as the hash value payload
         abi::emit_load_int_immediate(ctx.emitter, "r8", 0);
-        abi::emit_load_int_immediate(
+        elephc_memoir::emit_load_value_tag(
             ctx.emitter,
             "r9",
-            crate::codegen::runtime_value_tag(&PhpType::Mixed) as i64,
+            crate::codegen::runtime_value_tag(&PhpType::Mixed),
         );
         ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 8]");                // reload the attribute-arg hash for this insertion
         emit_attribute_arg_key_x86_64(ctx, index, entry);
@@ -534,15 +534,15 @@ fn emit_attribute_arg_key_x86_64(
 /// Allocates a Mixed-valued PHP hash with room for captured attribute args.
 fn allocate_mixed_hash(ctx: &mut FunctionContext<'_>, capacity: usize) {
     let capacity = (capacity * 2).max(16);
-    let value_tag = crate::codegen::runtime_value_tag(&PhpType::Mixed) as i64;
+    let value_tag = crate::codegen::runtime_value_tag(&PhpType::Mixed);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x0", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", value_tag);
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x1", value_tag);
         }
         Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "rdi", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", value_tag);
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rsi", value_tag);
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_hash_new");
@@ -595,22 +595,22 @@ fn allocate_indexed_array(ctx: &mut FunctionContext<'_>, capacity: usize, stride
 fn emit_box_scalar_arg_aarch64(ctx: &mut FunctionContext<'_>, arg: &AttrArgValue) {
     match arg {
         AttrArgValue::Null => {
-            ctx.emitter.instruction("mov x0, #8");                              // runtime tag 8 = null payload
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                              // runtime tag 8 = null payload
             ctx.emitter.instruction("mov x1, xzr");                             // null mixed payloads carry no low word
             ctx.emitter.instruction("mov x2, xzr");                             // null mixed payloads carry no high word
         }
         AttrArgValue::Int(value) => {
-            ctx.emitter.instruction("mov x0, #0");                              // runtime tag 0 = integer payload
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                              // runtime tag 0 = integer payload
             abi::emit_load_int_immediate(ctx.emitter, "x1", *value);
             ctx.emitter.instruction("mov x2, xzr");                             // integer mixed payloads do not use the high word
         }
         AttrArgValue::Float(bits) => {
-            ctx.emitter.instruction("mov x0, #2");                              // runtime tag 2 = float payload
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::FLOAT);                              // runtime tag 2 = float payload
             abi::emit_load_int_immediate(ctx.emitter, "x1", *bits as i64);      // pass the IEEE-754 bit pattern as the mixed low word
             ctx.emitter.instruction("mov x2, xzr");                             // float mixed payloads do not use the high word
         }
         AttrArgValue::Bool(value) => {
-            ctx.emitter.instruction("mov x0, #3");                              // runtime tag 3 = boolean payload
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean payload
             ctx.emitter
                 .instruction(&format!("mov x1, #{}", *value as u64));           // pass the captured boolean as the mixed low word
             ctx.emitter.instruction("mov x2, xzr");                             // boolean mixed payloads do not use the high word
@@ -618,7 +618,7 @@ fn emit_box_scalar_arg_aarch64(ctx: &mut FunctionContext<'_>, arg: &AttrArgValue
         AttrArgValue::Str(value) => {
             let bytes = crate::string_bytes::literal_bytes(value);
             let (label, len) = ctx.data.add_string(&bytes);
-            ctx.emitter.instruction("mov x0, #1");                              // runtime tag 1 = string payload
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                              // runtime tag 1 = string payload
             abi::emit_symbol_address(ctx.emitter, "x1", &label);
             ctx.emitter.instruction(&format!("mov x2, #{}", len));              // pass the captured string length as the mixed high word
         }
@@ -630,7 +630,7 @@ fn emit_box_scalar_arg_aarch64(ctx: &mut FunctionContext<'_>, arg: &AttrArgValue
             // are materialized by the factory-dispatched getArguments()/
             // newInstance() bodies; the fallback $__args array stores a null
             // placeholder so this path never resolves a constant at asm-emit time.
-            ctx.emitter.instruction("mov x0, #8");                              // runtime tag 8 = null placeholder
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                              // runtime tag 8 = null placeholder
             ctx.emitter.instruction("mov x1, xzr");                             // null mixed payloads carry no low word
             ctx.emitter.instruction("mov x2, xzr");                             // null mixed payloads carry no high word
         }
@@ -643,22 +643,22 @@ fn emit_box_scalar_arg_aarch64(ctx: &mut FunctionContext<'_>, arg: &AttrArgValue
 fn emit_box_scalar_arg_x86_64(ctx: &mut FunctionContext<'_>, arg: &AttrArgValue) {
     match arg {
         AttrArgValue::Null => {
-            ctx.emitter.instruction("mov rax, 8");                              // runtime tag 8 = null payload
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);                              // runtime tag 8 = null payload
             ctx.emitter.instruction("xor rdi, rdi");                            // null mixed payloads carry no low word
             ctx.emitter.instruction("xor rsi, rsi");                            // null mixed payloads carry no high word
         }
         AttrArgValue::Int(value) => {
-            ctx.emitter.instruction("mov rax, 0");                              // runtime tag 0 = integer payload
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INT);                              // runtime tag 0 = integer payload
             ctx.emitter.instruction(&format!("mov rdi, {}", value));            // pass the captured integer as the mixed low word
             ctx.emitter.instruction("xor rsi, rsi");                            // integer mixed payloads do not use the high word
         }
         AttrArgValue::Float(bits) => {
-            ctx.emitter.instruction("mov rax, 2");                              // runtime tag 2 = float payload
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::FLOAT);                              // runtime tag 2 = float payload
             ctx.emitter.instruction(&format!("mov rdi, {}", *bits as i64));     // pass the IEEE-754 bit pattern as the mixed low word
             ctx.emitter.instruction("xor rsi, rsi");                            // float mixed payloads do not use the high word
         }
         AttrArgValue::Bool(value) => {
-            ctx.emitter.instruction("mov rax, 3");                              // runtime tag 3 = boolean payload
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean payload
             ctx.emitter
                 .instruction(&format!("mov rdi, {}", *value as u64));           // pass the captured boolean as the mixed low word
             ctx.emitter.instruction("xor rsi, rsi");                            // boolean mixed payloads do not use the high word
@@ -666,7 +666,7 @@ fn emit_box_scalar_arg_x86_64(ctx: &mut FunctionContext<'_>, arg: &AttrArgValue)
         AttrArgValue::Str(value) => {
             let bytes = crate::string_bytes::literal_bytes(value);
             let (label, len) = ctx.data.add_string(&bytes);
-            ctx.emitter.instruction("mov rax, 1");                              // runtime tag 1 = string payload
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING);                              // runtime tag 1 = string payload
             abi::emit_symbol_address(ctx.emitter, "rdi", &label);
             ctx.emitter.instruction(&format!("mov rsi, {}", len));              // pass the captured string length as the mixed high word
         }
@@ -678,7 +678,7 @@ fn emit_box_scalar_arg_x86_64(ctx: &mut FunctionContext<'_>, arg: &AttrArgValue)
             // are materialized by the factory-dispatched getArguments()/
             // newInstance() bodies; the fallback $__args array stores a null
             // placeholder so this path never resolves a constant at asm-emit time.
-            ctx.emitter.instruction("mov rax, 8");                              // runtime tag 8 = null placeholder
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);                              // runtime tag 8 = null placeholder
             ctx.emitter.instruction("xor rdi, rdi");                            // null mixed payloads carry no low word
             ctx.emitter.instruction("xor rsi, rsi");                            // null mixed payloads carry no high word
         }

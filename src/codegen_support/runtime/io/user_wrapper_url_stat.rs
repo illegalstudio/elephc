@@ -26,14 +26,10 @@
 //!   (x86_64), NOT the SysV argument registers. The method call uses the
 //!   regular elephc method ABI (`$this`, then a string pair, then the int flag).
 
-use elephc_memoir::buffers::stream_tables;
+use elephc_memoir::buffers::stream_tables::{self, UserWrapperMethod};
 
 use super::MIN_WRAPPER_SCHEME_LEN;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-
-/// Byte offset of the url_stat method pointer in the per-class user-wrapper
-/// vtable (slot 9 of `USER_WRAPPER_VTABLE_SLOTS`, 8 bytes per slot).
-const VTABLE_URL_STAT_OFFSET: usize = 9 * 8;
 
 /// The integer `url_stat()` keys `__rt_user_wrapper_url_stat_field` extracts, by
 /// selector. The first entry (`size`) is also the key for any selector this table
@@ -153,7 +149,12 @@ fn emit_user_wrapper_url_stat_aarch64(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
     abi::emit_symbol_address(emitter, "x10", "_user_wrapper_vtable_ptrs");
     emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // per-class user-wrapper vtable for the resolved class
-    emitter.instruction(&format!("ldr x11, [x10, #{}]", VTABLE_URL_STAT_OFFSET)); // load the url_stat method pointer (slot 9)
+    stream_tables::emit_load_user_wrapper_method(
+        emitter,
+        "x11",
+        "x10",
+        UserWrapperMethod::UrlStat,
+    );
     emitter.instruction("cbz x11, __rt_uus_false_obj");                         // class did not implement url_stat → boxed false
 
     // -- call url_stat($this, $path, $flags) → x0 = raw return --
@@ -274,7 +275,12 @@ fn emit_user_wrapper_url_stat_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "rax");
     abi::emit_symbol_address(emitter, "r10", "_user_wrapper_vtable_ptrs");      // base of the per-class user-wrapper vtable pointer table
     emitter.instruction("mov r10, QWORD PTR [r10 + r9 * 8]");                   // per-class user-wrapper vtable for the resolved class
-    emitter.instruction(&format!("mov r11, QWORD PTR [r10 + {}]", VTABLE_URL_STAT_OFFSET)); // load the url_stat method pointer (slot 9)
+    stream_tables::emit_load_user_wrapper_method(
+        emitter,
+        "r11",
+        "r10",
+        UserWrapperMethod::UrlStat,
+    );
     emitter.instruction("test r11, r11");                                       // class did not implement url_stat?
     emitter.instruction("jz __rt_uus_false_obj_x86");                           // no url_stat → boxed false
 

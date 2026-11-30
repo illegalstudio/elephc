@@ -65,7 +65,7 @@ pub(super) fn aarch64(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.instruction("cbnz x9, __rt_mbstring_input_fatal");                  // reject unavailable metadata after balancing any owned outputs
     emitter.instruction("cbz x0, __rt_mbstring_input_fatal");                   // successful metadata lookup must supply a class-name value
     emitter.instruction("bl __rt_mixed_unbox");                                 // borrow the class-name string inside its retained native cell
-    emitter.instruction("cmp x0, #1");                                          // metadata must preserve a binary string class name
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // metadata must preserve a binary string class name
     emitter.instruction("b.ne __rt_mbstring_input_fatal");                      // reject unexpected values after releasing their owner
     emitter.instruction("ldr x10, [sp, #16]");                                  // recover writable input metadata
     emitter.instruction("stp x1, x2, [x10, #16]");                              // retain class bytes through the caller-owned class-name cell
@@ -146,12 +146,12 @@ pub(super) fn x86_64(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.instruction("test rax, rax");                                       // successful metadata lookup requires a value cell
     emitter.instruction("jz __rt_mbstring_input_fatal");                        // reject a missing class-name value
     emitter.instruction("call __rt_mixed_unbox");                               // inspect the retained class-name cell's concrete value
-    emitter.instruction("cmp rax, 1");                                          // require a binary PHP string
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // require a binary PHP string
     emitter.instruction("jne __rt_mbstring_input_fatal");                       // reject malformed metadata after owner cleanup
     emitter.instruction("mov r10, QWORD PTR [rsp + 16]");                       // recover writable input metadata
     emitter.instruction("mov QWORD PTR [r10 + 16], rdi");                       // borrow the class bytes from the retained native cell
     emitter.instruction("mov QWORD PTR [r10 + 24], rdx");                       // preserve binary class-name length
-    emitter.instruction("mov QWORD PTR [rsp + 80], 1");                         // build a non-owning PHP string cell for the method name
+    elephc_memoir::emit_store_value_tag(emitter, "rsp", 80, elephc_memoir::ValueTag::STRING); // build a non-owning PHP string cell for the method name
     abi::emit_symbol_address(emitter, "r9", "_mbstring_tostring_name");
     emitter.instruction("mov QWORD PTR [rsp + 88], r9");                        // borrow immutable __toString bytes
     emitter.instruction("mov QWORD PTR [rsp + 96], 10");                        // preserve the complete method-name length

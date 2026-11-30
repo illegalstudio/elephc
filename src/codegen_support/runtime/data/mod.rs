@@ -24,8 +24,6 @@ pub(crate) use fixed::emit_runtime_data_fixed;
 pub(crate) use user::emit_runtime_data_user;
 pub(crate) use user::is_uri_opaque_handle;
 pub(crate) use user::{is_user_filter_contract_method, is_user_wrapper_contract_method};
-pub(crate) use user::USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET;
-pub(crate) use user::USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET;
 
 /// Optional native stream closer installed only by an application worker after its startup reset.
 pub(crate) use elephc_memoir::diagnostics::WEB_STREAM_CLOSE_SLOT;

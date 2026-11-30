@@ -124,7 +124,7 @@ fn invoke_body(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #10");                                 // only a native Callable box carries a descriptor address
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                                 // only a native Callable box carries a descriptor address
             emitter.instruction(&format!("b.ne {unsupported}"));                // other callable representations need interpreter normalization
             emitter.instruction(&format!("cbz x1, {unsupported}"));             // a missing descriptor cannot expose an invocation entry
             elephc_memoir::callables::layout::emit_load_descriptor_field(
@@ -140,7 +140,7 @@ fn invoke_body(emitter: &mut Emitter) {
             emitter.instruction("blr x9");                                      // contain all native throws inside the complete protected callback frame
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 10");                                 // the unboxed low word denotes a descriptor only for Callable values
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::CALLABLE);                                 // the unboxed low word denotes a descriptor only for Callable values
             emitter.instruction(&format!("jne {unsupported}"));                 // ordinary strings and arrays remain the interpreter's responsibility
             emitter.instruction("test rdi, rdi");                               // the native unboxer returns the descriptor in its low-payload register
             emitter.instruction(&format!("jz {unsupported}"));                  // reject an absent descriptor before reading its side records

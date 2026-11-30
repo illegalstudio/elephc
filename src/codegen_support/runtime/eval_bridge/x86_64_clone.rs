@@ -25,7 +25,7 @@ pub(super) fn emit_x86_64_object_clone_shallow_wrapper(emitter: &mut Emitter, na
     emitter.instruction("test rdi, rdi");                                       // null handles cannot be cloned as objects
     emitter.instruction("jz __rt_object_clone_shallow_boxed_null_x86");         // branch to the null sentinel for null handles
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
-    emitter.instruction("cmp r10, 6");                                          // tag 6 = object
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::OBJECT);                                          // tag 6 = object
     emitter.instruction("jne __rt_object_clone_shallow_boxed_null_x86");        // non-object values cannot be cloned by this bridge
     emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // load the object payload pointer
     emit_branch_if_null_container(

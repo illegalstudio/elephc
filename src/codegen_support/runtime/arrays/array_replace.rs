@@ -48,11 +48,11 @@ pub fn emit_array_replace(emitter: &mut Emitter) {
     emitter.instruction("str x3, [sp, #40]");                                   // save value low word
     emitter.instruction("str x4, [sp, #48]");                                   // save value high word
     emitter.instruction("str x5, [sp, #56]");                                   // save value runtime tag
-    emitter.instruction("cmp x5, #1");                                          // is the value a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING); // is the value a string?
     emitter.instruction("b.eq __rt_array_replace_persist");                     // strings are persisted as an independent copy
-    emitter.instruction("cmp x5, #4");                                          // is the value below the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the value below the heap-backed tag range?
     emitter.instruction("b.lt __rt_array_replace_insert");                      // scalar values need no retain
-    emitter.instruction("cmp x5, #7");                                          // is the value above the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);                                          // is the value above the heap-backed tag range?
     emitter.instruction("b.gt __rt_array_replace_insert");                      // non-heap tags need no retain
     hash_payload::emit_retain_staged_pointer(emitter, 40);
     emitter.instruction("b __rt_array_replace_insert");                         // continue to the insertion
@@ -101,11 +101,11 @@ fn emit_array_replace_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 48], rcx");                       // save value low word
     emitter.instruction("mov QWORD PTR [rbp - 56], r8");                        // save value high word
     emitter.instruction("mov QWORD PTR [rbp - 64], r9");                        // save value runtime tag
-    emitter.instruction("cmp r9, 1");                                           // is the value a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING); // is the value a string?
     emitter.instruction("je __rt_array_replace_persist");                       // strings are persisted as an independent copy
-    emitter.instruction("cmp r9, 4");                                           // is the value below the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                           // is the value below the heap-backed tag range?
     emitter.instruction("jl __rt_array_replace_insert");                        // scalar values need no retain
-    emitter.instruction("cmp r9, 7");                                           // is the value above the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // is the value above the heap-backed tag range?
     emitter.instruction("jg __rt_array_replace_insert");                        // non-heap tags need no retain
     hash_payload::emit_retain_staged_pointer(emitter, 48);
     emitter.instruction("jmp __rt_array_replace_insert");                       // continue to the insertion

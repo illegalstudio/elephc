@@ -49,23 +49,23 @@ pub(super) fn emit_unserialize_type_error_helper(emitter: &mut Emitter) {
             }
             emitter.label_shared("__rt_unser_type_error_ready");
             emitter.instruction("ldr x9, [sp]");                                // reload rejected runtime tag
-            emitter.instruction("cmp x9, #0");                                  // tag 0 = PHP int
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INT);                                  // tag 0 = PHP int
             emitter.instruction("b.eq __rt_unser_type_int");                    // spell the rejected value as int
-            emitter.instruction("cmp x9, #1");                                  // tag 1 = PHP string
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING);                                  // tag 1 = PHP string
             emitter.instruction("b.eq __rt_unser_type_string");                 // spell the rejected value as string
-            emitter.instruction("cmp x9, #2");                                  // tag 2 = PHP float
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT);                                  // tag 2 = PHP float
             emitter.instruction("b.eq __rt_unser_type_float");                  // spell the rejected value as float
-            emitter.instruction("cmp x9, #3");                                  // tag 3 = PHP bool
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::BOOL);                                  // tag 3 = PHP bool
             emitter.instruction("b.eq __rt_unser_type_bool");                   // spell the rejected value as bool
-            emitter.instruction("cmp x9, #4");                                  // tag 4 = indexed PHP array
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                  // tag 4 = indexed PHP array
             emitter.instruction("b.eq __rt_unser_type_array");                  // spell the rejected value as array
-            emitter.instruction("cmp x9, #5");                                  // tag 5 = associative PHP array
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                  // tag 5 = associative PHP array
             emitter.instruction("b.eq __rt_unser_type_array");                  // both array shapes spell as array
-            emitter.instruction("cmp x9, #6");                                  // tag 6 = PHP object
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT);                                  // tag 6 = PHP object
             emitter.instruction("b.eq __rt_unser_type_object");                 // objects resolve their concrete class name
-            emitter.instruction("cmp x9, #8");                                  // tag 8 = PHP null
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::NULL);                                  // tag 8 = PHP null
             emitter.instruction("b.eq __rt_unser_type_null");                   // spell the rejected value as null
-            emitter.instruction("cmp x9, #9");                                  // tag 9 = PHP resource
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::RESOURCE);                                  // tag 9 = PHP resource
             emitter.instruction("b.eq __rt_unser_type_resource");               // spell the rejected value as resource
             crate::codegen_support::abi::emit_symbol_address(emitter, "x3", "_unser_type_unknown");
             emitter.instruction("mov x4, #7");                                  // byte length of unknown
@@ -183,23 +183,23 @@ pub(super) fn emit_unserialize_type_error_helper(emitter: &mut Emitter) {
             }
             emitter.label_shared("__rt_unser_type_error_ready_x");
             emitter.instruction("mov r8, QWORD PTR [rbp - 8]");                 // rejected runtime tag
-            emitter.instruction("cmp r8, 0");                                   // tag 0 = PHP int
+            elephc_memoir::emit_compare_value_tag(emitter, "r8", elephc_memoir::ValueTag::INT);                                   // tag 0 = PHP int
             emitter.instruction("je __rt_unser_type_int_x");                    // spell the rejected value as int
-            emitter.instruction("cmp r8, 1");                                   // tag 1 = PHP string
+            elephc_memoir::emit_compare_value_tag(emitter, "r8", elephc_memoir::ValueTag::STRING);                                   // tag 1 = PHP string
             emitter.instruction("je __rt_unser_type_string_x");                 // spell the rejected value as string
-            emitter.instruction("cmp r8, 2");                                   // tag 2 = PHP float
+            elephc_memoir::emit_compare_value_tag(emitter, "r8", elephc_memoir::ValueTag::FLOAT);                                   // tag 2 = PHP float
             emitter.instruction("je __rt_unser_type_float_x");                  // spell the rejected value as float
-            emitter.instruction("cmp r8, 3");                                   // tag 3 = PHP bool
+            elephc_memoir::emit_compare_value_tag(emitter, "r8", elephc_memoir::ValueTag::BOOL);                                   // tag 3 = PHP bool
             emitter.instruction("je __rt_unser_type_bool_x");                   // spell the rejected value as bool
-            emitter.instruction("cmp r8, 4");                                   // tag 4 = indexed PHP array
+            elephc_memoir::emit_compare_value_tag(emitter, "r8", elephc_memoir::ValueTag::INDEXED_ARRAY);                                   // tag 4 = indexed PHP array
             emitter.instruction("je __rt_unser_type_array_x");                  // spell the rejected value as array
-            emitter.instruction("cmp r8, 5");                                   // tag 5 = associative PHP array
+            elephc_memoir::emit_compare_value_tag(emitter, "r8", elephc_memoir::ValueTag::ASSOC_ARRAY);                                   // tag 5 = associative PHP array
             emitter.instruction("je __rt_unser_type_array_x");                  // both array shapes spell as array
-            emitter.instruction("cmp r8, 6");                                   // tag 6 = PHP object
+            elephc_memoir::emit_compare_value_tag(emitter, "r8", elephc_memoir::ValueTag::OBJECT);                                   // tag 6 = PHP object
             emitter.instruction("je __rt_unser_type_object_x");                 // objects resolve their concrete class name
-            emitter.instruction("cmp r8, 8");                                   // tag 8 = PHP null
+            elephc_memoir::emit_compare_value_tag(emitter, "r8", elephc_memoir::ValueTag::NULL);                                   // tag 8 = PHP null
             emitter.instruction("je __rt_unser_type_null_x");                   // spell the rejected value as null
-            emitter.instruction("cmp r8, 9");                                   // tag 9 = PHP resource
+            elephc_memoir::emit_compare_value_tag(emitter, "r8", elephc_memoir::ValueTag::RESOURCE);                                   // tag 9 = PHP resource
             emitter.instruction("je __rt_unser_type_resource_x");               // spell the rejected value as resource
             emitter.instruction("lea rdi, [rip + _unser_type_unknown]");        // unknown runtime tag spelling
             emitter.instruction("mov rsi, 7");                                  // byte length of unknown

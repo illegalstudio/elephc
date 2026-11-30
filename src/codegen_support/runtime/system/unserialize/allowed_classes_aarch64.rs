@@ -24,11 +24,11 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("b __rt_unser_options_type_error");                     // route null through the shared TypeError path unconditionally
     emitter.label("__rt_unser_options_mixed_nonnull");
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
-    emitter.instruction("cmp x9, #4");                                          // Mixed(indexed array) is valid default options
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // Mixed(indexed array) is valid default options
     emitter.instruction("b.ne __rt_unser_options_mixed_assoc");                 // keep the conditional branch on an assembler-local target
     emitter.instruction("b __rt_unserialize_set_options_indexed");              // enter the exported indexed-options helper unconditionally
     emitter.label("__rt_unser_options_mixed_assoc");
-    emitter.instruction("cmp x9, #5");                                          // Mixed(assoc array) can represent the options map
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY); // Mixed(assoc array) can represent the options map
     emitter.instruction("b.eq __rt_unser_options_mixed_assoc_valid");           // keep the conditional branch inside the mixed-options entry atom
     emitter.instruction("b __rt_unser_options_type_error");                     // route scalar/object shapes through the shared TypeError path
     emitter.label("__rt_unser_options_mixed_assoc_valid");
@@ -48,12 +48,12 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x9");                                          // hash_get receiver
     emitter.instruction("bl __rt_hash_get");                                    // x0=found, x1=payload, x3=tag
     emitter.instruction("cbz x0, __rt_unser_options_done");                     // absent option preserves default allow-all policy
-    emitter.instruction("cmp x3, #7");                                          // heterogeneous option hashes store a boxed Mixed value
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::MIXED);                                          // heterogeneous option hashes store a boxed Mixed value
     emitter.instruction("b.ne __rt_unser_options_unboxed");                     // direct typed payload needs no unwrap
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x3", "x1");
     elephc_memoir::layout::emit_load_mixed_low(emitter, "x1", "x1");
     emitter.label("__rt_unser_options_unboxed");
-    emitter.instruction("cmp x3, #3");                                          // boolean option?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::BOOL);                                          // boolean option?
     emitter.instruction("b.ne __rt_unser_options_list");                        // arrays are allow-lists
     emitter.instruction("cbnz x1, __rt_unser_options_done");                    // true preserves allow-all policy
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_mode");
@@ -61,21 +61,21 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("str x10, [x9]");                                       // block every serialized object
     emitter.instruction("b __rt_unser_options_done");                           // restore the helper frame through the shared return path
     emitter.label("__rt_unser_options_list");
-    emitter.instruction("cmp x3, #4");                                          // indexed array allow-list?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // indexed array allow-list?
     emitter.instruction("b.eq __rt_unser_options_indexed_list_setup");          // normalize packed values in index order
-    emitter.instruction("cmp x3, #5");                                          // associative array allow-list?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // associative array allow-list?
     emitter.instruction("b.eq __rt_unser_options_assoc_list");                  // keep the conditional branch inside the options-decoder atom
     emitter.instruction("b __rt_unser_allowed_classes_policy_type_error");      // reject non-array policies through the shared TypeError path
     emitter.label("__rt_unser_options_assoc_list");
     emitter.instruction("str x1, [sp]");                                        // preserve associative source hash across allocation
     emitter.instruction("mov x0, x1");                                          // hash_count receiver
     emitter.instruction("bl __rt_hash_count");                                  // capacity equals the number of values to normalize
-    emitter.instruction("mov x9, #5");                                          // source kind 5 = associative hash
+    elephc_memoir::emit_load_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // source kind 5 = associative hash
     emitter.instruction("b __rt_unser_options_list_allocate");                  // share normalized string-array allocation
     emitter.label("__rt_unser_options_indexed_list_setup");
     emitter.instruction("str x1, [sp]");                                        // preserve indexed source array across allocation
     packed_slots::emit_load_length(emitter, "x0", "x1");
-    emitter.instruction("mov x9, #4");                                          // source kind 4 = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // source kind 4 = indexed array
     emitter.label("__rt_unser_options_list_allocate");
     emitter.instruction("str x9, [sp, #24]");                                   // remember source shape for the iterator dispatch
     emitter.instruction("mov x1, #16");                                         // normalized entries are direct string pointer/length pairs
@@ -90,7 +90,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_list");
     emitter.instruction("str x0, [x9]");                                        // publish the fresh normalized array owner
     emitter.instruction("ldr x9, [sp, #24]");                                   // select packed or associative value traversal
-    emitter.instruction("cmp x9, #5");                                          // associative source?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY); // associative source?
     emitter.instruction("b.eq __rt_unser_options_hash_list_loop");              // hash keys are ignored; values supply class names
 
     emitter.label("__rt_unser_options_indexed_list_loop");
@@ -103,11 +103,11 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("str x11, [sp, #16]");                                  // preserve next index across conversion helpers
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x11", "x9");
     elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x11", "x11");
-    emitter.instruction("cmp x11, #1");                                         // direct string payload?
+    elephc_memoir::emit_compare_value_tag(emitter, "x11", elephc_memoir::ValueTag::STRING); // direct string payload?
     emitter.instruction("b.eq __rt_unser_options_indexed_string");              // direct strings append without conversion
-    emitter.instruction("cmp x11, #6");                                         // direct object pointer payload?
+    elephc_memoir::emit_compare_value_tag(emitter, "x11", elephc_memoir::ValueTag::OBJECT); // direct object pointer payload?
     emitter.instruction("b.eq __rt_unser_options_indexed_object");              // objects convert through __toString
-    emitter.instruction("cmp x11, #7");                                         // heterogeneous packed values use boxed Mixed cells
+    elephc_memoir::emit_compare_value_tag(emitter, "x11", elephc_memoir::ValueTag::MIXED);                                         // heterogeneous packed values use boxed Mixed cells
     emitter.instruction("b.eq __rt_unser_options_indexed_mixed");               // keep the conditional branch inside the options-decoder atom
     emitter.instruction("b __rt_unser_allowed_classes_entry_metadata_error");   // reject other homogeneous types through the shared error path
     emitter.label("__rt_unser_options_indexed_mixed");
@@ -118,9 +118,9 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.label("__rt_unser_options_indexed_cell_ready");
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x13", "x12");
     elephc_memoir::layout::emit_load_mixed_pair(emitter, "x1", "x2", "x12");
-    emitter.instruction("cmp x13, #1");                                         // boxed string entry?
+    elephc_memoir::emit_compare_value_tag(emitter, "x13", elephc_memoir::ValueTag::STRING); // boxed string entry?
     emitter.instruction("b.eq __rt_unser_options_append_borrowed");             // append the boxed string's borrowed bytes
-    emitter.instruction("cmp x13, #6");                                         // boxed object entry?
+    elephc_memoir::emit_compare_value_tag(emitter, "x13", elephc_memoir::ValueTag::OBJECT); // boxed object entry?
     emitter.instruction("b.eq __rt_unser_options_boxed_object");                // unwrap the object for __toString conversion
     emitter.instruction("mov x3, x13");                                         // forward invalid boxed runtime tag
     emitter.instruction("b __rt_unser_allowed_classes_entry_type_error");       // other boxed types are invalid class names
@@ -148,7 +148,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("cmp x0, #-1");                                         // exhausted every associative value?
     emitter.instruction("b.eq __rt_unser_options_done");                        // normalized policy is ready
     emitter.instruction("str x0, [sp, #16]");                                   // preserve next iterator cursor
-    emitter.instruction("cmp x5, #7");                                          // boxed Mixed hash value?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);                                          // boxed Mixed hash value?
     emitter.instruction("b.ne __rt_unser_options_hash_unboxed");                // direct typed values skip the unwrap
     emitter.instruction("cbnz x3, __rt_unser_options_hash_cell_ready");         // keep the conditional branch inside the options-decoder atom
     emitter.instruction("b __rt_unser_allowed_classes_entry_null_error");       // reject a null boxed hash cell through the shared error path
@@ -157,9 +157,9 @@ pub(super) fn emit(emitter: &mut Emitter) {
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x5", "x12");
     elephc_memoir::layout::emit_load_mixed_pair(emitter, "x3", "x4", "x12");
     emitter.label("__rt_unser_options_hash_unboxed");
-    emitter.instruction("cmp x5, #1");                                          // string hash value?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING); // string hash value?
     emitter.instruction("b.eq __rt_unser_options_hash_string");                 // strings append without conversion
-    emitter.instruction("cmp x5, #6");                                          // object hash value?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::OBJECT); // object hash value?
     emitter.instruction("b.eq __rt_unser_options_hash_object");                 // objects convert through __toString
     emitter.instruction("mov x1, x3");                                          // forward invalid value payload for dynamic type naming
     emitter.instruction("mov x3, x5");                                          // forward invalid value runtime tag
@@ -188,7 +188,11 @@ pub(super) fn emit(emitter: &mut Emitter) {
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_list");
     emitter.instruction("str x0, [x9]");                                        // keep cleanup owner current after a possible growth
     emitter.instruction("ldr x9, [sp, #56]");                                   // recover original method-return heap kind
-    emitter.instruction("cmp x9, #7");                                          // did push_str take over a concat temporary in place?
+    elephc_memoir::heap_kind::emit_compare_kind(
+        emitter,
+        "x9",
+        elephc_memoir::layout::CONCAT_TEMP_KIND,
+    );                                                                          // did push_str take over a concat temporary in place?
     emitter.instruction("b.eq __rt_unser_options_list_continue");               // transferred storage is now owned by the normalized array
     emitter.instruction("ldr x0, [sp, #40]");                                   // recover transient __toString return owner
     emitter.instruction("bl __rt_heap_free_safe");                              // release it after array_push_str copied the bytes
@@ -272,7 +276,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x0", "x0");
     emitter.instruction("b __rt_unser_options_type_dispatch");                  // compose the options TypeError message
     emitter.label("__rt_unser_options_type_null_error");
-    emitter.instruction("mov x0, #8");                                          // runtime null tag
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime null tag
     emitter.instruction("mov x1, #0");                                          // null has no payload
     emitter.label("__rt_unser_options_type_dispatch");
     crate::codegen_support::abi::emit_symbol_address(emitter, "x2", "_unser_options_type_prefix");
@@ -284,7 +288,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("b __rt_unser_throw_type_error");                       // helper closes context and throws exactly once
 
     emitter.label_shared("__rt_unser_allowed_classes_entry_null_error");
-    emitter.instruction("mov x3, #8");                                          // invalid list entry is null
+    elephc_memoir::emit_load_value_tag(emitter, "x3", elephc_memoir::ValueTag::NULL); // invalid list entry is null
     emitter.instruction("mov x1, #0");                                          // null has no payload
     emitter.instruction("b __rt_unser_allowed_classes_entry_type_error");       // share the entry TypeError cleanup path
     emitter.label_shared("__rt_unser_allowed_classes_entry_metadata_error");

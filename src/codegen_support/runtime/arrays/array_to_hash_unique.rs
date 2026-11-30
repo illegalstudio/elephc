@@ -41,8 +41,7 @@ pub fn emit_array_to_hash_unique(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x0"); // load the indexed array length
     emitter.instruction("str x9, [sp, #24]");                                   // save the length
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x10", "x0");
-    emitter.instruction("lsr x10, x10, #8");                                    // shift the packed value_type into the low bits
-    emitter.instruction("and x10, x10, #0x7f");                                 // isolate the indexed-array value_type (also the Mixed tag)
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x10", "x10");
     emitter.instruction("str x10, [sp, #32]");                                  // save the value_type / runtime tag
     elephc_memoir::values::array_header::emit_load_element_stride(emitter, "x0", "x11");
     emitter.instruction("str x11, [sp, #40]");                                  // save the element stride
@@ -81,7 +80,7 @@ pub fn emit_array_to_hash_unique(emitter: &mut Emitter) {
     // `array_unique(["a", "a"])` would keep both when the two live at different addresses. PHP
     // compares elements by their string rendering, which for a string array is byte equality.
     emitter.instruction("ldr x9, [sp, #32]");                                   // reload the value_type
-    emitter.instruction("cmp x9, #1");                                          // is the element a string?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x9", elephc_memoir::ValueTag::STRING); // is the element a string?
     emitter.instruction("b.eq __rt_array_to_hash_uniq_scan_string");            // strings compare by value
     emitter.instruction("ldr x8, [x13]");                                       // load the earlier element low word
     emitter.instruction("cmp x8, x6");                                          // is the earlier element equal to the candidate?
@@ -109,12 +108,12 @@ pub fn emit_array_to_hash_unique(emitter: &mut Emitter) {
 
     emitter.label("__rt_array_to_hash_uniq_first");
     emitter.instruction("ldr x9, [sp, #32]");                                   // reload the value_type
-    emitter.instruction("cmp x9, #1");                                          // is the element a string?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x9", elephc_memoir::ValueTag::STRING); // is the element a string?
     emitter.instruction("b.eq __rt_array_to_hash_uniq_string");                 // strings need persistence
     emitter.instruction("str xzr, [sp, #56]");                                  // non-string elements have no high word
-    emitter.instruction("cmp x9, #4");                                          // is the element below the heap-backed tag range?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the element below the heap-backed tag range?
     emitter.instruction("b.lt __rt_array_to_hash_uniq_set");                    // scalar elements need no retain
-    emitter.instruction("cmp x9, #7");                                          // is the element above the heap-backed tag range?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x9", elephc_memoir::ValueTag::MIXED);                                          // is the element above the heap-backed tag range?
     emitter.instruction("b.gt __rt_array_to_hash_uniq_set");                    // non-heap tags need no retain
     emitter.instruction("ldr x0, [sp, #48]");                                   // load the heap-backed element pointer
     emitter.instruction("bl __rt_incref");                                      // retain the heap-backed element for the result hash
@@ -200,7 +199,7 @@ fn emit_array_to_hash_unique_linux_x86_64(emitter: &mut Emitter) {
     // See the ARM64 path: a string slot's low word is a POINTER, so word equality would keep two
     // equal strings that live at different addresses.
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // reload the value_type
-    emitter.instruction("cmp rdx, 1");                                          // is the element a string?
+    elephc_memoir::emit_compare_array_value_type(emitter, "rdx", elephc_memoir::ValueTag::STRING); // is the element a string?
     emitter.instruction("je __rt_array_to_hash_uniq_scan_string");              // strings compare by value
     emitter.instruction("mov rdx, QWORD PTR [r11]");                            // load the earlier element low word
     emitter.instruction("cmp rdx, rcx");                                        // is the earlier element equal to the candidate?
@@ -228,12 +227,12 @@ fn emit_array_to_hash_unique_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_array_to_hash_uniq_first");
     emitter.instruction("mov r9, QWORD PTR [rbp - 24]");                        // reload the value_type
-    emitter.instruction("cmp r9, 1");                                           // is the element a string?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r9", elephc_memoir::ValueTag::STRING); // is the element a string?
     emitter.instruction("je __rt_array_to_hash_uniq_string");                   // strings need persistence
     emitter.instruction("mov QWORD PTR [rbp - 64], 0");                         // non-string elements have no high word
-    emitter.instruction("cmp r9, 4");                                           // is the element below the heap-backed tag range?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                           // is the element below the heap-backed tag range?
     emitter.instruction("jl __rt_array_to_hash_uniq_set");                      // scalar elements need no retain
-    emitter.instruction("cmp r9, 7");                                           // is the element above the heap-backed tag range?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // is the element above the heap-backed tag range?
     emitter.instruction("jg __rt_array_to_hash_uniq_set");                      // non-heap tags need no retain
     emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // load the heap-backed element pointer into the incref input register
     emitter.instruction("call __rt_incref");                                    // retain the heap-backed element for the result hash

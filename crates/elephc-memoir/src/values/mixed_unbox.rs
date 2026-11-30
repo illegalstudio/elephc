@@ -40,7 +40,7 @@ pub fn emit_mixed_unbox(emitter: &mut impl Emitter) {
     emitter.label("__rt_mixed_unbox_loop");
     emitter.instruction("mov x10, x0");                                         // preserve the current mixed cell pointer while inspecting its tag
     emitter.instruction("ldr x9, [x0]");                                        // x9 = boxed payload tag
-    emitter.instruction("cmp x9, #7");                                          // does this mixed box wrap another mixed value?
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::MIXED);     // does this mixed box wrap another mixed value?
     emitter.instruction("b.ne __rt_mixed_unbox_done");                          // stop once the payload tag is concrete
     emitter.instruction("ldr x0, [x0, #8]");                                    // follow the nested mixed pointer stored in value_lo
     emitter.instruction("cbz x0, __rt_mixed_unbox_null");                       // null nested boxes unwrap to the null runtime tag
@@ -50,16 +50,16 @@ pub fn emit_mixed_unbox(emitter: &mut impl Emitter) {
     emitter.instruction("mov x0, x9");                                          // return the concrete runtime tag in x0
     emitter.instruction("ldr x1, [x10, #8]");                                   // return the concrete payload low word in x1
     emitter.instruction("ldr x2, [x10, #16]");                                  // return the concrete payload high word in x2
-    emitter.instruction("cmp x0, #4");                                          // only container-shaped tags can encode null in their payload pointer
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::INDEXED_ARRAY); // only container-shaped tags can encode null in their payload pointer
     emitter.instruction("b.lt __rt_mixed_unbox_return");                        // scalar payloads preserve sentinel-colliding integer bit patterns
-    emitter.instruction("cmp x0, #6");                                          // indexed arrays, hashes, and objects occupy tags 4 through 6
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::OBJECT);     // indexed arrays through objects are container-shaped
     emitter.instruction("b.gt __rt_mixed_unbox_return");                        // other heap tags are not null-container encodings
     emit_branch_if_null_container(emitter, "x1", "x9", "__rt_mixed_unbox_null");
     emitter.label("__rt_mixed_unbox_return");
     emitter.instruction("ret");                                                 // return the unboxed payload triple
 
     emitter.label("__rt_mixed_unbox_null");
-    emitter.instruction("mov x0, #8");                                          // runtime tag 8 = null
+    crate::emit_load_value_tag(emitter, "x0", crate::ValueTag::NULL);          // return the canonical null tag
     emitter.instruction("mov x1, #0");                                          // null has no low payload word
     emitter.instruction("mov x2, #0");                                          // null has no high payload word
     emitter.instruction("ret");                                                 // return the normalized null payload triple
@@ -77,7 +77,7 @@ fn emit_mixed_unbox_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.label("__rt_mixed_unbox_loop");
     emitter.instruction("mov r10, rax");                                        // preserve the current mixed cell pointer while inspecting its tag
     emitter.instruction("mov r11, QWORD PTR [rax]");                            // r11 = boxed payload tag
-    emitter.instruction("cmp r11, 7");                                          // does this mixed box wrap another mixed value?
+    crate::emit_compare_value_tag(emitter, "r11", crate::ValueTag::MIXED);    // does this mixed box wrap another mixed value?
     emitter.instruction("jne __rt_mixed_unbox_done");                           // stop once the payload tag is concrete
     emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // follow the nested mixed pointer stored in value_lo
     emitter.instruction("test rax, rax");                                       // null nested boxes unwrap to the null runtime tag
@@ -88,16 +88,16 @@ fn emit_mixed_unbox_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov rax, r11");                                        // return the concrete runtime tag in rax
     emitter.instruction("mov rdi, QWORD PTR [r10 + 8]");                        // return the concrete payload low word in rdi
     emitter.instruction("mov rdx, QWORD PTR [r10 + 16]");                       // return the concrete payload high word in rdx
-    emitter.instruction("cmp rax, 4");                                          // only container-shaped tags can encode null in their payload pointer
+    crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::INDEXED_ARRAY); // only container-shaped tags can encode null in their payload pointer
     emitter.instruction("jl __rt_mixed_unbox_return");                          // scalar payloads preserve sentinel-colliding integer bit patterns
-    emitter.instruction("cmp rax, 6");                                          // indexed arrays, hashes, and objects occupy tags 4 through 6
+    crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::OBJECT);    // indexed arrays through objects are container-shaped
     emitter.instruction("jg __rt_mixed_unbox_return");                          // other heap tags are not null-container encodings
     emit_branch_if_null_container(emitter, "rdi", "r11", "__rt_mixed_unbox_null");
     emitter.label("__rt_mixed_unbox_return");
     emitter.instruction("ret");                                                 // return the unboxed payload triple
 
     emitter.label("__rt_mixed_unbox_null");
-    emitter.instruction("mov rax, 8");                                          // runtime tag 8 = null
+    crate::emit_load_value_tag(emitter, "rax", crate::ValueTag::NULL);         // return the canonical null tag
     emitter.instruction("xor rdi, rdi");                                        // null has no low payload word
     emitter.instruction("xor rdx, rdx");                                        // null has no high payload word
     emitter.instruction("ret");                                                 // return the normalized null payload triple

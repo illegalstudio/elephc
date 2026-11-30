@@ -53,11 +53,11 @@ fn emit_aarch64<E: AssemblyEmitter + TargetAbi>(
     emitter.label_global("__rt_unser_finish_stored_prop");
     emitter.instruction("cbz x0, __rt_unser_finish_stored_prop_done");          // a missing box needs no cleanup
     emitter.instruction("ldr x9, [x0]");                                        // boxed value tag
-    emitter.instruction("cmp x9, #1");                                          // is the stored payload an owned string?
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::STRING);    // is the stored payload an owned string?
     emitter.instruction("b.eq __rt_unser_finish_stored_prop_string");           // the slot now owns the persisted string
-    emitter.instruction("cmp x9, #4");                                          // is the value below the refcounted container range?
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::INDEXED_ARRAY); // is the value below the refcounted container range?
     emitter.instruction("b.lo __rt_unser_finish_stored_prop_scalar");           // scalars copy inline and own no heap payload
-    emitter.instruction("cmp x9, #6");                                          // does the value stay inside the container range?
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::OBJECT);    // does the value stay inside the container range?
     emitter.instruction("b.hi __rt_unser_finish_stored_prop_scalar");           // other wire values transfer no container owner
     emitter.instruction("ldr x9, [x0, #8]");                                    // container payload stored in the property slot
     emitter.instruction("stp x0, x30, [sp, #-16]!");                            // preserve the parsed box across the payload retain
@@ -85,11 +85,11 @@ fn emit_x86_64<E: AssemblyEmitter + TargetAbi>(
     emitter.instruction("test rax, rax");                                       // a missing box needs no cleanup
     emitter.instruction("jz __rt_unser_finish_stored_prop_done_x");             // nothing to release
     emitter.instruction("mov r10, QWORD PTR [rax]");                            // boxed value tag
-    emitter.instruction("cmp r10, 1");                                          // is the stored payload an owned string?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::STRING);   // is the stored payload an owned string?
     emitter.instruction("je __rt_unser_finish_stored_prop_string_x");           // the slot now owns the persisted string
-    emitter.instruction("cmp r10, 4");                                          // is the value below the refcounted container range?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::INDEXED_ARRAY); // is the value below the refcounted container range?
     emitter.instruction("jb __rt_unser_finish_stored_prop_scalar_x");           // scalars copy inline and own no heap payload
-    emitter.instruction("cmp r10, 6");                                          // does the value stay inside the container range?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::OBJECT);   // does the value stay inside the container range?
     emitter.instruction("ja __rt_unser_finish_stored_prop_scalar_x");           // other wire values transfer no container owner
     emitter.instruction("mov rdi, QWORD PTR [rax + 8]");                        // container payload stored in the property slot
     emitter.instruction("push rax");                                            // preserve the parsed box across the payload retain
@@ -122,17 +122,17 @@ fn emit_release_previous_aarch64<E: AssemblyEmitter + TargetAbi>(
     emitter.instruction("ldr x9, [x0]");                                        // previous payload low word
     emitter.instruction("cmp x9, x10");                                         // native reference cells put their uninitialized marker in the low word
     emitter.instruction("b.eq __rt_unser_release_prev_prop_done");              // a fresh reference cell has no previous owner
-    emitter.instruction("cmp x1, #1");                                          // is the previous value an owned string?
+    crate::emit_compare_value_tag(emitter, "x1", crate::ValueTag::STRING);    // is the previous value an owned string?
     emitter.instruction("b.eq __rt_unser_release_prev_prop_any");               // strings release through the uniform dispatcher
-    emitter.instruction("cmp x1, #4");                                          // is the previous value below the container range?
+    crate::emit_compare_value_tag(emitter, "x1", crate::ValueTag::INDEXED_ARRAY); // is the previous value below the container range?
     emitter.instruction("b.lo __rt_unser_release_prev_prop_done");              // scalar slots own no heap payload
-    emitter.instruction("cmp x1, #6");                                          // does the previous value stay inside the container range?
+    crate::emit_compare_value_tag(emitter, "x1", crate::ValueTag::OBJECT);    // does the previous value stay inside the container range?
     emitter.instruction("b.ls __rt_unser_release_prev_prop_any");               // arrays, hashes, and objects release uniformly
-    emitter.instruction("cmp x1, #7");                                          // is the previous value a boxed Mixed cell?
+    crate::emit_compare_value_tag(emitter, "x1", crate::ValueTag::MIXED);     // is the previous value a boxed Mixed cell?
     emitter.instruction("b.eq __rt_unser_release_prev_prop_mixed");             // Mixed cells stay alive for their reference slot
-    emitter.instruction("cmp x1, #10");                                         // is the previous value a callable descriptor?
+    crate::emit_compare_value_tag(emitter, "x1", crate::ValueTag::CALLABLE);  // is the previous value a callable descriptor?
     emitter.instruction("b.eq __rt_unser_release_prev_prop_callable");          // callable descriptors own capture state
-    emitter.instruction("cmp x1, #11");                                         // is the previous value an owned reference cell?
+    crate::emit_compare_value_tag(emitter, "x1", crate::ValueTag::REFERENCE_CELL); // is the previous value an owned reference cell?
     emitter.instruction("b.eq __rt_unser_release_prev_prop_any");               // reference cells release through uniform dispatch
     emitter.instruction("b __rt_unser_release_prev_prop_done");                 // other tags hold no release obligation here
     emitter.label("__rt_unser_release_prev_prop_any");
@@ -165,17 +165,17 @@ fn emit_release_previous_x86_64<E: AssemblyEmitter + TargetAbi>(
     emitter.instruction("mov r10, QWORD PTR [rdi]");                            // previous payload low word
     emitter.instruction("cmp r10, r11");                                        // native reference cells put their uninitialized marker in the low word
     emitter.instruction("je __rt_unser_release_prev_prop_done_x");              // a fresh reference cell has no previous owner
-    emitter.instruction("cmp rsi, 1");                                          // is the previous value an owned string?
+    crate::emit_compare_value_tag(emitter, "rsi", crate::ValueTag::STRING);   // is the previous value an owned string?
     emitter.instruction("je __rt_unser_release_prev_prop_any_x");               // strings release through the uniform dispatcher
-    emitter.instruction("cmp rsi, 4");                                          // is the previous value below the container range?
+    crate::emit_compare_value_tag(emitter, "rsi", crate::ValueTag::INDEXED_ARRAY); // is the previous value below the container range?
     emitter.instruction("jb __rt_unser_release_prev_prop_done_x");              // scalar slots own no heap payload
-    emitter.instruction("cmp rsi, 6");                                          // does the previous value stay inside the container range?
+    crate::emit_compare_value_tag(emitter, "rsi", crate::ValueTag::OBJECT);   // does the previous value stay inside the container range?
     emitter.instruction("jbe __rt_unser_release_prev_prop_any_x");              // arrays, hashes, and objects release uniformly
-    emitter.instruction("cmp rsi, 7");                                          // is the previous value a boxed Mixed cell?
+    crate::emit_compare_value_tag(emitter, "rsi", crate::ValueTag::MIXED);    // is the previous value a boxed Mixed cell?
     emitter.instruction("je __rt_unser_release_prev_prop_mixed_x");             // Mixed cells stay alive for their reference slot
-    emitter.instruction("cmp rsi, 10");                                         // is the previous value a callable descriptor?
+    crate::emit_compare_value_tag(emitter, "rsi", crate::ValueTag::CALLABLE); // is the previous value a callable descriptor?
     emitter.instruction("je __rt_unser_release_prev_prop_callable_x");          // callable descriptors own capture state
-    emitter.instruction("cmp rsi, 11");                                         // is the previous value an owned reference cell?
+    crate::emit_compare_value_tag(emitter, "rsi", crate::ValueTag::REFERENCE_CELL); // is the previous value an owned reference cell?
     emitter.instruction("je __rt_unser_release_prev_prop_any_x");               // reference cells release through uniform dispatch
     emitter.instruction("jmp __rt_unser_release_prev_prop_done_x");             // other tags hold no release obligation here
     emitter.label("__rt_unser_release_prev_prop_any_x");
@@ -257,17 +257,17 @@ fn emit_replacement_aarch64(
     site.arm_instruction(emitter, "str x10, [x9, #16]", "publish the replacement high payload word");
 
     abi::load_at_offset(emitter, "x10", 48);
-    site.arm_instruction(emitter, "cmp x10, #4", "is the replacement an indexed array or hash?");
+    site.arm_instruction(emitter, &format!("cmp x10, #{}", crate::ValueTag::INDEXED_ARRAY), "is the replacement an indexed array or hash?");
     site.arm_instruction(emitter, &format!("b.lo {prefix}_scalar"), "scalars have no reference slot to preserve");
-    site.arm_instruction(emitter, "cmp x10, #5", "does the replacement use container storage?");
+    site.arm_instruction(emitter, &format!("cmp x10, #{}", crate::ValueTag::ASSOC_ARRAY), "does the replacement use container storage?");
     site.arm_instruction(emitter, &format!("b.ls {prefix}_container"), "arrays and hashes own retained payload storage");
-    site.arm_instruction(emitter, "cmp x10, #6", "is the replacement an object?");
+    site.arm_instruction(emitter, &format!("cmp x10, #{}", crate::ValueTag::OBJECT), "is the replacement an object?");
     site.arm_instruction(emitter, &format!("b.eq {prefix}_object"), "objects need a retained nested wrapper");
     site.arm_instruction(emitter, &format!("b {prefix}_scalar"), "other wire values cannot be published references");
 
     emitter.label(&format!("{prefix}_container"));
     abi::load_at_offset(emitter, "x9", 32);
-    site.arm_instruction(emitter, "mov x10, #7", "nested Mixed wrapper tag");
+    site.arm_instruction(emitter, &format!("mov x10, #{}", crate::ValueTag::MIXED), "nested Mixed wrapper tag");
     site.arm_instruction(emitter, "str x10, [x9]", "repurpose the parsed box as a wrapper");
     abi::load_at_offset(emitter, "x10", 40);
     site.arm_instruction(emitter, "str x10, [x9, #8]", "point the wrapper at the reused box");
@@ -280,7 +280,7 @@ fn emit_replacement_aarch64(
 
     emitter.label(&format!("{prefix}_object"));
     abi::load_at_offset(emitter, "x9", 32);
-    site.arm_instruction(emitter, "mov x10, #7", "nested Mixed wrapper tag");
+    site.arm_instruction(emitter, &format!("mov x10, #{}", crate::ValueTag::MIXED), "nested Mixed wrapper tag");
     site.arm_instruction(emitter, "str x10, [x9]", "repurpose the parsed box as a wrapper");
     abi::load_at_offset(emitter, "x10", 40);
     site.arm_instruction(emitter, "str x10, [x9, #8]", "point the wrapper at the reused box");
@@ -293,7 +293,7 @@ fn emit_replacement_aarch64(
 
     emitter.label(&format!("{prefix}_scalar"));
     abi::load_at_offset(emitter, "x9", 32);
-    site.arm_instruction(emitter, "mov x10, #8", "canonical null tag");
+    site.arm_instruction(emitter, &format!("mov x10, #{}", crate::ValueTag::NULL), "canonical null tag");
     site.arm_instruction(emitter, "str x10, [x9]", "clear the discarded box payload");
     site.arm_instruction(emitter, "str xzr, [x9, #8]", "null has no low payload word");
     site.arm_instruction(emitter, "str xzr, [x9, #16]", "null has no high payload word");
@@ -386,17 +386,17 @@ fn emit_replacement_x86_64(
     emitter.instruction("mov QWORD PTR [r9 + 16], r10");                        // publish the replacement high payload word
 
     abi::load_at_offset(emitter, "r10", 48);
-    emitter.instruction("cmp r10, 4");                                          // is the replacement an array or hash?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::INDEXED_ARRAY); // is the replacement an array or hash?
     emitter.instruction(&format!("jl {prefix}_scalar_x"));                      // scalars discard their parsed box
-    emitter.instruction("cmp r10, 5");                                          // does the replacement use container storage?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::ASSOC_ARRAY); // does the replacement use container storage?
     emitter.instruction(&format!("jle {prefix}_container_x"));                  // arrays and hashes keep a wrapper slot
-    emitter.instruction("cmp r10, 6");                                          // is the replacement an object?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::OBJECT);   // is the replacement an object?
     emitter.instruction(&format!("je {prefix}_object_x"));                      // objects keep a retained wrapper slot
     emitter.instruction(&format!("jmp {prefix}_scalar_x"));                     // other wire values discard their box
 
     emitter.label(&format!("{prefix}_container_x"));
     abi::load_at_offset(emitter, "r9", 32);
-    emitter.instruction("mov QWORD PTR [r9], 7");                               // repurpose the parsed box as a wrapper
+    crate::emit_store_value_tag(emitter, "r9", 0, crate::ValueTag::MIXED);     // repurpose the parsed box as a wrapper
     abi::load_at_offset(emitter, "r10", 40);
     emitter.instruction("mov QWORD PTR [r9 + 8], r10");                         // point the wrapper at the reused box
     emitter.instruction("mov QWORD PTR [r9 + 16], 0");                          // nested wrappers carry no high payload word
@@ -408,7 +408,7 @@ fn emit_replacement_x86_64(
 
     emitter.label(&format!("{prefix}_object_x"));
     abi::load_at_offset(emitter, "r9", 32);
-    emitter.instruction("mov QWORD PTR [r9], 7");                               // repurpose the parsed box as a wrapper
+    crate::emit_store_value_tag(emitter, "r9", 0, crate::ValueTag::MIXED);     // repurpose the parsed box as a wrapper
     abi::load_at_offset(emitter, "r10", 40);
     emitter.instruction("mov QWORD PTR [r9 + 8], r10");                         // point the wrapper at the reused box
     emitter.instruction("mov QWORD PTR [r9 + 16], 0");                          // nested wrappers carry no high payload word
@@ -420,7 +420,7 @@ fn emit_replacement_x86_64(
 
     emitter.label(&format!("{prefix}_scalar_x"));
     abi::load_at_offset(emitter, "r9", 32);
-    emitter.instruction("mov QWORD PTR [r9], 8");                               // canonical null tag
+    crate::emit_store_value_tag(emitter, "r9", 0, crate::ValueTag::NULL);      // canonical null tag
     emitter.instruction("mov QWORD PTR [r9 + 8], 0");                           // null has no low payload word
     emitter.instruction("mov QWORD PTR [r9 + 16], 0");                          // null has no high payload word
     abi::load_at_offset(emitter, "rax", 32);
@@ -492,11 +492,11 @@ fn emit_release_payload_aarch64(emitter: &mut (impl AssemblyEmitter + TargetAbi)
     emitter.blank();
     emitter.comment("--- runtime: unserialize replaced-payload release ---");
     emitter.label_global("__rt_unser_release_payload");
-    emitter.instruction("cmp x0, #1");                                          // is the replaced payload an owned string?
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::STRING);    // is the replaced payload an owned string?
     emitter.instruction("b.eq __rt_unser_release_payload_string");              // strings release through the safe heap helper
-    emitter.instruction("cmp x0, #4");                                          // is the replaced payload below the container tag range?
+    crate::emit_compare_value_tag(emitter, "x0", crate::REFCOUNTED_VALUE_TAGS.first()); // is the replaced payload below the refcounted tag range?
     emitter.instruction("b.lo __rt_unser_release_payload_done");                // scalars, bools, floats, and null own no payload
-    emitter.instruction("cmp x0, #7");                                          // does the replaced tag stay inside the refcounted range?
+    crate::emit_compare_value_tag(emitter, "x0", crate::REFCOUNTED_VALUE_TAGS.last()); // does the replaced tag stay inside the refcounted range?
     emitter.instruction("b.hi __rt_unser_release_payload_done");                // other tags do not come from the wire decoder
     emitter.instruction("mov x0, x1");                                          // pass the replaced container payload to the uniform release dispatcher
     abi::emit_jump(emitter, "__rt_decref_any");
@@ -514,11 +514,11 @@ fn emit_release_payload_x86_64(emitter: &mut (impl AssemblyEmitter + TargetAbi))
     emitter.blank();
     emitter.comment("--- runtime: unserialize replaced-payload release ---");
     emitter.label_global("__rt_unser_release_payload");
-    emitter.instruction("cmp rdi, 1");                                          // is the replaced payload an owned string?
+    crate::emit_compare_value_tag(emitter, "rdi", crate::ValueTag::STRING);   // is the replaced payload an owned string?
     emitter.instruction("je __rt_unser_release_payload_string_x");              // strings release through the safe heap helper
-    emitter.instruction("cmp rdi, 4");                                          // is the replaced payload below the container tag range?
+    crate::emit_compare_value_tag(emitter, "rdi", crate::REFCOUNTED_VALUE_TAGS.first()); // is the replaced payload below the refcounted tag range?
     emitter.instruction("jb __rt_unser_release_payload_done_x");                // scalars, bools, floats, and null own no payload
-    emitter.instruction("cmp rdi, 7");                                          // does the replaced tag stay inside the refcounted range?
+    crate::emit_compare_value_tag(emitter, "rdi", crate::REFCOUNTED_VALUE_TAGS.last()); // does the replaced tag stay inside the refcounted range?
     emitter.instruction("ja __rt_unser_release_payload_done_x");                // other tags do not come from the wire decoder
     emitter.instruction("mov rax, rsi");                                        // pass the replaced container payload to the uniform release dispatcher
     abi::emit_jump(emitter, "__rt_decref_any");

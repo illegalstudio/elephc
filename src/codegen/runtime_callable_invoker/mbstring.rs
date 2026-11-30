@@ -46,18 +46,18 @@ pub(super) fn warn_indexed_nonreference_roots(
     super::emit_branch_if_invoker_ref_cell_tag(tag, &accepted_label, emitter);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {tag}, #11"));                    // a PHP reference owns a writable caller cell
+            elephc_memoir::emit_compare_value_tag(emitter, tag, elephc_memoir::ValueTag::REFERENCE_CELL); // a PHP reference owns a writable caller cell
             emitter.instruction(&format!("b.eq {accepted_label}"));             // retain that existing reference
-            emitter.instruction(&format!("cmp {tag}, #7"));                     // a persistent wrapper can hold an indexed reference
+            elephc_memoir::emit_compare_value_tag(emitter, tag, elephc_memoir::ValueTag::MIXED); // a persistent wrapper can hold an indexed reference
             emitter.instruction(&format!("b.ne {warn_label}"));                 // ordinary values require PHP's by-reference warning
             elephc_memoir::layout::emit_load_mixed_high(emitter, tag, cell);
             emitter.instruction(&format!("cmp {tag}, #1"));                     // identify the persistent reference marker
             emitter.instruction(&format!("b.eq {accepted_label}"));             // preserve its live storage
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {tag}, 11"));                     // a PHP reference owns a writable caller cell
+            elephc_memoir::emit_compare_value_tag(emitter, tag, elephc_memoir::ValueTag::REFERENCE_CELL); // a PHP reference owns a writable caller cell
             emitter.instruction(&format!("je {accepted_label}"));               // retain that existing reference
-            emitter.instruction(&format!("cmp {tag}, 7"));                      // a persistent wrapper can hold an indexed reference
+            elephc_memoir::emit_compare_value_tag(emitter, tag, elephc_memoir::ValueTag::MIXED); // a persistent wrapper can hold an indexed reference
             emitter.instruction(&format!("jne {warn_label}"));                  // ordinary values require PHP's by-reference warning
             elephc_memoir::layout::emit_load_mixed_high(emitter, tag, cell);
             emitter.instruction(&format!("cmp {tag}, 1"));                      // identify the persistent reference marker
@@ -129,14 +129,14 @@ pub(super) fn warn_assoc_nonreference_roots(
             emitter.instruction("cmp x24, #2");                                 // the first two positional entries are encodings
             emitter.instruction(&format!("b.lt {accepted_label}"));             // only variable roots require references
             emitter.label(&named_root_label);
-            emitter.instruction("cmp x5, #11");                                 // raw hash references already own caller storage
+            elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::REFERENCE_CELL); // raw hash references already own caller storage
             emitter.instruction(&format!("b.eq {accepted_label}"));             // keep the original reference cell
-            emitter.instruction("cmp x5, #7");                                  // a boxed value may hide a reference marker
+            elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED); // a boxed value may hide a reference marker
             emitter.instruction(&format!("b.ne {warn_label}"));                 // ordinary raw values need a warning
             emitter.instruction("ldr x9, [x3]");                                // inspect the boxed cell without dereferencing it
-            emitter.instruction("cmp x9, #11");                                 // boxed PHP reference marker
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::REFERENCE_CELL); // boxed PHP reference marker
             emitter.instruction(&format!("b.eq {accepted_label}"));             // pass its original cell
-            emitter.instruction("cmp x9, #7");                                  // persistent reference wrapper kind
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::MIXED); // persistent reference wrapper kind
             emitter.instruction(&format!("b.ne {warn_label}"));                 // other nested boxes are ordinary values
             emitter.instruction("ldr x9, [x3, #16]");                           // inspect the persistent reference flag
             emitter.instruction("cmp x9, #1");                                  // flag one denotes a live reference
@@ -164,14 +164,14 @@ pub(super) fn warn_assoc_nonreference_roots(
             emitter.instruction("cmp r15, 2");                                  // the first two positional entries are encodings
             emitter.instruction(&format!("jl {accepted_label}"));               // only variable roots require references
             emitter.label(&named_root_label);
-            emitter.instruction("cmp r9, 11");                                  // raw hash references already own caller storage
+            elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::REFERENCE_CELL); // raw hash references already own caller storage
             emitter.instruction(&format!("je {accepted_label}"));               // keep the original reference cell
-            emitter.instruction("cmp r9, 7");                                   // a boxed value may hide a reference marker
+            elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED); // a boxed value may hide a reference marker
             emitter.instruction(&format!("jne {warn_label}"));                  // ordinary raw values need a warning
             emitter.instruction("mov r10, QWORD PTR [rcx]");                    // inspect the boxed cell without dereferencing it
-            emitter.instruction("cmp r10, 11");                                 // boxed PHP reference marker
+            elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::REFERENCE_CELL); // boxed PHP reference marker
             emitter.instruction(&format!("je {accepted_label}"));               // pass its original cell
-            emitter.instruction("cmp r10, 7");                                  // persistent reference wrapper kind
+            elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::MIXED); // persistent reference wrapper kind
             emitter.instruction(&format!("jne {warn_label}"));                  // other nested boxes are ordinary values
             emitter.instruction("cmp QWORD PTR [rcx + 16], 1");                 // flag one denotes a live reference
             emitter.instruction(&format!("je {accepted_label}"));               // retain its writable target
@@ -322,7 +322,7 @@ fn stage_default(
         _ => unreachable!("mbstring contracts use scalar literal defaults"),
     };
     let scratch = match emitter.target.arch { Arch::AArch64 => "x9", Arch::X86_64 => "r10" };
-    abi::emit_load_int_immediate(emitter, scratch, crate::codegen::runtime_value_tag(&ty) as i64);
+    elephc_memoir::emit_load_value_tag(emitter, scratch, crate::codegen::runtime_value_tag(&ty));
     abi::emit_store_to_sp(emitter, scratch, record);
     // An omitted empty header array is observationally the same as an empty header string.
     // Borrowing that literal avoids creating a heap array solely for callable gap filling.

@@ -81,17 +81,17 @@ fn aarch64_tagged_slots(emitter: &mut impl Emitter) {
     emitter.instruction("str x14, [x11, x10]");                                 // store the property high word on the clone
     emitter.instruction("ldr x11, [sp, #16]");                                  // reload the property-tag descriptor pointer
     emitter.instruction("ldrb w14, [x11, x12]");                                // load the compile-time ownership tag for this slot
-    emitter.instruction("cmp x14, #11");                                        // owned property references require PHP reference-aware cloning
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::REFERENCE_CELL); // owned property references require PHP reference-aware cloning
     emitter.instruction("b.eq __rt_object_clone_shallow_boxed_reference");      // share live aliases and separate singleton cells
-    emitter.instruction("cmp x14, #1");                                         // does the slot hold an owned string payload?
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::STRING);   // does the slot hold an owned string payload?
     emitter.instruction("b.eq __rt_object_clone_shallow_boxed_string");         // string slots need an independent payload copy
-    emitter.instruction("cmp x14, #4");                                         // does the slot hold a retained indexed-array payload?
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::INDEXED_ARRAY); // does the slot hold a retained indexed-array payload?
     emitter.instruction("b.eq __rt_object_clone_shallow_boxed_retain");         // retained array slots need an extra owner reference
-    emitter.instruction("cmp x14, #5");                                         // does the slot hold a retained associative-array payload?
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::ASSOC_ARRAY); // does the slot hold a retained associative-array payload?
     emitter.instruction("b.eq __rt_object_clone_shallow_boxed_retain");         // retained hash slots need an extra owner reference
-    emitter.instruction("cmp x14, #6");                                         // does the slot hold a retained object payload?
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::OBJECT);   // does the slot hold a retained object payload?
     emitter.instruction("b.eq __rt_object_clone_shallow_boxed_retain");         // retained object slots need an extra owner reference
-    emitter.instruction("cmp x14, #7");                                         // does the slot hold a retained boxed Mixed payload?
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::MIXED);    // does the slot hold a retained boxed Mixed payload?
     emitter.instruction("b.eq __rt_object_clone_shallow_boxed_retain");         // retained Mixed slots need an extra owner reference
     emitter.instruction("b __rt_object_clone_shallow_boxed_next");              // scalar slots are copied without ownership changes
     emitter.label("__rt_object_clone_shallow_boxed_reference");
@@ -150,17 +150,17 @@ fn x86_64_tagged_slots(emitter: &mut impl Emitter) {
     emitter.instruction("mov QWORD PTR [r8 + rcx + 8], rdx");                   // store the property high word on the clone
     emitter.instruction("mov r9, QWORD PTR [rbp - 24]");                        // reload the property-tag descriptor pointer
     emitter.instruction("movzx r11, BYTE PTR [r9 + r10]");                      // load the compile-time ownership tag for this slot
-    emitter.instruction("cmp r11, 11");                                         // owned property references require PHP reference-aware cloning
+    crate::emit_compare_value_tag(emitter, "r11", crate::ValueTag::REFERENCE_CELL); // owned property references require PHP reference-aware cloning
     emitter.instruction("je __rt_object_clone_shallow_boxed_reference_x86");    // share live aliases and separate singleton cells
-    emitter.instruction("cmp r11, 1");                                          // does the slot hold an owned string payload?
+    crate::emit_compare_value_tag(emitter, "r11", crate::ValueTag::STRING);   // does the slot hold an owned string payload?
     emitter.instruction("je __rt_object_clone_shallow_boxed_string_x86");       // string slots need an independent payload copy
-    emitter.instruction("cmp r11, 4");                                          // does the slot hold a retained indexed-array payload?
+    crate::emit_compare_value_tag(emitter, "r11", crate::ValueTag::INDEXED_ARRAY); // does the slot hold a retained indexed-array payload?
     emitter.instruction("je __rt_object_clone_shallow_boxed_retain_x86");       // retained array slots need an extra owner reference
-    emitter.instruction("cmp r11, 5");                                          // does the slot hold a retained associative-array payload?
+    crate::emit_compare_value_tag(emitter, "r11", crate::ValueTag::ASSOC_ARRAY); // does the slot hold a retained associative-array payload?
     emitter.instruction("je __rt_object_clone_shallow_boxed_retain_x86");       // retained hash slots need an extra owner reference
-    emitter.instruction("cmp r11, 6");                                          // does the slot hold a retained object payload?
+    crate::emit_compare_value_tag(emitter, "r11", crate::ValueTag::OBJECT);   // does the slot hold a retained object payload?
     emitter.instruction("je __rt_object_clone_shallow_boxed_retain_x86");       // retained object slots need an extra owner reference
-    emitter.instruction("cmp r11, 7");                                          // does the slot hold a retained boxed Mixed payload?
+    crate::emit_compare_value_tag(emitter, "r11", crate::ValueTag::MIXED);    // does the slot hold a retained boxed Mixed payload?
     emitter.instruction("je __rt_object_clone_shallow_boxed_retain_x86");       // retained Mixed slots need an extra owner reference
     emitter.instruction("jmp __rt_object_clone_shallow_boxed_next_x86");        // scalar slots are copied without ownership changes
     emitter.label("__rt_object_clone_shallow_boxed_reference_x86");

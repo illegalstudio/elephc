@@ -16,8 +16,7 @@
 use elephc_memoir::values::packed_slots;
 
 use crate::codegen_support::callable_invoker_args::INVOKER_ARG_REF_CELL_TAG;
-use crate::codegen_support::sentinels::NULL_SENTINEL;
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 /// Emits the fused packed-array tag predicate for the active target.
 pub fn emit_array_type_check(emitter: &mut Emitter) {
@@ -46,15 +45,15 @@ fn emit_array_type_check_aarch64(emitter: &mut Emitter) {
 
     // -- fast path: packed arrays of boxed Mixed cells answer from the stored tag --
     emitter.instruction("cbz x0, __rt_array_element_type_check_null_receiver"); // a null receiver needs the generic warning path
-    abi::emit_load_int_immediate(emitter, "x9", NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x9");
     emitter.instruction("cmp x0, x9");                                          // does the receiver carry the in-band null-container sentinel?
     emitter.instruction(&format!("b.eq {fallback}"));                           // sentinel-null receivers need the generic warning path
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
-    emitter.instruction("and x10, x9, #0xff");                                  // isolate the storage kind byte
-    emitter.instruction("cmp x10, #2");                                         // is this packed indexed storage?
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "x10", "x9");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x10", elephc_memoir::layout::ARRAY_KIND);                                         // is this packed indexed storage?
     emitter.instruction(&format!("b.ne {fallback}"));                           // hashes and unknown storage use the generic read
     elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x11", "x9");
-    emitter.instruction("cmp x11, #7");                                         // are the slots boxed Mixed pointers?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x11", elephc_memoir::ValueTag::MIXED);                                         // are the slots boxed Mixed pointers?
     emitter.instruction(&format!("b.ne {fallback}"));                           // typed slots and inline tagged scalars use the generic read
     packed_slots::emit_load_length(emitter, "x12", "x0");
     emitter.instruction("cmp x1, #0");                                          // is the integer index negative?
@@ -65,7 +64,7 @@ fn emit_array_type_check_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x13, [x10, x1, lsl #3]");                          // load the stored boxed Mixed cell pointer
     emitter.instruction(&format!("cbz x13, {miss_null}"));                      // an empty slot reads as PHP null
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x14", "x13");
-    emitter.instruction("cmp x14, #7");                                         // is the slot a nested Mixed wrapper?
+    elephc_memoir::emit_compare_value_tag(emitter, "x14", elephc_memoir::ValueTag::MIXED); // is the slot a nested Mixed wrapper?
     emitter.instruction(&format!("b.eq {fallback}"));                           // nested wrappers need the unboxing helper
     emitter.instruction(&format!("cmp x14, #{INVOKER_ARG_REF_CELL_TAG}"));      // is the slot a by-reference invoker marker?
     emitter.instruction(&format!("b.eq {fallback}"));                           // references need the generic dereference path
@@ -122,16 +121,16 @@ fn emit_array_type_check_x86_64(emitter: &mut Emitter) {
     // -- fast path: packed arrays of boxed Mixed cells answer from the stored tag --
     emitter.instruction("test rdi, rdi");                                       // a null receiver needs the generic warning path
     emitter.instruction(&format!("jz {fallback}"));                             // follow the generic read for a null container
-    abi::emit_load_int_immediate(emitter, "r10", NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "r10");
     emitter.instruction("cmp rdi, r10");                                        // does the receiver carry the in-band null-container sentinel?
     emitter.instruction(&format!("je {fallback}"));                             // sentinel-null receivers need the generic warning path
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "r10", "rdi");
     emitter.instruction("mov r11, r10");                                        // copy the kind word before isolating the storage byte
-    emitter.instruction("and r11d, 0xff");                                      // isolate the storage kind byte
-    emitter.instruction("cmp r11, 2");                                          // is this packed indexed storage?
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "r11d", "r11d");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "r11", elephc_memoir::layout::ARRAY_KIND);                                          // is this packed indexed storage?
     emitter.instruction(&format!("jne {fallback}"));                            // hashes and unknown storage use the generic read
     elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "r10", "r10d");
-    emitter.instruction("cmp r10, 7");                                          // are the slots boxed Mixed pointers?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::MIXED);                                          // are the slots boxed Mixed pointers?
     emitter.instruction(&format!("jne {fallback}"));                            // typed slots and inline tagged scalars use the generic read
     packed_slots::emit_load_length(emitter, "r10", "rdi");
     emitter.instruction("cmp rsi, 0");                                          // is the integer index negative?
@@ -143,7 +142,7 @@ fn emit_array_type_check_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("test r11, r11"));                             // an empty slot reads as PHP null
     emitter.instruction(&format!("jz {miss_null}"));                            // answer from the null mask bit
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "rax", "r11");
-    emitter.instruction("cmp rax, 7");                                          // is the slot a nested Mixed wrapper?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::MIXED); // is the slot a nested Mixed wrapper?
     emitter.instruction(&format!("je {fallback}"));                             // nested wrappers need the unboxing helper
     emitter.instruction(&format!("cmp rax, {INVOKER_ARG_REF_CELL_TAG}"));       // is the slot a by-reference invoker marker?
     emitter.instruction(&format!("je {fallback}"));                             // references need the generic dereference path

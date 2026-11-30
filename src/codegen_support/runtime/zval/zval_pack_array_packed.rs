@@ -73,23 +73,31 @@ pub fn emit_zval_pack_array_packed(emitter: &mut Emitter) {
 
     // -- dispatch on the value_type to stage (tag, lo, hi) for pack_element --
     emitter.instruction("ldr x15, [sp, #24]");                                  // reload the value_type
-    emitter.instruction("cmp x15, #0");                                         // value_type 0 = int
+    elephc_memoir::emit_compare_array_value_type(emitter, "x15", elephc_memoir::ValueTag::INT);                                         // value_type 0 = int
     emitter.instruction("b.eq __rt_zval_pack_array_packed_vt_int");             // stage the int element for pack_element
-    emitter.instruction("cmp x15, #1");                                         // value_type 1 = string
+    elephc_memoir::emit_compare_array_value_type(emitter, "x15", elephc_memoir::ValueTag::STRING);                                         // value_type 1 = string
     emitter.instruction("b.eq __rt_zval_pack_array_packed_vt_str");             // stage the string element for pack_element
-    emitter.instruction("cmp x15, #2");                                         // value_type 2 = float
+    elephc_memoir::emit_compare_array_value_type(emitter, "x15", elephc_memoir::ValueTag::FLOAT);                                         // value_type 2 = float
     emitter.instruction("b.eq __rt_zval_pack_array_packed_vt_float");           // stage the float element for pack_element
-    emitter.instruction("cmp x15, #3");                                         // value_type 3 = bool
+    elephc_memoir::emit_compare_array_value_type(emitter, "x15", elephc_memoir::ValueTag::BOOL);                                         // value_type 3 = bool
     emitter.instruction("b.eq __rt_zval_pack_array_packed_vt_bool");            // stage the bool element for pack_element
-    emitter.instruction("cmp x15, #7");                                         // value_type 7 = nested mixed cell
+    elephc_memoir::emit_compare_array_value_type(emitter, "x15", elephc_memoir::ValueTag::MIXED);                                         // value_type 7 = nested mixed cell
     emitter.instruction("b.eq __rt_zval_pack_array_packed_vt_mixed");           // stage the nested Mixed cell for pack_element
-    emitter.instruction("cmp x15, #4");                                         // value_type 4 = nested indexed array
+    elephc_memoir::emit_compare_array_value_type(emitter, "x15", elephc_memoir::ValueTag::INDEXED_ARRAY);                                         // value_type 4 = nested indexed array
     emitter.instruction("b.eq __rt_zval_pack_array_packed_vt_idxarr");          // stage the nested indexed array for pack_element
-    emitter.instruction("cmp x15, #5");                                         // value_type 5 = nested associative array
+    elephc_memoir::emit_compare_array_value_type(emitter, "x15", elephc_memoir::ValueTag::ASSOC_ARRAY);                                         // value_type 5 = nested associative array
     emitter.instruction("b.eq __rt_zval_pack_array_packed_vt_hasharr");         // stage the nested associative array for pack_element
-    emitter.instruction("cmp x15, #11");                                        // value_type 11 = tagged scalar
+    elephc_memoir::emit_compare_array_value_type(
+        emitter,
+        "x15",
+        elephc_memoir::ArrayValueType::TAGGED_SCALAR,
+    );                                                                           // compare with the canonical tagged-scalar value type
     emitter.instruction("b.eq __rt_zval_pack_array_packed_vt_tagged");          // stage the tagged scalar for pack_element
-    emitter.instruction(&format!("cmp x15, #{}", crate::codegen_support::sentinels::POINTER_ARRAY_VALUE_TYPE)); // value_type 13 = raw ?ptr<T> word
+    elephc_memoir::emit_compare_array_value_type(
+        emitter,
+        "x15",
+        elephc_memoir::ArrayValueType::POINTER_WORD,
+    );                                                                           // identify raw nullable pointer words
     emitter.instruction("b.eq __rt_zval_pack_array_packed_vt_pointer");         // stage the pointer word as null or an integer
     emitter.instruction("b __rt_zval_pack_array_packed_vt_null");               // unknown kinds pack as null
 
@@ -97,38 +105,38 @@ pub fn emit_zval_pack_array_packed(emitter: &mut Emitter) {
     emitter.instruction("ldr x1, [x14]");                                       // lo = the raw pointer word
     emitter.instruction("cbz x1, __rt_zval_pack_array_packed_vt_null");         // the null pointer word packs as PHP null
     emitter.instruction("mov x2, xzr");                                         // hi = 0
-    emitter.instruction("mov x0, #0");                                          // tag = 0 (a live address is an integer)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // tag = 0 (a live address is an integer)
     emitter.instruction("b __rt_zval_pack_array_packed_call_elem");             // pack the staged element
 
     emitter.label("__rt_zval_pack_array_packed_vt_int");
     emitter.instruction("ldr x1, [x14]");                                       // lo = integer value
     emitter.instruction("mov x2, xzr");                                         // hi = 0
-    emitter.instruction("mov x0, #0");                                          // tag = 0 (int)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // tag = 0 (int)
     emitter.instruction("b __rt_zval_pack_array_packed_call_elem");             // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_float");
     emitter.instruction("ldr x1, [x14]");                                       // lo = float bits
     emitter.instruction("mov x2, xzr");                                         // hi = 0
-    emitter.instruction("mov x0, #2");                                          // tag = 2 (float)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // tag = 2 (float)
     emitter.instruction("b __rt_zval_pack_array_packed_call_elem");             // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_bool");
     emitter.instruction("ldr x1, [x14]");                                       // lo = bool payload
     emitter.instruction("mov x2, xzr");                                         // hi = 0
-    emitter.instruction("mov x0, #3");                                          // tag = 3 (bool)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // tag = 3 (bool)
     emitter.instruction("b __rt_zval_pack_array_packed_call_elem");             // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_mixed");
     emitter.instruction("ldr x1, [x14]");                                       // lo = nested mixed cell pointer
     emitter.instruction("mov x2, xzr");                                         // hi = 0
-    emitter.instruction("mov x0, #7");                                          // tag = 7 (nested)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED);                                          // tag = 7 (nested)
     emitter.instruction("b __rt_zval_pack_array_packed_call_elem");             // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_idxarr");
     emitter.instruction("ldr x1, [x14]");                                       // lo = nested indexed-array pointer
     emitter.instruction("mov x2, xzr");                                         // hi = 0
-    emitter.instruction("mov x0, #4");                                          // tag = 4 (indexed array)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag = 4 (indexed array)
     emitter.instruction("b __rt_zval_pack_array_packed_call_elem");             // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_hasharr");
     emitter.instruction("ldr x1, [x14]");                                       // lo = nested associative-array pointer
     emitter.instruction("mov x2, xzr");                                         // hi = 0
-    emitter.instruction("mov x0, #5");                                          // tag = 5 (associative array)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag = 5 (associative array)
     emitter.instruction("b __rt_zval_pack_array_packed_call_elem");             // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_tagged");
     emitter.instruction("ldr x1, [x14]");                                       // lo = tagged payload
@@ -138,10 +146,10 @@ pub fn emit_zval_pack_array_packed(emitter: &mut Emitter) {
     emitter.label("__rt_zval_pack_array_packed_vt_str");
     emitter.instruction("ldr x1, [x14]");                                       // lo = string pointer
     emitter.instruction("ldr x2, [x14, #8]");                                   // hi = string length
-    emitter.instruction("mov x0, #1");                                          // tag = 1 (string)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // tag = 1 (string)
     emitter.instruction("b __rt_zval_pack_array_packed_call_elem");             // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_null");
-    emitter.instruction("mov x0, #8");                                          // tag = 8 (null)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // tag = 8 (null)
     emitter.instruction("mov x1, xzr");                                         // lo = 0
     emitter.instruction("mov x2, xzr");                                         // hi = 0
 
@@ -217,23 +225,31 @@ fn emit_zval_pack_array_packed_linux_x86_64(emitter: &mut Emitter) {
 
     // -- dispatch on the value_type to stage (tag, lo, hi) for pack_element --
     emitter.instruction("mov r15, QWORD PTR [rbp - 32]");                       // reload the value_type
-    emitter.instruction("cmp r15, 0");                                          // value_type 0 = int
+    elephc_memoir::emit_compare_array_value_type(emitter, "r15", elephc_memoir::ValueTag::INT);                                          // value_type 0 = int
     emitter.instruction("je __rt_zval_pack_array_packed_vt_int");               // stage the int element for pack_element
-    emitter.instruction("cmp r15, 1");                                          // value_type 1 = string
+    elephc_memoir::emit_compare_array_value_type(emitter, "r15", elephc_memoir::ValueTag::STRING);                                          // value_type 1 = string
     emitter.instruction("je __rt_zval_pack_array_packed_vt_str");               // stage the string element for pack_element
-    emitter.instruction("cmp r15, 2");                                          // value_type 2 = float
+    elephc_memoir::emit_compare_array_value_type(emitter, "r15", elephc_memoir::ValueTag::FLOAT);                                          // value_type 2 = float
     emitter.instruction("je __rt_zval_pack_array_packed_vt_float");             // stage the float element for pack_element
-    emitter.instruction("cmp r15, 3");                                          // value_type 3 = bool
+    elephc_memoir::emit_compare_array_value_type(emitter, "r15", elephc_memoir::ValueTag::BOOL);                                          // value_type 3 = bool
     emitter.instruction("je __rt_zval_pack_array_packed_vt_bool");              // stage the bool element for pack_element
-    emitter.instruction("cmp r15, 7");                                          // value_type 7 = nested mixed cell
+    elephc_memoir::emit_compare_array_value_type(emitter, "r15", elephc_memoir::ValueTag::MIXED);                                          // value_type 7 = nested mixed cell
     emitter.instruction("je __rt_zval_pack_array_packed_vt_mixed");             // stage the nested Mixed cell for pack_element
-    emitter.instruction("cmp r15, 4");                                          // value_type 4 = nested indexed array
+    elephc_memoir::emit_compare_array_value_type(emitter, "r15", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // value_type 4 = nested indexed array
     emitter.instruction("je __rt_zval_pack_array_packed_vt_idxarr");            // stage the nested indexed array for pack_element
-    emitter.instruction("cmp r15, 5");                                          // value_type 5 = nested associative array
+    elephc_memoir::emit_compare_array_value_type(emitter, "r15", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // value_type 5 = nested associative array
     emitter.instruction("je __rt_zval_pack_array_packed_vt_hasharr");           // stage the nested associative array for pack_element
-    emitter.instruction("cmp r15, 11");                                         // value_type 11 = tagged scalar
+    elephc_memoir::emit_compare_array_value_type(
+        emitter,
+        "r15",
+        elephc_memoir::ArrayValueType::TAGGED_SCALAR,
+    );                                                                           // compare with the canonical tagged-scalar value type
     emitter.instruction("je __rt_zval_pack_array_packed_vt_tagged");            // stage the tagged scalar for pack_element
-    emitter.instruction(&format!("cmp r15, {}", crate::codegen_support::sentinels::POINTER_ARRAY_VALUE_TYPE)); // value_type 13 = raw ?ptr<T> word
+    elephc_memoir::emit_compare_array_value_type(
+        emitter,
+        "r15",
+        elephc_memoir::ArrayValueType::POINTER_WORD,
+    );                                                                           // identify raw nullable pointer words
     emitter.instruction("je __rt_zval_pack_array_packed_vt_pointer");           // stage the pointer word as null or an integer
     emitter.instruction("jmp __rt_zval_pack_array_packed_vt_null");             // unknown kinds pack as null
 
@@ -242,38 +258,38 @@ fn emit_zval_pack_array_packed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rdi, rdi");                                       // is this the null pointer word?
     emitter.instruction("jz __rt_zval_pack_array_packed_vt_null");              // the null pointer word packs as PHP null
     emitter.instruction("xor rsi, rsi");                                        // hi = 0
-    emitter.instruction("xor eax, eax");                                        // tag = 0 (a live address is an integer)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
     emitter.instruction("jmp __rt_zval_pack_array_packed_call_elem");           // pack the staged element
 
     emitter.label("__rt_zval_pack_array_packed_vt_int");
     emitter.instruction("mov rdi, QWORD PTR [r14]");                            // lo = integer value
     emitter.instruction("xor rsi, rsi");                                        // hi = 0
-    emitter.instruction("xor eax, eax");                                        // tag = 0 (int)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
     emitter.instruction("jmp __rt_zval_pack_array_packed_call_elem");           // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_float");
     emitter.instruction("mov rdi, QWORD PTR [r14]");                            // lo = float bits
     emitter.instruction("xor rsi, rsi");                                        // hi = 0
-    emitter.instruction("mov eax, 2");                                          // tag = 2 (float)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::FLOAT);                                          // tag = 2 (float)
     emitter.instruction("jmp __rt_zval_pack_array_packed_call_elem");           // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_bool");
     emitter.instruction("mov rdi, QWORD PTR [r14]");                            // lo = bool payload
     emitter.instruction("xor rsi, rsi");                                        // hi = 0
-    emitter.instruction("mov eax, 3");                                          // tag = 3 (bool)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::BOOL);                                          // tag = 3 (bool)
     emitter.instruction("jmp __rt_zval_pack_array_packed_call_elem");           // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_mixed");
     emitter.instruction("mov rdi, QWORD PTR [r14]");                            // lo = nested mixed cell pointer
     emitter.instruction("xor rsi, rsi");                                        // hi = 0
-    emitter.instruction("mov eax, 7");                                          // tag = 7 (nested)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::MIXED);                                          // tag = 7 (nested)
     emitter.instruction("jmp __rt_zval_pack_array_packed_call_elem");           // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_idxarr");
     emitter.instruction("mov rdi, QWORD PTR [r14]");                            // lo = nested indexed-array pointer
     emitter.instruction("xor rsi, rsi");                                        // hi = 0
-    emitter.instruction("mov eax, 4");                                          // tag = 4 (indexed array)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag = 4 (indexed array)
     emitter.instruction("jmp __rt_zval_pack_array_packed_call_elem");           // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_hasharr");
     emitter.instruction("mov rdi, QWORD PTR [r14]");                            // lo = nested associative-array pointer
     emitter.instruction("xor rsi, rsi");                                        // hi = 0
-    emitter.instruction("mov eax, 5");                                          // tag = 5 (associative array)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag = 5 (associative array)
     emitter.instruction("jmp __rt_zval_pack_array_packed_call_elem");           // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_tagged");
     emitter.instruction("mov rdi, QWORD PTR [r14]");                            // lo = tagged payload
@@ -283,10 +299,10 @@ fn emit_zval_pack_array_packed_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_zval_pack_array_packed_vt_str");
     emitter.instruction("mov rdi, QWORD PTR [r14]");                            // lo = string pointer
     emitter.instruction("mov rsi, QWORD PTR [r14 + 8]");                        // hi = string length
-    emitter.instruction("mov eax, 1");                                          // tag = 1 (string)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // tag = 1 (string)
     emitter.instruction("jmp __rt_zval_pack_array_packed_call_elem");           // pack the staged element
     emitter.label("__rt_zval_pack_array_packed_vt_null");
-    emitter.instruction("mov eax, 8");                                          // tag = 8 (null)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // tag = 8 (null)
     emitter.instruction("xor edi, edi");                                        // lo = 0
     emitter.instruction("xor esi, esi");                                        // hi = 0
 

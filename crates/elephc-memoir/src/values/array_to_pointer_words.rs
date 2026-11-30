@@ -9,8 +9,9 @@
 //! - Each slot stages an unboxed integer or zero, releases the old cell and writes the word.
 //! - The packed header changes only after the entire array has been converted.
 
-use crate::layout::{NULL_SENTINEL, POINTER_ARRAY_VALUE_TYPE};
-use crate::{abi, Arch, Emitter, ValueTag};
+use crate::layout::NULL_SENTINEL;
+use crate::ArrayValueType;
+use crate::{abi, Arch, Emitter};
 use super::array_header::emit_array_value_type_stamp;
 
 /// array_to_pointer_words: convert a Mixed-slot indexed array into raw pointer words.
@@ -34,7 +35,7 @@ pub fn emit_array_to_pointer_words(emitter: &mut impl Emitter) {
     emitter.instruction("ldr x9, [x0, #-8]");                                   // load the packed kind word from the heap header
     emitter.instruction("lsr x9, x9, #8");                                      // move the runtime value_type into the low bits
     emitter.instruction("and x9, x9, #0x7f");                                   // isolate the value_type, dropping the COW bit
-    emitter.instruction("cmp x9, #7");                                          // do the slots hold boxed Mixed cells?
+    crate::emit_compare_array_value_type(emitter, "x9", crate::ValueTag::MIXED); // do the slots hold boxed Mixed cells?
     emitter.instruction("b.ne __rt_array_to_pointer_words_passthrough");        // pointer words and empty arrays are already in shape
 
     // -- frame: [sp] array, [sp+8] length, [sp+16] index, [sp+24] pending word, [sp+32] cell --
@@ -76,7 +77,7 @@ pub fn emit_array_to_pointer_words(emitter: &mut impl Emitter) {
 
     emitter.label("__rt_array_to_pointer_words_stamp");
     emitter.instruction("ldr x0, [sp, #0]");                                    // return the converted array
-    emit_array_value_type_stamp(emitter, "x0", ValueTag::new(POINTER_ARRAY_VALUE_TYPE as u8));
+    emit_array_value_type_stamp(emitter, "x0", ArrayValueType::POINTER_WORD);
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release the conversion frame
     emitter.instruction("ret");                                                 // x0 = owned array of raw pointer words
@@ -103,7 +104,7 @@ fn emit_array_to_pointer_words_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rdi - 8]");                        // load the packed kind word from the heap header
     emitter.instruction("shr r10, 8");                                          // move the runtime value_type into the low bits
     emitter.instruction("and r10, 0x7f");                                       // isolate the value_type, dropping the COW bit
-    emitter.instruction("cmp r10, 7");                                          // do the slots hold boxed Mixed cells?
+    crate::emit_compare_array_value_type(emitter, "r10", crate::ValueTag::MIXED); // do the slots hold boxed Mixed cells?
     emitter.instruction("jne __rt_array_to_pointer_words_passthrough");         // pointer words and empty arrays are already in shape
 
     // -- frame: [rbp-8] array, [rbp-16] length, [rbp-24] index, [rbp-32] pending word, [rbp-40] cell --
@@ -144,7 +145,7 @@ fn emit_array_to_pointer_words_linux_x86_64(emitter: &mut impl Emitter) {
 
     emitter.label("__rt_array_to_pointer_words_stamp");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // return the converted array
-    emit_array_value_type_stamp(emitter, "rax", ValueTag::new(POINTER_ARRAY_VALUE_TYPE as u8));
+    emit_array_value_type_stamp(emitter, "rax", ArrayValueType::POINTER_WORD);
     emitter.instruction("leave");                                               // release the conversion frame
     emitter.instruction("ret");                                                 // rax = owned array of raw pointer words
 

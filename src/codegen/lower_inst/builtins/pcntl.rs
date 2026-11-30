@@ -516,7 +516,7 @@ fn lower_wait(
                 ctx.emitter.instruction("cmp x9, #0");                          // PHP fills usage only for a reaped child
                 ctx.emitter.instruction(&format!("b.gt {usage_from_result}"));  // materialize usage only for a reaped child
                 ctx.emitter.instruction("mov x0, #8");                          // allocate an empty associative array on failure/WNOHANG
-                ctx.emitter.instruction("mov x1, #0");                          // hash value type = Int
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "x1", elephc_memoir::ValueTag::INT);                          // hash value type = Int
                 abi::emit_call_label(ctx.emitter, "__rt_hash_new");
                 ctx.emitter.instruction(&format!("b {usage_ready}"));           // store the empty usage array
                 ctx.emitter.label(&usage_from_result);
@@ -572,7 +572,7 @@ fn lower_wait(
                 ctx.emitter.instruction("cmp QWORD PTR [rsp + 8], 0");          // PHP fills usage only for a reaped child
                 ctx.emitter.instruction(&format!("jg {usage_from_result}"));    // materialize usage only for a reaped child
                 ctx.emitter.instruction("mov rdi, 8");                          // allocate an empty associative array on failure/WNOHANG
-                ctx.emitter.instruction("xor esi, esi");                        // hash value type = Int
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "esi", elephc_memoir::ValueTag::INT);
                 abi::emit_call_label(ctx.emitter, "__rt_hash_new");
                 ctx.emitter.instruction(&format!("jmp {usage_ready}"));         // store the empty usage array
                 ctx.emitter.label(&usage_from_result);
@@ -647,7 +647,7 @@ fn lower_waitid(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()>
                 abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", RESULT_OFFSET);
                 ctx.emitter.instruction(&format!("cbnz x9, {usage_from_result}")); // successful waitid always publishes all 17 usage fields
                 ctx.emitter.instruction("mov x0, #8");                          // failed Linux waitid initializes the by-ref output to []
-                ctx.emitter.instruction("mov x1, #0");                          // hash value type = Int
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "x1", elephc_memoir::ValueTag::INT);                          // hash value type = Int
                 abi::emit_call_label(ctx.emitter, "__rt_hash_new");
                 ctx.emitter.instruction(&format!("b {usage_ready}"));           // store the empty failure array
                 ctx.emitter.label(&usage_from_result);
@@ -690,7 +690,7 @@ fn lower_waitid(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()>
                 ctx.emitter.instruction("test r9, r9");                         // distinguish a successful raw waitid syscall
                 ctx.emitter.instruction(&format!("jnz {usage_from_result}"));   // successful WNOHANG also publishes 17 zero fields
                 ctx.emitter.instruction("mov rdi, 8");                          // failed Linux waitid initializes the by-ref output to []
-                ctx.emitter.instruction("xor esi, esi");                        // hash value type = Int
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "esi", elephc_memoir::ValueTag::INT);
                 abi::emit_call_label(ctx.emitter, "__rt_hash_new");
                 ctx.emitter.instruction(&format!("jmp {usage_ready}"));         // store the empty failure array
                 ctx.emitter.label(&usage_from_result);

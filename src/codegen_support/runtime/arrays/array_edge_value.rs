@@ -41,7 +41,7 @@ pub fn emit_array_edge_value(emitter: &mut Emitter) {
     emitter.label_global("__rt_array_edge_value");
     emit_normalize_aarch64(emitter, "__rt_aedge_val", "__rt_aedge_val_null");
     emitter.instruction("cbz x11, __rt_aedge_val_null");                        // an empty container has no edge value
-    emitter.instruction("cmp x12, #3");                                         // is the container an associative hash?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x12", elephc_memoir::layout::HASH_KIND);                                         // is the container an associative hash?
     emitter.instruction("b.eq __rt_aedge_val_hash");                            // hashes read the head/tail slot directly
     emitter.instruction("cbz x1, __rt_aedge_val_idx");                          // which == 0 keeps x1 = 0, the first index
     emitter.instruction("sub x1, x11, #1");                                     // last index = element count - 1
@@ -63,7 +63,7 @@ pub fn emit_array_edge_value(emitter: &mut Emitter) {
     super::hash_entry_reference::emit_inline_entry_deref(emitter, "__rt_aedge_val_deref_done", "x0", "x1", "x2");
     emitter.instruction("b __rt_mixed_from_value");                             // retain/persist the payload and return the box
     emitter.label("__rt_aedge_val_null");
-    emitter.instruction("mov x0, #8");                                          // value_tag = 8 (null)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // value_tag = 8 (null)
     emitter.instruction("mov x1, #0");                                          // canonical null has no low payload word
     emitter.instruction("mov x2, #0");                                          // value_hi unused
     emitter.instruction("b __rt_mixed_from_value");                             // box canonical null and return it to the caller
@@ -80,7 +80,7 @@ fn emit_array_edge_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test r11, r11");                                       // is the container empty?
     emitter.instruction("je __rt_aedge_val_null");                              // an empty container has no edge value
     elephc_memoir::heap_kind::emit_load_kind_byte(emitter, "eax", "rdi");
-    emitter.instruction("cmp eax, 3");                                          // is the container an associative hash?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "eax", elephc_memoir::layout::HASH_KIND);                                          // is the container an associative hash?
     emitter.instruction("je __rt_aedge_val_hash");                              // hashes read the head/tail slot directly
     emitter.instruction("test rsi, rsi");                                       // which == 0 keeps rsi = 0, the first index?
     emitter.instruction("je __rt_aedge_val_idx");                               // read index 0
@@ -106,6 +106,6 @@ fn emit_array_edge_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_aedge_val_null");
     emitter.instruction("xor edi, edi");                                        // canonical null has no low payload word
     emitter.instruction("xor esi, esi");                                        // value_hi unused
-    emitter.instruction("mov rax, 8");                                          // value_tag = 8 (null)
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // value_tag = 8 (null)
     emitter.instruction("jmp __rt_mixed_from_value");                           // box canonical null and return it to the caller
 }
