@@ -13,6 +13,7 @@ mod attribute_refs;
 mod class_constants;
 mod defaults;
 mod property_default_selectors;
+mod untyped_default_slots;
 mod interfaces;
 mod classes;
 mod enums;

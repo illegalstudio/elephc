@@ -1072,6 +1072,44 @@ class Settings {
     );
 }
 
+/// Folding `->name` / `->value` into a static slot (#2260) keeps the deferred type check: a
+/// case name is a string, so `int` and enum-typed static slots still reject it.
+#[test]
+fn test_error_enum_case_name_static_default_type_mismatch() {
+    expect_error(
+        r#"<?php
+enum Mode { case Fast; }
+class Settings {
+    public static int $mode = Mode::Fast->name;
+}
+"#,
+        "Static property Settings::$mode default expects int, got string",
+    );
+    expect_error(
+        r#"<?php
+enum Mode { case Fast; }
+class Settings {
+    public static Mode $mode = Mode::Fast->name;
+}
+"#,
+        "Static property Settings::$mode default expects Mode, got string",
+    );
+}
+
+/// A pure enum case has no `->value`, in a static slot as in an instance slot.
+#[test]
+fn test_error_pure_enum_case_value_static_default() {
+    expect_error(
+        r#"<?php
+enum Mode { case Fast; }
+class Settings {
+    public static string $mode = Mode::Fast->value;
+}
+"#,
+        "Undefined property: Mode::value",
+    );
+}
+
 /// A deferred enum-case read whose object holds a lazy branch keeps the syntactic fallback: PHP
 /// never evaluates the untaken `W::Missing`, so the property and method defaults type-check.
 #[test]

@@ -518,6 +518,9 @@ pub(crate) struct Checker {
     /// Merged with AST-only warnings from `collect_warnings` before being returned
     /// in `CheckResult`.
     pub warnings: Vec<crate::errors::CompileWarning>,
+    /// Class-like constants whose initializers are being inferred, innermost last, as
+    /// `(declaring class-like, constant)`. Re-entering one is a self-referencing constant.
+    pub(crate) active_constant_inferences: Vec<(String, String)>,
     /// `(class, property)` pairs for regular properties that had a reference taken
     /// (`$x = &$obj->prop`, by-reference return of `$obj->prop`). Recorded while
     /// checking bodies and applied to `classes` after checking so every access lowers
