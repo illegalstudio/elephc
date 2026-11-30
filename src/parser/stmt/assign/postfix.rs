@@ -1592,11 +1592,12 @@ pub(crate) fn lower_postfix_incdec_assignment(
     }
 
     if matches!(lhs_expr.kind, ExprKind::StaticPropertyAccess { .. }) {
-        // `C::$s++;` steps through php's incdec kernel like the expression form, not `+= 1`.
-        if let Some(expression) = crate::parser::expr::desugar_scoped_lvalue_incdec(
-            lhs_expr.clone(), is_increment, false, span,
+        // `C::$s++;` keeps its plain `+ 1` store for a numeric value; any other value steps
+        // through php's incdec kernel.
+        if let Some(statement) = crate::parser::expr::static_property_incdec_stmt(
+            lhs_expr.clone(), is_increment, span,
         ) {
-            return Ok(Stmt::new(StmtKind::ExprStmt(expression), span));
+            return Ok(statement);
         }
     }
 

@@ -230,28 +230,7 @@ fn desugar_lvalue_incdec_with_scope(
         }
     }
     if matches!(target.kind, ExprKind::StaticPropertyAccess { .. }) {
-        // `C::$s++` runs the same php incdec kernel as a local, so a string or null property
-        // steps like php instead of adding the integer 1.
-        let old_name = crate::names::generated_local_name(&format!(
-            "__elephc_incdec_old_{}_{}", span.line, span.col));
-        let new_name = crate::names::generated_local_name(&format!(
-            "__elephc_incdec_new_{}_{}", span.line, span.col));
-        let operation = match (increment, prefix) {
-            (true, true) => ExprKind::PreIncrement(old_name.clone()),
-            (true, false) => ExprKind::PostIncrement(old_name.clone()),
-            (false, true) => ExprKind::PreDecrement(old_name.clone()),
-            (false, false) => ExprKind::PostDecrement(old_name.clone()),
-        };
-        prelude.push(Stmt::new(StmtKind::Assign { name: old_name.clone(), value: target.clone() }, span));
-        prelude.push(Stmt::new(StmtKind::Assign {
-            name: new_name.clone(), value: Expr::new(operation, span),
-        }, span));
-        return Some(Expr::new(ExprKind::Assignment {
-            target: Box::new(target),
-            value: Box::new(Expr::new(ExprKind::Variable(old_name), span)),
-            result_target: Some(Box::new(Expr::new(ExprKind::Variable(new_name), span))),
-            prelude, conditional_value_temp: None,
-        }, span));
+        return Some(static_property_incdec(target, prelude, increment, prefix, span));
     }
     if matches!(target.kind, ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }) {
         let stem = if scoped { crate::parser::ast::SCOPED_WRITE_TEMP_PREFIX } else { "" };
@@ -1296,4 +1275,104 @@ fn instanceof_target_contains_equivalent(target: &InstanceOfTarget, needle: &Exp
         InstanceOfTarget::Generic(_) => false,
         InstanceOfTarget::Expr(expr) => expr_contains_equivalent(expr, needle),
     }
+}
+
+/// The two arms of `C::$p++` / `C::$p--` over `source`, the value being stepped.
+///
+/// A numeric value (`is_numeric`) steps by plain `± 1`, the direct path the property took before,
+/// so an int counter in a hot loop costs what `C::$p += 1` costs. Everything else (a string such as
+/// `"Az"`, a null default, an empty string) runs php's incdec kernel on a working copy, so
+/// `"Az"++` is `"Ba"` and `null--` stays null instead of becoming `± 1`.
+fn static_property_incdec_arms(source: &Expr, increment: bool, span: Span) -> (Expr, Expr, Vec<Stmt>, String) {
+    let numeric = Expr::new(ExprKind::FunctionCall {
+        name: crate::names::Name::from_parts(
+            crate::names::NameKind::FullyQualified, vec!["is_numeric".to_string()]),
+        args: vec![source.clone()],
+    }, span);
+    let step = Expr::new(ExprKind::BinaryOp {
+        left: Box::new(source.clone()),
+        op: if increment { BinOp::Add } else { BinOp::Sub },
+        right: Box::new(Expr::new(ExprKind::IntLiteral(1), span)),
+    }, span);
+    let work = crate::names::generated_local_name(&format!(
+        "__elephc_incdec_work_{}_{}", span.line, span.col));
+    let kernel_step = if increment {
+        ExprKind::PreIncrement(work.clone())
+    } else {
+        ExprKind::PreDecrement(work.clone())
+    };
+    let kernel = vec![
+        Stmt::new(StmtKind::Assign { name: work.clone(), value: source.clone() }, span),
+        Stmt::new(StmtKind::ExprStmt(Expr::new(kernel_step, span)), span),
+    ];
+    (numeric, step, kernel, work)
+}
+
+/// Lowers `C::$p++` and friends in expression position over a replayable static property.
+///
+/// The postfix form captures the old value (it is the expression's result) and writes the stepped
+/// value. The prefix form computes the stepped value once into a capture the write and the result
+/// both read, as every other assignment-expression RHS is.
+fn static_property_incdec(
+    target: Expr, mut prelude: Vec<Stmt>, increment: bool, prefix: bool, span: Span,
+) -> Expr {
+    let name = |stem: &str| crate::names::generated_local_name(&format!(
+        "__elephc_incdec_{stem}_{}_{}", span.line, span.col));
+    let var = |name: &String| Expr::new(ExprKind::Variable(name.clone()), span);
+    let source = if prefix {
+        target.clone()
+    } else {
+        let old = name("old");
+        prelude.push(Stmt::new(StmtKind::Assign { name: old.clone(), value: target.clone() }, span));
+        var(&old)
+    };
+    let (numeric, step, kernel_stmts, work) = static_property_incdec_arms(&source, increment, span);
+    let kernel = Expr::new(ExprKind::Assignment {
+        target: Box::new(var(&name("kres"))),
+        value: Box::new(var(&work)),
+        result_target: None,
+        prelude: kernel_stmts,
+        conditional_value_temp: None,
+    }, span);
+    let stepped = Expr::new(ExprKind::Ternary {
+        condition: Box::new(numeric),
+        then_expr: Box::new(step),
+        else_expr: Box::new(kernel),
+    }, span);
+    if !prefix {
+        return Expr::new(ExprKind::Assignment {
+            target: Box::new(target),
+            value: Box::new(stepped),
+            result_target: Some(Box::new(source)),
+            prelude,
+            conditional_value_temp: None,
+        }, span);
+    }
+    let captured = name("new");
+    prelude.push(Stmt::new(StmtKind::Assign { name: captured.clone(), value: stepped }, span));
+    Expr::new(ExprKind::Assignment {
+        target: Box::new(target),
+        value: Box::new(var(&captured)),
+        result_target: Some(Box::new(var(&captured))),
+        prelude,
+        conditional_value_temp: None,
+    }, span)
+}
+
+/// Lowers the discarded statement `C::$p++;` / `C::$p--;`: the numeric arm is the plain
+/// `C::$p = C::$p ± 1` statement it always was, and any other value steps through php's kernel.
+pub(crate) fn static_property_incdec_stmt(target: Expr, increment: bool, span: Span) -> Option<Stmt> {
+    let ExprKind::StaticPropertyAccess { receiver, property } = &target.kind else { return None; };
+    if !can_replay_assignment_target(&target) { return None; }
+    let store = |value: Expr| Stmt::new(StmtKind::StaticPropertyAssign {
+        receiver: receiver.clone(), property: property.clone(), value,
+    }, span);
+    let (numeric, step, mut kernel, work) = static_property_incdec_arms(&target, increment, span);
+    kernel.push(store(Expr::new(ExprKind::Variable(work), span)));
+    Some(Stmt::new(StmtKind::If {
+        condition: numeric,
+        then_body: vec![store(step)],
+        elseif_clauses: Vec::new(),
+        else_body: Some(kernel),
+    }, span))
 }
