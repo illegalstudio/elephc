@@ -62,3 +62,5 @@ mod private_property_shadowing;
 
 #[path = "objects/computed_incdec.rs"]
 mod computed_incdec;
+#[path = "objects/bitwise_strings_with_native_casts.rs"]
+mod bitwise_strings_with_native_casts;

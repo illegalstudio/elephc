@@ -290,10 +290,32 @@ fn lower_numeric_binary_values(
         && (is_gradual_bitwise_operand(ctx, lhs) || is_gradual_bitwise_operand(ctx, rhs))
     {
         let mixed_op = mixed_numeric_op(op).expect("bitwise operations have mixed dispatch");
+        // An object with a native integer cast (SimpleXML) converts to its number first, since
+        // the dispatch would read it as 0; any other operand, two strings included, is carried
+        // over so the dispatch still combines strings byte by byte.
+        let (mut lhs, mut rhs) = (lhs, rhs);
+        let (orig_lhs, orig_rhs) = (lhs, rhs);
+        let (mut left_norm, mut right_norm) = (false, false);
+        if program_has_native_int_casts(ctx) {
+            let pins = pin_in_flight_owners(ctx, &[orig_lhs.value, orig_rhs.value], expr.span);
+            if let Some(v) = object_operators::lower_object_int_or_self(ctx, orig_lhs, Some(left.span)) {
+                lhs = v; left_norm = true;
+            }
+            if let Some(v) = object_operators::lower_object_int_or_self(ctx, orig_rhs, Some(right.span)) {
+                rhs = v; right_norm = true;
+            }
+            unpin_in_flight_owners(ctx, pins, expr.span);
+        }
         let result = lower_mixed_numeric_binary(ctx, lhs, rhs, mixed_op, expr);
         release_binary_operand_temporary(ctx, lhs, expr.span);
         if rhs.value != lhs.value {
             release_binary_operand_temporary(ctx, rhs, expr.span);
+        }
+        if left_norm {
+            release_binary_operand_temporary(ctx, orig_lhs, expr.span);
+        }
+        if right_norm && (!left_norm || orig_rhs.value != orig_lhs.value) {
+            release_binary_operand_temporary(ctx, orig_rhs, expr.span);
         }
         return result;
     }
@@ -442,10 +464,6 @@ fn is_gradual_bitwise_operand(
     let ty = ctx.builder.value_php_type(value.value);
     matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
         && !is_numeric_only_reduction(ctx, value)
-        // An object with a native integer cast (SimpleXML) converts to its number first; the
-        // string-versus-integer dispatch would read the object as 0. `coerce_bitwise_operands`
-        // owns that conversion.
-        && !(object_operators::can_contain_object(&ty) && program_has_native_int_casts(ctx))
 }
 
 /// Whether the program declares a class whose objects convert to integers natively.

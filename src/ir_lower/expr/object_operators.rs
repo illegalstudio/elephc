@@ -535,6 +535,65 @@ pub(super) fn lower_object_numeric_cast(
     Some(lower_dynamic_numeric_cast(ctx, input, result_type, span, &handlers, false))
 }
 
+/// Replaces an operand that may be an internal object with a boxed value a bitwise dispatch can
+/// read: an object with a native integer cast becomes that integer, every other value (a string
+/// included) is carried over unchanged. Two strings then still meet as strings, which php's `&`,
+/// `|` and `^` combine byte by byte, instead of both being forced through the integer cast.
+pub(super) fn lower_object_int_or_self(
+    ctx: &mut LoweringContext<'_, '_>, input: LoweredValue, span: Option<Span>,
+) -> Option<LoweredValue> {
+    let ty = ctx.builder.value_php_type(input.value);
+    if !can_contain_object(&ty) { return None; }
+    let mut handlers = crate::ir_lower::class_scans::contract_classes(ctx).iter().filter_map(|name| {
+        let class = elephc_builtin_contract::lookup_class(name)?;
+        Some((class.name, class.operators?.cast_method(elephc_builtin_contract::ObjectCast::Int)?))
+    }).collect::<Vec<_>>();
+    handlers.sort_unstable(); handlers.dedup();
+    if handlers.is_empty() { return None; }
+    Some(lower_object_int_or_self_chain(ctx, input, span, &handlers))
+}
+
+/// One instanceof ladder step of [`lower_object_int_or_self`]; the tail carries the value over.
+fn lower_object_int_or_self_chain(
+    ctx: &mut LoweringContext<'_, '_>, input: LoweredValue, span: Option<Span>,
+    handlers: &[(&str, &str)],
+) -> LoweredValue {
+    let at = span.unwrap_or_else(Span::dummy);
+    let Some((class, method)) = handlers.first() else {
+        if matches!(input.ir_type, IrType::Heap(IrHeapKind::Mixed)) {
+            return ctx.emit_owned_value(Op::MixedClone, vec![input.value], None, PhpType::Mixed,
+                Op::MixedClone.default_effects(), span);
+        }
+        return box_operand(ctx, input, at);
+    };
+    let data = ctx.intern_class_name(class);
+    let condition = ctx.emit_value(Op::InstanceOf, vec![input.value], Some(Immediate::Data(data)),
+        PhpType::Bool, Op::InstanceOf.default_effects(), span);
+    let temp = ctx.declare_owned_hidden_temp(PhpType::Mixed);
+    let initialized = ctx.initialized_slots_snapshot();
+    let object = ctx.builder.create_named_block("object.bitwise", vec![]);
+    let fallback = ctx.builder.create_named_block("object.bitwise.fallback", vec![]);
+    let merge = ctx.builder.create_named_block("object.bitwise.merge", vec![]);
+    ctx.builder.terminate(Terminator::CondBr { cond: condition.value,
+        then_target: object, then_args: vec![], else_target: fallback, else_args: vec![] });
+    ctx.builder.position_at_end(object);
+    let number = emit_guarded_adapter(ctx, input, class, method, PhpType::Int, span);
+    let boxed = box_operand(ctx, number, at);
+    store_value_into_temp(ctx, &temp, PhpType::Mixed, boxed, at);
+    branch_to(ctx, merge);
+    let object_initialized = ctx.initialized_slots_snapshot();
+    ctx.builder.position_at_end(fallback);
+    ctx.restore_initialized_slots(initialized.clone());
+    let value = lower_object_int_or_self_chain(ctx, input, span, &handlers[1..]);
+    store_value_into_temp(ctx, &temp, PhpType::Mixed, value, at);
+    branch_to(ctx, merge);
+    let fallback_initialized = ctx.initialized_slots_snapshot();
+    ctx.builder.position_at_end(merge);
+    ctx.restore_initialized_slots(merge_initialized_slots_for_expr(&initialized,
+        object_initialized, true, fallback_initialized, true));
+    take_owned_temp(ctx, &temp, at)
+}
+
 /// Selects a native unary adapter while preserving the operation's existing scalar fallback.
 fn lower_dynamic_numeric_cast(
     ctx: &mut LoweringContext<'_, '_>, input: LoweredValue, result_type: PhpType,
