@@ -287,6 +287,22 @@ pub(super) fn lower_mixed_prop_get(
     object: ValueId,
     property: &str,
 ) -> Result<()> {
+    let Some(done) = super::packed_ref_access::emit_packed_ref_prop_get_arm(ctx, inst, object, property)?
+    else {
+        return lower_mixed_prop_get_unpacked(ctx, inst, object, property);
+    };
+    lower_mixed_prop_get_unpacked(ctx, inst, object, property)?;
+    ctx.emitter.label(&done);
+    Ok(())
+}
+
+/// The Mixed-receiver read for every receiver that is not a reference to a packed record.
+fn lower_mixed_prop_get_unpacked(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    object: ValueId,
+    property: &str,
+) -> Result<()> {
     if builtins::has_eval_context(ctx) {
         return builtins::lower_eval_property_get(ctx, inst, object, property);
     }

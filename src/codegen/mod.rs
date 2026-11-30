@@ -16,6 +16,7 @@ mod block_emit;
 pub(crate) use block_emit::static_property_owner_body;
 pub use block_emit::print_op_stats;
 mod classlike_activation;
+mod packed_layout_data;
 mod source_units;
 mod block_layout;
 pub use block_emit::generic_body_sharing_oracle;
@@ -911,6 +912,10 @@ fn finalize_user_asm(
     }
     user_asm.push('\n');
     user_asm.push_str(&user_data);
+    if !module.packed_class_infos.is_empty() {
+        user_asm.push_str(".data\n");
+        user_asm.push_str(&packed_layout_data::emit_packed_layout_data(module));
+    }
     drop(data_output);
     drop(user_data);
     if module.required_runtime_features.const_introspection {

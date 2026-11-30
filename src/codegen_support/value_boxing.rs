@@ -273,21 +273,37 @@ fn buffer_element_kind(elem: &PhpType) -> u64 {
     }
 }
 
+/// Symbol of the run-time field table of packed class `name`: a boxed `buffer<name>` carries its
+/// address in the hi word, and a record reference (Mixed tag 16) inherits it.
+pub(crate) fn packed_layout_symbol(name: &str) -> String {
+    format!("_packed_layout_{}", crate::names::mangle_fqn(name))
+}
+
 /// Boxes a buffer handle under `BUFFER_TAG` with `elem`'s shape code in the hi word, so
 /// `__rt_mixed_array_get`/`set` can address its elements through the Mixed.
 fn emit_box_buffer_handle_as_mixed(emitter: &mut Emitter, elem: &PhpType) {
     let kind = buffer_element_kind(elem);
     let hi = kind;
+    let layout = match elem {
+        PhpType::Packed(name) => Some(packed_layout_symbol(name)),
+        _ => None,
+    };
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction("mov x1, x0");                                  // the buffer handle is the int payload
-            abi::emit_load_int_immediate(emitter, "x2", hi as i64);
+            match &layout {
+                Some(symbol) => abi::emit_symbol_address(emitter, "x2", symbol), // a packed record carries its field table
+                None => abi::emit_load_int_immediate(emitter, "x2", hi as i64),
+            }
             abi::emit_load_int_immediate(emitter, "x0", BUFFER_TAG);
             emitter.instruction("bl __rt_mixed_from_value");                    // box the handle and its element shape
         }
         Arch::X86_64 => {
             emitter.instruction("mov rdi, rax");                                // the buffer handle is the int payload
-            abi::emit_load_int_immediate(emitter, "rsi", hi as i64);
+            match &layout {
+                Some(symbol) => abi::emit_symbol_address(emitter, "rsi", symbol), // a packed record carries its field table
+                None => abi::emit_load_int_immediate(emitter, "rsi", hi as i64),
+            }
             abi::emit_load_int_immediate(emitter, "rax", BUFFER_TAG);
             emitter.instruction("call __rt_mixed_from_value");                  // box the handle and its element shape
         }

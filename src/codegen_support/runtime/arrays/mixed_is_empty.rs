@@ -69,8 +69,9 @@ pub fn emit_mixed_is_empty(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_mixed_is_empty_array");                      // hashes are empty when their element count is zero
     emitter.instruction("cmp x9, #6");                                          // is the payload an object?
     emitter.instruction("b.eq __rt_mixed_is_empty_no");                         // objects are never empty in PHP
-    emitter.instruction("cmp x9, #15");                                         // is the payload a boxed buffer handle?
-    emitter.instruction("b.eq __rt_mixed_is_empty_no");                         // a buffer is never empty, as a typed buffer local is not
+    emitter.instruction("sub x10, x9, #15");                                    // is the payload a boxed buffer handle (15) or packed record reference (16)?
+    emitter.instruction("cmp x10, #1");                                         // both are handles
+    emitter.instruction("b.ls __rt_mixed_is_empty_no");                         // a handle is never empty, as a typed buffer local is not
     emitter.instruction("b __rt_mixed_is_empty_yes");                           // null and unknown payloads are treated as empty
 
     emitter.label("__rt_mixed_is_empty_int");
@@ -153,8 +154,9 @@ fn emit_mixed_is_empty_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_mixed_is_empty_array_linux_x86_64");           // hashes are empty when their element count is zero
     emitter.instruction("cmp rax, 6");                                          // check whether the unboxed payload is an object
     emitter.instruction("je __rt_mixed_is_empty_no_linux_x86_64");              // objects are never empty under PHP empty() semantics
-    emitter.instruction("cmp rax, 15");                                         // check whether the unboxed payload is a boxed buffer handle
-    emitter.instruction("je __rt_mixed_is_empty_no_linux_x86_64");              // a buffer is never empty, as a typed buffer local is not
+    emitter.instruction("lea r10, [rax - 15]");                                 // is the payload a boxed buffer handle (15) or packed record reference (16)?
+    emitter.instruction("cmp r10, 1");                                          // both are handles
+    emitter.instruction("jbe __rt_mixed_is_empty_no_linux_x86_64");             // a handle is never empty, as a typed buffer local is not
     emitter.instruction("jmp __rt_mixed_is_empty_yes_linux_x86_64");            // null and unknown payload tags are treated as empty for the current mixed contract
 
     emitter.label("__rt_mixed_is_empty_int_linux_x86_64");

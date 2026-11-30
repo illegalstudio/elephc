@@ -308,6 +308,39 @@ echo $s->u[0], "\n";
     assert_eq!(out, "42|12\n1.5|2\nbool(false)\nbool(true)\n-5|44\n65535\n");
 }
 
+/// A packed-record buffer held by an untyped property resolves `->field` by name at run time:
+/// int, float and narrow fields read and write through the shared record, and an unknown field
+/// reads null.
+#[test]
+fn test_buffer_packed_records_read_and_write_fields_through_a_mixed() {
+    let out = compile_and_run(
+        r#"<?php
+packed class Thing {
+    public int $id;
+    public float $w;
+    public u8 $flag;
+}
+class MapData { public $things; }
+buffer<Thing> $things = buffer_new<Thing>(5);
+for ($i = 0; $i < 5; $i = $i + 1) {
+    $things[$i]->id = $i * 10;
+    $things[$i]->w = $i + 0.5;
+    $things[$i]->flag = $i;
+}
+$map = new MapData();
+$map->things = $things;
+$sum = 0;
+for ($i = 0; $i < 5; $i = $i + 1) { $sum = $sum + $map->things[$i]->id; }
+echo $sum, "|", $map->things[3]->w, "|", $map->things[4]->flag, "\n";
+$map->things[2]->id = 77;
+$map->things[2]->flag = 300;
+echo $things[2]->id, "|", $things[2]->flag, "\n";
+var_dump($map->things[1]->missing);
+"#,
+    );
+    assert_eq!(out, "100|3.5|4\n77|44\nNULL\n");
+}
+
 /// A buffer boxed in a Mixed has its own tag, so no consumer reads it as an int: the type
 /// queries answer like the typed buffer, and every use that needs a PHP value raises an Error.
 #[test]

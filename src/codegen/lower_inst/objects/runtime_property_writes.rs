@@ -148,6 +148,30 @@ pub(super) fn lower_const_dynamic_prop_set(
         ctx.value_php_type(object)?.codegen_repr(),
         PhpType::Mixed | PhpType::Union(_)
     ) {
+        if let Some(done) =
+            super::packed_ref_access::emit_packed_ref_prop_set_arm(ctx, object, value, property)?
+        {
+            lower_const_dynamic_prop_set_unpacked(ctx, object, property_value, value, property, inst)?;
+            ctx.emitter.label(&done);
+            return Ok(());
+        }
+    }
+    lower_const_dynamic_prop_set_unpacked(ctx, object, property_value, value, property, inst)
+}
+
+/// The constant-name dynamic write for every receiver that is not a reference to a packed record.
+fn lower_const_dynamic_prop_set_unpacked(
+    ctx: &mut FunctionContext<'_>,
+    object: ValueId,
+    property_value: ValueId,
+    value: ValueId,
+    property: &str,
+    inst: &Instruction,
+) -> Result<()> {
+    if matches!(
+        ctx.value_php_type(object)?.codegen_repr(),
+        PhpType::Mixed | PhpType::Union(_)
+    ) {
         // Keep runtime class, magic and dynamic-hash precedence while pruning declared slots
         // whose names cannot match this literal. The named fast path cannot stage a guarded
         // `__set` call or preserve existing-entry-before-magic precedence on its own.
