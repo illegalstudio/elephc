@@ -620,12 +620,17 @@ impl Checker {
                             .any(|member| matches!(member, PhpType::Object(_) | PhpType::Mixed)),
                         _ => false,
                     }
-                    && self.program_names_array_iterators
+                    && (self.program_names_array_iterators || self.program_contains_eval)
                     && (self.classes.contains_key("ArrayObject")
                         || self.classes.contains_key("ArrayIterator"))
                 {
                     let walk = self.by_ref_iterator_walk(
                         array, key_var.as_deref(), value_var, body, stmt.span, true,
+                        // An `eval()` earlier in a function may have written the slot back; at top
+                        // level an `unset` of a never-bound name that is bound later is refused
+                        // (see `null_probe`), and main's slots are not written back that way.
+                        value_was_bound
+                            || (self.program_contains_eval && !self.null_probe_scope_is_top_level),
                     );
                     return self.check_stmt(&walk, env);
                 }
@@ -721,7 +726,7 @@ impl Checker {
                             || self.object_type_implements_iterable(class_name))
                     {
                         let walk = self.by_ref_iterator_walk(
-                            array, key_var.as_deref(), value_var, body, stmt.span, false,
+                            array, key_var.as_deref(), value_var, body, stmt.span, false, false,
                         );
                         return self.check_stmt(&walk, env);
                     }
@@ -1658,7 +1663,7 @@ impl Checker {
     /// dispatches on the value, arrays keeping their ordinary by-reference walk.
     fn by_ref_iterator_walk(
         &mut self, array: &Expr, key_var: Option<&str>, value_var: &str, body: &[Stmt],
-        span: crate::span::Span, mixed_source: bool,
+        span: crate::span::Span, mixed_source: bool, value_bound: bool,
     ) -> Stmt {
         let mut classes = 0u8;
         // The hidden accessors the walk reads hand the storage out BY REFERENCE; a builtin
@@ -1693,6 +1698,9 @@ impl Checker {
         }
         if mixed_source {
             classes |= crate::stdclass_by_ref_walk::SITE_MIXED_SOURCE;
+            if value_bound {
+                classes |= crate::stdclass_by_ref_walk::SITE_VALUE_BOUND;
+            }
             self.iterator_by_ref_inner_spans
                 .insert(crate::stdclass_by_ref_walk::mixed_source_inner_span(span));
         }

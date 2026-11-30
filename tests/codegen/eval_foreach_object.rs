@@ -232,3 +232,20 @@ eval('foreach ($lazy as $k => $v) { echo "$k=$v;"; } foreach ($gen as $v) { echo
     );
     assert_eq!(out, "a=1;b=2;10;20;");
 }
+
+/// An `ArrayObject` made by `eval()` in a program that never names `ArrayObject` or
+/// `ArrayIterator` is still walked by reference over its storage, as if the classes were named.
+///
+/// `php -n` 8.5.6 prints `[2,5,8]`.
+#[test]
+fn test_eval_array_object_by_reference_foreach_without_naming_the_class() {
+    let out = compile_and_run(
+        r#"<?php
+$o = eval('return new ArrayObject([1, 2, 3]);');
+foreach ($o as $k => &$v) { $v = $v * 2 + $k; }
+unset($v);
+echo json_encode($o->getArrayCopy()), "\n";
+"#,
+    );
+    assert_eq!(out, "[2,5,8]\n");
+}

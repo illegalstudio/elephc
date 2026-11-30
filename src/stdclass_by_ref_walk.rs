@@ -79,6 +79,10 @@ pub(crate) const SITE_ARRAY_ITERATOR: u8 = 2;
 /// The source is a variable of unknown static type: arrays and plain objects keep the ordinary
 /// by-reference walk, which is the loop kept under `mixed_source_inner_span`.
 pub(crate) const SITE_MIXED_SOURCE: u8 = 4;
+/// With `SITE_MIXED_SOURCE`: `$value` already held a binding when the loop was reached, so the
+/// rewrite drops it up front (an unbound variable has nothing to drop, and `unset` of it is an
+/// undefined-variable error for the checker).
+pub(crate) const SITE_VALUE_BOUND: u8 = 8;
 
 /// The span of the ordinary by-reference loop a mixed source falls back to.
 pub(crate) fn mixed_source_inner_span(span: Span) -> Span {
@@ -254,15 +258,23 @@ pub(crate) fn iterator_rewrite(
         },
         mixed_source_inner_span(span),
     );
-    Stmt::new(
-        StmtKind::Synthetic(vec![s_if(
-            e_instance_of(array.clone(), "Traversable"),
-            vec![iterator_walk],
-            vec![],
-            Some(vec![ordinary]),
-        )]),
-        span,
-    )
+    // `$value` is rebound by whichever loop runs, so the binding it held before is dropped up
+    // front (an `eval()` writeback can leave an owned null cell in a not-yet-bound slot, and only
+    // the first lowered copy of the loop would retire it).
+    let mut dispatch = Vec::new();
+    if classes & SITE_VALUE_BOUND != 0 {
+        dispatch.push(s_expr(e_call("unset", vec![e_var(value_var)])));
+    }
+    // The ordinary loop is lowered first: the lowering retires an owned null cell an `eval()`
+    // writeback left in the not-yet-bound `$value` slot in the first copy it lowers, and that is
+    // the copy arrays (the common case) run.
+    dispatch.push(s_if(
+        e_not(e_instance_of(array.clone(), "Traversable")),
+        vec![ordinary],
+        vec![],
+        Some(vec![iterator_walk]),
+    ));
+    Stmt::new(StmtKind::Synthetic(dispatch), span)
 }
 
 /// Whether the checker rewrote the `foreach` at `span`.
