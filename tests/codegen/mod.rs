@@ -74,6 +74,7 @@ mod eval_framework_boundaries;
 mod eval_dynamic_properties;
 mod eval_reference_properties;
 mod eval_native_method_errors;
+mod mixed_method_surplus_arguments;
 mod eval_foreach_object;
 mod eval_compiled_foreach;
 mod eval_fragment_diagnostics;

@@ -806,7 +806,9 @@ pub(super) fn method_signature_for_call(
     method: &str,
     arg_count: usize,
 ) -> Option<FunctionSig> {
-    let signature = method_signature(ctx, object, method).or_else(|| {
+    let declared = method_signature(ctx, object, method);
+    let borrowed_shape = declared.is_none();
+    let signature = declared.or_else(|| {
         dynamic_method_receiver_needs_mixed_fallback(&ctx.builder.value_php_type(object))
             .then(|| super::method_calls::mixed_receiver_by_ref_signature(ctx, method))
             .flatten()
@@ -821,7 +823,18 @@ pub(super) fn method_signature_for_call(
     // gives it a real place, and dropping it here instead left the call lowering its arguments
     // without a signature while codegen still resolved the callee nominally — two operands for a
     // three-parameter ABI.
-    boxed_receiver_source_signature(ctx, object, Some(signature))
+    let source = boxed_receiver_source_signature(ctx, object, Some(signature))?;
+    // A by-reference SHAPE borrowed for a gradual receiver describes SOME candidate, not the callee.
+    // With the interpreter linked every method carries the hidden `func_get_args()` collector, which
+    // let a one-parameter `Lexer::getType(string &$value)` accept a three-argument
+    // `$extractor->getType($class, $property, $context)`; the collector is dropped just above, and
+    // the call then kept only the operands that fit the shape's one parameter, so every extractor
+    // that really takes three raised "Too few arguments". Acceptance is decided on the signature
+    // the call is lowered against.
+    if borrowed_shape && !signature_accepts_argument_count(&source, arg_count) {
+        return None;
+    }
+    Some(source)
 }
 
 /// Drops the hidden `func_get_args()` collector from a boxed receiver's shared signature.
