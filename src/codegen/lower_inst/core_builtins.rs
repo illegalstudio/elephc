@@ -36,6 +36,14 @@ pub(super) fn publish_diagnostic_site(ctx: &mut FunctionContext<'_>, inst: &Inst
     backtrace::publish_diagnostic_site(ctx, inst)
 }
 
+/// Publishes the source site of an instruction whose runtime helper may raise a diagnostic.
+pub(super) fn publish_warning_site(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    backtrace::publish_warning_site(ctx, inst)
+}
+
 /// Publishes the deferred call site on the warning branch of a cached runtime dispatch.
 pub(super) fn prepare_deferred_call_site(
     ctx: &mut FunctionContext<'_>,

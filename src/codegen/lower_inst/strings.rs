@@ -797,6 +797,8 @@ pub(super) fn lower_str_inc_dec(ctx: &mut FunctionContext<'_>, inst: &Instructio
     let value = expect_operand(inst, 0)?;
     let delta = super::expect_i64(inst)?;
     let operand_ty = ctx.value_php_type(value)?.codegen_repr();
+    // The string and null deprecations are reported at this statement's line.
+    super::core_builtins::publish_warning_site(ctx, inst)?;
     ctx.load_value_to_result(value)?;
     let delta_reg = match (ctx.emitter.target.arch, &operand_ty) {
         (Arch::AArch64, PhpType::Str) => "x3",

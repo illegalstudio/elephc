@@ -912,6 +912,12 @@ pub(crate) fn emit_runtime_data_fixed(
         ".globl _php_error_reporting\n_php_error_reporting:\n    .quad {}\n",
         php_version.error_reporting_mask()
     ));
+    // The `++`/`--` diagnostics by profile: 1 from php 8.3 (the null decrement warning), 2 from
+    // php 8.5 (the non-numeric and empty string deprecations).
+    out.push_str(&format!(
+        ".globl _php_incdec_diag\n_php_incdec_diag:\n    .quad {}\n",
+        u8::from(php_version >= PhpVersion::Php83) + u8::from(php_version >= PhpVersion::Php85)
+    ));
     // PHP user-handler state. Each current callback owns one boxed Mixed cell and
     // one normalized callable descriptor. Replacements move the previous state
     // into an unbounded heap-backed linked stack so restore_*_handler() can unwind
@@ -1242,6 +1248,10 @@ pub(crate) fn emit_runtime_data_fixed(
         ("_diag_float_key_range_prefix", "Warning: The float "),
         ("_diag_float_key_range_suffix", " is not representable as an int, cast occurred\n"),
         ("_diag_sqrt_nan_warning", crate::codegen_support::runtime::numeric::SQRT_NAN_WARNING),
+        ("_diag_incdec_inc", crate::codegen_support::runtime::strings::INC_NON_NUMERIC),
+        ("_diag_incdec_dec", crate::codegen_support::runtime::strings::DEC_NON_NUMERIC),
+        ("_diag_incdec_dec_empty", crate::codegen_support::runtime::strings::DEC_EMPTY),
+        ("_diag_incdec_dec_null", crate::codegen_support::runtime::strings::DEC_NULL),
     ] {
         out.push_str(&format!(".globl {label}\n{label}:\n    .ascii {message:?}\n"));
     }

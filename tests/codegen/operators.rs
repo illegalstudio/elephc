@@ -1563,8 +1563,8 @@ var_dump($l);
 /// (`"az"` → `"ba"`, `"Zz"` → `"AAa"`, `"zz"` → `"aaa"`), the numeric-string retype
 /// (`"9"` → `int(10)`, `"1.5"` → `float(2.5)`), the empty-string rule (`""` → `"1"`),
 /// and the non-alphanumeric stop (`"a-"` is unchanged while `"-a"` becomes `"-b"`).
-/// Expected output is `LC_ALL=C php 8.4.20` with its `E_DEPRECATED` lines removed —
-/// elephc has no runtime deprecation channel and reproduces only the values.
+/// Expected values are `LC_ALL=C php 8.4.20`'s; its `E_DEPRECATED` lines go to stderr, which
+/// `compile_and_run` does not read (`test_string_incdec_diagnostics_match_php` asserts them).
 #[test]
 fn test_string_increment_matches_php() {
     let out = compile_and_run(
@@ -1616,6 +1616,94 @@ $e = "0";  $e--; var_dump($e);
     );
 }
 
+
+/// Verifies php 8.5's `++`/`--` diagnostics and the kernel on every kind of place: a local, an
+/// array element and a static property (statement, postfix and prefix forms), reaching a user
+/// error handler with php's message, level and line. Expected output is `php -n` 8.5.10.
+#[test]
+fn test_string_incdec_diagnostics_match_php() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function ($no, $msg, $file, $line) {
+    echo "[$no] $msg @$line\n";
+    return true;
+});
+class P { public static $t = 'Zz'; public static $u = 'Az'; public static $v = null; public static $n = 5; public static $e = ''; }
+$x = "Az";
+$x++;
+var_dump($x);
+$y = "Q";
+$y--;
+var_dump($y);
+$e = "";
+$e--;
+var_dump($e);
+$f = "";
+$f++;
+var_dump($f);
+$n = null;
+$n--;
+var_dump($n);
+$a = ['k' => 'Az'];
+$a['k']++;
+var_dump($a['k']);
+P::$t++;
+var_dump(P::$t);
+$q = P::$u++;
+var_dump($q, P::$u);
+--P::$t;
+var_dump(P::$t);
+P::$v--;
+var_dump(P::$v);
+P::$v++;
+var_dump(P::$v);
+P::$n++;
+$r = P::$n--;
+var_dump($r, P::$n);
+P::$e--;
+var_dump(P::$e);
+$ok = "5";
+$ok++;
+var_dump($ok);
+foreach (["a", "9z"] as $s) {
+    $z = $s;
+    $z++;
+    var_dump($z);
+}
+"#,
+    );
+    let increment = "[8192] Increment on non-numeric string is deprecated, use str_increment() instead";
+    let decrement = "[8192] Decrement on non-numeric string has no effect and is deprecated";
+    let empty = "[8192] Decrement on empty string is deprecated as non-numeric";
+    let null = "[2] Decrement on type null has no effect, this will change in the next major version of PHP";
+    let expected = format!(
+        "{increment} @8\nstring(2) \"Ba\"\n{decrement} @11\nstring(1) \"Q\"\n{empty} @14\nint(-1)\n\
+         {increment} @17\nstring(1) \"1\"\n{null} @20\nNULL\n{increment} @23\nstring(2) \"Ba\"\n\
+         {increment} @25\nstring(3) \"AAa\"\n{increment} @27\nstring(2) \"Az\"\nstring(2) \"Ba\"\n\
+         {decrement} @29\nstring(3) \"AAa\"\n{null} @31\nNULL\nint(1)\nint(6)\nint(5)\n\
+         {empty} @38\nint(-1)\nint(6)\n{increment} @45\nstring(1) \"b\"\n\
+         {increment} @45\nstring(3) \"10a\"\n"
+    );
+    assert_eq!(out, expected);
+}
+
+/// Verifies a numeric operand never raises a `++`/`--` diagnostic: neither a numeric string,
+/// an int, nor a numeric static property, whatever the php profile.
+#[test]
+fn test_numeric_incdec_raises_no_diagnostic() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function ($no, $msg) { echo "[$no] $msg\n"; return true; });
+class C { public static $i = 0; public static $s = "7"; }
+$n = "5"; $n++;
+$i = 9; $i--;
+C::$i++;
+C::$s++;
+var_dump($n, $i, C::$i, C::$s);
+"#,
+    );
+    assert_eq!(out, "int(6)\nint(8)\nint(1)\nint(8)\n");
+}
 
 /// Verifies the pre- and post-forms of a string increment: the post-form yields the value
 /// the local held BEFORE the update (including across the numeric retype `"8"` → `int(9)`),

@@ -105,7 +105,7 @@ pub(super) fn prepare_call_site(
     ) {
         return Ok(());
     }
-    publish_call_site(ctx, inst)
+    publish_call_site(ctx, inst, false)
 }
 
 /// Publishes the call site on the warning branch of a deferred cached dispatch.
@@ -113,13 +113,24 @@ pub(super) fn prepare_deferred_call_site(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    publish_call_site(ctx, inst)
+    publish_call_site(ctx, inst, false)
 }
 
-/// Publishes the diagnostic and backtrace metadata for one instruction.
+/// Publishes the source site for an instruction whose runtime helper can raise a diagnostic
+/// without its effects saying so (the string `++`/`--` deprecations).
+pub(super) fn publish_warning_site(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    publish_call_site(ctx, inst, true)
+}
+
+/// Publishes the diagnostic and backtrace metadata for one instruction. `force_warn` treats the
+/// instruction as able to warn whatever its recorded effects are.
 fn publish_call_site(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
+    force_warn: bool,
 ) -> Result<()> {
     // Local retirement cannot emit its own PHP warning. A nested destructor publishes its
     // source location from its own frame, so eagerly updating diagnostics here only burdens
@@ -128,7 +139,8 @@ fn publish_call_site(
     // or not a call that published the line stands before it.
     let warns_at_call_site = (inst.effects.contains(crate::ir::Effects::MAY_WARN)
         && !matches!(inst.op, Op::ReleaseLocalRefCell | Op::ReleaseLocalSlot | Op::ReleaseRawLocalSlot))
-        || inst.op == Op::Warn;
+        || inst.op == Op::Warn
+        || force_warn;
     // The file this instruction's code came from: an included or autoloaded file's spans carry
     // its source identity. `None` is the entry file, `_script_source_file`.
     let span_file = ctx.span_source_file(inst.span).map(str::to_string);
