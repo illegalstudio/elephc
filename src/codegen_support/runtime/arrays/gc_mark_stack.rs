@@ -15,6 +15,10 @@
 //!   once and the worklist never holds more entries than the snapshot has nodes.
 //! - The worklist is libc storage, like the collector's other vectors: it never owns a PHP
 //!   value, and growing it leaves the PHP heap untouched.
+//! - The worklist lives for one collection only: `__rt_gc_finish_candidates` calls
+//!   `__rt_gc_mark_stack_release`, which frees it and zeroes pointer, capacity and count. A hosted
+//!   PHP extension discards its native state image at request or module shutdown, so a block
+//!   still referenced from that image would leak.
 //! - Only ordinary marking takes this path. The discovery, anchoring, and proof modes divert
 //!   before a node is marked and keep their existing one-hop behaviour.
 
@@ -63,10 +67,38 @@ pub(super) fn emit_visit_or_enqueue(emitter: &mut Emitter) {
     abi::emit_return(emitter);
 }
 
-/// Emits `__rt_gc_mark_push` and `__rt_gc_mark_pop`.
+/// Emits `__rt_gc_mark_push`, `__rt_gc_mark_pop` and `__rt_gc_mark_stack_release`.
 pub fn emit_gc_mark_stack(emitter: &mut Emitter) {
     emit_push(emitter);
     emit_pop(emitter);
+    emit_release(emitter);
+}
+
+/// Emits `__rt_gc_mark_stack_release`: frees the libc worklist and zeroes pointer, capacity and
+/// count, so the next collection that needs one allocates afresh.
+///
+/// The collector calls it once per collection, after marking has drained the worklist. The
+/// buffer must not outlive a collection: a hosted extension keeps its native globals in a state
+/// image that is snapshotted and zeroed around every call, and that image is discarded at
+/// request or module shutdown, so a pointer left in it would leak the block. A null pointer
+/// (no nested marking happened) costs one load and a compare.
+fn emit_release(e: &mut Emitter) {
+    e.blank();
+    e.comment("--- runtime: gc_mark_stack_release ---");
+    e.label_global("__rt_gc_mark_stack_release");
+    abi::emit_frame_prologue(e, 16);
+    load(e, "x0", "rdi", STACK_SYMBOL);
+    op(e, "cbz x0, __rt_gc_mark_stack_release_done", "test rdi, rdi", "skip the release when no worklist was ever allocated");
+    if e.target.arch == Arch::X86_64 {
+        op(e, "", "jz __rt_gc_mark_stack_release_done", "an unallocated worklist owns nothing");
+    }
+    e.bl_c("free"); // return the drained worklist to libc
+    abi::emit_store_zero_to_symbol(e, STACK_SYMBOL, 0);
+    abi::emit_store_zero_to_symbol(e, CAPACITY_SYMBOL, 0);
+    abi::emit_store_zero_to_symbol(e, COUNT_SYMBOL, 0);
+    e.label("__rt_gc_mark_stack_release_done");
+    abi::emit_frame_restore(e, 16);
+    abi::emit_return(e);
 }
 
 /// Emits `__rt_gc_mark_push`: appends the marked node in `x0` / `rax` to the worklist.
@@ -159,6 +191,23 @@ mod tests {
             }
             assert!(asm.contains("__rt_gc_candidate_realloc"), "{name}, pic={pic}\n{asm}");
             assert!(!asm.contains("__rt_heap_alloc\n"), "{name}, pic={pic}: the worklist must stay off the PHP heap");
+        });
+    }
+
+    /// The release routine frees the libc worklist and zeroes pointer, capacity and count on
+    /// every target, so no collection leaves an allocation in the global state.
+    #[test]
+    fn mark_stack_release_frees_and_resets_the_worklist() {
+        each_target(|name, pic, mut emitter| {
+            emit_gc_mark_stack(&mut emitter);
+            let asm = emitter.output();
+            let start = asm.find("__rt_gc_mark_stack_release:").unwrap_or_else(|| panic!("{name}, pic={pic}: no release routine\n{asm}"));
+            let body = &asm[start..];
+            let free = body.find("free").unwrap_or_else(|| panic!("{name}, pic={pic}: release never calls free\n{body}"));
+            for symbol in [STACK_SYMBOL, CAPACITY_SYMBOL, COUNT_SYMBOL] {
+                let reset = body.rfind(symbol).unwrap_or_else(|| panic!("{name}, pic={pic}: {symbol} not reset\n{body}"));
+                assert!(free < reset, "{name}, pic={pic}: {symbol} must be reset after the free\n{body}");
+            }
         });
     }
 

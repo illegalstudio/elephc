@@ -190,6 +190,34 @@ echo "done\n";
     assert_eq!(out, "collected=all\nlive=intact\ndone\n");
 }
 
+/// Verifies the marking worklist is released after a collection and grown again by the next one.
+///
+/// Each pass over a long rooted list needs the worklist; the collector frees it at the end of
+/// the pass (a hosted extension would otherwise leak the block when its state image is
+/// discarded), so the second and third passes must allocate it afresh and still mark the whole
+/// list.
+#[test]
+fn test_mark_worklist_is_reallocated_after_each_collection() {
+    let out = run_deep(
+        r#"<?php
+class Link { public $next = null; }
+$depth = $argc > 5 ? 1 : 60000;
+$live = null;
+for ($i = 0; $i < $depth; $i++) { $ln = new Link(); $ln->next = $live; $live = $ln; }
+unset($ln);
+for ($pass = 1; $pass <= 3; $pass++) {
+    gc_collect_cycles();
+    $len = 0;
+    for ($p = $live; $p !== null; $p = $p->next) { $len++; }
+    echo "pass", $pass, "=", $len === $depth ? "intact" : $len, "\n";
+}
+$live = null;
+echo "done\n";
+"#,
+    );
+    assert_eq!(out, "pass1=intact\npass2=intact\npass3=intact\ndone\n");
+}
+
 /// Verifies under heap debug that containers which were parked and drained are freed
 /// exactly once: no leak, no double free, no stale refcount.
 ///
