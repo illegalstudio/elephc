@@ -518,6 +518,25 @@ pub fn is_compound_property_assignment_self_read(
     }
 }
 
+/// The `1` of a discarded property `++`/`--` statement, the parser's `p = p ± 1`.
+///
+/// The statement is spelled exactly like `p += 1`, so every pass up to EIR lowering sees an
+/// ordinary read-modify-write. Its literal carries a span no source token can have (line 0,
+/// column 1), which is how lowering tells `$o->p++` (php's incdec kernel: strings carry, null
+/// decrements stay null) from `$o->p += 1` (plain addition) without a capture temporary.
+pub fn incdec_step_literal() -> Expr {
+    Expr::new(ExprKind::IntLiteral(1), Span::new(0, 1))
+}
+
+/// Whether `value` is `p + <incdec step>` or `p - <incdec step>`; answers true for `++`.
+pub fn incdec_step_direction(value: &Expr) -> Option<bool> {
+    let ExprKind::BinaryOp { op, right, .. } = &value.kind else { return None; };
+    if !matches!(right.kind, ExprKind::IntLiteral(1)) || right.span.line != 0 || right.span.col != 1 {
+        return None;
+    }
+    match op { BinOp::Add => Some(true), BinOp::Sub => Some(false), _ => None }
+}
+
 impl PartialEq for Expr {
     /// Compares two expressions by comparing their `ExprKind`s only.
     /// Spans are not considered in equality.

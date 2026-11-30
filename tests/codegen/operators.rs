@@ -1793,6 +1793,39 @@ var_dump($n, $i, C::$i, C::$s);
     assert_eq!(out, "int(6)\nint(8)\nint(1)\nint(8)\n");
 }
 
+/// Verifies `++`/`--` on a runtime-named property, in the statement, postfix and prefix forms and
+/// through an erased (`mixed`) receiver: a string carries, a null decrement stays null and a
+/// number steps by one, as php's kernel does. Expected output is `php -n` 8.5.10.
+#[test]
+fn test_runtime_named_property_incdec_matches_php() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function ($no, $msg, $file, $line) {
+    echo "[$no] $msg @$line\n";
+    return true;
+});
+$o = new stdClass; $o->p = "a9"; $o->q = null; $o->r = 5;
+$nm = 'p'; $nq = 'q'; $nr = 'r';
+$o->$nm++;
+var_dump($o->p);
+$x = $o->{$nm}++;
+++$o->{$nm};
+$o->$nq--;
+$o->$nr++;
+var_dump($x, $o->p, $o->q, $o->r);
+function f(mixed $box, string $name) { $box->$name++; return ++$box->$name; }
+var_dump(f($o, 'p'));
+"#,
+    );
+    let increment = "[8192] Increment on non-numeric string is deprecated, use str_increment() instead";
+    let null = "[2] Decrement on type null has no effect, this will change in the next major version of PHP";
+    let expected = format!(
+        "{increment} @8\nstring(2) \"b0\"\n{increment} @10\n{increment} @11\n{null} @12\n\
+         string(2) \"b0\"\nstring(2) \"b2\"\nNULL\nint(6)\n{increment} @15\n{increment} @15\nstring(2) \"b4\"\n"
+    );
+    assert_eq!(out, expected);
+}
+
 /// Verifies the pre- and post-forms of a string increment: the post-form yields the value
 /// the local held BEFORE the update (including across the numeric retype `"8"` → `int(9)`),
 /// the pre-form yields the updated value.

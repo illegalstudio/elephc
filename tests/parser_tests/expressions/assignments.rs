@@ -307,7 +307,6 @@ fn test_parse_static_property_post_increment_expression() {
     };
     let ExprKind::Assignment {
         target,
-        value,
         result_target,
         prelude,
         ..
@@ -317,24 +316,14 @@ fn test_parse_static_property_post_increment_expression() {
     };
     assert!(matches!(target.kind, ExprKind::StaticPropertyAccess { .. }));
     assert!(result_target.is_some());
+    // The old value is captured once and the step (`old + 1`, or php's incdec kernel for a
+    // string or null) is captured next, as for an instance property.
     assert!(matches!(
         prelude.as_slice(),
-        [Stmt {
-            kind: StmtKind::Assign { .. },
-            ..
-        }]
-    ));
-    // A numeric value steps by `+ 1`; anything else runs php's incdec kernel (`"Az"++` is `"Ba"`).
-    let ExprKind::Ternary { then_expr, else_expr, .. } = &value.kind else {
-        panic!("expected a numeric fast path with an incdec kernel fallback");
-    };
-    assert!(matches!(then_expr.kind, ExprKind::BinaryOp { .. }));
-    assert!(matches!(
-        &else_expr.kind,
-        ExprKind::Assignment { prelude, .. } if prelude.iter().any(|stmt| matches!(
-            &stmt.kind,
-            StmtKind::ExprStmt(Expr { kind: ExprKind::PreIncrement(_), .. })
-        ))
+        [
+            Stmt { kind: StmtKind::Assign { .. }, .. },
+            Stmt { kind: StmtKind::Assign { .. }, .. },
+        ]
     ));
 }
 

@@ -61,6 +61,9 @@ pub(super) fn lower_static_property_assign(
     value: &Expr,
     span: Span,
 ) {
+    // A marked `C::$p++` statement: one read, then php's incdec step, then the ordinary write.
+    let stepped = crate::ir_lower::expr::marked_incdec_step(value);
+    let value = stepped.as_ref().unwrap_or(value);
     let source = match static_property_type(ctx, receiver, property) {
         Some(slot_ty) => crate::ir_lower::expr::lower_expr_for_destination(ctx, value, &slot_ty),
         None => lower_expr(ctx, value),

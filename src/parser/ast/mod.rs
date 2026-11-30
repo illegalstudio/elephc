@@ -18,7 +18,7 @@ mod types;
 pub(crate) mod visit;
 
 pub use expr::{
-    is_compound_assignment_self_read, is_compound_property_assignment_self_read, ArrayEntry,
+    incdec_step_direction, incdec_step_literal, is_compound_assignment_self_read, is_compound_property_assignment_self_read, ArrayEntry,
     CallableTarget, CastType, Expr, ExprKind,
     InstanceOfTarget, MagicConstant, StaticReceiver,
 };

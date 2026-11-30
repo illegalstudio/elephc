@@ -573,7 +573,19 @@ pub fn emit_mixed_inc_dec(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the same cell as the owned result
 
     emitter.label("__rt_mid_slow");
-    emitter.instruction("sub sp, sp, #32");                                     // reserve the input slots and saved frame without a heap-delta temporary
+    // -- shared int cell: box the stepped value without a frame, unbox or numeric dispatch --
+    emitter.instruction("cbz x0, __rt_mid_frame");                              // a null pointer needs the generic nullable path
+    emitter.instruction("ldr x9, [x0]");                                        // load the boxed cell's runtime tag
+    emitter.instruction("cbnz x9, __rt_mid_frame");                             // only an integer cell steps this way
+    emitter.instruction("ldr x9, [x0, #8]");                                    // load the integer payload
+    emitter.instruction("adds x9, x9, x1");                                     // apply the +1/-1 delta with PHP's overflow check
+    emitter.instruction("b.vs __rt_mid_frame");                                 // an overflowing integer promotes to float in the generic path
+    emitter.instruction("mov x1, x9");                                          // pass the stepped integer as the boxing helper's low payload word
+    emitter.instruction("mov x2, xzr");                                         // integer payloads do not use a second word
+    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = int
+    emitter.instruction("b __rt_mixed_from_value");                             // tail-call the boxing helper: it returns the owned result to our caller
+    emitter.label("__rt_mid_frame");
+    emitter.instruction("sub sp, sp, #32");                                   // reserve the input slots and saved frame without a heap-delta temporary
     emitter.instruction("stp x29, x30, [sp, #16]");                             // preserve the caller frame pointer and return address across nested calls
     emitter.instruction("add x29, sp, #16");                                    // establish the helper frame pointer above the input slots
     emitter.instruction("str x0, [sp, #0]");                                    // save the borrowed operand cell for the numeric path
@@ -646,7 +658,20 @@ fn emit_mixed_inc_dec_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the same cell as the owned result
 
     emitter.label("__rt_mid_slow_x86");
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer before nested runtime calls
+    // -- shared int cell: box the stepped value without a frame, unbox or numeric dispatch --
+    emitter.instruction("test rax, rax");                                       // a null pointer needs the generic nullable path
+    emitter.instruction("jz __rt_mid_frame_x86");                               // route null cells through the generic helper
+    emitter.instruction("cmp QWORD PTR [rax], 0");                              // only an integer cell steps this way
+    emitter.instruction("jne __rt_mid_frame_x86");                              // other tags keep the generic dispatch
+    emitter.instruction("mov r8, QWORD PTR [rax + 8]");                         // load the integer payload
+    emitter.instruction("add r8, rdi");                                         // apply the +1/-1 delta with PHP's overflow check
+    emitter.instruction("jo __rt_mid_frame_x86");                               // an overflowing integer promotes to float in the generic path
+    emitter.instruction("mov rdi, r8");                                         // pass the stepped integer as the boxing helper's low payload word
+    emitter.instruction("xor esi, esi");                                        // integer payloads do not use a second word
+    emitter.instruction("xor eax, eax");                                        // runtime tag 0 = int
+    emitter.instruction("jmp __rt_mixed_from_value");                           // tail-call the boxing helper: it returns the owned result to our caller
+    emitter.label("__rt_mid_frame_x86");
+    emitter.instruction("push rbp");                                          // preserve the caller frame pointer before nested runtime calls
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the helper locals
     emitter.instruction("sub rsp, 32");                                         // reserve aligned input slots without a heap-delta temporary
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the borrowed operand cell for the numeric path

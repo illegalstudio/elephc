@@ -1591,16 +1591,6 @@ pub(crate) fn lower_postfix_incdec_assignment(
         return lower_computed_property_element_update(lhs_expr, op, one, span);
     }
 
-    if matches!(lhs_expr.kind, ExprKind::StaticPropertyAccess { .. }) {
-        // `C::$s++;` keeps its plain `+ 1` store for a numeric value; any other value steps
-        // through php's incdec kernel.
-        if let Some(statement) = crate::parser::expr::static_property_incdec_stmt(
-            lhs_expr.clone(), is_increment, span,
-        ) {
-            return Ok(statement);
-        }
-    }
-
     if computed_storage_property_target(&lhs_expr)
         || (matches!(lhs_expr.kind, ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. })
             && computed_receiver_property_target(&lhs_expr)) {
@@ -1622,12 +1612,9 @@ pub(crate) fn lower_postfix_incdec_assignment(
         return Ok(Stmt::new(StmtKind::ExprStmt(expression), span));
     }
 
-    if matches!(lhs_expr.kind, ExprKind::PropertyAccess { .. }) {
-        // `$o->p++;` reads the property once (a getter runs once, as in php) and steps that
-        // capture: `+ 1` for a number, php's incdec kernel for a string or null.
-        // A plain receiver needs no scoped capture, which would also route a typed receiver
-        // through the erased-receiver update path.
-        if let Some(expression) = crate::parser::expr::desugar_lvalue_incdec(
+    if matches!(lhs_expr.kind, ExprKind::DynamicPropertyAccess { .. }) {
+        // `$o->{$name}++;` reads the runtime-named property once and steps it like php.
+        if let Some(expression) = crate::parser::expr::desugar_scoped_lvalue_incdec(
             lhs_expr.clone(), is_increment, false, span,
         ) {
             return Ok(Stmt::new(StmtKind::ExprStmt(expression), span));
@@ -1645,6 +1632,11 @@ pub(crate) fn lower_postfix_incdec_assignment(
 
     let mut lowerer = EffectfulTargetLowerer::new(span);
     let lhs_expr = lowerer.snapshot_update_dimension(lhs_expr);
+    // A property place is written as `p = p ± 1` with a marked step: EIR lowering reads it once
+    // and runs php's incdec kernel for a value that is not an int or a float.
+    let one = if matches!(lhs_expr.kind, ExprKind::PropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. }) {
+        crate::parser::ast::incdec_step_literal()
+    } else { one };
     let value = assignment_value(lhs_expr.clone(), op, one, span);
     let kind = match lhs_expr.kind {
         ExprKind::ArrayAccess { array, index } => match array.kind {

@@ -59,6 +59,7 @@ mod lazy_branches;
 mod pipe;
 mod assignments;
 mod ordinary_property_incdec;
+pub(crate) use ordinary_property_incdec::{marked_step_value as marked_incdec_step, step_value as step_incdec_value};
 mod ordinary_prefix_storage;
 mod native_xml_updates;
 mod static_dimension_incdec;

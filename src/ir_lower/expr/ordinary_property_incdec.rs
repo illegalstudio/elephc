@@ -18,7 +18,7 @@ pub(super) fn captured_arithmetic<'a>(
     conditional: Option<&str>,
 ) -> Option<(&'a Expr, &'a str)> {
     if conditional.is_some() || !matches!(target.kind,
-        ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }) { return None; }
+        ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. }) { return None; }
     let ExprKind::Variable(name) = &value.kind else { return None; };
     if !crate::names::is_generated_local_name(name) || !name.contains("__elephc_incdec_new_") {
         return None;
@@ -55,23 +55,68 @@ pub(super) fn lower_kernel_step(
     let ExprKind::BinaryOp { op, .. } = &operation.kind else { return false; };
     if !ctx.has_local_slot(old) { return false; }
     let ty = ctx.local_type(old);
+    if !matches!(ty.codegen_repr(),
+        PhpType::Mixed | PhpType::Str | PhpType::Void | PhpType::TaggedScalar) { return false; }
     let loaded = ctx.load_local(old, Some(expr.span));
-    let (operand, owned) = match ty.codegen_repr() {
-        PhpType::Mixed => (ctx.emit_owned_value(Op::MixedClone, vec![loaded.value], None,
-            PhpType::Mixed, Op::MixedClone.default_effects(), Some(expr.span)), true),
-        PhpType::Str => (loaded, false),
-        PhpType::Void | PhpType::TaggedScalar => (ctx.box_value_as_mixed(loaded, ty, Some(expr.span)), true),
-        _ => return false,
-    };
-    let increment = matches!(op, BinOp::Add);
-    let one = lower_int_literal(ctx, 1, expr);
-    let stepped = object_operators::lower_dynamic_object_binary(ctx, operand, op, one, expr, true,
-        |ctx| lower_str_inc_dec(ctx, operand, increment, expr))
-        .unwrap_or_else(|| lower_str_inc_dec(ctx, operand, increment, expr));
-    if owned { crate::ir_lower::ownership::release_if_owned(ctx, operand, Some(expr.span)); }
+    let stepped = step_value(ctx, loaded, matches!(op, BinOp::Add), true, expr);
     store_value_into_temp(ctx, new, PhpType::Mixed, stepped, expr.span);
     crate::ir_lower::scoped_writes::register_store(ctx, new, expr.span);
     true
+}
+
+/// The synthetic call a marked property `++`/`--` statement writes: `__elephc_incdec_step(read, ±1)`.
+pub(crate) const STEP_CALL: &str = "__elephc_incdec_step";
+
+/// Rewrites the value of a marked `p = p ± 1` statement to `__elephc_incdec_step(p, ±1)`.
+pub(crate) fn marked_step_value(value: &Expr) -> Option<Expr> {
+    let increment = crate::parser::ast::incdec_step_direction(value)?;
+    let ExprKind::BinaryOp { left, .. } = &value.kind else { return None; };
+    let delta = Expr::new(ExprKind::IntLiteral(if increment { 1 } else { -1 }), value.span);
+    Some(Expr::new(ExprKind::FunctionCall {
+        name: crate::names::Name::from_parts(crate::names::NameKind::FullyQualified, vec![STEP_CALL.to_string()]),
+        args: vec![left.as_ref().clone(), delta],
+    }, value.span))
+}
+
+/// Lowers `__elephc_incdec_step(read, ±1)`: the property is read once and stepped like php.
+pub(super) fn lower_step_call(ctx: &mut LoweringContext<'_, '_>, args: &[Expr], expr: &Expr) -> LoweredValue {
+    let old = lower_expr(ctx, &args[0]);
+    if ctx.builder.insertion_block_is_terminated() { return old; }
+    let increment = matches!(args[1].kind, ExprKind::IntLiteral(1));
+    // A discarded statement keeps no copy of the old value, so a sole-owner int cell steps in place.
+    step_value(ctx, old, increment, false, expr)
+}
+
+/// Steps an evaluated old value like php's `++`/`--`, the one lowering every site shares.
+///
+/// An int or a float is `old ± 1` (checked, overflowing to float). A string, a null or a boxed
+/// value runs the kernel (`__rt_mixed_inc_dec` / `__rt_str_inc_dec`), whose result is a boxed
+/// Mixed. `keep_old` clones a boxed operand first: the kernel steps a sole-owner int cell in
+/// place, which would also change an old value the caller still reads (a postfix result).
+pub(crate) fn step_value(
+    ctx: &mut LoweringContext<'_, '_>, old: LoweredValue, increment: bool, keep_old: bool, expr: &Expr,
+) -> LoweredValue {
+    let op = if increment { BinOp::Add } else { BinOp::Sub };
+    let ty = ctx.builder.value_php_type(old.value);
+    let (operand, cloned) = match ty.codegen_repr() {
+        PhpType::Mixed if keep_old => (ctx.emit_owned_value(Op::MixedClone, vec![old.value], None,
+            PhpType::Mixed, Op::MixedClone.default_effects(), Some(expr.span)), true),
+        PhpType::Mixed | PhpType::Str => (old, false),
+        PhpType::Void | PhpType::TaggedScalar => (ctx.box_value_as_mixed(old, ty, Some(expr.span)), true),
+        _ => {
+            let one = lower_int_literal(ctx, 1, expr);
+            return prepared_binary::lower_prepared_binary(ctx, old, &op, one, expr.span);
+        }
+    };
+    let one = lower_int_literal(ctx, 1, expr);
+    let stepped = object_operators::lower_dynamic_object_binary(ctx, operand, &op, one, expr, false,
+        |ctx| lower_str_inc_dec(ctx, operand, increment, expr))
+        .unwrap_or_else(|| lower_str_inc_dec(ctx, operand, increment, expr));
+    if cloned { crate::ir_lower::ownership::release_if_owned(ctx, operand, Some(expr.span)); }
+    else if ctx.value_is_owning_temporary(old) {
+        crate::ir_lower::ownership::release_if_owned(ctx, old, Some(expr.span));
+    }
+    stepped
 }
 
 /// Whether the old capture is statically a number, which `old ± 1` steps exactly.

@@ -29,6 +29,9 @@ pub(super) fn lower_property_assign(
     if crate::ir_lower::expr::lower_native_xml_property_update(ctx, object, property, value, span) {
         return;
     }
+    // A marked `$o->p++` statement: one read, then php's incdec step, then the ordinary write.
+    let stepped = crate::ir_lower::expr::marked_incdec_step(value);
+    let value = stepped.as_ref().unwrap_or(value);
     // Readonly errors depend on runtime initialization, after receiver and RHS effects.
     let readonly_write = ctx
         .throw_access_sites

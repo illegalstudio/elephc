@@ -233,35 +233,10 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
     value
 }
 
-/// Folds `is_int(C::$p)` / `is_float(C::$p)` over a static property whose type is `int` or
-/// `float`: the answer is a constant and the property is not read at all.
-///
-/// The parser guards `C::$p++` with `is_int || is_float` so a string or null property takes php's
-/// incdec kernel; for a numeric property that guard must cost nothing, or every typed counter in a
-/// hot loop would pay for a test whose outcome the declaration already decided.
-fn fold_numeric_static_property_predicate(
-    ctx: &mut LoweringContext<'_, '_>, name: &Name, args: &[Expr],
-) -> Option<LoweredValue> {
-    let is_int = match name.as_str().trim_start_matches('\\') {
-        "is_int" => true,
-        "is_float" => false,
-        _ => return None,
-    };
-    let [Expr { kind: ExprKind::StaticPropertyAccess { receiver, property }, .. }] = args else { return None; };
-    let declared = crate::ir_lower::stmt::static_property_type(ctx, receiver, property)?;
-    let answer = match declared {
-        PhpType::Int => is_int,
-        PhpType::Float => !is_int,
-        _ => return None,
-    };
-    let value = ctx.builder.emit_const_bool(answer);
-    Some(LoweredValue { value, ir_type: IrType::I64 })
-}
-
 /// Lowers a function call without the promotable-result view `lower_function_call` applies.
 fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, args: &[Expr], expr: &Expr) -> LoweredValue {
-    if let Some(value) = fold_numeric_static_property_predicate(ctx, name, args) {
-        return value;
+    if args.len() == 2 && name.as_str().trim_start_matches('\\') == super::ordinary_property_incdec::STEP_CALL {
+        return super::ordinary_property_incdec::lower_step_call(ctx, args, expr);
     }
     if let Some(value) = constants::lower_silenced_constant_deprecation_call(ctx, name, expr) {
         return value;
