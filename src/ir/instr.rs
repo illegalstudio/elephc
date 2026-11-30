@@ -1667,6 +1667,8 @@ pub enum Op {
     ThrowException,
     ThrowError,
     ThrowErrorValue,
+    /// Throws a catchable `TypeError` carrying a fixed message (data string immediate), no operands.
+    ThrowTypeError,
     TryPushHandler,
     TryPopHandler,
     CatchCurrent,
@@ -2135,7 +2137,7 @@ impl Op {
             ThrowNamedParameterOverwrite => {
                 E::MAY_THROW | E::READS_HEAP | E::ALLOC_HEAP | E::WRITES_GLOBAL
             }
-            ThrowError | ThrowErrorValue => {
+            ThrowError | ThrowErrorValue | ThrowTypeError => {
                 E::MAY_THROW
                     | E::READS_GLOBAL
                     | E::WRITES_GLOBAL
@@ -2543,6 +2545,7 @@ impl Op {
             ThrowException => "throw_exception",
             ThrowError => "throw_error",
             ThrowErrorValue => "throw_error_value",
+            ThrowTypeError => "throw_type_error",
             TryPushHandler => "try_push_handler",
             TryPopHandler => "try_pop_handler",
             CatchCurrent => "catch_current",

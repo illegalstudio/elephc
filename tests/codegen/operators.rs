@@ -1906,6 +1906,53 @@ echo upMixed($m, $n), "\n";
     );
 }
 
+/// Verifies `++`/`--` of an `int` or `?int` property at the end of the integer range throws php's
+/// "Cannot increment/decrement property ... past its maximal/minimal value" `TypeError` in the
+/// statement, postfix and prefix forms of instance and static properties, leaves the property
+/// unchanged, and keeps stepping an ordinary int, an untyped and a float property. Expected
+/// output is `php -n` 8.5.
+#[test]
+fn test_typed_int_property_incdec_overflow_throws_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public int $ti = PHP_INT_MAX; public int $tm = PHP_INT_MIN; public static int $si = PHP_INT_MAX; public static int $sm = PHP_INT_MIN; public ?int $ni = PHP_INT_MAX; public ?int $nm = PHP_INT_MIN; public float $f = 1.0; public int $ok = 5; public $u = PHP_INT_MAX; }
+function t(callable $f) { try { $f(); echo "no error\n"; } catch (\Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; } }
+$a = new A;
+t(function () use ($a) { $a->ti++; });
+t(function () use ($a) { ++$a->ti; });
+t(function () use ($a) { $x = $a->ti++; });
+t(function () use ($a) { $x = ++$a->ti; });
+t(function () use ($a) { $a->tm--; });
+t(function () use ($a) { --$a->tm; });
+t(function () use ($a) { $x = $a->tm--; });
+t(function () { A::$si++; });
+t(function () { ++A::$si; });
+t(function () { $x = A::$si++; });
+t(function () { A::$sm--; });
+t(function () { $x = --A::$sm; });
+t(function () use ($a) { $a->ni++; });
+t(function () use ($a) { $a->nm--; });
+t(function () use ($a) { $a->ok++; echo $a->ok, ' '; });
+t(function () use ($a) { $a->u++; var_dump($a->u); });
+t(function () use ($a) { $a->f++; var_dump($a->f); });
+var_dump($a->ti, $a->tm, A::$si, A::$sm, $a->ni, $a->nm);
+"#,
+    );
+    let error = |verb: &str, property: &str, ty: &str, bound: &str|
+        format!("TypeError: Cannot {verb} property A::${property} of type {ty} past its {bound} value\n");
+    let mut expected = String::new();
+    for _ in 0..4 { expected += &error("increment", "ti", "int", "maximal"); }
+    for _ in 0..3 { expected += &error("decrement", "tm", "int", "minimal"); }
+    for _ in 0..3 { expected += &error("increment", "si", "int", "maximal"); }
+    for _ in 0..2 { expected += &error("decrement", "sm", "int", "minimal"); }
+    expected += &error("increment", "ni", "?int", "maximal");
+    expected += &error("decrement", "nm", "?int", "minimal");
+    expected += "6 no error\nfloat(9.223372036854776E+18)\nno error\nfloat(2)\nno error\n";
+    expected += "int(9223372036854775807)\nint(-9223372036854775808)\nint(9223372036854775807)\n";
+    expected += "int(-9223372036854775808)\nint(9223372036854775807)\nint(-9223372036854775808)\n";
+    assert_eq!(out, expected);
+}
+
 /// Verifies `++`/`--` on a runtime-named property, in the statement, postfix and prefix forms and
 /// through an erased (`mixed`) receiver: a string carries, a null decrement stays null and a
 /// number steps by one, as php's kernel does. Expected output is `php -n` 8.5.10.

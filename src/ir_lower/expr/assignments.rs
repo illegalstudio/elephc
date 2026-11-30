@@ -60,7 +60,7 @@ fn lower_ordinary_assignment_expr(
         target, value, result_target, prelude, conditional_value_temp,
     );
     let kernel_step = incdec.and_then(|(operation, old)|
-        super::ordinary_property_incdec::captured_step_call(operation, old));
+        super::ordinary_property_incdec::captured_step_call(operation, old, target));
     let mut value = value;
     let mut prefix_readback = false;
     if let Some(result) = super::append_updates::lower(ctx, value, prelude) {
@@ -91,7 +91,12 @@ fn lower_ordinary_assignment_expr(
                         && super::ordinary_property_incdec::scalar_operand(ctx, old)))
                     && (result_target.is_some()
                         || super::ordinary_property_incdec::plain_prefix_readback(ctx, target)) {
-                    value = operation;
+                    // An integer-typed property at the end of the integer range throws php's
+                    // "past its maximal value" TypeError: the step call carries that check.
+                    value = match kernel_step.as_ref() {
+                        Some(step) if super::ordinary_property_incdec::overflow_is_rejected(ctx, target, operation) => step,
+                        _ => operation,
+                    };
                     prefix_readback = result_target.is_none();
                     continue;
                 }
@@ -151,7 +156,8 @@ fn lower_ordinary_assignment_expr(
                 continue;
             }
         }
-        crate::ir_lower::stmt::lower_stmt(ctx, stmt);
+        let checked = super::ordinary_property_incdec::overflow_checked_new_stmt(ctx, target, stmt);
+        crate::ir_lower::stmt::lower_stmt(ctx, checked.as_ref().unwrap_or(stmt));
         if ctx.builder.insertion_block_is_terminated() {
             return terminated_prelude_result
                 .expect("non-empty assignment prelude has an unreachable result placeholder");

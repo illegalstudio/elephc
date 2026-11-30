@@ -235,7 +235,7 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
 
 /// Lowers a function call without the promotable-result view `lower_function_call` applies.
 fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, args: &[Expr], expr: &Expr) -> LoweredValue {
-    if args.len() == 2 && name.as_str().trim_start_matches('\\') == super::ordinary_property_incdec::STEP_CALL {
+    if (2..=3).contains(&args.len()) && name.as_str().trim_start_matches('\\') == super::ordinary_property_incdec::STEP_CALL {
         return super::ordinary_property_incdec::lower_step_call(ctx, args, expr);
     }
     if let Some(value) = constants::lower_silenced_constant_deprecation_call(ctx, name, expr) {

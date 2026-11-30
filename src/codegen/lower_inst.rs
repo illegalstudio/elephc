@@ -603,6 +603,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::ThrowException => lower_throw_exception(ctx, &inst),
         Op::ThrowError => lower_throw_error(ctx, &inst),
         Op::ThrowErrorValue => lower_throw_error_value(ctx, &inst),
+        Op::ThrowTypeError => lower_throw_type_error(ctx, &inst),
         Op::TryPushHandler => lower_try_push_handler(ctx, &inst),
         Op::TryPopHandler => lower_try_pop_handler(ctx, &inst),
         Op::CatchCurrent => lower_catch_current(ctx, &inst),

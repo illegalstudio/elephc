@@ -46,13 +46,13 @@ pub(super) fn captured_arithmetic<'a>(
 /// stays null). The call is the write's value, so the kernel result feeds the property store
 /// directly, as the int and float `old ± 1` does, with no `new` capture local. The old value is
 /// read from its capture, which a postfix result still reads, so the step works on a copy.
-pub(super) fn captured_step_call(operation: &Expr, old: &str) -> Option<Expr> {
+pub(super) fn captured_step_call(operation: &Expr, old: &str, target: &Expr) -> Option<Expr> {
     let ExprKind::BinaryOp { op, .. } = &operation.kind else { return None; };
     let span = operation.span;
     let delta = Expr::new(ExprKind::IntLiteral(if matches!(op, BinOp::Add) { 1 } else { -1 }), span);
     Some(Expr::new(ExprKind::FunctionCall {
         name: crate::names::Name::from_parts(crate::names::NameKind::FullyQualified, vec![STEP_CALL.to_string()]),
-        args: vec![Expr::new(ExprKind::Variable(old.to_string()), span), delta],
+        args: vec![Expr::new(ExprKind::Variable(old.to_string()), span), delta, target.clone()],
     }, span))
 }
 
@@ -99,7 +99,122 @@ pub(super) fn lower_step_call(ctx: &mut LoweringContext<'_, '_>, args: &[Expr], 
     let increment = matches!(args[1].kind, ExprKind::IntLiteral(1));
     // A discarded statement keeps no copy of the old value, so a sole-owner int cell steps in
     // place; a read of a capture local is still needed by a postfix result, so it steps a copy.
-    step_value(ctx, old, increment, matches!(args[0].kind, ExprKind::Variable(_)), expr)
+    let keep_old = matches!(args[0].kind, ExprKind::Variable(_));
+    let ty = ctx.builder.value_php_type(old.value).codegen_repr();
+    let guard = matches!(ty, PhpType::Int | PhpType::TaggedScalar)
+        .then(|| integer_overflow_message(ctx, args.get(2).unwrap_or(&args[0]), increment))
+        .flatten();
+    match guard {
+        Some(message) if ty == PhpType::Int => step_int_within_bound(ctx, old, increment, &message, expr),
+        Some(message) => {
+            let stepped = step_value(ctx, old, increment, keep_old, expr);
+            reject_float_result(ctx, stepped, &message, expr.span)
+        }
+        None => step_value(ctx, old, increment, keep_old, expr),
+    }
+}
+
+/// php's `TypeError` text for `++`/`--` of an integer-typed property already at the end of the
+/// integer range (`Cannot increment property A::$n of type int past its maximal value`), or
+/// `None` when the target is not a declared property whose type cannot take the promoted float.
+fn integer_overflow_message(ctx: &LoweringContext<'_, '_>, target: &Expr, increment: bool) -> Option<String> {
+    let (class, property, declared) = match &target.kind {
+        ExprKind::PropertyAccess { object, property } => {
+            let class = instance_object_class_for_ir(ctx, object)?;
+            let info = ctx.classes.get(class.trim_start_matches('\\'))?;
+            if !info.declared_properties.contains(property) { return None; }
+            let declared = info.properties.iter().find(|(name, _)| name == property)?.1.clone();
+            (info.property_declaring_classes.get(property).cloned().unwrap_or(class), property.clone(), declared)
+        }
+        ExprKind::StaticPropertyAccess { receiver, property } => {
+            let class = super::static_method_calls::static_receiver_class_name(ctx, receiver)?;
+            let info = ctx.classes.get(class.as_str())?;
+            if !info.declared_static_properties.contains(property) { return None; }
+            let declared = info.static_properties.iter().find(|(name, _)| name == property)?.1.clone();
+            (info.static_property_declaring_classes.get(property).cloned().unwrap_or(class), property.clone(), declared)
+        }
+        _ => return None,
+    };
+    // Only an integer (or nullable integer) declaration: a union that takes a string coerces the
+    // promoted float, and one that takes a float keeps it.
+    let integer_only = match &declared {
+        PhpType::Int => true,
+        PhpType::Union(members) => members.iter().all(|ty| matches!(ty, PhpType::Int | PhpType::Void))
+            && members.iter().any(|ty| matches!(ty, PhpType::Int)),
+        _ => false,
+    };
+    integer_only.then(|| format!("Cannot {} property {}::${} of type {} past its {} value",
+        if increment { "increment" } else { "decrement" }, class.trim_start_matches('\\'), property,
+        crate::types::diagnostic_names::php_type_name(&declared),
+        if increment { "maximal" } else { "minimal" }))
+}
+
+/// The capture statement `new = old ± 1` of an integer-typed property update, rewritten to take
+/// its value from the overflow-checked step call, for the shapes whose write reads `new` back
+/// (the optimizer forwards a just-written static into a prefix result, so `new` is kept).
+pub(super) fn overflow_checked_new_stmt(ctx: &LoweringContext<'_, '_>, target: &Expr, stmt: &Stmt) -> Option<Stmt> {
+    let StmtKind::Assign { name, value } = &stmt.kind else { return None; };
+    if !name.contains("__elephc_incdec_new_") || !crate::names::is_generated_local_name(name) { return None; }
+    let ExprKind::BinaryOp { left, op: BinOp::Add | BinOp::Sub, right } = &value.kind else { return None; };
+    let ExprKind::Variable(old) = &left.kind else { return None; };
+    if !old.contains("__elephc_incdec_old_") || !matches!(right.kind, ExprKind::IntLiteral(1)) { return None; }
+    if !overflow_is_rejected(ctx, target, value) { return None; }
+    let step = captured_step_call(value, old, target)?;
+    Some(Stmt::new(StmtKind::Assign { name: name.clone(), value: step }, stmt.span))
+}
+
+/// Whether a captured `old ± 1` on `target` must raise php's overflow `TypeError` (see above).
+pub(super) fn overflow_is_rejected(ctx: &LoweringContext<'_, '_>, target: &Expr, operation: &Expr) -> bool {
+    let ExprKind::BinaryOp { op, .. } = &operation.kind else { return false; };
+    integer_overflow_message(ctx, target, matches!(op, BinOp::Add)).is_some()
+}
+
+/// Branches to a block that throws `TypeError(message)` when `condition` holds, and continues in
+/// the accepting block, with the initialized-slot state restored as at the branch.
+fn throw_type_error_if(ctx: &mut LoweringContext<'_, '_>, condition: LoweredValue, message: &str,
+    release: Option<LoweredValue>, span: Span)
+{
+    let initialized = ctx.initialized_slots_snapshot();
+    let rejected = ctx.builder.create_named_block("incdec.overflow.rejected", vec![]);
+    let accepted = ctx.builder.create_named_block("incdec.overflow.accepted", vec![]);
+    ctx.builder.terminate(Terminator::CondBr { cond: condition.value,
+        then_target: rejected, then_args: vec![], else_target: accepted, else_args: vec![] });
+    ctx.builder.position_at_end(rejected);
+    if let Some(value) = release { crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span)); }
+    // A fixed-message throw that reads nothing from the frame, so a method holding it still inlines.
+    let data = ctx.intern_string(message);
+    ctx.emit_void(Op::ThrowTypeError, Vec::new(), Some(Immediate::Data(data)),
+        Op::ThrowTypeError.default_effects(), Some(span));
+    ctx.builder.terminate(Terminator::Unreachable);
+    ctx.builder.position_at_end(accepted);
+    ctx.restore_initialized_slots(initialized);
+}
+
+/// Throws php's `TypeError` when a boxed step promoted to a float, else yields the step.
+fn reject_float_result(
+    ctx: &mut LoweringContext<'_, '_>, stepped: LoweredValue, message: &str, span: Span,
+) -> LoweredValue {
+    if ctx.builder.value_php_type(stepped.value).codegen_repr() != PhpType::Mixed { return stepped; }
+    let is_float = ctx.emit_value(Op::TypePredicate, vec![stepped.value],
+        Some(Immediate::TypePredicate(crate::ir::PhpTypePredicate::Float)), PhpType::Bool,
+        Op::TypePredicate.default_effects(), Some(span));
+    throw_type_error_if(ctx, is_float, message, Some(stepped), span);
+    stepped
+}
+
+/// Steps a raw integer by one for a declared integer destination: the bound is tested first, so
+/// the step itself never overflows and stays a raw integer (no boxed promotion to a float).
+fn step_int_within_bound(
+    ctx: &mut LoweringContext<'_, '_>, old: LoweredValue, increment: bool, message: &str, expr: &Expr,
+) -> LoweredValue {
+    let bound = lower_int_literal(ctx, if increment { i64::MAX } else { i64::MIN }, expr);
+    let at_bound = ctx.emit_value(Op::ICmp, vec![old.value, bound.value],
+        Some(Immediate::CmpPredicate(CmpPredicate::Eq)), PhpType::Bool,
+        Op::ICmp.default_effects(), Some(expr.span));
+    throw_type_error_if(ctx, at_bound, message, None, expr.span);
+    let one = lower_int_literal(ctx, 1, expr);
+    let op = if increment { Op::IAdd } else { Op::ISub };
+    ctx.emit_value(op, vec![old.value, one.value], None, PhpType::Int, op.default_effects(), Some(expr.span))
 }
 
 /// Steps an evaluated old value like php's `++`/`--`, the one lowering every site shares.

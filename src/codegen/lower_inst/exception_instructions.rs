@@ -38,6 +38,26 @@ pub(super) fn lower_throw_error(ctx: &mut FunctionContext<'_>, inst: &Instructio
     Ok(())
 }
 
+/// Lowers a compile-time-message catchable PHP `TypeError` without evaluating later operands.
+pub(super) fn lower_throw_type_error(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    if !inst.operands.is_empty() {
+        return Err(CodegenIrError::invalid_module(format!(
+            "{} expects no operands",
+            inst.op.name()
+        )));
+    }
+    let data = expect_data(inst)?;
+    let message = ctx
+        .module
+        .data
+        .strings
+        .get(data.as_raw() as usize)
+        .ok_or_else(|| CodegenIrError::missing_entry("data string", data.as_raw()))?
+        .clone();
+    exceptions::emit_type_error(ctx, &message);
+    Ok(())
+}
+
 /// Lowers a runtime-string catchable PHP `Error` without evaluating later operands.
 pub(super) fn lower_throw_error_value(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let message = expect_operand(inst, 0)?;
