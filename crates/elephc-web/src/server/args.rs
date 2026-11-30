@@ -33,6 +33,8 @@ Options:
                          Forwarded / X-Forwarded-* headers; repeatable
   --workers N            Number of prefork worker processes (default: CPU count)
   --max-body-size BYTES  Max request body in bytes; 0 = unlimited (default: 8388608)
+  --max-file-uploads N   Max non-empty file parts per multipart request, php's
+                         max_file_uploads; 0 = accept none (default: 20)
   --body-read-timeout N  Max seconds to receive a request body; 0 = unlimited (default: 30)
   --max-requests N       Drain and recycle after N completed requests; 0 = never (default: 0)
   --access-log           Log one line per request to stderr
@@ -61,6 +63,8 @@ Options:
   --max-handler-requests N
                          Pool requests before replacing one handler (default: 1000; pool only; 0 = never)
   --max-body-size BYTES  Max request body in bytes; 0 = unlimited (default: 8388608)
+  --max-file-uploads N   Max non-empty file parts per multipart request, php's
+                         max_file_uploads; 0 = accept none (default: 20)
   --body-read-timeout N  Max seconds to receive a request body; 0 = unlimited (default: 30)
   --response-write-timeout N
                          Max seconds a response may wait on client backpressure; 0 = unlimited (default: 30)
@@ -92,6 +96,8 @@ pub(super) struct ServerArgs {
     max_handler_requests: usize,
     /// Max request body in bytes; `0` means unlimited.
     max_body: usize,
+    /// Non-empty file parts accepted per multipart request (php's `max_file_uploads`).
+    pub(super) max_file_uploads: usize,
     /// Body receive deadline in seconds; `0` means unlimited.
     body_read_secs: u64,
     /// Response backpressure deadline in seconds; `0` means unlimited.
@@ -216,6 +222,7 @@ pub(super) fn parse_args(
     let mut handler_concurrency: usize = 1;
     let mut max_handler_requests: usize = 1000;
     let mut max_body: usize = DEFAULT_MAX_BODY;
+    let mut max_file_uploads: usize = crate::uploads::DEFAULT_MAX_FILE_UPLOADS;
     let mut body_read_secs = DEFAULT_BODY_READ_SECS;
     let mut response_write_secs = DEFAULT_RESPONSE_WRITE_SECS;
     let mut max_requests: usize = 0;
@@ -276,6 +283,13 @@ pub(super) fn parse_args(
                     .and_then(|value| value.parse().ok())
                     .unwrap_or(max_body);
             }
+            "--max-file-uploads" => {
+                i += 1;
+                max_file_uploads = args
+                    .get(i)
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(max_file_uploads);
+            }
             "--body-read-timeout" => {
                 i += 1;
                 body_read_secs = args
@@ -328,6 +342,7 @@ pub(super) fn parse_args(
             handler_concurrency: handler_concurrency.max(1),
             max_handler_requests,
             max_body,
+            max_file_uploads,
             body_read_secs,
             response_write_secs,
             max_requests,

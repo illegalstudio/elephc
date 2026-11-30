@@ -521,10 +521,9 @@ pub(crate) fn set_request(
         core::ptr::write(core::ptr::addr_of_mut!(REQ_HTTPS), meta.https);
         core::ptr::write(core::ptr::addr_of_mut!(REQ_TIME), now);
         // Invalidate the lazily-parsed multipart cache: it belongs to the prior request.
-        drop(core::ptr::replace(
-            core::ptr::addr_of_mut!(MULTIPART_CACHE),
-            None,
-        ));
+        // Its spooled upload files go with it, in case the previous request never
+        // reached `release_uploads` (a worker that was reused after an abnormal end).
+        release_uploads();
     }
 }
 
@@ -707,92 +706,108 @@ pub unsafe extern "C" fn elephc_web_env_value(i: i64) -> *const c_char {
     }
 }
 
-/// Lazily-parsed `multipart/form-data` parts for the current request, as
-/// (name, filename, content_type, content). Invalidated each request in `set_request`.
-#[allow(clippy::type_complexity)]
-static mut MULTIPART_CACHE: Option<Vec<(CString, CString, CString, Vec<u8>)>> = None;
+/// The interpreted `multipart/form-data` body of the current request: its form fields, the
+/// `$_FILES` registration query and the spooled temporary files. Built lazily on the first
+/// getter call and dropped (with its files removed) by [`release_uploads`].
+static mut UPLOADS: Option<crate::uploads::Processed> = None;
 
-/// Returns the parsed multipart parts, parsing the request body on first use.
-/// Empty unless the request is `multipart/form-data`. Single-threaded per worker.
-unsafe fn multipart_parts() -> &'static [(CString, CString, CString, Vec<u8>)] {
-    let slot = core::ptr::addr_of_mut!(MULTIPART_CACHE);
+/// Returns the interpreted multipart body, parsing it and spooling its accepted files on
+/// first use. Empty unless the request is `multipart/form-data`. Single-threaded per worker.
+unsafe fn uploads() -> &'static crate::uploads::Processed {
+    let slot = core::ptr::addr_of_mut!(UPLOADS);
     if (*slot).is_none() {
         let content_type = (*core::ptr::addr_of!(REQ_HEADERS))
             .iter()
             .find(|(n, _)| n.to_bytes().eq_ignore_ascii_case(b"content-type"))
             .map(|(_, v)| v.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let body = (*core::ptr::addr_of!(REQ_BODY)).clone();
-        let cstr = |s: &str| CString::new(s.replace('\0', "")).unwrap_or_default();
-        let cached: Vec<(CString, CString, CString, Vec<u8>)> =
-            crate::multipart::parse(&body, &content_type)
-                .into_iter()
-                .map(|p| {
-                    (
-                        cstr(&p.name),
-                        cstr(p.filename.as_deref().unwrap_or("")),
-                        cstr(&p.content_type),
-                        p.content,
-                    )
-                })
-                .collect();
-        core::ptr::write(slot, Some(cached));
+        let body = &*core::ptr::addr_of!(REQ_BODY);
+        let processed = crate::uploads::process(
+            body,
+            &content_type,
+            crate::uploads::max_file_uploads(),
+            &mut crate::uploads::spool_to_temp_file,
+        );
+        for warning in &processed.warnings {
+            eprintln!("PHP Warning:  {warning} in Unknown on line 0");
+        }
+        core::ptr::write(slot, Some(processed));
     }
-    (*slot).as_deref().unwrap_or(&[])
+    match &*slot {
+        Some(processed) => processed,
+        None => unreachable!("the upload cache was just filled"),
+    }
 }
 
-/// Returns the number of `multipart/form-data` parts in the current request.
+/// Removes the temporary files spooled for the current request and drops its multipart
+/// cache. Called when the handler returns and again when the next request is installed;
+/// idempotent, and a no-op for a request that carried no upload.
+pub(crate) fn release_uploads() {
+    // SAFETY: request statics are touched by one handler at a time in every owning process.
+    unsafe {
+        if let Some(processed) = core::ptr::replace(core::ptr::addr_of_mut!(UPLOADS), None) {
+            crate::uploads::remove_files(&processed.spooled);
+        }
+    }
+}
+
+/// Process-exit hook of a `--web` binary: `exit()` ends the process without returning to the
+/// bridge, so the compiled exit sequence calls this first to remove the request's spooled
+/// upload files. The status is ignored.
+#[no_mangle]
+pub extern "C" fn elephc_web_exit_hook(_status: i64) {
+    release_uploads();
+}
+
+/// Returns the number of non-file `multipart/form-data` fields in the current request.
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_multipart_count() -> i64 {
-    multipart_parts().len() as i64
+    uploads().fields.len() as i64
 }
 
-/// Returns the `name` of multipart part `i`, or empty when out of range.
+/// Returns the `name` of multipart field `i`, or empty when out of range.
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_multipart_name(i: i64) -> *const c_char {
     static EMPTY: [c_char; 1] = [0];
-    match usize::try_from(i).ok().and_then(|i| multipart_parts().get(i)) {
-        Some((n, _, _, _)) => n.as_ptr(),
+    match usize::try_from(i).ok().and_then(|i| uploads().fields.get(i)) {
+        Some(field) => field.name.as_ptr(),
         None => EMPTY.as_ptr(),
     }
 }
 
-/// Returns the `filename` of multipart part `i` (empty for non-file fields / out of range).
-#[no_mangle]
-pub unsafe extern "C" fn elephc_web_multipart_filename(i: i64) -> *const c_char {
-    static EMPTY: [c_char; 1] = [0];
-    match usize::try_from(i).ok().and_then(|i| multipart_parts().get(i)) {
-        Some((_, f, _, _)) => f.as_ptr(),
-        None => EMPTY.as_ptr(),
-    }
-}
-
-/// Returns the `Content-Type` of multipart part `i`, or empty when out of range.
-#[no_mangle]
-pub unsafe extern "C" fn elephc_web_multipart_type(i: i64) -> *const c_char {
-    static EMPTY: [c_char; 1] = [0];
-    match usize::try_from(i).ok().and_then(|i| multipart_parts().get(i)) {
-        Some((_, _, t, _)) => t.as_ptr(),
-        None => EMPTY.as_ptr(),
-    }
-}
-
-/// Returns a pointer to the raw content bytes of multipart part `i` (binary-safe).
+/// Returns a pointer to the raw content bytes of multipart field `i` (binary-safe).
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_multipart_value_ptr(i: i64) -> *const u8 {
     static EMPTY: [u8; 1] = [0];
-    match usize::try_from(i).ok().and_then(|i| multipart_parts().get(i)) {
-        Some((_, _, _, c)) => c.as_ptr(),
+    match usize::try_from(i).ok().and_then(|i| uploads().fields.get(i)) {
+        Some(field) => field.value.as_ptr(),
         None => EMPTY.as_ptr(),
     }
 }
 
-/// Returns the content length in bytes of multipart part `i`, or 0 when out of range.
+/// Returns the content length in bytes of multipart field `i`, or 0 when out of range.
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_multipart_value_len(i: i64) -> i64 {
-    match usize::try_from(i).ok().and_then(|i| multipart_parts().get(i)) {
-        Some((_, _, _, c)) => c.len() as i64,
+    match usize::try_from(i).ok().and_then(|i| uploads().fields.get(i)) {
+        Some(field) => field.value.len() as i64,
         None => 0,
+    }
+}
+
+/// Returns the number of base variable names the request's `$_FILES` entries register under.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_files_group_count() -> i64 {
+    uploads().file_groups.len() as i64
+}
+
+/// Returns the url-encoded query registering the `$_FILES` entries of base variable `i`, or
+/// empty when out of range. Parsing it with `parse_str` yields php's array shapes.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_files_group_query(i: i64) -> *const c_char {
+    static EMPTY: [c_char; 1] = [0];
+    match usize::try_from(i).ok().and_then(|i| uploads().file_groups.get(i)) {
+        Some(query) => query.as_ptr(),
+        None => EMPTY.as_ptr(),
     }
 }
 
