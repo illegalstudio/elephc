@@ -413,7 +413,77 @@ fn introduction_start(body: &str, position: usize) -> usize {
 }
 
 /// One slice, assembled but not yet written.
-pub(crate) struct ListingSlice<'a>(Assembled<'a>);
+///
+/// Only what the join reads stays in memory: the labels, the distinct relocation targets and the
+/// section the slice ended in. The section bytes and the relocations themselves (about 40 bytes
+/// each, tens of millions in a large program) wait in an anonymous file until `write_slice`: with
+/// every slice kept whole, the assembler's footprint grew with the listing instead of with the
+/// slices in flight.
+pub(crate) struct ListingSlice<'a> {
+    layout: Layout<'a>,
+    final_sect: Sect,
+    /// Every distinct relocation target of the slice, in order of first use. The join renames a
+    /// promoted temporary here, once per name, instead of in every relocation.
+    names: Vec<&'a str>,
+    section_sizes: [usize; 2],
+    reloc_count: usize,
+    spill: std::fs::File,
+}
+
+/// Bytes of one spilled relocation: offset, addend, name slot, section, type, pc-relative, length.
+const SPILLED_RELOC_BYTES: usize = 24;
+
+/// An unlinked file that holds a slice's section bytes and relocations; it disappears with the
+/// process however the build ends.
+fn anonymous_spill() -> std::io::Result<std::fs::File> {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "elephc-slice-{}-{}.spill",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
+    let _ = std::fs::remove_file(&path);
+    Ok(file)
+}
+
+fn spill_error(error: std::io::Error) -> Unsupported {
+    Unsupported(format!("slice spill: {error}"))
+}
+
+/// Moves an assembled slice's bytes and relocations to an anonymous file.
+fn spill_slice<'a>(assembled: Assembled<'a>) -> Result<ListingSlice<'a>> {
+    use std::io::Write;
+    let Assembled { layout, sections, relocs, final_sect } = assembled;
+    let spill = anonymous_spill().map_err(spill_error)?;
+    let mut names: Vec<&'a str> = Vec::new();
+    let mut slot_of: HashMap<&'a str, u32> = HashMap::default();
+    let mut writer = std::io::BufWriter::with_capacity(1 << 20, &spill);
+    for section in &sections {
+        writer.write_all(section).map_err(spill_error)?;
+    }
+    let section_sizes = [sections[0].len(), sections[1].len()];
+    drop(sections);
+    let reloc_count = relocs.len();
+    for reloc in &relocs {
+        let slot = *slot_of.entry(reloc.target).or_insert_with(|| {
+            names.push(reloc.target);
+            (names.len() - 1) as u32
+        });
+        let mut record = [0u8; SPILLED_RELOC_BYTES];
+        record[0..8].copy_from_slice(&reloc.offset.to_le_bytes());
+        record[8..16].copy_from_slice(&reloc.addend.to_le_bytes());
+        record[16..20].copy_from_slice(&slot.to_le_bytes());
+        record[20] = reloc.sect as u8;
+        record[21] = reloc.r_type;
+        record[22] = u8::from(reloc.r_pcrel);
+        record[23] = reloc.r_length;
+        writer.write_all(&record).map_err(spill_error)?;
+    }
+    writer.flush().map_err(spill_error)?;
+    drop(writer);
+    Ok(ListingSlice { layout, final_sect, names, section_sizes, reloc_count, spill })
+}
 
 /// Assembles slice `slice` of `plan` on its own.
 pub(crate) fn assemble_slice<'a>(plan: &ListingPlan<'a>, slice: usize) -> Result<ListingSlice<'a>> {
@@ -437,13 +507,26 @@ pub(crate) fn assemble_slice<'a>(plan: &ListingPlan<'a>, slice: usize) -> Result
         }
     }
     let parts: [&'a str; 2] = [leak_str(prologue), body];
-    assemble_one_pass(&parts, Names::IDENTITY).map(ListingSlice)
+    spill_slice(assemble_one_pass(&parts, Names::IDENTITY)?)
 }
 
 /// A string kept for the life of the process: a slice's prologue and a promoted name live in
 /// layouts that borrow the listing for its own lifetime. A build makes a few dozen of them.
 fn leak_str(text: String) -> &'static str {
     Box::leak(text.into_boxed_str())
+}
+
+impl ListingSlice<'_> {
+    /// What the slice holds on disk until it is written (section bytes, relocations) and what it
+    /// keeps in memory (distinct relocation targets, labels).
+    pub(crate) fn retained(&self) -> (usize, usize, usize, usize) {
+        (
+            self.section_sizes.iter().sum(),
+            self.reloc_count,
+            self.names.len(),
+            self.layout.labels.len(),
+        )
+    }
 }
 
 /// What joining the slices had to do, for the `--timings` note.
@@ -454,8 +537,33 @@ pub(crate) struct JoinSummary {
 
 /// Writes one joined slice's object.
 pub(crate) fn write_slice(slice: ListingSlice<'_>) -> Result<Vec<u8>> {
-    let ListingSlice(assembled) = slice;
-    write_object(&assembled.layout, assembled.sections, assembled.relocs)
+    use std::io::{Read, Seek};
+    let ListingSlice { layout, names, section_sizes, reloc_count, spill, .. } = slice;
+    let mut reader = std::io::BufReader::with_capacity(1 << 20, &spill);
+    reader.rewind().map_err(spill_error)?;
+    let mut sections = [Vec::new(), Vec::new()];
+    for (section, size) in sections.iter_mut().zip(section_sizes) {
+        section.resize(size, 0);
+        reader.read_exact(section).map_err(spill_error)?;
+    }
+    let mut relocs: Vec<PendingReloc<'_>> = Vec::with_capacity(reloc_count);
+    let mut record = [0u8; SPILLED_RELOC_BYTES];
+    for _ in 0..reloc_count {
+        reader.read_exact(&mut record).map_err(spill_error)?;
+        let slot = u32::from_le_bytes(record[16..20].try_into().expect("four bytes")) as usize;
+        relocs.push(PendingReloc {
+            sect: if record[20] == 0 { Sect::Text } else { Sect::Data },
+            offset: u64::from_le_bytes(record[0..8].try_into().expect("eight bytes")),
+            target: names[slot],
+            addend: i64::from_le_bytes(record[8..16].try_into().expect("eight bytes")),
+            r_type: record[21],
+            r_pcrel: record[22] != 0,
+            r_length: record[23],
+        });
+    }
+    drop(reader);
+    drop(spill);
+    write_object(&layout, sections, relocs)
 }
 
 /// Joins independently assembled slices: checks they agree, makes every cross-slice reference
@@ -466,32 +574,32 @@ pub(crate) fn join_slices<'a>(
     mut slices: Vec<ListingSlice<'a>>,
 ) -> Result<(Vec<ListingSlice<'a>>, JoinSummary)> {
     for slice in 1..slices.len() {
-        if slices[slice - 1].0.final_sect != plan.start_sections[slice] {
+        if slices[slice - 1].final_sect != plan.start_sections[slice] {
             return Err(Unsupported(format!("slice {slice} starts in another section than the previous ended in")));
         }
     }
     let mut definer: HashMap<&'a str, usize> = HashMap::default();
     for (index, slice) in slices.iter().enumerate() {
-        for name in slice.0.layout.labels.keys() {
+        for name in slice.layout.labels.keys() {
             if definer.insert(name, index).is_some() {
                 return Err(Unsupported(format!("label {name} defined in two slices")));
             }
         }
-        for (name, _, _) in &slice.0.layout.commons {
+        for (name, _, _) in &slice.layout.commons {
             definer.entry(name).or_insert(index);
         }
     }
     for name in &plan.footer_names {
         if let Some(&index) = definer.get(name) {
-            slices[index].0.layout.exported.insert(name, true);
+            slices[index].layout.exported.insert(name, true);
         }
     }
     let mut promoted: HashMap<&'a str, &'a str> = HashMap::default();
     let mut published = 0usize;
     for index in 0..slices.len() {
-        for reloc_index in 0..slices[index].0.relocs.len() {
-            let target = slices[index].0.relocs[reloc_index].target;
-            if slices[index].0.layout.labels.contains_key(target) || promoted.contains_key(target) {
+        for name_index in 0..slices[index].names.len() {
+            let target = slices[index].names[name_index];
+            if slices[index].layout.labels.contains_key(target) || promoted.contains_key(target) {
                 continue;
             }
             let Some(&owner) = definer.get(target) else {
@@ -506,24 +614,24 @@ pub(crate) fn join_slices<'a>(
                     return Err(Unsupported(format!("promoted name {renamed} already defined")));
                 }
                 promoted.insert(target, renamed);
-            } else if !slices[owner].0.layout.exported.contains_key(target) {
-                slices[owner].0.layout.exported.insert(target, true);
+            } else if !slices[owner].layout.exported.contains_key(target) {
+                slices[owner].layout.exported.insert(target, true);
                 published += 1;
             }
         }
     }
     for (&original, &renamed) in &promoted {
         let owner = definer[original];
-        let layout = &mut slices[owner].0.layout;
+        let layout = &mut slices[owner].layout;
         let place = layout.labels.remove(original).expect("the owner defines the promoted label");
         layout.define(renamed, place);
         layout.exported.insert(renamed, true);
     }
     if !promoted.is_empty() {
         for slice in &mut slices {
-            for reloc in &mut slice.0.relocs {
-                if let Some(&renamed) = promoted.get(reloc.target) {
-                    reloc.target = renamed;
+            for name in &mut slice.names {
+                if let Some(&renamed) = promoted.get(*name) {
+                    *name = renamed;
                 }
             }
         }
@@ -552,6 +660,20 @@ mod tests {
         text.push_str(".data\n.p2align 3\nLshared:\n    .quad _f0\n    .quad 7\n");
         text.push_str(&format!("{}\n.private_extern _f1\n", super::super::super::asm_split::VISIBILITY_FOOTER_MARKER));
         text
+    }
+
+    /// A slice that went through the spill file writes the very object it would have written from
+    /// memory, and keeps no bytes or relocations resident meanwhile.
+    #[test]
+    fn spilled_slice_writes_the_same_object_as_the_resident_one() {
+        let text = listing(40);
+        let body = text.split(super::super::super::asm_split::VISIBILITY_FOOTER_MARKER).next().unwrap();
+        let resident = assemble_one_pass(&[body], Names::IDENTITY).expect("assembles");
+        let expected = write_object(&resident.layout, resident.sections, resident.relocs).expect("writes");
+        let spilled = spill_slice(assemble_one_pass(&[body], Names::IDENTITY).expect("assembles")).expect("spills");
+        let (bytes, relocs, names, _) = spilled.retained();
+        assert!(bytes > 0 && relocs > 0 && names > 0 && names < relocs, "names are deduplicated: {names} for {relocs}");
+        assert_eq!(write_slice(spilled).expect("writes"), expected);
     }
 
     /// The plan cuts only before a top-level label nothing falls into, keeping its introducing

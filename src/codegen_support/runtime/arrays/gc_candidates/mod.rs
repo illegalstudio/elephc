@@ -19,6 +19,13 @@ pub(crate) mod scans;
 /// Selects the reviewed instruction for the target's runtime pointer ABI.
 pub(crate) fn op(e: &mut Emitter, arm: &str, x86: &str, intent: &str) {
     let instruction = if e.target.arch == Arch::AArch64 { arm } else { x86 };
+    // Compact assembly carries no commentary, and the in-tree assembler refuses an instruction
+    // line with a trailing comment: this one line sent every large listing back to the slower
+    // analysed split (and its per-slice `as` fallback) instead of the self-cut path.
+    if crate::codegen_support::emit::compact_asm() {
+        e.instruction(instruction);
+        return;
+    }
     let prefix = e.target.line_comment_prefix();
     e.instruction(&format!("{instruction:76} {prefix} {intent}"));              // preserve each call site's instruction intent in the emitted assembly
 }

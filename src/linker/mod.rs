@@ -284,6 +284,24 @@ const MAX_ASSEMBLER_JOBS: usize = 64;
 /// 192 MB a slice stays under ~77 MB of code even at that density.
 const MAX_SLICE_SOURCE_BYTES: usize = 192 << 20;
 
+/// Slice budget the in-tree assembler cuts to by default. A worker holds one slice's bytes and
+/// relocations while it assembles and again while it writes, so the footprint of the whole
+/// assembly is (workers x slice) plus the label tables. The Symfony demo's 2.8 GB console listing
+/// peaked at 2.38 GB with 192 MB slices and at 1.53 GB with these, and assembled faster.
+const PREFERRED_SLICE_SOURCE_BYTES: usize = 64 << 20;
+
+/// The slice size budget of the self-cut listing path: [`PREFERRED_SLICE_SOURCE_BYTES`], or
+/// `ELEPHC_ASM_SLICE_MB` (never above [`MAX_SLICE_SOURCE_BYTES`], never below what a cut window
+/// needs).
+fn slice_cap() -> usize {
+    let floor = 3 * inhouse::listing::CUT_SEARCH_BYTES;
+    std::env::var("ELEPHC_ASM_SLICE_MB")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .map_or(PREFERRED_SLICE_SOURCE_BYTES, |mb| mb << 20)
+        .clamp(floor, MAX_SLICE_SOURCE_BYTES)
+}
+
 /// Returns how many slices to cut `source_len` bytes of assembly into: one per job, and more when
 /// the text is large enough that a job-sized slice would exceed [`MAX_SLICE_SOURCE_BYTES`].
 fn slice_parts(jobs: usize, source_len: usize) -> usize {
@@ -683,7 +701,7 @@ fn assemble_listing_inhouse(
     slice_obj: &dyn Fn(usize) -> PathBuf,
 ) -> Option<AssembledObjects> {
     let started = std::time::Instant::now();
-    let budget = MAX_SLICE_SOURCE_BYTES - 2 * inhouse::listing::CUT_SEARCH_BYTES;
+    let budget = slice_cap() - 2 * inhouse::listing::CUT_SEARCH_BYTES;
     let parts = jobs.max(source.len().div_ceil(budget));
     let plan = inhouse::listing::plan_listing(source, parts)?;
     let count = plan.slices();
@@ -700,6 +718,7 @@ fn assemble_listing_inhouse(
             });
         }
     }
+    crate::mem_stats::mark("asm: planned");
     inhouse::prefetch_build_version();
     let mut slices = Vec::with_capacity(count);
     for (index, outcome) in run_slice_workers(count, jobs, |index| inhouse::listing::assemble_slice(&plan, index))
@@ -722,6 +741,17 @@ fn assemble_listing_inhouse(
             }
         }
     }
+    if trace_enabled() {
+        let (bytes, relocs, names, labels) = slices.iter().map(|slice| slice.retained()).fold(
+            (0, 0, 0, 0),
+            |(a, b, c, d), (w, x, y, z)| (a + w, b + x, c + y, d + z),
+        );
+        eprintln!(
+            "asm-trace before join: {bytes} section bytes and {relocs} relocs spilled; \
+             {names} relocation names and {labels} labels in memory"
+        );
+    }
+    crate::mem_stats::mark("asm: slices assembled");
     let (joined, summary) = match inhouse::listing::join_slices(&plan, slices) {
         Ok(joined) => joined,
         Err(inhouse::Unsupported(reason)) => {
@@ -733,6 +763,7 @@ fn assemble_listing_inhouse(
     };
     let joined: Vec<std::sync::Mutex<Option<inhouse::listing::ListingSlice<'_>>>> =
         joined.into_iter().map(|slice| std::sync::Mutex::new(Some(slice))).collect();
+    crate::mem_stats::mark("asm: joined");
     let written = run_slice_workers(count, jobs, |index| -> std::result::Result<(), String> {
         let slice = joined[index].lock().map_err(|_| "slice mutex poisoned".to_string())?.take();
         let slice = slice.ok_or_else(|| "slice taken twice".to_string())?;
@@ -741,6 +772,7 @@ fn assemble_listing_inhouse(
         let _ = std::fs::remove_file(&objects[index]);
         std::fs::write(&objects[index], object).map_err(|error| error.to_string())
     });
+    crate::mem_stats::mark("asm: slices written");
     for (index, outcome) in written.into_iter().enumerate() {
         if !matches!(outcome, Ok(Ok(()))) {
             if trace_enabled() {
@@ -1078,5 +1110,23 @@ mod probe {
             &std::path::Path::new(&dir).join("probe.o"),
         );
         eprintln!("total {:.2}s {:?}", t.elapsed().as_secs_f64(), r.note);
+    }
+}
+
+/// Assembles an existing listing (`ELEPHC_TEST_LISTING`) the way the build does, to measure the
+/// assembler's memory under `/usr/bin/time -l`. Run explicitly; it is not part of any suite.
+#[cfg(test)]
+mod listing_memory_probe {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn assemble_listing_from_env() {
+        let Ok(listing) = std::env::var("ELEPHC_TEST_LISTING") else { return };
+        let out = std::env::temp_dir().join("elephc_listing_probe.o");
+        let target = Target::parse("macos-aarch64").expect("target");
+        let started = std::time::Instant::now();
+        let assembled = assemble_parallel(target, Emit::Executable, false, Path::new(&listing), &out);
+        eprintln!("PROBE {:?} in {:.1}s, {} objects", assembled.note, started.elapsed().as_secs_f64(), assembled.objects.len());
     }
 }

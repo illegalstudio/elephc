@@ -316,6 +316,10 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         process::exit(1);
     }
     timings.record_since("write-asm", phase_started);
+    // The listing is on disk and everything after reads it from there: what codegen freed goes
+    // back to the system before the assembler's workers start.
+    crate::mem_stats::purge_freed_pages();
+    crate::mem_stats::mark("listing written");
 
     if emit_source_map {
         crate::progress::phase("source-map");
