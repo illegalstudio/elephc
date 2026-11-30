@@ -151,6 +151,10 @@ pub(crate) struct FunctionContext<'a> {
     /// Slots an `openssl_encrypt()` tag or a typed PCNTL output writes without an EIR store,
     /// indexed on first use (see `external_local_writes`).
     external_local_writes: std::cell::OnceCell<HashSet<LocalSlotId>>,
+    /// Memo of `mixed_local_slot_is_statically_destructor_free` by slot: a shared slot has one
+    /// release per temporary that reused it and one store each, so recomputing it per release
+    /// was quadratic in those (see `mixed_slot_is_destructor_free`).
+    destructor_free_mixed_slots: std::cell::RefCell<HashMap<LocalSlotId, bool>>,
     /// The stored operand of every `StoreLocal`, by slot, in body order, indexed on first use
     /// (see `local_store_operands`).
     local_store_operands: std::cell::OnceCell<HashMap<LocalSlotId, Vec<Option<ValueId>>>>,
@@ -342,6 +346,7 @@ impl<'a> FunctionContext<'a> {
             local_analysis: layout.local_analysis,
             value_uses: std::cell::OnceCell::new(),
             external_local_writes: std::cell::OnceCell::new(),
+            destructor_free_mixed_slots: std::cell::RefCell::new(HashMap::default()),
             local_store_operands: std::cell::OnceCell::new(),
             numeric_proof: std::cell::OnceCell::new(),
             use_counts: std::cell::OnceCell::new(),
@@ -783,6 +788,20 @@ impl<'a> FunctionContext<'a> {
     /// analysis flag.
     pub(super) fn local_slot_needs_lifetime_tracking(&self, slot: LocalSlotId) -> bool {
         self.local_slot_has_store(slot) || self.local_analysis.has_load(slot)
+    }
+
+    /// The memoized answer of a slot-level classification, computed by `compute` on first use.
+    pub(super) fn mixed_slot_is_destructor_free(
+        &self,
+        slot: LocalSlotId,
+        compute: impl FnOnce() -> Result<bool>,
+    ) -> Result<bool> {
+        if let Some(&known) = self.destructor_free_mixed_slots.borrow().get(&slot) {
+            return Ok(known);
+        }
+        let answer = compute()?;
+        self.destructor_free_mixed_slots.borrow_mut().insert(slot, answer);
+        Ok(answer)
     }
 
     /// Returns whether this slot receives an EIR store or a typed runtime writeback.

@@ -646,17 +646,21 @@ fn mixed_local_slot_is_statically_destructor_free(
     if ctx.module.required_runtime_features.eval_bridge {
         return Ok(false);
     }
-    let mut saw_store = false;
-    for value in ctx.local_store_operands(slot) {
-        saw_store = true;
-        let Some(value) = *value else {
-            return Ok(false);
-        };
-        if !mixed_value_is_statically_destructor_free(ctx, value, &mut crate::fast_hash::FastSet::default())? {
-            return Ok(false);
+    // One answer per slot and body: every release of a shared slot asks again, and each ask
+    // classifies every store into it.
+    ctx.mixed_slot_is_destructor_free(slot, || {
+        let mut saw_store = false;
+        for value in ctx.local_store_operands(slot) {
+            saw_store = true;
+            let Some(value) = *value else {
+                return Ok(false);
+            };
+            if !mixed_value_is_statically_destructor_free(ctx, value, &mut crate::fast_hash::FastSet::default())? {
+                return Ok(false);
+            }
         }
-    }
-    Ok(saw_store)
+        Ok(saw_store)
+    })
 }
 
 /// Classifies only proven scalar-producing SSA chains, defaulting every opaque Mixed value to unsafe.
