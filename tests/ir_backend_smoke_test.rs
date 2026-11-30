@@ -5274,10 +5274,21 @@ $direct = [1];
 echo $direct;
 echo "done";
 "#;
-    assert_eq!(
-        compile_and_run_ir_backend("iterable_echo", source),
-        "Array|Array|Arraydone"
-    );
+    // php -n prints "Array to string conversion" for every echo of an array, the two inside
+    // `show()` (line 3) included; the fixture displays diagnostics on stderr.
+    let run = compile_ir_backend_and_run("iterable_echo", source, &[]);
+    assert!(run.status.success(), "iterable echo fixture failed");
+    assert_eq!(String::from_utf8(run.stdout).unwrap(), "Array|Array|Arraydone");
+    let stderr = String::from_utf8(run.stderr).unwrap();
+    let warnings: Vec<&str> = stderr.lines().collect();
+    assert_eq!(warnings.len(), 3, "{stderr}");
+    for (warning, line) in warnings.iter().zip([3, 3, 10]) {
+        assert!(
+            warning.starts_with("Warning: Array to string conversion in ")
+                && warning.ends_with(&format!(" on line {line}")),
+            "{stderr}"
+        );
+    }
 }
 
 /// Verifies `gettype()` reports iterable array/hash payloads as PHP arrays.

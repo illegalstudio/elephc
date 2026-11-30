@@ -12,6 +12,14 @@ use super::*;
 /// Lowers PHP echo output for a previously computed SSA value.
 pub(super) fn lower_echo_value(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let value = expect_operand(inst, 0)?;
+    // An array echoes as "Array" after php's "Array to string conversion" warning, which names
+    // the echo's own file and line rather than the last site some other instruction published.
+    if matches!(
+        ctx.value_php_type(value)?.codegen_repr(),
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable
+    ) {
+        super::core_builtins::prepare_backtrace_call_site(ctx, inst)?;
+    }
     match ctx.value_php_type(value)?.codegen_repr() {
         PhpType::Object(class_name) => {
             let normalized = class_name.trim_start_matches('\\');

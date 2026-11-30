@@ -475,6 +475,11 @@ fn validate_instruction_effects_with_operand(
         )
     {
         Op::FToI.default_effects() | Effects::MAY_WARN
+    } else if inst.op == Op::EchoValue
+        && inst.effects == Op::EchoValue.default_effects() | Effects::MAY_WARN
+    {
+        // Echoing an array warns "Array to string conversion" at the echo's own site.
+        Op::EchoValue.default_effects() | Effects::MAY_WARN
     } else if matches!(inst.op, Op::PropSet | Op::PropUnset)
         && matches!(inst.immediate, Some(Immediate::PropertyRef { .. }))
     {
