@@ -37,7 +37,7 @@ use super::null_coalesce::{
 /// A `string` stays `mixed`: `"9"++` is `int(10)`, `"a"++` is `"b"` and `""++` is `"1"`, so the
 /// result genuinely spans three types and none of them is knowable here.
 /// A fixed tagged reference remains Int on normal continuation; overflow exits.
-fn incremented_local_type(checker: &Checker, current: Option<&PhpType>, fixed_tagged_reference: bool) -> Option<PhpType> {
+fn incremented_local_type(checker: &Checker, name: &str, current: Option<&PhpType>, fixed_tagged_reference: bool) -> Option<PhpType> {
     if let Some(ty) = current {
         if let Some(plan) = crate::types::object_operators::binary_plan_with_classes(
             &BinOp::Add, ty, &PhpType::Int, &checker.classes,
@@ -50,6 +50,9 @@ fn incremented_local_type(checker: &Checker, current: Option<&PhpType>, fixed_ta
         Some(PhpType::Int) if fixed_tagged_reference => Some(PhpType::Int),
         Some(PhpType::Int) => Some(PhpType::Union(vec![PhpType::Int, PhpType::Float])),
         Some(PhpType::Str) => Some(PhpType::Mixed),
+        // The capture temp of `C::$n++` over a null-default static property: null steps to an
+        // int (or stays null under `--`), so the value written back is a boxed mixed.
+        Some(PhpType::Void) if crate::names::is_generated_local_name(name) => Some(PhpType::Mixed),
         _ => None,
     }
 }
@@ -346,7 +349,7 @@ impl Checker {
                 let old_ty = env.get(name).cloned();
                 let fixed_tagged_reference = self.has_fixed_tagged_reference_storage(name, env);
                 let result_ty = self.infer_type(expr, env)?;
-                if let Some(updated) = incremented_local_type(self, old_ty.as_ref(), fixed_tagged_reference) {
+                if let Some(updated) = incremented_local_type(self, name, old_ty.as_ref(), fixed_tagged_reference) {
                     self.record_local_storage_effect(name, &updated);
                     env.insert(name.clone(), updated);
                 }
@@ -358,7 +361,7 @@ impl Checker {
                 let result_ty = self.infer_type(expr, env)?;
                 // Same retype as the pre-form: only the RESULT differs, and it was already
                 // computed above against the type the local held before the update.
-                if let Some(updated) = incremented_local_type(self, old_ty.as_ref(), fixed_tagged_reference) {
+                if let Some(updated) = incremented_local_type(self, name, old_ty.as_ref(), fixed_tagged_reference) {
                     self.record_local_storage_effect(name, &updated);
                     env.insert(name.clone(), updated);
                 }

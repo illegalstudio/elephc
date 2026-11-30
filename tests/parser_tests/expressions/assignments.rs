@@ -316,12 +316,13 @@ fn test_parse_static_property_post_increment_expression() {
     };
     assert!(matches!(target.kind, ExprKind::StaticPropertyAccess { .. }));
     assert!(result_target.is_some());
+    // The old value is captured, then php's incdec kernel steps it (so `"Az"++` is `"Ba"`).
     assert!(matches!(
         prelude.as_slice(),
-        [Stmt {
-            kind: StmtKind::Assign { .. },
-            ..
-        }]
+        [
+            Stmt { kind: StmtKind::Assign { .. }, .. },
+            Stmt { kind: StmtKind::Assign { value, .. }, .. },
+        ] if matches!(value.kind, ExprKind::PostIncrement(_))
     ));
 }
 

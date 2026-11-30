@@ -229,6 +229,30 @@ fn desugar_lvalue_incdec_with_scope(
             }, span));
         }
     }
+    if matches!(target.kind, ExprKind::StaticPropertyAccess { .. }) {
+        // `C::$s++` runs the same php incdec kernel as a local, so a string or null property
+        // steps like php instead of adding the integer 1.
+        let old_name = crate::names::generated_local_name(&format!(
+            "__elephc_incdec_old_{}_{}", span.line, span.col));
+        let new_name = crate::names::generated_local_name(&format!(
+            "__elephc_incdec_new_{}_{}", span.line, span.col));
+        let operation = match (increment, prefix) {
+            (true, true) => ExprKind::PreIncrement(old_name.clone()),
+            (true, false) => ExprKind::PostIncrement(old_name.clone()),
+            (false, true) => ExprKind::PreDecrement(old_name.clone()),
+            (false, false) => ExprKind::PostDecrement(old_name.clone()),
+        };
+        prelude.push(Stmt::new(StmtKind::Assign { name: old_name.clone(), value: target.clone() }, span));
+        prelude.push(Stmt::new(StmtKind::Assign {
+            name: new_name.clone(), value: Expr::new(operation, span),
+        }, span));
+        return Some(Expr::new(ExprKind::Assignment {
+            target: Box::new(target),
+            value: Box::new(Expr::new(ExprKind::Variable(old_name), span)),
+            result_target: Some(Box::new(Expr::new(ExprKind::Variable(new_name), span))),
+            prelude, conditional_value_temp: None,
+        }, span));
+    }
     if matches!(target.kind, ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }) {
         let stem = if scoped { crate::parser::ast::SCOPED_WRITE_TEMP_PREFIX } else { "" };
         let old = crate::names::generated_local_name(&format!("{stem}__elephc_incdec_old_{}_{}", span.line, span.col));
