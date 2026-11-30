@@ -69,7 +69,9 @@ pub unsafe extern "C" fn elephc_pg_copy_start(
         return 0;
     }
     on_connection(key, 0, |conn| {
-        drain(conn);
+        if super::super::info::discard_pending(conn) < 0 {
+            return 0;
+        }
         hooks().note_operation();
         let r = ffi::PQexecParams(
             conn,

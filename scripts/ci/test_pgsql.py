@@ -162,7 +162,8 @@ def run_phpt(args, work, env, filename):
 
 def run_fixture(args, work, env, name):
     fixtures = CASES / "fixtures"
-    eval_sources = {"eval": "roundtrip", "eval_reflection": "reflection", "eval_handles": "handles"}
+    eval_sources = {"eval": "roundtrip", "eval_reflection": "reflection", "eval_handles": "handles",
+                    "eval_invalid_operations": "invalid_operations"}
     base = eval_sources.get(name, name)
     expected = (fixtures / (base + ".out")).read_text()
     source = (fixtures / (base + ".php")).read_text()
@@ -227,7 +228,9 @@ def main():
         args.php = args.php.resolve()
     else:
         args.elephc = (args.elephc or ROOT / "target/debug/elephc").resolve()
-    names = upstream if args.upstream else ["roundtrip", "eval", "mixed_hydration", "async", "transfers", "persistence", "weak_cache", "pool_limits", "pool_disabled", "relational", "monitoring", "readonly", "handles", "eval_handles", "reflection", "eval_reflection"]
+    names = upstream if args.upstream else ["roundtrip", "connection_state", "eval", "mixed_hydration", "async", "transfers", "persistence", "weak_cache", "pool_limits", "pool_disabled", "relational", "monitoring", "readonly", "handles", "eval_handles", "reflection", "eval_reflection"]
+    if not args.upstream and args.elephc:
+        names.extend(("invalid_operations", "eval_invalid_operations"))
     if not args.upstream and (args.elephc or (args.case and "legacy" in args.case)):
         names.append("legacy")
     if args.case:

@@ -67,7 +67,9 @@ function pg_lo_open(mixed $connection, mixed $oid = null, string $mode = ""): Pg
 }
 
 function pg_lo_close(PgSql\Lob $lob): bool {
-    return elephc_pg_lob_position($lob->__elephc_handle(), 0, 0, 0) === 0;
+    $closed = elephc_pg_lob_position($lob->__elephc_handle(), 0, 0, 0) === 0;
+    $lob->__elephc_release();
+    return $closed;
 }
 
 function pg_lo_read(PgSql\Lob $lob, int $length = 8192): string|false {

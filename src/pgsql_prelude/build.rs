@@ -229,6 +229,10 @@ pub(super) fn sync_ready(name: &str) -> Vec<Stmt> {
     vec![
         s_assign("_pending", native("sync_ready", vec![handle("_conn")])),
         when(
+            e_binop(e_var("_pending"), BinOp::StrictEq, e_int(-2)),
+            vec![notice("Finish the active COPY operation before issuing another command"), s_return(e_bool(false))],
+        ),
+        when(
             e_binop(e_var("_pending"), BinOp::Lt, e_int(0)),
             vec![
                 notice("Cannot set connection to blocking mode"),

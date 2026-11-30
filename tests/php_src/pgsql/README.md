@@ -17,4 +17,6 @@ The project fixtures compare exact results for synchronous parameters and SQL NU
 
 The package smoke test executes a libpq bytea decode on Linux and macOS. For iOS device and Simulator it links a dynamic library, then checks that the exported probe and the linked libpq implementation are present. [Native package smoke test](../../../scripts/ci/test_pgsql_link.sh)
 
+The `connection_state` fixture compares cursor, default connection, persistent checkout and metadata behavior with PHP 8.5.10. The Elephc-only `invalid_operations` cases verify that a synchronous query cannot interrupt COPY and a closed large object handle cannot be reused. These checks run both compiled and through dynamic eval.
+
 The upstream fixtures and their `inc/` helpers and `php.gif` are distributed under the upstream license. The four pre-9.0 server/client behavior tests have version-dependent skip conditions. The test for `pg_service` checks whether the client provides that feature. A skip with an unexpected reason fails the runner. [PHP license](LICENSE)

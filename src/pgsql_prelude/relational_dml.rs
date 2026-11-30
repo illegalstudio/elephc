@@ -192,16 +192,18 @@ fn sql_parts() -> Stmt {
 }
 
 /// Removes pending query results before conversion or DML, preserving the caller's notice.
-fn flush_pending(name: &str) -> Stmt {
-    when(
-        native("sync_ready", vec![handle("connection")]),
-        vec![s_expr(e_call(
-            "__elephc_builtin_notice",
-            vec![e_str(&format!(
-                "{name}(): Detected unhandled result(s) in connection"
+fn flush_pending(name: &str) -> Vec<Stmt> {
+    vec![
+        s_assign("_pending", native("sync_ready", vec![handle("connection")])),
+        when(e_binop(e_var("_pending"), BinOp::Lt, e_int(0)), vec![s_return(e_bool(false))]),
+        when(
+            e_var("_pending"),
+            vec![s_expr(e_call(
+                "__elephc_builtin_notice",
+                vec![e_str(&format!("{name}(): Detected unhandled result(s) in connection"))],
             ))],
-        ))],
-    )
+        ),
+    ]
 }
 
 /// Runs a generated statement and reports a failure under the calling PHP function.
@@ -296,8 +298,8 @@ fn dml(name: &str) -> Stmt {
             )],
         ));
     }
+    body.extend(flush_pending(name));
     body.extend([
-        flush_pending(name),
         s_assign("_id", handle("connection")),
         s_assign("_parts", e_array(vec![])),
         s_foreach(
@@ -480,20 +482,18 @@ fn dml(name: &str) -> Stmt {
 /// Emits shared conversion helpers and the five public functions.
 pub(super) fn declarations() -> Program {
     let mut body = table_guards("pg_convert");
-    body.extend([
-        check_flags("pg_convert", 4, CONVERSION),
-        flush_pending("pg_convert"),
-        s_return(e_call(
-            "__elephc_pg_convert_values",
-            vec![
-                e_var("connection"),
-                e_var("table_name"),
-                e_var("values"),
-                e_var("flags"),
-                e_str("pg_convert"),
-            ],
-        )),
-    ]);
+    body.push(check_flags("pg_convert", 4, CONVERSION));
+    body.extend(flush_pending("pg_convert"));
+    body.push(s_return(e_call(
+        "__elephc_pg_convert_values",
+        vec![
+            e_var("connection"),
+            e_var("table_name"),
+            e_var("values"),
+            e_var("flags"),
+            e_str("pg_convert"),
+        ],
+    )));
     vec![
         values::conversion(),
         sql_parts(),

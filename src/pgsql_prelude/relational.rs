@@ -198,6 +198,10 @@ fn metadata() -> Stmt {
             "_names",
             e_call("explode", vec![e_str("."), e_var("table_name"), e_int(2)]),
         ),
+        when(
+            e_binop(native("sync_ready", vec![handle("connection")]), BinOp::Lt, e_int(0)),
+            vec![s_return(e_bool(false))],
+        ),
         s_assign("_schema", e_str("public")),
         s_assign("_name", e_index(e_var("_names"), e_int(0))),
         when(

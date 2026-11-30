@@ -46,6 +46,12 @@ A synchronous query produces a buffered `PgSql\Result`. The caller can read it a
 
 The example and executable compatibility suite cover parameter binding, results, asynchronous errors, COPY and large objects. The suite records individual PHPT outcomes and skip reasons. [Example](../../examples/pgsql/main.php) · [Compatibility fixtures](../../tests/php_src/pgsql/README.md)
 
+## Operations on unfinished transfers and closed handles
+
+Finish a COPY transfer before sending another synchronous query on that connection. Elephc returns `false` from the new query and leaves the original transfer open. The caller can continue writing rows, call `pg_put_copy_end()` and collect the final result. PHP 8.5.10 can block on the new query in this situation.
+
+After `pg_lo_close()`, Elephc invalidates the `PgSql\Lob` object. Access through that object raises an `Error`, even if PostgreSQL has since reused its descriptor for another open large object. PHP 8.5.10 retains the descriptor number in the closed wrapper.
+
 ## PHP profiles
 
 The selected PHP version controls function availability, signatures and handle types. The PHP 8.0 profile uses connection, result and large-object resources. From PHP 8.1 these handles are instances of `PgSql\Connection`, `PgSql\Result` and `PgSql\Lob`. The PHP 8.5 profile exposes 123 functions and 76 constants with the locked libpq client. PHP 8.6 adds the constant `PGSQL_CONNECTION_SSL_STARTUP`, bringing its total to 77. Compile with `--php-version 8.0` when maintaining code that checks these handles with `is_resource()`.

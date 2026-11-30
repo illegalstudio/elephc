@@ -70,6 +70,9 @@ fn remember(text: &CStr) -> *const c_char {
 
 /// Wraps a single libpq result lookup in the same wait monitor used for queries.
 unsafe fn scalar(conn: Conn, sql: &CStr) -> *const c_char {
+    if discard_pending(conn) < 0 {
+        return ptr::null();
+    }
     let raw = hooks().timed(|| ffi::PQexec(conn, sql.as_ptr()));
     if raw.is_null() {
         return ptr::null();
@@ -163,8 +166,25 @@ pub unsafe extern "C" fn elephc_pg_change_password(
     })
 }
 
-/// Switches to blocking mode and releases any unread asynchronous results.
-/// The caller publishes the PHP notice before issuing the new query.
+/// Discards pending results while preserving any COPY protocol exchange.
+/// libpq reports the same COPY status until the caller finishes the transfer.
+pub(super) unsafe fn discard_pending(conn: Conn) -> i64 {
+    let mut discarded = false;
+    loop {
+        let result = hooks().timed(|| ffi::PQgetResult(conn));
+        if result.is_null() {
+            return i64::from(discarded);
+        }
+        let status = ffi::PQresultStatus(result);
+        ffi::PQclear(result);
+        if matches!(status, 3 | 4 | 8) {
+            return -2;
+        }
+        discarded = true;
+    }
+}
+
+/// Prepares a synchronous command without changing an active COPY's blocking mode.
 #[no_mangle]
 pub extern "C" fn elephc_pg_sync_ready(key: i64) -> i64 {
     HANDLES.with_borrow(|handles| {
@@ -172,19 +192,11 @@ pub extern "C" fn elephc_pg_sync_ready(key: i64) -> i64 {
             return -1;
         };
         unsafe {
-            if ffi::PQsetnonblocking(conn.0, 0) != 0 {
+            let pending = discard_pending(conn.0);
+            if pending >= 0 && ffi::PQsetnonblocking(conn.0, 0) != 0 {
                 return -1;
             }
-            let mut discarded = false;
-            loop {
-                let result = hooks().timed(|| ffi::PQgetResult(conn.0));
-                if result.is_null() {
-                    break;
-                }
-                ffi::PQclear(result);
-                discarded = true;
-            }
-            i64::from(discarded)
+            pending
         }
     })
 }
