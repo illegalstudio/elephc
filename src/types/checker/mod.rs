@@ -41,6 +41,7 @@ mod loop_flow;
 mod finally_flow;
 mod function_names;
 mod loop_backedges;
+mod dispatch_returns;
 mod method_pass;
 mod member_receivers;
 mod local_values;
@@ -193,6 +194,13 @@ pub(crate) struct Checker {
     /// classes per pass). Implementation maps are only written while classes are registered,
     /// which also changes the table's size, so the length is a sound staleness check.
     pub method_impl_users_index: Option<(usize, HashMap<(String, String, bool), Vec<String>>)>,
+    /// The return type each method body was inferred to have, keyed by `(declaring class, method
+    /// key, is_static)`; `Never` marks a body that cannot return. The dispatch groups read it so
+    /// every body a virtual call can reach agrees with the signature the call is typed by.
+    pub method_body_returns: HashMap<(String, String, bool), PhpType>,
+    /// The classes sharing each overridable method, built lazily and rebuilt when a class is
+    /// registered (see `dispatch_returns`).
+    pub(crate) dispatch_group_index: Option<dispatch_returns::DispatchIndex>,
     /// The classes sharing each `(property, declaring class)` slot, plus the `classes.len()` it
     /// was built for; the same staleness rule as `method_impl_users_index`. A constructor
     /// argument retypes that slot in every class sharing it, which used to scan the whole class

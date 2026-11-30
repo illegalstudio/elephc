@@ -576,6 +576,21 @@ impl Checker {
                 sig.return_type = effective_return.clone();
             }
         }
+        // A call through an ancestor reads the ancestor's signature but can run any overriding
+        // body, so every body of the method has to agree with it (see `dispatch_returns`). A
+        // body that always throws or exits never returns a value and does not vote.
+        let never_returns = return_infos.is_empty()
+            && crate::termination::block_guarantees_function_exit_with_divergence(
+                &method.body,
+                &|_| false,
+            );
+        self.record_method_body_return(
+            &class.name,
+            &method_key,
+            method.is_static,
+            if never_returns { PhpType::Never } else { effective_return.clone() },
+        );
+        self.unify_dispatch_return(&class.name, &method_key, method.is_static);
         self.update_method_callable_return_metadata(
             &class.name,
             &method_key,

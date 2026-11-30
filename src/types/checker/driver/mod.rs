@@ -637,7 +637,26 @@ fn check_types_pass(
     // into method-checkable units here — their signatures already live in `checker.classes`.
     let mut methods_to_check = flattened_classes.clone();
     methods_to_check.extend(flatten_enum_methods(program, &flattened_enums));
-    checker.type_check_methods_until_stable(&methods_to_check, &mut errors)?;
+    let mut method_returns_seen = checker.method_return_snapshot();
+    let mut method_errors = Vec::new();
+    checker.type_check_methods_until_stable(&methods_to_check, &mut method_errors)?;
+    // Functions were resolved from the methods' syntactic return estimates. When the method
+    // pass moved a return type, a function that returns a method's result is walked again, and
+    // the methods follow when a function's return type moved in turn. The rounds are bounded:
+    // a return type only ever settles toward the type every body agrees on.
+    for _ in 0..3 {
+        let method_returns_now = checker.method_return_snapshot();
+        if method_returns_now == method_returns_seen {
+            break;
+        }
+        method_returns_seen = method_returns_now;
+        if !checker.refresh_inferred_function_returns() {
+            break;
+        }
+        method_errors.clear();
+        checker.type_check_methods_until_stable(&methods_to_check, &mut method_errors)?;
+    }
+    errors.extend(method_errors);
     patch_builtin_spl_storage_signatures(&mut checker);
     apply_implicit_stringable_interfaces(&mut checker.classes);
     let failed_body_errors = checker.recheck_failed_function_bodies(&initial_top_level_errors);

@@ -75,6 +75,8 @@ impl Checker {
             param_specialization_seen: HashSet::new(),
             class_children_index: None,
             method_impl_users_index: None,
+            method_body_returns: HashMap::new(),
+            dispatch_group_index: None,
             property_sharers_index: None,
             interface_method_boxed_params: HashSet::new(),
             requested_instantiations: Vec::new(),
