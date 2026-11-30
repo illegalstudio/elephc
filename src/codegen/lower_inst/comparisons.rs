@@ -379,7 +379,7 @@ fn emit_mixed_strict_compare(
 /// to tag 8, which is exactly when `__rt_mixed_strict_eq` would match a boxed null partner.
 fn emit_mixed_null_identity(ctx: &mut FunctionContext<'_>, value: ValueId, is_equal: bool) -> Result<()> {
     ctx.load_value_to_result(value)?;
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox_lenient");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("cmp x0, #8");                              // runtime tag 8 means the boxed value is PHP null

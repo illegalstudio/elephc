@@ -362,6 +362,17 @@ t("is_array", fn() => is_array($GLOBALS['s']->v));
 t("is_null", fn() => is_null($GLOBALS['s']->v));
 t("empty", fn() => empty($GLOBALS['s']->v));
 t("===", fn() => $GLOBALS['s']->v === 1);
+t("!== null", fn() => $GLOBALS['s']->v !== null);
+t("same", fn() => $GLOBALS['s']->v === $GLOBALS['s']->v);
+t("(bool)", fn() => (bool)$GLOBALS['s']->v);
+t("not", fn() => !$GLOBALS['s']->v);
+t("ternary", fn() => $GLOBALS['s']->v ? "y" : "n");
+t("match", fn() => match ($GLOBALS['s']->v) { 1 => "one", default => "other" });
+t("json", fn() => json_encode($GLOBALS['s']->v));
+t("json nested", fn() => json_encode([1, $GLOBALS['s']->v]));
+t("serialize nested", fn() => serialize([1, $GLOBALS['s']->v]));
+t("var_dump nested", function() { ob_start(); try { var_dump([1, $GLOBALS['s']->v]); } finally { ob_end_clean(); } return 0; });
+t("print_r nested", function() { ob_start(); try { print_r([1, $GLOBALS['s']->v]); } finally { ob_end_clean(); } return 0; });
 t("==", fn() => $GLOBALS['s']->v == 1);
 t("+", fn() => $GLOBALS['s']->v + 1);
 t("int", fn() => (int)$GLOBALS['s']->v);
@@ -379,7 +390,18 @@ t("elem", fn() => $GLOBALS['s']->v[0]);
          is_array: bool(false)\n\
          is_null: bool(false)\n\
          empty: bool(false)\n\
-         ===: Error\n\
+         ===: bool(false)\n\
+         !== null: bool(true)\n\
+         same: bool(true)\n\
+         (bool): bool(true)\n\
+         not: bool(false)\n\
+         ternary: string(1) \"y\"\n\
+         match: string(5) \"other\"\n\
+         json: string(4) \"null\"\n\
+         json nested: string(8) \"[1,null]\"\n\
+         serialize nested: Error\n\
+         var_dump nested: Error\n\
+         print_r nested: Error\n\
          ==: Error\n\
          +: Error\n\
          int: Error\n\

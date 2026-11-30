@@ -35,13 +35,13 @@ pub fn emit_mixed_strict_eq(emitter: &mut Emitter) {
     emitter.instruction("stp x0, x1, [sp, #0]");                                // save the incoming left/right mixed pointers
 
     // -- unbox the left payload --
-    emitter.instruction("bl __rt_mixed_unbox");                                 // left mixed pointer -> x0=tag, x1=value_lo, x2=value_hi
+    emitter.instruction("bl __rt_mixed_unbox_lenient");                                 // left mixed pointer -> x0=tag, x1=value_lo, x2=value_hi
     emitter.instruction("str x0, [sp, #16]");                                   // save the left runtime tag
     emitter.instruction("stp x1, x2, [sp, #24]");                               // save the left payload words
 
     // -- unbox the right payload --
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the right mixed pointer into the helper argument register
-    emitter.instruction("bl __rt_mixed_unbox");                                 // right mixed pointer -> x0=tag, x1=value_lo, x2=value_hi
+    emitter.instruction("bl __rt_mixed_unbox_lenient");                                 // right mixed pointer -> x0=tag, x1=value_lo, x2=value_hi
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the saved left runtime tag
 
     // -- array/hash payloads (tags 4 and 5) compare by deep structure, not pointer identity, and
@@ -125,13 +125,13 @@ fn emit_mixed_strict_eq_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rsp + 8], rsi");                        // save the incoming right mixed pointer for the later comparison and cleanup path
 
     emitter.instruction("mov rax, rdi");                                        // move the left mixed pointer into the x86_64 mixed-unbox input register
-    abi::emit_call_label(emitter, "__rt_mixed_unbox");                          // left mixed pointer -> rax=tag, rdi=value_lo, rdx=value_hi
+    abi::emit_call_label(emitter, "__rt_mixed_unbox_lenient");                          // left mixed pointer -> rax=tag, rdi=value_lo, rdx=value_hi
     emitter.instruction("mov QWORD PTR [rsp + 16], rax");                       // save the left runtime tag
     emitter.instruction("mov QWORD PTR [rsp + 24], rdi");                       // save the left payload low word
     emitter.instruction("mov QWORD PTR [rsp + 32], rdx");                       // save the left payload high word
 
     emitter.instruction("mov rax, QWORD PTR [rsp + 8]");                        // reload the right mixed pointer into the x86_64 mixed-unbox input register
-    abi::emit_call_label(emitter, "__rt_mixed_unbox");                          // right mixed pointer -> rax=tag, rdi=value_lo, rdx=value_hi
+    abi::emit_call_label(emitter, "__rt_mixed_unbox_lenient");                          // right mixed pointer -> rax=tag, rdi=value_lo, rdx=value_hi
     emitter.instruction("mov r10, QWORD PTR [rsp + 16]");                       // reload the saved left runtime tag
 
     // -- array/hash payloads (tags 4 and 5) compare by deep structure, not pointer identity, and
