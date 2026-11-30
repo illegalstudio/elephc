@@ -1049,11 +1049,67 @@ pub(super) fn apply_null_entry_boxing(
     }
 }
 
+/// Boxes, before a loop, each local that enters it holding a raw scalar the loop may set to `null`.
+///
+/// The opposite shape of [`apply_null_entry_boxing`]: an `int`, `float`, `bool` or `string` slot
+/// holds both untagged, so `$t = 1; while ($n > 5) { $t = null; } var_dump($t);` read `null` when
+/// the loop never ran (the exit kept the body's fact), and a `null` stored under an `if` in a later
+/// iteration read back as `int(0)`. Widening the slot is not enough on its own: a read through the
+/// stale `null` fact never loads the box, so the caller hands the returned names to
+/// [`finish_null_store_boxing`] once the loop's exit is positioned.
+///
+/// Called after `begin_loop_closure_facts`, which judges the loop's closure calls against the
+/// entry's raw scalar storage as it would without the box: a boxed argument takes the descriptor
+/// call it took anyway, and the loop's other closure calls keep their direct call.
+pub(super) fn apply_null_store_boxing(
+    ctx: &mut LoweringContext<'_, '_>,
+    condition: Option<&Expr>,
+    body: &[Stmt],
+    update: Option<&Stmt>,
+) -> Vec<String> {
+    let mut names = crate::types::checker::loop_null_assigned_local_names(condition, body, update)
+        .into_iter()
+        .filter(|name| scalar_entry_local_needs_box(ctx, name))
+        .collect::<Vec<_>>();
+    names.sort();
+    for name in &names {
+        ctx.set_local_type(name, PhpType::Mixed);
+    }
+    names
+}
+
+/// Reads each scalar local [`apply_null_store_boxing`] boxed through its box after the loop.
+///
+/// The exit keeps the body's facts, so a local whose last store in the body was `null` would be
+/// read as the constant `null` on the path that never ran the body.
+pub(super) fn finish_null_store_boxing(ctx: &mut LoweringContext<'_, '_>, names: &[String]) {
+    for name in names {
+        ctx.set_local_type(name, PhpType::Mixed);
+    }
+}
+
 /// Returns whether an initialized plain frame local enters the loop with a `null` fact.
 fn null_entry_local_needs_box(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
+    entry_local_needs_box(ctx, name, |ty| ty == PhpType::Void)
+}
+
+/// Returns whether an initialized plain frame local enters the loop with a raw scalar fact
+/// that has no `null` of its own: `int`, `float`, `bool` or `string`.
+fn scalar_entry_local_needs_box(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
+    entry_local_needs_box(ctx, name, |ty| {
+        matches!(ty, PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str)
+    })
+}
+
+/// Returns whether an initialized plain frame local enters the loop with a fact `entry` accepts.
+fn entry_local_needs_box(
+    ctx: &LoweringContext<'_, '_>,
+    name: &str,
+    entry: impl Fn(PhpType) -> bool,
+) -> bool {
     if !ctx
         .local_type_fact(name)
-        .is_some_and(|ty| ty.codegen_repr() == PhpType::Void)
+        .is_some_and(|ty| entry(ty.codegen_repr()))
     {
         return false;
     }
