@@ -37,7 +37,7 @@ echo '|after';
     let diagnostics = fs::File::create(&diagnostics_path).unwrap();
     let addr = format!("127.0.0.1:{}", free_port());
     let mut server = Command::new(&binary)
-        .args(["--listen", &addr, "--workers", "1", "--handler-concurrency", "1"])
+        .args(["--listen", &addr, "--workers", "1"])
         .stderr(Stdio::from(diagnostics))
         .spawn_group()
         .unwrap();
