@@ -468,12 +468,11 @@ pub(super) fn materialized_expr_type_for_merge(ctx: &LoweringContext<'_, '_>, ex
                 .or_else(|| property_access_expr_type_for_ir(ctx, object, property))
                 .unwrap_or_else(|| fallback_expr_type(expr))
         }
-        // A static property holding one raw word is resolved here: a `?ptr<T>` keeps its null
-        // member through the merge, and a `buffer<T>` or `ptr<T>` keeps its handle or address
-        // instead of the syntactic `int`. Other static reads keep the syntactic answer.
+        // A static property is typed by its declaration: a `?ptr<T>` keeps its null member
+        // through the merge, a `buffer<T>` or `ptr<T>` keeps its handle or address, and an
+        // array or string keeps its own storage instead of the syntactic `int`.
         ExprKind::StaticPropertyAccess { receiver, property } => {
-            static_property_word_type(ctx, receiver, property, expr)
-                .unwrap_or_else(|| fallback_expr_type(expr))
+            static_property_literal_type(ctx, receiver, property, expr)
         }
         // Calls are typed from the return metadata their own lowering uses. The syntactic
         // fallback answers `int` for every call outside its builtin allowlist, and a merge temp

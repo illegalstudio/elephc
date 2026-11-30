@@ -1130,11 +1130,10 @@ fn array_literal_element_type_for_ir_unboxed(
             property,
         )
         .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(item))),
-        // A static buffer or pointer slot holds a raw word the syntactic `int` would cast.
+        // A static slot holds whatever its declared type says (a buffer or pointer word, an
+        // array, a string); the syntactic `int` would cast every one of them.
         ExprKind::StaticPropertyAccess { receiver, property } => {
-            static_property_word_type(ctx, receiver, property, item)
-                .map(ir_array_storage_type)
-                .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(item)))
+            ir_array_storage_type(static_property_literal_type(ctx, receiver, property, item))
         }
         // A call through a runtime callable (`$f()`, `($arr[0])()`) has no syntactic return
         // type: `infer_expr_type_syntactic` answers `Int` for it, which would stamp the

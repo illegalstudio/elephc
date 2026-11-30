@@ -251,3 +251,54 @@ echo render([new Nav(), new Foot()]), "\n";
     );
     assert_eq!(out, "2:<nav>/x<nav>/y<nav>/z|2:<foot>/x<foot>/y<foot>/z|\n");
 }
+
+/// A static property read inside a literal keeps its declared type instead of the syntactic `int`.
+///
+/// The literal's element stamp was predicted before the read lowered and answered `int` for every
+/// static property that is not a buffer or pointer, so `[P::$reg, P::$n]` cast the empty array
+/// to the integer `0` (`[0,0]`). Expected output comes from php 8.5.10, for typed and untyped
+/// properties holding arrays, strings, floats, null and arrays after a write, read inside
+/// indexed, keyed and merged literals, as a call argument and as a returned literal.
+#[test]
+fn test_literal_with_static_property_reads_keeps_declared_types() {
+    let out = compile_and_run(
+        r#"<?php
+class P {
+    public static array $reg = [];
+    public static $n = 0;
+    public static $u = [];
+    public static string $s = '';
+    public static float $f = 0.0;
+    public static $nl = null;
+    public static ?object $o = null;
+    public static array $full = [1, 2];
+    public static $str = 'abc';
+    public static $fl = 1.5;
+    public static ?array $na = null;
+}
+function id($x) { return $x; }
+function ret() { return [P::$reg, P::$u]; }
+echo json_encode([P::$reg, P::$n]), "\n";
+echo json_encode([P::$u, P::$s, P::$f, P::$nl, P::$o, P::$full, P::$str, P::$fl, P::$na]), "\n";
+echo json_encode(['a' => P::$reg, 'b' => P::$n, 'c' => P::$s]), "\n";
+echo json_encode([P::$str, P::$fl]), json_encode([P::$fl, P::$str]), json_encode([P::$s, P::$f]), "\n";
+echo json_encode(id(P::$reg)), json_encode(ret()), "\n";
+$c = $argc > 0;
+echo json_encode($c ? [P::$reg, P::$n] : [P::$s]), "\n";
+P::$reg = [4, 5]; P::$s = 'xy'; P::$f = 2.5; P::$nl = 4; P::$str = 'zz'; P::$fl = 0.25; P::$n = 7;
+echo json_encode([P::$reg, P::$s, P::$f, P::$nl, P::$str, P::$fl, P::$n]), "\n";
+var_dump([P::$reg, P::$n]);
+"#,
+    );
+    assert_eq!(
+        out,
+        "[[],0]\n\
+         [[],\"\",0,null,null,[1,2],\"abc\",1.5,null]\n\
+         {\"a\":[],\"b\":0,\"c\":\"\"}\n\
+         [\"abc\",1.5][1.5,\"abc\"][\"\",0]\n\
+         [][[],[]]\n\
+         [[],0]\n\
+         [[4,5],\"xy\",2.5,4,\"zz\",0.25,7]\n\
+         array(2) {\n  [0]=>\n  array(2) {\n    [0]=>\n    int(4)\n    [1]=>\n    int(5)\n  }\n  [1]=>\n  int(7)\n}\n"
+    );
+}
