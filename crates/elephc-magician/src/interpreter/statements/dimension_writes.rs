@@ -72,6 +72,14 @@ pub(super) fn propagate(
             Parent::Discard => None,
             Parent::Variable(name) => {
                 validate_generic_local_contracts(scope, &name, value, context, values)?;
+                // A local bound to a static property, an object property or an element has no
+                // cell shared with it: its recorded target takes the updated array, or
+                // `$s['k'] .= 'b'` changed the local only (the plain `$s['k'] = v` already did this).
+                if let Some(target) = scope.reference_target(&name).cloned() {
+                    if !matches!(target, EvalReferenceTarget::Variable { .. } | EvalReferenceTarget::Cell { .. }) {
+                        write_back_method_ref_target(&target, value, context, values)?;
+                    }
+                }
                 write_back_owned_variable_ref_target(scope, &name, value, context, values)?;
                 None
             }

@@ -132,6 +132,7 @@ mod new_class_expressions;
 mod object_cast;
 mod parent_override_compatibility;
 mod reference_bind_expression;
+mod static_reference_compound_writes;
 mod refusal_diagnostics;
 mod reflection_property_store;
 mod static_locals;

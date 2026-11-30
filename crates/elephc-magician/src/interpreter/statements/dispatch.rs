@@ -563,6 +563,11 @@ pub(in crate::interpreter) fn execute_stmt(
                 }
             };
             eval_release_value(context, values, current)?;
+            // A local bound by reference to a static property or an element has no shared cell:
+            // its recorded target takes the stepped value, as every other write through it does.
+            if let Some(target) = scope.reference_target(name).cloned() {
+                write_back_method_ref_target(&target, value, context, values)?;
+            }
             for replaced in set_owned_scope_cell(
                 context,
                 scope,
