@@ -37,7 +37,7 @@ pub(super) fn emit_mixed_instanceof_value_normalization(ctx: &mut FunctionContex
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #6");                              // runtime tag 6 means the tested mixed payload is an object
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // runtime tag 6 means the tested mixed payload is an object
             ctx.emitter.instruction(&format!("b.eq {}", object_label));         // object payloads can be matched after dynamic target resolution
             ctx.emitter.instruction("mov x0, #0");                              // scalar mixed payloads become null so the matcher returns false
             ctx.emitter.instruction(&format!("b {}", done));                    // skip object-payload promotion for scalar payloads
@@ -45,7 +45,7 @@ pub(super) fn emit_mixed_instanceof_value_normalization(ctx: &mut FunctionContex
             ctx.emitter.instruction("mov x0, x1");                              // promote the unboxed object pointer into the normal result register
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 6");                              // runtime tag 6 means the tested mixed payload is an object
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                              // runtime tag 6 means the tested mixed payload is an object
             ctx.emitter.instruction(&format!("je {}", object_label));           // object payloads can be matched after dynamic target resolution
             ctx.emitter.instruction("xor eax, eax");                            // scalar mixed payloads become null so the matcher returns false
             ctx.emitter.instruction(&format!("jmp {}", done));                  // skip object-payload promotion for scalar payloads
@@ -130,9 +130,9 @@ pub(super) fn emit_mixed_target_metadata(ctx: &mut FunctionContext<'_>, false_la
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #1");                              // runtime tag 1 means the dynamic target is a string
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                              // runtime tag 1 means the dynamic target is a string
             ctx.emitter.instruction(&format!("b.eq {}", string_label));         // resolve boxed string targets through class-string lookup
-            ctx.emitter.instruction("cmp x0, #6");                              // runtime tag 6 means the dynamic target is an object
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // runtime tag 6 means the dynamic target is an object
             ctx.emitter.instruction(&format!("b.eq {}", object_label));         // resolve boxed object targets through their runtime class id
             emit_invalid_dynamic_target_error(ctx);
             ctx.emitter.label(&string_label);
@@ -143,9 +143,9 @@ pub(super) fn emit_mixed_target_metadata(ctx: &mut FunctionContext<'_>, false_la
             emit_object_target_metadata(ctx);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 1");                              // runtime tag 1 means the dynamic target is a string
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING);                              // runtime tag 1 means the dynamic target is a string
             ctx.emitter.instruction(&format!("je {}", string_label));           // resolve boxed string targets through class-string lookup
-            ctx.emitter.instruction("cmp rax, 6");                              // runtime tag 6 means the dynamic target is an object
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                              // runtime tag 6 means the dynamic target is an object
             ctx.emitter.instruction(&format!("je {}", object_label));           // resolve boxed object targets through their runtime class id
             emit_invalid_dynamic_target_error(ctx);
             ctx.emitter.label(&string_label);

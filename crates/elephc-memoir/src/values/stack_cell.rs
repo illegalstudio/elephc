@@ -7,12 +7,12 @@
 //! Key details:
 //! - The compiler selects the tag, value, and frame placement.
 
-use crate::{abi, FrameOffset, TargetAbi};
+use crate::{abi, FrameOffset, TargetAbi, ValueTag};
 
 /// Where a frame cell's runtime tag comes from.
 pub enum CellTag<'a> {
     /// A tag selected at compile time.
-    Immediate(i64),
+    Immediate(ValueTag),
     /// A tag already in a native register.
     Register(&'a str),
 }
@@ -24,7 +24,7 @@ pub fn emit_scalar_cell(emitter: &mut impl TargetAbi, cell: FrameOffset, payload
     abi::store_at_offset(emitter, payload, offset - 8);
     match tag {
         CellTag::Immediate(tag) => {
-            abi::emit_load_int_immediate(emitter, payload, tag);
+            crate::emit_load_value_tag(emitter, payload, tag);
             abi::store_at_offset(emitter, payload, offset);
         }
         CellTag::Register(tag) => abi::store_at_offset(emitter, tag, offset),
@@ -37,9 +37,14 @@ pub fn emit_scalar_cell(emitter: &mut impl TargetAbi, cell: FrameOffset, payload
 pub const BORROWED_MIXED_ARG_CELL_BYTES: usize = (crate::layout::MIXED_CELL_SIZE + 15) & !15;
 
 /// Writes a borrowed scalar cell once the address and original payload are materialized.
-pub fn emit_borrowed_argument(emitter: &mut impl TargetAbi, cell: &str, payload: &str, tag: i64) {
+pub fn emit_borrowed_argument(
+    emitter: &mut impl TargetAbi,
+    cell: &str,
+    payload: &str,
+    tag: ValueTag,
+) {
     let result = emitter.int_result_reg();
-    emitter.emit_load_int_immediate(result, tag);
+    crate::emit_load_value_tag(emitter, result, tag);
     emitter.emit_store_to_address(result, cell, 0);
     emitter.emit_store_to_address(payload, cell, 8);
     emitter.emit_store_zero_to_address(cell, 16);

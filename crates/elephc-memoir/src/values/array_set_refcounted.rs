@@ -51,24 +51,24 @@ pub fn emit_array_set_refcounted(emitter: &mut impl Emitter) {
     );
     emitter.instruction("ldr x11, [x10, #-8]");                                 // load the incoming payload heap kind word
     emitter.instruction("and x11, x11, #0xff");                                 // isolate the low-byte heap kind tag
-    emitter.instruction("cmp x11, #2");                                         // is the incoming payload an indexed array?
+    crate::heap_kind::emit_compare_kind(emitter, "x11", crate::layout::ARRAY_KIND); // is the incoming payload an indexed array?
     emitter.instruction("b.eq __rt_array_set_refcounted_kind_array");           // encode value_type 4 for nested indexed arrays
-    emitter.instruction("cmp x11, #3");                                         // is the incoming payload an associative array?
+    crate::heap_kind::emit_compare_kind(emitter, "x11", crate::layout::HASH_KIND); // is the incoming payload an associative array?
     emitter.instruction("b.eq __rt_array_set_refcounted_kind_hash");            // encode value_type 5 for nested hashes
-    emitter.instruction("cmp x11, #4");                                         // is the incoming payload an object instance?
+    crate::heap_kind::emit_compare_kind(emitter, "x11", crate::layout::OBJECT_KIND); // is the incoming payload an object instance?
     emitter.instruction("b.eq __rt_array_set_refcounted_kind_object");          // encode value_type 6 for nested objects
-    emitter.instruction("cmp x11, #5");                                         // is the incoming payload a boxed Mixed cell?
+    crate::heap_kind::emit_compare_kind(emitter, "x11", crate::layout::MIXED_KIND); // is the incoming payload a boxed Mixed cell?
     emitter.instruction("b.ne __rt_array_set_refcounted_retain");               // unexpected heap kinds keep existing array metadata unchanged
-    emitter.instruction("mov x10, #7");                                         // encode value_type 7 for boxed Mixed payloads
+    crate::emit_load_array_value_type(emitter, "x10", crate::ValueTag::MIXED); // encode boxed Mixed payload slots
     emitter.instruction("b __rt_array_set_refcounted_kind_store");              // store the derived value_type tag in the array metadata
     emitter.label("__rt_array_set_refcounted_kind_object");
-    emitter.instruction("mov x10, #6");                                         // encode value_type 6 for object payloads
+    crate::emit_load_array_value_type(emitter, "x10", crate::ValueTag::OBJECT); // encode object payload slots
     emitter.instruction("b __rt_array_set_refcounted_kind_store");              // store the derived value_type tag in the array metadata
     emitter.label("__rt_array_set_refcounted_kind_array");
-    emitter.instruction("mov x10, #4");                                         // encode value_type 4 for indexed-array payloads
+    crate::emit_load_array_value_type(emitter, "x10", crate::ValueTag::INDEXED_ARRAY); // encode indexed-array payload slots
     emitter.instruction("b __rt_array_set_refcounted_kind_store");              // store the derived value_type tag in the array metadata
     emitter.label("__rt_array_set_refcounted_kind_hash");
-    emitter.instruction("mov x10, #5");                                         // encode value_type 5 for associative-array payloads
+    crate::emit_load_array_value_type(emitter, "x10", crate::ValueTag::ASSOC_ARRAY); // encode associative-array payload slots
     emitter.label("__rt_array_set_refcounted_kind_store");
     emitter.instruction("mov x14, #0x80ff");                                    // preserve the indexed-array kind and persistent copy-on-write bits
     emitter.instruction("and x9, x9, x14");                                     // clear stale runtime value_type metadata before stamping the new payload kind
@@ -163,24 +163,24 @@ fn emit_array_set_refcounted_linux_x86_64(emitter: &mut impl Emitter) {
     );
     emitter.instruction("mov r9, QWORD PTR [r8 - 8]");                          // load the incoming payload heap kind word
     emitter.instruction("and r9, 0xff");                                        // isolate the low-byte heap kind tag
-    emitter.instruction("cmp r9, 2");                                           // is the incoming payload an indexed array?
+    crate::heap_kind::emit_compare_kind(emitter, "r9", crate::layout::ARRAY_KIND); // is the incoming payload an indexed array?
     emitter.instruction("je __rt_array_set_refcounted_kind_array");             // encode value_type 4 for nested indexed arrays
-    emitter.instruction("cmp r9, 3");                                           // is the incoming payload an associative array?
+    crate::heap_kind::emit_compare_kind(emitter, "r9", crate::layout::HASH_KIND); // is the incoming payload an associative array?
     emitter.instruction("je __rt_array_set_refcounted_kind_hash");              // encode value_type 5 for nested hashes
-    emitter.instruction("cmp r9, 4");                                           // is the incoming payload an object instance?
+    crate::heap_kind::emit_compare_kind(emitter, "r9", crate::layout::OBJECT_KIND); // is the incoming payload an object instance?
     emitter.instruction("je __rt_array_set_refcounted_kind_object");            // encode value_type 6 for nested objects
-    emitter.instruction("cmp r9, 5");                                           // is the incoming payload a boxed Mixed cell?
+    crate::heap_kind::emit_compare_kind(emitter, "r9", crate::layout::MIXED_KIND); // is the incoming payload a boxed Mixed cell?
     emitter.instruction("jne __rt_array_set_refcounted_retain");                // unexpected heap kinds keep existing array metadata unchanged
-    emitter.instruction("mov r9, 7");                                           // encode value_type 7 for boxed Mixed payloads
+    crate::emit_load_array_value_type(emitter, "r9", crate::ValueTag::MIXED); // encode boxed Mixed payload slots
     emitter.instruction("jmp __rt_array_set_refcounted_kind_store");            // store the derived value_type tag in the array metadata
     emitter.label("__rt_array_set_refcounted_kind_object");
-    emitter.instruction("mov r9, 6");                                           // encode value_type 6 for object payloads
+    crate::emit_load_array_value_type(emitter, "r9", crate::ValueTag::OBJECT); // encode object payload slots
     emitter.instruction("jmp __rt_array_set_refcounted_kind_store");            // store the derived value_type tag in the array metadata
     emitter.label("__rt_array_set_refcounted_kind_array");
-    emitter.instruction("mov r9, 4");                                           // encode value_type 4 for indexed-array payloads
+    crate::emit_load_array_value_type(emitter, "r9", crate::ValueTag::INDEXED_ARRAY); // encode indexed-array payload slots
     emitter.instruction("jmp __rt_array_set_refcounted_kind_store");            // store the derived value_type tag in the array metadata
     emitter.label("__rt_array_set_refcounted_kind_hash");
-    emitter.instruction("mov r9, 5");                                           // encode value_type 5 for associative-array payloads
+    crate::emit_load_array_value_type(emitter, "r9", crate::ValueTag::ASSOC_ARRAY); // encode associative-array payload slots
     emitter.label("__rt_array_set_refcounted_kind_store");
     emitter.instruction("mov r8, 0xffffffff000080ff");                          // preserve heap marker, indexed-array kind, and persistent COW metadata
     emitter.instruction("and r11, r8");                                         // clear stale runtime value_type metadata before stamping the new payload kind

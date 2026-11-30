@@ -162,19 +162,19 @@ pub(super) fn lower_array_fill_assoc_call(
     value: ValueId,
     value_ty: &PhpType,
 ) -> Result<()> {
-    let value_tag = runtime_value_tag("array_fill", value_ty)? as i64;
+    let value_tag = runtime_value_tag("array_fill", value_ty)?;
     let staged_start = stage_boxed_fill_integer(ctx, start)?;
     let staged_count = stage_boxed_fill_integer(ctx, count)?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             materialize_array_fill_assoc_value_words(ctx, value, value_ty, "x2", "x3")?;
-            abi::emit_load_int_immediate(ctx.emitter, "x4", value_tag);
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x4", value_tag);
             settle_fill_integer(ctx, count, staged_count, "x1")?;
             settle_fill_integer(ctx, start, staged_start, "x0")?;
         }
         Arch::X86_64 => {
             materialize_array_fill_assoc_value_words(ctx, value, value_ty, "rdx", "rcx")?;
-            abi::emit_load_int_immediate(ctx.emitter, "r8", value_tag);
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "r8", value_tag);
             settle_fill_integer(ctx, count, staged_count, "rsi")?;
             settle_fill_integer(ctx, start, staged_start, "rdi")?;
         }
@@ -232,17 +232,17 @@ pub(super) fn lower_array_fill_keys_call(
     value: ValueId,
     value_ty: &PhpType,
 ) -> Result<()> {
-    let value_tag = runtime_value_tag("array_fill_keys", value_ty)? as i64;
+    let value_tag = runtime_value_tag("array_fill_keys", value_ty)?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.load_value_to_reg(keys, "x0")?;
             ctx.load_value_to_reg(value, "x1")?;
-            abi::emit_load_int_immediate(ctx.emitter, "x2", value_tag);
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x2", value_tag);
         }
         Arch::X86_64 => {
             ctx.load_value_to_reg(keys, "rdi")?;
             ctx.load_value_to_reg(value, "rsi")?;
-            abi::emit_load_int_immediate(ctx.emitter, "rdx", value_tag);
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rdx", value_tag);
         }
     }
     abi::emit_call_label(ctx.emitter, array_fill_keys_runtime_helper(value_ty));
@@ -256,17 +256,17 @@ pub(super) fn lower_array_combine_call(
     values: ValueId,
     value_elem_ty: &PhpType,
 ) -> Result<()> {
-    let value_tag = runtime_value_tag("array_combine", value_elem_ty)? as i64;
+    let value_tag = runtime_value_tag("array_combine", value_elem_ty)?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.load_value_to_reg(keys, "x0")?;
             ctx.load_value_to_reg(values, "x1")?;
-            abi::emit_load_int_immediate(ctx.emitter, "x2", value_tag);
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x2", value_tag);
         }
         Arch::X86_64 => {
             ctx.load_value_to_reg(keys, "rdi")?;
             ctx.load_value_to_reg(values, "rsi")?;
-            abi::emit_load_int_immediate(ctx.emitter, "rdx", value_tag);
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rdx", value_tag);
         }
     }
     abi::emit_call_label(ctx.emitter, array_combine_runtime_helper(value_elem_ty));

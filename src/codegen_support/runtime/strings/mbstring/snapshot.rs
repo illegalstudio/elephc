@@ -11,7 +11,7 @@
 //! - Every supported target uses the same reader contract and returns explicit failure for bad shapes.
 
 use super::*;
-use crate::codegen_support::sentinels::{emit_branch_if_null_container, TAGGED_SCALAR_ARRAY_VALUE_TYPE};
+use crate::codegen_support::sentinels::emit_branch_if_null_container;
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests;
@@ -34,9 +34,9 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp]");                                        // retain the borrowed payload across helper calls
     emitter.instruction("ldr x10, [x1]");                                       // read the concrete array representation tag
     emit_branch_if_null_container(emitter, "x0", "x9", "__rt_mbstring_array_next_error");
-    emitter.instruction("cmp x10, #4");                                         // recognize an indexed array descriptor
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                         // recognize an indexed array descriptor
     emitter.instruction("b.eq __rt_mbstring_array_next_indexed");               // read one typed indexed slot
-    emitter.instruction("cmp x10, #5");                                         // recognize an associative array descriptor
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::ASSOC_ARRAY);                                         // recognize an associative array descriptor
     emitter.instruction("b.ne __rt_mbstring_array_next_error");                 // reject non-array roots without reading their payload
     emitter.instruction("ldr x1, [x2]");                                        // resume the insertion-order hash cursor
     emitter.instruction("bl __rt_hash_iter_next");                              // borrow the next key and per-entry typed value
@@ -65,12 +65,15 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmp x9, x10");                                         // check the live bounds before loading a slot
     emitter.instruction("b.hs __rt_mbstring_array_next_end");                   // finish without reading beyond the indexed payload
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x12", "x0");
-    emitter.instruction("lsr x12, x12, #8");                                    // move the element type into the low bits
-    emitter.instruction("and x12, x12, #0x7f");                                 // remove the persistent COW flag
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x12", "x12");
     emitter.instruction("mov x13, #8");                                         // ordinary scalar and pointer slots occupy one word
-    emitter.instruction("cmp x12, #1");                                         // strings occupy a pointer and length pair
+    elephc_memoir::emit_compare_value_tag(emitter, "x12", elephc_memoir::ValueTag::STRING); // strings occupy a pointer and length pair
     emitter.instruction("b.eq __rt_mbstring_array_next_wide");                  // select a two-word string slot
-    emitter.instruction(&format!("cmp x12, #{}", TAGGED_SCALAR_ARRAY_VALUE_TYPE)); // nullable scalar slots contain a payload and runtime tag
+    elephc_memoir::emit_compare_array_value_type(
+        emitter,
+        "x12",
+        elephc_memoir::ArrayValueType::TAGGED_SCALAR,
+    );                                                                           // nullable scalar slots contain a payload and runtime tag
     emitter.instruction("b.ne __rt_mbstring_array_next_stride");                // retain one-word storage for other types
     emitter.label("__rt_mbstring_array_next_wide");
     emitter.instruction("mov x13, #16");                                        // select the two-word physical slot size
@@ -88,9 +91,13 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x12");                                         // load the declared slot value type
     emitter.instruction("ldr x1, [x11]");                                       // borrow the low payload word
     emitter.instruction("mov x2, xzr");                                         // clear high data for ordinary one-word slots
-    emitter.instruction("cmp x0, #1");                                          // check for a string pointer and length pair
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // check for a string pointer and length pair
     emitter.instruction("b.eq __rt_mbstring_array_next_string_slot");           // load the complete binary string descriptor
-    emitter.instruction(&format!("cmp x0, #{}", TAGGED_SCALAR_ARRAY_VALUE_TYPE)); // check for a nullable scalar tag/payload pair
+    elephc_memoir::emit_compare_array_value_type(
+        emitter,
+        "x0",
+        elephc_memoir::ArrayValueType::TAGGED_SCALAR,
+    );                                                                           // check for a nullable scalar tag/payload pair
     emitter.instruction("b.ne __rt_mbstring_array_next_value");                 // normalize the ordinary slot representation
     emitter.instruction("ldr x0, [x11, #8]");                                   // use the per-slot scalar or null tag
     emitter.instruction("b __rt_mbstring_array_next_value");                    // preserve scalar payload bits without evaluating them
@@ -99,27 +106,27 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_mbstring_array_next_value");
     emitter.instruction("ldr x9, [sp, #56]");                                   // retain original Mixed cells when an owned copy needs resource or reference identity
     emitter.instruction("cbnz x9, __rt_mbstring_array_next_store");             // defer boxed-value copying to the resource-aware clone helper
-    emitter.instruction("cmp x0, #7");                                          // Mixed slots point to a boxed runtime cell
+    elephc_memoir::emit_compare_array_value_type(emitter, "x0", elephc_memoir::ValueTag::MIXED); // Mixed slots point to a boxed runtime cell
     emitter.instruction("b.ne __rt_mbstring_array_next_concrete");              // already-concrete slots need no unboxing
     emitter.instruction("mov x0, x1");                                          // pass the borrowed Mixed cell to the shared unboxer
     emitter.instruction("bl __rt_mixed_unbox");                                 // peel nested wrappers and normalize container nulls
     emitter.label("__rt_mbstring_array_next_concrete");
-    emitter.instruction("cmp x0, #4");                                          // only container tags can hold the null sentinel
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY); // only container tags can hold the null sentinel
     emitter.instruction("b.lo __rt_mbstring_array_next_store");                 // preserve integers, strings, floats, and booleans
-    emitter.instruction("cmp x0, #6");                                          // arrays and objects occupy the nullable container tag range
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // arrays and objects occupy the nullable container tag range
     emitter.instruction("b.hi __rt_mbstring_array_next_other");                 // classify null and unsupported non-container tags
     emit_branch_if_null_container(emitter, "x1", "x9", "__rt_mbstring_array_next_null");
-    emitter.instruction("cmp x0, #6");                                          // objects are unsupported by recursive mbstring operations
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // objects are unsupported by recursive mbstring operations
     emitter.instruction("b.lo __rt_mbstring_array_next_store");                 // preserve indexed and associative array identity
     emitter.label("__rt_mbstring_array_next_other");
-    emitter.instruction("cmp x0, #8");                                          // retain canonical PHP null values
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // retain canonical PHP null values
     emitter.instruction("b.eq __rt_mbstring_array_next_null");                  // clear unused null payload words
-    emitter.instruction("mov x0, #6");                                          // represent objects, resources, and other unsupported host values
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // represent objects, resources, and other unsupported host values
     emitter.instruction("mov x1, xzr");                                         // do not export unsupported host payload ownership
     emitter.instruction("mov x2, xzr");                                         // clear unused unsupported high data
     emitter.instruction("b __rt_mbstring_array_next_store");                    // publish the explicit unsupported shape
     emitter.label("__rt_mbstring_array_next_null");
-    emitter.instruction("mov x0, #8");                                          // select the canonical null descriptor
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // select the canonical null descriptor
     emitter.instruction("mov x1, xzr");                                         // clear the null low word
     emitter.instruction("mov x2, xzr");                                         // clear the null high word
     emitter.label("__rt_mbstring_array_next_store");
@@ -153,9 +160,9 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rsi + 8]");                        // load the opaque native array payload
     emitter.instruction("mov QWORD PTR [rsp], rdi");                            // retain the borrowed payload across helper calls
     emit_branch_if_null_container(emitter, "rdi", "r11", "__rt_mbstring_array_next_error");
-    emitter.instruction("cmp rax, 4");                                          // recognize an indexed array descriptor
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // recognize an indexed array descriptor
     emitter.instruction("je __rt_mbstring_array_next_indexed");                 // read one typed indexed slot
-    emitter.instruction("cmp rax, 5");                                          // recognize an associative array descriptor
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // recognize an associative array descriptor
     emitter.instruction("jne __rt_mbstring_array_next_error");                  // reject non-array roots without reading their payload
     emitter.instruction("mov rsi, QWORD PTR [rdx]");                            // resume the insertion-order hash cursor
     emitter.instruction("call __rt_hash_iter_next");                            // borrow the next key and per-entry typed value
@@ -189,9 +196,13 @@ fn x86_64(emitter: &mut Emitter) {
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "rax", "rdi");
     elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "rax", "rax");
     emitter.instruction("mov r8, 8");                                           // ordinary scalar and pointer slots occupy one word
-    emitter.instruction("cmp rax, 1");                                          // strings occupy a pointer and length pair
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // strings occupy a pointer and length pair
     emitter.instruction("je __rt_mbstring_array_next_wide");                    // select a two-word string slot
-    emitter.instruction(&format!("cmp rax, {}", TAGGED_SCALAR_ARRAY_VALUE_TYPE)); // nullable scalar slots contain a payload and runtime tag
+    elephc_memoir::emit_compare_array_value_type(
+        emitter,
+        "rax",
+        elephc_memoir::ArrayValueType::TAGGED_SCALAR,
+    );                                                                           // nullable scalar slots contain a payload and runtime tag
     emitter.instruction("jne __rt_mbstring_array_next_stride");                 // retain one-word storage for other types
     emitter.label("__rt_mbstring_array_next_wide");
     emitter.instruction("mov r8, 16");                                          // select the two-word physical slot size
@@ -200,7 +211,7 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r8, rcx");                                         // require type metadata and slot width to agree
     emitter.instruction("jne __rt_mbstring_array_next_error");                  // reject malformed storage before reading an element
     emitter.instruction("mov rcx, QWORD PTR [rsp + 16]");                       // recover the key output descriptor
-    emitter.instruction("mov QWORD PTR [rcx], 0");                              // publish the integer key tag
+    elephc_memoir::emit_store_value_tag(emitter, "rcx", 0, elephc_memoir::ValueTag::INT); // publish the integer key tag
     emitter.instruction("mov QWORD PTR [rcx + 8], r11");                        // publish the logical index without allocating a key cell
     emitter.instruction("mov QWORD PTR [rcx + 16], 0");                         // clear the unused key high word
     emitter.instruction("imul r8, r11");                                        // scale the index by the validated physical slot width
@@ -214,9 +225,13 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [r10], r11");                            // publish the next indexed cursor
     emitter.instruction("mov rdi, QWORD PTR [r8]");                             // borrow the low payload word
     emitter.instruction("xor edx, edx");                                        // clear high data for ordinary one-word slots
-    emitter.instruction("cmp rax, 1");                                          // check for a string pointer and length pair
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // check for a string pointer and length pair
     emitter.instruction("je __rt_mbstring_array_next_string_slot");             // load the complete binary string descriptor
-    emitter.instruction(&format!("cmp rax, {}", TAGGED_SCALAR_ARRAY_VALUE_TYPE)); // check for a nullable scalar tag/payload pair
+    elephc_memoir::emit_compare_array_value_type(
+        emitter,
+        "rax",
+        elephc_memoir::ArrayValueType::TAGGED_SCALAR,
+    );                                                                           // check for a nullable scalar tag/payload pair
     emitter.instruction("jne __rt_mbstring_array_next_value");                  // normalize the ordinary slot representation
     emitter.instruction("mov rax, QWORD PTR [r8 + 8]");                         // use the per-slot scalar or null tag
     emitter.instruction("jmp __rt_mbstring_array_next_value");                  // preserve scalar payload bits without evaluating them
@@ -225,27 +240,27 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mbstring_array_next_value");
     emitter.instruction("cmp QWORD PTR [rsp + 56], 0");                         // preserve the original boxed cell for owned entry copies
     emitter.instruction("jne __rt_mbstring_array_next_store");                  // resource and reference identities require the shared value-copy helper
-    emitter.instruction("cmp rax, 7");                                          // Mixed slots point to a boxed runtime cell
+    elephc_memoir::emit_compare_array_value_type(emitter, "rax", elephc_memoir::ValueTag::MIXED); // Mixed slots point to a boxed runtime cell
     emitter.instruction("jne __rt_mbstring_array_next_concrete");               // already-concrete slots need no unboxing
     emitter.instruction("mov rax, rdi");                                        // pass the borrowed Mixed cell to the shared unboxer
     emitter.instruction("call __rt_mixed_unbox");                               // peel nested wrappers and normalize container nulls
     emitter.label("__rt_mbstring_array_next_concrete");
-    emitter.instruction("cmp rax, 4");                                          // only container tags can hold the null sentinel
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY); // only container tags can hold the null sentinel
     emitter.instruction("jb __rt_mbstring_array_next_store");                   // preserve integers, strings, floats, and booleans
-    emitter.instruction("cmp rax, 6");                                          // arrays and objects occupy the nullable container tag range
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // arrays and objects occupy the nullable container tag range
     emitter.instruction("ja __rt_mbstring_array_next_other");                   // classify null and unsupported non-container tags
     emit_branch_if_null_container(emitter, "rdi", "r11", "__rt_mbstring_array_next_null");
-    emitter.instruction("cmp rax, 6");                                          // objects are unsupported by recursive mbstring operations
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // objects are unsupported by recursive mbstring operations
     emitter.instruction("jb __rt_mbstring_array_next_store");                   // preserve indexed and associative array identity
     emitter.label("__rt_mbstring_array_next_other");
-    emitter.instruction("cmp rax, 8");                                          // retain canonical PHP null values
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // retain canonical PHP null values
     emitter.instruction("je __rt_mbstring_array_next_null");                    // clear unused null payload words
-    emitter.instruction("mov eax, 6");                                          // represent objects, resources, and other unsupported host values
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::OBJECT); // represent objects, resources, and other unsupported host values
     emitter.instruction("xor edi, edi");                                        // do not export unsupported host payload ownership
     emitter.instruction("xor edx, edx");                                        // clear unused unsupported high data
     emitter.instruction("jmp __rt_mbstring_array_next_store");                  // publish the explicit unsupported shape
     emitter.label("__rt_mbstring_array_next_null");
-    emitter.instruction("mov eax, 8");                                          // select the canonical null descriptor
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // select the canonical null descriptor
     emitter.instruction("xor edi, edi");                                        // clear the null low word
     emitter.instruction("xor edx, edx");                                        // clear the null high word
     emitter.label("__rt_mbstring_array_next_store");

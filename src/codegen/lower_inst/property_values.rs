@@ -52,7 +52,7 @@ pub(super) fn emit_mixed_object_for_property_store(ctx: &mut FunctionContext<'_>
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #6");                              // require the runtime object payload tag
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // require the runtime object payload tag
             ctx.emitter.instruction(&format!("b.eq {}", object_label));         // store object payloads through the concrete slot path
             ctx.emitter.instruction("mov x0, #0");                              // normalize non-object payloads to the null sentinel
             ctx.emitter.instruction(&format!("b {}", done));                    // skip object-pointer promotion for non-object payloads
@@ -60,7 +60,7 @@ pub(super) fn emit_mixed_object_for_property_store(ctx: &mut FunctionContext<'_>
             ctx.emitter.instruction("mov x0, x1");                              // promote the unboxed object pointer into the result register
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 6");                              // require the runtime object payload tag
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                              // require the runtime object payload tag
             ctx.emitter.instruction(&format!("je {}", object_label));           // store object payloads through the concrete slot path
             ctx.emitter.instruction("xor eax, eax");                            // normalize non-object payloads to the null sentinel
             ctx.emitter.instruction(&format!("jmp {}", done));                  // skip object-pointer promotion for non-object payloads

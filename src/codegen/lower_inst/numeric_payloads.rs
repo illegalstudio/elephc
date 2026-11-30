@@ -17,8 +17,12 @@ use crate::types::PhpType;
 pub(super) fn payload(ctx: &mut FunctionContext<'_>, value: ValueId, payload: &str, tag: &str) -> Result<PhpType> {
     let ty = ctx.value_php_type(value)?.codegen_repr();
     match ty {
-        PhpType::Int => abi::emit_load_int_immediate(ctx.emitter, tag, 0),
-        PhpType::Float => abi::emit_load_int_immediate(ctx.emitter, tag, 2),
+        PhpType::Int => {
+            elephc_memoir::emit_load_value_tag(ctx.emitter, tag, elephc_memoir::ValueTag::INT)
+        }
+        PhpType::Float => {
+            elephc_memoir::emit_load_value_tag(ctx.emitter, tag, elephc_memoir::ValueTag::FLOAT)
+        }
         PhpType::Mixed => {
             abi::emit_load_from_address(ctx.emitter, tag, payload, 0);
             abi::emit_load_from_address(ctx.emitter, payload, payload, 8);

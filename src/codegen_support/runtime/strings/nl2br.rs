@@ -123,7 +123,7 @@ fn emit_nl2br_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov dl, BYTE PTR [rsi]");                              // load one source byte before deciding whether nl2br() must inject a break tag
     emitter.instruction("add rsi, 1");                                          // advance the borrowed source string cursor after consuming one byte
     emitter.instruction("sub rcx, 1");                                          // decrement the remaining source length after consuming one byte
-    emitter.instruction("cmp dl, 10");                                          // is the current byte a newline that should gain a preceding HTML break tag?
+    elephc_memoir::emit_compare_value_tag(emitter, "dl", elephc_memoir::ValueTag::CALLABLE);                                          // is the current byte a newline that should gain a preceding HTML break tag?
     emitter.instruction("jne __rt_nl2br_store_linux_x86_64");                   // copy non-newline bytes straight through without injecting extra HTML markup
     emitter.instruction("mov BYTE PTR [r11], 60");                              // write '<' as the first byte of the injected `<br />` break tag
     emitter.instruction("add r11, 1");                                          // advance the concat-buffer destination cursor after emitting the '<' of the break tag

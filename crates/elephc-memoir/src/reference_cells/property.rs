@@ -8,8 +8,8 @@
 //! - The ordinary two-word payload precedes the guard's metadata.
 //! - The host supplies the acceptance code and the static diagnostic suffix.
 
-use crate::{abi, Arch, Emitter, TargetAbi};
-use crate::layout::{x86_64_heap_kind_word, REFERENCE_CELL_HEAP_KIND, REFERENCE_CELL_SIZE};
+use crate::layout::{x86_64_heap_kind_word, REFERENCE_CELL_SIZE};
+use crate::{Arch, Emitter, TargetAbi, abi};
 
 /// Header flag distinguishing a typed-property reference cell from an ordinary owned cell.
 ///
@@ -53,7 +53,7 @@ pub fn emit_new(emitter: &mut impl Emitter) {
             emitter.instruction("lsl x9, x9, #8");                              // position the tag above the cell kind
             abi::emit_load_int_immediate(emitter, "x10", CELL_FLAG); // materialize the typed-property marker
             emitter.instruction("orr x9, x9, x10");                             // identify a typed-property reference cell
-            emitter.instruction(&format!("mov x10, #{}", REFERENCE_CELL_HEAP_KIND)); // load the managed reference-cell heap kind
+            crate::heap_kind::emit_load_kind(emitter, "x10", crate::layout::REFERENCE_CELL_KIND);
             emitter.instruction("orr x9, x9, x10");                             // preserve ordinary cell ownership dispatch
             emitter.instruction("str x9, [x0, #-8]");                           // publish the cell header
             emitter.instruction("ldr x10, [sp, #0]");                           // reload the static suffix pointer
@@ -86,7 +86,7 @@ pub fn emit_new(emitter: &mut impl Emitter) {
             emitter.instruction("shl r10, 8");                                  // position the tag above the cell kind
             abi::emit_load_int_immediate(emitter, "r11", CELL_FLAG); // materialize the typed-property marker
             emitter.instruction("or r10, r11");                                 // identify a typed-property reference cell
-            emitter.instruction(&format!("mov r11, 0x{:x}", x86_64_heap_kind_word(REFERENCE_CELL_HEAP_KIND))); // load the managed reference-cell heap kind
+            emitter.instruction(&format!("mov r11, 0x{:x}", x86_64_heap_kind_word(crate::layout::REFERENCE_CELL_KIND.raw()))); // load the managed reference-cell heap kind
             emitter.instruction("or r10, r11");                                 // preserve ordinary cell ownership dispatch
             emitter.instruction("mov QWORD PTR [rax - 8], r10");                // publish the cell header
             emitter.instruction("mov r10, QWORD PTR [rbp - 16]");               // reload the static suffix pointer
@@ -128,10 +128,10 @@ pub fn emit_store_owned_string_property<E: TargetAbi>(
     // -- wrap the string in the object-owned reference cell its slot expects --
     abi::emit_push_reg(emitter, ptr_reg);
     abi::emit_push_reg(emitter, len_reg);
-    abi::emit_load_int_immediate(
+    crate::emit_load_value_tag(
         emitter,
         abi::int_arg_reg_name(emitter, 0),
-        crate::layout::STRING_REFERENCE_PAYLOAD_TAG,
+        crate::ValueTag::STRING,
     );
     abi::emit_call_label(emitter, "__rt_reference_cell_new");
     let cell_reg = abi::int_result_reg(emitter);
@@ -182,7 +182,7 @@ pub fn emit_check_managed_guard(emitter: &mut impl Emitter, done: &str) {
             emitter.emit_call_label("__rt_gc_candidate_live");                   // validate allocator-owned cell identity
             emitter.instruction(&format!("cbz x0, {done}"));                    // stack-backed references need no property guard
             emitter.instruction("ldrb w10, [x0, #-8]");                         // inspect the live allocation kind
-            emitter.instruction(&format!("cmp w10, #{REFERENCE_CELL_HEAP_KIND}")); // is this an owned reference cell?
+            crate::heap_kind::emit_compare_kind(emitter, "w10", crate::layout::REFERENCE_CELL_KIND); // is this an owned reference cell?
             emitter.instruction(&format!("b.ne {done}"));                       // ordinary heap allocations have no typed-property metadata
             emitter.instruction("ldr x10, [x0, #-8]");                          // reload the full cell header
             emitter.emit_load_int_immediate("x11", CELL_FLAG); // materialize the property marker
@@ -193,7 +193,7 @@ pub fn emit_check_managed_guard(emitter: &mut impl Emitter, done: &str) {
             emitter.emit_call_label("__rt_gc_candidate_live");                   // require exact allocator-owned identity
             emitter.instruction("test rax, rax");                               // did the address name a live allocation?
             emitter.instruction(&format!("je {done}"));                         // stack-backed references need no property guard
-            emitter.instruction(&format!("cmp BYTE PTR [rax - 8], {REFERENCE_CELL_HEAP_KIND}")); // is this an owned reference cell?
+            crate::heap_kind::emit_compare_kind_x86_64(emitter, "rax", crate::layout::REFERENCE_CELL_KIND); // is this an owned reference cell?
             emitter.instruction(&format!("jne {done}"));                        // ordinary allocations have no typed-property metadata
             emitter.emit_load_int_immediate("r10", CELL_FLAG); // materialize the property marker
             emitter.instruction("test QWORD PTR [rax - 8], r10");               // does this cell carry a typed-property guard?

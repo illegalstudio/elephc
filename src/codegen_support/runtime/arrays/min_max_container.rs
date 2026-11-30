@@ -229,7 +229,7 @@ pub fn emit_min_max_str(emitter: &mut Emitter) {
     packed_slots::emit_packed_payload_aarch64(emitter, "x10", "x0");
     emitter.instruction("ldr x11, [x10]");                                      // load the first element's borrowed string pointer
     emitter.instruction("ldr x12, [x10, #8]");                                  // load the first element's string length
-    emitter.instruction("mov x9, #1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("str x9, [sp, #32]");                                   // seed the running runtime tag
     emitter.instruction("str x11, [sp, #40]");                                  // seed the running string pointer
     emitter.instruction("str x12, [sp, #48]");                                  // seed the running string length
@@ -307,7 +307,10 @@ fn emit_min_max_str_x86_64(emitter: &mut Emitter) {
 
     // -- seed the reduction with the first string slot --
     packed_slots::emit_packed_payload_x86_64(emitter, "r10", "rdi");
-    emitter.instruction("mov QWORD PTR [rbp - 40], 1");                         // runtime tag 1 = string
+    emitter.instruction(&format!(
+        "mov QWORD PTR [rbp - 40], {}",
+        elephc_memoir::ValueTag::STRING,
+    ));                                                                          // persist the canonical string runtime tag
     emitter.instruction("mov rax, QWORD PTR [r10]");                            // load the first element's borrowed string pointer
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // seed the running string pointer
     emitter.instruction("mov rax, QWORD PTR [r10 + 8]");                        // load the first element's string length
@@ -394,7 +397,7 @@ pub fn emit_min_max_hash(emitter: &mut Emitter) {
     emitter.instruction("cmn x0, #1");                                          // did the iterator return its terminal negative-one cursor?
     emitter.instruction("b.eq __rt_mmh_done");                                  // finish once every entry has been folded in
     emitter.instruction("str x0, [sp, #8]");                                    // preserve the next insertion-order cursor
-    emitter.instruction("cmp x5, #7");                                          // does the entry hold a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);                                          // does the entry hold a boxed Mixed cell?
     emitter.instruction("b.ne __rt_mmh_direct");                                // unboxed entries already carry a concrete triple
     emitter.instruction("mov x0, x3");                                          // pass the borrowed Mixed cell to the unboxing helper
     emitter.instruction("bl __rt_mixed_unbox");                                 // peel the cell into a concrete tag/lo/hi triple
@@ -466,7 +469,7 @@ fn emit_min_max_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, -1");                                         // did the iterator return its terminal cursor?
     emitter.instruction("je __rt_mmh_done_x86");                                // finish once every entry has been folded in
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the next insertion-order cursor
-    emitter.instruction("cmp r9, 7");                                           // does the entry hold a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // does the entry hold a boxed Mixed cell?
     emitter.instruction("jne __rt_mmh_direct_x86");                             // unboxed entries already carry a concrete triple
     emitter.instruction("mov rax, rcx");                                        // pass the borrowed Mixed cell to the unboxing helper
     emitter.instruction("call __rt_mixed_unbox");                               // peel the cell into a concrete tag/lo/hi triple

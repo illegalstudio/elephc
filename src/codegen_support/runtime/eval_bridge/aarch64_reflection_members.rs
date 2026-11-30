@@ -126,7 +126,7 @@ pub(super) fn emit_aarch64_eval_reflection_method_declaring_class(emitter: &mut 
     emitter.instruction("cmp x0, #0");                                          // did the requested method name match this row?
     emitter.instruction("b.ne __elephc_eval_reflection_method_declaring_class_skip"); // method mismatch means scanning must continue
     emitter.instruction("ldr x10, [sp, #40]");                                  // reload the matched method metadata row
-    emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     reflection_metadata::emit_load_member_field(emitter, "x1", "x10", MemberField::DeclaringClass);
     reflection_metadata::emit_load_member_field(emitter, "x2", "x10", MemberField::DeclaringClassLength);
     emitter.instruction("bl __rt_mixed_from_value");                            // box the declaring class name for Rust
@@ -195,7 +195,7 @@ pub(super) fn emit_aarch64_eval_reflection_property_declaring_class(emitter: &mu
     emitter.instruction("cmp x0, #0");                                          // did the requested property name match this row?
     emitter.instruction("b.ne __elephc_eval_reflection_property_declaring_class_skip"); // property mismatch means scanning must continue
     emitter.instruction("ldr x10, [sp, #40]");                                  // reload the matched property metadata row
-    emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     reflection_metadata::emit_load_member_field(emitter, "x1", "x10", MemberField::DeclaringClass);
     reflection_metadata::emit_load_member_field(emitter, "x2", "x10", MemberField::DeclaringClassLength);
     emitter.instruction("bl __rt_mixed_from_value");                            // box the declaring class name for Rust

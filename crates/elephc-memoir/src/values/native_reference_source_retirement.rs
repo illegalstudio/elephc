@@ -26,12 +26,12 @@ pub fn emit(emitter: &mut impl Emitter) {
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction(&format!("ldrb w0, [{descriptor}, {index}]"));  // inspect the current physical row without retaining its payload
-            emitter.instruction("cmp x0, #11");                                 // only owned reference cells can have a native property source
+            crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::REFERENCE_CELL); // only owned reference cells can have a native property source
             emitter.instruction(&format!("b.ne {done}"));                       // leave ordinary values and borrowed references unchanged
         }
         Arch::X86_64 => {
             emitter.instruction(&format!("movzx eax, BYTE PTR [{descriptor} + {index}]")); // inspect the physical row without retaining its payload
-            emitter.instruction("cmp rax, 11");                                 // only owned reference cells can have a native property source
+            crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::REFERENCE_CELL); // only owned reference cells can have a native property source
             emitter.instruction(&format!("jne {done}"));                        // leave ordinary values and borrowed references unchanged
         }
     }

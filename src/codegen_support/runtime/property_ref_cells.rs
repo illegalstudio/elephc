@@ -15,10 +15,6 @@
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
-use crate::types::param_binding::{
-    PROPERTY_REF_TYPE_ARRAY, PROPERTY_REF_TYPE_BOOL, PROPERTY_REF_TYPE_FALSE,
-    PROPERTY_REF_TYPE_FLOAT, PROPERTY_REF_TYPE_INT, PROPERTY_REF_TYPE_STRING,
-};
 use elephc_memoir::reference_cells::property::{
     self, SUFFIX_PTR_OFFSET, SUFFIX_LEN_OFFSET, TYPE_CODE_OFFSET,
 };
@@ -57,17 +53,41 @@ fn emit_property_store_guard_aarch64(emitter: &mut Emitter) {
     // -- dispatch on the property's declared type --
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the property cell
     emitter.instruction(&format!("ldr x10, [x9, #{TYPE_CODE_OFFSET}]"));        // load the declared-type acceptance code
-    emitter.instruction(&format!("cmp x10, #{PROPERTY_REF_TYPE_INT}"));         // is the property declared int?
+    elephc_memoir::emit_compare_property_reference_type(
+        emitter,
+        "x10",
+        elephc_memoir::PropertyReferenceType::INT,
+    );
     emitter.instruction("b.eq __rt_property_reference_guard_int");              // apply weak int assignment rules
-    emitter.instruction(&format!("cmp x10, #{PROPERTY_REF_TYPE_STRING}"));      // is the property declared string?
+    elephc_memoir::emit_compare_property_reference_type(
+        emitter,
+        "x10",
+        elephc_memoir::PropertyReferenceType::STRING,
+    );
     emitter.instruction("b.eq __rt_property_reference_guard_string");           // accept scalar and string sources
-    emitter.instruction(&format!("cmp x10, #{PROPERTY_REF_TYPE_FLOAT}"));       // is the property declared float?
+    elephc_memoir::emit_compare_property_reference_type(
+        emitter,
+        "x10",
+        elephc_memoir::PropertyReferenceType::FLOAT,
+    );
     emitter.instruction("b.eq __rt_property_reference_guard_float");            // accept numeric sources
-    emitter.instruction(&format!("cmp x10, #{PROPERTY_REF_TYPE_BOOL}"));        // is the property declared bool?
+    elephc_memoir::emit_compare_property_reference_type(
+        emitter,
+        "x10",
+        elephc_memoir::PropertyReferenceType::BOOL,
+    );
     emitter.instruction("b.eq __rt_property_reference_guard_bool");             // accept scalar sources
-    emitter.instruction(&format!("cmp x10, #{PROPERTY_REF_TYPE_FALSE}"));       // is the property declared false?
+    elephc_memoir::emit_compare_property_reference_type(
+        emitter,
+        "x10",
+        elephc_memoir::PropertyReferenceType::FALSE,
+    );
     emitter.instruction("b.eq __rt_property_reference_guard_false");            // accept only the false literal
-    emitter.instruction(&format!("cmp x10, #{PROPERTY_REF_TYPE_ARRAY}"));       // is the property declared array?
+    elephc_memoir::emit_compare_property_reference_type(
+        emitter,
+        "x10",
+        elephc_memoir::PropertyReferenceType::ARRAY,
+    );
     emitter.instruction("b.eq __rt_property_reference_guard_array");            // accept array payloads
     emitter.instruction("b __rt_property_reference_store_guard_done");          // unknown selector keeps prior semantics
 
@@ -75,11 +95,11 @@ fn emit_property_store_guard_aarch64(emitter: &mut Emitter) {
     // -- int properties accept ints, bools, and numeric strings --
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the source tag
     emitter.instruction("cbz x9, __rt_property_reference_store_guard_done");    // int payloads satisfy int properties
-    emitter.instruction("cmp x9, #3");                                          // is the source a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::BOOL);                                          // is the source a bool?
     emitter.instruction("b.eq __rt_property_reference_store_guard_done");       // bool values weakly convert to int
-    emitter.instruction("cmp x9, #1");                                          // is the source a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING); // is the source a string?
     emitter.instruction("b.eq __rt_property_reference_guard_int_string");       // apply numeric-string acceptance
-    emitter.instruction("cmp x9, #2");                                          // is the source a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT);                                          // is the source a float?
     emitter.instruction("b.eq __rt_property_reference_guard_int_float");        // apply finite-range acceptance
     emitter.instruction("b __rt_property_reference_guard_reject");              // every other payload is a property TypeError
 
@@ -113,21 +133,27 @@ fn emit_property_store_guard_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_property_reference_guard_string");
     // -- string properties accept scalars and Stringable objects --
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the source tag
-    emitter.instruction("cmp x9, #3");                                          // scalars convert to strings
+    elephc_memoir::emit_compare_value_tag_range(
+        emitter,
+        "x10",
+        "x9",
+        elephc_memoir::SCALAR_VALUE_TAGS,
+    );
     emitter.instruction("b.ls __rt_property_reference_store_guard_done");       // accept int, float, string and bool sources
-    emitter.instruction("cmp x9, #6");                                          // objects may implement Stringable
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT); // objects may implement Stringable
     emitter.instruction("b.eq __rt_property_reference_store_guard_done");       // leave object coercion to the existing store path
     emitter.instruction("b __rt_property_reference_guard_reject");              // arrays and null are rejected
 
     emitter.label("__rt_property_reference_guard_float");
     // -- float properties accept ints, floats, bools, and numeric strings --
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the source tag
-    emitter.instruction("cbz x9, __rt_property_reference_store_guard_done");    // ints widen to float
-    emitter.instruction("cmp x9, #2");                                          // is the source already a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INT); // ints widen to float
+    emitter.instruction("b.eq __rt_property_reference_store_guard_done");      // accept raw ints
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT);                                          // is the source already a float?
     emitter.instruction("b.eq __rt_property_reference_store_guard_done");       // floats satisfy float properties
-    emitter.instruction("cmp x9, #3");                                          // is the source a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::BOOL);                                          // is the source a bool?
     emitter.instruction("b.eq __rt_property_reference_store_guard_done");       // bools weakly convert to float
-    emitter.instruction("cmp x9, #1");                                          // is the source a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING); // is the source a string?
     emitter.instruction("b.eq __rt_property_reference_guard_float_string");     // numeric strings weakly convert to float
     emitter.instruction("b __rt_property_reference_guard_reject");              // every other payload is a property TypeError
 
@@ -141,13 +167,13 @@ fn emit_property_store_guard_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_property_reference_guard_bool");
     // -- bool properties accept scalar sources; false and array keep their exact contracts --
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the source tag
-    emitter.instruction("cmp x9, #3");                                          // scalars convert to bool
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::BOOL);                                          // scalars convert to bool
     emitter.instruction("b.hi __rt_property_reference_guard_reject");           // null and containers are not scalar bools
     emitter.instruction("b __rt_property_reference_store_guard_done");          // accept int, float, string and bool sources
 
     emitter.label("__rt_property_reference_guard_false");
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the source tag
-    emitter.instruction("cmp x9, #3");                                          // only a bool value can satisfy false
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::BOOL);                                          // only a bool value can satisfy false
     emitter.instruction("b.ne __rt_property_reference_guard_reject");           // everything else is rejected
     emitter.instruction("ldr x9, [sp, #32]");                                   // load the bool payload
     emitter.instruction("cbnz x9, __rt_property_reference_guard_reject");       // true is rejected by a false-typed property
@@ -155,9 +181,9 @@ fn emit_property_store_guard_aarch64(emitter: &mut Emitter) {
 
     emitter.label("__rt_property_reference_guard_array");
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the source tag
-    emitter.instruction("cmp x9, #4");                                          // is the source an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the source an indexed array?
     emitter.instruction("b.eq __rt_property_reference_store_guard_done");       // indexed arrays satisfy array properties
-    emitter.instruction("cmp x9, #5");                                          // is the source an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the source an associative array?
     emitter.instruction("b.eq __rt_property_reference_store_guard_done");       // associative arrays satisfy array properties
     emitter.instruction("b __rt_property_reference_guard_reject");              // everything else is rejected
 
@@ -192,23 +218,23 @@ fn emit_property_reference_name_row_aarch64(emitter: &mut Emitter) {
     let unknown = "__rt_property_reference_guard_name_unknown";
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the source runtime tag
     emitter.instruction("cbz x9, __rt_property_reference_guard_name_int");      // int sources are spelled "int"
-    emitter.instruction("cmp x9, #1");                                          // string source?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING); // string source?
     emitter.instruction(&format!("b.eq {string}"));                             // select "string"
-    emitter.instruction("cmp x9, #2");                                          // float source?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT);                                          // float source?
     emitter.instruction(&format!("b.eq {float}"));                              // select "float"
-    emitter.instruction("cmp x9, #3");                                          // bool source?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::BOOL);                                          // bool source?
     emitter.instruction("b.eq __rt_property_reference_guard_name_bool");        // spell the literal true/false
-    emitter.instruction("cmp x9, #4");                                          // indexed array source?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // indexed array source?
     emitter.instruction(&format!("b.eq {array}"));                              // select "array"
-    emitter.instruction("cmp x9, #5");                                          // associative array source?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // associative array source?
     emitter.instruction(&format!("b.eq {array}"));                              // select "array"
-    emitter.instruction("cmp x9, #6");                                          // object source?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT); // object source?
     emitter.instruction(&format!("b.eq {object}"));                             // select the class fallback
-    emitter.instruction("cmp x9, #8");                                          // null source?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::NULL); // null source?
     emitter.instruction(&format!("b.eq {null}"));                               // select "null"
-    emitter.instruction("cmp x9, #9");                                          // resource source?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::RESOURCE);                                          // resource source?
     emitter.instruction(&format!("b.eq {resource}"));                           // select "resource"
-    emitter.instruction("cmp x9, #10");                                         // callable source?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::CALLABLE);                                         // callable source?
     emitter.instruction(&format!("b.eq {closure}"));                            // PHP spells closures as their class
     emitter.instruction(&format!("b {unknown}"));                               // fall back to the shared unknown name
     emit_name_row_aarch64(emitter, int, "_unser_type_int", 3);
@@ -257,17 +283,41 @@ fn emit_property_store_guard_x86_64(emitter: &mut Emitter) {
     // -- dispatch on the property's declared type --
     emitter.instruction("mov r9, QWORD PTR [rbp - 24]");                        // reload the property cell
     emitter.instruction(&format!("mov r10, QWORD PTR [r9 + {TYPE_CODE_OFFSET}]")); // load the declared-type acceptance code
-    emitter.instruction(&format!("cmp r10, {PROPERTY_REF_TYPE_INT}"));          // is the property declared int?
+    elephc_memoir::emit_compare_property_reference_type(
+        emitter,
+        "r10",
+        elephc_memoir::PropertyReferenceType::INT,
+    );
     emitter.instruction("je __rt_property_reference_guard_int_x");              // apply weak int assignment rules
-    emitter.instruction(&format!("cmp r10, {PROPERTY_REF_TYPE_STRING}"));       // is the property declared string?
+    elephc_memoir::emit_compare_property_reference_type(
+        emitter,
+        "r10",
+        elephc_memoir::PropertyReferenceType::STRING,
+    );
     emitter.instruction("je __rt_property_reference_guard_string_x");           // accept scalar and string sources
-    emitter.instruction(&format!("cmp r10, {PROPERTY_REF_TYPE_FLOAT}"));        // is the property declared float?
+    elephc_memoir::emit_compare_property_reference_type(
+        emitter,
+        "r10",
+        elephc_memoir::PropertyReferenceType::FLOAT,
+    );
     emitter.instruction("je __rt_property_reference_guard_float_x");            // accept numeric sources
-    emitter.instruction(&format!("cmp r10, {PROPERTY_REF_TYPE_BOOL}"));         // is the property declared bool?
+    elephc_memoir::emit_compare_property_reference_type(
+        emitter,
+        "r10",
+        elephc_memoir::PropertyReferenceType::BOOL,
+    );
     emitter.instruction("je __rt_property_reference_guard_bool_x");             // accept scalar sources
-    emitter.instruction(&format!("cmp r10, {PROPERTY_REF_TYPE_FALSE}"));        // is the property declared false?
+    elephc_memoir::emit_compare_property_reference_type(
+        emitter,
+        "r10",
+        elephc_memoir::PropertyReferenceType::FALSE,
+    );
     emitter.instruction("je __rt_property_reference_guard_false_x");            // accept only the false literal
-    emitter.instruction(&format!("cmp r10, {PROPERTY_REF_TYPE_ARRAY}"));        // is the property declared array?
+    elephc_memoir::emit_compare_property_reference_type(
+        emitter,
+        "r10",
+        elephc_memoir::PropertyReferenceType::ARRAY,
+    );
     emitter.instruction("je __rt_property_reference_guard_array_x");            // accept array payloads
     emitter.instruction("jmp __rt_property_reference_store_guard_done_x");      // unknown selector keeps prior semantics
 
@@ -276,11 +326,11 @@ fn emit_property_store_guard_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, QWORD PTR [rbp - 32]");                        // reload the source tag
     emitter.instruction("test r9, r9");                                         // int payloads satisfy int properties
     emitter.instruction("je __rt_property_reference_store_guard_done_x");       // accept raw ints
-    emitter.instruction("cmp r9, 3");                                           // is the source a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::BOOL);                                           // is the source a bool?
     emitter.instruction("je __rt_property_reference_store_guard_done_x");       // bool values weakly convert to int
-    emitter.instruction("cmp r9, 1");                                           // is the source a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING); // is the source a string?
     emitter.instruction("je __rt_property_reference_guard_int_string_x");       // apply numeric-string acceptance
-    emitter.instruction("cmp r9, 2");                                           // is the source a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::FLOAT);                                           // is the source a float?
     emitter.instruction("je __rt_property_reference_guard_int_float_x");        // apply finite-range acceptance
     emitter.instruction("jmp __rt_property_reference_guard_reject_x");          // every other payload is a property TypeError
 
@@ -314,22 +364,27 @@ fn emit_property_store_guard_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_property_reference_guard_string_x");
     // -- string properties accept scalars and Stringable objects --
     emitter.instruction("mov r9, QWORD PTR [rbp - 32]");                        // reload the source tag
-    emitter.instruction("cmp r9, 3");                                           // scalars convert to strings
+    elephc_memoir::emit_compare_value_tag_range(
+        emitter,
+        "r10",
+        "r9",
+        elephc_memoir::SCALAR_VALUE_TAGS,
+    );
     emitter.instruction("jbe __rt_property_reference_store_guard_done_x");      // accept int, float, string and bool sources
-    emitter.instruction("cmp r9, 6");                                           // objects may implement Stringable
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::OBJECT); // objects may implement Stringable
     emitter.instruction("je __rt_property_reference_store_guard_done_x");       // leave object coercion to the existing store path
     emitter.instruction("jmp __rt_property_reference_guard_reject_x");          // arrays and null are rejected
 
     emitter.label("__rt_property_reference_guard_float_x");
     // -- float properties accept ints, floats, bools, and numeric strings --
     emitter.instruction("mov r9, QWORD PTR [rbp - 32]");                        // reload the source tag
-    emitter.instruction("test r9, r9");                                         // ints widen to float
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT); // ints widen to float
     emitter.instruction("je __rt_property_reference_store_guard_done_x");       // accept raw ints
-    emitter.instruction("cmp r9, 2");                                           // is the source already a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::FLOAT);                                           // is the source already a float?
     emitter.instruction("je __rt_property_reference_store_guard_done_x");       // floats satisfy float properties
-    emitter.instruction("cmp r9, 3");                                           // is the source a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::BOOL);                                           // is the source a bool?
     emitter.instruction("je __rt_property_reference_store_guard_done_x");       // bools weakly convert to float
-    emitter.instruction("cmp r9, 1");                                           // is the source a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING); // is the source a string?
     emitter.instruction("je __rt_property_reference_guard_float_string_x");     // numeric strings weakly convert to float
     emitter.instruction("jmp __rt_property_reference_guard_reject_x");          // every other payload is a property TypeError
 
@@ -344,13 +399,13 @@ fn emit_property_store_guard_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_property_reference_guard_bool_x");
     // -- bool properties accept scalar sources; false and array keep their exact contracts --
     emitter.instruction("mov r9, QWORD PTR [rbp - 32]");                        // reload the source tag
-    emitter.instruction("cmp r9, 3");                                           // scalars convert to bool
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::BOOL);                                           // scalars convert to bool
     emitter.instruction("ja __rt_property_reference_guard_reject_x");           // null and containers are not scalar bools
     emitter.instruction("jmp __rt_property_reference_store_guard_done_x");      // accept int, float, string and bool sources
 
     emitter.label("__rt_property_reference_guard_false_x");
     emitter.instruction("mov r9, QWORD PTR [rbp - 32]");                        // reload the source tag
-    emitter.instruction("cmp r9, 3");                                           // only a bool value can satisfy false
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::BOOL);                                           // only a bool value can satisfy false
     emitter.instruction("jne __rt_property_reference_guard_reject_x");          // everything else is rejected
     emitter.instruction("cmp QWORD PTR [rbp - 40], 0");                         // load the bool payload
     emitter.instruction("jne __rt_property_reference_guard_reject_x");          // true is rejected by a false-typed property
@@ -358,9 +413,9 @@ fn emit_property_store_guard_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_property_reference_guard_array_x");
     emitter.instruction("mov r9, QWORD PTR [rbp - 32]");                        // reload the source tag
-    emitter.instruction("cmp r9, 4");                                           // is the source an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                           // is the source an indexed array?
     emitter.instruction("je __rt_property_reference_store_guard_done_x");       // indexed arrays satisfy array properties
-    emitter.instruction("cmp r9, 5");                                           // is the source an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                           // is the source an associative array?
     emitter.instruction("je __rt_property_reference_store_guard_done_x");       // associative arrays satisfy array properties
     emitter.instruction("jmp __rt_property_reference_guard_reject_x");          // everything else is rejected
 
@@ -387,23 +442,23 @@ fn emit_property_reference_name_row_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, QWORD PTR [rbp - 32]");                        // reload the source runtime tag
     emitter.instruction("test r9, r9");                                         // int sources are spelled "int"
     emitter.instruction("je __rt_property_reference_guard_name_int_x");         // select "int"
-    emitter.instruction("cmp r9, 1");                                           // string source?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING); // string source?
     emitter.instruction("je __rt_property_reference_guard_name_string_x");      // select "string"
-    emitter.instruction("cmp r9, 2");                                           // float source?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::FLOAT);                                           // float source?
     emitter.instruction("je __rt_property_reference_guard_name_float_x");       // select "float"
-    emitter.instruction("cmp r9, 3");                                           // bool source?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::BOOL);                                           // bool source?
     emitter.instruction("je __rt_property_reference_guard_name_bool_x");        // spell the literal true/false
-    emitter.instruction("cmp r9, 4");                                           // indexed array source?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                           // indexed array source?
     emitter.instruction("je __rt_property_reference_guard_name_array_x");       // select "array"
-    emitter.instruction("cmp r9, 5");                                           // associative array source?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                           // associative array source?
     emitter.instruction("je __rt_property_reference_guard_name_array_x");       // select "array"
-    emitter.instruction("cmp r9, 6");                                           // object source?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::OBJECT); // object source?
     emitter.instruction("je __rt_property_reference_guard_name_object_x");      // select the class fallback
-    emitter.instruction("cmp r9, 8");                                           // null source?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::NULL); // null source?
     emitter.instruction("je __rt_property_reference_guard_name_null_x");        // select "null"
-    emitter.instruction("cmp r9, 9");                                           // resource source?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::RESOURCE);                                           // resource source?
     emitter.instruction("je __rt_property_reference_guard_name_resource_x");    // select "resource"
-    emitter.instruction("cmp r9, 10");                                          // callable source?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::CALLABLE);                                          // callable source?
     emitter.instruction("je __rt_property_reference_guard_name_closure_x");     // PHP spells closures as their class
     emitter.instruction("jmp __rt_property_reference_guard_name_unknown_x");    // fall back to the shared unknown name
     emit_name_row_x86_64(emitter, "__rt_property_reference_guard_name_int_x", "_unser_type_int", 3);

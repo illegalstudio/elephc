@@ -26,10 +26,9 @@
 //!   whole URL to `StreamWrapper` path methods), plus the caller's extra int
 //!   arguments (`$mode`/`$options` for `mkdir`, `$options` for `rmdir`).
 
-use elephc_memoir::buffers::stream_tables;
+use elephc_memoir::buffers::stream_tables::{self, UserWrapperMethod};
 
 use super::MIN_WRAPPER_SCHEME_LEN;
-use crate::codegen_support::runtime::data::USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Emits `__rt_user_wrapper_path_op(path_ptr, path_len, slot, a3, a4) -> 1/0`.
@@ -129,9 +128,9 @@ fn emit_user_wrapper_path_op_aarch64(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
     abi::emit_symbol_address(emitter, "x10", "_user_wrapper_vtable_ptrs");
     emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // per-class user-wrapper vtable for the resolved class
-    emitter.instruction(&format!("ldr x13, [x10, #{}]", USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET)); // boxed-result mask, read before x10 is reused
+    stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "x13", "x10");
     emitter.instruction("ldr x9, [sp, #32]");                                   // reload the requested vtable slot index
-    emitter.instruction("ldr x11, [x10, x9, lsl #3]");                          // load the requested method pointer from the vtable
+    stream_tables::emit_load_user_wrapper_method_slot(emitter, "x11", "x10", "x9");
     emitter.instruction("cbz x11, __rt_uwpo_false_obj");                        // class did not implement the method → false
     emitter.instruction("lsr x13, x13, x9");                                    // the slot is a runtime argument: shift its mask bit to position 0
 
@@ -251,12 +250,12 @@ fn emit_user_wrapper_path_op_linux_x86_64(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "r10", "_user_wrapper_vtable_ptrs");      // base of the per-class user-wrapper vtable pointer table
     emitter.instruction("mov r10, QWORD PTR [r10 + r9 * 8]");                   // per-class user-wrapper vtable for the resolved class
     emitter.instruction("mov r9, QWORD PTR [rbp - 24]");                        // reload the requested vtable slot index
-    emitter.instruction(&format!("mov r8, QWORD PTR [r10 + {}]", USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET)); // boxed-result mask, read before r10 is reused
+    stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "r8", "r10");
     emitter.instruction("mov rcx, r9");                                         // the slot is a runtime argument, so the shift count is too
     emitter.instruction("shr r8, cl");                                          // shift the slot's mask bit to position 0
     emitter.instruction("and r8, 1");                                           // keep only that bit
     emitter.instruction("mov QWORD PTR [rbp - 56], r8");                        // stash the boxed flag: r8 carries the fifth argument below
-    emitter.instruction("mov r11, QWORD PTR [r10 + r9 * 8]");                   // load the requested method pointer from the vtable
+    stream_tables::emit_load_user_wrapper_method_slot(emitter, "r11", "r10", "r9");
     emitter.instruction("test r11, r11");                                       // class did not implement the method?
     emitter.instruction("jz __rt_uwpo_false_obj_x86");                          // missing method → false
 
@@ -292,12 +291,6 @@ fn emit_user_wrapper_path_op_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the bool result
 }
-
-/// Byte offset of the `rename` method pointer in the per-class user-wrapper
-/// vtable (slot 16 of `USER_WRAPPER_VTABLE_SLOTS`, 8 bytes per slot).
-const VTABLE_RENAME_SLOT: usize = 16;
-/// Byte offset of `rename` in the per-class vtable.
-const VTABLE_RENAME_OFFSET: usize = VTABLE_RENAME_SLOT * 8;
 
 /// Emits `__rt_user_wrapper_rename(from_ptr, from_len, to_ptr, to_len) -> 1/0`.
 ///
@@ -396,8 +389,13 @@ fn emit_user_wrapper_rename_aarch64(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
     abi::emit_symbol_address(emitter, "x10", "_user_wrapper_vtable_ptrs");
     emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // per-class user-wrapper vtable for the resolved class
-    emitter.instruction(&format!("ldr x13, [x10, #{}]", USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET)); // boxed-result mask, read before x10 is reused
-    emitter.instruction(&format!("ldr x11, [x10, #{}]", VTABLE_RENAME_OFFSET)); // load the rename method pointer (slot 16)
+    stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "x13", "x10");
+    stream_tables::emit_load_user_wrapper_method(
+        emitter,
+        "x11",
+        "x10",
+        UserWrapperMethod::Rename,
+    );
     emitter.instruction("cbz x11, __rt_uwrn_false_obj");                        // class did not implement rename → false
 
     // -- call rename($this, from_ptr, from_len, to_ptr, to_len) → x0 = bool --
@@ -406,7 +404,7 @@ fn emit_user_wrapper_rename_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #24]");                                   // from len → first string-arg pair
     emitter.instruction("ldr x3, [sp, #32]");                                   // to ptr → second string-arg pair
     emitter.instruction("ldr x4, [sp, #40]");                                   // to len → second string-arg pair
-    emitter.instruction(&format!("tbnz x13, #{}, __rt_uwrn_boxed", VTABLE_RENAME_SLOT)); // an undeclared return type arrives boxed
+    emitter.instruction(&format!("tbnz x13, #{}, __rt_uwrn_boxed", UserWrapperMethod::Rename.slot())); // an undeclared return type arrives boxed
     emitter.instruction("blr x11");                                             // invoke the wrapper's rename method
     emitter.instruction("b __rt_uwrn_called");                                  // the declared shape needs no conversion
     emitter.label("__rt_uwrn_boxed");
@@ -513,8 +511,13 @@ fn emit_user_wrapper_rename_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "rax");
     abi::emit_symbol_address(emitter, "r10", "_user_wrapper_vtable_ptrs");      // base of the per-class user-wrapper vtable pointer table
     emitter.instruction("mov r10, QWORD PTR [r10 + r9 * 8]");                   // per-class user-wrapper vtable for the resolved class
-    emitter.instruction(&format!("mov r9, QWORD PTR [r10 + {}]", USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET)); // boxed-result mask, read before r10 is reused
-    emitter.instruction(&format!("mov r11, QWORD PTR [r10 + {}]", VTABLE_RENAME_OFFSET)); // load the rename method pointer (slot 16)
+    stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "r9", "r10");
+    stream_tables::emit_load_user_wrapper_method(
+        emitter,
+        "r11",
+        "r10",
+        UserWrapperMethod::Rename,
+    );
     emitter.instruction("test r11, r11");                                       // class did not implement rename?
     emitter.instruction("jz __rt_uwrn_false_obj_x86");                          // missing method → false
 
@@ -524,7 +527,7 @@ fn emit_user_wrapper_rename_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // from len → first string-arg pair
     emitter.instruction("mov rcx, QWORD PTR [rbp - 24]");                       // to ptr → second string-arg pair
     emitter.instruction("mov r8, QWORD PTR [rbp - 32]");                        // to len → second string-arg pair
-    emitter.instruction(&format!("bt r9, {}", VTABLE_RENAME_SLOT));             // an undeclared return type arrives boxed
+    emitter.instruction(&format!("bt r9, {}", UserWrapperMethod::Rename.slot())); // an undeclared return type arrives boxed
     emitter.instruction("jc __rt_uwrn_boxed_x86");                              // the mask bit selects the boxed path
     emitter.instruction("call r11");                                            // invoke the wrapper's rename method
     emitter.instruction("jmp __rt_uwrn_called_x86");                            // the declared shape needs no conversion

@@ -339,20 +339,34 @@ fn prepare_arguments(emitter: &mut Emitter) {
     arrays::emit_array_value_type_stamp(emitter, result, &PhpType::Mixed);
     store_argument_owner(emitter, result);
 
-    abi::emit_load_int_immediate(emitter, result, INVOKER_ARG_REF_CELL_TAG);
+    elephc_memoir::emit_load_value_tag(emitter, result, INVOKER_ARG_REF_CELL_TAG);
     abi::load_at_offset(emitter, value_low_reg(emitter), VISIT_ENTRY);
-    abi::emit_load_int_immediate(emitter, value_high_reg(emitter), 7);
+    elephc_memoir::emit_load_value_tag(
+        emitter,
+        value_high_reg(emitter),
+        elephc_memoir::ValueTag::MIXED,
+    );
     abi::emit_call_label(emitter, "__rt_mixed_from_value");
     store_argument_element(emitter, result, 0, 1);
 
     abi::load_at_offset(emitter, value_low_reg(emitter), VISIT_KEY_LO);
     abi::load_at_offset(emitter, value_high_reg(emitter), VISIT_KEY_HI);
     ins(emitter, "cmp x2, #0", "cmp rsi, 0");
-    ins(emitter, "cset x0, ge", "setge al");
-    if emitter.target.arch == Arch::X86_64 {
-        emitter.instruction("movzx eax, al");                                   // integer keys use tag zero and string keys use tag one
-    }
-    abi::emit_branch_if_int_result_nonzero(emitter, "__rt_array_walk_boxed_string_key");
+    elephc_memoir::emit_select_value_tag(
+        emitter,
+        result,
+        abi::secondary_scratch_reg(emitter),
+        elephc_memoir::ValueTag::STRING,
+        elephc_memoir::ValueTag::INT,
+        "ge",
+        "ge",
+    );
+    elephc_memoir::emit_compare_value_tag(emitter, result, elephc_memoir::ValueTag::STRING);
+    ins(
+        emitter,
+        "b.eq __rt_array_walk_boxed_string_key",
+        "je __rt_array_walk_boxed_string_key",
+    );
     abi::emit_load_int_immediate(emitter, value_high_reg(emitter), 0);
     emitter.label("__rt_array_walk_boxed_string_key");
     abi::emit_call_label(emitter, "__rt_mixed_from_value");

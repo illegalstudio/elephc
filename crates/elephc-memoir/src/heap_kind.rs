@@ -8,13 +8,53 @@
 //! Key details:
 //! - Heap helpers own allocator metadata, debug accounting, and free-list invariants used by all refcounted runtime values.
 
-use crate::{Emitter, Arch};
+use crate::{Arch, Emitter, HeapKind};
+
+/// Loads one canonical managed-heap kind into a target integer register.
+pub fn emit_load_kind(emitter: &mut impl Emitter, destination: &str, kind: HeapKind) {
+    emitter.emit_load_int_immediate(destination, i64::from(kind.raw()));
+}
+
+/// Compares a target integer register with one canonical managed-heap kind.
+pub fn emit_compare_kind(
+    emitter: &mut (impl crate::AssemblyEmitter + crate::TargetAbi),
+    register: &str,
+    kind: HeapKind,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("cmp {register}, #{kind}"));           // compare the managed storage identity
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("cmp {register}, {kind}"));            // compare the managed storage identity
+        }
+    }
+}
 
 /// Loads the packed metadata word of a known-live native allocation.
 pub fn emit_load_metadata(emitter: &mut impl Emitter, destination: &str, payload: &str) {
     match emitter.arch() {
         Arch::AArch64 => emitter.instruction(&format!("ldr {destination}, [{payload}, #-8]")), // read the native metadata word
         Arch::X86_64 => emitter.instruction(&format!("mov {destination}, QWORD PTR [{payload} - 8]")), // read the native metadata word
+    }
+}
+
+/// Extracts the low allocation-kind byte from an already loaded metadata word.
+pub fn emit_extract_kind_byte(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    metadata: &str,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("and {destination}, {metadata}, #0xff")); // discard adjacent value-type and ownership fields
+        }
+        Arch::X86_64 => {
+            if destination != metadata {
+                emitter.instruction(&format!("mov {destination}, {metadata}")); // preserve the complete metadata word in its source register
+            }
+            emitter.instruction(&format!("and {destination}, 0xff"));          // discard adjacent value-type and ownership fields
+        }
     }
 }
 
@@ -27,8 +67,61 @@ pub fn emit_load_kind_byte(emitter: &mut impl Emitter, destination: &str, payloa
 }
 
 /// Compares a known-live x86-64 payload's allocation kind in place.
-pub fn emit_compare_kind_x86_64(emitter: &mut impl Emitter, payload: &str, kind: u32) {
+pub fn emit_compare_kind_x86_64(emitter: &mut impl Emitter, payload: &str, kind: HeapKind) {
     emitter.instruction(&format!("cmp BYTE PTR [{payload} - 8], {kind}"));     // test only the low allocation-kind byte
+}
+
+/// Stores one canonical managed-heap kind in a payload's uniform header.
+pub fn emit_store_kind(
+    emitter: &mut (impl crate::AssemblyEmitter + crate::TargetAbi),
+    payload: &str,
+    kind: HeapKind,
+    scratch: &str,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.emit_load_int_immediate(scratch, i64::from(kind.raw()));
+            emitter.instruction(&format!("str {scratch}, [{payload}, #-8]"));  // publish the canonical managed allocation kind
+        }
+        Arch::X86_64 => {
+            let word = crate::layout::x86_64_heap_kind_word(kind.raw());
+            emitter.emit_load_int_immediate(scratch, word as i64);
+            emitter.instruction(&format!("mov QWORD PTR [{payload} - 8], {scratch}")); // publish the kind with the heap ownership marker
+        }
+    }
+}
+
+/// Maps a concrete iterable heap kind to its canonical PHP value tag, or to null for no match.
+///
+/// Indexed arrays, hashes and objects occupy aligned consecutive ranges in both physical domains.
+pub fn emit_iterable_value_tag(
+    emitter: &mut impl Emitter,
+    kind: &str,
+    tag: &str,
+    scratch: &str,
+    maximum_kind: HeapKind,
+) {
+    let kind_first = crate::layout::ARRAY_KIND.raw();
+    let kind_last = maximum_kind.raw();
+    let tag_first = crate::ValueTag::INDEXED_ARRAY.raw();
+    let offset = u32::from(tag_first) - kind_first;
+    let normalized_max = kind_last - kind_first;
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("add {tag}, {kind}, #{offset}"));      // align the heap-kind range with canonical PHP value tags
+            emitter.instruction(&format!("sub {scratch}, {kind}, #{kind_first}")); // normalize the concrete iterable range
+            emitter.instruction(&format!("cmp {scratch}, #{normalized_max}")); // accept indexed arrays, hashes and objects only
+            crate::emit_load_value_tag(emitter, scratch, crate::ValueTag::NULL);
+            emitter.instruction(&format!("csel {tag}, {tag}, {scratch}, ls")); // replace unsupported or absent heap kinds with PHP null
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("lea {tag}, [{kind} + {offset}]"));    // align the heap-kind range with canonical PHP value tags
+            emitter.instruction(&format!("sub {kind}, {kind_first}"));         // normalize the concrete iterable range
+            emitter.instruction(&format!("cmp {kind}, {normalized_max}"));     // accept indexed arrays, hashes and objects only
+            crate::emit_load_value_tag(emitter, scratch, crate::ValueTag::NULL);
+            emitter.instruction(&format!("cmova {tag}, {scratch}"));           // replace unsupported or absent heap kinds with PHP null
+        }
+    }
 }
 
 /// Emits the `__rt_heap_kind` runtime helper.
@@ -130,36 +223,60 @@ pub fn emit_branch_outside_heap(
 ) {
     match emitter.arch() {
         Arch::AArch64 => {
-            crate::abi::emit_symbol_address(emitter, "x9", "_heap_buf");
-            let base = if matches!(start, HeapStart::Payload) {
-                emitter.instruction("add x10, x9, #16");                        // skip the first physical header
-                "x10"
-            } else {
-                "x9"
-            };
-            emitter.instruction(&format!("cmp x0, {base}"));                    // is the result below the selected lower bound?
-            emitter.instruction(&format!("b.lo {outside}"));                    // leave the non-managed path without reading a header
-            crate::abi::emit_symbol_address(emitter, "x10", "_heap_off");
-            emitter.instruction("ldr x10, [x10]");                              // read the current bump extent
-            emitter.instruction("add x10, x9, x10");                            // derive the exclusive heap end
-            emitter.instruction("cmp x0, x10");                                 // is the candidate at or above that end?
-            emitter.instruction(&format!("b.hs {outside}"));                    // reject addresses outside initialized heap storage
+            emit_branch_register_outside_heap(
+                emitter, "x0", "x9", "x10", start, outside,
+            );
         }
         Arch::X86_64 => {
-            crate::abi::emit_symbol_address(emitter, "r10", "_heap_buf");
-            let base = if matches!(start, HeapStart::Payload) {
-                emitter.instruction("lea r11, [r10 + 16]");                     // skip the first physical header
-                "r11"
+            emit_branch_register_outside_heap(
+                emitter, "rax", "r10", "r11", start, outside,
+            );
+        }
+    }
+}
+
+/// Branches when an arbitrary candidate register falls outside the current managed range.
+///
+/// `heap_base` and `scratch` are clobbered. The helper only authenticates the arena range;
+/// callers must validate the allocation header before interpreting the payload.
+pub fn emit_branch_register_outside_heap(
+    emitter: &mut (impl crate::AssemblyEmitter + crate::TargetAbi),
+    candidate: &str,
+    heap_base: &str,
+    scratch: &str,
+    start: HeapStart,
+    outside: &str,
+) {
+    crate::abi::emit_symbol_address(emitter, heap_base, "_heap_buf");
+    match emitter.arch() {
+        Arch::AArch64 => {
+            let lower = if matches!(start, HeapStart::Payload) {
+                emitter.instruction(&format!("add {scratch}, {heap_base}, #16")); // skip the first physical header
+                scratch
             } else {
-                "r10"
+                heap_base
             };
-            emitter.instruction(&format!("cmp rax, {base}"));                   // is the result below the selected lower bound?
-            emitter.instruction(&format!("jb {outside}"));                      // leave the non-managed path without reading a header
-            crate::abi::emit_symbol_address(emitter, "r11", "_heap_off");
-            emitter.instruction("mov r11, QWORD PTR [r11]");                    // read the current bump extent
-            emitter.instruction("add r11, r10");                                // derive the exclusive heap end
-            emitter.instruction("cmp rax, r11");                                // is the candidate at or above that end?
-            emitter.instruction(&format!("jae {outside}"));                     // reject addresses outside initialized heap storage
+            emitter.instruction(&format!("cmp {candidate}, {lower}"));          // compare the candidate with the selected lower bound
+            emitter.instruction(&format!("b.lo {outside}"));                   // leave the non-managed path without reading a header
+            crate::abi::emit_symbol_address(emitter, scratch, "_heap_off");
+            emitter.instruction(&format!("ldr {scratch}, [{scratch}]"));        // read the current bump extent
+            emitter.instruction(&format!("add {scratch}, {heap_base}, {scratch}")); // derive the exclusive heap end
+            emitter.instruction(&format!("cmp {candidate}, {scratch}"));        // compare the candidate with initialized heap storage
+            emitter.instruction(&format!("b.hs {outside}"));                   // reject the exclusive end and all higher addresses
+        }
+        Arch::X86_64 => {
+            let lower = if matches!(start, HeapStart::Payload) {
+                emitter.instruction(&format!("lea {scratch}, [{heap_base} + 16]")); // skip the first physical header
+                scratch
+            } else {
+                heap_base
+            };
+            emitter.instruction(&format!("cmp {candidate}, {lower}"));          // compare the candidate with the selected lower bound
+            emitter.instruction(&format!("jb {outside}"));                     // leave the non-managed path without reading a header
+            crate::abi::emit_load_symbol_to_reg(emitter, scratch, "_heap_off", 0);
+            emitter.instruction(&format!("add {scratch}, {heap_base}"));        // derive the exclusive heap end
+            emitter.instruction(&format!("cmp {candidate}, {scratch}"));        // compare the candidate with initialized heap storage
+            emitter.instruction(&format!("jae {outside}"));                    // reject the exclusive end and all higher addresses
         }
     }
 }

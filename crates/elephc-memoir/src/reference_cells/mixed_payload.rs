@@ -51,7 +51,7 @@ pub fn follow_mixed_reference_slot(
             emitter.instruction(&format!("cmp {value}, {marker}"));             // preserve the low-word uninitialized marker
             emitter.instruction(&format!("b.eq {done}"));                       // never dereference the property sentinel
             emitter.instruction(&format!("ldr {marker}, [{value}]"));           // inspect the stored box without borrowing its child
-            emitter.instruction(&format!("cmp {marker}, #7"));                  // persistent references use the nested Mixed tag
+            crate::emit_compare_value_tag(emitter, marker, crate::ValueTag::MIXED); // persistent references use the nested Mixed tag
             emitter.instruction(&format!("b.ne {done}"));                       // ordinary boxes remain directly writable
             emitter.instruction(&format!("ldr {marker}, [{value}, #16]"));      // inspect the persistent reference marker
             emitter.instruction(&format!("cmp {marker}, #1"));                  // ordinary nested boxes are values rather than aliases
@@ -63,7 +63,7 @@ pub fn follow_mixed_reference_slot(
             emitter.instruction(&format!("jz {done}"));                         // preserve the native null storage address
             emitter.instruction(&format!("cmp {value}, {marker}"));             // preserve the low-word uninitialized marker
             emitter.instruction(&format!("je {done}"));                         // never dereference the property sentinel
-            emitter.instruction(&format!("cmp QWORD PTR [{value}], 7"));        // persistent references use the nested Mixed tag
+            crate::emit_compare_value_tag(emitter, &format!("QWORD PTR [{value}]"), crate::ValueTag::MIXED); // persistent references use the nested Mixed tag
             emitter.instruction(&format!("jne {done}"));                        // ordinary boxes remain directly writable
             emitter.instruction(&format!("cmp QWORD PTR [{value} + 16], 1"));   // distinguish a PHP reference from an ordinary nested box
             emitter.instruction(&format!("jne {done}"));                        // retain the native address for an ordinary value

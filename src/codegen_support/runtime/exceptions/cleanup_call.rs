@@ -9,21 +9,19 @@
 
 use crate::codegen_support::{emit::Emitter, value_boxing::runtime_value_tag};
 use crate::types::PhpType;
-use elephc_memoir::ValueTag;
-
 pub(crate) use elephc_memoir::cleanup::invoke::emit_guarded_cleanup_call;
 
 /// Emits the native cleanup boundary with the compiler's non-owning scalar tags.
 pub fn emit_cleanup_invoke(emitter: &mut Emitter) {
     let tags = [PhpType::Int, PhpType::Float, PhpType::Bool, PhpType::Void]
-        .map(|ty| ValueTag::new(runtime_value_tag(&ty)));
+        .map(|ty| runtime_value_tag(&ty));
     elephc_memoir::cleanup::invoke::emit_cleanup_invoke(emitter, &tags);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codegen_support::{abi, platform::{Arch, Target}};
+    use crate::codegen_support::platform::{Arch, Target};
     use elephc_memoir::cleanup_fast_paths::{empty_array, scalar_mixed};
 
     /// Cleanup boundaries and throws use the same mask-free libc jump family on every target.
@@ -157,11 +155,14 @@ mod tests {
                 // -- resolving the bump offset must not overwrite the live base in x9 --
                 let mut bounds = Emitter::new(target);
                 bounds.pic_data_refs = pic;
-                abi::emit_symbol_address(&mut bounds, "x10", "_heap_off");
-                bounds.instruction("ldr x10, [x10]");                           // read the bump offset through its own address register
-                bounds.instruction("add x10, x9, x10");                         // combine the offset with the preserved heap base
-                bounds.instruction("cmp x1, x10");                              // bound the payload before any header access
-                bounds.instruction("b.hs __rt_cleanup_invoke_protected");        // foreign pointers must take the protected fallback
+                elephc_memoir::heap_kind::emit_branch_register_outside_heap(
+                    &mut bounds,
+                    "x1",
+                    "x9",
+                    "x10",
+                    elephc_memoir::heap_kind::HeapStart::Payload,
+                    "__rt_cleanup_invoke_protected",
+                );
                 elephc_memoir::heap_refcount::emit_load_owner_count(
                     &mut bounds,
                     "w10",

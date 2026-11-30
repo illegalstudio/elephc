@@ -9,7 +9,7 @@
 
 use crate::Emitter;
 use crate::Arch;
-use crate::layout::{emit_branch_if_null_container, POINTER_ARRAY_VALUE_TYPE};
+use crate::layout::emit_branch_if_null_container;
 
 /// Retains an unboxer's live payload in an independent heap cell.
 pub fn emit_rebox_unboxed_value(emitter: &mut impl Emitter) {
@@ -42,9 +42,9 @@ pub fn emit_mixed_from_value(emitter: &mut impl Emitter) {
     emitter.comment("--- runtime: mixed_from_value ---");
     emitter.label_global("__rt_mixed_from_value");
     // -- a ?ptr<T> container word: address 0 is PHP null, any other address an integer --
-    emitter.instruction(&format!("cmp x0, #{}", POINTER_ARRAY_VALUE_TYPE));     // is this a raw ?ptr<T> word from a pointer container?
+    crate::emit_compare_array_value_type(emitter, "x0", crate::ArrayValueType::POINTER_WORD); // is this a raw pointer word from a pointer container?
     emitter.instruction("b.ne __rt_mixed_from_value_tagged");                   // every other tag boxes as it is
-    emitter.instruction("mov x9, #8");                                          // runtime tag 8 = PHP null for the null pointer word
+    crate::emit_load_value_tag(emitter, "x9", crate::ValueTag::NULL);          // select PHP null for the null pointer word
     emitter.instruction("cmp x1, #0");                                          // is this the null pointer word?
     emitter.instruction("csel x0, x9, xzr, eq");                                // box 0 as PHP null and any address as an integer
     emitter.label("__rt_mixed_from_value_tagged");
@@ -56,9 +56,9 @@ pub fn emit_mixed_from_value(emitter: &mut impl Emitter) {
     emitter.instruction("stp x1, x2, [sp, #8]");                                // save the incoming payload words across helper calls
     emitter.instruction("str xzr, [sp, #24]");                                  // only genuine tracked resources bind a canonical cell
 
-    emitter.instruction("cmp x0, #4");                                          // do only container-shaped tags need null-payload normalization?
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::INDEXED_ARRAY); // do only container-shaped tags need null-payload normalization?
     emitter.instruction("b.lt __rt_mixed_from_value_dispatch");                 // scalar tags preserve every payload bit pattern
-    emitter.instruction("cmp x0, #6");                                          // indexed arrays, hashes, and objects are the container-shaped tags
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::OBJECT);     // indexed arrays through objects are the container-shaped tags
     emitter.instruction("b.gt __rt_mixed_from_value_dispatch");                 // nested Mixed/callable tags use ordinary pointer ownership
     emit_branch_if_null_container(
         emitter,
@@ -67,26 +67,26 @@ pub fn emit_mixed_from_value(emitter: &mut impl Emitter) {
         "__rt_mixed_from_value_null_container",
     );
     emitter.label("__rt_mixed_from_value_dispatch");
-    emitter.instruction("cmp x0, #1");                                          // does this mixed payload hold a string?
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::STRING);    // does this mixed payload hold a string?
     emitter.instruction("b.eq __rt_mixed_from_value_string");                   // strings must be persisted for the boxed owner
-    emitter.instruction("cmp x0, #4");                                          // does this mixed payload hold an indexed array?
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::INDEXED_ARRAY); // does this mixed payload hold an indexed array?
     emitter.instruction("b.eq __rt_mixed_from_value_retain");                   // refcounted child pointers must be retained for the boxed owner
-    emitter.instruction("cmp x0, #5");                                          // does this mixed payload hold an associative array?
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::ASSOC_ARRAY); // does this mixed payload hold an associative array?
     emitter.instruction("b.eq __rt_mixed_from_value_retain");                   // refcounted child pointers must be retained for the boxed owner
-    emitter.instruction("cmp x0, #6");                                          // does this mixed payload hold an object?
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::OBJECT);    // does this mixed payload hold an object?
     emitter.instruction("b.eq __rt_mixed_from_value_retain");                   // refcounted child pointers must be retained for the boxed owner
-    emitter.instruction("cmp x0, #7");                                          // does this mixed payload hold another mixed cell?
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::MIXED);     // does this mixed payload hold another mixed cell?
     emitter.instruction("b.eq __rt_mixed_from_value_retain");                   // nested mixed cells must also be retained
-    emitter.instruction("cmp x0, #10");                                         // does this mixed payload hold a callable descriptor?
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::CALLABLE);  // does this mixed payload hold a callable descriptor?
     emitter.instruction("b.eq __rt_mixed_from_value_retain");                   // callable descriptors are retained for the boxed owner
-    emitter.instruction("cmp x0, #9");                                          // does this mixed payload hold a PHP resource?
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::RESOURCE);  // does this mixed payload hold a PHP resource?
     emitter.instruction("b.eq __rt_mixed_from_value_resource");                 // resources need a display id bound before they can be shown
     emitter.instruction("b __rt_mixed_from_value_alloc");                       // scalars can be boxed without additional retention
 
     emitter.emit_mixed_resource_identity();
 
     emitter.label("__rt_mixed_from_value_null_container");
-    emitter.instruction("mov x9, #8");                                          // runtime tag 8 is the canonical boxed PHP null
+    crate::emit_load_value_tag(emitter, "x9", crate::ValueTag::NULL);          // select the canonical boxed PHP null tag
     emitter.instruction("str x9, [sp, #0]");                                    // replace the container-shaped tag before allocation
     emitter.instruction("stp xzr, xzr, [sp, #8]");                              // canonical null has no payload words or ownership
     emitter.instruction("b __rt_mixed_from_value_alloc");                       // allocate the normalized Mixed null without retaining the sentinel
@@ -102,9 +102,7 @@ pub fn emit_mixed_from_value(emitter: &mut impl Emitter) {
 
     emitter.label("__rt_mixed_from_value_alloc");
     emitter.instruction(&format!("mov x0, #{}", crate::layout::MIXED_CELL_SIZE)); // mixed cells store tag plus two payload words
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the mixed cell storage
-    emitter.instruction(&format!("mov x9, #{}", crate::layout::MIXED_HEAP_KIND)); // low byte 5 = mixed cell heap kind
-    emitter.instruction("str x9, [x0, #-8]");                                   // install the mixed-cell heap kind in the uniform header
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::MIXED_KIND); // allocate and classify the mixed cell storage
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the saved runtime value tag
     emitter.instruction("str x10, [x0]");                                       // store the runtime value tag at mixed[0]
     emitter.instruction("ldp x11, x12, [sp, #8]");                              // reload the normalized payload words
@@ -132,10 +130,8 @@ pub fn emit_mixed_from_owned_string(emitter: &mut impl Emitter) {
         emitter.instruction("mov QWORD PTR [rbp - 8], rax");                    // save the owned string pointer
         emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                   // save the owned string length
         emitter.instruction(&format!("mov rax, {}", crate::layout::MIXED_CELL_SIZE)); // mixed cells store tag plus two payload words
-        emitter.instruction("call __rt_heap_alloc");                            // allocate the boxed cell
-        emitter.instruction(&format!("mov r10, 0x{:x}", crate::layout::x86_64_heap_kind_word(crate::layout::MIXED_HEAP_KIND))); // stamp the mixed-cell heap kind
-        emitter.instruction("mov QWORD PTR [rax - 8], r10");                    // install the uniform heap header
-        emitter.instruction("mov r10, 1");                                      // runtime tag 1 = string
+        crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::MIXED_KIND); // allocate and classify the boxed cell
+        crate::emit_load_value_tag(emitter, "r10", crate::ValueTag::STRING);   // select the string runtime tag
         emitter.instruction("mov QWORD PTR [rax], r10");                        // publish the string tag
         emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                    // reload the owned string pointer
         emitter.instruction("mov QWORD PTR [rax + 8], r10");                    // transfer the string pointer into the cell
@@ -153,10 +149,8 @@ pub fn emit_mixed_from_owned_string(emitter: &mut impl Emitter) {
     emitter.instruction("add x29, sp, #32");                                    // establish a stable boxer frame
     emitter.instruction("stp x1, x2, [sp, #0]");                                // save the owned string pointer and length
     emitter.instruction(&format!("mov x0, #{}", crate::layout::MIXED_CELL_SIZE)); // mixed cells store tag plus two payload words
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the boxed cell
-    emitter.instruction(&format!("mov x9, #{}", crate::layout::MIXED_HEAP_KIND)); // low byte 5 = mixed cell heap kind
-    emitter.instruction("str x9, [x0, #-8]");                                   // install the uniform heap header
-    emitter.instruction("mov x9, #1");                                          // runtime tag 1 = string
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::MIXED_KIND); // allocate and classify the boxed cell
+    crate::emit_load_value_tag(emitter, "x9", crate::ValueTag::STRING);        // select the string runtime tag
     emitter.instruction("str x9, [x0]");                                        // publish the string tag
     emitter.instruction("ldp x10, x11, [sp, #0]");                              // reload the transferred string pointer and length
     emitter.instruction("stp x10, x11, [x0, #8]");                              // transfer the string pair into the cell
@@ -176,10 +170,10 @@ fn emit_mixed_from_value_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.comment("--- runtime: mixed_from_value ---");
     emitter.label_global("__rt_mixed_from_value");
     // -- a ?ptr<T> container word: address 0 is PHP null, any other address an integer --
-    emitter.instruction(&format!("cmp rax, {}", POINTER_ARRAY_VALUE_TYPE));     // is this a raw ?ptr<T> word from a pointer container?
+    crate::emit_compare_array_value_type(emitter, "rax", crate::ArrayValueType::POINTER_WORD); // is this a raw pointer word from a pointer container?
     emitter.instruction("jne __rt_mixed_from_value_x86_tagged");                // every other tag boxes as it is
     emitter.instruction("xor eax, eax");                                        // runtime tag 0 = integer for a live pointer address
-    emitter.instruction("mov r10, 8");                                          // runtime tag 8 = PHP null for the null pointer word
+    crate::emit_load_value_tag(emitter, "r10", crate::ValueTag::NULL);         // select PHP null for the null pointer word
     emitter.instruction("test rdi, rdi");                                       // is this the null pointer word?
     emitter.instruction("cmovz rax, r10");                                      // box 0 as PHP null
     emitter.label("__rt_mixed_from_value_x86_tagged");
@@ -191,9 +185,9 @@ fn emit_mixed_from_value_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // save the low payload word across helper calls and the final heap allocation
     emitter.instruction("mov QWORD PTR [rbp - 24], rsi");                       // save the high payload word across helper calls and the final heap allocation
     emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // only genuine tracked resources bind a canonical cell
-    emitter.instruction("cmp rax, 4");                                          // do only container-shaped tags need null-payload normalization?
+    crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::INDEXED_ARRAY); // do only container-shaped tags need null-payload normalization?
     emitter.instruction("jl __rt_mixed_from_value_dispatch");                   // scalar tags preserve every payload bit pattern
-    emitter.instruction("cmp rax, 6");                                          // indexed arrays, hashes, and objects are the container-shaped tags
+    crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::OBJECT);    // indexed arrays through objects are the container-shaped tags
     emitter.instruction("jg __rt_mixed_from_value_dispatch");                   // nested Mixed/callable tags use ordinary pointer ownership
     emit_branch_if_null_container(
         emitter,
@@ -202,26 +196,27 @@ fn emit_mixed_from_value_linux_x86_64(emitter: &mut impl Emitter) {
         "__rt_mixed_from_value_null_container",
     );
     emitter.label("__rt_mixed_from_value_dispatch");
-    emitter.instruction("cmp rax, 1");                                          // detect string payloads that need their own owned copy inside the mixed box
+    crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::STRING);   // detect string payloads that need their own owned copy inside the mixed box
     emitter.instruction("je __rt_mixed_from_value_string");                     // strings must be persisted so the mixed cell owns a stable payload
-    emitter.instruction("cmp rax, 4");                                          // detect indexed arrays that participate in refcounted ownership
+    crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::INDEXED_ARRAY); // detect indexed arrays that participate in refcounted ownership
     emitter.instruction("je __rt_mixed_from_value_retain");                     // retain indexed arrays before storing them inside the mixed cell
-    emitter.instruction("cmp rax, 5");                                          // detect associative arrays that participate in refcounted ownership
+    crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::ASSOC_ARRAY); // detect associative arrays that participate in refcounted ownership
     emitter.instruction("je __rt_mixed_from_value_retain");                     // retain associative arrays before storing them inside the mixed cell
-    emitter.instruction("cmp rax, 6");                                          // detect objects that participate in refcounted ownership
+    crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::OBJECT);   // detect objects that participate in refcounted ownership
     emitter.instruction("je __rt_mixed_from_value_retain");                     // retain objects before storing them inside the mixed cell
-    emitter.instruction("cmp rax, 7");                                          // detect nested mixed cells that participate in refcounted ownership
+    crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::MIXED);    // detect nested mixed cells that participate in refcounted ownership
     emitter.instruction("je __rt_mixed_from_value_retain");                     // retain nested mixed cells before storing them inside the parent mixed cell
-    emitter.instruction("cmp rax, 10");                                         // detect callable descriptors that participate in callable ownership
+    crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::CALLABLE); // detect callable descriptors that participate in callable ownership
     emitter.instruction("je __rt_mixed_from_value_retain");                     // retain callable descriptors before storing them inside the mixed cell
-    emitter.instruction("cmp rax, 9");                                          // detect PHP resources, which carry a displayed id rather than ownership
+    crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::RESOURCE); // detect PHP resources, which carry a displayed id rather than ownership
     emitter.instruction("je __rt_mixed_from_value_resource");                   // resources need a display id bound before they can be shown
     emitter.instruction("jmp __rt_mixed_from_value_alloc");                     // scalars can be boxed directly without additional ownership work
 
     emitter.emit_mixed_resource_identity();
 
     emitter.label("__rt_mixed_from_value_null_container");
-    emitter.instruction("mov QWORD PTR [rbp - 8], 8");                          // replace the container-shaped tag with canonical Mixed null
+    crate::emit_load_value_tag(emitter, "r10", crate::ValueTag::NULL);
+    emitter.instruction("mov QWORD PTR [rbp - 8], r10");                        // replace the container-shaped tag with canonical Mixed null
     emitter.instruction("mov QWORD PTR [rbp - 16], 0");                         // canonical null has no low payload or ownership
     emitter.instruction("mov QWORD PTR [rbp - 24], 0");                         // canonical null has no high payload
     emitter.instruction("jmp __rt_mixed_from_value_alloc");                     // allocate the normalized Mixed null without retaining the sentinel
@@ -240,9 +235,7 @@ fn emit_mixed_from_value_linux_x86_64(emitter: &mut impl Emitter) {
 
     emitter.label("__rt_mixed_from_value_alloc");
     emitter.instruction(&format!("mov rax, {}", crate::layout::MIXED_CELL_SIZE)); // mixed cells store tag plus two payload words in the owned heap allocation
-    emitter.instruction("call __rt_heap_alloc");                                // allocate the mixed cell storage through the x86_64 heap wrapper
-    emitter.instruction(&format!("mov r10, 0x{:x}", crate::layout::x86_64_heap_kind_word(crate::layout::MIXED_HEAP_KIND))); // materialize the mixed-cell heap kind word with the x86_64 heap marker
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the allocated payload as a mixed cell in the uniform heap header
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::MIXED_KIND); // allocate and classify the mixed cell storage
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the saved runtime value tag after helper-driven ownership normalization
     emitter.instruction("mov QWORD PTR [rax], r10");                            // store the runtime value tag at mixed[0]
     emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the normalized low payload word after ownership helpers completed

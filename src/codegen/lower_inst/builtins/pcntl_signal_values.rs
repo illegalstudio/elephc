@@ -264,11 +264,11 @@ fn emit_loaded_signal_value_as_int(
             let done = ctx.next_label("pcntl_signal_tagged_done");
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
-                    ctx.emitter.instruction("cmp x4, #8");                      // runtime tag 8 marks null
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x4", elephc_memoir::ValueTag::NULL);                      // runtime tag 8 marks null
                     ctx.emitter.instruction(&format!("b.eq {null}"));           // null coerces to zero
                 }
                 Arch::X86_64 => {
-                    ctx.emitter.instruction("cmp r8, 8");                       // runtime tag 8 marks null
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "r8", elephc_memoir::ValueTag::NULL);                       // runtime tag 8 marks null
                     ctx.emitter.instruction(&format!("je {null}"));             // null coerces to zero
                 }
             }

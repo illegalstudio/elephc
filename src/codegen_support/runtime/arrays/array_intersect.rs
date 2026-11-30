@@ -54,7 +54,7 @@ pub fn emit_array_intersect(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #8]");                                    // save arr2 pointer
 
     // -- create result array with same capacity as arr1 --
-    emitter.instruction("ldr x0, [x0, #8]");                                    // x0 = arr1 capacity
+    elephc_memoir::values::packed_slots::emit_load_capacity(emitter, "x0", "x0"); // x0 = arr1 capacity
     emitter.instruction("mov x1, #8");                                          // x1 = elem_size (8 bytes per int)
     emitter.instruction("bl __rt_array_new");                                   // allocate result array, x0 = result ptr
     emitter.instruction("str x0, [sp, #16]");                                   // save result array pointer

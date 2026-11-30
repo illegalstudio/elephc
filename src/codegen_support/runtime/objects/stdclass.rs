@@ -216,7 +216,7 @@ fn emit_stdclass_new_aarch64(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "x10", "x0");
 
     emitter.instruction("mov x0, #8");                                          // initial capacity = 8 slots
-    emitter.instruction("mov x1, #7");                                          // value_type = 7 (boxed Mixed)
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // value_type = 7 (boxed Mixed)
     emitter.instruction("bl __rt_hash_new");                                    // x0 = empty hash pointer
 
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the saved obj pointer
@@ -295,7 +295,7 @@ fn emit_stdclass_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return Mixed* in x0
 
     emitter.label("__rt_stdclass_get_null");
-    emitter.instruction("mov x0, #8");                                          // tag = 8 (null)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // tag = 8 (null)
     emitter.instruction("mov x1, #0");                                          // payload lo = 0
     emitter.instruction("mov x2, #0");                                          // payload hi = 0
     emitter.instruction("bl __rt_mixed_from_value");                            // box null into a Mixed cell
@@ -336,7 +336,7 @@ fn emit_stdclass_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cbnz x9, __rt_stdclass_set_have_hash");                // already allocated → skip lazy init
 
     emitter.instruction("mov x0, #8");                                          // initial capacity = 8 slots
-    emitter.instruction("mov x1, #7");                                          // value_type = 7 (boxed Mixed)
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // value_type = 7 (boxed Mixed)
     emitter.instruction("bl __rt_hash_new");                                    // x0 = empty hash pointer
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the property-hash slot address
     emitter.instruction("str x0, [x10]");                                       // publish the lazily allocated property hash
@@ -349,7 +349,7 @@ fn emit_stdclass_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #16]");                                   // x2 = name_len (key_hi)
     emitter.instruction("ldr x3, [sp, #24]");                                   // x3 = value_lo (Mixed pointer)
     emitter.instruction("mov x4, #0");                                          // value_hi (unused for boxed Mixed)
-    emitter.instruction("mov x5, #7");                                          // value_tag = 7 (boxed Mixed)
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);                                          // value_tag = 7 (boxed Mixed)
     emitter.instruction("bl __rt_hash_set");                                    // x0 = updated hash pointer
 
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the property-hash slot address
@@ -508,7 +508,7 @@ fn emit_stdclass_new_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "r10", "rax");
 
     emitter.instruction("mov rdi, 8");                                          // pass the hash capacity through the SysV first argument
-    emitter.instruction("mov rsi, 7");                                          // pass the boxed Mixed value type through the SysV second argument
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // pass the boxed Mixed value type through the SysV second argument
     emitter.instruction("call __rt_hash_new");                                  // rax = empty hash pointer
 
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the saved obj pointer
@@ -594,7 +594,7 @@ fn emit_stdclass_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return Mixed* in rax
 
     emitter.label("__rt_stdclass_get_null");
-    emitter.instruction("mov rax, 8");                                          // tag = 8 (null) for mixed_from_value
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // tag = 8 (null) for mixed_from_value
     emitter.instruction("mov rdi, 0");                                          // value_lo = 0
     emitter.instruction("mov rsi, 0");                                          // value_hi = 0
     emitter.instruction("call __rt_mixed_from_value");                          // box null into a Mixed cell
@@ -742,7 +742,7 @@ fn emit_stdclass_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_stdclass_set_have_hash");                     // skip lazy init when present
 
     emitter.instruction("mov rdi, 8");                                          // pass the hash capacity through the SysV first argument
-    emitter.instruction("mov rsi, 7");                                          // pass the boxed Mixed value type through the SysV second argument
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // pass the boxed Mixed value type through the SysV second argument
     emitter.instruction("call __rt_hash_new");                                  // rax = empty hash pointer
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the property-hash slot address
     emitter.instruction("mov QWORD PTR [r10], rax");                            // publish the lazily allocated property hash
@@ -755,7 +755,7 @@ fn emit_stdclass_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // rdx = name_len (key_hi)
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // rcx = mixed_ptr (value_lo)
     emitter.instruction("xor r8, r8");                                          // value_hi = 0 (unused for boxed Mixed)
-    emitter.instruction("mov r9, 7");                                           // value_tag = 7 (boxed Mixed)
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // value_tag = 7 (boxed Mixed)
     emitter.instruction("call __rt_hash_set");                                  // rax = updated hash pointer
 
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the property-hash slot address

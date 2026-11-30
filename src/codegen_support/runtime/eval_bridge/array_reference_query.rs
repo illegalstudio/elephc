@@ -21,12 +21,9 @@
 //!   writes no output slot, and cannot throw, so it needs no status/output split.
 //! - Both supported architectures define the same symbol with the same argument order.
 
+use elephc_memoir::ValueTag;
+
 use super::*;
-
-/// Runtime tag marking a hash entry whose `value_lo` is a managed reference cell.
-
-/// Runtime tag of an associative array payload inside a boxed Mixed cell.
-const ASSOC_ARRAY_TAG: i64 = elephc_memoir::ValueTag::ASSOC_ARRAY.raw() as i64;
 
 /// Emits `__elephc_eval_array_entry_is_shared_reference_v1` for the active target.
 ///
@@ -53,7 +50,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x2, [sp, #16]");                                   // save the entry key byte length
     emitter.instruction("cbz x0, __elephc_eval_array_entry_ref_no");            // a null array box carries no entry state
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0 = payload tag, x1 = payload low word
-    emitter.instruction(&format!("cmp x0, #{ASSOC_ARRAY_TAG}"));                // only associative arrays own hash entries
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", ValueTag::ASSOC_ARRAY); // only associative arrays own hash entries
     emitter.instruction("b.ne __elephc_eval_array_entry_ref_no");               // every other shape is an ordinary by-value override
     emitter.instruction("str x1, [sp, #24]");                                   // save the hash table pointer across key normalization
     emitter.instruction("ldr x1, [sp, #8]");                                    // x1 = key bytes pointer
@@ -88,7 +85,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __elephc_eval_array_entry_ref_no_x86");             // report an ordinary override for a missing container
     emitter.instruction("mov rax, rdi");                                        // the unbox helper takes its boxed input in rax
     emitter.instruction("call __rt_mixed_unbox");                               // rax = payload tag, rdi = payload low word
-    emitter.instruction(&format!("cmp rax, {ASSOC_ARRAY_TAG}"));                // only associative arrays own hash entries
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", ValueTag::ASSOC_ARRAY); // only associative arrays own hash entries
     emitter.instruction("jne __elephc_eval_array_entry_ref_no_x86");            // every other shape is an ordinary by-value override
     emitter.instruction("mov QWORD PTR [rbp - 32], rdi");                       // save the hash table pointer across key normalization
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // rax = key bytes pointer

@@ -39,9 +39,9 @@ pub fn emit_iterable_write_stdout(emitter: &mut Emitter) {
     emitter.instruction("mov x29, sp");                                         // establish a frame pointer for the helper
 
     emitter.instruction("bl __rt_heap_kind");                                   // x0 = heap kind tag for the iterable payload
-    emitter.instruction("cmp x0, #2");                                          // is the iterable backed by an indexed array?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::ARRAY_KIND);                                          // is the iterable backed by an indexed array?
     emitter.instruction("b.eq __rt_iterable_write_stdout_array");               // indexed arrays print as the literal \"Array\"
-    emitter.instruction("cmp x0, #3");                                          // is the iterable backed by a hash table?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::HASH_KIND);                                          // is the iterable backed by a hash table?
     emitter.instruction("b.eq __rt_iterable_write_stdout_array");               // hash tables also print as the literal \"Array\"
     emitter.instruction("b __rt_iterable_write_stdout_done");                   // every other heap kind is a silent no-op
 
@@ -75,9 +75,9 @@ fn emit_iterable_write_stdout_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish a frame pointer for the helper
 
     emitter.instruction("call __rt_heap_kind");                                 // rax = heap kind tag for the iterable payload
-    emitter.instruction("cmp rax, 2");                                          // is the iterable backed by an indexed array?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::ARRAY_KIND);                                          // is the iterable backed by an indexed array?
     emitter.instruction("je __rt_iterable_write_stdout_array");                 // indexed arrays print as the literal \"Array\"
-    emitter.instruction("cmp rax, 3");                                          // is the iterable backed by a hash table?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::HASH_KIND);                                          // is the iterable backed by a hash table?
     emitter.instruction("je __rt_iterable_write_stdout_array");                 // hash tables also print as the literal \"Array\"
     emitter.instruction("jmp __rt_iterable_write_stdout_done");                 // every other heap kind is a silent no-op
 

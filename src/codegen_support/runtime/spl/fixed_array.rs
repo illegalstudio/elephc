@@ -9,6 +9,7 @@
 //! - Slots store owned boxed `Mixed` cells or null pointers for unset/null entries.
 //! - Resize and overwrite paths release replaced Mixed cells before losing ownership.
 
+use elephc_memoir::ValueTag;
 use elephc_memoir::values::packed_mixed_copy::PackedMixedCopy;
 use elephc_memoir::values::{packed_slots, throwable_storage};
 use crate::codegen_support::abi;
@@ -19,8 +20,6 @@ use elephc_memoir::values::spl_storage;
 
 use super::offset_convert::SPL_OFFSET_MODE_FIXED;
 
-const INT_TAG: i64 = elephc_memoir::ValueTag::INT.raw() as i64;
-const NULL_TAG: i64 = elephc_memoir::ValueTag::NULL.raw() as i64;
 const SPL_FIXED_CONSTRUCT_SIZE_MSG_LEN: usize =
     "SplFixedArray::__construct(): Argument #1 ($size) must be greater than or equal to 0".len();
 const SPL_FIXED_SET_SIZE_MSG_LEN: usize =
@@ -138,7 +137,7 @@ fn emit_offset_exists_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x12, [x11, x10, lsl #3]");                         // load candidate Mixed cell pointer
     emitter.instruction("cbz x12, __rt_spl_fixed_offset_exists_false");         // unset slots do not exist for isset()
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x13", "x12");         // load boxed Mixed tag
-    emitter.instruction(&format!("cmp x13, #{}", NULL_TAG));                    // explicit null behaves like unset for isset()
+    elephc_memoir::emit_compare_value_tag(emitter, "x13", ValueTag::NULL);      // explicit null behaves like unset for isset()
     emitter.instruction("cset x0, ne");                                         // return true when slot is non-null
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release offset frame
@@ -211,7 +210,7 @@ fn emit_offset_set_aarch64(emitter: &mut Emitter) {
     emit_unbox_saved_offset_aarch64(emitter);
     super::super::exceptions::guards::unguard(emitter, 64, 96);
     emitter.instruction("ldr x12, [sp, #24]");                                  // reload offset tag
-    emitter.instruction(&format!("cmp x12, #{}", INT_TAG));                     // fixed-array offsets must be integers
+    elephc_memoir::emit_compare_value_tag(emitter, "x12", ValueTag::INT);       // fixed-array offsets must be integers
     emitter.instruction("b.ne __rt_spl_fixed_offset_set_type_throw");           // reject non-integer offsets
     emitter.instruction("ldr x10, [sp, #32]");                                  // reload integer offset
     emitter.instruction("cmp x10, #0");                                         // reject negative offsets
@@ -293,7 +292,7 @@ fn emit_offset_prefix_aarch64(emitter: &mut Emitter, type_label: &str, range_lab
     emitter.instruction("str x1, [sp, #8]");                                    // save boxed offset
     emit_unbox_saved_offset_aarch64(emitter);
     emitter.instruction("ldr x12, [sp, #24]");                                  // reload offset tag
-    emitter.instruction(&format!("cmp x12, #{}", INT_TAG));                     // fixed-array offsets must be integers
+    elephc_memoir::emit_compare_value_tag(emitter, "x12", ValueTag::INT);       // fixed-array offsets must be integers
     emitter.instruction(&format!("b.ne {}", type_label));                       // reject non-integer offsets
     emitter.instruction("ldr x10, [sp, #32]");                                  // reload integer offset
     emitter.instruction("cmp x10, #0");                                         // reject negative offsets
@@ -350,8 +349,8 @@ fn emit_from_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #8]");                                    // save source PHP array
     emitter.instruction("str x2, [sp, #16]");                                   // save preserveKeys flag
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x1");
-    emitter.instruction("and x9, x9, #0xff");                                   // isolate the low heap kind byte
-    emitter.instruction("cmp x9, #3");                                          // is the source an associative array hash?
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "x9", "x9");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::HASH_KIND);                                          // is the source an associative array hash?
     emitter.instruction("b.eq __rt_spl_fixed_from_array_hash_size");            // hash sources need key-aware sizing
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "x10", "x1"); // indexed source size equals logical array length
     emitter.instruction("str x10, [sp, #24]");                                  // save constructor size
@@ -428,13 +427,12 @@ fn emit_copy_from_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #8]");                                    // save source PHP array
     emitter.instruction("str x2, [sp, #16]");                                   // save preserveKeys flag
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x1");
-    emitter.instruction("and x9, x9, #0xff");                                   // isolate the low heap kind byte
-    emitter.instruction("cmp x9, #3");                                          // is the source an associative array hash?
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "x9", "x9");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::HASH_KIND);                                          // is the source an associative array hash?
     emitter.instruction("b.eq __rt_spl_fixed_copy_from_hash");                  // hash sources need insertion-order import
     emitter.instruction("mov x0, x1");                                          // pass source array to mixed conversion
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x1", "x0");
-    emitter.instruction("lsr x1, x1, #8");                                      // move value_type tag down to the low byte
-    emitter.instruction("and x1, x1, #0x7f");                                   // isolate the indexed-array value_type tag without COW metadata
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x1", "x1");
     emitter.instruction("bl __rt_array_to_mixed");                              // normalize source slots to boxed Mixed cells
     emitter.instruction("str x0, [sp, #8]");                                    // save possibly-converted source array
     packed_slots::emit_load_length(emitter, "x1", "x0");                                        // load source logical length
@@ -543,7 +541,7 @@ fn emit_copy_from_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x10, [sp, #80]");                                  // preserve destination index across release
     emitter.instruction("bl __rt_decref_mixed");                                // release any overwritten destination cell
     emitter.instruction("ldr x5, [sp, #72]");                                   // reload hash value runtime tag
-    emitter.instruction("cmp x5, #7");                                          // is the hash value already a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);                                          // is the hash value already a boxed Mixed cell?
     emitter.instruction("b.eq __rt_spl_fixed_copy_hash_retain_mixed");          // retain existing boxes instead of nesting them
     emitter.instruction("mov x0, x5");                                          // pass runtime tag to mixed boxing helper
     emitter.instruction("ldr x1, [sp, #56]");                                   // pass value low payload to mixed boxing helper
@@ -571,10 +569,10 @@ fn emit_copy_from_array_aarch64(emitter: &mut Emitter) {
 }
 
 /// Emits a tail-call sequence to construct a boxed null Mixed cell on aarch64.
-/// Sets NULL_TAG (8) as runtime tag, zero payload words, and tail-calls `__rt_mixed_from_value`.
+/// Loads the canonical null tag, clears its payload words, and tail-calls `__rt_mixed_from_value`.
 /// Used when returning null from a leaf call path (e.g., offsetGet on unset slot).
 fn emit_tail_boxed_null_aarch64(emitter: &mut Emitter) {
-    emitter.instruction(&format!("mov x0, #{}", NULL_TAG));                     // runtime tag 8 = null
+    elephc_memoir::emit_load_value_tag(emitter, "x0", ValueTag::NULL);          // return the canonical null tag
     emitter.instruction("mov x1, xzr");                                         // null payload low word is empty
     emitter.instruction("mov x2, xzr");                                         // null payload high word is empty
     emitter.instruction("b __rt_mixed_from_value");                             // tail-call boxed Mixed construction
@@ -753,7 +751,7 @@ fn emit_offset_set_x86_64(emitter: &mut Emitter) {
     emit_unbox_saved_offset_x86_64(emitter);
     super::super::exceptions::guards::unguard(emitter, 64, 96);
     emitter.instruction("mov r12, QWORD PTR [rbp - 32]");                       // reload offset tag
-    emitter.instruction(&format!("cmp r12, {}", INT_TAG));                      // fixed-array offsets must be integers
+    elephc_memoir::emit_compare_value_tag(emitter, "r12", ValueTag::INT);       // fixed-array offsets must be integers
     emitter.instruction("jne __rt_spl_fixed_offset_set_type_throw");            // reject non-integer offsets
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload integer offset
     emitter.instruction("cmp r10, 0");                                          // reject negative offsets
@@ -837,7 +835,7 @@ fn emit_offset_prefix_x86_64(emitter: &mut Emitter, type_label: &str, range_labe
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save boxed offset
     emit_unbox_saved_offset_x86_64(emitter);
     emitter.instruction("mov r12, QWORD PTR [rbp - 32]");                       // reload offset tag
-    emitter.instruction(&format!("cmp r12, {}", INT_TAG));                      // fixed-array offsets must be integers
+    elephc_memoir::emit_compare_value_tag(emitter, "r12", ValueTag::INT);       // fixed-array offsets must be integers
     emitter.instruction(&format!("jne {}", type_label));                        // reject non-integer offsets
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload integer offset
     emitter.instruction("cmp r10, 0");                                          // reject negative offsets
@@ -894,8 +892,8 @@ fn emit_from_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save source PHP array
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save preserveKeys flag
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "r10", "rsi");
-    emitter.instruction("and r10, 0xff");                                       // isolate the low heap kind byte
-    emitter.instruction("cmp r10, 3");                                          // is the source an associative array hash?
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "r10", "r10");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "r10", elephc_memoir::layout::HASH_KIND);                                          // is the source an associative array hash?
     emitter.instruction("je __rt_spl_fixed_from_array_hash_size_x86");          // hash sources need key-aware sizing
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "r10", "rsi"); // indexed source size equals logical array length
     emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // save constructor size
@@ -972,8 +970,8 @@ fn emit_copy_from_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save source PHP array
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save preserveKeys flag
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "r10", "rsi");
-    emitter.instruction("and r10, 0xff");                                       // isolate the low heap kind byte
-    emitter.instruction("cmp r10, 3");                                          // is the source an associative array hash?
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "r10", "r10");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "r10", elephc_memoir::layout::HASH_KIND);                                          // is the source an associative array hash?
     emitter.instruction("je __rt_spl_fixed_copy_from_hash_x86");                // hash sources need insertion-order import
     emitter.instruction("mov rax, rsi");                                        // pass source array to mixed conversion
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "rsi", "rax");
@@ -1082,7 +1080,7 @@ fn emit_copy_from_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [r12 + r10 * 8]");                  // load existing destination Mixed cell
     emitter.instruction("mov QWORD PTR [rbp - 88], r10");                       // preserve destination index across release
     emitter.instruction("call __rt_decref_mixed");                              // release any overwritten destination cell
-    emitter.instruction("cmp QWORD PTR [rbp - 80], 7");                         // is the hash value already a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 80]", elephc_memoir::ValueTag::MIXED);                         // is the hash value already a boxed Mixed cell?
     emitter.instruction("je __rt_spl_fixed_copy_hash_retain_mixed_x86");        // retain existing boxes instead of nesting them
     emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // pass runtime tag to mixed boxing helper
     emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                       // pass value low payload to mixed boxing helper
@@ -1110,10 +1108,10 @@ fn emit_copy_from_array_x86_64(emitter: &mut Emitter) {
 }
 
 /// Emits a tail-call sequence to construct a boxed null Mixed cell on x86_64.
-/// Sets NULL_TAG (8) as runtime tag, zero payload registers, and tail-calls `__rt_mixed_from_value`.
+/// Loads the canonical null tag, clears its payload registers, and tail-calls `__rt_mixed_from_value`.
 /// Used when returning null from a leaf call path (e.g., offsetGet on unset slot).
 fn emit_tail_boxed_null_x86_64(emitter: &mut Emitter) {
-    emitter.instruction(&format!("mov rax, {}", NULL_TAG));                     // runtime tag 8 = null
+    elephc_memoir::emit_load_value_tag(emitter, "rax", ValueTag::NULL);         // return the canonical null tag
     emitter.instruction("xor rdi, rdi");                                        // null payload low word is empty
     emitter.instruction("xor rsi, rsi");                                        // null payload high word is empty
     emitter.instruction("jmp __rt_mixed_from_value");                           // tail-call boxed Mixed construction

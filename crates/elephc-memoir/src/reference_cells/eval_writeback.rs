@@ -120,11 +120,11 @@ fn emit_aarch64_replace_staged(
         emitter.instruction(&format!("cbz x9, {drop_new}"));                    // discard the replacement if the destination is absent
     }
     emitter.instruction("ldr x11, [x9]");                                       // inspect the old payload tag before overwriting the cell
-    emitter.instruction("cmp x11, #1");                                         // strings own a persisted heap payload that needs safe free
+    crate::emit_compare_value_tag(emitter, "x11", crate::ValueTag::STRING);   // strings own a persisted heap payload that needs safe free
     emitter.instruction(&format!("b.eq {}", release_string));                   // release string payloads through the string-safe free path
-    emitter.instruction("cmp x11, #4");                                         // tags below array/hash/object/mixed are scalar payloads
+    crate::emit_compare_value_tag(emitter, "x11", crate::REFCOUNTED_VALUE_TAGS.first()); // tags below the refcounted range are scalar payloads
     emitter.instruction(&format!("b.lo {}", copy_new));                         // scalar payloads can be overwritten directly
-    emitter.instruction("cmp x11, #7");                                         // tags above the refcounted payload range are not released here
+    crate::emit_compare_value_tag(emitter, "x11", crate::REFCOUNTED_VALUE_TAGS.last()); // tags above the refcounted payload range are not released here
     emitter.instruction(&format!("b.hi {}", copy_new));                         // unknown/null payload tags can be overwritten directly
     emitter.instruction("ldr x0, [x9, #8]");                                    // pass the old refcounted child payload to the generic release helper
     emitter.emit_call_label("__rt_decref_any");
@@ -150,11 +150,11 @@ fn emit_x86_64_replace_staged(
         emitter.instruction(&format!("jz {drop_new}"));                         // discard the replacement if the destination is absent
     }
     emitter.instruction("mov r9, QWORD PTR [r10]");                             // inspect the old payload tag before overwriting the cell
-    emitter.instruction("cmp r9, 1");                                           // strings own a persisted heap payload that needs safe free
+    crate::emit_compare_value_tag(emitter, "r9", crate::ValueTag::STRING);    // strings own a persisted heap payload that needs safe free
     emitter.instruction(&format!("je {}", release_string));                     // release string payloads through the string-safe free path
-    emitter.instruction("cmp r9, 4");                                           // tags below array/hash/object/mixed are scalar payloads
+    crate::emit_compare_value_tag(emitter, "r9", crate::REFCOUNTED_VALUE_TAGS.first()); // tags below the refcounted range are scalar payloads
     emitter.instruction(&format!("jl {}", copy_new));                           // scalar payloads can be overwritten directly
-    emitter.instruction("cmp r9, 7");                                           // tags above the refcounted payload range are not released here
+    crate::emit_compare_value_tag(emitter, "r9", crate::REFCOUNTED_VALUE_TAGS.last()); // tags above the refcounted payload range are not released here
     emitter.instruction(&format!("jg {}", copy_new));                           // unknown/null payload tags can be overwritten directly
     emitter.instruction("mov rax, QWORD PTR [r10 + 8]");                        // pass the old refcounted child payload to the generic release helper
     emitter.emit_call_label("__rt_decref_any");

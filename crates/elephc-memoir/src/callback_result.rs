@@ -42,17 +42,17 @@ pub fn emit_pack(
     abi::emit_symbol_address(emitter, callback, "__rt_exception_release_owned");
     abi::emit_store_to_address(emitter, callback, frame, 72);
     abi::emit_load_from_address(emitter, scratch, frame, 8);
-    emitter.instruction(&if arm { format!("cmp x9, #{}", tags.callable) } else { format!("cmp r9, {}", tags.callable) });        // callable descriptors have a dedicated exceptional release path
+    crate::emit_compare_value_tag(emitter, scratch, tags.callable);             // callable descriptors have a dedicated exceptional release path
     emitter.instruction(if arm { "b.ne __rt_finfo_guard_heap" } else { "jne __rt_finfo_guard_heap" }); // use ordinary typed heap cleanup for other values
     abi::emit_symbol_address(emitter, callback, "__rt_exception_release_callable");
     abi::emit_store_to_address(emitter, callback, frame, 72);
     emitter.instruction(if arm { "b __rt_finfo_guard_owner" } else { "jmp __rt_finfo_guard_owner" }); // guard the returned callable and its captures
     emitter.label("__rt_finfo_guard_heap");
-    emitter.instruction(&if arm { format!("cmp x9, #{}", tags.string) } else { format!("cmp r9, {}", tags.string) });          // returned strings also transfer an allocation owner
+    crate::emit_compare_value_tag(emitter, scratch, tags.string);               // returned strings also transfer an allocation owner
     emitter.instruction(if arm { "b.eq __rt_finfo_guard_owner" } else { "je __rt_finfo_guard_owner" }); // protect an owned string during record allocation
-    emitter.instruction(&if arm { format!("cmp x9, #{}", tags.first_refcounted) } else { format!("cmp r9, {}", tags.first_refcounted) });          // scalar return registers must never be treated as heap pointers
+    crate::emit_compare_value_tag(emitter, scratch, tags.first_refcounted);      // scalar return registers must never be treated as heap pointers
     emitter.instruction(if arm { "b.lo __rt_finfo_guard_publish" } else { "jb __rt_finfo_guard_publish" }); // leave scalar guards empty
-    emitter.instruction(&if arm { format!("cmp x9, #{}", tags.last_refcounted) } else { format!("cmp r9, {}", tags.last_refcounted) });          // arrays, objects and Mixed returns are refcounted owners
+    crate::emit_compare_value_tag(emitter, scratch, tags.last_refcounted);       // arrays, objects and Mixed returns are refcounted owners
     emitter.instruction(if arm { "b.hi __rt_finfo_guard_publish" } else { "ja __rt_finfo_guard_publish" }); // raw resources and null carry no heap owner
     emitter.label("__rt_finfo_guard_owner");
     abi::emit_load_from_address(emitter, scratch, frame, 16);
@@ -96,13 +96,13 @@ pub fn emit_release(emitter: &mut impl Emitter, tags: OwnerTags) {
     emitter.instruction(if arm { "bl __rt_heap_free_safe" } else { "call __rt_heap_free_safe" }); // retire the record before any PHP destructor can reenter
     // -- dispatch the transferred owner to its declared representation's release path --
     abi::emit_load_from_address(emitter, scratch, frame, 0);
-    emitter.instruction(&if arm { format!("cmp x9, #{}", tags.string) } else { format!("cmp r9, {}", tags.string) });          // raw strings use the validated allocation release helper
+    crate::emit_compare_value_tag(emitter, scratch, tags.string);               // raw strings use the validated allocation release helper
     emitter.instruction(if arm { "b.eq __rt_finfo_result_string" } else { "je __rt_finfo_result_string" }); // release the transferred string allocation
-    emitter.instruction(&if arm { format!("cmp x9, #{}", tags.callable) } else { format!("cmp r9, {}", tags.callable) });        // callable captures require descriptor cleanup
+    crate::emit_compare_value_tag(emitter, scratch, tags.callable);             // callable captures require descriptor cleanup
     emitter.instruction(if arm { "b.eq __rt_finfo_result_callable" } else { "je __rt_finfo_result_callable" }); // preserve the callable ownership protocol
-    emitter.instruction(&if arm { format!("cmp x9, #{}", tags.first_refcounted) } else { format!("cmp r9, {}", tags.first_refcounted) });          // lower tags are non-owning scalars
+    crate::emit_compare_value_tag(emitter, scratch, tags.first_refcounted);      // lower tags are non-owning scalars
     emitter.instruction(if arm { "b.lo __rt_finfo_result_done" } else { "jb __rt_finfo_result_done" }); // scalar results carry no transferred heap owner
-    emitter.instruction(&if arm { format!("cmp x9, #{}", tags.last_refcounted) } else { format!("cmp r9, {}", tags.last_refcounted) });          // arrays, objects and Mixed results are refcounted
+    crate::emit_compare_value_tag(emitter, scratch, tags.last_refcounted);       // arrays, objects and Mixed results are refcounted
     emitter.instruction(if arm { "b.hi __rt_finfo_result_done" } else { "ja __rt_finfo_result_done" }); // null and raw descriptors have no heap owner
     abi::emit_load_from_address(emitter, ret, frame, 8);
     emitter.instruction(if arm { "bl __rt_decref_any" } else { "call __rt_decref_any" }); // release the result under PHP's active finally exception state

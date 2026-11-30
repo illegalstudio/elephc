@@ -10,6 +10,35 @@
 
 use crate::{Arch, Emitter, abi};
 
+/// Default usable stack bytes reserved for one Fiber, excluding its guard page.
+pub const DEFAULT_FIBER_STACK_BYTES: i32 = 256 * 1024;
+/// Bytes occupied by the complete AArch64 callee-saved context.
+pub const AARCH64_SWITCH_SAVE_BYTES: i32 = 160;
+/// Bytes occupied by the x86_64 callee-saved registers below the return address.
+pub const X86_64_SWITCH_SAVE_BYTES: i32 = 48;
+/// Bytes occupied by a fresh x86_64 Fiber frame, including its return address.
+pub const X86_64_INITIAL_FRAME_BYTES: i32 = X86_64_SWITCH_SAVE_BYTES + 8;
+/// Offset of the resume address inside a fresh x86_64 Fiber frame.
+pub const X86_64_INITIAL_FRAME_RIP_OFFSET: i32 = X86_64_SWITCH_SAVE_BYTES;
+/// Offset of the resume address inside a fresh AArch64 Fiber frame.
+pub const AARCH64_INITIAL_FRAME_LR_OFFSET: i32 = 88;
+
+/// Returns the target's complete initial Fiber frame size.
+pub const fn initial_frame_bytes(arch: Arch) -> i32 {
+    match arch {
+        Arch::AArch64 => AARCH64_SWITCH_SAVE_BYTES,
+        Arch::X86_64 => X86_64_INITIAL_FRAME_BYTES,
+    }
+}
+
+/// Returns the entry-trampoline displacement inside the target's initial Fiber frame.
+pub const fn initial_entry_offset(arch: Arch) -> i32 {
+    match arch {
+        Arch::AArch64 => AARCH64_INITIAL_FRAME_LR_OFFSET,
+        Arch::X86_64 => X86_64_INITIAL_FRAME_RIP_OFFSET,
+    }
+}
+
 /// Byte offset of the `state` field (0=NotStarted 1=Running 2=Suspended 3=Terminated).
 pub const FIBER_STATE_OFFSET: i32 = 8;
 /// Byte offset of the `stack_base` field (low address of the fiber stack region, includes guard page).
@@ -245,32 +274,25 @@ impl GeneratorOwner {
 }
 
 /// Allocates and initializes the coroutine payload and the first frame of its native stack.
-/// The compiler supplies the stack capacity, frame offsets and failure handling.
-pub fn emit_payload_and_stack(
-    emitter: &mut impl Emitter,
-    stack_bytes: i32,
-    initial_frame_bytes: i32,
-    initial_entry_offset: i32,
-) {
+pub fn emit_payload_and_stack(emitter: &mut impl Emitter) {
+    let initial_frame_bytes = initial_frame_bytes(emitter.arch());
+    let initial_entry_offset = initial_entry_offset(emitter.arch());
     match emitter.arch() {
-        Arch::AArch64 => emit_arm64(emitter, stack_bytes, initial_frame_bytes, initial_entry_offset),
-        Arch::X86_64 => emit_x86_64(emitter, stack_bytes, initial_frame_bytes, initial_entry_offset),
+        Arch::AArch64 => emit_arm64(emitter, initial_frame_bytes, initial_entry_offset),
+        Arch::X86_64 => emit_x86_64(emitter, initial_frame_bytes, initial_entry_offset),
     }
 }
 
 /// Emits the AArch64 payload and initial native stack in the constructor's saved registers.
 fn emit_arm64(
     emitter: &mut impl Emitter,
-    stack_bytes: i32,
     initial_frame_bytes: i32,
     initial_entry_offset: i32,
 ) {
     // -- allocate the Fiber object payload --
     emitter.instruction(&format!("mov x0, #{}", FIBER_OBJECT_SIZE));            // size in bytes for the Fiber object payload
-    emitter.instruction("bl __rt_heap_alloc");                                  // x0 = pointer to the object payload (header at x0-8)
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::OBJECT_KIND); // allocate and classify the Fiber object payload
     emitter.instruction("mov x21, x0");                                         // x21 = Fiber object pointer (kept until return)
-    emitter.instruction("mov x9, #4");                                          // heap kind 4 = object instance
-    emitter.instruction("str x9, [x21, #-8]");                                  // stamp the kind in the uniform heap header
     emitter.instruction("bl __rt_object_handle_acquire");                       // bind the new Fiber object to its PHP object handle (x0 still holds it)
     emitter.instruction("str x20, [x21]");                                      // store the runtime class_id at the object header
 
@@ -307,7 +329,7 @@ fn emit_arm64(
     emitter.instruction(&format!("str x22, [x21, #{}]", FIBER_CALLABLE_WRAPPER_OFFSET)); // callable wrapper = Fiber entry ABI adapter
 
     // -- allocate the per-fiber stack via mmap; alloc returns base/top/total --
-    emitter.instruction(&format!("mov x0, #{}", stack_bytes));                  // request the default usable fiber stack size in bytes
+    emitter.instruction(&format!("mov x0, #{}", DEFAULT_FIBER_STACK_BYTES));   // request the default usable fiber stack size in bytes
     emitter.instruction("bl __rt_fiber_alloc_stack");                           // x0 = stack_base (mapping start), x1 = stack_top, x2 = total mapped length
     emitter.instruction("cbz x0, __rt_fiber_construct_stack_failed");           // abort construction if mmap failed instead of writing a fake frame at NULL
     emitter.instruction(&format!("str x0, [x21, #{}]", FIBER_STACK_BASE_OFFSET)); // stack_base = mmap mapping start (includes the guard page)
@@ -334,16 +356,13 @@ fn emit_arm64(
 /// Emits the X86_64 payload and initial native stack in the constructor's saved registers.
 fn emit_x86_64(
     emitter: &mut impl Emitter,
-    stack_bytes: i32,
     initial_frame_bytes: i32,
     initial_entry_offset: i32,
 ) {
     // -- allocate the Fiber object payload --
     emitter.instruction(&format!("mov rax, {}", FIBER_OBJECT_SIZE));            // size in bytes for the Fiber object payload
-    emitter.instruction("call __rt_heap_alloc");                                // rax = pointer to the object payload
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::OBJECT_KIND); // allocate and classify the Fiber object payload
     emitter.instruction("mov r14, rax");                                        // r14 = Fiber object pointer kept until return
-    emitter.instruction(&format!("mov r10, 0x{:x}", crate::layout::x86_64_heap_kind_word(crate::layout::OBJECT_HEAP_KIND))); // materialize the object heap kind word
-    emitter.instruction("mov QWORD PTR [r14 - 8], r10");                        // stamp the allocation as an object instance
     emitter.instruction("call __rt_object_handle_acquire");                     // bind the new Fiber object to its PHP object handle (rax still holds it)
     emitter.instruction("mov QWORD PTR [r14], r13");                            // store the runtime class_id at the object header
 
@@ -362,7 +381,7 @@ fn emit_x86_64(
     emitter.instruction(&format!("mov QWORD PTR [r14 + {}], r15", FIBER_CALLABLE_WRAPPER_OFFSET)); // callable wrapper = Fiber entry ABI adapter
 
     // -- allocate the per-fiber stack via mmap; alloc returns base/top/total --
-    emitter.instruction(&format!("mov edi, {}", stack_bytes));                  // request the default usable fiber stack size in bytes
+    emitter.instruction(&format!("mov edi, {}", DEFAULT_FIBER_STACK_BYTES));   // request the default usable fiber stack size in bytes
     emitter.instruction("call __rt_fiber_alloc_stack");                         // rax = stack_base, rdx = stack_top, rcx = total mapped length
     emitter.instruction("test rax, rax");                                       // did mmap return a real stack mapping?
     emitter.instruction("jz __rt_fiber_construct_stack_failed");                // abort construction before writing a fake frame at NULL
@@ -386,7 +405,7 @@ fn emit_x86_64(
 
 /// Allocates a one-word unwind sentinel without assigning it a PHP object handle.
 pub fn emit_unwind_marker(emitter: &mut impl crate::Emitter) {
-    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::HeapKind::new(crate::layout::OBJECT_HEAP_KIND));
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::OBJECT_KIND);
     match emitter.arch() {
         crate::Arch::AArch64 => {
             emitter.instruction("mov x9, #-3");                                 // keep the sentinel outside catchable PHP class ids
@@ -413,5 +432,25 @@ pub fn emit_compact_error(emitter: &mut impl crate::Emitter) {
                 emitter.instruction(&format!("mov QWORD PTR [rax + {offset}], r10")); // publish the word in the compact payload
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Initial Fiber frames keep their target alignment and trampoline placement.
+    #[test]
+    fn initial_fiber_frame_geometry_is_self_consistent() {
+        for arch in [Arch::AArch64, Arch::X86_64] {
+            let bytes = initial_frame_bytes(arch);
+            let entry = initial_entry_offset(arch);
+            assert_eq!(bytes % 8, 0);
+            assert!(entry >= 0);
+            assert!(entry + 8 <= bytes);
+        }
+        assert_eq!(AARCH64_SWITCH_SAVE_BYTES % 16, 0);
+        assert_eq!(X86_64_INITIAL_FRAME_BYTES, X86_64_SWITCH_SAVE_BYTES + 8);
+        assert!(DEFAULT_FIBER_STACK_BYTES > AARCH64_SWITCH_SAVE_BYTES);
     }
 }

@@ -8,13 +8,45 @@
 //! - The marker borrows a caller slot and carries its native representation.
 //! - Callers decide when to retire an old payload and when to free a moved box.
 
-use crate::{Emitter, TargetAbi, layout, owner_layout::{self, InvokerSlotWords}};
+use core::fmt;
+
+use crate::{Emitter, TargetAbi, ValueTag, layout, owner_layout::InvokerSlotWords};
 
 /// Internal Mixed tag identifying an invoker's reference marker.
-pub const INVOKER_ARG_REF_CELL_TAG: i64 = owner_layout::INVOKER_ARG_REF_CELL_TAG as i64;
+pub const INVOKER_ARG_REF_CELL_TAG: ValueTag = ValueTag::REFERENCE_CELL;
+
+/// The physical shape of the caller slot borrowed by an invoker reference marker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct InvokerSourceShape(u8);
+
+impl InvokerSourceShape {
+    /// Representation of a caller slot storing an inline nullable integer.
+    pub const TAGGED_SCALAR: Self = Self(12);
+
+    /// Uses the ordinary physical representation associated with a runtime value tag.
+    pub const fn from_value_tag(tag: ValueTag) -> Self { Self(tag.raw()) }
+
+    /// Returns the private source-shape identity passed through the marker payload.
+    pub const fn raw(self) -> u8 { self.0 }
+}
+
+impl fmt::Display for InvokerSourceShape {
+    /// Keeps emitted decimal source-shape operands identical to the native ABI.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(&self.0, f) }
+}
 
 /// Representation of a caller slot storing an inline nullable integer.
-pub const INVOKER_ARG_TAGGED_SCALAR_SOURCE: i64 = owner_layout::INVOKER_ARG_TAGGED_SCALAR_SOURCE as i64;
+pub const INVOKER_ARG_TAGGED_SCALAR_SOURCE: InvokerSourceShape = InvokerSourceShape::TAGGED_SCALAR;
+
+/// Loads one invoker marker source shape into a native integer register.
+pub fn emit_load_source_shape(
+    emitter: &mut impl TargetAbi,
+    destination: &str,
+    shape: InvokerSourceShape,
+) {
+    emitter.emit_load_int_immediate(destination, i64::from(shape.raw()));
+}
 
 /// Borrows the marker's source representation and the caller slot address.
 pub fn emit_project(
@@ -57,4 +89,18 @@ pub fn emit_swap_box(
 pub fn emit_retire_moved_box(emitter: &mut impl Emitter, replacement: &str) {
     emitter.emit_reg_move(emitter.int_result_reg(), replacement);
     emitter.emit_call_label("__rt_heap_free");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{INVOKER_ARG_REF_CELL_TAG, InvokerSourceShape};
+    use crate::ValueTag;
+
+    /// Invoker source shapes preserve their versioned reference-marker ABI.
+    #[test]
+    fn invoker_source_shapes_keep_their_abi_identities() {
+        assert_eq!(INVOKER_ARG_REF_CELL_TAG, ValueTag::REFERENCE_CELL);
+        assert_eq!(InvokerSourceShape::from_value_tag(ValueTag::MIXED).raw(), 7);
+        assert_eq!(InvokerSourceShape::TAGGED_SCALAR.raw(), 12);
+    }
 }

@@ -77,9 +77,9 @@ pub fn emit_get_int_context_option(emitter: &mut Emitter) {
     emitter.instruction("cbz x0, __rt_gico_miss");                              // branch when the checked value is zero or equal
     // Accept int (tag 0) and bool (tag 3). Both already carry the numeric
     // payload in x1.
-    emitter.instruction("cmp x3, #0");                                          // tag 0 = int
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::INT);                                          // tag 0 = int
     emitter.instruction("b.eq __rt_gico_write");                                // branch when the checked value is zero or equal
-    emitter.instruction("cmp x3, #3");                                          // tag 3 = bool
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::BOOL);                                          // tag 3 = bool
     emitter.instruction("b.ne __rt_gico_miss");                                 // branch when the checked value is nonzero or different
 
     emitter.label("__rt_gico_write");
@@ -135,9 +135,9 @@ fn emit_get_int_context_option_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_hash_get");                                  // rax=found, rdi=lo, rsi=hi, rcx=tag
     emitter.instruction("test rax, rax");                                       // check whether the runtime value is zero
     emitter.instruction("jz __rt_gico_miss_x86");                               // branch when the checked value is zero or equal
-    emitter.instruction("cmp rcx, 0");                                          // int tag
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::INT);                                          // int tag
     emitter.instruction("je __rt_gico_write_x86");                              // branch when the checked value is zero or equal
-    emitter.instruction("cmp rcx, 3");                                          // bool tag
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::BOOL);                                          // bool tag
     emitter.instruction("jne __rt_gico_miss_x86");                              // branch when the checked value is nonzero or different
 
     emitter.label("__rt_gico_write_x86");

@@ -12,6 +12,7 @@
 //!   name pointers instead of copying name bytes.
 //! - Owned Mixed cells are released on overwrite and scope free.
 
+use elephc_memoir::EvalScopeFlags;
 use elephc_memoir::values::eval_scope_storage::{self, EntryField};
 
 use crate::codegen::emit::Emitter;
@@ -19,9 +20,6 @@ use crate::codegen::platform::Arch;
 
 const EVAL_STATUS_OK: i64 = 0;
 const EVAL_STATUS_RUNTIME_FATAL: i64 = 2;
-const EVAL_SCOPE_FLAG_PRESENT: i64 = 1;
-const EVAL_SCOPE_FLAG_DIRTY: i64 = 1 << 2;
-const EVAL_SCOPE_FLAG_OWNED: i64 = 1 << 4;
 
 /// Emits the target-specific eval-scope core helper surface.
 pub(crate) fn emit_eval_scope_runtime(emitter: &mut Emitter) {
@@ -36,7 +34,7 @@ pub(crate) fn emit_eval_scope_runtime(emitter: &mut Emitter) {
 /// Emits ARM64 eval-scope helpers. `__elephc_eval_value_null` comes from the
 /// eval bridge value wrappers, which scope-only programs also emit.
 fn emit_aarch64_eval_scope_runtime(emitter: &mut Emitter) {
-    eval_scope_storage::emit_lifecycle(emitter, EVAL_SCOPE_FLAG_OWNED);
+    eval_scope_storage::emit_lifecycle(emitter, EvalScopeFlags::OWNED);
     emit_aarch64_eval_scope_set(emitter);
     emit_aarch64_eval_scope_get(emitter);
     emit_aarch64_eval_scope_native_type(emitter);
@@ -89,11 +87,13 @@ fn emit_aarch64_eval_scope_set(emitter: &mut Emitter) {
     eval_scope_storage::emit_load_entry_field(emitter, "x25", "x25", EntryField::Next);
     emitter.instruction("b __elephc_eval_scope_set_probe");                     // continue scanning the entry list
     eval_scope_storage::emit_replace(
-        emitter, EVAL_SCOPE_FLAG_OWNED, EVAL_SCOPE_FLAG_PRESENT | EVAL_SCOPE_FLAG_DIRTY,
+        emitter,
+        EvalScopeFlags::OWNED,
+        EvalScopeFlags::PRESENT | EvalScopeFlags::DIRTY,
     );
     emitter.instruction(&format!("mov x0, #{}", EVAL_STATUS_OK));               // report successful scope write
     emitter.instruction("b __elephc_eval_scope_set_done");                      // restore the frame and return
-    eval_scope_storage::emit_insert(emitter, EVAL_SCOPE_FLAG_PRESENT | EVAL_SCOPE_FLAG_DIRTY);
+    eval_scope_storage::emit_insert(emitter, EvalScopeFlags::PRESENT | EvalScopeFlags::DIRTY);
     emitter.instruction(&format!("mov x0, #{}", EVAL_STATUS_OK));               // report successful scope write
     emitter.label("__elephc_eval_scope_set_done");
     emitter.instruction("ldp x25, x26, [sp, #64]");                             // restore callee-saved entry registers
@@ -177,7 +177,7 @@ fn emit_aarch64_eval_scope_native_type(emitter: &mut Emitter) {
 /// Emits x86_64 eval-scope helpers. `__elephc_eval_value_null` comes from the
 /// eval bridge value wrappers, which scope-only programs also emit.
 fn emit_x86_64_eval_scope_runtime(emitter: &mut Emitter) {
-    eval_scope_storage::emit_lifecycle(emitter, EVAL_SCOPE_FLAG_OWNED);
+    eval_scope_storage::emit_lifecycle(emitter, EvalScopeFlags::OWNED);
     emit_x86_64_eval_scope_set(emitter);
     emit_x86_64_eval_scope_get(emitter);
     emit_x86_64_eval_scope_native_type(emitter);
@@ -233,11 +233,13 @@ fn emit_x86_64_eval_scope_set(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 56], r10");                       // save the next candidate as current
     emitter.instruction("jmp __elephc_eval_scope_set_probe");                   // continue scanning the entry list
     eval_scope_storage::emit_replace(
-        emitter, EVAL_SCOPE_FLAG_OWNED, EVAL_SCOPE_FLAG_PRESENT | EVAL_SCOPE_FLAG_DIRTY,
+        emitter,
+        EvalScopeFlags::OWNED,
+        EvalScopeFlags::PRESENT | EvalScopeFlags::DIRTY,
     );
     emitter.instruction(&format!("mov eax, {}", EVAL_STATUS_OK));               // report successful scope write
     emitter.instruction("jmp __elephc_eval_scope_set_done");                    // restore the frame and return
-    eval_scope_storage::emit_insert(emitter, EVAL_SCOPE_FLAG_PRESENT | EVAL_SCOPE_FLAG_DIRTY);
+    eval_scope_storage::emit_insert(emitter, EvalScopeFlags::PRESENT | EvalScopeFlags::DIRTY);
     emitter.instruction(&format!("mov eax, {}", EVAL_STATUS_OK));               // report successful scope write
     emitter.label("__elephc_eval_scope_set_done");
     emitter.instruction("add rsp, 64");                                         // release saved input and scan slots

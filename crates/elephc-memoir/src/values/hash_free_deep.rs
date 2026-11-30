@@ -107,19 +107,19 @@ pub fn emit_hash_free_deep(emitter: &mut impl Emitter) {
     emitter.instruction("mov x12, #64");                                        // entry size = 64 bytes with per-entry tags and insertion-order links
     hash_layout::emit_entry_address(emitter, "x13", "x9", "x11");
     emitter.instruction("ldr x14, [x13, #40]");                                 // reload this entry's runtime value_tag
-    emitter.instruction("cmp x14, #1");                                         // is the entry value heap-backed at all?
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::STRING);   // is the entry value heap-backed at all?
     emitter.instruction("b.eq __rt_hash_free_deep_value_any");                  // strings release through the uniform dispatch helper
-    emitter.instruction("cmp x14, #4");                                         // is this a nested indexed array?
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::INDEXED_ARRAY); // is this a nested indexed array?
     emitter.instruction("b.eq __rt_hash_free_deep_value_any");                  // arrays release through the uniform dispatch helper
-    emitter.instruction("cmp x14, #5");                                         // is this a nested associative array?
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::ASSOC_ARRAY); // is this a nested associative array?
     emitter.instruction("b.eq __rt_hash_free_deep_value_any");                  // hashes release through the uniform dispatch helper
-    emitter.instruction("cmp x14, #6");                                         // is this a nested object / callable?
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::OBJECT);   // is this a nested object / callable?
     emitter.instruction("b.eq __rt_hash_free_deep_value_any");                  // objects release through the uniform dispatch helper
-    emitter.instruction("cmp x14, #7");                                         // is this a boxed mixed value?
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::MIXED);    // is this a boxed mixed value?
     emitter.instruction("b.eq __rt_hash_free_deep_value_any");                  // mixed cells release through the uniform dispatch helper
-    emitter.instruction("cmp x14, #10");                                        // is this a callable descriptor value?
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::CALLABLE); // is this a callable descriptor value?
     emitter.instruction("b.eq __rt_hash_free_deep_value_callable");             // callable descriptors release through the descriptor helper
-    emitter.instruction("cmp x14, #11");                                        // is this entry a member of a PHP reference set?
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::REFERENCE_CELL); // is this entry a member of a PHP reference set?
     emitter.instruction("b.eq __rt_hash_free_deep_value_any");                  // managed reference cells release through the uniform dispatch helper
     emitter.instruction("b __rt_hash_free_deep_next");                          // plain scalars need no cleanup
 
@@ -219,19 +219,19 @@ fn emit_hash_free_deep_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload the hash-table pointer after the optional key-release helper call
     hash_layout::emit_entry_address(emitter, "rcx", "r11", "r10");
     emitter.instruction("mov r8, QWORD PTR [rcx + 40]");                        // load the runtime value tag to decide whether the entry payload owns heap storage
-    emitter.instruction("cmp r8, 1");                                           // detect string entry payloads that may now be shared across multiple hash owners
+    crate::emit_compare_value_tag(emitter, "r8", crate::ValueTag::STRING);    // detect string entry payloads that may now be shared across multiple hash owners
     emitter.instruction("je __rt_hash_free_deep_value_string");                 // release persisted string values through refcount-aware teardown rather than raw free
-    emitter.instruction("cmp r8, 4");                                           // detect nested indexed-array payloads copied into associative-array entries
+    crate::emit_compare_value_tag(emitter, "r8", crate::ValueTag::INDEXED_ARRAY); // detect nested indexed-array payloads copied into associative-array entries
     emitter.instruction("je __rt_hash_free_deep_value_array");                  // release nested indexed-array payloads through array decref
-    emitter.instruction("cmp r8, 5");                                           // detect nested associative-array payloads in the current bootstrap subset
+    crate::emit_compare_value_tag(emitter, "r8", crate::ValueTag::ASSOC_ARRAY); // detect nested associative-array payloads in the current bootstrap subset
     emitter.instruction("je __rt_hash_free_deep_value_hash");                   // release nested associative-array payloads through hash decref
-    emitter.instruction("cmp r8, 6");                                           // detect nested object payloads stored in associative-array entries
+    crate::emit_compare_value_tag(emitter, "r8", crate::ValueTag::OBJECT);    // detect nested object payloads stored in associative-array entries
     emitter.instruction("je __rt_hash_free_deep_value_object");                 // release nested object payloads through object decref
-    emitter.instruction("cmp r8, 7");                                           // detect boxed mixed payloads in the current bootstrap subset
+    crate::emit_compare_value_tag(emitter, "r8", crate::ValueTag::MIXED);     // detect boxed mixed payloads in the current bootstrap subset
     emitter.instruction("je __rt_hash_free_deep_value_mixed");                  // release boxed mixed payloads through mixed decref
-    emitter.instruction("cmp r8, 10");                                          // detect callable descriptor payloads stored in associative-array entries
+    crate::emit_compare_value_tag(emitter, "r8", crate::ValueTag::CALLABLE);  // detect callable descriptor payloads stored in associative-array entries
     emitter.instruction("je __rt_hash_free_deep_value_callable");               // release callable descriptors through the descriptor helper
-    emitter.instruction("cmp r8, 11");                                          // detect entries that are members of a PHP reference set
+    crate::emit_compare_value_tag(emitter, "r8", crate::ValueTag::REFERENCE_CELL); // detect entries that are members of a PHP reference set
     emitter.instruction("je __rt_hash_free_deep_value_reference");              // release managed reference cells through the uniform dispatch helper
     emitter.instruction("jmp __rt_hash_free_deep_next");                        // plain scalar payloads do not require any additional cleanup
 

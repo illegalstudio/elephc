@@ -257,11 +257,11 @@ fn lower_iterable(ctx: &mut FunctionContext<'_>, kind: CtypeKind, value: crate::
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");                // classify the iterable's concrete heap payload
             ctx.emitter.instruction("ldr x1, [sp]");                            // restore the iterable pointer as the helper's second argument
             ctx.emitter.instruction("add sp, sp, #16");                         // release the temporary pointer slot
-            ctx.emitter.instruction("cmp x0, #2");                              // heap kind 2 is an indexed array
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::ARRAY_KIND);                              // heap kind 2 is an indexed array
             ctx.emitter.instruction(&format!("b.lo {unknown}"));                // strings and non-managed pointers are not iterable shapes
-            ctx.emitter.instruction("cmp x0, #3");                              // heap kind 3 is a hash array
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // heap kind 3 is a hash array
             ctx.emitter.instruction(&format!("b.ls {array}"));                  // arrays are named `array`
-            ctx.emitter.instruction("cmp x0, #4");                              // heap kind 4 is an object
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::OBJECT_KIND);                              // heap kind 4 is an object
             ctx.emitter.instruction(&format!("b.eq {object}"));                 // objects are named by their concrete class
             ctx.emitter.instruction(&format!("b {unknown}"));                   // remaining heap kinds are not iterable shapes
             ctx.emitter.label(&array);
@@ -283,11 +283,11 @@ fn lower_iterable(ctx: &mut FunctionContext<'_>, kind: CtypeKind, value: crate::
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");                // classify the iterable's concrete heap payload
             ctx.emitter.instruction("mov rsi, QWORD PTR [rsp]");                // restore the iterable pointer as the helper's second argument
             ctx.emitter.instruction("add rsp, 16");                             // release the temporary pointer slot
-            ctx.emitter.instruction("cmp rax, 2");                              // heap kind 2 is an indexed array
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::ARRAY_KIND);                              // heap kind 2 is an indexed array
             ctx.emitter.instruction(&format!("jb {unknown}"));                  // strings and non-managed pointers are not iterable shapes
-            ctx.emitter.instruction("cmp rax, 3");                              // heap kind 3 is a hash array
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // heap kind 3 is a hash array
             ctx.emitter.instruction(&format!("jbe {array}"));                   // arrays are named `array`
-            ctx.emitter.instruction("cmp rax, 4");                              // heap kind 4 is an object
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::OBJECT_KIND);                              // heap kind 4 is an object
             ctx.emitter.instruction(&format!("je {object}"));                   // objects are named by their concrete class
             ctx.emitter.instruction(&format!("jmp {unknown}"));                 // remaining heap kinds are not iterable shapes
             ctx.emitter.label(&array);

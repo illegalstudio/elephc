@@ -85,7 +85,7 @@ fn emit_count_values_bump_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x1, [sp, #8]");                                    // x1 = normalized key low word
     emitter.instruction("ldr x2, [sp, #16]");                                   // x2 = normalized key high word
     emitter.instruction("mov x4, xzr");                                         // integer tallies carry no high word
-    emitter.instruction("mov x5, xzr");                                         // runtime tag 0 marks the tally as an int
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);
     emitter.instruction("bl __rt_hash_set");                                    // insert or overwrite the tally; hash_set persists string keys
 
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
@@ -121,7 +121,7 @@ fn emit_array_count_values_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x9, #16");                                         // x9 = minimum destination bucket count
     emitter.instruction("cmp x0, x9");                                          // compare the derived capacity against the runtime minimum
     emitter.instruction("csel x0, x9, x0, lt");                                 // clamp very small sources up to the minimum bucket count
-    emitter.instruction("mov x1, xzr");                                         // destination value_type 0: tallies are integers
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::INT);
     emitter.instruction("bl __rt_hash_new");                                    // allocate the destination hash
     emitter.instruction("str x0, [sp, #8]");                                    // preserve the destination hash across insertions
     emitter.instruction("str xzr, [sp, #16]");                                  // start the walk at source index 0
@@ -134,11 +134,11 @@ fn emit_array_count_values_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.ge __rt_array_count_values_done");                   // yes - the destination hash is complete
     elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x11", "x0");
     emitter.instruction("ldr x12, [sp, #24]");                                  // x12 = compile-time element tag
-    emitter.instruction("cmp x12, #1");                                         // element tag 1 = string payload
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::STRING);                                         // element tag 1 = string payload
     emitter.instruction("b.eq __rt_array_count_values_str");                    // string elements live in 16-byte slots
-    emitter.instruction("cmp x12, #7");                                         // element tag 7 = boxed Mixed payload
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::MIXED);                                         // element tag 7 = boxed Mixed payload
     emitter.instruction("b.eq __rt_array_count_values_mixed");                  // boxed elements need a runtime tag dispatch
-    emitter.instruction("cmp x12, #0");                                         // element tag 0 = plain integer payload
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::INT);                                         // element tag 0 = plain integer payload
     emitter.instruction("b.ne __rt_array_count_values_skip");                   // float/bool/array/object elements are skipped
     emitter.instruction("ldr x1, [x11, x10, lsl #3]");                          // x1 = integer value becoming the tally key
     emitter.instruction("mov x2, #-1");                                         // key_hi sentinel marks an inline integer key
@@ -155,9 +155,9 @@ fn emit_array_count_values_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [x11, x10, lsl #3]");                          // x0 = boxed Mixed cell for this element
     emitter.instruction("cbz x0, __rt_array_count_values_skip");                // a null cell is not a countable value
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0 = concrete tag, x1 = value_lo, x2 = value_hi
-    emitter.instruction("cmp x0, #0");                                          // runtime tag 0 = int
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("b.eq __rt_array_count_values_mixed_int");              // integers become inline integer keys
-    emitter.instruction("cmp x0, #1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("b.ne __rt_array_count_values_skip");                   // every other tag is skipped with a warning
     emitter.instruction("bl __rt_hash_normalize_key");                          // collapse PHP numeric-string values into integer keys
     emitter.instruction("b __rt_array_count_values_bump");                      // tally this unboxed string value
@@ -217,7 +217,7 @@ fn emit_hash_count_values_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x9, #16");                                         // x9 = minimum destination bucket count
     emitter.instruction("cmp x0, x9");                                          // compare the derived capacity against the runtime minimum
     emitter.instruction("csel x0, x9, x0, lt");                                 // clamp very small sources up to the minimum bucket count
-    emitter.instruction("mov x1, xzr");                                         // destination value_type 0: tallies are integers
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::INT);
     emitter.instruction("bl __rt_hash_new");                                    // allocate the destination hash
     emitter.instruction("str x0, [sp, #8]");                                    // preserve the destination hash across insertions
     emitter.instruction("str xzr, [sp, #16]");                                  // iterator cursor = 0 (start from header.head)
@@ -232,16 +232,16 @@ fn emit_hash_count_values_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x5");                                          // x0 = source value tag
     emitter.instruction("mov x1, x3");                                          // x1 = source value low word
     emitter.instruction("mov x2, x4");                                          // x2 = source value high word
-    emitter.instruction("cmp x0, #7");                                          // runtime tag 7 = boxed mixed cell
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED);                                          // runtime tag 7 = boxed mixed cell
     emitter.instruction("b.ne __rt_hash_count_values_tag_ready");               // concrete tags are already usable
     emitter.instruction("cbz x1, __rt_hash_count_values_skip");                 // a null cell is not a countable value
     emitter.instruction("mov x0, x1");                                          // x0 = boxed mixed pointer for unboxing
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0 = concrete tag, x1 = value_lo, x2 = value_hi
 
     emitter.label("__rt_hash_count_values_tag_ready");
-    emitter.instruction("cmp x0, #0");                                          // runtime tag 0 = int
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("b.eq __rt_hash_count_values_int");                     // integers become inline integer keys
-    emitter.instruction("cmp x0, #1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("b.ne __rt_hash_count_values_skip");                    // every other tag is skipped with a warning
     emitter.instruction("bl __rt_hash_normalize_key");                          // collapse PHP numeric-string values into integer keys
     emitter.instruction("b __rt_hash_count_values_bump");                       // tally this string value
@@ -299,7 +299,7 @@ fn emit_count_values_bump_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // rdx = normalized key high word
     emitter.instruction("mov rcx, r10");                                        // rcx = the tally being stored
     emitter.instruction("xor r8d, r8d");                                        // integer tallies carry no high word
-    emitter.instruction("xor r9d, r9d");                                        // runtime tag 0 marks the tally as an int
+    elephc_memoir::emit_load_value_tag(emitter, "r9d", elephc_memoir::ValueTag::INT);
     emitter.instruction("call __rt_hash_set");                                  // insert or overwrite the tally; hash_set persists string keys
 
     emitter.instruction("add rsp, 32");                                         // release the tally-bump spill slots
@@ -337,7 +337,7 @@ fn emit_array_count_values_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, 16");                                         // clamp very small sources up to the minimum bucket count
     emitter.label("__rt_array_count_values_capacity_x86");
     emitter.instruction("mov rdi, rax");                                        // rdi = destination bucket count
-    emitter.instruction("xor esi, esi");                                        // destination value_type 0: tallies are integers
+    elephc_memoir::emit_load_value_tag(emitter, "esi", elephc_memoir::ValueTag::INT);
     emitter.instruction("call __rt_hash_new");                                  // allocate the destination hash
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the destination hash across insertions
     emitter.instruction("mov QWORD PTR [rbp - 24], 0");                         // start the walk at source index 0
@@ -349,11 +349,11 @@ fn emit_array_count_values_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jge __rt_array_count_values_done_x86");                // yes - the destination hash is complete
     elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(emitter, "r11", "r10");
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // r10 = compile-time element tag
-    emitter.instruction("cmp r10, 1");                                          // element tag 1 = string payload
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::STRING);                                          // element tag 1 = string payload
     emitter.instruction("je __rt_array_count_values_str_x86");                  // string elements live in 16-byte slots
-    emitter.instruction("cmp r10, 7");                                          // element tag 7 = boxed Mixed payload
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::MIXED);                                          // element tag 7 = boxed Mixed payload
     emitter.instruction("je __rt_array_count_values_mixed_x86");                // boxed elements need a runtime tag dispatch
-    emitter.instruction("cmp r10, 0");                                          // element tag 0 = plain integer payload
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::INT);                                          // element tag 0 = plain integer payload
     emitter.instruction("jne __rt_array_count_values_skip_x86");                // float/bool/array/object elements are skipped
     emitter.instruction("mov rax, QWORD PTR [r11 + rcx * 8]");                  // rax = integer value becoming the tally key
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the tally key low word
@@ -375,9 +375,9 @@ fn emit_array_count_values_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // is the cell null?
     emitter.instruction("je __rt_array_count_values_skip_x86");                 // a null cell is not a countable value
     emitter.instruction("call __rt_mixed_unbox");                               // rax = concrete tag, rdi = value_lo, rdx = value_hi
-    emitter.instruction("cmp rax, 0");                                          // runtime tag 0 = int
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("je __rt_array_count_values_mixed_int_x86");            // integers become inline integer keys
-    emitter.instruction("cmp rax, 1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("jne __rt_array_count_values_skip_x86");                // every other tag is skipped with a warning
     emitter.instruction("mov rax, rdi");                                        // rax = unboxed string pointer
     emitter.instruction("call __rt_hash_normalize_key");                        // collapse PHP numeric-string values into integer keys
@@ -439,7 +439,7 @@ fn emit_hash_count_values_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, 16");                                         // clamp very small sources up to the minimum bucket count
     emitter.label("__rt_hash_count_values_capacity_x86");
     emitter.instruction("mov rdi, rax");                                        // rdi = destination bucket count
-    emitter.instruction("xor esi, esi");                                        // destination value_type 0: tallies are integers
+    elephc_memoir::emit_load_value_tag(emitter, "esi", elephc_memoir::ValueTag::INT);
     emitter.instruction("call __rt_hash_new");                                  // allocate the destination hash
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the destination hash across insertions
     emitter.instruction("mov QWORD PTR [rbp - 24], 0");                         // iterator cursor = 0 (start from header.head)
@@ -454,7 +454,7 @@ fn emit_hash_count_values_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r9");                                         // rax = source value tag
     emitter.instruction("mov rdi, rcx");                                        // rdi = source value low word
     emitter.instruction("mov rdx, r8");                                         // rdx = source value high word
-    emitter.instruction("cmp rax, 7");                                          // runtime tag 7 = boxed mixed cell
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::MIXED);                                          // runtime tag 7 = boxed mixed cell
     emitter.instruction("jne __rt_hash_count_values_tag_ready_x86");            // concrete tags are already usable
     emitter.instruction("test rdi, rdi");                                       // is the boxed cell null?
     emitter.instruction("je __rt_hash_count_values_skip_x86");                  // a null cell is not a countable value
@@ -462,9 +462,9 @@ fn emit_hash_count_values_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_unbox");                               // rax = concrete tag, rdi = value_lo, rdx = value_hi
 
     emitter.label("__rt_hash_count_values_tag_ready_x86");
-    emitter.instruction("cmp rax, 0");                                          // runtime tag 0 = int
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("je __rt_hash_count_values_int_x86");                   // integers become inline integer keys
-    emitter.instruction("cmp rax, 1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("jne __rt_hash_count_values_skip_x86");                 // every other tag is skipped with a warning
     emitter.instruction("mov rax, rdi");                                        // rax = source string pointer
     emitter.instruction("call __rt_hash_normalize_key");                        // collapse PHP numeric-string values into integer keys

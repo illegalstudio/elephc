@@ -91,7 +91,7 @@ pub fn emit_reserve_with_prefix(emitter: &mut impl Emitter, length: usize, reser
     emitter.label(ready);
     abi::emit_call_label(emitter, "__rt_str_new_owned");
     crate::heap_alloc::emit_stamp_result_kind(
-        emitter, crate::HeapKind::new(crate::layout::CONCAT_TEMP_HEAP_KIND), "r10",
+        emitter, crate::layout::CONCAT_TEMP_KIND, "r10",
     );
     match emitter.arch() {
         Arch::AArch64 => emitter.instruction(&format!("str x0, [sp, #{reservation}]")), // save the exact base for retirement

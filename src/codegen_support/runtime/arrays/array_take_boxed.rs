@@ -106,7 +106,7 @@ fn emit_take(emitter: &mut Emitter) {
     abi::emit_jump(emitter, "__rt_array_take_done");
     emitter.label("__rt_array_take_empty");
     // mixed_from_value intentionally uses the legacy tag/result register on x86_64.
-    abi::emit_load_int_immediate(emitter, result, 8);
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::NULL);
     if emitter.target.arch == Arch::AArch64 {
         abi::emit_load_int_immediate(emitter, "x1", 0);
         abi::emit_load_int_immediate(emitter, "x2", 0);
@@ -189,7 +189,7 @@ fn emit_hash_pop(emitter: &mut Emitter) {
     abi::emit_jump(emitter, "__rt_hash_pop_boxed_done");
 
     emitter.label("__rt_hash_pop_boxed_empty");
-    abi::emit_load_int_immediate(emitter, result, 8);
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::NULL);
     if emitter.target.arch == Arch::AArch64 {
         abi::emit_load_int_immediate(emitter, "x1", 0);
         abi::emit_load_int_immediate(emitter, "x2", 0);
@@ -280,7 +280,7 @@ fn emit_hash_shift(emitter: &mut Emitter) {
     abi::emit_jump(emitter, "__rt_hash_shift_boxed_rebuild");
 
     emitter.label("__rt_hash_shift_boxed_empty");
-    abi::emit_load_int_immediate(emitter, result, 8);                           // an empty shift returns PHP null
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::NULL); // an empty shift returns PHP null
     if emitter.target.arch == Arch::AArch64 {
         abi::emit_load_int_immediate(emitter, "x1", 0);
         abi::emit_load_int_immediate(emitter, "x2", 0);
@@ -294,7 +294,7 @@ fn emit_hash_shift(emitter: &mut Emitter) {
     abi::emit_jump(emitter, "__rt_hash_shift_boxed_rebuild");
 
     emitter.label("__rt_hash_shift_boxed_null");
-    abi::emit_load_int_immediate(emitter, result, 8);                           // a null/sentinel source returns PHP null
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::NULL); // a null/sentinel source returns PHP null
     if emitter.target.arch == Arch::AArch64 {
         abi::emit_load_int_immediate(emitter, "x1", 0);
         abi::emit_load_int_immediate(emitter, "x2", 0);

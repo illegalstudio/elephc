@@ -10,7 +10,8 @@
 //! - Native retained edges are counted through the side-effect-free enumeration mode.
 
 use super::{load, op, reg, save};
-use crate::{abi, Emitter, Arch, layout::{REFERENCE_CELL_HEAP_KIND, CALLABLE_HEAP_KIND}};
+use super::super::{compare_array_value_type, compare_heap_kind};
+use crate::{Arch, Emitter, abi};
 
 /// Returns one node unit plus the logical slots actually inspected by its child visitor.
 pub fn emit(e: &mut impl Emitter) {
@@ -21,8 +22,15 @@ pub fn emit(e: &mut impl Emitter) {
     save(e, 0);
     // -- use the same physical kinds and payload descriptors as child discovery --
     op(e, "ldrb w9, [x0, #-8]", "movzx r10d, BYTE PTR [rax - 8]", "select the current allocation's typed child layout");
-    for (kind, label) in [(2, "array"), (3, "hash"), (4, "object"), (5, "box"), (REFERENCE_CELL_HEAP_KIND as u64, "reference"), (CALLABLE_HEAP_KIND as u64, "callable")] {
-        op(e, &format!("cmp x9, #{kind}"), &format!("cmp r10d, {kind}"), "classify scan work without interpreting pointer-shaped scalar data");
+    for (kind, label) in [
+        (crate::layout::ARRAY_KIND, "array"),
+        (crate::layout::HASH_KIND, "hash"),
+        (crate::layout::OBJECT_KIND, "object"),
+        (crate::layout::MIXED_KIND, "box"),
+        (crate::layout::REFERENCE_CELL_KIND, "reference"),
+        (crate::layout::CALLABLE_KIND, "callable"),
+    ] {
+        compare_heap_kind(e, "x9", "r10d", kind, "classify scan work without interpreting pointer-shaped scalar data");
         abi::emit_branch_if_equal_wide(e, &format!("__rt_gc_scan_cost_{label}"));
     }
     abi::emit_jump(e, "__rt_gc_scan_cost_one");
@@ -106,11 +114,11 @@ fn descriptor(e: &mut impl Emitter) {
 /// Skips an element loop when its representation cannot contain graph pointers.
 fn range(e: &mut impl Emitter, name: &str) {
     let ready = format!("__rt_gc_scan_cost_range_{name}");
-    op(e, "cmp x9, #10", "cmp r10, 10", "callable payloads own descriptors with typed capture edges");
+    compare_array_value_type(e, "x9", "r10", crate::ValueTag::CALLABLE, "callable payloads own descriptors with typed capture edges");
     abi::emit_branch_if_equal_wide(e, &ready);
-    op(e, "cmp x9, #4", "cmp r10, 4", "scalar and string representations have no child pointer loop");
+    compare_array_value_type(e, "x9", "r10", crate::ValueTag::INDEXED_ARRAY, "scalar and string representations have no child pointer loop");
     op(e, "b.lo __rt_gc_scan_cost_one", "jb __rt_gc_scan_cost_one", "charge only the node for a non-graph leaf");
-    op(e, "cmp x9, #7", "cmp r10, 7", "bound the representations visited by the shared child scanner");
+    compare_array_value_type(e, "x9", "r10", crate::ValueTag::MIXED, "bound the representations visited by the shared child scanner");
     op(e, "b.hi __rt_gc_scan_cost_one", "ja __rt_gc_scan_cost_one", "unsupported representations do not contribute pointer-slot work");
     e.label(&ready);
 }

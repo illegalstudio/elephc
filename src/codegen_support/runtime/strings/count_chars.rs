@@ -92,7 +92,7 @@ pub fn emit_count_chars(emitter: &mut Emitter) {
 
     // -- modes 0, 1, and 2 build the integer-keyed tally hash --
     emitter.instruction("mov x0, #16");                                         // seed the tally hash with a small capacity
-    emitter.instruction("mov x1, xzr");                                         // value_type 0 = integer values
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::INT);
     emitter.instruction("bl __rt_hash_new");                                    // allocate the tally hash
     emitter.instruction("str x0, [sp, #40]");                                   // publish the tally hash pointer
     emitter.instruction("str xzr, [sp, #56]");                                  // start emitting at byte value zero
@@ -118,7 +118,7 @@ pub fn emit_count_chars(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #-1");                                         // key_hi = -1 marks an integer key
     emitter.instruction("mov x3, x12");                                         // value_lo = the occurrence tally
     emitter.instruction("mov x4, xzr");                                         // integer tallies carry no high word
-    emitter.instruction("mov x5, xzr");                                         // runtime tag 0 marks the tally as an int
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);
     emitter.instruction("bl __rt_hash_set");                                    // insert the byte value's tally
     emitter.instruction("str x0, [sp, #40]");                                   // republish the hash pointer after possible growth
 
@@ -234,7 +234,7 @@ fn emit_count_chars_linux_x86_64(emitter: &mut Emitter) {
 
     // -- modes 0, 1, and 2 build the integer-keyed tally hash --
     emitter.instruction("mov edi, 16");                                         // seed the tally hash with a small capacity
-    emitter.instruction("xor esi, esi");                                        // value_type 0 = integer values
+    elephc_memoir::emit_load_value_tag(emitter, "esi", elephc_memoir::ValueTag::INT);
     emitter.instruction("call __rt_hash_new");                                  // allocate the tally hash
     emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // publish the tally hash pointer
     emitter.instruction("mov QWORD PTR [rbp - 72], 0");                         // start emitting at byte value zero
@@ -262,7 +262,7 @@ fn emit_count_chars_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, -1");                                         // key_hi = -1 marks an integer key
     emitter.instruction("mov rcx, r10");                                        // value_lo = the occurrence tally
     emitter.instruction("xor r8d, r8d");                                        // integer tallies carry no high word
-    emitter.instruction("xor r9d, r9d");                                        // runtime tag 0 marks the tally as an int
+    elephc_memoir::emit_load_value_tag(emitter, "r9d", elephc_memoir::ValueTag::INT);
     emitter.instruction("call __rt_hash_set");                                  // insert the byte value's tally
     emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // republish the hash pointer after possible growth
 

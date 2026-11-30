@@ -326,11 +326,11 @@ fn load_dynamic_optional_scale(
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #8");                              // mixed tag 8 identifies a dynamic null scale
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                              // mixed tag 8 identifies a dynamic null scale
             ctx.emitter.instruction(&format!("b.eq {}", null_case));            // use process scale for dynamic null
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 8");                              // mixed tag 8 identifies a dynamic null scale
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);                              // mixed tag 8 identifies a dynamic null scale
             ctx.emitter.instruction(&format!("je {}", null_case));              // use process scale for dynamic null
         }
     }

@@ -311,13 +311,13 @@ fn box_openssl_int_or_false_result(ctx: &mut FunctionContext<'_>, label_prefix: 
             ctx.emitter.instruction(&format!("b.lt {}", false_label));          // branch to false for an unknown cipher
             ctx.emitter.instruction("mov x1, x0");                              // integer Mixed payload
             ctx.emitter.instruction("mov x2, #0");                              // clear the high payload word
-            ctx.emitter.instruction("mov x0, #0");                              // runtime tag 0 = integer
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                              // runtime tag 0 = integer
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip the false-result path
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("mov x1, #0");                              // false payload
             ctx.emitter.instruction("mov x2, #0");                              // clear the high payload word
-            ctx.emitter.instruction("mov x0, #3");                              // runtime tag 3 = boolean
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }
@@ -327,13 +327,13 @@ fn box_openssl_int_or_false_result(ctx: &mut FunctionContext<'_>, label_prefix: 
             ctx.emitter.instruction(&format!("js {}", false_label));            // branch to false for an unknown cipher
             ctx.emitter.instruction("mov rdi, rax");                            // integer Mixed payload
             ctx.emitter.instruction("xor esi, esi");                            // clear the high payload word
-            ctx.emitter.instruction("xor eax, eax");                            // runtime tag 0 = integer
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip the false-result path
             ctx.emitter.label(&false_label);
             ctx.emitter.instruction("xor edi, edi");                            // false payload
             ctx.emitter.instruction("xor esi, esi");                            // clear the high payload word
-            ctx.emitter.instruction("mov eax, 3");                              // runtime tag 3 = boolean
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&done_label);
         }

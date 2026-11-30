@@ -262,7 +262,10 @@ pub(super) fn emit_property_default(
         }
         LiteralDefaultValue::NullSentinel => {
             let int_reg = abi::int_result_reg(ctx.emitter);
-            abi::emit_load_int_immediate(ctx.emitter, int_reg, RUNTIME_NULL_SENTINEL);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(
+                ctx.emitter,
+                int_reg,
+            );
             abi::emit_store_to_address(ctx.emitter, int_reg, object_reg, default.offset);
             abi::emit_store_zero_to_address(ctx.emitter, object_reg, default.offset + 8);
         }

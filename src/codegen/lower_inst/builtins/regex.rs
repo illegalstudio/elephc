@@ -709,12 +709,12 @@ pub(super) fn box_count_or_false(ctx: &mut FunctionContext<'_>) -> Result<()> {
 fn emit_box_false(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #3");                              // runtime tag 3 = boolean
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
             ctx.emitter.instruction("mov x1, #0");                              // bool(false) payload
             ctx.emitter.instruction("mov x2, #0");                              // bool has no high payload word
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov rax, 3");                              // runtime tag 3 = boolean
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
             ctx.emitter.instruction("xor edi, edi");                            // bool(false) payload
             ctx.emitter.instruction("xor esi, esi");                            // bool has no high payload word
         }

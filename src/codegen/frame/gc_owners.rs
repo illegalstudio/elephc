@@ -24,7 +24,11 @@ pub(super) fn emit(ctx: &mut FunctionContext<'_>, entry: &str) {
             abi::load_at_offset(ctx.emitter, abi::int_result_reg(ctx.emitter), state);
             abi::emit_branch_if_int_result_nonzero(ctx.emitter, &skip);
         }
-        elephc_memoir::frame_owners::emit_visit_frame_slot(ctx.emitter, offset, 0);
+        elephc_memoir::frame_owners::emit_visit_frame_slot(
+            ctx.emitter,
+            offset,
+            elephc_memoir::frame_owners::FrameSlotVisitTag::DIRECT,
+        );
         ctx.emitter.label(&skip);
     }
     for (_, offset) in eval_scope_locals(ctx) {
@@ -43,7 +47,13 @@ pub(super) fn emit(ctx: &mut FunctionContext<'_>, entry: &str) {
         ctx.emitter.label(&skip);
     }
     for (_, _, ty, offset) in ref_cell_owner_locals(ctx) {
-        elephc_memoir::frame_owners::emit_visit_frame_slot(ctx.emitter, offset, 128 | crate::codegen_support::runtime::reference_cells::payload_tag(&ty));
+        elephc_memoir::frame_owners::emit_visit_frame_slot(
+            ctx.emitter,
+            offset,
+            elephc_memoir::frame_owners::FrameSlotVisitTag::raw_reference_payload(
+                crate::codegen_support::runtime::reference_cells::payload_tag(&ty),
+            ),
+        );
     }
     destructor_cleanup::leave_borrowed_frame(ctx.emitter);
 }

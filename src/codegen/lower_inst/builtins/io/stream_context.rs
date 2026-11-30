@@ -375,7 +375,7 @@ pub(crate) fn lower_stream_context_get_options(
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip the empty-hash fallback after retaining options
             ctx.emitter.label(&empty_label);
             ctx.emitter.instruction("mov x0, #1");                              // pass the empty fallback hash capacity
-            ctx.emitter.instruction("mov x1, #7");                              // select Mixed values for the fallback hash
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x1", elephc_memoir::ValueTag::MIXED); // select Mixed values for the fallback hash
             abi::emit_call_label(ctx.emitter, "__rt_hash_new");
             ctx.emitter.label(&done_label);
         }
@@ -389,7 +389,7 @@ pub(crate) fn lower_stream_context_get_options(
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip the empty-hash fallback after retaining options
             ctx.emitter.label(&empty_label);
             ctx.emitter.instruction("mov edi, 1");                              // pass the empty fallback hash capacity
-            ctx.emitter.instruction("mov esi, 7");                              // select Mixed values for the fallback hash
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "esi", elephc_memoir::ValueTag::MIXED); // select Mixed values for the fallback hash
             abi::emit_call_label(ctx.emitter, "__rt_hash_new");
             ctx.emitter.label(&done_label);
         }

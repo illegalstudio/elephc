@@ -31,12 +31,12 @@ pub fn emit_array_edge_key(emitter: &mut Emitter) {
     emitter.comment("--- runtime: array_edge_key ---");
     emitter.label_global("__rt_array_edge_key");
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
-    emitter.instruction("and x9, x9, #0xff");                                   // isolate the low-byte heap kind
-    emitter.instruction("cmp x9, #5");                                          // is the container a boxed mixed cell?
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "x9", "x9");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::MIXED_KIND);                                          // is the container a boxed mixed cell?
     emitter.instruction("b.eq __rt_array_edge_key_mixed");                      // mixed cells are unwrapped first
-    emitter.instruction("cmp x9, #2");                                          // is the container an indexed array?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::ARRAY_KIND);                                          // is the container an indexed array?
     emitter.instruction("b.eq __rt_array_edge_key_indexed");                    // indexed arrays use positional keys
-    emitter.instruction("cmp x9, #3");                                          // is the container an associative hash?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::HASH_KIND);                                          // is the container an associative hash?
     emitter.instruction("b.eq __rt_array_edge_key_hash");                       // hashes read the head/tail slot
     emitter.instruction("b __rt_array_edge_key_null");                          // any other kind has no key
     emitter.label("__rt_array_edge_key_indexed");
@@ -102,11 +102,11 @@ fn emit_array_edge_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: array_edge_key ---");
     emitter.label_global("__rt_array_edge_key");
     elephc_memoir::heap_kind::emit_load_kind_byte(emitter, "eax", "rdi");
-    emitter.instruction("cmp eax, 5");                                          // is the container a boxed mixed cell?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "eax", elephc_memoir::layout::MIXED_KIND);                                          // is the container a boxed mixed cell?
     emitter.instruction("je __rt_array_edge_key_mixed");                        // mixed cells are unwrapped first
-    emitter.instruction("cmp eax, 2");                                          // is the container an indexed array?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "eax", elephc_memoir::layout::ARRAY_KIND);                                          // is the container an indexed array?
     emitter.instruction("je __rt_array_edge_key_indexed");                      // indexed arrays use positional keys
-    emitter.instruction("cmp eax, 3");                                          // is the container an associative hash?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "eax", elephc_memoir::layout::HASH_KIND);                                          // is the container an associative hash?
     emitter.instruction("je __rt_array_edge_key_hash");                         // hashes read the head/tail slot
     emitter.instruction("jmp __rt_array_edge_key_null");                        // any other kind has no key
     emitter.label("__rt_array_edge_key_indexed");

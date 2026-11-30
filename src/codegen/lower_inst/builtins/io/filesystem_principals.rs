@@ -261,7 +261,7 @@ pub(super) fn lower_chmod_with_wrapper(ctx: &mut FunctionContext<'_>, inst: &Ins
             ctx.emitter.instruction("ldr x0, [sp, #0]");                        // pass wrapper path pointer
             ctx.emitter.instruction("ldr x1, [sp, #8]");                        // pass wrapper path length
             ctx.emitter.instruction(
-                &format!("mov x2, #{}", STREAM_METADATA_SLOT)
+                &format!("mov x2, #{}", UserWrapperMethod::StreamMetadata.slot())
             );                                                                  // select stream_metadata vtable slot
             ctx.emitter.instruction(
                 &format!("mov x3, #{}", STREAM_META_ACCESS)
@@ -300,7 +300,7 @@ pub(super) fn lower_chmod_with_wrapper(ctx: &mut FunctionContext<'_>, inst: &Ins
             ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 0]");            // pass wrapper path pointer
             ctx.emitter.instruction("mov rsi, QWORD PTR [rsp + 8]");            // pass wrapper path length
             ctx.emitter.instruction(
-                &format!("mov rdx, {}", STREAM_METADATA_SLOT)
+                &format!("mov rdx, {}", UserWrapperMethod::StreamMetadata.slot())
             );                                                                  // select stream_metadata vtable slot
             ctx.emitter.instruction(
                 &format!("mov rcx, {}", STREAM_META_ACCESS)
@@ -350,7 +350,7 @@ pub(super) fn emit_owner_group_name_wrapper_dispatch(
             ctx.emitter.instruction("ldr x0, [sp, #16]");                       // pass wrapper path pointer
             ctx.emitter.instruction("ldr x1, [sp, #24]");                       // pass wrapper path length
             ctx.emitter.instruction(
-                &format!("mov x2, #{}", STREAM_METADATA_SLOT)
+                &format!("mov x2, #{}", UserWrapperMethod::StreamMetadata.slot())
             );                                                                  // select stream_metadata vtable slot
             ctx.emitter.instruction(&format!("mov x3, #{}", option));           // pass owner/group metadata option
             ctx.emitter.instruction("ldr x4, [sp, #0]");                        // pass boxed principal as mixed value
@@ -386,7 +386,7 @@ pub(super) fn emit_owner_group_name_wrapper_dispatch(
             ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 16]");           // pass wrapper path pointer
             ctx.emitter.instruction("mov rsi, QWORD PTR [rsp + 24]");           // pass wrapper path length
             ctx.emitter.instruction(
-                &format!("mov rdx, {}", STREAM_METADATA_SLOT)
+                &format!("mov rdx, {}", UserWrapperMethod::StreamMetadata.slot())
             );                                                                  // select stream_metadata vtable slot
             ctx.emitter.instruction(&format!("mov rcx, {}", option));           // pass owner/group metadata option
             ctx.emitter.instruction("mov r8, QWORD PTR [rsp + 0]");             // pass boxed principal as mixed value
@@ -437,7 +437,7 @@ pub(super) fn emit_owner_group_wrapper_dispatch(ctx: &mut FunctionContext<'_>, o
             ctx.emitter.instruction("ldr x0, [sp, #0]");                        // pass wrapper path pointer
             ctx.emitter.instruction("ldr x1, [sp, #8]");                        // pass wrapper path length
             ctx.emitter.instruction(
-                &format!("mov x2, #{}", STREAM_METADATA_SLOT)
+                &format!("mov x2, #{}", UserWrapperMethod::StreamMetadata.slot())
             );                                                                  // select stream_metadata vtable slot
             ctx.emitter.instruction(&format!("mov x3, #{}", option));           // pass owner/group metadata option
             ctx.emitter.instruction("ldr x4, [sp, #16]");                       // pass boxed principal as mixed value
@@ -480,7 +480,7 @@ pub(super) fn emit_owner_group_wrapper_dispatch(ctx: &mut FunctionContext<'_>, o
             ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 0]");            // pass wrapper path pointer
             ctx.emitter.instruction("mov rsi, QWORD PTR [rsp + 8]");            // pass wrapper path length
             ctx.emitter.instruction(
-                &format!("mov rdx, {}", STREAM_METADATA_SLOT)
+                &format!("mov rdx, {}", UserWrapperMethod::StreamMetadata.slot())
             );                                                                  // select stream_metadata vtable slot
             ctx.emitter.instruction(&format!("mov rcx, {}", option));           // pass owner/group metadata option
             ctx.emitter.instruction("mov r8, QWORD PTR [rsp + 16]");            // pass boxed principal as mixed value

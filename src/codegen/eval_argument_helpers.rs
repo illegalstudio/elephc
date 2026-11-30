@@ -33,14 +33,22 @@ pub(super) fn emit_require_php_array(emitter: &mut Emitter, fail_label: &str) {
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction("bl __rt_mixed_unbox");                         // inspect the boxed argument without acquiring or consuming owners
-            emitter.instruction("sub x0, x0, #4");                              // map packed and hash tags to the contiguous range zero through one
-            emitter.instruction("cmp x0, #1");                                  // only PHP array payloads satisfy an array declaration
+            elephc_memoir::emit_compare_value_tag_range(
+                emitter,
+                "x0",
+                "x0",
+                elephc_memoir::ARRAY_VALUE_TAGS,
+            );                                                                  // only PHP array payloads satisfy an array declaration
             emitter.instruction(&format!("b.hi {fail_label}"));                 // reject scalar, null, callable, and object payloads
         }
         Arch::X86_64 => {
             emitter.instruction("call __rt_mixed_unbox");                       // inspect the boxed argument without changing its ownership
-            emitter.instruction("sub rax, 4");                                  // map packed and hash tags to the contiguous range zero through one
-            emitter.instruction("cmp rax, 1");                                  // only PHP array payloads satisfy an array declaration
+            elephc_memoir::emit_compare_value_tag_range(
+                emitter,
+                "rax",
+                "rax",
+                elephc_memoir::ARRAY_VALUE_TAGS,
+            );                                                                  // only PHP array payloads satisfy an array declaration
             emitter.instruction(&format!("ja {fail_label}"));                   // reject scalar, null, callable, and object payloads
         }
     }

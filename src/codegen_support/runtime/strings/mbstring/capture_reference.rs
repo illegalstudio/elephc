@@ -12,7 +12,6 @@
 //! - Shared indexed payloads still require an identity-preserving representation adapter.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-use crate::codegen_support::sentinels::REFERENCE_CELL_HEAP_KIND;
 
 /// Emits graph filling and per-entry live-reference selection for associative capture output.
 pub(super) fn emit(emitter: &mut Emitter) {
@@ -29,7 +28,11 @@ pub(super) fn emit_reference_child_slot(emitter: &mut Emitter) {
     if arm {
         emitter.instruction(&format!("cbz x0, {name}_invalid"));                // reject a missing reference before reading its allocation header
         elephc_memoir::heap_kind::emit_load_kind_byte(emitter, "w9", "x0");
-        emitter.instruction(&format!("cmp w9, #{REFERENCE_CELL_HEAP_KIND}"));   // native aliases use a two-word ref-cell
+        elephc_memoir::heap_kind::emit_compare_kind(
+            emitter,
+            "w9",
+            elephc_memoir::layout::REFERENCE_CELL_KIND,
+        );                                                                      // native aliases use a two-word ref-cell
         emitter.instruction(&format!("b.eq {name}_valid"));                     // the first word is already the writable child slot
         elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
         elephc_memoir::emit_compare_value_tag(
@@ -45,7 +48,11 @@ pub(super) fn emit_reference_child_slot(emitter: &mut Emitter) {
     } else {
         emitter.instruction("test rax, rax");                                   // reject a missing reference
         emitter.instruction(&format!("jz {name}_invalid"));                     // reject a missing reference before reading its header
-        elephc_memoir::heap_kind::emit_compare_kind_x86_64(emitter, "rax", REFERENCE_CELL_HEAP_KIND);
+        elephc_memoir::heap_kind::emit_compare_kind_x86_64(
+            emitter,
+            "rax",
+            elephc_memoir::layout::REFERENCE_CELL_KIND,
+        );
         emitter.instruction(&format!("je {name}_valid"));                       // accept the native two-word reference cell
         elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rax");
         elephc_memoir::emit_compare_value_tag(

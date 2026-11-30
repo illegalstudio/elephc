@@ -109,9 +109,9 @@ fn emit_decref_object_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction(&format!("cmp r11d, 0x{:x}", crate::layout::X86_64_HEAP_MAGIC_HI32)); // ignore foreign pointers that do not carry the elephc x86_64 heap marker
     emitter.instruction("jne __rt_decref_object_skip");                         // only elephc-owned objects participate in x86_64 decref bookkeeping
     emitter.instruction("and r10, 0xff");                                       // isolate the low-byte uniform heap kind tag for a final ownership sanity check
-    emitter.instruction("cmp r10, 4");                                          // is this heap-backed payload a plain object instance?
+    crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::OBJECT_KIND); // is this heap-backed payload a plain object instance?
     emitter.instruction("je __rt_decref_object_counted");                       // plain objects release through the shared refcount bookkeeping
-    emitter.instruction("cmp r10, 6");                                          // is this heap-backed payload a throwable object instance (issue #448)?
+    crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::THROWABLE_KIND); // is this heap-backed payload a throwable object instance (issue #448)?
     emitter.instruction("jne __rt_decref_object_skip");                         // other heap kinds must not be released through the object decref helper
 
     emitter.label("__rt_decref_object_counted");

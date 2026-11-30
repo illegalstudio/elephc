@@ -29,7 +29,7 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("str xzr, [sp, #16]");                                  // assume success until the runtime tag is validated
     emitter.instruction("mov x0, x1");                                          // pass the borrowed boxed Throwable through the native convention
     emitter.instruction("bl __rt_mixed_unbox");                                 // obtain the concrete tag and raw object payload
-    emitter.instruction("cmp x0, #6");                                          // only PHP objects can occupy the pending Throwable slot
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // only PHP objects can occupy the pending Throwable slot
     emitter.instruction("b.ne __rt_mbstring_publish_throw_invalid");            // consume malformed input without publishing it
     emitter.instruction("str x1, [sp, #8]");                                    // preserve the raw object while retaining its new owner
     emitter.instruction("mov x0, x1");                                          // retain object ownership separately from the soon-to-be-released box
@@ -69,7 +69,7 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rsp + 16], 0");                         // initialize the successful publication status
     emitter.instruction("mov rax, rsi");                                        // inspect the borrowed box using the native value convention
     emitter.instruction("call __rt_mixed_unbox");                               // obtain the concrete object tag and payload
-    emitter.instruction("cmp rax, 6");                                          // pending Throwable ownership requires a PHP object value
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // pending Throwable ownership requires a PHP object value
     emitter.instruction("jne __rt_mbstring_publish_throw_invalid");             // consume invalid input without installing a fabricated exception
     emitter.instruction("mov QWORD PTR [rsp + 8], rdi");                        // preserve the raw object across its retain operation
     emitter.instruction("mov rax, rdi");                                        // pass the raw object to native reference counting

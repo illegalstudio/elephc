@@ -141,9 +141,9 @@ pub fn emit_copy_array_history(emitter: &mut impl Emitter, entry: &str) {
     if !arm { emitter.instruction("jz __rt_eval_copy_index_invalid"); }         // reject a missing source
     emitter.instruction(if arm { "ldr x9, [x0]" } else { "mov r11, QWORD PTR [rax]" }); // inspect the source representation
     emitter.instruction(if arm { "ldr x0, [x0, #8]" } else { "mov rax, QWORD PTR [rax + 8]" }); // borrow source array storage
-    emitter.instruction(if arm { "cmp x9, #4" } else { "cmp r11, 4" });         // indexed arrays preserve their dense length
+    crate::emit_compare_value_tag(emitter, if arm { "x9" } else { "r11" }, crate::ValueTag::INDEXED_ARRAY); // indexed arrays preserve their dense length
     emitter.instruction(if arm { "b.eq __rt_eval_copy_index_dense" } else { "je __rt_eval_copy_index_dense" }); // derive history before deleting a dense tail
-    emitter.instruction(if arm { "cmp x9, #5" } else { "cmp r11, 5" });         // associative arrays own the signed counter
+    crate::emit_compare_value_tag(emitter, if arm { "x9" } else { "r11" }, crate::ValueTag::ASSOC_ARRAY); // associative arrays own the signed counter
     emitter.instruction(if arm { "b.ne __rt_eval_copy_index_invalid" } else { "jne __rt_eval_copy_index_invalid" }); // reject unsupported source values
     crate::layout::emit_branch_if_null_container(emitter, if arm { "x0" } else { "rax" }, if arm { "x10" } else { "r10" }, "__rt_eval_copy_index_empty");
     let result = emitter.int_result_reg();
@@ -163,7 +163,7 @@ pub fn emit_copy_array_history(emitter: &mut impl Emitter, entry: &str) {
     emitter.instruction(if arm { "cbz x0, __rt_eval_copy_index_invalid" } else { "test rax, rax" }); // require a valid destination cell
     if !arm { emitter.instruction("jz __rt_eval_copy_index_invalid"); }         // reject an absent destination
     emitter.instruction(if arm { "ldr x9, [x0]" } else { "mov r11, QWORD PTR [rax]" }); // inspect destination storage
-    emitter.instruction(if arm { "cmp x9, #5" } else { "cmp r11, 5" });         // arbitrary history requires associative storage
+    crate::emit_compare_value_tag(emitter, if arm { "x9" } else { "r11" }, crate::ValueTag::ASSOC_ARRAY); // arbitrary history requires associative storage
     emitter.instruction(if arm { "b.ne __rt_eval_copy_index_invalid" } else { "jne __rt_eval_copy_index_invalid" }); // preserve unsupported destinations unchanged
     emitter.instruction(if arm { "ldr x0, [x0, #8]" } else { "mov rax, QWORD PTR [rax + 8]" }); // borrow the fresh destination hash
     crate::layout::emit_branch_if_null_container(emitter, if arm { "x0" } else { "rax" }, if arm { "x10" } else { "r10" }, "__rt_eval_copy_index_invalid");

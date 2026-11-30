@@ -220,11 +220,11 @@ fn allocate_string_array_hash(ctx: &mut FunctionContext<'_>, capacity: usize) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x0", capacity.max(1) as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", value_tag as i64);
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x1", value_tag);
         }
         Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "rdi", capacity.max(1) as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", value_tag as i64);
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rsi", value_tag);
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_hash_new");
@@ -241,7 +241,7 @@ fn insert_string_array_hash_value(ctx: &mut FunctionContext<'_>, key: &str) {
             abi::emit_pop_reg(ctx.emitter, "x0");
             abi::emit_symbol_address(ctx.emitter, "x1", &key_label);
             abi::emit_load_int_immediate(ctx.emitter, "x2", key_len as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "x5", value_tag as i64);
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x5", value_tag);
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rcx, rax");                            // pass the inventory array as the hash value
@@ -249,7 +249,7 @@ fn insert_string_array_hash_value(ctx: &mut FunctionContext<'_>, key: &str) {
             abi::emit_pop_reg(ctx.emitter, "rdi");
             abi::emit_symbol_address(ctx.emitter, "rsi", &key_label);
             abi::emit_load_int_immediate(ctx.emitter, "rdx", key_len as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "r9", value_tag as i64);
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "r9", value_tag);
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_hash_set");

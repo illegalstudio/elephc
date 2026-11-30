@@ -81,9 +81,9 @@ pub(in crate::codegen::lower_inst::builtins) fn emit_loaded_boxed_array_values(
     let done = ctx.next_label("avals_boxed_done");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #4");                              // packed payloads need a normalized Mixed-slot result
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY); // packed payloads need a normalized Mixed-slot result
             ctx.emitter.instruction(&format!("b.eq {indexed}"));                // preserve the source while widening packed values
-            ctx.emitter.instruction("cmp x0, #5");                              // hash payloads preserve insertion order during extraction
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                              // hash payloads preserve insertion order during extraction
             ctx.emitter.instruction(&format!("b.ne {invalid}"));                // reject non-array payloads before reading a container header
             ctx.emitter.instruction("mov x0, x1");                              // borrow the hash retained by the source Mixed cell
             lower_assoc_array_values_aarch64(ctx, &PhpType::Mixed)?;
@@ -109,9 +109,9 @@ pub(in crate::codegen::lower_inst::builtins) fn emit_loaded_boxed_array_values(
             ctx.emitter.instruction(&format!("b {done}"));                      // materialize an allocated empty working array for consumers that read its header
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 4");                              // packed payloads need a normalized Mixed-slot result
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY); // packed payloads need a normalized Mixed-slot result
             ctx.emitter.instruction(&format!("je {indexed}"));                  // preserve the source while widening packed values
-            ctx.emitter.instruction("cmp rax, 5");                              // hash payloads preserve insertion order during extraction
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                              // hash payloads preserve insertion order during extraction
             ctx.emitter.instruction(&format!("jne {invalid}"));                 // reject non-array payloads before reading a container header
             ctx.emitter.instruction("mov rax, rdi");                            // borrow the hash retained by the source Mixed cell
             lower_assoc_array_values_x86_64(ctx, &PhpType::Mixed)?;
@@ -166,7 +166,7 @@ pub(in crate::codegen::lower_inst::builtins) fn emit_loaded_dynamic_mixed_array_
         Arch::AArch64 => {
             abi::emit_push_reg(ctx.emitter, "x0");
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-            ctx.emitter.instruction("cmp x0, #3");                              // detect associative hash storage hidden behind PHP array<mixed>
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // detect associative hash storage hidden behind PHP array<mixed>
             ctx.emitter.instruction(&format!("b.eq {}", assoc_label));          // copy hash values when the runtime payload is a hash
             abi::emit_pop_reg(ctx.emitter, "x0");
             abi::emit_incref_if_refcounted(ctx.emitter, &mixed_array_ty);
@@ -178,7 +178,7 @@ pub(in crate::codegen::lower_inst::builtins) fn emit_loaded_dynamic_mixed_array_
         Arch::X86_64 => {
             abi::emit_push_reg(ctx.emitter, "rax");
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-            ctx.emitter.instruction("cmp rax, 3");                              // detect associative hash storage hidden behind PHP array<mixed>
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // detect associative hash storage hidden behind PHP array<mixed>
             ctx.emitter.instruction(&format!("je {}", assoc_label));            // copy hash values when the runtime payload is a hash
             abi::emit_pop_reg(ctx.emitter, "rax");
             abi::emit_incref_if_refcounted(ctx.emitter, &mixed_array_ty);
@@ -391,7 +391,7 @@ fn emit_assoc_array_native_append_aarch64(ctx: &mut FunctionContext<'_>, value_t
         PhpType::Mixed => {
             let reuse_box = ctx.next_label("avals_assoc_reuse_mixed");
             let store_box = ctx.next_label("avals_assoc_store_mixed");
-            ctx.emitter.instruction("cmp x5, #7");                              // does this associative-array entry already store a boxed mixed value?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x5", elephc_memoir::ValueTag::MIXED);                              // does this associative-array entry already store a boxed mixed value?
             ctx.emitter.instruction(&format!("b.eq {}", reuse_box));            // reuse existing mixed boxes instead of nesting them
             crate::codegen::emit_box_runtime_payload_as_mixed(ctx.emitter, "x5", "x3", "x4");
             ctx.emitter.instruction(&format!("b {}", store_box));               // skip the mixed-box reuse path once boxing is done
@@ -511,7 +511,7 @@ fn emit_assoc_array_native_append_x86_64(ctx: &mut FunctionContext<'_>, value_ty
         PhpType::Mixed => {
             let reuse_box = ctx.next_label("avals_assoc_reuse_mixed");
             let store_box = ctx.next_label("avals_assoc_store_mixed");
-            ctx.emitter.instruction("cmp r9, 7");                               // does this associative-array entry already store a boxed mixed value?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "r9", elephc_memoir::ValueTag::MIXED);                               // does this associative-array entry already store a boxed mixed value?
             ctx.emitter.instruction(&format!("je {}", reuse_box));              // reuse existing mixed boxes instead of nesting them
             crate::codegen::emit_box_runtime_payload_as_mixed(ctx.emitter, "r9", "rcx", "r8");
             ctx.emitter.instruction(&format!("jmp {}", store_box));             // skip the mixed-box reuse path once boxing is done
@@ -554,22 +554,22 @@ fn emit_indexed_array_value_type_stamp(ctx: &mut FunctionContext<'_>, array_reg:
         return;
     };
     elephc_memoir::values::array_header::emit_array_value_type_stamp(
-        ctx.emitter, array_reg, elephc_memoir::ValueTag::new(value_type_tag as u8),
+        ctx.emitter, array_reg, value_type_tag,
     );
 }
 
 /// Returns the runtime array value_type tag for indexed array payload metadata.
-fn indexed_array_value_type_tag(value_ty: &PhpType) -> Option<i64> {
+fn indexed_array_value_type_tag(value_ty: &PhpType) -> Option<elephc_memoir::ArrayValueType> {
     match value_ty {
-        PhpType::Float => Some(2),
-        PhpType::Bool => Some(3),
-        PhpType::Str => Some(1),
-        PhpType::Array(_) => Some(4),
-        PhpType::AssocArray { .. } => Some(5),
-        PhpType::Object(_) => Some(6),
-        PhpType::Mixed | PhpType::Union(_) => Some(7),
-        PhpType::Void => Some(8),
-        PhpType::Callable => Some(10),
+        PhpType::Float => Some(elephc_memoir::ValueTag::FLOAT.into()),
+        PhpType::Bool => Some(elephc_memoir::ValueTag::BOOL.into()),
+        PhpType::Str => Some(elephc_memoir::ValueTag::STRING.into()),
+        PhpType::Array(_) => Some(elephc_memoir::ValueTag::INDEXED_ARRAY.into()),
+        PhpType::AssocArray { .. } => Some(elephc_memoir::ValueTag::ASSOC_ARRAY.into()),
+        PhpType::Object(_) => Some(elephc_memoir::ValueTag::OBJECT.into()),
+        PhpType::Mixed | PhpType::Union(_) => Some(elephc_memoir::ValueTag::MIXED.into()),
+        PhpType::Void => Some(elephc_memoir::ValueTag::NULL.into()),
+        PhpType::Callable => Some(elephc_memoir::ValueTag::CALLABLE.into()),
         _ => None,
     }
 }

@@ -10,7 +10,7 @@
 //! - Singleton cells separate on clone, while cells with live aliases remain shared.
 //! - Exact active boxed-walk borrows are recognized separately from ordinary owner-zero cells.
 
-use elephc_memoir::values::throwable_storage;
+use elephc_memoir::{ValueTag, values::throwable_storage};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::types::PhpType;
 use elephc_memoir::reference_cells::{emit_new, emit_value_release, emit_release, emit_clone, emit_owner_lookup, emit_unmanaged_borrow_lookup};
@@ -59,15 +59,15 @@ pub(crate) const TAGGED_REFERENCE_ASSIGNMENT_MSG: &str =
     "Unsupported assignment through a nullable integer reference: value must be int or null";
 
 /// Returns the descriptor tag for the actual stored property representation.
-pub(crate) fn payload_tag(php_type: &PhpType) -> i64 {
+pub(crate) fn payload_tag(php_type: &PhpType) -> ValueTag {
     match php_type.codegen_repr() {
-        PhpType::Str => elephc_memoir::layout::STRING_REFERENCE_PAYLOAD_TAG,
-        PhpType::Array(_) => 4,
-        PhpType::AssocArray { .. } => 5,
-        PhpType::Object(_) => 6,
-        PhpType::Mixed | PhpType::Union(_) | PhpType::Iterable => 7,
-        PhpType::Callable => 10,
-        _ => 0,
+        PhpType::Str => ValueTag::STRING,
+        PhpType::Array(_) => ValueTag::INDEXED_ARRAY,
+        PhpType::AssocArray { .. } => ValueTag::ASSOC_ARRAY,
+        PhpType::Object(_) => ValueTag::OBJECT,
+        PhpType::Mixed | PhpType::Union(_) | PhpType::Iterable => ValueTag::MIXED,
+        PhpType::Callable => ValueTag::CALLABLE,
+        _ => ValueTag::INT,
     }
 }
 
@@ -287,11 +287,11 @@ mod tests {
     /// Payload tags describe backend storage, not the PHP array or nullable spelling alone.
     #[test]
     fn owned_reference_cell_tags_follow_storage_representation() {
-        assert_eq!(payload_tag(&PhpType::Int), 0);
-        assert_eq!(payload_tag(&PhpType::Str), 1);
-        assert_eq!(payload_tag(&PhpType::Array(Box::new(PhpType::Int))), 4);
-        assert_eq!(payload_tag(&PhpType::Mixed), 7);
-        assert_eq!(payload_tag(&PhpType::Callable), 10);
+        assert_eq!(payload_tag(&PhpType::Int), ValueTag::INT);
+        assert_eq!(payload_tag(&PhpType::Str), ValueTag::STRING);
+        assert_eq!(payload_tag(&PhpType::Array(Box::new(PhpType::Int))), ValueTag::INDEXED_ARRAY);
+        assert_eq!(payload_tag(&PhpType::Mixed), ValueTag::MIXED);
+        assert_eq!(payload_tag(&PhpType::Callable), ValueTag::CALLABLE);
     }
 
     /// Active borrowed cells use exact-address lookup and a catchable Error on every ABI.

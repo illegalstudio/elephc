@@ -289,13 +289,13 @@ pub(super) fn emit_object_pointer_from_operand(
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
-                    ctx.emitter.instruction("cmp x0, #6");                      // only a boxed object payload carries properties
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                      // only a boxed object payload carries properties
                     ctx.emitter
                         .instruction(&format!("b.ne {}", not_object));          // every other Mixed shape reports "no object"
                     ctx.emitter.instruction("mov x0, x1");                      // unboxed object pointer → integer result register
                 }
                 Arch::X86_64 => {
-                    ctx.emitter.instruction("cmp rax, 6");                      // only a boxed object payload carries properties
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                      // only a boxed object payload carries properties
                     ctx.emitter
                         .instruction(&format!("jne {}", not_object));           // every other Mixed shape reports "no object"
                     ctx.emitter.instruction("mov rax, rdi");                    // unboxed object pointer → integer result register

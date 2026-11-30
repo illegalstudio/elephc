@@ -36,15 +36,15 @@ pub(crate) fn emit_tagged_scalar_ref_assignment_guard(
 ) {
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {tag}, #0"));                     // integer payloads fit the existing nullable-integer slot
+            elephc_memoir::emit_compare_value_tag(emitter, tag, elephc_memoir::ValueTag::INT); // integer payloads fit the existing nullable-integer slot
             emitter.instruction(&format!("b.eq {valid}"));                      // publish the replacement only after validating its actual PHP tag
-            emitter.instruction(&format!("cmp {tag}, #8"));                     // null uses the same two-word scalar storage
+            elephc_memoir::emit_compare_value_tag(emitter, tag, elephc_memoir::ValueTag::NULL); // null uses the same two-word scalar storage
             emitter.instruction(&format!("b.eq {valid}"));                      // preserve the distinction between null and integer zero
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {tag}, 0"));                      // integer payloads fit the existing nullable-integer slot
+            elephc_memoir::emit_compare_value_tag(emitter, tag, elephc_memoir::ValueTag::INT); // integer payloads fit the existing nullable-integer slot
             emitter.instruction(&format!("je {valid}"));                        // publish the replacement only after validating its actual PHP tag
-            emitter.instruction(&format!("cmp {tag}, 8"));                      // null uses the same two-word scalar storage
+            elephc_memoir::emit_compare_value_tag(emitter, tag, elephc_memoir::ValueTag::NULL); // null uses the same two-word scalar storage
             emitter.instruction(&format!("je {valid}"));                        // preserve the distinction between null and integer zero
         }
     }
@@ -137,10 +137,10 @@ pub(crate) fn emit_clone_indexed_array_for_invoker(
     if array_arg_reg != result_reg {
         emitter.instruction(&format!("mov {}, {}", array_arg_reg, result_reg)); // pass the cloned argument array to the Mixed-slot conversion helper
     }
-    abi::emit_load_int_immediate(
+    elephc_memoir::emit_load_value_tag(
         emitter,
         tag_arg_reg,
-        value_boxing::runtime_value_tag(&elem_ty.codegen_repr()) as i64,
+        value_boxing::runtime_value_tag(&elem_ty.codegen_repr()),
     );
     abi::emit_call_label(emitter, "__rt_array_to_mixed");
     if dest_reg != result_reg {
@@ -221,7 +221,7 @@ pub(crate) fn emit_box_invoker_arg_clone_as_mixed(
         emitter,
         dest_reg,
         dest_reg,
-        elephc_memoir::ValueTag::new(value_boxing::runtime_value_tag(container_ty)),
+        value_boxing::runtime_value_tag(container_ty),
         |emitter| abi::emit_decref_if_refcounted(emitter, container_ty),
     );
 }
@@ -229,17 +229,16 @@ pub(crate) fn emit_box_invoker_arg_clone_as_mixed(
 /// Branches to `label` when a boxed invoker argument carries `expected_tag`.
 pub(crate) fn emit_branch_if_mixed_arg_tag(
     tag_reg: &str,
-    expected_tag: u8,
+    expected_tag: elephc_memoir::ValueTag,
     label: &str,
     emitter: &mut Emitter,
 ) {
+    elephc_memoir::emit_compare_value_tag(emitter, tag_reg, expected_tag);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {}, #{}", tag_reg, expected_tag)); // check the runtime tag of the boxed invoker argument container
             emitter.instruction(&format!("b.eq {}", label));                    // dispatch to the handler for this argument-container shape
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {}, {}", tag_reg, expected_tag)); // check the runtime tag of the boxed invoker argument container
             emitter.instruction(&format!("je {}", label));                      // dispatch to the handler for this argument-container shape
         }
     }

@@ -210,11 +210,11 @@ fn emit_nullable_int_reload(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp {result}, #8"));              // distinguish null from values that require integer conversion
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, result, elephc_memoir::ValueTag::NULL); // distinguish null from values that require integer conversion
             ctx.emitter.instruction(&format!("b.eq {null}"));                   // preserve a nullable integer's null arm
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp {result}, 8"));               // distinguish null from values that require integer conversion
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, result, elephc_memoir::ValueTag::NULL); // distinguish null from values that require integer conversion
             ctx.emitter.instruction(&format!("je {null}"));                     // preserve a nullable integer's null arm
         }
     }

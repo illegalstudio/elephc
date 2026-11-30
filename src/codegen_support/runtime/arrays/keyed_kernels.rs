@@ -118,7 +118,7 @@ fn emit_map_sum_add_aarch64(emitter: &mut Emitter) {
 
     emitter.label(vector_box);
     emitter.instruction(&format!("cbnz x16, {vector_raw}"));                    // raw result requested
-    emitter.instruction("mov x0, #0");                                          // int Mixed tag for the vector sum
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // int Mixed tag for the vector sum
     emitter.instruction("mov x1, x13");                                         // int payload for the vector sum
     emitter.instruction("mov x2, xzr");                                         // the high payload word is unused for scalars
     emitter.instruction("b __rt_mixed_from_value");                             // box the integer sum and return
@@ -174,7 +174,7 @@ fn emit_map_sum_add_aarch64(emitter: &mut Emitter) {
     emitter.label(done);
     emitter.instruction(&format!("cbnz x12, {box_float}"));                     // a promoted sum is returned as a float cell
     emitter.instruction(&format!("cbnz x16, {done_raw}"));                      // raw int result requested
-    emitter.instruction("mov x0, #0");                                          // int Mixed tag for the integer sum
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // int Mixed tag for the integer sum
     emitter.instruction("mov x1, x11");                                         // int payload for the integer sum
     emitter.instruction("mov x2, xzr");                                         // the high payload word is unused for scalars
     emitter.instruction("b __rt_mixed_from_value");                             // box the integer sum and return
@@ -185,7 +185,7 @@ fn emit_map_sum_add_aarch64(emitter: &mut Emitter) {
     emitter.label(box_float);
     emitter.instruction(&format!("cbnz x16, {float_raw}"));                     // raw float-to-int result requested
     emitter.instruction("fmov x1, d0");                                         // float payload for the promoted sum
-    emitter.instruction("mov x0, #2");                                          // float Mixed tag for the promoted sum
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // float Mixed tag for the promoted sum
     emitter.instruction("mov x2, xzr");                                         // the high payload word is unused for scalars
     emitter.instruction("b __rt_mixed_from_value");                             // box the float sum and return
     emitter.label(float_raw);
@@ -373,7 +373,7 @@ fn emit_map_sum_add_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test ecx, ecx");                                       // raw result requested?
     emitter.instruction(&format!("jnz {float_raw}"));                           // apply the warned float-to-int conversion
     emitter.instruction("movq rdi, xmm0");                                      // float payload for the promoted sum
-    emitter.instruction("mov eax, 2");                                          // float Mixed tag for the promoted sum
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::FLOAT);                                          // float Mixed tag for the promoted sum
     emitter.instruction("xor esi, esi");                                        // the high payload word is unused for scalars
     emitter.instruction("jmp __rt_mixed_from_value");                           // box the float sum and return
     emitter.label(float_raw);

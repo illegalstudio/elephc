@@ -33,16 +33,14 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #80");                                    // establish an aligned native helper frame
     emitter.instruction("stp x0, x1, [sp]");                                    // preserve the first payload and its actual layout
     emitter.instruction("stp x2, x3, [sp, #16]");                               // preserve the second payload until the first source is exhausted
-    emitter.instruction("sub x9, x1, #4");                                      // packed and hash tags map onto zero and one
-    emitter.instruction("cmp x9, #1");                                          // reject every non-array tag
+    elephc_memoir::emit_compare_value_tag_range(emitter, "x9", "x1", elephc_memoir::ARRAY_VALUE_TAGS); // accept packed and hash tags only
     emitter.instruction("b.hi __rt_array_merge_boxed_bad_first");               // report the first invalid argument without allocating
     emit_branch_if_null_container(emitter, "x0", "x9", "__rt_array_merge_boxed_bad_first");
-    emitter.instruction("sub x9, x3, #4");                                      // check the second source independently
-    emitter.instruction("cmp x9, #1");                                          // the second source must also be a PHP array
+    elephc_memoir::emit_compare_value_tag_range(emitter, "x9", "x3", elephc_memoir::ARRAY_VALUE_TAGS); // check the second source independently
     emitter.instruction("b.hi __rt_array_merge_boxed_bad_second");              // keep invalid second operands out of the traversal loop
     emit_branch_if_null_container(emitter, "x2", "x9", "__rt_array_merge_boxed_bad_second");
     emitter.instruction("mov x0, #8");                                          // start with a nonzero capacity and grow amortized as needed
-    emitter.instruction("mov x1, #7");                                          // every result entry owns a Mixed cell
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED); // every result entry owns a Mixed cell
     emitter.instruction("bl __rt_hash_new");                                    // allocate the independent result hash
     emitter.instruction("str x0, [sp, #32]");                                   // preserve the result across value boxing and relocation
     emitter.instruction("str xzr, [sp, #48]");                                  // numeric output keys start at zero
@@ -52,7 +50,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_array_merge_boxed_start");
     emitter.instruction("ldp x10, x9, [sp]");                                   // borrow the current source and its layout
     emitter.instruction("mov x11, #0");                                         // packed arrays start at numeric slot zero
-    emitter.instruction("cmp x9, #4");                                          // hashes use their first live bucket instead
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY); // hashes use their first live bucket instead
     emitter.instruction("b.eq __rt_array_merge_boxed_cursor");                  // keep the packed zero-based cursor
     hash_layout::emit_order_edge(emitter, "x11", "x10", false);
     emitter.label("__rt_array_merge_boxed_cursor");
@@ -62,7 +60,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_array_merge_boxed_loop");
     emitter.instruction("ldp x11, x9, [sp]");                                   // recover the source pointer and layout discriminator
     emitter.instruction("ldr x10, [sp, #40]");                                  // recover the packed index or hash bucket
-    emitter.instruction("cmp x9, #4");                                          // choose the physical source layout
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY); // choose the physical source layout
     emitter.instruction("b.ne __rt_array_merge_boxed_hash");                    // hashes follow live insertion-order links
     packed_slots::emit_load_length(emitter, "x9", "x11");
     emitter.instruction("cmp x10, x9");                                         // check the index before reading its payload
@@ -92,13 +90,13 @@ fn emit_aarch64(emitter: &mut Emitter) {
     hash_layout::emit_entry_key(emitter, "x11", "x9", "x10");
     emitter.instruction("stp x9, x10, [sp, #64]");                              // retain the source key words while the value is boxed
     hash_layout::emit_entry_value(emitter, "x11", "x0", "x1", "x2");
-    emitter.instruction("cmp x0, #11");                                         // does this entry belong to a PHP reference set?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::REFERENCE_CELL); // does this entry belong to a PHP reference set?
     emitter.instruction("b.eq __rt_array_merge_boxed_reference");               // retain the shared cell instead of copying its value
     super::hash_entry_reference::emit_inline_entry_deref(emitter, "__rt_array_merge_boxed_deref_done", "x0", "x1", "x2");
 
     // -- preserve value ownership and PHP merge key rules --
     emitter.label("__rt_array_merge_boxed_value");
-    emitter.instruction("cmp x0, #7");                                          // an existing Mixed cell already has the correct representation
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED); // an existing Mixed cell already has the correct representation
     emitter.instruction("b.ne __rt_array_merge_boxed_box");                     // raw values need an independently owned box
     emitter.instruction("mov x0, x1");                                          // borrow the source Mixed cell
     emitter.instruction("bl __rt_incref");                                      // acquire exactly one reference for the result
@@ -116,7 +114,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_array_merge_boxed_insert");
     emitter.instruction("ldr x0, [sp, #32]");                                   // recover the unique result hash
     emitter.instruction("mov x4, #0");                                          // Mixed pointers occupy one payload word
-    emitter.instruction("mov x5, #7");                                          // the result now owns the boxed value
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED); // the result now owns the boxed value
     emitter.instruction("bl __rt_hash_set_value");                              // persist string keys and release an overwritten result owner
     emitter.instruction("str x0, [sp, #32]");                                   // preserve any hash relocation
     emitter.instruction("b __rt_array_merge_boxed_loop");                       // copy the next live source entry
@@ -134,7 +132,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_array_merge_boxed_reference_insert");
     emitter.instruction("ldr x0, [sp, #32]");                                   // recover the unique result hash
     emitter.instruction("mov x4, #0");                                          // reference entries carry no high payload word
-    emitter.instruction("mov x5, #11");                                         // preserve the managed reference tag
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::REFERENCE_CELL);                                         // preserve the managed reference tag
     emitter.instruction("bl __rt_hash_set_value");                              // persist the retained reference cell
     emitter.instruction("str x0, [sp, #32]");                                   // preserve any hash relocation
     emitter.instruction("b __rt_array_merge_boxed_loop");                       // copy the next live source entry
@@ -175,16 +173,14 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // preserve its layout discriminator
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // keep the second payload until the first source is exhausted
     emitter.instruction("mov QWORD PTR [rbp - 32], rcx");                       // preserve the second source's actual layout
-    emitter.instruction("lea r10, [rsi - 4]");                                  // map packed and hash tags onto zero and one
-    emitter.instruction("cmp r10, 1");                                          // the first operand must be a PHP array
+    elephc_memoir::emit_compare_value_tag_range(emitter, "r10", "rsi", elephc_memoir::ARRAY_VALUE_TAGS); // validate the first PHP array
     emitter.instruction("ja __rt_array_merge_boxed_bad_first");                 // reject without creating a partial result
     emit_branch_if_null_container(emitter, "rdi", "r10", "__rt_array_merge_boxed_bad_first");
-    emitter.instruction("lea r10, [rcx - 4]");                                  // validate the second source independently
-    emitter.instruction("cmp r10, 1");                                          // reject non-array second operands before traversal
+    elephc_memoir::emit_compare_value_tag_range(emitter, "r10", "rcx", elephc_memoir::ARRAY_VALUE_TAGS); // validate the second PHP array
     emitter.instruction("ja __rt_array_merge_boxed_bad_second");                // report the invalid argument index
     emit_branch_if_null_container(emitter, "rdx", "r10", "__rt_array_merge_boxed_bad_second");
     emitter.instruction("mov rdi, 8");                                          // start with usable capacity and amortized growth
-    emitter.instruction("mov rsi, 7");                                          // result entries own Mixed cells
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED); // result entries own Mixed cells
     emitter.instruction("call __rt_hash_new");                                  // allocate an independent result hash
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the result across value boxing and insertion
     emitter.instruction("mov QWORD PTR [rbp - 56], 0");                         // output integer keys start at zero
@@ -194,7 +190,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_array_merge_boxed_start");
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // borrow the current source pointer
     emitter.instruction("xor r10d, r10d");                                      // packed sources begin at numeric slot zero
-    emitter.instruction("cmp QWORD PTR [rbp - 16], 4");                         // hashes begin at their first live bucket
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 16]", elephc_memoir::ValueTag::INDEXED_ARRAY); // hashes begin at their first live bucket
     emitter.instruction("je __rt_array_merge_boxed_cursor");                    // keep the zero-based packed cursor
     hash_layout::emit_order_edge(emitter, "r10", "r11", false);
     emitter.label("__rt_array_merge_boxed_cursor");
@@ -204,7 +200,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_array_merge_boxed_loop");
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // recover the borrowed source pointer
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // recover its packed index or hash bucket
-    emitter.instruction("cmp QWORD PTR [rbp - 16], 4");                         // select the source's physical layout
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 16]", elephc_memoir::ValueTag::INDEXED_ARRAY); // select the source's physical layout
     emitter.instruction("jne __rt_array_merge_boxed_hash");                     // hashes follow live insertion-order links
     packed_slots::emit_load_length(emitter, "r9", "r11");
     emitter.instruction("cmp r10, r9");                                         // guard the packed read with the source length
@@ -237,13 +233,13 @@ fn emit_x86_64(emitter: &mut Emitter) {
     hash_layout::emit_load_entry_field(emitter, "r10", "r11", EntryField::KeyHigh);
     emitter.instruction("mov QWORD PTR [rbp - 80], r10");                       // preserve the source key kind
     hash_layout::emit_entry_value(emitter, "r11", "rax", "rdi", "rsi");
-    emitter.instruction("cmp rax, 11");                                         // does this entry belong to a PHP reference set?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::REFERENCE_CELL); // does this entry belong to a PHP reference set?
     emitter.instruction("je __rt_array_merge_boxed_reference");                 // retain the shared cell instead of copying its value
     super::hash_entry_reference::emit_inline_entry_deref(emitter, "__rt_array_merge_boxed_deref_done", "rax", "rdi", "rsi");
 
     // -- acquire a value owner and apply PHP merge key rules --
     emitter.label("__rt_array_merge_boxed_value");
-    emitter.instruction("cmp rax, 7");                                          // existing Mixed cells can be shared directly
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::MIXED); // existing Mixed cells can be shared directly
     emitter.instruction("jne __rt_array_merge_boxed_box");                      // raw values need a new tagged box
     emitter.instruction("mov rax, rdi");                                        // use the retain helper's result-register input ABI
     emitter.instruction("call __rt_incref");                                    // acquire exactly one result reference
@@ -261,7 +257,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_array_merge_boxed_insert");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // recover the unique result hash
     emitter.instruction("xor r8d, r8d");                                        // Mixed cells use one payload word
-    emitter.instruction("mov r9, 7");                                           // transfer the boxed value owner into the hash entry
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED); // transfer the boxed value owner into the hash entry
     emitter.instruction("call __rt_hash_set_value");                            // persist borrowed keys and release overwritten result cells
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve any relocation
     emitter.instruction("jmp __rt_array_merge_boxed_loop");                     // copy the next live source entry
@@ -279,7 +275,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_array_merge_boxed_reference_insert");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // recover the unique result hash
     emitter.instruction("xor r8d, r8d");                                        // reference entries carry no high payload word
-    emitter.instruction("mov r9, 11");                                          // preserve the managed reference tag
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::REFERENCE_CELL);                                          // preserve the managed reference tag
     emitter.instruction("call __rt_hash_set_value");                            // persist the retained reference cell
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve any relocation
     emitter.instruction("jmp __rt_array_merge_boxed_loop");                     // copy the next live source entry

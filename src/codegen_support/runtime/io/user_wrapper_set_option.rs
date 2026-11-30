@@ -23,13 +23,9 @@
 //! - A missing handle or missing method returns 0 (`false`), matching PHP's
 //!   result when a wrapper does not implement `stream_set_option`.
 
-use elephc_memoir::buffers::stream_tables;
+use elephc_memoir::buffers::stream_tables::{self, UserWrapperMethod};
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-
-/// Byte offset of the `stream_set_option` method pointer in the per-class
-/// user-wrapper vtable (slot 13 of `USER_WRAPPER_VTABLE_SLOTS`, 8 bytes each).
-const VTABLE_SET_OPTION_OFFSET: usize = 13 * 8;
 
 /// Emits `__rt_user_wrapper_set_option(fd, option, arg1, arg2) -> 1/0`.
 ///
@@ -61,7 +57,12 @@ pub fn emit_user_wrapper_set_option(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x10", "x0");
     abi::emit_symbol_address(emitter, "x11", "_user_wrapper_vtable_ptrs");
     emitter.instruction("ldr x11, [x11, x10, lsl #3]");                         // per-class user-wrapper vtable
-    emitter.instruction(&format!("ldr x11, [x11, #{}]", VTABLE_SET_OPTION_OFFSET)); // load the stream_set_option method pointer (slot 13)
+    stream_tables::emit_load_user_wrapper_method(
+        emitter,
+        "x11",
+        "x11",
+        UserWrapperMethod::StreamSetOption,
+    );
     emitter.instruction("cbz x11, __rt_uwsetopt_false");                        // class did not implement stream_set_option → false
 
     // -- call stream_set_option($this, $option, $arg1, $arg2) → bool in x0 --
@@ -97,7 +98,12 @@ fn emit_user_wrapper_set_option_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rdi");
     abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class vtable pointer table
     emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-wrapper vtable
-    emitter.instruction(&format!("mov r11, QWORD PTR [r11 + {}]", VTABLE_SET_OPTION_OFFSET)); // load the stream_set_option method pointer (slot 13)
+    stream_tables::emit_load_user_wrapper_method(
+        emitter,
+        "r11",
+        "r11",
+        UserWrapperMethod::StreamSetOption,
+    );
     emitter.instruction("test r11, r11");                                       // class did not implement stream_set_option?
     emitter.instruction("jz __rt_uwsetopt_false_x86");                          // missing method → false
 

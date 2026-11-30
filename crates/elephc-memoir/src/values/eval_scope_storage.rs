@@ -11,7 +11,7 @@
 
 use std::mem::{offset_of, size_of};
 
-use crate::{Arch, Emitter};
+use crate::{Arch, Emitter, EvalScopeFlags};
 
 /// One native linked-list entry in a materialized eval scope.
 #[repr(C)]
@@ -88,7 +88,7 @@ pub fn emit_load_entry_flags(emitter: &mut impl Emitter, destination: &str, entr
 }
 
 /// Emits the C ABI allocator and destructor for a scope and its owned entries.
-pub fn emit_lifecycle(emitter: &mut impl Emitter, owned_flag: i64) {
+pub fn emit_lifecycle(emitter: &mut impl Emitter, owned_flag: EvalScopeFlags) {
     match emitter.arch() {
         Arch::AArch64 => {
             emit_aarch64_eval_scope_new(emitter);
@@ -104,7 +104,7 @@ pub fn emit_lifecycle(emitter: &mut impl Emitter, owned_flag: i64) {
 }
 
 /// Publishes a new node using the native scope setter's staged operands.
-pub fn emit_insert(emitter: &mut impl Emitter, visible_flags: i64) {
+pub fn emit_insert(emitter: &mut impl Emitter, visible_flags: EvalScopeFlags) {
     match emitter.arch() {
         Arch::AArch64 => aarch64_insert(emitter, visible_flags),
         Arch::X86_64 => x86_64_insert(emitter, visible_flags),
@@ -129,7 +129,7 @@ fn emit_aarch64_eval_scope_new(emitter: &mut impl Emitter) {
 }
 
 /// Emits the ARM64 scope destructor.
-fn emit_aarch64_eval_scope_free(emitter: &mut impl Emitter, owned_flag: i64) {
+fn emit_aarch64_eval_scope_free(emitter: &mut impl Emitter, owned_flag: EvalScopeFlags) {
     label_c_global(emitter, "__elephc_eval_scope_free");
     emitter.instruction("cbz x0, __elephc_eval_scope_free_done");               // null scope handles are already free
     emitter.instruction("sub sp, sp, #48");                                     // reserve a frame for callee-saved scan state
@@ -165,7 +165,10 @@ fn emit_aarch64_eval_scope_free(emitter: &mut impl Emitter, owned_flag: i64) {
 }
 
 /// Emits the ARM64 pure visitor for exact cell fields owned by a scope-only eval map.
-fn emit_aarch64_eval_scope_owner_visitor(emitter: &mut impl Emitter, owned_flag: i64) {
+fn emit_aarch64_eval_scope_owner_visitor(
+    emitter: &mut impl Emitter,
+    owned_flag: EvalScopeFlags,
+) {
     label_c_global(emitter, "__elephc_eval_scope_visit_owners_v1");
     emitter.instruction("cbz x0, __elephc_eval_scope_visit_owners_v1_done");    // a null scope has no owner fields
     emitter.instruction("cbz x1, __elephc_eval_scope_visit_owners_v1_done");    // a null callback requests no traversal
@@ -201,7 +204,7 @@ fn emit_aarch64_eval_scope_owner_visitor(emitter: &mut impl Emitter, owned_flag:
 }
 
 /// Allocates and publishes a node using the ARM64 setter frame.
-fn aarch64_insert(emitter: &mut impl Emitter, visible_flags: i64) {
+fn aarch64_insert(emitter: &mut impl Emitter, visible_flags: EvalScopeFlags) {
     emitter.label("__elephc_eval_scope_set_insert");
     emitter.instruction(&format!("mov x0, #{ENTRY_BYTES}"));                    // entry records store next, name, length, cell, and flags
     emitter.instruction("bl __rt_heap_alloc");                                  // allocate a new entry record
@@ -229,7 +232,7 @@ fn emit_x86_64_eval_scope_new(emitter: &mut impl Emitter) {
 }
 
 /// Emits the x86_64 scope destructor.
-fn emit_x86_64_eval_scope_free(emitter: &mut impl Emitter, owned_flag: i64) {
+fn emit_x86_64_eval_scope_free(emitter: &mut impl Emitter, owned_flag: EvalScopeFlags) {
     label_c_global(emitter, "__elephc_eval_scope_free");
     emitter.instruction("test rdi, rdi");                                       // null scope handles are already free
     emitter.instruction("jz __elephc_eval_scope_free_done");                    // skip all cleanup for null handles
@@ -268,7 +271,10 @@ fn emit_x86_64_eval_scope_free(emitter: &mut impl Emitter, owned_flag: i64) {
 }
 
 /// Emits the x86_64 pure visitor for exact cell fields owned by a scope-only eval map.
-fn emit_x86_64_eval_scope_owner_visitor(emitter: &mut impl Emitter, owned_flag: i64) {
+fn emit_x86_64_eval_scope_owner_visitor(
+    emitter: &mut impl Emitter,
+    owned_flag: EvalScopeFlags,
+) {
     label_c_global(emitter, "__elephc_eval_scope_visit_owners_v1");
     emitter.instruction("test rdi, rdi");                                       // a null scope has no owner fields
     emitter.instruction("jz __elephc_eval_scope_visit_owners_v1_done");         // return before building a frame
@@ -310,7 +316,7 @@ fn emit_x86_64_eval_scope_owner_visitor(emitter: &mut impl Emitter, owned_flag: 
 }
 
 /// Allocates and publishes a node using the x86_64 setter frame.
-fn x86_64_insert(emitter: &mut impl Emitter, visible_flags: i64) {
+fn x86_64_insert(emitter: &mut impl Emitter, visible_flags: EvalScopeFlags) {
     emitter.label("__elephc_eval_scope_set_insert");
     emitter.instruction(&format!("mov rax, {ENTRY_BYTES}"));                    // entry records store next, name, length, cell, and flags
     emitter.instruction("call __rt_heap_alloc");                                // allocate a new entry record
@@ -331,7 +337,11 @@ fn x86_64_insert(emitter: &mut impl Emitter, visible_flags: i64) {
 
 /// Replaces the current node, retiring an old owned cell when its identity changes.
 /// The setter supplies its ownership and visible ABI flags.
-pub fn emit_replace(emitter: &mut impl Emitter, owned_flag: i64, visible_flags: i64) {
+pub fn emit_replace(
+    emitter: &mut impl Emitter,
+    owned_flag: EvalScopeFlags,
+    visible_flags: EvalScopeFlags,
+) {
     match emitter.arch() {
         Arch::AArch64 => replace_aarch64(emitter, owned_flag, visible_flags),
         Arch::X86_64 => replace_x86_64(emitter, owned_flag, visible_flags),
@@ -339,7 +349,11 @@ pub fn emit_replace(emitter: &mut impl Emitter, owned_flag: i64, visible_flags: 
 }
 
 /// Replaces the selected node using the setter's existing saved state.
-fn replace_aarch64(emitter: &mut impl Emitter, owned_flag: i64, visible_flags: i64) {
+fn replace_aarch64(
+    emitter: &mut impl Emitter,
+    owned_flag: EvalScopeFlags,
+    visible_flags: EvalScopeFlags,
+) {
     emitter.label("__elephc_eval_scope_set_update");
     emitter.instruction("ldr x9, [x25, #32]");                                  // load old entry flags
     emitter.instruction(&format!("tst x9, #{}", owned_flag));                   // check whether the old cell is scope-owned
@@ -357,7 +371,11 @@ fn replace_aarch64(emitter: &mut impl Emitter, owned_flag: i64, visible_flags: i
 }
 
 /// Replaces the selected node using the setter's existing saved state.
-fn replace_x86_64(emitter: &mut impl Emitter, owned_flag: i64, visible_flags: i64) {
+fn replace_x86_64(
+    emitter: &mut impl Emitter,
+    owned_flag: EvalScopeFlags,
+    visible_flags: EvalScopeFlags,
+) {
     emitter.label("__elephc_eval_scope_set_update");
     emitter.instruction("mov r10, QWORD PTR [r9 + 32]");                        // load old entry flags
     emitter.instruction(&format!("test r10, {}", owned_flag));                  // check whether the old cell is scope-owned

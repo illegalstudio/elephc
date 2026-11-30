@@ -44,7 +44,7 @@ fn aarch64(emitter: &mut impl Emitter) {
     emitter.instruction("ldr x9, [x0]");                                        // retain the existing null cell until replacement is installed
     emitter.instruction("str x9, [sp, #16]");                                   // preserve the nullable cell across allocation
     emitter.instruction("ldr x1, [sp, #8]");                                    // supply the owned previous object as the boxed payload
-    emitter.instruction("mov x0, #6");                                          // runtime tag six denotes an object payload
+    crate::emit_load_value_tag(emitter, "x0", crate::ValueTag::OBJECT);        // the object tag denotes a Throwable payload
     emitter.instruction("mov x2, #0");                                          // object values have no high payload word
     emitter.instruction("bl __rt_mixed_from_value");                            // create a Mixed box with its own retained object owner
     emitter.instruction("ldr x9, [sp, #24]");                                   // recover the effective previous-property slot
@@ -85,7 +85,7 @@ fn x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rax]");                            // recover the old nullable property cell
     emitter.instruction("mov QWORD PTR [rsp + 16], r10");                       // retain the replaced cell until new storage is published
     emitter.instruction("mov rdi, QWORD PTR [rsp + 8]");                        // supply the owned previous object as the boxed payload
-    emitter.instruction("mov eax, 6");                                          // runtime tag six denotes an object payload
+    crate::emit_load_value_tag(emitter, "rax", crate::ValueTag::OBJECT);       // the object tag denotes a Throwable payload
     emitter.instruction("xor esi, esi");                                        // object values have no high payload word
     emitter.instruction("call __rt_mixed_from_value");                          // create a Mixed box with its own retained object owner
     emitter.instruction("mov r10, QWORD PTR [rsp + 24]");                       // recover the effective previous-property slot
@@ -123,7 +123,7 @@ fn emit_read_aarch64(emitter: &mut impl Emitter) {
     emit_branch_if_null_container(emitter, "x0", "x9", "__rt_throwable_previous_missing");
     emitter.instruction("ldr x10, [x0, #-8]");                                  // inspect the concrete heap layout before reading class metadata
     emitter.instruction("and x10, x10, #0xff");                                 // ignore collector and element flags
-    emitter.instruction("cmp x10, #6");                                         // compact Throwable allocations use heap kind six
+    crate::heap_kind::emit_compare_kind(emitter, "x10", crate::layout::THROWABLE_KIND); // recognize the compact Throwable allocation layout
     emitter.instruction("b.eq __rt_throwable_previous_compact");                // compact objects store a raw object pointer at offset forty
     emitter.instruction("ldr x11, [x0]");                                       // preserve the runtime class id across address helpers
     abi::emit_load_symbol_to_reg(emitter, "x10", SLOT_COUNT_SYMBOL, 0);
@@ -160,7 +160,7 @@ fn emit_read_aarch64(emitter: &mut impl Emitter) {
     emitter.instruction("ldr x0, [x0]");                                        // borrow the stored raw object or Mixed box
     emitter.instruction("cbz x1, __rt_throwable_previous_raw");                 // raw links must not be interpreted as Mixed tags
     emitter.instruction("bl __rt_mixed_unbox");                                 // follow nested boxes and canonicalize nullable payloads
-    emitter.instruction("cmp x0, #6");                                          // only an object contributes a previous-exception link
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::OBJECT);     // only an object contributes a previous-exception link
     emitter.instruction("csel x0, x1, xzr, eq");                                // return the borrowed object or canonical zero
     emitter.instruction("b __rt_throwable_previous_return");                    // skip raw-pointer null normalization after unboxing
     emitter.label("__rt_throwable_previous_raw");
@@ -180,7 +180,7 @@ fn emit_read_x86_64(emitter: &mut impl Emitter) {
     emit_branch_if_null_container(emitter, "rax", "r10", "__rt_throwable_previous_missing");
     emitter.instruction("mov r10, QWORD PTR [rax - 8]");                        // inspect concrete heap layout before reading class metadata
     emitter.instruction("and r10d, 0xff");                                      // ignore collector and element flags
-    emitter.instruction("cmp r10d, 6");                                         // compact Throwable allocations use heap kind six
+    crate::heap_kind::emit_compare_kind(emitter, "r10d", crate::layout::THROWABLE_KIND); // recognize the compact Throwable allocation layout
     emitter.instruction("je __rt_throwable_previous_compact");                  // compact objects use the fixed raw-object link
     emitter.instruction("mov r11, QWORD PTR [rax]");                            // preserve the runtime class id across address helpers
     abi::emit_load_symbol_to_reg(emitter, "r10", SLOT_COUNT_SYMBOL, 0);
@@ -224,7 +224,7 @@ fn emit_read_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("test edx, edx");                                       // inspect the resolved storage representation
     emitter.instruction("jz __rt_throwable_previous_raw");                      // raw object links must not be treated as boxed tags
     emitter.instruction("call __rt_mixed_unbox");                               // unwrap nested Mixed cells and canonicalize nullable payloads
-    emitter.instruction("cmp rax, 6");                                          // only an object supplies a previous-exception link
+    crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::OBJECT);    // only an object supplies a previous-exception link
     emitter.instruction("mov eax, 0");                                          // default to null without changing the comparison flags
     emitter.instruction("cmove rax, rdi");                                      // select the borrowed object payload when its tag matches
     emitter.instruction("jmp __rt_throwable_previous_return");                  // skip raw-pointer normalization after unboxing

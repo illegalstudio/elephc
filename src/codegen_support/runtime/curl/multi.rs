@@ -44,7 +44,8 @@ use super::easy_scalar::{emit_forwarder, emit_forwarder_rethrowing, IntResult};
 
 /// The `__rt_mixed_free_deep` resource kind that owns a libcurl MULTI handle
 /// (`CurlMultiHandle`), the sibling of the easy handle's kind 6.
-const CURL_MULTI_RESOURCE_KIND: u8 = 7;
+const CURL_MULTI_RESOURCE_KIND: elephc_memoir::ResourceKind =
+    elephc_memoir::ResourceKind::CURL_MULTI;
 
 /// Emits every `__rt_curl_multi_*` helper for the target.
 pub(crate) fn emit_curl_multi(emitter: &mut Emitter) {

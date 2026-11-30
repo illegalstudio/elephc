@@ -51,9 +51,9 @@ fn emit_make_reference<E: AssemblyEmitter + TargetAbi>(emitter: &mut E) {
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction("ldr x9, [x0, #16]");                           // read the entry runtime value tag before wrapping the payload
-            emitter.instruction(&format!("cmp x9, #{REFERENCE_CELL_VALUE_TAG}")); // is this entry already part of a PHP reference set?
+            crate::emit_compare_value_tag(emitter, "x9", REFERENCE_CELL_VALUE_TAG); // is this entry already part of a PHP reference set?
             emitter.instruction("b.eq __rt_hash_entry_make_reference_existing"); // reuse the live cell instead of restamping the entry
-            emitter.instruction(&format!("cmp x9, #{REFERENCE_CELL_PAYLOAD_TAG}")); // does the entry already own a boxed Mixed payload?
+            crate::emit_compare_value_tag(emitter, "x9", REFERENCE_CELL_PAYLOAD_TAG); // does the entry already own a boxed Mixed payload?
             emitter.instruction("b.eq __rt_hash_entry_make_reference_boxed");   // entries widened at iteration start need no conversion
             emitter.instruction("stp x29, x30, [sp, #-32]!");                   // save frame pointer and return address across the widening
             emitter.instruction("mov x29, sp");                                 // establish the widening frame
@@ -65,7 +65,7 @@ fn emit_make_reference<E: AssemblyEmitter + TargetAbi>(emitter: &mut E) {
             emitter.instruction("ldr x9, [sp, #16]");                           // reload the mutable entry value address
             emitter.instruction("str x0, [x9]");                                // publish the boxed Mixed pointer in value_lo
             emitter.instruction("str xzr, [x9, #8]");                           // boxed Mixed entries carry no high payload word
-            emitter.instruction(&format!("mov x10, #{REFERENCE_CELL_PAYLOAD_TAG}")); // runtime value tag 7 = boxed Mixed
+            crate::emit_load_value_tag(emitter, "x10", REFERENCE_CELL_PAYLOAD_TAG); // materialize the boxed Mixed runtime tag
             emitter.instruction("str x10, [x9, #16]");                          // stamp the widened entry as boxed Mixed
             emitter.instruction("mov x0, x9");                                  // restore the entry value address as the promotion argument
             emitter.instruction("ldp x29, x30, [sp], #32");                     // restore frame pointer and return address
@@ -93,7 +93,7 @@ fn emit_make_reference<E: AssemblyEmitter + TargetAbi>(emitter: &mut E) {
             emitter.instruction("stp x29, x30, [sp, #-32]!");                   // save frame pointer and return address across the allocation
             emitter.instruction("mov x29, sp");                                 // establish the promotion frame
             emitter.instruction("str x0, [sp, #16]");                           // save the mutable entry value address across the allocation
-            emitter.instruction(&format!("mov x0, #{REFERENCE_CELL_PAYLOAD_TAG}")); // payload descriptor 7 = boxed Mixed
+            crate::emit_load_value_tag(emitter, "x0", REFERENCE_CELL_PAYLOAD_TAG); // pass the boxed Mixed payload descriptor
             emitter.instruction("bl __rt_reference_cell_new");                  // allocate the managed reference cell
             emitter.instruction("ldr x9, [sp, #16]");                           // reload the mutable entry value address
             emitter.instruction("ldr x10, [x9]");                               // take the owned boxed Mixed pointer out of value_lo
@@ -101,7 +101,7 @@ fn emit_make_reference<E: AssemblyEmitter + TargetAbi>(emitter: &mut E) {
             emitter.instruction("str xzr, [x0, #8]");                           // reference cells keep their second word cleared
             emitter.instruction("str x0, [x9]");                                // publish the cell as the entry payload
             emitter.instruction("str xzr, [x9, #8]");                           // reference entries carry no high payload word
-            emitter.instruction(&format!("mov x10, #{REFERENCE_CELL_VALUE_TAG}")); // runtime value tag 11 = managed reference cell
+            crate::emit_load_value_tag(emitter, "x10", REFERENCE_CELL_VALUE_TAG); // materialize the managed reference-cell runtime tag
             emitter.instruction("str x10, [x9, #16]");                          // stamp the entry as a PHP reference set member
             emitter.instruction("ldp x29, x30, [sp], #32");                     // restore frame pointer and return address
             emitter.instruction("ret");                                         // return the managed reference cell to the caller
@@ -110,9 +110,10 @@ fn emit_make_reference<E: AssemblyEmitter + TargetAbi>(emitter: &mut E) {
             emitter.instruction("ret");                                         // idempotent promotion keeps the existing reference set intact
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp QWORD PTR [rdi + 16], {REFERENCE_CELL_VALUE_TAG}")); // is this entry already part of a PHP reference set?
+            emitter.instruction("mov r9, QWORD PTR [rdi + 16]");                // read the entry runtime value tag before wrapping the payload
+            crate::emit_compare_value_tag(emitter, "r9", REFERENCE_CELL_VALUE_TAG); // is this entry already part of a PHP reference set?
             emitter.instruction("je __rt_hash_entry_make_reference_existing");  // reuse the live cell instead of restamping the entry
-            emitter.instruction(&format!("cmp QWORD PTR [rdi + 16], {REFERENCE_CELL_PAYLOAD_TAG}")); // does the entry already own a boxed Mixed payload?
+            crate::emit_compare_value_tag(emitter, "r9", REFERENCE_CELL_PAYLOAD_TAG); // does the entry already own a boxed Mixed payload?
             emitter.instruction("je __rt_hash_entry_make_reference_boxed");     // entries widened at iteration start need no conversion
             emitter.instruction("push rbp");                                    // preserve the caller frame pointer across the widening
             emitter.instruction("mov rbp, rsp");                                // establish the widening frame
@@ -125,7 +126,8 @@ fn emit_make_reference<E: AssemblyEmitter + TargetAbi>(emitter: &mut E) {
             emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                // reload the mutable entry value address
             emitter.instruction("mov QWORD PTR [r10], rax");                    // publish the boxed Mixed pointer in value_lo
             emitter.instruction("mov QWORD PTR [r10 + 8], 0");                  // boxed Mixed entries carry no high payload word
-            emitter.instruction(&format!("mov QWORD PTR [r10 + 16], {REFERENCE_CELL_PAYLOAD_TAG}")); // stamp the widened entry as boxed Mixed
+            crate::emit_load_value_tag(emitter, "r11", REFERENCE_CELL_PAYLOAD_TAG);
+            emitter.instruction("mov QWORD PTR [r10 + 16], r11");               // stamp the widened entry as boxed Mixed
             emitter.instruction("mov rdi, r10");                                // restore the entry value address as the promotion argument
             emitter.instruction("add rsp, 16");                                 // release the widening spill slot
             emitter.instruction("pop rbp");                                     // restore the caller frame pointer
@@ -157,7 +159,7 @@ fn emit_make_reference<E: AssemblyEmitter + TargetAbi>(emitter: &mut E) {
             emitter.instruction("mov rbp, rsp");                                // establish the promotion frame
             emitter.instruction("sub rsp, 16");                                 // reserve one aligned spill slot for the entry value address
             emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                // save the mutable entry value address across the allocation
-            emitter.instruction(&format!("mov rdi, {REFERENCE_CELL_PAYLOAD_TAG}")); // payload descriptor 7 = boxed Mixed
+            crate::emit_load_value_tag(emitter, "rdi", REFERENCE_CELL_PAYLOAD_TAG); // pass the boxed Mixed payload descriptor
             emitter.instruction("call __rt_reference_cell_new");                // allocate the managed reference cell
             emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                // reload the mutable entry value address
             emitter.instruction("mov r11, QWORD PTR [r10]");                    // take the owned boxed Mixed pointer out of value_lo
@@ -165,7 +167,8 @@ fn emit_make_reference<E: AssemblyEmitter + TargetAbi>(emitter: &mut E) {
             emitter.instruction("mov QWORD PTR [rax + 8], 0");                  // reference cells keep their second word cleared
             emitter.instruction("mov QWORD PTR [r10], rax");                    // publish the cell as the entry payload
             emitter.instruction("mov QWORD PTR [r10 + 8], 0");                  // reference entries carry no high payload word
-            emitter.instruction(&format!("mov QWORD PTR [r10 + 16], {REFERENCE_CELL_VALUE_TAG}")); // stamp the entry as a PHP reference set member
+            crate::emit_load_value_tag(emitter, "r11", REFERENCE_CELL_VALUE_TAG);
+            emitter.instruction("mov QWORD PTR [r10 + 16], r11");               // stamp the entry as a PHP reference set member
             emitter.instruction("add rsp, 16");                                 // release the promotion spill slot
             emitter.instruction("pop rbp");                                     // restore the caller frame pointer
             emitter.instruction("ret");                                         // return the managed reference cell to the caller
@@ -193,7 +196,7 @@ fn emit_bind_reference<E: AssemblyEmitter + TargetAbi>(emitter: &mut E) {
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction(&format!("ldr x9, [x0, #16]"));                 // read the entry runtime value tag
-            emitter.instruction(&format!("cmp x9, #{REFERENCE_CELL_VALUE_TAG}")); // is the entry already a reference marker?
+            crate::emit_compare_value_tag(emitter, "x9", REFERENCE_CELL_VALUE_TAG); // is the entry already a reference marker?
             emitter.instruction("b.eq __rt_hash_entry_bind_reference_bound");   // a promoted entry is ready for the swap
             emitter.instruction("stp x29, x30, [sp, #-32]!");                   // save the frame across the promotion call
             emitter.instruction("mov x29, sp");                                 // establish the promotion frame
@@ -224,7 +227,8 @@ fn emit_bind_reference<E: AssemblyEmitter + TargetAbi>(emitter: &mut E) {
             emitter.instruction("ret");                                         // return without a value
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp QWORD PTR [rdi + 16], {REFERENCE_CELL_VALUE_TAG}")); // is the entry already a reference marker?
+            emitter.instruction("mov r9, QWORD PTR [rdi + 16]");                // read the entry runtime value tag
+            crate::emit_compare_value_tag(emitter, "r9", REFERENCE_CELL_VALUE_TAG); // is the entry already a reference marker?
             emitter.instruction("je __rt_hash_entry_bind_reference_bound_x");   // a promoted entry is ready for the swap
             emitter.instruction("push rbp");                                    // save the frame across the promotion call
             emitter.instruction("mov rbp, rsp");                                // establish the promotion frame
@@ -274,20 +278,20 @@ fn emit_entry_deref<E: AssemblyEmitter + TargetAbi>(emitter: &mut E) {
     emitter.label_global("__rt_hash_entry_deref");
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction(&format!("cmp x5, #{REFERENCE_CELL_VALUE_TAG}")); // does this payload hold a managed reference cell?
+            crate::emit_compare_value_tag(emitter, "x5", REFERENCE_CELL_VALUE_TAG); // does this payload hold a managed reference cell?
             emitter.instruction("b.ne __rt_hash_entry_deref_done");             // ordinary payloads are already value shaped
             emitter.instruction("ldr x3, [x3]");                                // read the boxed Mixed value the reference cell owns
             emitter.instruction("mov x4, #0");                                  // boxed Mixed payloads carry no high word
-            emitter.instruction(&format!("mov x5, #{REFERENCE_CELL_PAYLOAD_TAG}")); // report the dereferenced payload as boxed Mixed
+            crate::emit_load_value_tag(emitter, "x5", REFERENCE_CELL_PAYLOAD_TAG); // report the dereferenced payload as boxed Mixed
             emitter.label("__rt_hash_entry_deref_done");
             emitter.instruction("ret");                                         // return the borrowed value view to the caller
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp r9, {REFERENCE_CELL_VALUE_TAG}")); // does this payload hold a managed reference cell?
+            crate::emit_compare_value_tag(emitter, "r9", REFERENCE_CELL_VALUE_TAG); // does this payload hold a managed reference cell?
             emitter.instruction("jne __rt_hash_entry_deref_done");              // ordinary payloads are already value shaped
             emitter.instruction("mov rcx, QWORD PTR [rcx]");                    // read the boxed Mixed value the reference cell owns
             emitter.instruction("xor r8d, r8d");                                // boxed Mixed payloads carry no high word
-            emitter.instruction(&format!("mov r9, {REFERENCE_CELL_PAYLOAD_TAG}")); // report the dereferenced payload as boxed Mixed
+            crate::emit_load_value_tag(emitter, "r9", REFERENCE_CELL_PAYLOAD_TAG); // report the dereferenced payload as boxed Mixed
             emitter.label("__rt_hash_entry_deref_done");
             emitter.instruction("ret");                                         // return the borrowed value view to the caller
         }
@@ -315,18 +319,18 @@ pub fn emit_inline_entry_deref<E: AssemblyEmitter + TargetAbi>(
 ) {
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {tag}, #{REFERENCE_CELL_VALUE_TAG}")); // does this entry belong to a PHP reference set?
+            crate::emit_compare_value_tag(emitter, tag, REFERENCE_CELL_VALUE_TAG); // does this entry belong to a PHP reference set?
             emitter.instruction(&format!("b.ne {done_label}"));                 // ordinary entries already carry a value payload
             emitter.instruction(&format!("ldr {lo}, [{lo}]"));                  // read the boxed Mixed value the reference cell owns
             emitter.instruction(&format!("mov {hi}, #0"));                      // boxed Mixed payloads carry no high word
-            emitter.instruction(&format!("mov {tag}, #{REFERENCE_CELL_PAYLOAD_TAG}")); // report the dereferenced payload as boxed Mixed
+            crate::emit_load_value_tag(emitter, tag, REFERENCE_CELL_PAYLOAD_TAG); // report the dereferenced payload as boxed Mixed
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {tag}, {REFERENCE_CELL_VALUE_TAG}")); // does this entry belong to a PHP reference set?
+            crate::emit_compare_value_tag(emitter, tag, REFERENCE_CELL_VALUE_TAG); // does this entry belong to a PHP reference set?
             emitter.instruction(&format!("jne {done_label}"));                  // ordinary entries already carry a value payload
             emitter.instruction(&format!("mov {lo}, QWORD PTR [{lo}]"));        // read the boxed Mixed value the reference cell owns
             emitter.instruction(&format!("xor {hi}, {hi}"));                    // boxed Mixed payloads carry no high word
-            emitter.instruction(&format!("mov {tag}, {REFERENCE_CELL_PAYLOAD_TAG}")); // report the dereferenced payload as boxed Mixed
+            crate::emit_load_value_tag(emitter, tag, REFERENCE_CELL_PAYLOAD_TAG); // report the dereferenced payload as boxed Mixed
         }
     }
     emitter.label(done_label);

@@ -7,8 +7,8 @@
 //! Key details:
 //! - Runs only in the compiler and preserves the generated target assembly.
 
-use crate::{abi, Arch, Emitter};
-use crate::layout::{x86_64_heap_kind_word, REFERENCE_CELL_HEAP_KIND};
+use crate::layout::x86_64_heap_kind_word;
+use crate::{Arch, Emitter, abi};
 pub mod argument_pins;
 pub mod invoker_marker;
 pub mod property;
@@ -54,7 +54,7 @@ pub fn emit_new(emitter: &mut impl Emitter) {
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction(&format!("lsl {scratch}, {scratch}, #8"));      // encode the stored value type above the cell kind
-            emitter.instruction(&format!("orr {scratch}, {scratch}, #{REFERENCE_CELL_HEAP_KIND}")); // identify an independently owned reference cell
+            emitter.instruction(&format!("orr {scratch}, {scratch}, #{}", crate::layout::REFERENCE_CELL_KIND.raw())); // identify an independently owned reference cell
             emitter.instruction(&format!("str {scratch}, [x0, #-8]"));          // publish the cell shape in the uniform header
         }
         Arch::X86_64 => {
@@ -62,7 +62,7 @@ pub fn emit_new(emitter: &mut impl Emitter) {
             abi::emit_load_int_immediate(
                 emitter,
                 "r11",
-                x86_64_heap_kind_word(REFERENCE_CELL_HEAP_KIND) as i64,
+                x86_64_heap_kind_word(crate::layout::REFERENCE_CELL_KIND.raw()) as i64,
             );
             emitter.instruction(&format!("or {scratch}, r11"));                 // preserve the managed-heap marker with the typed cell kind
             emitter.instruction(&format!("mov QWORD PTR [rax - 8], {scratch}")); // publish the cell shape in the uniform header
@@ -114,15 +114,21 @@ pub fn emit_value_release(emitter: &mut impl Emitter) {
 
 /// Branches to assembler-local stubs by payload tag, preserving the low-word result register.
 fn emit_payload_dispatch(emitter: &mut impl Emitter, ordinary: &str, callable: &str) {
-    for tag in [1, 4, 5, 6, 7, 10] {
-        let target = if tag == 10 { callable } else { ordinary };
+    for tag in [
+        crate::ValueTag::STRING,
+        crate::ValueTag::INDEXED_ARRAY,
+        crate::ValueTag::ASSOC_ARRAY,
+        crate::ValueTag::OBJECT,
+        crate::ValueTag::MIXED,
+        crate::ValueTag::CALLABLE,
+    ] {
+        let target = if tag == crate::ValueTag::CALLABLE { callable } else { ordinary };
+        crate::emit_compare_value_tag(emitter, if emitter.arch() == Arch::AArch64 { "x9" } else { "r9" }, tag);
         match emitter.arch() {
             Arch::AArch64 => {
-                emitter.instruction(&format!("cmp x9, #{tag}"));                // select only payload shapes that own heap storage
                 emitter.instruction(&format!("b.eq {target}"));                 // delegate ownership to the concrete payload helper
             }
             Arch::X86_64 => {
-                emitter.instruction(&format!("cmp r9, {tag}"));                 // select only payload shapes that own heap storage
                 emitter.instruction(&format!("je {target}"));                   // delegate ownership to the concrete payload helper
             }
         }
@@ -244,13 +250,13 @@ pub fn emit_clone(emitter: &mut impl Emitter) {
 fn emit_singleton_mixed_clone_branch(emitter: &mut impl Emitter) {
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction("cmp x9, #7");                                  // only boxed or iterable payloads can need zval separation
+            crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::MIXED); // only boxed or iterable payloads can need zval separation
             emitter.instruction("b.ne __rt_reference_cell_clone_dispatch");     // preserve the ordinary payload-specific ownership path
             emitter.instruction("ldrb w10, [x0, #-8]");                         // distinguish boxed Mixed storage from a raw iterable container
-            emitter.instruction("cmp w10, #5");                                 // heap kind five owns a boxed PHP value
+            crate::heap_kind::emit_compare_kind(emitter, "w10", crate::layout::MIXED_KIND); // boxed Mixed storage owns a PHP value
             emitter.instruction("b.ne __rt_reference_cell_clone_dispatch");     // raw iterable payloads retain their container identity
             emitter.instruction("ldr x10, [x0]");                               // inspect whether the boxed value itself carries reference identity
-            emitter.instruction("cmp x10, #7");                                 // persistent PHP reference wrappers use the nested Mixed tag
+            crate::emit_compare_value_tag(emitter, "x10", crate::ValueTag::MIXED); // persistent PHP reference wrappers use the nested Mixed tag
             emitter.instruction("b.ne __rt_reference_cell_clone_mixed");        // ordinary boxed values need an independent zval
             emitter.instruction("ldr x10, [x0, #16]");                          // inspect the persistent-reference marker
             emitter.instruction("cmp x10, #1");                                 // ordinary nested Mixed boxes have no reference identity
@@ -264,11 +270,11 @@ fn emit_singleton_mixed_clone_branch(emitter: &mut impl Emitter) {
             emitter.instruction("b.hi __rt_reference_cell_clone_retain");       // preserve references shared outside the native cell
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp r9, 7");                                   // only boxed or iterable payloads can need zval separation
+            crate::emit_compare_value_tag(emitter, "r9", crate::ValueTag::MIXED); // only boxed or iterable payloads can need zval separation
             emitter.instruction("jne __rt_reference_cell_clone_dispatch");      // preserve payload-specific ownership for other tags
-            emitter.instruction("cmp BYTE PTR [rax - 8], 5");                   // distinguish boxed Mixed storage from a raw iterable container
+            crate::heap_kind::emit_compare_kind_x86_64(emitter, "rax", crate::layout::MIXED_KIND); // distinguish boxed Mixed storage from a raw iterable container
             emitter.instruction("jne __rt_reference_cell_clone_dispatch");      // raw iterable payloads retain their container identity
-            emitter.instruction("cmp QWORD PTR [rax], 7");                      // recognize a potentially persistent reference wrapper
+            crate::emit_compare_value_tag(emitter, "QWORD PTR [rax]", crate::ValueTag::MIXED); // recognize a potentially persistent reference wrapper
             emitter.instruction("jne __rt_reference_cell_clone_mixed");         // ordinary boxed values need an independent zval
             emitter.instruction("cmp QWORD PTR [rax + 16], 1");                 // recognize the persistent-reference ABI marker
             emitter.instruction("jne __rt_reference_cell_clone_mixed");         // clone an ordinary nested boxed value
@@ -297,12 +303,12 @@ pub fn emit_owner_lookup(emitter: &mut impl Emitter) {
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction("ldrb w9, [x0, #-8]");                          // inspect only an exact live allocation's physical representation
-            emitter.instruction(&format!("cmp w9, #{REFERENCE_CELL_HEAP_KIND}")); // only managed reference cells can transfer this owner
+            crate::heap_kind::emit_compare_kind(emitter, "w9", crate::layout::REFERENCE_CELL_KIND); // only managed reference cells can transfer this owner
             emitter.instruction("b.eq __rt_reference_cell_owner_done");         // preserve the exact cell address without acquiring a reference
             emitter.instruction("mov x0, xzr");                                 // ordinary allocations and borrowed storage have no cell owner
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp BYTE PTR [rax - 8], {REFERENCE_CELL_HEAP_KIND}")); // only managed reference cells can transfer this owner
+            crate::heap_kind::emit_compare_kind_x86_64(emitter, "rax", crate::layout::REFERENCE_CELL_KIND); // only managed reference cells can transfer this owner
             emitter.instruction("je __rt_reference_cell_owner_done");           // preserve the validated cell identity without changing ownership
             emitter.instruction("xor eax, eax");                                // reject other live allocations as reference-cell owners
         }

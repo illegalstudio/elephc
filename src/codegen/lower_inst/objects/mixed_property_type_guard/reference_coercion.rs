@@ -79,7 +79,7 @@ fn declaration_actions(ctx: &FunctionContext<'_>, slot: &PropertySlot) -> Result
         return Ok(actions_for(|_| TagAction::Accept));
     }
     if slot.php_type == PhpType::False {
-        return Ok(actions_for(|tag| if tag == BOOL_TAG {
+        return Ok(actions_for(|tag| if tag == ValueTag::BOOL {
             TagAction::FalseOrScalar(None)
         } else { TagAction::Reject }));
     }
@@ -87,10 +87,10 @@ fn declaration_actions(ctx: &FunctionContext<'_>, slot: &PropertySlot) -> Result
         .ok_or_else(|| CodegenIrError::unsupported("unsupported native reference declaration"))?;
     for ((tag, _), action) in RUNTIME_TAGS.iter().zip(actions.iter_mut()) {
         let scalar = match slot.php_type {
-            PhpType::Int => Some((0, PhpType::Int)),
-            PhpType::Float => Some((2, PhpType::Float)),
-            PhpType::Bool => Some((3, PhpType::Bool)),
-            PhpType::Str => Some((1, PhpType::Str)),
+            PhpType::Int => Some((ValueTag::INT, PhpType::Int)),
+            PhpType::Float => Some((ValueTag::FLOAT, PhpType::Float)),
+            PhpType::Bool => Some((ValueTag::BOOL, PhpType::Bool)),
+            PhpType::Str => Some((ValueTag::STRING, PhpType::Str)),
             _ => None,
         };
         if let Some((exact, target)) = scalar {
@@ -98,7 +98,7 @@ fn declaration_actions(ctx: &FunctionContext<'_>, slot: &PropertySlot) -> Result
                 TagAction::Accept | TagAction::AcceptIntoInt | TagAction::NumericString)
             {
                 *action = TagAction::CoerceScalar {
-                    require_numeric_string: *tag == STRING_TAG
+                    require_numeric_string: *tag == ValueTag::STRING
                         && matches!(target, PhpType::Int | PhpType::Float),
                     target, fallback: None,
                 };
@@ -116,19 +116,25 @@ fn strict_actions(declared: &PhpType, weak: &[TagAction]) -> Vec<TagAction> {
     };
     let exact = |tag| members.iter().any(|member| match (tag, member) {
         (_, PhpType::Mixed) => true,
-        (0, PhpType::Int) | (1, PhpType::Str) | (2, PhpType::Float)
-        | (3, PhpType::Bool) | (8, PhpType::Void | PhpType::Never) => true,
-        (4 | 5, PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable) => true,
+        (ValueTag::INT, PhpType::Int)
+        | (ValueTag::STRING, PhpType::Str)
+        | (ValueTag::FLOAT, PhpType::Float)
+        | (ValueTag::BOOL, PhpType::Bool)
+        | (ValueTag::NULL, PhpType::Void | PhpType::Never) => true,
+        (
+            ValueTag::INDEXED_ARRAY | ValueTag::ASSOC_ARRAY,
+            PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable,
+        ) => true,
         _ => false,
     });
     RUNTIME_TAGS.iter().zip(weak).map(|((tag, _), action)| {
         if exact(*tag) { return TagAction::Accept; }
-        if *tag == 0 && members.contains(&PhpType::Float) {
+        if *tag == ValueTag::INT && members.contains(&PhpType::Float) {
             return TagAction::CoerceScalar {
                 target: PhpType::Float, require_numeric_string: false, fallback: None,
             };
         }
-        if *tag == BOOL_TAG && members.contains(&PhpType::False) {
+        if *tag == ValueTag::BOOL && members.contains(&PhpType::False) {
             return TagAction::FalseOrScalar(None);
         }
         if let TagAction::ObjectClasses(plan) = action {

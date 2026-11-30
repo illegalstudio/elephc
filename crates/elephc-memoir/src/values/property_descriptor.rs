@@ -14,8 +14,113 @@
 //! - JSON projection uses a three-word class header followed by four-word property records.
 
 use std::mem::{offset_of, size_of};
+use std::fmt;
 
-use crate::{Arch, Emitter};
+use crate::{Arch, Emitter, ValueTag};
+
+/// Marker stored in a typed property's metadata word while the slot is uninitialized.
+pub const UNINITIALIZED_TYPED_PROPERTY_SENTINEL: i64 = i64::MAX - 2;
+
+/// Descriptor marker for an inline scalar whose runtime tag lives in its high word.
+pub const TAGGED_SCALAR_PROPERTY_TAG: u64 =
+    crate::owner_layout::INVOKER_ARG_TAGGED_SCALAR_SOURCE;
+
+/// Hydration-mask bit that admits only the zero payload of the boolean runtime tag.
+pub const FALSE_ONLY_BIT: u64 = 1 << 11;
+
+/// Serialized-property flag for a native reference-cell slot.
+pub const SERIALIZED_REFERENCE_FLAG: u64 = 1 << 8;
+
+/// Serialized-property flag for a Mixed cell that can share a canonical PHP wrapper.
+pub const SERIALIZED_MIXED_REFERENCE_FLAG: u64 = 1 << 9;
+
+/// Property flag for an owned scalar cell that can adopt a canonical PHP wrapper.
+pub const CANONICAL_SCALAR_FLAG: u64 = 1 << 10;
+
+/// JSON property flag for an indirect reference-cell slot.
+pub const JSON_REFERENCE_FLAG: u64 = 1 << 8;
+
+/// JSON property flag for a declared slot carrying an initialization marker.
+pub const JSON_DECLARED_FLAG: u64 = 1 << 9;
+
+/// Logical property payload identity plus storage flags used by native descriptor tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct PropertyValueDescriptor(u64);
+
+impl PropertyValueDescriptor {
+    /// Builds an ordinary property descriptor from one canonical PHP runtime tag.
+    pub const fn from_value_tag(tag: ValueTag) -> Self { Self(tag.raw() as u64) }
+
+    /// Inline scalar whose neighboring slot word carries its canonical runtime tag.
+    pub const TAGGED_SCALAR: Self = Self(TAGGED_SCALAR_PROPERTY_TAG);
+
+    /// Marks a serialized property as an indirect native reference-cell slot.
+    pub const fn with_serialized_reference(self) -> Self {
+        Self(self.0 | SERIALIZED_REFERENCE_FLAG)
+    }
+
+    /// Marks a boxed Mixed property as eligible for canonical wrapper sharing.
+    pub const fn with_serialized_mixed_reference(self) -> Self {
+        Self(self.0 | SERIALIZED_MIXED_REFERENCE_FLAG)
+    }
+
+    /// Marks an owned scalar property as eligible for canonical wrapper adoption.
+    pub const fn with_canonical_scalar(self) -> Self {
+        Self(self.0 | CANONICAL_SCALAR_FLAG)
+    }
+
+    /// Marks a JSON property as an indirect native reference-cell slot.
+    pub const fn with_json_reference(self) -> Self { Self(self.0 | JSON_REFERENCE_FLAG) }
+
+    /// Marks a JSON property as carrying a declared-slot initialization marker.
+    pub const fn with_json_declared(self) -> Self { Self(self.0 | JSON_DECLARED_FLAG) }
+
+    /// Returns the complete native descriptor word.
+    pub const fn raw(self) -> u64 { self.0 }
+}
+
+impl fmt::Display for PropertyValueDescriptor {
+    /// Emits the descriptor as the decimal word used by generated assembly tables.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(&self.0, f) }
+}
+
+/// Extracts the canonical PHP value tag from a descriptor word that may carry storage flags.
+pub fn emit_extract_value_tag(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    descriptor: &str,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("and {destination}, {descriptor}, #255")); // discard native property-storage flags
+        }
+        Arch::X86_64 => {
+            if destination != descriptor {
+                emitter.instruction(&format!("mov {destination}, {descriptor}")); // preserve the complete descriptor for later storage decisions
+            }
+            emitter.instruction(&format!("and {destination}, 255"));           // discard native property-storage flags
+        }
+    }
+}
+
+/// Resolves an inline tagged-scalar descriptor marker to the slot's physical runtime tag.
+pub fn emit_resolve_tagged_scalar_tag(
+    emitter: &mut impl Emitter,
+    tag: &str,
+    high_word: &str,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("cmp {tag}, #{TAGGED_SCALAR_PROPERTY_TAG}")); // identify an inline tagged-scalar property
+            emitter.instruction(&format!("csel {tag}, {high_word}, {tag}, eq")); // select the per-slot runtime tag
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("cmp {tag}, {TAGGED_SCALAR_PROPERTY_TAG}")); // identify an inline tagged-scalar property
+            emitter.instruction(&format!("cmove {tag}, {high_word}"));          // select the per-slot runtime tag
+        }
+    }
+}
 
 /// One native property descriptor row.
 #[repr(C)]
@@ -452,4 +557,26 @@ pub fn emit_load_json_property_field(
     field: JsonPropertyField,
 ) {
     emitter.emit_load_from_address(destination, row, field.offset());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PropertyValueDescriptor, UNINITIALIZED_TYPED_PROPERTY_SENTINEL};
+    use crate::ValueTag;
+
+    /// Property descriptor flags remain separate from their canonical payload identity.
+    #[test]
+    fn property_value_descriptor_preserves_tag_and_flags() {
+        let descriptor = PropertyValueDescriptor::from_value_tag(ValueTag::MIXED)
+            .with_serialized_reference()
+            .with_canonical_scalar();
+        assert_eq!(descriptor.raw(), 7 | (1 << 8) | (1 << 10));
+        assert_eq!(PropertyValueDescriptor::TAGGED_SCALAR.raw(), 16);
+    }
+
+    /// Locks the metadata marker that distinguishes an uninitialized typed property.
+    #[test]
+    fn uninitialized_property_sentinel_constant_value() {
+        assert_eq!(UNINITIALIZED_TYPED_PROPERTY_SENTINEL, i64::MAX - 2);
+    }
 }

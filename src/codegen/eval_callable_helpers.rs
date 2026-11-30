@@ -42,8 +42,8 @@ pub(super) use shared_cast::{emit_aarch64_cast_eval_callable_arg, emit_x86_64_ca
 const EVAL_RECEIVER_CAPTURE_PARAM: &str = "__elephc_eval_callable_receiver";
 use elephc_memoir::callables::storage::{MIXED_METHOD_TAG_OFFSET, MIXED_METHOD_PAYLOAD_OFFSET, MIXED_RECEIVER_TAG_OFFSET, MIXED_RECEIVER_PAYLOAD_OFFSET, MIXED_SELECTOR_BYTES};
 const SAVED_OBJECT_RECEIVER_BYTES: usize = 16;
-const MIXED_TAG_STRING: i64 = elephc_memoir::ValueTag::STRING.raw() as i64;
-const MIXED_TAG_OBJECT: i64 = elephc_memoir::ValueTag::OBJECT.raw() as i64;
+const MIXED_TAG_STRING: elephc_memoir::ValueTag = elephc_memoir::ValueTag::STRING;
+const MIXED_TAG_OBJECT: elephc_memoir::ValueTag = elephc_memoir::ValueTag::OBJECT;
 const EVAL_DYNAMIC_CALLABLE_INVOKER_LABEL: &str = "__elephc_eval_dynamic_callable_invoker";
 const EVAL_DYNAMIC_CALLABLE_ENTRY_LABEL: &str = "__elephc_eval_dynamic_callable_entry";
 /// Global wrapper that turns `(context, boxed callback)` into an owned adapter descriptor.
@@ -1281,13 +1281,13 @@ fn emit_aarch64_cast_eval_callable_arg_inline(
     };
     emitter.instruction("ldr x0, [x29, #-16]");                                 // reload the boxed eval argument for callable validation
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the eval callable tag and payload words
-    emitter.instruction("cmp x0, #1");                                          // runtime tag 1 means a string callable name
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 means a string callable name
     emitter.instruction(&format!("b.eq {}", string_label));                     // resolve string callables through descriptor metadata
-    emitter.instruction("cmp x0, #4");                                          // runtime tag 4 means an indexed callable array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means an indexed callable array
     abi::emit_branch_if_equal_wide(emitter, &array_label);                      // resolve indexed callable arrays past the string-name lookup table
-    emitter.instruction("cmp x0, #5");                                          // runtime tag 5 means an associative callable array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // runtime tag 5 means an associative callable array
     abi::emit_branch_if_equal_wide(emitter, &array_label);                      // resolve callable arrays with numeric keys past that table
-    emitter.instruction("cmp x0, #6");                                          // runtime tag 6 means an invokable object candidate
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means an invokable object candidate
     abi::emit_branch_if_equal_wide(emitter, &object_label);                     // resolve invokable objects past the string and array lookups
     abi::emit_jump(emitter, miss_label);
     emitter.label(&string_label);
@@ -1358,13 +1358,13 @@ fn emit_x86_64_cast_eval_callable_arg_inline(
     };
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed eval argument for callable validation
     emitter.instruction("call __rt_mixed_unbox");                               // expose the eval callable tag and payload words
-    emitter.instruction("cmp rax, 1");                                          // runtime tag 1 means a string callable name
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 means a string callable name
     emitter.instruction(&format!("je {}", string_label));                       // resolve string callables through descriptor metadata
-    emitter.instruction("cmp rax, 4");                                          // runtime tag 4 means an indexed callable array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means an indexed callable array
     emitter.instruction(&format!("je {}", array_label));                        // resolve static callable arrays through descriptor metadata
-    emitter.instruction("cmp rax, 5");                                          // runtime tag 5 means an associative callable array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // runtime tag 5 means an associative callable array
     emitter.instruction(&format!("je {}", array_label));                        // resolve static callable arrays with numeric keys
-    emitter.instruction("cmp rax, 6");                                          // runtime tag 6 means an invokable object candidate
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means an invokable object candidate
     emitter.instruction(&format!("je {}", object_label));                       // resolve invokable objects through descriptor metadata
     abi::emit_jump(emitter, miss_label);
     emitter.label(&string_label);
@@ -1792,18 +1792,18 @@ fn emit_runtime_descriptor_with_saved_receiver_capture(
 fn emit_branch_if_stack_tag_mismatch(
     emitter: &mut Emitter,
     tag_offset: usize,
-    expected_tag: i64,
+    expected_tag: elephc_memoir::ValueTag,
     next_label: &str,
 ) {
     match emitter.target.arch {
         crate::codegen::platform::Arch::AArch64 => {
             abi::emit_load_temporary_stack_slot(emitter, "x9", tag_offset);
-            emitter.instruction(&format!("cmp x9, #{}", expected_tag));         // compare the callable-array selector runtime tag
+            elephc_memoir::emit_compare_value_tag(emitter, "x9", expected_tag); // compare the callable-array selector runtime tag
             emitter.instruction(&format!("b.ne {}", next_label));               // try the next callable-array target when the tag differs
         }
         crate::codegen::platform::Arch::X86_64 => {
             abi::emit_load_temporary_stack_slot(emitter, "r10", tag_offset);
-            emitter.instruction(&format!("cmp r10, {}", expected_tag));         // compare the callable-array selector runtime tag
+            elephc_memoir::emit_compare_value_tag(emitter, "r10", expected_tag); // compare the callable-array selector runtime tag
             emitter.instruction(&format!("jne {}", next_label));                // try the next callable-array target when the tag differs
         }
     }

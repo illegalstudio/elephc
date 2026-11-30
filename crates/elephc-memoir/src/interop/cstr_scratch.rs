@@ -10,7 +10,6 @@
 
 use crate::{abi, Arch, AssemblyEmitter, TargetAbi};
 use crate::data::DataTarget;
-use crate::layout::{STRING_HEAP_KIND, x86_64_heap_kind_word};
 
 const INLINE_BYTES: usize = 4096;
 
@@ -154,9 +153,7 @@ fn emit_grow_aarch64(emitter: &mut (impl AssemblyEmitter + TargetAbi), base: &st
     emitter.instruction("stp x29, x30, [sp, #16]");                             // preserve the frame pointer and return address
     emitter.instruction("add x29, sp, #16");                                    // establish the grow frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the requested capacity
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the larger owned block
-    emitter.instruction("mov x9, #1");                                          // heap kind 1 = owned string payload
-    emitter.instruction("str x9, [x0, #-8]");                                   // stamp the block so later releases recognize it
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::STRING_KIND); // allocate and classify the larger owned block
     emitter.instruction("str x0, [sp, #8]");                                    // save the new base
     abi::emit_load_symbol_to_reg(emitter, "x0", base, 0);
     emitter.instruction("bl __rt_heap_free_safe");                              // release the superseded block; the inline buffer is a no-op
@@ -226,9 +223,7 @@ fn emit_grow_x86_64(emitter: &mut (impl AssemblyEmitter + TargetAbi), base: &str
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base
     emitter.instruction("sub rsp, 16");                                         // reserve slots for the request and the new base
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the requested capacity
-    emitter.instruction("call __rt_heap_alloc");                                // allocate the larger owned block
-    emitter.instruction(&format!("mov r10, 0x{:x}", x86_64_heap_kind_word(STRING_HEAP_KIND))); // materialize the owned-string kind word
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the block so later releases recognize it
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::STRING_KIND); // allocate and classify the larger owned block
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the new base
     abi::emit_load_symbol_to_reg(emitter, "rax", base, 0);
     emitter.instruction("call __rt_heap_free_safe");                            // release the superseded block; the inline buffer is a no-op

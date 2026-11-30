@@ -16,15 +16,12 @@
 //! - The read-all loop uses `__rt_fread` so TLS sessions, filters, and wrapper
 //!   reads share one I/O dispatch path.
 
-use elephc_memoir::strings::concat_window::{self, ConcatWindow, ReadAhead, WindowSlots};
+use elephc_memoir::strings::concat_window::{
+    self, ConcatWindow, ReadAhead, STREAM_INITIAL_CAPACITY, STREAM_READ_CHUNK_BYTES,
+    WindowSlots,
+};
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
-
-/// Initial accumulation capacity, in bytes. Two read chunks wide so the first `__rt_fread`
-/// never has to grow, and small enough that short streams still stay in concat scratch.
-const INITIAL_CAPACITY: usize = 8192;
-/// Bytes requested from `__rt_fread` per iteration.
-const READ_CHUNK: usize = 4096;
 
 /// Emits the read-all stream helper.
 ///
@@ -48,7 +45,7 @@ pub fn emit_stream_get_contents(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #0]");                                    // save the source file descriptor
 
     // -- reserve the accumulation buffer and claim its whole window --
-    emitter.instruction(&format!("mov x9, #{}", INITIAL_CAPACITY));             // start from the initial accumulation capacity
+    emitter.instruction(&format!("mov x9, #{}", STREAM_INITIAL_CAPACITY));      // start from the initial accumulation capacity
     emitter.instruction("str x9, [sp, #48]");                                   // save the current accumulation capacity
     emitter.instruction("mov x0, x9");                                          // request the initial capacity from the reservation front end
     emitter.instruction("bl __rt_concat_reserve");                              // reserve concat scratch or owned heap storage for the accumulated result
@@ -72,7 +69,7 @@ pub fn emit_stream_get_contents(emitter: &mut Emitter) {
     ensure_requested_chunk_capacity(emitter, false, "__rt_stream_get_contents_have_room");
 
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload fd for __rt_fread
-    emitter.instruction(&format!("mov x1, #{}", READ_CHUNK));                   // request one read-all chunk
+    emitter.instruction(&format!("mov x1, #{}", STREAM_READ_CHUNK_BYTES));      // request one read-all chunk
     emitter.instruction("bl __rt_fread");                                       // x1=chunk ptr, x2=chunk len
     emitter.instruction("cbz x2, __rt_stream_get_contents_release_done");       // empty read stops the read-all loop
     emitter.instruction("str x1, [sp, #32]");                                   // save chunk pointer across the copy
@@ -131,7 +128,7 @@ fn emit_stream_get_contents_bounded_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #8]");                                    // save the requested byte cap
 
     // -- reserve min(cap, initial capacity) and claim the whole window --
-    emitter.instruction(&format!("mov x9, #{}", INITIAL_CAPACITY));             // start from the initial accumulation capacity
+    emitter.instruction(&format!("mov x9, #{}", STREAM_INITIAL_CAPACITY));      // start from the initial accumulation capacity
     emitter.instruction("cmp x1, x9");                                          // is the requested cap smaller than the initial capacity?
     emitter.instruction("csel x9, x1, x9, lt");                                 // never reserve more than the caller asked for
     emitter.instruction("cmp x9, #0");                                          // a non-positive cap reserves nothing at all
@@ -164,7 +161,7 @@ fn emit_stream_get_contents_bounded_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #32]");                                   // running result length
     emitter.instruction("ldr x10, [sp, #8]");                                   // requested byte cap
     emitter.instruction("sub x1, x10, x9");                                     // remaining bytes needed
-    emitter.instruction(&format!("mov x11, #{}", READ_CHUNK));                  // maximum chunk request
+    emitter.instruction(&format!("mov x11, #{}", STREAM_READ_CHUNK_BYTES));     // maximum chunk request
     emitter.instruction("cmp x1, x11");                                         // is the remaining cap smaller than the chunk size?
     emitter.instruction("csel x1, x1, x11, lt");                                // request min(remaining, chunk size)
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload fd for __rt_fread
@@ -224,8 +221,8 @@ fn emit_stream_get_contents_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the source file descriptor
 
     // -- reserve the accumulation buffer and claim its whole window --
-    emitter.instruction(&format!("mov QWORD PTR [rbp - 56], {}", INITIAL_CAPACITY));// start from the initial accumulation capacity
-    emitter.instruction(&format!("mov rax, {}", INITIAL_CAPACITY));             // request the initial capacity from the reservation front end
+    emitter.instruction(&format!("mov QWORD PTR [rbp - 56], {}", STREAM_INITIAL_CAPACITY));// start from the initial accumulation capacity
+    emitter.instruction(&format!("mov rax, {}", STREAM_INITIAL_CAPACITY));      // request the initial capacity from the reservation front end
     emitter.instruction("call __rt_concat_reserve");                            // reserve concat scratch or owned heap storage for the accumulated result
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the accumulation buffer pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 56]");                       // publish the full reserved capacity
@@ -245,7 +242,7 @@ fn emit_stream_get_contents_linux_x86_64(emitter: &mut Emitter) {
     ensure_requested_chunk_capacity(emitter, false, "__rt_stream_get_contents_have_room_x86");
 
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload fd for __rt_fread
-    emitter.instruction(&format!("mov rsi, {}", READ_CHUNK));                   // request one read-all chunk
+    emitter.instruction(&format!("mov rsi, {}", STREAM_READ_CHUNK_BYTES));      // request one read-all chunk
     emitter.instruction("call __rt_fread");                                     // rax=chunk ptr, rdx=chunk len
     emitter.instruction("test rdx, rdx");                                       // empty chunk?
     emitter.instruction("jz __rt_stream_get_contents_release_done_x86");        // empty read stops the read-all loop
@@ -303,7 +300,7 @@ fn emit_stream_get_contents_bounded_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the requested byte cap
 
     // -- reserve min(cap, initial capacity) and claim the whole window --
-    emitter.instruction(&format!("mov rax, {}", INITIAL_CAPACITY));             // start from the initial accumulation capacity
+    emitter.instruction(&format!("mov rax, {}", STREAM_INITIAL_CAPACITY));      // start from the initial accumulation capacity
     emitter.instruction("cmp rsi, rax");                                        // is the requested cap smaller than the initial capacity?
     emitter.instruction("cmovl rax, rsi");                                      // never reserve more than the caller asked for
     emitter.instruction("xor r8d, r8d");                                        // a non-positive cap reserves nothing at all
@@ -335,7 +332,7 @@ fn emit_stream_get_contents_bounded_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r8, QWORD PTR [rbp - 40]");                        // running result length
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // requested byte cap
     emitter.instruction("sub rsi, r8");                                         // remaining bytes needed
-    emitter.instruction(&format!("mov r10, {}", READ_CHUNK));                   // maximum chunk request
+    emitter.instruction(&format!("mov r10, {}", STREAM_READ_CHUNK_BYTES));      // maximum chunk request
     emitter.instruction("cmp rsi, r10");                                        // is the remaining cap bigger than one chunk?
     emitter.instruction("cmovg rsi, r10");                                      // request min(remaining, chunk size)
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload fd for __rt_fread
@@ -387,7 +384,7 @@ fn ensure_requested_chunk_capacity(emitter: &mut Emitter, bounded: bool, ready: 
         Arch::AArch64 => 8,
         Arch::X86_64 => 16,
     });
-    let request = ReadAhead::Chunk { bytes: READ_CHUNK, limit };
+    let request = ReadAhead::Chunk { bytes: STREAM_READ_CHUNK_BYTES, limit };
     let slots = stream_window(emitter.target.arch, bounded).slots;
     concat_window::emit_ensure_before_read(emitter, slots, request, ready);
 }

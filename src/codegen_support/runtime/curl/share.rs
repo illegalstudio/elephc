@@ -42,7 +42,8 @@ use super::easy_scalar::{emit_forwarder, IntResult};
 /// The `__rt_mixed_free_deep` resource kind that owns a libcurl SHARE handle
 /// (`CurlShareHandle`/`CurlSharePersistentHandle`), the sibling of the easy handle's
 /// kind 6 and the multi handle's kind 7.
-const CURL_SHARE_RESOURCE_KIND: u8 = 8;
+const CURL_SHARE_RESOURCE_KIND: elephc_memoir::ResourceKind =
+    elephc_memoir::ResourceKind::CURL_SHARE;
 
 /// Emits every `__rt_curl_share_*` helper for the target.
 pub(crate) fn emit_curl_share(emitter: &mut Emitter) {

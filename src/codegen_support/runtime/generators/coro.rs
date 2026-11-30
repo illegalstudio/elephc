@@ -31,16 +31,13 @@
 // the layout they describe.
 #![allow(dead_code)]
 
-use elephc_memoir::coroutine_storage::GeneratorOwner;
+use elephc_memoir::{ValueTag, coroutine_storage::GeneratorOwner};
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::fibers::{
     FIBER_STATE_NOT_STARTED, FIBER_STATE_OFFSET, FIBER_STATE_SUSPENDED, FIBER_STATE_TERMINATED,
 };
-
-/// Runtime Mixed tag for an integer payload (used to box auto-increment keys).
-const INT_TAG: i64 = elephc_memoir::ValueTag::INT.raw() as i64;
 
 // ── Generator-specific field offsets (within the reused Fiber object) ──────
 pub(crate) use elephc_memoir::coroutine_storage::{
@@ -66,7 +63,7 @@ pub(crate) use elephc_memoir::coroutine_storage::{
 fn emit_gen_auto_key_bookkeeping_arm64(emitter: &mut Emitter) {
     emitter.instruction("cbz x0, __rt_gen_suspend_key_noted");                  // a bare `yield` is numbered by the auto-key path instead
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x10", "x0");
-    emitter.instruction(&format!("cmp x10, #{}", INT_TAG));                     // only integer keys participate in PHP's auto-numbering
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", ValueTag::INT);       // only integer keys participate in PHP's auto-numbering
     emitter.instruction("b.ne __rt_gen_suspend_key_noted");                     // string, float, bool, and null keys leave the counter alone
     emitter.instruction("ldr x10, [x0, #8]");                                   // x10 = the explicit integer key payload
     crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x11", "_fiber_current", 0); // x11 = the generator coroutine currently running
@@ -135,7 +132,7 @@ pub(crate) fn emit_gen_suspend(emitter: &mut Emitter) {
 
     emitter.label("__rt_gen_suspend_auto_key");
     emitter.instruction(&format!("ldr x1, [x19, #{}]", GEN_AUTO_KEY_OFFSET));   // x1 = current auto-increment integer key payload
-    emitter.instruction(&format!("mov x0, #{}", INT_TAG));                      // runtime tag 0 = integer
+    elephc_memoir::emit_load_value_tag(emitter, "x0", ValueTag::INT);           // box the auto key with the canonical integer tag
     emitter.instruction("mov x2, #0");                                          // integer payload has no high word
     emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed integer key cell (owned)
     GeneratorOwner::Key.emit_replace(emitter, "x19", "x0", "x9");
@@ -167,7 +164,7 @@ fn emit_gen_auto_key_bookkeeping_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rdi, rdi");                                       // was an explicit key supplied?
     emitter.instruction("jz __rt_gen_suspend_key_noted");                       // a bare `yield` is numbered by the auto-key path instead
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
-    emitter.instruction(&format!("cmp r10, {}", INT_TAG));                      // only integer keys participate in PHP's auto-numbering
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", ValueTag::INT);       // only integer keys participate in PHP's auto-numbering
     emitter.instruction("jne __rt_gen_suspend_key_noted");                      // string, float, bool, and null keys leave the counter alone
     emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // r10 = the explicit integer key payload
     crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "r8", "_fiber_current", 0); // r8 = the generator coroutine currently running
@@ -218,7 +215,7 @@ fn emit_gen_suspend_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_gen_suspend_auto_key");
     emitter.instruction(&format!("mov rdi, QWORD PTR [r12 + {}]", GEN_AUTO_KEY_OFFSET)); // rdi = current auto-increment integer key payload
-    emitter.instruction(&format!("mov rax, {}", INT_TAG));                      // runtime tag 0 = integer
+    elephc_memoir::emit_load_value_tag(emitter, "rax", ValueTag::INT);          // box the auto key with the canonical integer tag
     emitter.instruction("xor esi, esi");                                        // integer payload has no high word
     emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed integer key cell (owned)
     GeneratorOwner::Key.emit_replace(emitter, "r12", "rax", "rcx");

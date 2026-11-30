@@ -9,6 +9,13 @@
 
 use crate::{Arch, Emitter};
 
+/// Initial reservation for an unbounded line read.
+pub const LINE_INITIAL_CAPACITY: usize = 4_096;
+/// Bytes requested by one read-all stream iteration.
+pub const STREAM_READ_CHUNK_BYTES: usize = 4_096;
+/// Initial reservation for a read-all stream, large enough for two ordinary chunks.
+pub const STREAM_INITIAL_CAPACITY: usize = 2 * STREAM_READ_CHUNK_BYTES;
+
 /// Identifies the buffer, initialized prefix and capacity slots in one native frame.
 #[derive(Clone, Copy)]
 pub struct WindowSlots {
@@ -182,4 +189,16 @@ pub fn emit_discard_chunk(emitter: &mut impl Emitter, spill: Option<usize>) {
         }
     }
     emitter.emit_call_label("__rt_decref_any");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Stream accumulation starts with two ordinary read chunks and line reads share one chunk.
+    #[test]
+    fn native_read_capacities_keep_their_growth_relationship() {
+        assert_eq!(LINE_INITIAL_CAPACITY, STREAM_READ_CHUNK_BYTES);
+        assert_eq!(STREAM_INITIAL_CAPACITY, 2 * STREAM_READ_CHUNK_BYTES);
+    }
 }

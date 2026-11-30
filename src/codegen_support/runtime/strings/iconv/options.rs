@@ -56,9 +56,9 @@ fn emit_mime_option_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cbnz x9, __rt_iconv_option_int");                      // line-length is coerced like zval_get_long()
 
     // -- string option: php-src only accepts a genuine string value --
-    emitter.instruction("cmp x3, #1");                                          // runtime tag 1 = string value
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string value
     emitter.instruction("b.eq __rt_iconv_option_store_string");                 // store the string payload directly
-    emitter.instruction("cmp x3, #7");                                          // runtime tag 7 = boxed Mixed value
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::MIXED);                                          // runtime tag 7 = boxed Mixed value
     emitter.instruction("b.ne __rt_iconv_option_missing");                      // any other tag is ignored, as php-src does
     emitter.instruction("mov x0, x1");                                          // unbox the Mixed cell before reading its bytes
     emitter.instruction("bl __rt_mixed_cast_string");                           // materialize the option as a PHP string
@@ -71,11 +71,11 @@ fn emit_mime_option_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_iconv_option_missing");                         // share the frame teardown
 
     emitter.label("__rt_iconv_option_int");
-    emitter.instruction("cmp x3, #0");                                          // runtime tag 0 = integer value
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer value
     emitter.instruction("b.eq __rt_iconv_option_store_int");                    // an integer needs no coercion
-    emitter.instruction("cmp x3, #1");                                          // runtime tag 1 = string value
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string value
     emitter.instruction("b.eq __rt_iconv_option_int_from_string");              // parse the leading numeric run
-    emitter.instruction("cmp x3, #7");                                          // runtime tag 7 = boxed Mixed value
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::MIXED);                                          // runtime tag 7 = boxed Mixed value
     emitter.instruction("b.ne __rt_iconv_option_missing");                      // any other tag is ignored
     emitter.instruction("mov x0, x1");                                          // unbox the Mixed cell before coercing it
     emitter.instruction("bl __rt_mixed_cast_int");                              // coerce the option the way zval_get_long() does
@@ -121,9 +121,9 @@ fn emit_mime_option_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jnz __rt_iconv_option_int_linux_x86_64");              // take the integer normalization path
 
     // -- string option: php-src only accepts a genuine string value --
-    emitter.instruction("cmp rcx, 1");                                          // runtime tag 1 = string value
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string value
     emitter.instruction("je __rt_iconv_option_store_string_linux_x86_64");      // store the string payload directly
-    emitter.instruction("cmp rcx, 7");                                          // runtime tag 7 = boxed Mixed value
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::MIXED);                                          // runtime tag 7 = boxed Mixed value
     emitter.instruction("jne __rt_iconv_option_missing_linux_x86_64");          // any other tag is ignored, as php-src does
     emitter.instruction("mov rax, rdi");                                        // unbox the Mixed cell before reading its bytes
     emitter.instruction("call __rt_mixed_cast_string");                         // materialize the option as a PHP string
@@ -137,11 +137,11 @@ fn emit_mime_option_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_iconv_option_missing_linux_x86_64");          // share the frame teardown
 
     emitter.label("__rt_iconv_option_int_linux_x86_64");
-    emitter.instruction("cmp rcx, 0");                                          // runtime tag 0 = integer value
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer value
     emitter.instruction("je __rt_iconv_option_store_int_linux_x86_64");         // an integer needs no coercion
-    emitter.instruction("cmp rcx, 1");                                          // runtime tag 1 = string value
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string value
     emitter.instruction("je __rt_iconv_option_int_from_string_linux_x86_64");   // parse the leading numeric run
-    emitter.instruction("cmp rcx, 7");                                          // runtime tag 7 = boxed Mixed value
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::MIXED);                                          // runtime tag 7 = boxed Mixed value
     emitter.instruction("jne __rt_iconv_option_missing_linux_x86_64");          // any other tag is ignored
     emitter.instruction("mov rax, rdi");                                        // unbox the Mixed cell before coercing it
     emitter.instruction("call __rt_mixed_cast_int");                            // coerce the option the way zval_get_long() does
@@ -183,7 +183,7 @@ pub(super) fn emit_iconv_option_table(emitter: &mut Emitter) {
             emitter.instruction("mov x29, sp");                                 // establish a frame for the unboxing call
             emitter.instruction("cbz x0, __rt_iconv_option_table_none");        // a null receiver carries no options
             emitter.instruction("bl __rt_mixed_unbox");                         // read the boxed cell's tag and payload
-            emitter.instruction("cmp x0, #5");                                  // runtime tag 5 = associative array
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                  // runtime tag 5 = associative array
             emitter.instruction("b.ne __rt_iconv_option_table_none");           // any other shape has no PHP string keys
             emitter.instruction("mov x0, x1");                                  // return the wrapped hash pointer
             emitter.instruction("b __rt_iconv_option_table_done");              // skip the empty-table answer
@@ -199,7 +199,7 @@ pub(super) fn emit_iconv_option_table(emitter: &mut Emitter) {
             emitter.instruction("test rax, rax");                               // a null receiver carries no options
             emitter.instruction("jz __rt_iconv_option_table_none_linux_x86_64"); // answer with an empty table
             emitter.instruction("call __rt_mixed_unbox");                       // read the boxed cell's tag and payload
-            emitter.instruction("cmp rax, 5");                                  // runtime tag 5 = associative array
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                  // runtime tag 5 = associative array
             emitter.instruction("jne __rt_iconv_option_table_none_linux_x86_64"); // any other shape has no PHP string keys
             emitter.instruction("mov rax, rdi");                                // return the wrapped hash pointer
             emitter.instruction("jmp __rt_iconv_option_table_done_linux_x86_64"); // skip the empty-table answer

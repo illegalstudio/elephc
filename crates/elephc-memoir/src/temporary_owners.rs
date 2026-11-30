@@ -105,12 +105,12 @@ pub fn emit_throwable_boxed_owners(emitter: &mut impl Emitter) {
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction("mov x1, x0");                                  // move the owned raw exception into the object payload
-            emitter.instruction("mov x0, #6");                                  // box the validated object with the object tag
+            crate::emit_load_value_tag(emitter, "x0", crate::ValueTag::OBJECT); // box the validated object with the object tag
             emitter.instruction("mov x2, #0");                                  // objects have no second payload word
         }
         Arch::X86_64 => {
             emitter.instruction("mov rdi, rax");                                // move the owned raw exception into the object payload
-            emitter.instruction("mov eax, 6");                                  // box the validated object with the object tag
+            crate::emit_load_value_tag(emitter, "rax", crate::ValueTag::OBJECT); // box the validated object with the object tag
             emitter.instruction("xor esi, esi");                                // objects have no second payload word
         }
     }

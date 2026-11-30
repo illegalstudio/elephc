@@ -61,12 +61,15 @@ pub fn emit_hash_union(emitter: &mut Emitter) {
 
     // -- make the right value owned by the result before insertion --
     emitter.instruction("ldr x5, [sp, #56]");                                   // reload the right value runtime tag
-    emitter.instruction("cmp x5, #1");                                          // is the right value a string payload?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING); // is the right value a string payload?
     emitter.instruction("b.eq __rt_hash_union_value_string");                   // strings must be persisted for the result hash owner
-    emitter.instruction("cmp x5, #4");                                          // is the right value in the refcounted payload range?
-    emitter.instruction("b.lo __rt_hash_union_value_scalar");                   // scalar payloads can be copied directly
-    emitter.instruction("cmp x5, #7");                                          // is the right value still a supported refcounted payload?
-    emitter.instruction("b.hi __rt_hash_union_value_scalar");                   // unknown high tags fall back to scalar copying
+    elephc_memoir::emit_compare_value_tag_range(
+        emitter,
+        "x9",
+        "x5",
+        elephc_memoir::REFCOUNTED_VALUE_TAGS,
+    );
+    emitter.instruction("b.hi __rt_hash_union_value_scalar");                   // non-refcounted tags fall back to scalar copying
     hash_payload::HashPayloadSlots { low: 40, reload_later: false }.emit_retain_preserving_words(emitter);
     emitter.instruction("b __rt_hash_union_insert");                            // insert the retained payload
 
@@ -130,12 +133,15 @@ fn emit_hash_union_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jnz __rt_hash_union_x86_loop");                        // duplicate keys keep the left value and skip insertion
 
     emitter.instruction("mov r10, QWORD PTR [rbp - 64]");                       // reload the right value runtime tag
-    emitter.instruction("cmp r10, 1");                                          // is the right value a string payload?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING); // is the right value a string payload?
     emitter.instruction("je __rt_hash_union_x86_value_string");                 // strings must be persisted for the result hash owner
-    emitter.instruction("cmp r10, 4");                                          // is the right value in the refcounted payload range?
-    emitter.instruction("jb __rt_hash_union_x86_value_scalar");                 // scalar payloads can be copied directly
-    emitter.instruction("cmp r10, 7");                                          // is the right value still a supported refcounted payload?
-    emitter.instruction("ja __rt_hash_union_x86_value_scalar");                 // unknown high tags fall back to scalar copying
+    elephc_memoir::emit_compare_value_tag_range(
+        emitter,
+        "r11",
+        "r10",
+        elephc_memoir::REFCOUNTED_VALUE_TAGS,
+    );
+    emitter.instruction("ja __rt_hash_union_x86_value_scalar");                 // non-refcounted tags fall back to scalar copying
     hash_payload::HashPayloadSlots { low: 48, reload_later: false }.emit_retain_preserving_words(emitter);
     emitter.instruction("jmp __rt_hash_union_x86_insert");                      // insert the retained payload
 

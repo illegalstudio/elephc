@@ -162,13 +162,13 @@ impl PackedMixedCopy {
 fn emit_boxed_null(emitter: &mut impl Emitter) {
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction("mov x0, #8");                                  // runtime tag 8 = null
+            crate::emit_load_value_tag(emitter, "x0", crate::ValueTag::NULL);  // return the canonical null tag
             emitter.instruction("mov x1, xzr");                                 // null payload low word is empty
             emitter.instruction("mov x2, xzr");                                 // null payload high word is empty
             emitter.instruction("bl __rt_mixed_from_value");                    // allocate boxed null Mixed cell
         }
         Arch::X86_64 => {
-            emitter.instruction("mov rax, 8");                                  // runtime tag 8 = null
+            crate::emit_load_value_tag(emitter, "rax", crate::ValueTag::NULL); // return the canonical null tag
             emitter.instruction("xor rdi, rdi");                                // null payload low word is empty
             emitter.instruction("xor rsi, rsi");                                // null payload high word is empty
             emitter.instruction("call __rt_mixed_from_value");                  // allocate boxed null Mixed cell

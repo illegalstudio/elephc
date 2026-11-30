@@ -22,6 +22,8 @@ pub const MESSAGE_LENGTH: usize = 16;
 pub const CODE: usize = 24;
 /// Offset of the creation line stored alongside the code.
 pub const CREATION_LINE_OFFSET: u64 = 32;
+/// Marks a creation line as tokenizer input with an explicitly empty filename.
+pub const SCANNED_LOCATION_FLAG: u64 = 1 << 63;
 /// Offset of the owned previous Throwable pointer.
 pub const PREVIOUS: usize = 40;
 /// Offset of the auxiliary word used by cold error paths.
@@ -202,11 +204,11 @@ pub fn emit_initialize(emitter: &mut impl Emitter) {
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #6");                                  // a normalized nullable Throwable is either an object or null
+            crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::OBJECT); // a normalized nullable Throwable is either an object or null
             emitter.instruction("csel x0, x1, xzr, eq");                        // compact storage owns the object directly or canonical zero
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 6");                                  // a normalized nullable Throwable is either an object or null
+            crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::OBJECT); // a normalized nullable Throwable is either an object or null
             emitter.instruction("mov eax, 0");                                  // seed the raw-null representation without changing flags
             emitter.instruction("cmove rax, rdi");                              // compact storage owns the object directly when present
         }
@@ -246,16 +248,7 @@ pub fn emit_error_with_auxiliary_zero(
     let result = abi::int_result_reg(emitter);
     let scratch = abi::secondary_scratch_reg(emitter);
     abi::emit_load_int_immediate(emitter, result, PAYLOAD_BYTES);
-    abi::emit_call_label(emitter, "__rt_heap_alloc");
-    let kind = match emitter.arch() {
-        Arch::AArch64 => crate::layout::THROWABLE_HEAP_KIND as i64,
-        Arch::X86_64 => crate::layout::x86_64_heap_kind_word(crate::layout::THROWABLE_HEAP_KIND) as i64,
-    };
-    abi::emit_load_int_immediate(emitter, scratch, kind);
-    match emitter.arch() {
-        Arch::AArch64 => emitter.instruction("stur x10, [x0, #-8]"),            // stamp the allocated payload as a Throwable object
-        Arch::X86_64 => emitter.instruction("mov QWORD PTR [rax - 8], r10"),    // stamp the allocated payload as a Throwable object
-    }
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::THROWABLE_KIND); // allocate and classify the compact Throwable payload
     abi::emit_call_label(emitter, "__rt_object_handle_acquire");
     abi::emit_load_symbol_to_reg(emitter, scratch, class_symbol, 0);
     abi::emit_store_to_address(emitter, scratch, result, CLASS_ID);

@@ -238,7 +238,8 @@ pub fn emit_publish_mixed_extension(
 
 /// Separates, grows and appends a tagged scalar from two saved temporary slots.
 pub fn emit_append_tagged_scalar_aarch64(
-    emitter: &mut impl Emitter, tag: crate::ValueTag, check_label: &str, grow_label: &str, done_label: &str,
+    emitter: &mut impl Emitter, value_type: crate::ArrayValueType, check_label: &str,
+    grow_label: &str, done_label: &str,
 ) {
     emitter.emit_call_label("__rt_array_ensure_unique");
     emitter.instruction("str x0, [sp, #16]");                                   // preserve the unique indexed-array pointer across the capacity check
@@ -246,7 +247,7 @@ pub fn emit_append_tagged_scalar_aarch64(
     emitter.instruction(&format!("cbnz x9, {}", check_label));                  // existing arrays already have their tagged-scalar shape fixed
     emitter.instruction("mov x10, #16");                                        // tagged-scalar slots store payload and runtime tag words
     emitter.instruction("str x10, [x0, #16]");                                  // elem_size = 16 before growth can copy tagged-scalar slots
-    super::array_header::emit_array_value_type_stamp(emitter, "x0", tag);
+    super::array_header::emit_array_value_type_stamp(emitter, "x0", value_type);
     emitter.label(check_label);
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the current indexed-array pointer before checking capacity
     emitter.instruction("ldr x9, [x0]");                                        // load the current logical length
@@ -274,7 +275,8 @@ pub fn emit_append_tagged_scalar_aarch64(
 
 /// Separates, grows and appends a tagged scalar from two saved temporary slots.
 pub fn emit_append_tagged_scalar_x86_64(
-    emitter: &mut impl Emitter, tag: crate::ValueTag, check_label: &str, grow_label: &str, done_label: &str,
+    emitter: &mut impl Emitter, value_type: crate::ArrayValueType, check_label: &str,
+    grow_label: &str, done_label: &str,
 ) {
     emitter.emit_call_label("__rt_array_ensure_unique");
     emitter.instruction("mov QWORD PTR [rsp + 16], rax");                       // preserve the unique indexed-array pointer across the capacity check
@@ -282,7 +284,7 @@ pub fn emit_append_tagged_scalar_x86_64(
     emitter.instruction("test r10, r10");                                       // is this the first append into a tagged-scalar array?
     emitter.instruction(&format!("jnz {}", check_label));                       // existing arrays already have their tagged-scalar shape fixed
     emitter.instruction("mov QWORD PTR [rax + 16], 16");                        // elem_size = 16 before growth can copy tagged-scalar slots
-    super::array_header::emit_array_value_type_stamp(emitter, "rax", tag);
+    super::array_header::emit_array_value_type_stamp(emitter, "rax", value_type);
     emitter.label(check_label);
     emitter.instruction("mov rax, QWORD PTR [rsp + 16]");                       // reload the current indexed-array pointer before checking capacity
     emitter.instruction("mov r10, QWORD PTR [rax]");                            // load the current logical length
@@ -589,6 +591,93 @@ pub fn emit_load_indexed_word(
     }
 }
 
+/// Projects one checked packed slot into its canonical runtime tag and two payload words.
+///
+/// The caller owns iteration and bounds semantics. This helper owns the physical distinction
+/// between word, string-pair, and tagged-scalar slots. `address` is scratch and `prefix` must be
+/// unique in the surrounding emitted function.
+pub fn emit_project_runtime_value(
+    emitter: &mut impl Emitter,
+    array: &str,
+    index: &str,
+    tag: &str,
+    low: &str,
+    high: &str,
+    address: &str,
+    prefix: &str,
+) {
+    let string = format!("{prefix}_string");
+    let tagged = format!("{prefix}_tagged");
+    let done = format!("{prefix}_done");
+
+    crate::heap_kind::emit_load_metadata(emitter, tag, array);
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("lsr {tag}, {tag}, #8"));             // move the array-wide value type into the low bits
+            emitter.instruction(&format!("and {tag}, {tag}, #0x7f"));          // discard copy-on-write metadata
+        }
+        Arch::X86_64 => {
+            super::array_header::emit_extract_value_tag_x86_64(emitter, tag, tag);
+        }
+    }
+    crate::emit_compare_array_value_type(emitter, tag, crate::ValueTag::STRING);
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!("b.eq {string}")),
+        Arch::X86_64 => emitter.instruction(&format!("je {string}")),
+    }
+    crate::emit_compare_array_value_type(emitter, tag, crate::ArrayValueType::TAGGED_SCALAR);
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!("b.eq {tagged}")),
+        Arch::X86_64 => emitter.instruction(&format!("je {tagged}")),
+    }
+
+    emit_load_indexed_word(emitter, array, index, low, address);
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!("mov {high}, #0")),      // word-sized slots have no high payload word
+        Arch::X86_64 => emitter.instruction(&format!("xor {high}, {high}")),    // word-sized slots have no high payload word
+    }
+    emitter.emit_jump(&done);
+
+    emitter.label(&string);
+    emit_pair_address(emitter, address, array, index);
+    emitter.emit_load_from_address(low, address, 0);
+    emitter.emit_load_from_address(high, address, 8);
+    crate::emit_load_value_tag(emitter, tag, crate::ValueTag::STRING);
+    emitter.emit_jump(&done);
+
+    emitter.label(&tagged);
+    emit_pair_address(emitter, address, array, index);
+    emitter.emit_load_from_address(low, address, 0);
+    emitter.emit_load_from_address(tag, address, 8);
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!("mov {high}, #0")),      // tagged scalars carry their tag beside the low word
+        Arch::X86_64 => emitter.instruction(&format!("xor {high}, {high}")),    // tagged scalars carry their tag beside the low word
+    }
+    emitter.label(&done);
+}
+
+/// Forms the address of one dynamic 16-byte packed slot.
+fn emit_pair_address(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    array: &str,
+    index: &str,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emit_packed_payload_aarch64(emitter, destination, array);
+            emitter.instruction(&format!(
+                "add {destination}, {destination}, {index}, lsl #4"
+            ));                                                                 // select the dynamic two-word slot
+        }
+        Arch::X86_64 => {
+            emitter.emit_reg_move(destination, index);
+            emitter.instruction(&format!("shl {destination}, 4"));             // scale the slot index to two words
+            emit_packed_byte_offset_address(emitter, destination, array, destination);
+        }
+    }
+}
+
 /// Writes one prepared owner into a reserved word-sized slot at a dynamic index.
 pub fn emit_store_indexed_word(
     emitter: &mut impl Emitter, array: &str, index: &str, value: &str, address: &str,
@@ -686,6 +775,11 @@ pub fn emit_load_length(emitter: &mut impl Emitter, destination: &str, array: &s
 /// Reads the reserved capacity of checked packed storage.
 pub fn emit_load_capacity(emitter: &mut impl Emitter, destination: &str, array: &str) {
     emitter.emit_load_from_address(destination, array, 8);
+}
+
+/// Reads the physical element stride of checked packed storage.
+pub fn emit_load_stride(emitter: &mut impl Emitter, destination: &str, array: &str) {
+    emitter.emit_load_from_address(destination, array, 16);
 }
 
 /// Compares an index with the logical length of checked packed storage.

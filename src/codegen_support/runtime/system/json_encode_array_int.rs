@@ -56,8 +56,8 @@ pub(crate) fn emit_json_encode_array_int(emitter: &mut Emitter) {
     // The conditional branch skips OVER an unconditional one because AArch64 cannot name an
     // external label in a conditional branch.
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
-    emitter.instruction("and x9, x9, #0xff");                                   // isolate the low-byte heap kind
-    emitter.instruction("cmp x9, #3");                                          // kind 3 = associative hash storage
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "x9", "x9");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::HASH_KIND);                                          // kind 3 = associative hash storage
     emitter.instruction("b.ne __rt_json_arr_int_packed");                       // packed storage encodes inline below
     emitter.instruction("b __rt_json_encode_assoc");                            // hash storage is the object-form encoder's job
     emitter.label("__rt_json_arr_int_packed");
@@ -190,8 +190,8 @@ fn emit_json_encode_array_int_linux_x86_64(emitter: &mut Emitter) {
     // container in RAX and returns rax/rdx exactly as this entry does. NOTE the register:
     // every json encoder here carries the array in RAX, not rdi.
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "r11", "rax");
-    emitter.instruction("and r11, 0xff");                                       // isolate the low-byte heap kind
-    emitter.instruction("cmp r11, 3");                                          // kind 3 = associative hash storage
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "r11", "r11");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "r11", elephc_memoir::layout::HASH_KIND);                                          // kind 3 = associative hash storage
     emitter.instruction("jne __rt_json_arr_int_packed");                        // packed storage encodes inline below
     emitter.instruction("jmp __rt_json_encode_assoc");                          // hash storage is the object-form encoder's job
     emitter.label("__rt_json_arr_int_packed");

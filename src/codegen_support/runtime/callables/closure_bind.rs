@@ -168,7 +168,7 @@ pub(crate) fn emit_closure_bind(emitter: &mut Emitter) {
 
     // -- overwrite the captured $this, matching the capture representation --
     emitter.instruction("ldr x14, [sp, #24]");                                  // x14 = capture type tag
-    emitter.instruction("cmp x14, #7");                                         // a Mixed capture stores a boxed cell, not a raw object
+    elephc_memoir::emit_compare_value_tag(emitter, "x14", elephc_memoir::ValueTag::MIXED); // a Mixed capture stores a boxed cell, not a raw object
     emitter.instruction("b.eq __rt_closure_bind_box_this");                     // top-level closures use a Mixed $this receiver
     // object capture (method-defined closure): store the raw object and retain it
     emitter.instruction("ldr x2, [sp, #8]");                                    // x2 = new $this receiver
@@ -179,7 +179,7 @@ pub(crate) fn emit_closure_bind(emitter: &mut Emitter) {
 
     // mixed capture (top-level closure): box the object into a Mixed cell
     emitter.label("__rt_closure_bind_box_this");
-    emitter.instruction("mov x0, #6");                                          // boxed payload tag 6 = object
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // boxed payload tag 6 = object
     emitter.instruction("ldr x1, [sp, #8]");                                    // payload low word = new $this object pointer
     emitter.instruction("mov x2, #0");                                          // payload high word is unused for objects
     emitter.instruction("bl __rt_mixed_from_value");                            // box (and retain) the receiver into a Mixed cell
@@ -331,7 +331,7 @@ fn emit_closure_bind_x86_64(emitter: &mut Emitter) {
 
     // -- overwrite the captured $this, matching the capture representation --
     emitter.instruction("mov rax, [rsp+24]");                                   // rax = capture type tag
-    emitter.instruction("cmp rax, 7");                                          // a Mixed capture stores a boxed cell, not a raw object
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::MIXED); // a Mixed capture stores a boxed cell, not a raw object
     emitter.instruction("je __rt_closure_bind_box_this");                       // top-level closures use a Mixed $this receiver
     // object capture (method-defined closure): store the raw object and retain it
     emitter.instruction("mov rax, [rsp+16]");                                   // rax = new descriptor
@@ -343,7 +343,7 @@ fn emit_closure_bind_x86_64(emitter: &mut Emitter) {
 
     // mixed capture (top-level closure): box the object into a Mixed cell
     emitter.label("__rt_closure_bind_box_this");
-    emitter.instruction("mov rax, 6");                                          // boxed payload tag 6 = object
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // boxed payload tag 6 = object
     emitter.instruction("mov rdi, [rsp+8]");                                    // payload low word = new $this object pointer
     emitter.instruction("mov rsi, 0");                                          // payload high word is unused for objects
     emitter.instruction("call __rt_mixed_from_value");                          // box (and retain) the receiver into a Mixed cell

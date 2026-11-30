@@ -17,6 +17,8 @@ BANNED_TYPES = {"PhpType", "BuiltinId", "RuntimeFnId"}
 BANNED_MODULES = {"codegen", "codegen_support", "types", "ir", "ir_lower", "pipeline"}
 BANNED_ATTRIBUTES = {"link", "no_mangle", "export_name", "crate_type", "proc_macro"}
 CENTRALIZED_MEMORY_SYMBOLS = {
+    "_gc_live", "_gc_peak", "_gc_allocs", "_gc_frees", "_heap_max",
+    "_heap_debug_enabled", "_web_heap_guard_enabled",
     "_ob_ptrs", "_ob_lens", "_ob_caps", "_ob_handler_stubs", "_ob_handler_envs",
     "_ob_name_ptrs", "_ob_name_lens", "_ob_chunk_sizes", "_ob_flags", "_ob_started",
     "_ob_level", "_ob_in_handler", "_ob_flushing", "_ob_implicit_flush",
@@ -121,13 +123,453 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "crates/elephc-memoir/src/callables/layout.rs": {
         "required": (
+            "pub struct DescriptorKind(u8)",
+            "pub const DESCRIPTOR_KIND_MASK: u64",
+            "pub const DESCRIPTOR_ORIGIN_STRING: u64",
+            "pub const DESCRIPTOR_ORIGIN_ARRAY: u64",
             "pub struct BindingTag(u64)",
             "pub const HEAP_OWNING: [Self; 6]",
             "pub fn emit_compare_binding_tag(",
+            "pub struct DefaultValueKind(u8)",
+            "pub const COMPLEX: Self = Self(255)",
         ),
     },
     "crates/elephc-memoir/src/layout.rs": {
-        "required": ("pub fn emit_load_mixed_float_payload(",),
+        "required": (
+            "pub fn emit_load_mixed_float_payload(",
+            "pub const STRING_KIND: crate::HeapKind",
+            "pub const MANAGED_HEAP_KINDS: [crate::HeapKind; 9]",
+        ),
+    },
+    "crates/elephc-memoir/src/heap_kind.rs": {
+        "required": (
+            "pub fn emit_load_kind(",
+            "pub fn emit_compare_kind(",
+            "pub fn emit_extract_kind_byte(",
+            "pub fn emit_branch_register_outside_heap(",
+            "pub fn emit_iterable_value_tag(",
+        ),
+    },
+    "crates/elephc-memoir/src/value_tags.rs": {
+        "required": (
+            "pub struct ValueTagRange",
+            "pub const ARRAY_VALUE_TAGS:",
+            "pub const fn abi_i64(self) -> i64",
+            "pub const fn abi_u64(self) -> u64",
+            "pub fn emit_compare_value_tag_range(",
+            "pub fn emit_extract_value_tag_from_metadata(",
+            "pub fn emit_select_value_tag(",
+        ),
+    },
+    "crates/elephc-memoir/src/array_value_type.rs": {
+        "required": (
+            "pub struct ArrayValueType(u8)",
+            "pub const TAGGED_SCALAR: Self",
+            "pub const POINTER_WORD: Self",
+            "pub fn emit_compare_array_value_type(",
+            "pub fn emit_load_array_value_type(",
+        ),
+    },
+    "crates/elephc-memoir/src/values/array_header.rs": {
+        "required": (
+            "value_type: impl Into<ArrayValueType>",
+            "emit_value_type_stamp_x86_64(",
+        ),
+        "forbidden": ("value_type_tag: ValueTag",),
+    },
+    "crates/elephc-memoir/src/memory.rs": {
+        "required": (
+            "pub const MIN_HEAP_BYTES: usize",
+            "pub const DEFAULT_HEAP_BYTES: usize",
+            "pub const MAX_HEAP_BYTES: usize",
+            "pub enum HeapMetric",
+            "pub enum HeapControlFlag",
+            "pub fn emit_load_metric(",
+            "pub fn emit_metric_address(",
+            "pub fn emit_enable_control(",
+        ),
+    },
+    "crates/elephc-memoir/src/strings/concat_scratch.rs": {
+        "required": (
+            "crate::memory::MIN_HEAP_BYTES",
+            "crate::memory::MAX_HEAP_BYTES",
+        ),
+        "forbidden": ("heap_size.clamp(65_536, 1 << 30)",),
+    },
+    "src/cli.rs": {
+        "required": (
+            "elephc_memoir::memory::DEFAULT_HEAP_BYTES",
+            "elephc_memoir::memory::MIN_HEAP_BYTES",
+            "elephc_memoir::memory::MAX_HEAP_BYTES",
+        ),
+        "forbidden": ("const MAX_HEAP_SIZE", "65_536..=MAX_HEAP_SIZE"),
+    },
+    "src/codegen_support/runtime/spl/offset_convert.rs": {
+        "required": (
+            "SPL_OFFSET_STATUS_INT: ValueTag = ValueTag::INT",
+            "SPL_OFFSET_STATUS_TYPE_ERROR: ValueTag = ValueTag::STRING",
+            "SPL_OFFSET_STATUS_NULL: ValueTag = ValueTag::NULL",
+            "emit_load_value_tag(emitter, \"x0\", SPL_OFFSET_STATUS_TYPE_ERROR)",
+        ),
+        "forbidden": (
+            "SPL_OFFSET_STATUS_INT: i64 = 0",
+            "SPL_OFFSET_STATUS_NULL: i64 = 8",
+            'instruction("mov x0, #1")',
+            'instruction("mov rax, 1")',
+        ),
+    },
+    "crates/elephc-memoir/src/eval_scope_flags.rs": {
+        "required": (
+            "pub struct EvalScopeFlags(u32)",
+            "pub const PRESENT: Self",
+            "pub const OWNED: Self",
+            "pub const NATIVE_DETACHED: Self",
+        ),
+    },
+    "crates/elephc-memoir/src/resource_kind.rs": {
+        "required": (
+            "pub struct ResourceKind(u8)",
+            "pub const HASH_CONTEXT: Self",
+            "pub const CURL_SHARE: Self",
+            "pub const STREAM_CONTEXT: Self",
+            "pub fn emit_load_resource_kind(",
+            "pub fn emit_compare_resource_kind(",
+        ),
+    },
+    "crates/elephc-memoir/src/property_reference_type.rs": {
+        "required": (
+            "pub struct PropertyReferenceType(u8)",
+            "pub const INT: Self",
+            "pub const FALSE: Self",
+            "pub const ARRAY: Self",
+            "pub fn emit_compare_property_reference_type(",
+        ),
+    },
+    "src/types/param_binding.rs": {
+        "required": (
+            "Option<elephc_memoir::PropertyReferenceType>",
+            "PropertyReferenceType::INT",
+            "PropertyReferenceType::ARRAY",
+        ),
+        "forbidden": ("const PROPERTY_REF_TYPE_INT: u8 = 1",),
+    },
+    "src/codegen_support/runtime/property_ref_cells.rs": {
+        "required": (
+            "emit_compare_property_reference_type(",
+            "PropertyReferenceType::INT",
+            "PropertyReferenceType::ARRAY",
+        ),
+        "forbidden": ("PROPERTY_REF_TYPE_INT", "PROPERTY_REF_TYPE_ARRAY"),
+    },
+    "crates/elephc-memoir/src/buffers/stream_tables.rs": {
+        "required": (
+            "pub enum UserWrapperMethod",
+            "pub struct UserWrapperVtable<T>",
+            "pub fn emit_load_user_wrapper_method(",
+            "pub fn emit_load_user_wrapper_method_slot(",
+            "pub fn emit_load_user_wrapper_boxed_mask(",
+            "pub fn emit_load_user_wrapper_cast_result_tag(",
+        ),
+    },
+    "src/codegen/lower_inst/builtins/io.rs": {
+        "required": ("stream_tables::UserWrapperMethod",),
+        "forbidden": (
+            "const STREAM_METADATA_SLOT",
+            "const STREAM_WRAPPER_UNLINK_SLOT",
+            "const STREAM_WRAPPER_MKDIR_SLOT",
+            "const STREAM_WRAPPER_RMDIR_SLOT",
+        ),
+    },
+    "src/codegen_support/runtime/io/user_wrapper.rs": {
+        "required": (
+            "UserWrapperMethod::StreamClose",
+            "emit_load_user_wrapper_boxed_mask(",
+            "emit_load_user_wrapper_method(",
+        ),
+        "forbidden": ("const VTABLE_SLOT_", "vtable_slot * 8"),
+    },
+    "src/codegen_support/runtime/io/user_wrapper_path_op.rs": {
+        "required": (
+            "emit_load_user_wrapper_method_slot(",
+            "UserWrapperMethod::Rename",
+        ),
+        "forbidden": ("const VTABLE_RENAME_SLOT", "const VTABLE_RENAME_OFFSET"),
+    },
+    "src/codegen_support/runtime/io/user_wrapper_dir.rs": {
+        "required": (
+            "UserWrapperMethod::DirOpendir",
+            "UserWrapperMethod::DirReaddir",
+            "UserWrapperMethod::DirClosedir",
+            "UserWrapperMethod::DirRewinddir",
+        ),
+        "forbidden": ("const VTABLE_DIR_", "const DIR_READDIR_SLOT"),
+    },
+    "src/codegen_support/runtime/io/fopen.rs": {
+        "required": (
+            "UserWrapperMethod::StreamOpen",
+            "emit_load_user_wrapper_boxed_mask(",
+            "emit_load_user_wrapper_method(",
+        ),
+        "forbidden": ('instruction("ldr x11, [x10]")',),
+    },
+    "src/codegen_support/runtime/io/user_wrapper_cast.rs": {
+        "required": (
+            "UserWrapperMethod::StreamCast",
+            "emit_load_user_wrapper_method(",
+        ),
+        "forbidden": ("const VTABLE_SLOT_CAST",),
+    },
+    "src/codegen_support/runtime/io/user_wrapper_url_stat.rs": {
+        "required": (
+            "UserWrapperMethod::UrlStat",
+            "emit_load_user_wrapper_method(",
+        ),
+        "forbidden": ("const VTABLE_URL_STAT_OFFSET",),
+    },
+    "src/codegen_support/runtime/io/user_wrapper_set_option.rs": {
+        "required": (
+            "UserWrapperMethod::StreamSetOption",
+            "emit_load_user_wrapper_method(",
+        ),
+        "forbidden": ("const VTABLE_SET_OPTION_OFFSET",),
+    },
+    "src/codegen_support/runtime/io/fileinfo_cast.rs": {
+        "required": ("emit_load_user_wrapper_cast_result_tag(",),
+        "forbidden": ("USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET",),
+    },
+    "crates/elephc-memoir/src/coroutine_storage.rs": {
+        "required": (
+            "pub const DEFAULT_FIBER_STACK_BYTES",
+            "pub const AARCH64_SWITCH_SAVE_BYTES",
+            "pub const X86_64_SWITCH_SAVE_BYTES",
+            "pub const fn initial_frame_bytes(",
+            "pub const fn initial_entry_offset(",
+            "pub fn emit_payload_and_stack(emitter: &mut impl Emitter)",
+        ),
+    },
+    "src/codegen_support/runtime/fibers/mod.rs": {
+        "forbidden": ("const FIBER_DEFAULT_STACK_SIZE",),
+    },
+    "src/codegen_support/runtime/fibers/switch.rs": {
+        "required": ("AARCH64_SWITCH_SAVE_BYTES",),
+        "forbidden": (
+            "const AARCH64_SWITCH_SAVE_BYTES",
+            "const X86_64_SWITCH_SAVE_BYTES",
+            "fn fiber_initial_stack_frame_bytes(",
+            "fn fiber_initial_entry_offset(",
+        ),
+    },
+    "crates/elephc-memoir/src/buffers/output.rs": {
+        "required": (
+            "pub const DEFAULT_CAPACITY",
+            "pub const fn initial_capacity_for_chunk(",
+            "pub fn emit_select_initial_capacity(",
+        ),
+    },
+    "src/codegen_support/runtime/io/ob_buffer.rs": {
+        "required": ("output::emit_select_initial_capacity(",),
+        "forbidden": ("const OB_DEFAULT_CAPACITY",),
+    },
+    "crates/elephc-memoir/src/strings/concat_window.rs": {
+        "required": (
+            "pub const LINE_INITIAL_CAPACITY",
+            "pub const STREAM_READ_CHUNK_BYTES",
+            "pub const STREAM_INITIAL_CAPACITY",
+        ),
+    },
+    "src/codegen_support/runtime/io/fgets.rs": {
+        "required": ("LINE_INITIAL_CAPACITY",),
+        "forbidden": ("const INITIAL_LINE_CAPACITY",),
+    },
+    "src/codegen_support/runtime/io/stream_get_contents.rs": {
+        "required": (
+            "STREAM_INITIAL_CAPACITY",
+            "STREAM_READ_CHUNK_BYTES",
+        ),
+        "forbidden": ("const INITIAL_CAPACITY", "const READ_CHUNK"),
+    },
+    "crates/elephc-memoir/src/strings/format_windows.rs": {
+        "required": (
+            "pub const NUMBER_FORMAT_RAW_BUFFER_BYTES",
+            "pub const NUMBER_FORMAT_GROUPED_RESULT_BYTES",
+        ),
+    },
+    "src/codegen_support/runtime/strings/number_format.rs": {
+        "required": (
+            "NUMBER_FORMAT_RAW_BUFFER_BYTES as RAW_BUFFER_BYTES",
+            "NUMBER_FORMAT_GROUPED_RESULT_BYTES as GROUPED_RESULT_BYTES",
+        ),
+        "forbidden": ("const RAW_BUFFER_BYTES", "const GROUPED_RESULT_BYTES"),
+    },
+    "crates/elephc-memoir/src/values/mixed_free_deep.rs": {
+        "required": (
+            "ResourceKind::STREAM",
+            "ResourceKind::HASH_CONTEXT",
+            "ResourceKind::CURL_SHARE",
+        ),
+        "forbidden": ('instruction("cmp x9, #2")', 'instruction("cmp r9, 8")'),
+    },
+    "crates/elephc-memoir/src/values/eval_scope_storage.rs": {
+        "required": (
+            "owned_flag: EvalScopeFlags",
+            "visible_flags: EvalScopeFlags",
+        ),
+    },
+    "crates/elephc-magician/src/abi.rs": {
+        "required": (
+            "EvalScopeFlags::PRESENT.abi_u32()",
+            "EvalScopeFlags::OWNED.abi_u32()",
+            "EvalScopeFlags::NATIVE_DETACHED.abi_u32()",
+        ),
+        "forbidden": (
+            "SCOPE_FLAG_PRESENT: u32 = 1 << 0",
+            "SCOPE_FLAG_OWNED: u32 = 1 << 4",
+        ),
+    },
+    "src/codegen_support/runtime/eval_scope.rs": {
+        "required": (
+            "EvalScopeFlags::OWNED",
+            "EvalScopeFlags::PRESENT | EvalScopeFlags::DIRTY",
+        ),
+        "forbidden": ("const EVAL_SCOPE_FLAG_OWNED: i64 = 1 << 4",),
+    },
+    "src/codegen/lower_inst/builtins/eval.rs": {
+        "required": (
+            "EVAL_SCOPE_FLAG_OWNED: EvalScopeFlags = EvalScopeFlags::OWNED",
+            "EvalScopeFlags::NATIVE_SNAPSHOT",
+            "EvalScopeFlags::NATIVE_DETACHED",
+        ),
+        "forbidden": ("const EVAL_SCOPE_FLAG_OWNED: i64 = 1 << 4",),
+    },
+    "crates/elephc-memoir/src/values/scalar_storage.rs": {
+        "required": (
+            "pub const TAGGED_SCALAR_TAG_INT:",
+            "pub fn emit_load_null_sentinel(",
+            "pub fn emit_tagged_scalar_null(",
+            "pub fn emit_normalize_pointer_word_tag(",
+            "pub fn emit_float_null_sentinel(",
+        ),
+    },
+    "crates/elephc-memoir/src/values/property_descriptor.rs": {
+        "required": (
+            "pub const UNINITIALIZED_TYPED_PROPERTY_SENTINEL:",
+            "pub const TAGGED_SCALAR_PROPERTY_TAG:",
+            "pub const JSON_DECLARED_FLAG:",
+            "pub fn emit_extract_value_tag(",
+            "pub fn emit_resolve_tagged_scalar_tag(",
+        ),
+    },
+    "crates/elephc-memoir/src/strings/sprintf_record.rs": {
+        "required": (
+            "pub struct SprintfRecordTag(u8)",
+            "pub const ERASED_ITERABLE: Self",
+            "pub const DEFERRED: [Self; 7]",
+            "pub fn emit_load(",
+            "pub fn emit_compare(",
+        ),
+    },
+    "src/codegen/lower_inst/builtins/strings/printf.rs": {
+        "required": (
+            "Option<elephc_memoir::strings::sprintf_record::SprintfRecordTag>",
+            "SprintfRecordTag::ERASED_ITERABLE",
+            "sprintf_record::emit_load(",
+        ),
+        "forbidden": (
+            "fn sprintf_deferred_record_tag(ty: &PhpType) -> Option<i64>",
+            "PhpType::Iterable => Some(11)",
+        ),
+    },
+    "src/codegen_support/runtime/strings/sprintf.rs": {
+        "required": ("SprintfRecordTag::DEFERRED", "sprintf_record::emit_compare("),
+        "forbidden": ("for tag in [4, 5, 6, 7, 9, 10, 11]",),
+    },
+    "src/codegen_support/runtime/strings/sprintf_x86_64.rs": {
+        "required": ("SprintfRecordTag::DEFERRED", "sprintf_record::emit_compare("),
+        "forbidden": ("for tag in [4, 5, 6, 7, 9, 10, 11]",),
+    },
+    "src/codegen_support/runtime/strings/sprintf_mixed_cast.rs": {
+        "required": (
+            "SprintfRecordTag::ERASED_ITERABLE",
+            "sprintf_record::emit_compare(",
+        ),
+        "forbidden": ('instruction("cmp x0, #11")', 'instruction("cmp rdi, 11")'),
+    },
+    "src/codegen_support/runtime/strings/implode.rs": {
+        "required": (
+            "value_type: elephc_memoir::ArrayValueType",
+            "emit_load_array_value_type(emitter, \"x4\", value_type)",
+            "emit_load_array_value_type(emitter, \"ecx\", value_type)",
+        ),
+        "forbidden": ("value_type: u8",),
+    },
+    "crates/elephc-memoir/src/reference_cells/canonical.rs": {
+        "required": (
+            "pub fn resolve_scalar_property(",
+            "pub fn resolve_property_payload(",
+        ),
+    },
+    "crates/elephc-memoir/src/reference_cells/invoker_marker.rs": {
+        "required": (
+            "pub struct InvokerSourceShape(u8)",
+            "pub const INVOKER_ARG_REF_CELL_TAG: ValueTag",
+            "pub fn emit_load_source_shape(",
+        ),
+    },
+    "crates/elephc-memoir/src/frame_owners.rs": {
+        "required": (
+            "pub struct FrameSlotVisitTag(u8)",
+            "pub const fn raw_reference_payload(tag: ValueTag)",
+        ),
+    },
+    "crates/elephc-memoir/src/values/packed_slots.rs": {
+        "required": (
+            "pub fn emit_load_stride(",
+            "pub fn emit_project_runtime_value(",
+        ),
+    },
+    "crates/elephc-memoir/src/values/throwable_storage.rs": {
+        "required": ("pub const SCANNED_LOCATION_FLAG:",),
+    },
+    "src/codegen_support/sentinels.rs": {
+        "required": (
+            "use elephc_memoir::values::property_descriptor::UNINITIALIZED_TYPED_PROPERTY_SENTINEL",
+            "values::scalar_storage::emit_tagged_scalar_null(",
+            "values::property_descriptor::emit_resolve_tagged_scalar_tag(",
+        ),
+        "forbidden": (
+            "const MANAGED_HEAP_KINDS",
+            "const SERPROP_FALSE_ONLY_BIT",
+            "const JSON_DECLARED_PROPERTY_FLAG",
+        ),
+    },
+    "src/codegen_support/runtime/arrays/array_strict_eq.rs": {
+        "required": ("packed_slots::emit_project_runtime_value(",),
+        "forbidden": (
+            'instruction("ldr x6, [x4, #16]")',
+            'instruction("mov r8, QWORD PTR [rsi + 16]")',
+        ),
+    },
+    "src/codegen_support/runtime/eval_bridge/gc_boundary.rs": {
+        "required": ("values::owned_payload::emit_owned_pointer_from_slot(",),
+        "forbidden": (
+            'instruction("bl __rt_mixed_from_value")',
+            'instruction("call __rt_mixed_from_value")',
+            'instruction("bl __rt_decref_any")',
+            'instruction("call __rt_decref_any")',
+        ),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/time/aliases.rs": {
+        "required": (
+            "StagedRuntimeOwners::default()",
+            "finish_staged_runtime_owners(&temps, result, values)",
+        ),
+    },
+    "crates/elephc-magician/src/interpreter/reflection/owner_materialization.rs": {
+        "required": (
+            "StagedRuntimeOwners::default()",
+            "temporaries.release(",
+            "temporaries.complete(",
+        ),
     },
     "crates/elephc-memoir/src/callables/descriptor_release.rs": {
         "required": (
@@ -141,8 +583,24 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/callable_descriptor.rs": {
-        "required": ("BindingTag::TAGGED_SCALAR.raw()",),
-        "forbidden": ("CALLABLE_BINDING_TAG_TAGGED_SCALAR",),
+        "required": (
+            "BindingTag::TAGGED_SCALAR.raw()",
+            "kind: DefaultValueKind",
+            "DescriptorKind::CLOSURE.abi_u64()",
+            "DescriptorKind::FUNCTION.abi_u64()",
+            "layout::DESCRIPTOR_KIND_MASK",
+            "layout::DESCRIPTOR_ORIGIN_STRING",
+            "layout::DESCRIPTOR_ORIGIN_ARRAY",
+            "invocation.shape.descriptor_kind().abi_u64()",
+        ),
+        "forbidden": (
+            "CALLABLE_BINDING_TAG_TAGGED_SCALAR",
+            "CALLABLE_DESC_DEFAULT_",
+            "CALLABLE_DESC_KIND_MASK: u64 = 0xff",
+            "CALLABLE_DESC_ORIGIN_STRING: u64 = 1 << 8",
+            "CALLABLE_DESC_ORIGIN_ARRAY: u64 = 1 << 9",
+            "#[repr(u64)]",
+        ),
     },
     "src/codegen/lower_inst/enums.rs": {
         "required": (
@@ -225,6 +683,30 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "values::array_header::emit_load_value_type_tag(",
             "callables::argument_storage::emit_box_owned_container(",
+            "emit_compare_value_tag(",
+        ),
+    },
+    "src/codegen_support/value_boxing.rs": {
+        "required": (
+            "heap_kind::emit_iterable_value_tag(",
+            "fn runtime_value_tag(ty: &PhpType) -> ValueTag",
+            "ArrayValueType::POINTER_WORD",
+        ),
+        "forbidden": ("REFERENCE_CELL_VALUE_TAG",),
+    },
+    "src/codegen/lower_inst/string_write_offsets.rs": {
+        "required": (
+            "elephc_memoir::ValueTag::NULL",
+            "elephc_memoir::emit_compare_value_tag(",
+        ),
+    },
+    "src/codegen/lower_inst/builtins/arrays/boxed_reduce.rs": {
+        "required": ("elephc_memoir::emit_compare_value_tag_range(",),
+    },
+    "src/codegen/lower_inst/builtins/memory.rs": {
+        "required": (
+            "elephc_memoir::emit_compare_value_tag_range(",
+            "elephc_memoir::SCALAR_VALUE_TAGS",
         ),
     },
     "src/codegen/lower_inst/callables/scope_probe.rs": {
@@ -360,8 +842,37 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/runtime/memoir/resources.rs": {
-        "required": ("resource_weak::emit_reuse_registered_cell(",),
-        "forbidden": ("CELL_OFFSET", "__rt_incref"),
+        "required": (
+            "resource_weak::emit_reuse_registered_cell(",
+            "ResourceKind::HASH_CONTEXT",
+            "ResourceKind::EVAL_INERT",
+            "ResourceKind::CURL_SHARE",
+        ),
+        "forbidden": ("CELL_OFFSET", "__rt_incref", 'instruction("cmp x2, #2")'),
+    },
+    "src/ir/runtime_fn.rs": {
+        "required": (
+            "pub const fn resource_kind(self) -> elephc_memoir::ResourceKind",
+            "ResourceKind::STREAM",
+            "ResourceKind::POPEN",
+            "ResourceKind::DIRECTORY",
+        ),
+        "forbidden": ("pub const fn stamp(self) -> u64",),
+    },
+    "src/codegen/lower_inst/builtins/io/boxing_helpers.rs": {
+        "required": ("cleanup.resource_kind()", "emit_load_resource_kind("),
+        "forbidden": ('instruction(&format!("mov x2, #{}", kind))',),
+    },
+    "src/codegen/lower_inst/builtins/io/filter_helpers.rs": {
+        "required": ("ResourceKind::STREAM_FILTER", "emit_load_resource_kind("),
+        "forbidden": ('instruction("mov x2, #9")', 'instruction("mov esi, 9")'),
+    },
+    "crates/elephc-magician/src/runtime_hooks/ops/lifecycle_scalars.rs": {
+        "required": (
+            "ResourceKind::STREAM_CONTEXT.abi_i64()",
+            "ResourceKind::STREAM_FILTER.abi_i64()",
+        ),
+        "forbidden": ('Some("stream-context") => Some(10)',),
     },
     "crates/elephc-magician/src/interpreter/scope_cells.rs": {
         "required": (
@@ -462,7 +973,13 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("with_mutable_runtime_owners", "with_mutable_owner_frame("),
     },
     "crates/elephc-magician/src/interpreter/dynamic_functions/function_staging.rs": {
-        "required": ("with_mutable_runtime_owners", "RuntimeOwnerBatch"),
+        "required": (
+            "with_mutable_runtime_owners",
+            "RuntimeOwnerBatch",
+            "Scalar { tag: elephc_memoir::ValueTag }",
+            "tag.abi_u64()",
+        ),
+        "forbidden": ("Scalar { tag: u64 }",),
     },
     "crates/elephc-magician/src/interpreter/dynamic_functions/function_binding.rs": {
         "required": ("with_mutable_runtime_owners",),
@@ -543,7 +1060,9 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "impl RuntimeOwners for EvalControl",
             "impl RuntimeOwners for EvaluatedCallArg",
+            "tag: ValueTag",
         ),
+        "forbidden": ("RawWord {\n        tag: u64",),
     },
     "crates/elephc-magician/src/context/reference_metadata.rs": {
         "required": (
@@ -859,8 +1378,17 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET"),
     },
     "src/codegen_support/runtime/arrays/array_numeric_aggregate.rs": {
-        "required": ("CleanupBoundary::new(",),
+        "required": (
+            "CleanupBoundary::new(",
+            "elephc_memoir::emit_compare_value_tag_range(",
+        ),
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET"),
+    },
+    "src/codegen_support/runtime/arrays/array_merge_boxed.rs": {
+        "required": (
+            "elephc_memoir::emit_compare_value_tag_range(",
+            "elephc_memoir::ARRAY_VALUE_TAGS",
+        ),
     },
     "src/codegen_support/runtime/arrays/array_map_boxed.rs": {
         "required": ("CleanupBoundary::new(",),
@@ -890,6 +1418,15 @@ MIGRATED_SOURCE_CONTRACTS = {
             "ClassRow",
             "ClassLookupRow",
             "ClassNameRow",
+            "UserWrapperMethod::ALL",
+            "let vtable = UserWrapperVtable",
+            "USER_WRAPPER_VTABLE_WORDS",
+        ),
+        "forbidden": (
+            "const USER_WRAPPER_METHOD_NAMES",
+            "pub(crate) const USER_WRAPPER_VTABLE_SLOTS",
+            "USER_WRAPPER_STRING_RESULT_SLOTS",
+            "USER_WRAPPER_SCALAR_RESULT_SLOTS",
         ),
     },
     "src/codegen_support/runtime/callables/function_exists.rs": {
@@ -1357,15 +1894,119 @@ def audit_centralized_memory_access(location: str, source: str) -> list[Finding]
 
 
 def audit_canonical_value_tags(location: str, source: str) -> list[Finding]:
-    """Reject new numeric tag identities outside Memoir's named constants."""
+    """Reject construction of physical runtime identities outside Memoir."""
     findings = []
-    for match in re.finditer(r"\bValueTag::new\s*\(\s*\d+\s*\)", source):
-        line = source.count("\n", 0, match.start()) + 1
-        findings.append(Finding(
-            "value-tag",
-            f"{location}:{line}",
-            "numeric value tags must use a named elephc_memoir::ValueTag constant",
+    constructors = (
+        (r"\bValueTag::new\s*\(", "value tag"),
+        (r"\bArrayValueType::new\s*\(", "array value type"),
+        (r"\bValueTag::[A-Z_]+\.raw\(\)\s+as\s+(?:i64|u64)\b", "widened value tag"),
+        (r"\bu64::from\(\s*ValueTag::[A-Z_]+\.raw\(\)\s*\)", "widened value tag"),
+    )
+    for pattern, identity in constructors:
+        for match in re.finditer(pattern, source):
+            line = source.count("\n", 0, match.start()) + 1
+            findings.append(Finding(
+                "value-tag",
+                f"{location}:{line}",
+                f"{identity} identities must be selected through a named Memoir constant",
+            ))
+    tokens = rust_tokens(source)
+    for current, following in zip(tokens, tokens[1:]):
+        if current.text == "0" and following.text.startswith("x7fff_ffff_ffff_fffe"):
+            findings.append(Finding(
+                "null-sentinel",
+                f"{location}:{current.line}",
+                "the physical null marker must be selected through Memoir",
+            ))
+    for index, token in enumerate(tokens):
+        if token.text != "emit_load_int_immediate":
+            continue
+        cursor = index + 1
+        while cursor < len(tokens) and tokens[cursor].text != "(":
+            cursor += 1
+        depth = 0
+        while cursor < len(tokens):
+            depth += (tokens[cursor].text == "(") - (tokens[cursor].text == ")")
+            if tokens[cursor].text == "NULL_SENTINEL":
+                findings.append(Finding(
+                    "null-sentinel",
+                    f"{location}:{token.line}",
+                    "null materialization must use Memoir's typed helper",
+                ))
+                break
+            cursor += 1
+            if depth == 0:
+                break
+    return findings
+
+
+def audit_raw_runtime_identities(location: str, source: str) -> list[Finding]:
+    """Reject high-confidence numeric value and managed-heap identities outside Memoir."""
+    findings = []
+    raw_immediate = re.compile(
+        r'"(?:cmp|mov)[^"\n]*,\s*#?(?:0|1|2|3|4|5|6|7|8|9|10|11)\b'
+    )
+    raw_heap_immediate = re.compile(
+        r'"(?:cmp|mov)[^"\n]*,\s*#?(?:1|2|3|4|5|6|7|8|9)\b'
+    )
+    raw_zero = re.compile(
+        r'"(?:xor\s+([A-Za-z0-9]+),\s*\1|mov\s+[A-Za-z0-9]+,\s*xzr)"'
+    )
+    raw_value_layout = re.compile(
+        r'"(?:lsr|shr|and|ubfx)\b[^"\n]*(?:#?8\b|0x7f(?:00)?\b|#?127\b)'
+    )
+    raw_kind_layout = re.compile(
+        r'"and\b[^"\n]*(?:0xff\b|#?255\b)'
+    )
+    value_tag_comment = re.compile(
+        r"\btag(?:\s+\d+|\s*=|\s+is\b|\s+means\b|\s+identifies\b|$)"
+        r"|\bvalue_tag\b|\bvalue type\b|boxed Mixed\(null\)|PHP object kind",
+        re.IGNORECASE,
+    )
+    foreign_markers = (
+        "elephcresult", "sqlite_", "html-tag", "php-tag", "tag-name",
+        "resource subtype", "resource kind", "probe bit", "request one",
+        "type-erased iterable", "out.tag", "allowed raw tag",
+    )
+    for line_number, line in enumerate(source.splitlines(), 1):
+        if "emitter.instruction" not in line or "//" not in line:
+            continue
+        comment = line.split("//", 1)[1]
+        lowered = comment.lower()
+        foreign_value_domain = any(marker in lowered for marker in foreign_markers)
+        heap_domain = "heap kind" in lowered or "heap-kind" in lowered
+        value_domain = value_tag_comment.search(comment) is not None
+        if (raw_immediate.search(line) is not None or raw_zero.search(line) is not None) \
+                and not foreign_value_domain and not heap_domain and value_domain:
+            findings.append(Finding(
+                "value-tag",
+                f"{location}:{line_number}",
+                "runtime value-tag identities must use Memoir's typed ValueTag emitters",
+            ))
+        if heap_domain and raw_heap_immediate.search(line) is not None:
+            findings.append(Finding(
+                "heap-kind",
+                f"{location}:{line_number}",
+                "managed heap identities must use Memoir's typed HeapKind emitters",
+            ))
+        value_layout_domain = any(marker in lowered for marker in (
+            "value_type", "value type", "element tag", "payload descriptor",
         ))
+        if value_layout_domain and raw_value_layout.search(line) is not None:
+            findings.append(Finding(
+                "memory-layout",
+                f"{location}:{line_number}",
+                "packed runtime value tags must be decoded through Memoir",
+            ))
+        kind_layout_domain = heap_domain or any(marker in lowered for marker in (
+            "storage kind", "storage-kind", "kind tag",
+        ))
+        if kind_layout_domain and raw_kind_layout.search(line) is not None:
+            findings.append(Finding(
+                "memory-layout",
+                f"{location}:{line_number}",
+                "packed runtime kind bytes must be decoded through Memoir",
+            ))
     return findings
 
 
@@ -1456,6 +2097,7 @@ def main() -> int:
                 findings.extend(audit_centralized_memory_access(location, source))
                 findings.extend(audit_class_name_table_access(location, source))
                 findings.extend(audit_canonical_value_tags(location, source))
+                findings.extend(audit_raw_runtime_identities(location, source))
         for archive in args.magician_archive:
             findings.extend(audit_magician_archive(archive))
     except subprocess.CalledProcessError as error:

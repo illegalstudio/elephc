@@ -66,14 +66,14 @@ pub fn stop_at_exported_object(emitter: &mut impl Emitter) {
         Arch::AArch64 => {
             abi::emit_load_symbol_to_reg(emitter, "x17", MODE, 0);
             emitter.instruction(&format!("cbz x17, {children}"));               // ordinary collection traverses the complete native graph
-            emitter.instruction("cmp x12, #4");                                 // only exported object fields have a mirrored Zend ownership graph
+            crate::heap_kind::emit_compare_kind(emitter, "x12", crate::layout::OBJECT_KIND); // only exported object fields have a mirrored Zend ownership graph
             emitter.instruction(&format!("b.ne {children}"));                   // non-object roots still lead to their first exported object
         }
         Arch::X86_64 => {
             abi::emit_load_symbol_to_reg(emitter, "r10", MODE, 0);
             emitter.instruction("test r10, r10");                               // inspect mark-only publication without disturbing the native pointer
             emitter.instruction(&format!("jz {children}"));                     // regular collection retains full transitive marking
-            emitter.instruction("cmp rcx, 4");                                  // the low-byte kind remains live after setting the mark
+            crate::heap_kind::emit_compare_kind(emitter, "rcx", crate::layout::OBJECT_KIND); // the low-byte kind remains live after setting the mark
             emitter.instruction(&format!("jne {children}"));                    // arrays and Mixed cells still lead to exported object roots
         }
     }
@@ -133,7 +133,7 @@ pub fn publish(emitter: &mut impl Emitter) {
             emitter.instruction("cbz w10, L_phpext_gc_publish_next");           // a freed payload has no class or host identity
             emitter.instruction("ldr x10, [x9, #8]");                           // inspect the native allocation kind and reachability bit
             emitter.instruction("and x11, x10, #0xff");                         // distinguish objects from arrays and boxed values
-            emitter.instruction("cmp x11, #4");                                 // only fixed native instances have exportable class identities
+            crate::heap_kind::emit_compare_kind(emitter, "x11", crate::layout::OBJECT_KIND); // only fixed native instances have exportable class identities
             emitter.instruction("b.ne L_phpext_gc_publish_next");               // other heap nodes still contributed edges during marking
             emitter.instruction("ubfx x1, x10, #16, #1");                       // report reachability from owners other than wrapper pins
             emitter.instruction("add x0, x9, #16");                             // pass the stable native instance pointer privately
@@ -144,7 +144,7 @@ pub fn publish(emitter: &mut impl Emitter) {
             emitter.instruction("mov r10, QWORD PTR [r8 + 8]");                 // inspect the allocation kind and final mark
             emitter.instruction("mov r11, r10");                                // isolate kind without losing the mark word
             emitter.instruction("and r11, 255");                                // retain only the native kind discriminator
-            emitter.instruction("cmp r11, 4");                                  // exported user objects use the fixed object kind
+            crate::heap_kind::emit_compare_kind(emitter, "r11", crate::layout::OBJECT_KIND); // exported user objects use the fixed object kind
             emitter.instruction("jne L_phpext_gc_publish_next");                // skip scalar and container allocations
             emitter.instruction("mov rsi, r10");                                // move the reachability flag into the callback argument
             emitter.instruction("shr rsi, 16");                                 // position the external-root mark in the low bit

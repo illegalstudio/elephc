@@ -60,15 +60,25 @@ fn validate_dynamic_flag(
     // -- weak bool parameters admit scalar tags zero through three and null --
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #3");                              // ordinary scalars can be converted without a type error
+            elephc_memoir::emit_compare_value_tag_range(
+                ctx.emitter,
+                "x9",
+                "x0",
+                elephc_memoir::SCALAR_VALUE_TAGS,
+            );
             ctx.emitter.instruction(&format!("b.ls {valid}"));                  // preserve integer, string, float, and boolean inputs
-            ctx.emitter.instruction("cmp x0, #8");                              // null is accepted by weak builtin boolean parameters
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL); // null is accepted by weak builtin boolean parameters
             ctx.emitter.instruction(&format!("b.eq {valid}"));                  // leave null conversion to the ordinary truthiness path
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 3");                              // scalar tags zero through three satisfy weak bool parameters
+            elephc_memoir::emit_compare_value_tag_range(
+                ctx.emitter,
+                "r10",
+                "rax",
+                elephc_memoir::SCALAR_VALUE_TAGS,
+            );
             ctx.emitter.instruction(&format!("jbe {valid}"));                   // reject containers before testing their truthiness
-            ctx.emitter.instruction("cmp rax, 8");                              // null also coerces to false for weak builtin calls
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL); // null also coerces to false for weak builtin calls
             ctx.emitter.instruction(&format!("je {valid}"));                    // reload and coerce the original borrowed scalar below
         }
     }
@@ -81,21 +91,24 @@ fn validate_dynamic_flag(
 fn emit_dynamic_flag_type_error(ctx: &mut FunctionContext<'_>, target: RuntimeFnId) {
     let tag_reg = abi::int_result_reg(ctx.emitter);
     let cases = super::super::objects::RUNTIME_TAGS.into_iter()
-        .filter(|(tag, _)| *tag > 3 && *tag != 8)
+        .filter(|(tag, _)| {
+            !elephc_memoir::SCALAR_VALUE_TAGS.contains(*tag)
+                && *tag != elephc_memoir::ValueTag::NULL
+        })
         .map(|(tag, name)| (tag, name, ctx.next_label("memory_invalid_flag")))
         .collect::<Vec<_>>();
     for (tag, _, label) in &cases {
         super::super::enums::emit_mixed_tag_branch(
             ctx,
             tag_reg,
-            elephc_memoir::ValueTag::new(*tag),
+            *tag,
             label,
         );
     }
     emit_flag_type_error(ctx, target, "mixed");
     for (tag, name, label) in cases {
         ctx.emitter.label(&label);
-        if tag == super::super::objects::OBJECT_TAG {
+        if tag == elephc_memoir::ValueTag::OBJECT {
             let payload = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
             abi::emit_reg_move(ctx.emitter, tag_reg, payload);
             emit_object_flag_type_error(ctx, target);

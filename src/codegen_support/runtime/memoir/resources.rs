@@ -15,15 +15,15 @@ pub(super) fn emit_identity(emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.label("__rt_mixed_from_value_resource");
-            emitter.instruction("cmp x2, #2");                                  // resource kind 2 = the raw incremental-hash context
+            elephc_memoir::emit_compare_resource_kind(emitter, "x2", elephc_memoir::ResourceKind::HASH_CONTEXT); // raw incremental-hash context
             emitter.instruction("b.eq __rt_mixed_from_value_alloc");            // a HashContext is an OBJECT in PHP and must consume no resource id
-            emitter.instruction("cmp x2, #5");                                  // resource kind 5 = eval's inert handle on the same HashContext
+            elephc_memoir::emit_compare_resource_kind(emitter, "x2", elephc_memoir::ResourceKind::EVAL_INERT); // eval's inert object handle
             emitter.instruction("b.eq __rt_mixed_from_value_alloc");            // eval hashing must not shift the ids the host program's fopen() reports
-            emitter.instruction("cmp x2, #6");                                  // resource kind 6 = a libcurl easy handle
+            elephc_memoir::emit_compare_resource_kind(emitter, "x2", elephc_memoir::ResourceKind::CURL_EASY); // libcurl easy handle
             emitter.instruction("b.eq __rt_mixed_from_value_alloc");            // a CurlHandle is an OBJECT in PHP and must consume no resource id
-            emitter.instruction("cmp x2, #7");                                  // resource kind 7 = a libcurl multi handle
+            elephc_memoir::emit_compare_resource_kind(emitter, "x2", elephc_memoir::ResourceKind::CURL_MULTI); // libcurl multi handle
             emitter.instruction("b.eq __rt_mixed_from_value_alloc");            // a CurlMultiHandle is an OBJECT in PHP and must consume no resource id
-            emitter.instruction("cmp x2, #8");                                  // resource kind 8 = a libcurl share handle
+            elephc_memoir::emit_compare_resource_kind(emitter, "x2", elephc_memoir::ResourceKind::CURL_SHARE); // libcurl share handle
             emitter.instruction("b.eq __rt_mixed_from_value_alloc");            // a CurlShareHandle/CurlSharePersistentHandle is an OBJECT in PHP and must consume no resource id
             emitter.instruction("mov x0, x1");                                  // move the native resource payload into the registry argument
             emitter.instruction("bl __rt_resource_id_of");                      // bind a display id if this payload does not already have one
@@ -34,15 +34,15 @@ pub(super) fn emit_identity(emitter: &mut Emitter) {
         }
         Arch::X86_64 => {
             emitter.label("__rt_mixed_from_value_resource");
-            emitter.instruction("cmp QWORD PTR [rbp - 24], 2");                 // resource kind 2 = the raw incremental-hash context
+            elephc_memoir::emit_compare_resource_kind(emitter, "QWORD PTR [rbp - 24]", elephc_memoir::ResourceKind::HASH_CONTEXT); // raw incremental-hash context
             emitter.instruction("je __rt_mixed_from_value_alloc");              // a HashContext is an OBJECT in PHP and must consume no resource id
-            emitter.instruction("cmp QWORD PTR [rbp - 24], 5");                 // resource kind 5 = eval's inert handle on the same HashContext
+            elephc_memoir::emit_compare_resource_kind(emitter, "QWORD PTR [rbp - 24]", elephc_memoir::ResourceKind::EVAL_INERT); // eval's inert object handle
             emitter.instruction("je __rt_mixed_from_value_alloc");              // eval hashing must not shift the ids the host program's fopen() reports
-            emitter.instruction("cmp QWORD PTR [rbp - 24], 6");                 // resource kind 6 = a libcurl easy handle
+            elephc_memoir::emit_compare_resource_kind(emitter, "QWORD PTR [rbp - 24]", elephc_memoir::ResourceKind::CURL_EASY); // libcurl easy handle
             emitter.instruction("je __rt_mixed_from_value_alloc");              // a CurlHandle is an OBJECT in PHP and must consume no resource id
-            emitter.instruction("cmp QWORD PTR [rbp - 24], 7");                 // resource kind 7 = a libcurl multi handle
+            elephc_memoir::emit_compare_resource_kind(emitter, "QWORD PTR [rbp - 24]", elephc_memoir::ResourceKind::CURL_MULTI); // libcurl multi handle
             emitter.instruction("je __rt_mixed_from_value_alloc");              // a CurlMultiHandle is an OBJECT in PHP and must consume no resource id
-            emitter.instruction("cmp QWORD PTR [rbp - 24], 8");                 // resource kind 8 = a libcurl share handle
+            elephc_memoir::emit_compare_resource_kind(emitter, "QWORD PTR [rbp - 24]", elephc_memoir::ResourceKind::CURL_SHARE); // libcurl share handle
             emitter.instruction("je __rt_mixed_from_value_alloc");              // a CurlShareHandle/CurlSharePersistentHandle is an OBJECT in PHP and must consume no resource id
             emitter.instruction("mov rax, QWORD PTR [rbp - 16]");               // move the native resource payload into the registry argument
             emitter.instruction("call __rt_resource_id_of");                    // bind a display id if this payload does not already have one

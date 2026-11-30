@@ -140,14 +140,14 @@ pub fn emit_int_pow_checked(emitter: &mut Emitter) {
 
     emitter.label("__rt_int_pow_checked_box_int");
     emitter.instruction("mov x2, xzr");                                         // integer payloads do not use a high word
-    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = integer
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
     emitter.instruction("bl __rt_mixed_from_value");                            // box the integer result into a Mixed cell
     emitter.instruction("b __rt_int_pow_checked_done");                         // restore the helper frame and return
 
     emitter.label("__rt_int_pow_checked_box_double");
     emitter.instruction("fmov x1, d0");                                         // move the double bits into the Mixed helper payload register
     emitter.instruction("mov x2, xzr");                                         // double payloads do not use a high word
-    emitter.instruction("mov x0, #2");                                          // runtime tag 2 = double
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = double
     emitter.instruction("bl __rt_mixed_from_value");                            // box the promoted double into a Mixed cell
 
     emitter.label("__rt_int_pow_checked_done");
@@ -250,14 +250,14 @@ fn emit_int_pow_checked_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_int_pow_checked_box_int_x");
     emitter.instruction("xor rsi, rsi");                                        // integer payloads do not use a high word
-    emitter.instruction("mov rax, 0");                                          // runtime tag 0 = integer
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
     emitter.instruction("call __rt_mixed_from_value");                          // box the integer result into a Mixed cell
     emitter.instruction("jmp __rt_int_pow_checked_done_x");                     // restore the helper frame and return
 
     emitter.label("__rt_int_pow_checked_box_double_x");
     emitter.instruction("movq rdi, xmm0");                                      // move the double bits into the Mixed helper payload register
     emitter.instruction("xor rsi, rsi");                                        // double payloads do not use a high word
-    emitter.instruction("mov rax, 2");                                          // runtime tag 2 = double
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = double
     emitter.instruction("call __rt_mixed_from_value");                          // box the promoted double into a Mixed cell
 
     emitter.label("__rt_int_pow_checked_done_x");

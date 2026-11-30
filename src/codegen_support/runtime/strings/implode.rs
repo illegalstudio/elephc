@@ -83,8 +83,7 @@ pub fn emit_implode(emitter: &mut Emitter) {
 
     // -- the generic entry reads the element layout from the array header --
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x4", "x3");
-    emitter.instruction("lsr x4, x4, #8");                                      // move the indexed-array value_type tag into the low bits
-    emitter.instruction("and x4, x4, #0x7f");                                   // isolate the indexed-array element value_type tag
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x4", "x4");
     // An explicit branch, not a fall-through: the typed entry is its own global symbol, so on
     // Mach-O it is a separate atom that dead-stripping may move or drop.
     emitter.instruction("b __rt_implode_typed");                                // continue in the shared join body
@@ -131,20 +130,24 @@ pub fn emit_implode(emitter: &mut Emitter) {
     emitter.instruction("ldr x3, [sp, #16]");                                   // reload array pointer
     emitter.instruction("ldr x13, [sp, #40]");                                  // reload the indexed-array value_type tag for this element
     emitter.instruction("str xzr, [sp, #48]");                                  // clear the owned mixed-cast slot; borrowed element slots release nothing
-    emitter.instruction("cmp x13, #7");                                         // are elements boxed Mixed cells?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x13", elephc_memoir::ValueTag::MIXED);                                         // are elements boxed Mixed cells?
     emitter.instruction("b.eq __rt_implode_mixed_elem");                        // mixed slots must be cast to string before copying
     // A RAW scalar payload is 8 bytes wide and carries no length, so it cannot be read through
     // the 16-byte `{pointer, length}` string slot below: an int element's value would be
     // dereferenced as a pointer. Reaching this helper with one is normal — the operand's
     // declared type was `mixed` or a union (`?array`), so the element layout is only knowable
     // here, from the tag (issues #689 and #640).
-    emitter.instruction("cmp x13, #0");                                         // value_type 0 = raw int elements
+    elephc_memoir::emit_compare_array_value_type(emitter, "x13", elephc_memoir::ValueTag::INT);                                         // value_type 0 = raw int elements
     emitter.instruction("b.eq __rt_implode_raw_int_elem");                      // render the integer through __rt_itoa
-    emitter.instruction("cmp x13, #2");                                         // value_type 2 = raw float elements
+    elephc_memoir::emit_compare_array_value_type(emitter, "x13", elephc_memoir::ValueTag::FLOAT);                                         // value_type 2 = raw float elements
     emitter.instruction("b.eq __rt_implode_raw_float_elem");                    // render the double through __rt_ftoa
-    emitter.instruction("cmp x13, #3");                                         // value_type 3 = raw bool elements
+    elephc_memoir::emit_compare_array_value_type(emitter, "x13", elephc_memoir::ValueTag::BOOL);                                         // value_type 3 = raw bool elements
     emitter.instruction("b.eq __rt_implode_raw_bool_elem");                     // PHP renders true as "1" and false as ""
-    emitter.instruction(&format!("cmp x13, #{}", crate::codegen_support::sentinels::TAGGED_SCALAR_ARRAY_VALUE_TYPE)); // are elements inline tagged nullable ints?
+    elephc_memoir::emit_compare_array_value_type(
+        emitter,
+        "x13",
+        elephc_memoir::ArrayValueType::TAGGED_SCALAR,
+    );                                                                           // are elements inline tagged nullable ints?
     emitter.instruction("b.eq __rt_implode_tagged_scalar_elem");                // render payload/tag slots as int or empty null
     emitter.instruction("lsl x12, x11, #4");                                    // compute byte offset: index * 16
     emitter.instruction("add x12, x3, x12");                                    // add to array base
@@ -158,7 +161,7 @@ pub fn emit_implode(emitter: &mut Emitter) {
     emitter.instruction("add x12, x3, x12");                                    // add the tagged slot offset to the array base
     packed_slots::emit_packed_payload_aarch64(emitter, "x12", "x12");
     emitter.instruction("ldr x13, [x12, #8]");                                  // load the runtime tag beside the nullable integer payload
-    emitter.instruction(&format!("cmp x13, #{}", TAGGED_SCALAR_TAG_NULL));      // is this tagged nullable integer PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "x13", TAGGED_SCALAR_TAG_NULL); // is this tagged nullable integer PHP null?
     emitter.instruction("b.eq __rt_implode_tagged_scalar_null");                // null contributes an empty string
     emitter.instruction(&format!("mov x15, #{}", MIXED_CAST_HEADROOM));         // reserve formatter headroom before __rt_itoa writes into scratch
     emit_implode_ensure_room_aarch64(emitter, "tagged_scalar");
@@ -305,20 +308,24 @@ pub fn emit_implode(emitter: &mut Emitter) {
 /// `__rt_implode_typed`.
 ///
 /// `__rt_implode_int`, `__rt_implode_float`, and `__rt_implode_bool` are these entries: the
-/// statically known element type picks the raw-scalar arm (`value_type` 0, 2, or 3) of the one
+/// statically known element type picks its canonical raw-scalar layout in the one
 /// bounded join, so every typed join formats into its own reserved destination and grows onto
 /// the heap instead of streaming into `_concat_buf` unchecked.
-pub(crate) fn emit_implode_typed_entry(emitter: &mut Emitter, label: &str, value_type: u8) {
+pub(crate) fn emit_implode_typed_entry(
+    emitter: &mut Emitter,
+    label: &str,
+    value_type: elephc_memoir::ArrayValueType,
+) {
     emitter.blank();
     emitter.comment(&format!("--- runtime: {} ---", label.trim_start_matches("__rt_")));
     emitter.label_global(label);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction(&format!("mov x4, #{}", value_type));           // force the statically known element layout
+            elephc_memoir::emit_load_array_value_type(emitter, "x4", value_type);
             emitter.instruction("b __rt_implode_typed");                        // join through the bounded, growable implode body
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("mov ecx, {}", value_type));           // force the statically known element layout
+            elephc_memoir::emit_load_array_value_type(emitter, "ecx", value_type);
             emitter.instruction("jmp __rt_implode_typed");                      // join through the bounded, growable implode body
         }
     }
@@ -456,18 +463,21 @@ fn emit_implode_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_implode_elem");
     emitter.instruction("mov QWORD PTR [rbp - 72], 0");                         // clear the owned mixed-cast slot; borrowed element slots release nothing
     emitter.instruction("mov r11, QWORD PTR [rbp - 56]");                       // reload the current indexed-array loop cursor before locating the next string element slot
-    emitter.instruction("cmp QWORD PTR [rbp - 64], 7");                         // are elements boxed Mixed cells?
+    elephc_memoir::emit_compare_array_value_type(emitter, "QWORD PTR [rbp - 64]", elephc_memoir::ValueTag::MIXED);                         // are elements boxed Mixed cells?
     emitter.instruction("je __rt_implode_mixed_elem");                          // mixed slots must be cast to string before copying
     // See the AArch64 dispatch: a RAW scalar payload is 8 bytes wide and carries no length, so
     // reading it through the 16-byte `{pointer, length}` string slot below dereferences the
     // value itself (issues #689 and #640).
-    emitter.instruction("cmp QWORD PTR [rbp - 64], 0");                         // value_type 0 = raw int elements
+    elephc_memoir::emit_compare_array_value_type(emitter, "QWORD PTR [rbp - 64]", elephc_memoir::ValueTag::INT);                         // value_type 0 = raw int elements
     emitter.instruction("je __rt_implode_raw_int_elem");                        // render the integer through __rt_itoa
-    emitter.instruction("cmp QWORD PTR [rbp - 64], 2");                         // value_type 2 = raw float elements
+    elephc_memoir::emit_compare_array_value_type(emitter, "QWORD PTR [rbp - 64]", elephc_memoir::ValueTag::FLOAT);                         // value_type 2 = raw float elements
     emitter.instruction("je __rt_implode_raw_float_elem");                      // render the double through __rt_ftoa
-    emitter.instruction("cmp QWORD PTR [rbp - 64], 3");                         // value_type 3 = raw bool elements
+    elephc_memoir::emit_compare_array_value_type(emitter, "QWORD PTR [rbp - 64]", elephc_memoir::ValueTag::BOOL);                         // value_type 3 = raw bool elements
     emitter.instruction("je __rt_implode_raw_bool_elem");                       // PHP renders true as "1" and false as ""
-    emitter.instruction(&format!("cmp QWORD PTR [rbp - 64], {}", crate::codegen_support::sentinels::TAGGED_SCALAR_ARRAY_VALUE_TYPE)); // are elements inline tagged nullable ints?
+    emitter.instruction(&format!(
+        "cmp QWORD PTR [rbp - 64], {}",
+        elephc_memoir::ArrayValueType::TAGGED_SCALAR,
+    ));                                                                          // are elements inline tagged nullable ints?
     emitter.instruction("je __rt_implode_tagged_scalar_elem");                  // render payload/tag slots as int or empty null
     emitter.instruction("mov rcx, r11");                                        // copy the indexed-array loop cursor before scaling it into a string-slot byte offset
     emitter.instruction("shl rcx, 4");                                          // convert the indexed-array loop cursor into the 16-byte offset of the current string slot
@@ -483,7 +493,7 @@ fn emit_implode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("shl rcx, 4");                                          // convert the loop cursor into a 16-byte slot offset
     emitter.instruction("mov r8, QWORD PTR [rbp - 24]");                        // reload the indexed-array pointer
     elephc_memoir::values::packed_slots::emit_packed_byte_offset_address(emitter, "rcx", "r8", "rcx");
-    emitter.instruction(&format!("cmp QWORD PTR [rcx + 8], {}", TAGGED_SCALAR_TAG_NULL)); // is the nullable integer payload PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rcx + 8]", TAGGED_SCALAR_TAG_NULL); // is the nullable integer payload PHP null?
     emitter.instruction("je __rt_implode_tagged_scalar_null_x");                // null contributes an empty string
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // live destination cursor for the headroom check
     emitter.instruction("xor r8d, r8d");                                        // no pending source bytes across the growth call

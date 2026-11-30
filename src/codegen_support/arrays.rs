@@ -18,23 +18,22 @@ pub(crate) fn emit_array_value_type_stamp(
     array_reg: &str,
     elem_ty: &PhpType,
 ) {
-    let value_type_tag = match elem_ty {
-        PhpType::Float => 2,
-        PhpType::Bool => 3,
-        PhpType::Str => 1,
-        PhpType::Array(_) => 4,
-        PhpType::AssocArray { .. } => 5,
-        PhpType::Object(_) => 6,
-        PhpType::Mixed => 7,
-        PhpType::Union(_) => 7,
-        PhpType::Void => 8,
-        PhpType::Callable => 10,
+    let value_type = match elem_ty {
+        PhpType::Float => elephc_memoir::ValueTag::FLOAT.into(),
+        PhpType::Bool => elephc_memoir::ValueTag::BOOL.into(),
+        PhpType::Str => elephc_memoir::ValueTag::STRING.into(),
+        PhpType::Array(_) => elephc_memoir::ValueTag::INDEXED_ARRAY.into(),
+        PhpType::AssocArray { .. } => elephc_memoir::ValueTag::ASSOC_ARRAY.into(),
+        PhpType::Object(_) => elephc_memoir::ValueTag::OBJECT.into(),
+        PhpType::Mixed | PhpType::Union(_) => elephc_memoir::ValueTag::MIXED.into(),
+        PhpType::Void => elephc_memoir::ValueTag::NULL.into(),
+        PhpType::Callable => elephc_memoir::ValueTag::CALLABLE.into(),
         // A `?ptr<T>` word: dynamic readers show 0 as PHP null and any other word as an integer.
-        PhpType::Pointer(_) => elephc_memoir::layout::POINTER_ARRAY_VALUE_TYPE as u8,
+        PhpType::Pointer(_) => elephc_memoir::ArrayValueType::POINTER_WORD,
         _ => return,
     };
     elephc_memoir::values::array_header::emit_array_value_type_stamp(
-        emitter, array_reg, elephc_memoir::ValueTag::new(value_type_tag),
+        emitter, array_reg, value_type,
     );
 }
 

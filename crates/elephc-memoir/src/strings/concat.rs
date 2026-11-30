@@ -9,7 +9,6 @@
 //! - Transient heap results remain compatible with the owned-string persistence helpers.
 
 use crate::{abi, Arch, Emitter};
-use crate::layout::CONCAT_TEMP_HEAP_KIND;
 
 /// Emits the `__rt_concat` runtime helper for concatenating two byte-strings.
 ///
@@ -59,8 +58,7 @@ pub fn emit_concat(emitter: &mut impl Emitter) {
     abi::emit_load_int_immediate(emitter, "x8", cap as i64); // load the concat scratch capacity in bytes
     emitter.instruction("cmp x7, x8");                                          // is the reservation outside the shared scratch window (unsigned)?
     emitter.instruction("b.lo __rt_concat_dest_ready");                         // scratch-backed reservations carry no heap header to stamp
-    emitter.instruction(&format!("mov x8, #{}", CONCAT_TEMP_HEAP_KIND));        // heap kind 7 = transient `.` operator temporary
-    emitter.instruction("str x8, [x0, #-8]");                                   // stamp the heap reservation as a concat temporary
+    crate::heap_kind::emit_store_kind(emitter, "x0", crate::layout::CONCAT_TEMP_KIND, "x8"); // stamp the heap reservation as a concat temporary
     emitter.label("__rt_concat_dest_ready");
 
     // -- copy left string bytes --
@@ -135,8 +133,7 @@ fn emit_concat_linux_x86_64(emitter: &mut impl Emitter) {
     abi::emit_load_int_immediate(emitter, "r10", cap as i64); // load the shared scratch capacity
     emitter.instruction("cmp r9, r10");                                         // is the reservation outside the shared scratch window (unsigned)?
     emitter.instruction("jb __rt_concat_dest_ready_x86");                       // scratch-backed reservations carry no heap header to stamp
-    emitter.instruction(&format!("mov r8, 0x{:x}", crate::layout::x86_64_heap_kind_word(CONCAT_TEMP_HEAP_KIND))); // materialize the transient-concat heap kind word with the x86_64 heap marker
-    emitter.instruction("mov QWORD PTR [rax - 8], r8");                         // stamp the heap reservation as a concat temporary
+    crate::heap_kind::emit_store_kind(emitter, "rax", crate::layout::CONCAT_TEMP_KIND, "r8"); // stamp the heap reservation as a concat temporary
     emitter.label("__rt_concat_dest_ready_x86");
 
     emitter.instruction("mov r10, rax");                                        // set the concat destination cursor to the start of the reservation

@@ -7,10 +7,12 @@ from scripts.audit_memoir_boundary import (
     MIGRATED_SOURCE_CONTRACTS,
     audit_archive_symbols,
     audit_class_name_table_access,
+    audit_canonical_value_tags,
     audit_centralized_memory_access,
     audit_metadata,
     audit_migrated_owner_fields,
     audit_migrated_source_contract,
+    audit_raw_runtime_identities,
     audit_source,
     rust_tokens,
 )
@@ -237,6 +239,65 @@ let e = cr##"crate::ir::RuntimeFnId"##;
         findings = audit_source("helper.rs", "// note\n\nuse crate::types::PhpType;")
         self.assertTrue(all(f.location == "helper.rs:3" for f in findings))
 
+    def test_consumers_cannot_construct_physical_value_identities(self):
+        """Require compiler and Magician code to select named Memoir identities."""
+        for constructor in [
+            "ValueTag::new(raw)",
+            "ArrayValueType::new(raw)",
+            "ValueTag::OBJECT.raw() as u64",
+            "u64::from(ValueTag::OBJECT.raw())",
+        ]:
+            with self.subTest(constructor=constructor):
+                findings = audit_canonical_value_tags("src/helper.rs", constructor)
+                self.assertEqual({finding.code for finding in findings}, {"value-tag"})
+
+    def test_consumers_cannot_copy_the_physical_null_marker(self):
+        """Require every null-sentinel consumer to select Memoir's canonical identity."""
+        findings = audit_canonical_value_tags(
+            "src/helper.rs",
+            "let null = 0x7fff_ffff_ffff_fffe_u64 as i64;",
+        )
+        self.assertEqual({finding.code for finding in findings}, {"null-sentinel"})
+
+    def test_consumers_materialize_null_through_memoir(self):
+        """Reject raw immediate loads even when they reference Memoir's sentinel constant."""
+        findings = audit_canonical_value_tags(
+            "src/helper.rs",
+            "abi::emit_load_int_immediate(emitter, reg, NULL_SENTINEL);",
+        )
+        self.assertEqual({finding.code for finding in findings}, {"null-sentinel"})
+
+    def test_zero_value_tags_require_typed_memoir_emitters(self):
+        """Reject zero-register idioms that reconstruct the integer tag in consumers."""
+        for instruction in ('"xor eax, eax"', '"mov x0, xzr"'):
+            with self.subTest(instruction=instruction):
+                source = f'emitter.instruction({instruction}); // runtime tag 0 = integer'
+                findings = audit_raw_runtime_identities("src/helper.rs", source)
+                self.assertEqual({finding.code for finding in findings}, {"value-tag"})
+
+    def test_packed_value_tag_decoding_requires_memoir(self):
+        """Reject consumer-owned shifts and masks for native value-tag metadata."""
+        for instruction in (
+            '"lsr x9, x9, #8"',
+            '"and x9, x9, #0x7f"',
+            '"shr r10, 8"',
+        ):
+            with self.subTest(instruction=instruction):
+                source = f'emitter.instruction({instruction}); // isolate the array value_type tag'
+                findings = audit_raw_runtime_identities("src/helper.rs", source)
+                self.assertEqual({finding.code for finding in findings}, {"memory-layout"})
+
+    def test_packed_heap_kind_decoding_requires_memoir(self):
+        """Reject consumer-owned low-byte masks for managed allocation kinds."""
+        source = 'emitter.instruction("and r10, 0xff"); // isolate the heap kind byte'
+        findings = audit_raw_runtime_identities("src/helper.rs", source)
+        self.assertEqual({finding.code for finding in findings}, {"memory-layout"})
+
+    def test_foreign_result_tag_zero_remains_outside_memoir(self):
+        """Keep unrelated bridge result enums out of the canonical PHP tag audit."""
+        source = 'emitter.instruction("mov QWORD PTR [r11], 0"); // ElephcResult out.tag = 0'
+        self.assertEqual(audit_raw_runtime_identities("src/helper.rs", source), [])
+
 
 class MigratedOwnerBoundaryTests(unittest.TestCase):
     """Prevent persistent Magician cells from returning to raw consumer containers."""
@@ -298,6 +359,15 @@ class MigratedSourceContractTests(unittest.TestCase):
         findings = audit_centralized_memory_access("consumer.rs", source)
         self.assertEqual([finding.code for finding in findings],
                          ["physical-memory-access"])
+
+    def test_direct_heap_control_access_is_rejected(self):
+        """Keep allocator validation switches behind Memoir's typed controls."""
+        for symbol in ("_heap_debug_enabled", "_web_heap_guard_enabled"):
+            with self.subTest(symbol=symbol):
+                source = f'abi::emit_store_reg_to_symbol(emitter, "r10", "{symbol}", 0);'
+                findings = audit_centralized_memory_access("consumer.rs", source)
+                self.assertEqual([finding.code for finding in findings],
+                                 ["physical-memory-access"])
 
     def test_runtime_symbol_mentions_without_physical_access_are_allowed(self):
         """Allow assertions and documentation to name the emitted storage contract."""

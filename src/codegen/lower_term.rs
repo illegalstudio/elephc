@@ -210,7 +210,7 @@ pub(super) fn lower_throw_value(ctx: &mut FunctionContext<'_>, value: ValueId) -
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
                 ctx.emitter.comment("-- validate the Mixed throw tag and class --");
-                ctx.emitter.instruction("cmp x0, #6");                          // only Mixed's object tag can be checked for Throwable membership
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                          // only Mixed's object tag can be checked for Throwable membership
                 ctx.emitter.instruction(&format!("b.ne {invalid_label}"));      // non-object boxes raise PHP Error with the scalar diagnostic
                 elephc_memoir::values::object_storage::emit_load_class_id(
                     ctx.emitter,
@@ -222,7 +222,7 @@ pub(super) fn lower_throw_value(ctx: &mut FunctionContext<'_>, value: ValueId) -
             }
             Arch::X86_64 => {
                 ctx.emitter.comment("-- validate the Mixed throw tag and class --");
-                ctx.emitter.instruction("cmp rax, 6");                          // only Mixed's object tag can be checked for Throwable membership
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                          // only Mixed's object tag can be checked for Throwable membership
                 ctx.emitter.instruction(&format!("jne {invalid_label}"));       // non-object boxes raise PHP Error with the scalar diagnostic
                 elephc_memoir::values::object_storage::emit_load_class_id(
                     ctx.emitter,

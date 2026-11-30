@@ -80,19 +80,19 @@ pub fn emit_str_numeric_value(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, abi::secondary_scratch_reg(emitter), END_FLOAT);
     ins(emitter, "cmp x0, x10", "cmp rax, r10");
     ins(emitter, "b.ne __rt_str_numeric_value_float", "jne __rt_str_numeric_value_float");
-    abi::emit_load_int_immediate(emitter, result, 0);
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::INT);
     abi::store_at_offset(emitter, result, NUMBER_TAG);
     abi::emit_jump(emitter, "__rt_str_numeric_value_cleanup");
 
     emitter.label("__rt_str_numeric_value_float");
     ins(emitter, "fmov x0, d0", "movq rax, xmm0");
     abi::store_at_offset(emitter, result, INTEGER);
-    abi::emit_load_int_immediate(emitter, result, 2);
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::FLOAT);
     abi::store_at_offset(emitter, result, NUMBER_TAG);
     abi::emit_jump(emitter, "__rt_str_numeric_value_cleanup");
 
     emitter.label("__rt_str_numeric_value_none");
-    abi::emit_load_int_immediate(emitter, result, 0);
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::INT);
     abi::store_at_offset(emitter, result, INTEGER);
     abi::store_at_offset(emitter, result, NUMBER_TAG);
     abi::emit_load_int_immediate(emitter, result, 2);

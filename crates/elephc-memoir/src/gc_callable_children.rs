@@ -65,8 +65,8 @@ pub fn emit_gc_callable_children(e: &mut impl Emitter) {
     op(e, &format!("ldr x0, [x0, #{HEADER_BYTES}]"), &format!("mov rax, QWORD PTR [rax + {HEADER_BYTES}]"), "borrow the capture payload without acquiring an owner");
     op(e, "cbnz x11, __rt_gc_callable_reference", "test rcx, rcx", "reference bindings own a normalized cell, independent of its changing contents");
     if e.arch() == Arch::X86_64 { op(e, "", "jnz __rt_gc_callable_reference", "normalize reference storage before counting its ownership"); }
-    for tag in [4, 5, 6, 7, 10, 12] {
-        op(e, &format!("cmp x10, #{tag}"), &format!("cmp r11, {tag}"), "recognize managed containers, nested callables or erased iterable captures");
+    for tag in crate::callables::layout::BindingTag::HEAP_OWNING {
+        crate::callables::layout::emit_compare_binding_tag(e, if e.arch() == Arch::AArch64 { "x10" } else { "r11" }, tag);
         op(e, "b.eq __rt_gc_callable_child", "je __rt_gc_callable_child", "process the independently owned capture edge");
     }
     abi::emit_jump(e, "__rt_gc_callable_next");

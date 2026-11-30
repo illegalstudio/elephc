@@ -220,7 +220,7 @@ pub(super) fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cbnz x11, __rt_json_decode_array_real_fail");          // trailing commas are invalid JSON
     // -- box the populated array and retire its construction owner --
     emitter.instruction("ldr x1, [sp, #24]");                                   // array ptr
-    emitter.instruction("mov x0, #4");                                          // tag = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag = indexed array
     emitter.instruction("mov x2, #0");                                          // load or prepare JSON decoder state
     emitter.instruction("bl __rt_json_box_owned_container");                    // call the mixed from value helper
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // load or prepare JSON decoder state
@@ -435,7 +435,7 @@ pub(super) fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_json_decode_array_real_fail_x");              // trailing commas are invalid JSON
     // -- box the populated array and retire its construction owner --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // array ptr
-    emitter.instruction("mov rax, 4");                                          // tag = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag = indexed array
     emitter.instruction("xor rsi, rsi");                                        // update the JSON decoder cursor or counter
     emitter.instruction("call __rt_json_box_owned_container");                  // call the mixed from value helper
     emitter.instruction("mov rsp, rbp");                                        // load or prepare JSON decoder state
