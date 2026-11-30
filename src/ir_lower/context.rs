@@ -3532,6 +3532,16 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 self.local_types.insert(name.to_string(), physical);
             }
         }
+        // A body that runs `eval` widens its locals to boxed `Mixed` at finalization, so a
+        // `callable`-typed load of a name the loop has not bound yet would unbox the empty slot
+        // and throw "Argument must be a valid callback": the first pass of
+        // `foreach ($closures as $f)` pins the occupant of `$f` before it exists. The pin only
+        // keeps the old payload alive, so it is read in the boxed representation.
+        if self.body_contains_eval
+            && logical_type.as_ref().is_some_and(|logical| matches!(logical, PhpType::Callable))
+        {
+            self.local_types.insert(name.to_string(), PhpType::Mixed);
+        }
         let value = self.load_local(name, span);
         if let Some(logical_type) = logical_type {
             self.local_types.insert(name.to_string(), logical_type);

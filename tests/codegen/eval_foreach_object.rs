@@ -347,3 +347,30 @@ echo eval($ev), "\n";
     );
     assert_eq!(out, "571\n\n[[1,2],[3]]\n2\n");
 }
+
+/// A `foreach` value variable that holds closures is bound for the first time by the loop, in a
+/// program that links `eval()`. The pin of the variable's previous occupant read the unbound
+/// slot as a callable and threw "Argument must be a valid callback" before the body ran.
+///
+/// `php -n` 8.5.6 prints `1,2,\n1,2,3,\n7\n`.
+#[test]
+fn test_eval_foreach_over_closures_binds_the_value_variable_first() {
+    let out = compile_and_run(
+        r#"<?php
+$list = [function () { return 1; }, function () { return 2; }];
+foreach ($list as $f) { echo $f(), ","; }
+echo "\n";
+function make() {
+    $out = [];
+    for ($i = 1; $i <= 3; $i++) { $out[] = function () use ($i) { return $i; }; }
+    return $out;
+}
+$made = make();
+foreach ($made as $g) { echo $g(), ","; }
+echo "\n";
+$code = $argc > 5 ? 'return 1;' : 'return 7;';
+echo eval($code), "\n";
+"#,
+    );
+    assert_eq!(out, "1,2,\n1,2,3,\n7\n");
+}
