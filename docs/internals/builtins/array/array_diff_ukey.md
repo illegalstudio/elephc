@@ -1,8 +1,6 @@
 ---
 title: "array_diff_ukey() - internals"
 description: "Compiler internals for array_diff_ukey(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 12
 ---
 
 ## `array_diff_ukey()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
-- **Lowering**: [`src/array_ucompare_prelude.rs`:48](https://github.com/illegalstudio/elephc/blob/main/src/array_ucompare_prelude.rs#L48) (`array_diff_ukey`)
+- **Lowering**: [`src/array_ucompare_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/array_ucompare_prelude.rs) (`array_diff_ukey`)
 - **Function symbol**: `array_diff_ukey()`
 
 

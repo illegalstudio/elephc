@@ -1,8 +1,6 @@
 ---
 title: "password_get_info() - internals"
 description: "Compiler internals for password_get_info(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 1029
 ---
 
 ## `password_get_info()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
-- **Lowering**: [`src/password_prelude.rs`:111](https://github.com/illegalstudio/elephc/blob/main/src/password_prelude.rs#L111) (`password_get_info`)
+- **Lowering**: [`src/password_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/password_prelude.rs) (`password_get_info`)
 - **Function symbol**: `password_get_info()`
 
 

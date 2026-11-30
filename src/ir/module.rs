@@ -250,6 +250,10 @@ pub struct Module {
     /// Optional mbstring startup arguments: effective core encodings followed by raw INI pairs.
     /// These belong to user assembly, never the reusable runtime object.
     pub mbstring_startup: Option<Vec<Vec<u8>>>,
+    /// The startup `display_errors` mode as php numbers it (0 off, 1 stdout, 2 stderr), baked
+    /// from `--ini display_errors=...`. `None` keeps php CLI's default, stdout. Stored into the
+    /// runtime cell at every entry (once per CLI run, once per `--web` request).
+    pub display_errors_startup: Option<u8>,
     /// Canonical PHP source paths compiled into this binary, in include order.
     pub included_files: Vec<String>,
     /// `--probe` build key, embedded as `_elephc_probe_key` so the probe endpoint
@@ -544,6 +548,7 @@ impl Module {
             source_path: None,
             source_paths: HashMap::default(),
             mbstring_startup: None,
+            display_errors_startup: None,
             included_files: Vec::new(),
             probe_key: None,
             functions: SharedBodies::default(),

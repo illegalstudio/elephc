@@ -1,8 +1,6 @@
 ---
 title: "strspn()"
 description: "Returns the length of the initial byte span containing only selected characters."
-sidebar:
-  order: 1071
 ---
 
 ## strspn()
@@ -23,8 +21,9 @@ Returns the length of the initial byte span containing only selected characters.
 
 ## Availability
 
-- **Compiled (AOT)**: supported by the Elephc code generator.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/strspn.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/strspn.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

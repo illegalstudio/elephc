@@ -2131,8 +2131,9 @@ pub(crate) fn assemble_and_run_capture(
 /// Assembles and runs one fixture with stderr merged into stdout at the OS level.
 ///
 /// PHP's CLI writes `display_errors` diagnostics to stdout, and PHPT `--EXPECT--`
-/// records them interleaved with program output. elephc writes runtime diagnostics to
-/// stderr, so a PHPT runner must merge the two file descriptors before reading them;
+/// records them interleaved with program output. elephc displays runtime diagnostics on
+/// stdout too; a PHPT runner still merges the two file descriptors so that stderr-only output
+/// (fatal reports of the runtime itself, heap-debug counters) keeps its position;
 /// concatenating captured streams afterwards would lose the source order.
 pub(crate) fn assemble_and_run_capture_merged(
     user_asm: &str,

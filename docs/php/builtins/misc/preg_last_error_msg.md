@@ -1,8 +1,6 @@
 ---
 title: "preg_last_error_msg()"
 description: "Returns the error message of the last PCRE regex execution."
-sidebar:
-  order: 781
 ---
 
 ## preg_last_error_msg()
@@ -19,8 +17,9 @@ Returns the error message of the last PCRE regex execution.
 
 ## Availability
 
-- **Compiled (AOT)**: supported by the Elephc code generator.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/regex/preg_last_error.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/regex/preg_last_error.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

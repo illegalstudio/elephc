@@ -1,8 +1,6 @@
 ---
 title: "password_verify() - internals"
 description: "Compiler internals for password_verify(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 1032
 ---
 
 ## `password_verify()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
-- **Lowering**: [`src/password_prelude.rs`:83](https://github.com/illegalstudio/elephc/blob/main/src/password_prelude.rs#L83) (`password_verify`)
+- **Lowering**: [`src/password_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/password_prelude.rs) (`password_verify`)
 - **Function symbol**: `password_verify()`
 
 

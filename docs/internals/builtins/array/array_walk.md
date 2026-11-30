@@ -37,12 +37,12 @@ description: "Compiler internals for array_walk(): lowering path, type checks, a
 ## Signature summary
 
 ```php
-function array_walk(array $array, callable $callback): bool
+function array_walk(array $array, callable $callback, mixed $arg = null): bool
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes exactly 2 arguments.
+- **Arity**: takes 2–3 arguments (1 optional).
 - **By-reference parameters**: `$array`.
 
 ## Eval interpreter (magician)

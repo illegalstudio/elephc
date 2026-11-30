@@ -722,6 +722,10 @@ pub(crate) fn emit_runtime_data_fixed(
     // request on demand instead of every request or none.
     out.push_str(&comm_directive(&target.extern_symbol("elephc_instr_request_fn"), 8, target));
     out.push_str(&comm_directive("_rt_diag_suppression", 8, target));
+    // Where the default display of a runtime diagnostic goes: 0 or 1 stdout (php CLI's default),
+    // 2 stderr, 3 off. Zero-initialized, so a program that never configures it displays on
+    // stdout; `display_errors_startup` and `ini_set('display_errors')` write it.
+    out.push_str(&comm_directive("_rt_display_errors", 8, target));
     // One engine diagnostic, accumulated as rendered bytes so it can be offered WHOLE to a
     // `set_error_handler()` callback. Raise sites deliver a diagnostic in fragments — the
     // undefined-array-key warning is prefix, key, newline, three `__rt_diag_warning` calls —

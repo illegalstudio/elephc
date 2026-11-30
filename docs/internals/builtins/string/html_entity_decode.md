@@ -37,12 +37,12 @@ description: "Compiler internals for html_entity_decode(): lowering path, type c
 ## Signature summary
 
 ```php
-function html_entity_decode(string $string): string
+function html_entity_decode(string $string, int $flags = 11, string $encoding = 'UTF-8'): string
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes exactly 1 argument.
+- **Arity**: takes 1–3 arguments (2 optional).
 
 ## Eval interpreter (magician)
 

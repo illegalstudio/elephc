@@ -986,7 +986,7 @@ pub unsafe extern "C" fn __elephc_eval_opcache_rt_compile(ptr: *const u8, len: u
     if let Some(reason) = crate::script_cache::store::compile_open_failure(&file) {
         let shown = file.to_string_lossy();
         for warning in crate::script_cache::store::compile_open_failure_warnings(&shown, &reason) {
-            eprint!("{warning}");
+            crate::runtime_hooks::native_warning(&warning);
         }
     }
     0

@@ -1,8 +1,6 @@
 ---
 title: "error_log()"
 description: "Writes a message to the configured error log destination."
-sidebar:
-  order: 693
 ---
 
 ## error_log()
@@ -23,8 +21,9 @@ Writes a message to the configured error log destination.
 
 ## Availability
 
-- **Compiled (AOT)**: supported by the Elephc code generator.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/core/error_log.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/core/error_log.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

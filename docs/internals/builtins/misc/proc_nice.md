@@ -1,8 +1,6 @@
 ---
 title: "proc_nice() - internals"
 description: "Compiler internals for proc_nice(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 786
 ---
 
 ## `proc_nice()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_surfaces.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_surfaces.rs)
-- **Lowering**: [`src/proc_prelude.rs`:607](https://github.com/illegalstudio/elephc/blob/main/src/proc_prelude.rs#L607) (`proc_nice`)
+- **Lowering**: [`src/proc_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/proc_prelude.rs) (`proc_nice`)
 - **Function symbol**: `proc_nice()`
 
 

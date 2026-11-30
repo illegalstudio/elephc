@@ -37,7 +37,7 @@ description: "Compiler internals for array_intersect(): lowering path, type chec
 ## Signature summary
 
 ```php
-function array_intersect(array $array, ...$arrays): array
+function array_intersect(array $array, ...$arrays): mixed
 ```
 
 ## What the type checker enforces

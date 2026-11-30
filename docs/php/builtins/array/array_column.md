@@ -6,7 +6,7 @@ description: "Returns the values from a single column of an array of arrays."
 ## array_column()
 
 ```php
-function array_column(array $array, string $column_key): array
+function array_column(array $array, string $column_key, mixed $index_key = null): array
 ```
 
 Returns the values from a single column of an array of arrays.
@@ -14,6 +14,7 @@ Returns the values from a single column of an array of arrays.
 **Parameters**:
 - `$array` (`array`)
 - `$column_key` (`string`)
+- `$index_key` (`mixed`), default `null`, optional
 
 **Returns**: `array`
 

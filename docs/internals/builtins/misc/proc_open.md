@@ -1,8 +1,6 @@
 ---
 title: "proc_open() - internals"
 description: "Compiler internals for proc_open(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 787
 ---
 
 ## `proc_open()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_surfaces.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_surfaces.rs)
-- **Lowering**: [`src/proc_prelude.rs`:421](https://github.com/illegalstudio/elephc/blob/main/src/proc_prelude.rs#L421) (`proc_open`)
+- **Lowering**: [`src/proc_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/proc_prelude.rs) (`proc_open`)
 - **Function symbol**: `proc_open()`
 
 

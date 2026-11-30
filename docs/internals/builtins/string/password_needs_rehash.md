@@ -1,8 +1,6 @@
 ---
 title: "password_needs_rehash() - internals"
 description: "Compiler internals for password_needs_rehash(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 1031
 ---
 
 ## `password_needs_rehash()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
-- **Lowering**: [`src/password_prelude.rs`:143](https://github.com/illegalstudio/elephc/blob/main/src/password_prelude.rs#L143) (`password_needs_rehash`)
+- **Lowering**: [`src/password_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/password_prelude.rs) (`password_needs_rehash`)
 - **Function symbol**: `password_needs_rehash()`
 
 

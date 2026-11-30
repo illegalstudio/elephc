@@ -1,8 +1,6 @@
 ---
 title: "version_compare()"
 description: "Compares two PHP-standardized version number strings."
-sidebar:
-  order: 1089
 ---
 
 ## version_compare()
@@ -22,8 +20,9 @@ Compares two PHP-standardized version number strings.
 
 ## Availability
 
-- **Compiled (AOT)**: supported through the compiler-injected version_compare prelude.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/version_compare.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/version_compare.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

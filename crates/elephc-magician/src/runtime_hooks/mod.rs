@@ -52,6 +52,20 @@ pub(crate) fn publish_diagnostic_site(context: &ElephcEvalContext) {
     }
 }
 
+/// Emits one complete diagnostic line through the native diagnostic channel, which displays it
+/// on stdout like php's default `display_errors=1` (and honours `@`, handlers and output
+/// buffering). For the FFI entry points that have no interpreter `values` to call `warning` on.
+#[cfg(not(test))]
+pub(crate) fn native_warning(message: &str) {
+    unsafe { externs::__elephc_eval_warning(message.as_ptr(), message.len() as u64) };
+}
+
+/// Test builds have no generated runtime to link against; the line goes to stderr.
+#[cfg(test)]
+pub(crate) fn native_warning(message: &str) {
+    eprint!("{message}");
+}
+
 /// Returns the interned `{ptr, len}` descriptor of the interpreter's current file, and its line.
 ///
 /// The descriptor outlives every frame and diagnostic that may point at it: one is interned,

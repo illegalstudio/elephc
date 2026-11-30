@@ -1,8 +1,6 @@
 ---
 title: "preg_replace_callback_array() - internals"
 description: "Compiler internals for preg_replace_callback_array(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 782
 ---
 
 ## `preg_replace_callback_array()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_surfaces.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_surfaces.rs)
-- **Lowering**: [`src/preg_array_prelude.rs`:506](https://github.com/illegalstudio/elephc/blob/main/src/preg_array_prelude.rs#L506) (`preg_replace_callback_array`)
+- **Lowering**: [`src/preg_array_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/preg_array_prelude.rs) (`preg_replace_callback_array`)
 - **Function symbol**: `preg_replace_callback_array()`
 
 

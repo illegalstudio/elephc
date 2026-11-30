@@ -336,6 +336,7 @@ PARAM_TYPES: Dict[str, List[Optional[ParamSpec]]] = {
     'finfo_set_flags': ['finfo', 'int'],
     'mime_content_type': ['string|resource'],
     '__elephc_gmmktime_raw': ['int', 'int', 'int', 'int', 'int', 'int'],
+    '__elephc_display_errors_set': [('int', 'mode')],
     '__elephc_last_error_int': [('int', 'field')],
     '__elephc_last_error_str': [('int', 'field')],
     '__elephc_mktime_raw': ['int', 'int', 'int', 'int', 'int', 'int'],
@@ -1029,6 +1030,10 @@ DESCRIPTION_OVERRIDES: Dict[str, str] = {
 # Notes for compiler-internal helpers. These appear on the internals pages for
 # the __elephc_* builtins that have no user-facing reference.
 INTERNAL_NOTES: Dict[str, List[str]] = {
+    "__elephc_display_errors_set": [
+        "Internal installer used by the Core INI ini_set() and ini_restore() wrapper.",
+        "Installs php's display_errors mode (0 off, 1 stdout, 2 stderr) in the runtime diagnostic writer and answers the previous mode.",
+    ],
     "__elephc_last_error_int": [
         "Internal reader of the native last-diagnostic record, used by error_get_last() and error_clear_last().",
         "Field 0 answers the level (0 when nothing is recorded), 1 the line, and 2 clears the record.",

@@ -1,8 +1,6 @@
 ---
 title: "addcslashes()"
 description: "Quotes the listed characters with C-style backslash escapes."
-sidebar:
-  order: 897
 ---
 
 ## addcslashes()
@@ -21,8 +19,9 @@ Quotes the listed characters with C-style backslash escapes.
 
 ## Availability
 
-- **Compiled (AOT)**: supported through the compiler-injected addcslashes prelude.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/addcslashes.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/addcslashes.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

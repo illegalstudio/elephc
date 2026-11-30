@@ -26,7 +26,7 @@ description: "Compiler internals for is_callable(): lowering path, type checks, 
 - **Result ownership**: `may_alias_arguments`
 - **Effects**: `static (16 declared effects)`
 - **Requirements**: `static (0 requirements)`
-- **Callable policy**: `static_only`
+- **Callable policy**: `dynamic_target`
 - **Target support**: `macos-aarch64`, `ios-arm64`, `ios-sim-arm64`, `linux-aarch64`, `linux-x86_64`
 
 ## EIR and runtime boundary
@@ -37,12 +37,13 @@ description: "Compiler internals for is_callable(): lowering path, type checks, 
 ## Signature summary
 
 ```php
-function is_callable(mixed $value): bool
+function is_callable(mixed $value, bool $syntax_only = false, ?string $callable_name = null): bool
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes exactly 1 argument.
+- **Arity**: takes 1–3 arguments (2 optional).
+- **By-reference parameters**: `$callable_name`.
 
 ## Eval interpreter (magician)
 

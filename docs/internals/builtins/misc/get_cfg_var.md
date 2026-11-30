@@ -1,8 +1,6 @@
 ---
 title: "get_cfg_var() - internals"
 description: "Compiler internals for get_cfg_var(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 706
 ---
 
 ## `get_cfg_var()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`src/builtins/system/get_cfg_var.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/system/get_cfg_var.rs)
-- **Lowering**: [`src/builtins/semantics.rs`:752](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L752) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

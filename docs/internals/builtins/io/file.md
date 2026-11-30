@@ -37,12 +37,12 @@ description: "Compiler internals for file(): lowering path, type checks, and run
 ## Signature summary
 
 ```php
-function file(string $filename, int $flags = 0): mixed
+function file(string $filename, int $flags = 0, mixed $context = null): mixed
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes 1–2 arguments (1 optional).
+- **Arity**: takes 1–3 arguments (2 optional).
 
 ## Eval interpreter (magician)
 

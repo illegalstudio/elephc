@@ -593,6 +593,17 @@ pub(crate) fn lower_elephc_last_error_int(
     store_if_result(ctx, inst)
 }
 
+/// Installs php's `display_errors` mode and answers the previous one (`__rt_set_display_errors`).
+pub(crate) fn lower_elephc_display_errors_set(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    super::ensure_arg_count(inst, "__elephc_display_errors_set", 1)?;
+    load_last_error_field(ctx, inst, "__elephc_display_errors_set mode")?;
+    abi::emit_call_label(ctx.emitter, "__rt_set_display_errors");
+    store_if_result(ctx, inst)
+}
+
 /// Reads a string field of the last-diagnostic record as an owned copy (`__rt_last_error_str`).
 pub(crate) fn lower_elephc_last_error_str(
     ctx: &mut FunctionContext<'_>,

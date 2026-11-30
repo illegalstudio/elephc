@@ -1,8 +1,6 @@
 ---
 title: "substr_compare() - internals"
 description: "Compiler internals for substr_compare(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 1078
 ---
 
 ## `substr_compare()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`src/builtins/string/substr_compare.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/string/substr_compare.rs)
-- **Lowering**: [`src/builtins/semantics.rs`:752](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L752) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

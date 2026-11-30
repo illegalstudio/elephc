@@ -1,8 +1,6 @@
 ---
 title: "strpbrk()"
 description: "Returns the suffix beginning at the first byte found in a character list, or false."
-sidebar:
-  order: 1065
 ---
 
 ## strpbrk()
@@ -21,8 +19,9 @@ Returns the suffix beginning at the first byte found in a character list, or fal
 
 ## Availability
 
-- **Compiled (AOT)**: supported by the Elephc code generator.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/strpbrk.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/strpbrk.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

@@ -28,6 +28,9 @@ mod application;
 #[path = "web/isolated_json.rs"]
 mod isolated_json;
 
+#[path = "web/runtime_warning_display.rs"]
+mod runtime_warning_display;
+
 #[path = "web/trusted_proxy.rs"]
 mod trusted_proxy;
 

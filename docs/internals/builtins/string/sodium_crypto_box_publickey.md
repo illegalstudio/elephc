@@ -1,8 +1,6 @@
 ---
 title: "sodium_crypto_box_publickey() - internals"
 description: "Compiler internals for sodium_crypto_box_publickey(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 1042
 ---
 
 ## `sodium_crypto_box_publickey()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_surfaces.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_surfaces.rs)
-- **Lowering**: [`src/sodium_prelude.rs`:101](https://github.com/illegalstudio/elephc/blob/main/src/sodium_prelude.rs#L101) (`sodium_crypto_box_publickey`)
+- **Lowering**: [`src/sodium_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/sodium_prelude.rs) (`sodium_crypto_box_publickey`)
 - **Function symbol**: `sodium_crypto_box_publickey()`
 
 

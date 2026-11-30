@@ -1,8 +1,6 @@
 ---
 title: "__elephc_last_error_int() - internals"
 description: "Compiler internals for __elephc_last_error_int(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 1293
 ---
 
 ## `__elephc_last_error_int()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`src/builtins/system/__elephc_last_error_int.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/system/__elephc_last_error_int.rs)
-- **Lowering**: [`src/builtins/semantics.rs`:752](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L752) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

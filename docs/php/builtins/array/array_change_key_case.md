@@ -1,8 +1,6 @@
 ---
 title: "array_change_key_case()"
 description: "Changes the case of all string keys in an array."
-sidebar:
-  order: 3
 ---
 
 ## array_change_key_case()
@@ -21,8 +19,9 @@ Changes the case of all string keys in an array.
 
 ## Availability
 
-- **Compiled (AOT)**: supported through the compiler-injected array_edge prelude.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/array/array_change_key_case.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/array/array_change_key_case.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

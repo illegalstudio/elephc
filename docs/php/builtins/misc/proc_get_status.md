@@ -1,8 +1,6 @@
 ---
 title: "proc_get_status()"
 description: "Returns information about a process opened by proc_open()."
-sidebar:
-  order: 785
 ---
 
 ## proc_get_status()
@@ -20,8 +18,9 @@ Returns information about a process opened by proc_open().
 
 ## Availability
 
-- **Compiled (AOT)**: supported through the compiler-injected proc prelude.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/filesystem/proc_get_status.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/filesystem/proc_get_status.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

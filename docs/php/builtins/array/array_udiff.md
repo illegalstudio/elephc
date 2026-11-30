@@ -6,7 +6,7 @@ description: "Returns entries from the first of exactly two arrays whose values 
 ## array_udiff()
 
 ```php
-function array_udiff(array $array1, array $array2, callable $callback): array
+function array_udiff(array $array1, array $array2, callable $callback, ...$rest): array
 ```
 
 Returns entries from the first of exactly two arrays whose values are absent from the second according to an integer-cast callback comparator, preserving keys.
@@ -15,6 +15,7 @@ Returns entries from the first of exactly two arrays whose values are absent fro
 - `$array1` (`array`)
 - `$array2` (`array`)
 - `$callback` (`callable`)
+- `...$rest` - variadic: collects excess arguments into `$rest`.
 
 **Returns**: `array`
 
@@ -22,7 +23,7 @@ Returns entries from the first of exactly two arrays whose values are absent fro
 
 | Compiled (AOT) | Magician (eval) |
 |---|---|
-| Available | Not available yet |
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

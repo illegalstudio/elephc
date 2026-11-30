@@ -37,12 +37,12 @@ description: "Compiler internals for asort(): lowering path, type checks, and ru
 ## Signature summary
 
 ```php
-function asort(array $array): bool
+function asort(array $array, int $flags = 0): bool
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes exactly 1 argument.
+- **Arity**: takes 1–2 arguments (1 optional).
 - **By-reference parameters**: `$array`.
 
 ## Eval interpreter (magician)

@@ -1,8 +1,6 @@
 ---
 title: "error_get_last()"
 description: "Implemented by the compiler-injected error-handling prelude."
-sidebar:
-  order: 1124
 ---
 
 ## error_get_last()
@@ -19,8 +17,9 @@ Implemented by the compiler-injected error-handling prelude.
 
 ## Availability
 
-- **Compiled (AOT)**: supported through the compiler-injected error_handling prelude.
-- **`eval()` (magician interpreter)**: not available inside eval'd code.
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Not available yet |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

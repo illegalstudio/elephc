@@ -1,8 +1,6 @@
 ---
 title: "levenshtein() - internals"
 description: "Compiler internals for levenshtein(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 951
 ---
 
 ## `levenshtein()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_surfaces.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_surfaces.rs)
-- **Lowering**: [`src/backend_gap_prelude.rs`:796](https://github.com/illegalstudio/elephc/blob/main/src/backend_gap_prelude.rs#L796) (`levenshtein`)
+- **Lowering**: [`src/backend_gap_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/backend_gap_prelude.rs) (`levenshtein`)
 - **Function symbol**: `levenshtein()`
 
 

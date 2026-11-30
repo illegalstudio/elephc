@@ -34,6 +34,7 @@ pub mod __elephc_eval_reflection_class_build;
 pub mod __elephc_gmmktime_raw;
 pub mod __elephc_initialize_pdo_statement;
 pub mod __elephc_invoke_pdo_statement_constructor;
+pub mod __elephc_display_errors_set;
 pub mod __elephc_last_error_int;
 pub mod __elephc_last_error_str;
 pub mod __elephc_mktime_raw;

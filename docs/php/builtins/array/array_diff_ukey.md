@@ -1,8 +1,6 @@
 ---
 title: "array_diff_ukey()"
 description: "Computes the difference of arrays using a user callback to compare keys."
-sidebar:
-  order: 12
 ---
 
 ## array_diff_ukey()
@@ -21,8 +19,9 @@ Computes the difference of arrays using a user callback to compare keys.
 
 ## Availability
 
-- **Compiled (AOT)**: supported through the compiler-injected array_ucompare prelude.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/array/array_ucompare.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/array/array_ucompare.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

@@ -1,8 +1,6 @@
 ---
 title: "highlight_file()"
 description: "Syntax highlighting of a file."
-sidebar:
-  order: 930
 ---
 
 ## highlight_file()
@@ -21,8 +19,9 @@ Syntax highlighting of a file.
 
 ## Availability
 
-- **Compiled (AOT)**: supported by the Elephc code generator.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/highlight_file.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/highlight_file.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

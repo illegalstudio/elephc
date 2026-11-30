@@ -1,8 +1,6 @@
 ---
 title: "password_hash() - internals"
 description: "Compiler internals for password_hash(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 1030
 ---
 
 ## `password_hash()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
-- **Lowering**: [`src/password_prelude.rs`:179](https://github.com/illegalstudio/elephc/blob/main/src/password_prelude.rs#L179) (`password_hash`)
+- **Lowering**: [`src/password_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/password_prelude.rs) (`password_hash`)
 - **Function symbol**: `password_hash()`
 
 

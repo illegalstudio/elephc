@@ -432,6 +432,9 @@ pub(super) fn lower(
         RuntimeFnId::ElephcStrtotimeRaw => Some({
             crate::codegen::lower_inst::builtins::system::lower_elephc_strtotime_raw(ctx, inst)
         }),
+        RuntimeFnId::ElephcDisplayErrorsSet => Some({
+            crate::codegen::lower_inst::builtins::system::lower_elephc_display_errors_set(ctx, inst)
+        }),
         RuntimeFnId::ElephcLastErrorInt => Some({
             crate::codegen::lower_inst::builtins::system::lower_elephc_last_error_int(ctx, inst)
         }),

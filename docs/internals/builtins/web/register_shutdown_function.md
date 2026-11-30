@@ -1,8 +1,6 @@
 ---
 title: "register_shutdown_function() - internals"
 description: "Compiler internals for register_shutdown_function(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 1128
 ---
 
 ## `register_shutdown_function()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
-- **Lowering**: [`src/error_handling_prelude.rs`:353](https://github.com/illegalstudio/elephc/blob/main/src/error_handling_prelude.rs#L353) (`register_shutdown_function`)
+- **Lowering**: [`src/error_handling_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/error_handling_prelude.rs) (`register_shutdown_function`)
 - **Function symbol**: `register_shutdown_function()`
 
 

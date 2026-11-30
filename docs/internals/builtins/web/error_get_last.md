@@ -1,8 +1,6 @@
 ---
 title: "error_get_last() - internals"
 description: "Compiler internals for error_get_last(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 1124
 ---
 
 ## `error_get_last()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
-- **Lowering**: [`src/error_handling_prelude.rs`:121](https://github.com/illegalstudio/elephc/blob/main/src/error_handling_prelude.rs#L121) (`error_get_last`)
+- **Lowering**: [`src/error_handling_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/error_handling_prelude.rs) (`error_get_last`)
 - **Function symbol**: `error_get_last()`
 
 

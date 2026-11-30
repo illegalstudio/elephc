@@ -1,8 +1,6 @@
 ---
 title: "proc_terminate() - internals"
 description: "Compiler internals for proc_terminate(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 788
 ---
 
 ## `proc_terminate()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_surfaces.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_surfaces.rs)
-- **Lowering**: [`src/proc_prelude.rs`:585](https://github.com/illegalstudio/elephc/blob/main/src/proc_prelude.rs#L585) (`proc_terminate`)
+- **Lowering**: [`src/proc_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/proc_prelude.rs) (`proc_terminate`)
 - **Function symbol**: `proc_terminate()`
 
 

@@ -1,8 +1,6 @@
 ---
 title: "password_hash()"
 description: "Creates a bcrypt password hash with a random salt."
-sidebar:
-  order: 1030
 ---
 
 ## password_hash()
@@ -22,8 +20,9 @@ Creates a bcrypt password hash with a random salt.
 
 ## Availability
 
-- **Compiled (AOT)**: supported through the compiler-injected password prelude.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/password_hash.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/password_hash.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

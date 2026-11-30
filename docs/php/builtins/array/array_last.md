@@ -20,7 +20,7 @@ Returns the last value of an array in insertion order, or null when it is empty.
 
 | Compiled (AOT) | Magician (eval) |
 |---|---|
-| Available | Not available yet |
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

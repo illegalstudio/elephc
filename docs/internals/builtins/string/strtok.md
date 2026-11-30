@@ -1,8 +1,6 @@
 ---
 title: "strtok() - internals"
 description: "Compiler internals for strtok(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 1073
 ---
 
 ## `strtok()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_surfaces.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_surfaces.rs)
-- **Lowering**: [`src/strtok_prelude.rs`:51](https://github.com/illegalstudio/elephc/blob/main/src/strtok_prelude.rs#L51) (`strtok`)
+- **Lowering**: [`src/strtok_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/strtok_prelude.rs) (`strtok`)
 - **Function symbol**: `strtok()`
 
 

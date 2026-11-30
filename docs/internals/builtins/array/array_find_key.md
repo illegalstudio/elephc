@@ -1,8 +1,6 @@
 ---
 title: "array_find_key() - internals"
 description: "Compiler internals for array_find_key(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 17
 ---
 
 ## `array_find_key()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
-- **Lowering**: [`src/array_edge_prelude.rs`:49](https://github.com/illegalstudio/elephc/blob/main/src/array_edge_prelude.rs#L49) (`array_find_key`)
+- **Lowering**: [`src/array_edge_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/array_edge_prelude.rs) (`array_find_key`)
 - **Function symbol**: `array_find_key()`
 
 

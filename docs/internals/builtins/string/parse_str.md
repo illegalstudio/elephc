@@ -1,8 +1,6 @@
 ---
 title: "parse_str() - internals"
 description: "Compiler internals for parse_str(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 1026
 ---
 
 ## `parse_str()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_surfaces.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_surfaces.rs)
-- **Lowering**: [`src/parse_str_prelude.rs`:453](https://github.com/illegalstudio/elephc/blob/main/src/parse_str_prelude.rs#L453) (`parse_str`)
+- **Lowering**: [`src/parse_str_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/parse_str_prelude.rs) (`parse_str`)
 - **Function symbol**: `parse_str()`
 
 

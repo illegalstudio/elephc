@@ -54,6 +54,9 @@ fn compile_cli(dir: &Path, source: &str, stem: &str) -> PathBuf {
     let mut cmd = Command::new(elephc_bin());
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
     cmd.current_dir(dir);
+    // The suite tells diagnostics from program output by stream; php's default `display_errors=1`
+    // (stdout) is pinned by `tests/display_errors_tests.rs`.
+    cmd.args(["--ini", "display_errors=stderr"]);
     cmd.arg(&php);
     let output = cmd.output().expect("failed to spawn elephc");
     assert!(

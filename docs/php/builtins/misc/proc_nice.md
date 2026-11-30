@@ -1,8 +1,6 @@
 ---
 title: "proc_nice()"
 description: "Changes the priority of the current process."
-sidebar:
-  order: 786
 ---
 
 ## proc_nice()
@@ -20,8 +18,9 @@ Changes the priority of the current process.
 
 ## Availability
 
-- **Compiled (AOT)**: supported through the compiler-injected proc prelude.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/filesystem/proc_nice.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/filesystem/proc_nice.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

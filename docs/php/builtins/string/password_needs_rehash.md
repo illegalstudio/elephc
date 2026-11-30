@@ -1,8 +1,6 @@
 ---
 title: "password_needs_rehash()"
 description: "Reports whether a hash does not match the given algorithm and options."
-sidebar:
-  order: 1031
 ---
 
 ## password_needs_rehash()
@@ -22,8 +20,9 @@ Reports whether a hash does not match the given algorithm and options.
 
 ## Availability
 
-- **Compiled (AOT)**: supported through the compiler-injected password prelude.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/password_needs_rehash.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/password_needs_rehash.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

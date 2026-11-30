@@ -1,8 +1,6 @@
 ---
 title: "hash_pbkdf2()"
 description: "Generates a PBKDF2 key derivation of a supplied password."
-sidebar:
-  order: 927
 ---
 
 ## hash_pbkdf2()
@@ -26,8 +24,9 @@ Generates a PBKDF2 key derivation of a supplied password.
 
 ## Availability
 
-- **Compiled (AOT)**: supported through the compiler-injected hash_pbkdf2 prelude.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/hash_pbkdf2.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/hash_pbkdf2.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

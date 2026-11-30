@@ -1,8 +1,6 @@
 ---
 title: "preg_grep()"
 description: "Returns entries whose values match a regular expression while preserving keys."
-sidebar:
-  order: 779
 ---
 
 ## preg_grep()
@@ -22,8 +20,9 @@ Returns entries whose values match a regular expression while preserving keys.
 
 ## Availability
 
-- **Compiled (AOT)**: supported by the Elephc code generator.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/regex/preg_grep.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/regex/preg_grep.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

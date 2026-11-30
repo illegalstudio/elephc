@@ -56,7 +56,8 @@ pub(crate) use compilation_context::{
     opcache_manifest_len, throwable_message_boxed,
 };
 pub use compilation_context::{
-    autoload_rule_count, ini_bool, ini_overrides, set_autoload_rule_count, set_compile_profile,
+    autoload_rule_count, display_errors_mode, ini_bool, ini_overrides, set_autoload_rule_count,
+    set_compile_profile, startup_display_errors,
     set_ini_overrides, set_linked_extensions, set_opcache_api_restricted,
     set_opcache_manifest_len, set_throwable_message_boxed,
 };

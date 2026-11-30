@@ -1,8 +1,6 @@
 ---
 title: "proc_close()"
 description: "Closes a process opened by proc_open() and returns its exit code."
-sidebar:
-  order: 784
 ---
 
 ## proc_close()
@@ -20,8 +18,9 @@ Closes a process opened by proc_open() and returns its exit code.
 
 ## Availability
 
-- **Compiled (AOT)**: supported through the compiler-injected proc prelude.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/filesystem/proc_close.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/filesystem/proc_close.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

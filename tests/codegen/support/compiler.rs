@@ -771,6 +771,11 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     ir_module.declared_function_source_files = declaration_source_files.functions;
     ir_module.declared_class_source_files.extend(included_sources.class_likes);
     ir_module.declared_function_source_files.extend(included_sources.functions);
+    // The harness keeps the runtime's diagnostics on stderr, so assertions can tell them from
+    // program output; the shipped default is php CLI's stdout. A fixture that wants another
+    // mode names it through `--ini display_errors=...` (`set_ini_overrides`).
+    ir_module.display_errors_startup =
+        Some(elephc::codegen_support::startup_display_errors().unwrap_or(2));
     // Mirror `pipeline`: the autoload pass already performed these inclusions, and the runtime
     // has to be told so -- otherwise an `include_once` of an autoloaded file redeclares it here
     // while the CLI answers "already included", and the two disagree on the same program.
@@ -1149,10 +1154,25 @@ pub(crate) fn compile_and_run_capture(source: &str) -> ProgramOutput {
     compile_and_run_capture_with_optional_regex(source, false)
 }
 
+/// Compiles and runs a fixture with `display_errors` set like `--ini display_errors=<mode>`:
+/// `"1"` (php CLI's default, stdout), `"stderr"` or `"0"`.
+pub(crate) fn compile_and_run_capture_with_display_errors(source: &str, mode: &str) -> ProgramOutput {
+    struct ResetOverrides;
+    impl Drop for ResetOverrides {
+        fn drop(&mut self) {
+            elephc::codegen::set_ini_overrides(Vec::new());
+        }
+    }
+    elephc::codegen::set_ini_overrides(vec![("display_errors".to_string(), mode.to_string())]);
+    let _reset = ResetOverrides;
+    compile_and_run_capture(source)
+}
+
 /// Compiles and runs a fixture with stderr merged onto stdout, preserving write order.
 ///
 /// PHPT `--EXPECT--` records PHP's displayed diagnostics interleaved with program
-/// output; elephc writes them to stderr, so the corpus runner uses this variant.
+/// output; elephc displays them on stdout too, and the corpus runner uses this variant so the
+/// runtime's own stderr output (fatal reports, heap-debug counters) keeps its position.
 pub(crate) fn compile_and_run_capture_merged(source: &str) -> ProgramOutput {
     compile_and_run_capture_merged_with_heap(source, 8_388_608)
 }

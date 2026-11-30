@@ -1,8 +1,6 @@
 ---
 title: "proc_close() - internals"
 description: "Compiler internals for proc_close(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 784
 ---
 
 ## `proc_close()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_surfaces.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_surfaces.rs)
-- **Lowering**: [`src/proc_prelude.rs`:524](https://github.com/illegalstudio/elephc/blob/main/src/proc_prelude.rs#L524) (`proc_close`)
+- **Lowering**: [`src/proc_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/proc_prelude.rs) (`proc_close`)
 - **Function symbol**: `proc_close()`
 
 

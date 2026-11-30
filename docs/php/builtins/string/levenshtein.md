@@ -1,8 +1,6 @@
 ---
 title: "levenshtein()"
 description: "Computes the Levenshtein edit distance between two strings."
-sidebar:
-  order: 951
 ---
 
 ## levenshtein()
@@ -24,8 +22,9 @@ Computes the Levenshtein edit distance between two strings.
 
 ## Availability
 
-- **Compiled (AOT)**: supported through the compiler-injected backend_gap prelude.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/levenshtein.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/levenshtein.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

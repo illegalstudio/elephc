@@ -1,8 +1,6 @@
 ---
 title: "password_algos() - internals"
 description: "Compiler internals for password_algos(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 1028
 ---
 
 ## `password_algos()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
-- **Lowering**: [`src/password_prelude.rs`:224](https://github.com/illegalstudio/elephc/blob/main/src/password_prelude.rs#L224) (`password_algos`)
+- **Lowering**: [`src/password_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/password_prelude.rs) (`password_algos`)
 - **Function symbol**: `password_algos()`
 
 

@@ -1,8 +1,6 @@
 ---
 title: "password_verify()"
 description: "Verifies that a password matches a bcrypt hash."
-sidebar:
-  order: 1032
 ---
 
 ## password_verify()
@@ -21,8 +19,9 @@ Verifies that a password matches a bcrypt hash.
 
 ## Availability
 
-- **Compiled (AOT)**: supported through the compiler-injected password prelude.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/password_verify.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/password_verify.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

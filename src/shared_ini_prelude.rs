@@ -19,11 +19,66 @@ pub(crate) fn directive(operation: u32) -> Stmt {
     let value = if operation == INI_SET { e_cast(CastType::String, e_var("value")) } else { e_str("") };
     let call = e_call("__elephc_shared_ini", vec![e_int(i64::from(operation)), e_var("option"), value, e_bool(false)]);
     let body = match operation {
-        INI_GET | INI_SET => vec![s_return(call)],
-        INI_RESTORE => vec![s_expr(call), s_return_void()],
+        INI_GET => vec![s_return(call)],
+        INI_SET => {
+            // `display_errors` also lives in the runtime cell the diagnostic writer reads
+            // (`__rt_diag_write`), so the new mode is pushed there, in php's numbering, through
+            // `__elephc_display_errors_set`.
+            let mut body = vec![s_assign("__elephc_ini_previous", call)];
+            body.push(s_if(
+                e_binop(e_var("option"), BinOp::StrictEq, e_str("display_errors")),
+                display_errors_push(),
+                vec![],
+                None,
+            ));
+            body.push(s_return(e_var("__elephc_ini_previous")));
+            body
+        }
+        INI_RESTORE => {
+            let mut body = vec![s_expr(call)];
+            body.push(s_if(
+                e_binop(e_var("option"), BinOp::StrictEq, e_str("display_errors")),
+                vec![s_expr(e_call(
+                    "__elephc_display_errors_set",
+                    vec![e_int(i64::from(crate::codegen_support::startup_display_errors().unwrap_or(1)))],
+                ))],
+                vec![],
+                None,
+            ));
+            body.push(s_return_void());
+            body
+        }
         _ => unreachable!("single-directive INI operation"),
     };
     s_if(condition, body, vec![], None)
+}
+
+/// The statements that push an `ini_set('display_errors', $value)` into the runtime cell, with
+/// php's `php_get_display_errors_mode` spelling: `on`/`yes`/`true`/`stdout` are 1, `stderr` is 2,
+/// otherwise the leading integer, where any non-zero value other than 2 is stdout.
+fn display_errors_push() -> Vec<Stmt> {
+    let text = e_call("strtolower", vec![e_cast(CastType::String, e_var("value"))]);
+    let named_stdout = ["on", "yes", "true", "stdout"].iter().map(|name| {
+        e_binop(e_var("__elephc_de_text"), BinOp::StrictEq, e_str(name))
+    }).reduce(|left, right| e_binop(left, BinOp::Or, right)).expect("stdout spellings");
+    let numeric_mode = e_ternary(
+        e_binop(e_var("__elephc_de_number"), BinOp::StrictEq, e_int(0)),
+        e_int(0),
+        e_ternary(e_binop(e_var("__elephc_de_number"), BinOp::StrictEq, e_int(2)), e_int(2), e_int(1)),
+    );
+    vec![
+        s_assign("__elephc_de_text", text),
+        s_assign("__elephc_de_number", e_cast(CastType::Int, e_var("__elephc_de_text"))),
+        s_assign(
+            "__elephc_de_mode",
+            e_ternary(
+                e_binop(e_var("__elephc_de_text"), BinOp::StrictEq, e_str("stderr")),
+                e_int(2),
+                e_ternary(named_stdout, e_int(1), numeric_mode),
+            ),
+        ),
+        s_expr(e_call("__elephc_display_errors_set", vec![e_var("__elephc_de_mode")])),
+    ]
 }
 
 /// Handles mbstring's explicit extension filter before legacy unknown-module diagnostics.

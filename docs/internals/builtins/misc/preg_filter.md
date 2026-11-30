@@ -1,8 +1,6 @@
 ---
 title: "preg_filter() - internals"
 description: "Compiler internals for preg_filter(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 778
 ---
 
 ## `preg_filter()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_surfaces.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_surfaces.rs)
-- **Lowering**: [`src/preg_array_prelude.rs`:482](https://github.com/illegalstudio/elephc/blob/main/src/preg_array_prelude.rs#L482) (`preg_filter`)
+- **Lowering**: [`src/preg_array_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/preg_array_prelude.rs) (`preg_filter`)
 - **Function symbol**: `preg_filter()`
 
 

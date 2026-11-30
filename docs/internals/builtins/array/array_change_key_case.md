@@ -1,8 +1,6 @@
 ---
 title: "array_change_key_case() - internals"
 description: "Compiler internals for array_change_key_case(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 3
 ---
 
 ## `array_change_key_case()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
-- **Lowering**: [`src/array_edge_prelude.rs`:77](https://github.com/illegalstudio/elephc/blob/main/src/array_edge_prelude.rs#L77) (`array_change_key_case`)
+- **Lowering**: [`src/array_edge_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/array_edge_prelude.rs) (`array_change_key_case`)
 - **Function symbol**: `array_change_key_case()`
 
 

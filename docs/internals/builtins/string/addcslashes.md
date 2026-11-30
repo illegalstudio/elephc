@@ -1,8 +1,6 @@
 ---
 title: "addcslashes() - internals"
 description: "Compiler internals for addcslashes(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 897
 ---
 
 ## `addcslashes()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_surfaces.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_surfaces.rs)
-- **Lowering**: [`src/addcslashes_prelude.rs`:131](https://github.com/illegalstudio/elephc/blob/main/src/addcslashes_prelude.rs#L131) (`addcslashes`)
+- **Lowering**: [`src/addcslashes_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/addcslashes_prelude.rs) (`addcslashes`)
 - **Function symbol**: `addcslashes()`
 
 

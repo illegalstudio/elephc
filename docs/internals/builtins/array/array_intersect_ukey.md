@@ -1,8 +1,6 @@
 ---
 title: "array_intersect_ukey() - internals"
 description: "Compiler internals for array_intersect_ukey(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 24
 ---
 
 ## `array_intersect_ukey()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
-- **Lowering**: [`src/array_ucompare_prelude.rs`:50](https://github.com/illegalstudio/elephc/blob/main/src/array_ucompare_prelude.rs#L50) (`array_intersect_ukey`)
+- **Lowering**: [`src/array_ucompare_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/array_ucompare_prelude.rs) (`array_intersect_ukey`)
 - **Function symbol**: `array_intersect_ukey()`
 
 

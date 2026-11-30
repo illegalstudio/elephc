@@ -37,16 +37,21 @@ description: "Compiler internals for array_uintersect(): lowering path, type che
 ## Signature summary
 
 ```php
-function array_uintersect(array $array1, array $array2, callable $callback): array
+function array_uintersect(array $array1, array $array2, callable $callback, ...$rest): array
 ```
 
 ## What the type checker enforces
 
 - **Arity**: takes exactly 3 arguments.
+- **Variadic**: collects excess arguments into `$rest`.
 
 ## Eval interpreter (magician)
 
-_Not callable from eval'd code - the magician interpreter has no entry for this builtin._
+- **Declaration**: [`crates/elephc-magician/src/interpreter/builtins/array/array_ucompare.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/array/array_ucompare.rs) (`eval_builtin!`)
+- **Execution**: Magician interpreter adapter.
+- **Adapter reason**: `interpreter-specific-value-semantics`.
+- **Dispatch hooks**: `direct`, `values`
+- **Variadic**: collects excess arguments into `$rest`.
 
 ## Cross-references
 

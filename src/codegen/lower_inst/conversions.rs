@@ -314,7 +314,15 @@ fn emit_object_to_int_warning(ctx: &mut FunctionContext<'_>, class_name: &str) {
         class_name.trim_start_matches('\\')
     );
     let (label, len) = ctx.data.add_string(message.as_bytes());
-    crate::codegen::emit_write_literal_stderr(ctx.emitter, &label, len);
+    // Through the shared diagnostic channel, like every other runtime warning: handlers, `@`,
+    // `error_reporting`, php's ` in <file> on line <n>` tail and the stdout display all apply.
+    let (pointer_reg, length_reg) = match ctx.emitter.target.arch {
+        crate::codegen_support::platform::Arch::AArch64 => ("x1", "x2"),
+        crate::codegen_support::platform::Arch::X86_64 => ("rdi", "rsi"),
+    };
+    crate::codegen::abi::emit_symbol_address(ctx.emitter, pointer_reg, &label);
+    crate::codegen::abi::emit_load_int_immediate(ctx.emitter, length_reg, len as i64);
+    crate::codegen::abi::emit_call_label(ctx.emitter, "__rt_diag_warning");
 }
 
 /// Lowers an explicit cast to PHP float for concrete scalar operands.

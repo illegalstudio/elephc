@@ -2084,6 +2084,17 @@ fn emit_main_function(
     if requires_elephc_tls {
         crate::codegen::tls::publish_tls_function_pointers(ctx.emitter);
     }
+    if module.display_errors_startup.is_some() || web {
+        // The runtime cell encodes php's mode as 0/1 stdout (the default), 2 stderr, 3 off.
+        let encoded = match module.display_errors_startup {
+            Some(0) => 3,
+            Some(mode) => i64::from(mode),
+            None => 0,
+        };
+        let result = abi::int_result_reg(ctx.emitter);
+        abi::emit_load_int_immediate(ctx.emitter, result, encoded);
+        abi::emit_store_reg_to_symbol(ctx.emitter, result, "_rt_display_errors", 0);
+    }
     if module.required_runtime_features.mbstring || module.required_runtime_features.eval_bridge {
         if module.mbstring_startup.is_some() {
             abi::emit_call_label(ctx.emitter, "__rt_mbstring_startup");

@@ -1,8 +1,6 @@
 ---
 title: "hash_pbkdf2() - internals"
 description: "Compiler internals for hash_pbkdf2(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 927
 ---
 
 ## `hash_pbkdf2()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_surfaces.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_surfaces.rs)
-- **Lowering**: [`src/hash_pbkdf2_prelude.rs`:178](https://github.com/illegalstudio/elephc/blob/main/src/hash_pbkdf2_prelude.rs#L178) (`hash_pbkdf2`)
+- **Lowering**: [`src/hash_pbkdf2_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/hash_pbkdf2_prelude.rs) (`hash_pbkdf2`)
 - **Function symbol**: `hash_pbkdf2()`
 
 

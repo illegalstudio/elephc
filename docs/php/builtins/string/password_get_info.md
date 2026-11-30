@@ -1,8 +1,6 @@
 ---
 title: "password_get_info()"
 description: "Returns the algorithm and options a password hash was made with."
-sidebar:
-  order: 1029
 ---
 
 ## password_get_info()
@@ -20,8 +18,9 @@ Returns the algorithm and options a password hash was made with.
 
 ## Availability
 
-- **Compiled (AOT)**: supported through the compiler-injected password prelude.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/password_get_info.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/password_get_info.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

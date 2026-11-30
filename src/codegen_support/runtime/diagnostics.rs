@@ -1,5 +1,5 @@
 //! Purpose:
-//! Emits runtime diagnostic suppression and the raw stderr writer.
+//! Emits runtime diagnostic suppression and the stdout display writer.
 //! Ordinary warnings are dispatched by the shared warning-line/handler adapter.
 //!
 //! Called from:
@@ -60,6 +60,7 @@ pub(crate) fn emit_diagnostics(emitter: &mut Emitter, features: RuntimeFeatures)
     super::error_handlers::emit_error_handler_invoke(emitter);
     super::last_error::emit_last_error(emitter);
     super::warning_dispatch::emit_warning_dispatch(emitter);
+    emit_set_display_errors(emitter);
     if emitter.target.arch == Arch::X86_64 {
         emit_diagnostics_linux_x86_64(emitter, features);
         return;
@@ -101,14 +102,165 @@ pub(crate) fn emit_diagnostics(emitter: &mut Emitter, features: RuntimeFeatures)
     } else {
         emitter.instruction("cbnz x10, __rt_diag_warning_done");                // suppress the warning while inside an active @ scope
     }
-    emitter.instruction("mov x0, #2");                                          // fd = stderr for runtime warning diagnostics
-    emitter.syscall(4);
+    emit_stdout_diagnostic_write_aarch64(emitter);
     emitter.label("__rt_diag_warning_done");
     emitter.instruction("ret");                                                 // return after either writing or suppressing the warning
 
     if features.diag_user_handler {
         emit_diag_buffered_path_aarch64(emitter);
     }
+}
+
+/// Emits `__rt_set_display_errors(mode)`: installs php's `display_errors` mode (0 off, 1 stdout,
+/// 2 stderr) in the cell `__rt_diag_write` reads and answers the previous mode in the same
+/// numbering. The cell encodes off as 3 so that its zero initial value means the default, stdout.
+fn emit_set_display_errors(emitter: &mut Emitter) {
+    emitter.label_global("__rt_set_display_errors");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("cbnz x0, __rt_set_display_errors_mode");       // 1 and 2 keep their numbers
+            emitter.instruction("mov x0, #3");                                  // off is encoded as 3
+            emitter.label("__rt_set_display_errors_mode");
+            abi::emit_load_symbol_to_reg(emitter, "x9", "_rt_display_errors", 0); // the previous encoded mode
+            abi::emit_store_reg_to_symbol(emitter, "x0", "_rt_display_errors", 0); // install the new one
+            emitter.instruction("mov x0, #1");                                  // a default or stdout cell answers php's mode 1
+            emitter.instruction("cmp x9, #3");                                  // 3 was off
+            emitter.instruction("b.ne __rt_set_display_errors_not_off");        // anything else keeps its answer
+            emitter.instruction("mov x0, #0");                                  // off is php's mode 0
+            emitter.label("__rt_set_display_errors_not_off");
+            emitter.instruction("cmp x9, #2");                                  // 2 was stderr
+            emitter.instruction("b.ne __rt_set_display_errors_ret");            // anything else keeps its answer
+            emitter.instruction("mov x0, #2");                                  // stderr is php's mode 2
+            emitter.label("__rt_set_display_errors_ret");
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov rax, rdi");                                // the requested php mode
+            emitter.instruction("test rax, rax");                               // is it off?
+            emitter.instruction("jnz __rt_set_display_errors_mode");            // 1 and 2 keep their numbers
+            emitter.instruction("mov eax, 3");                                  // off is encoded as 3
+            emitter.label("__rt_set_display_errors_mode");
+            abi::emit_load_symbol_to_reg(emitter, "r10", "_rt_display_errors", 0); // the previous encoded mode
+            abi::emit_store_reg_to_symbol(emitter, "rax", "_rt_display_errors", 0); // install the new one
+            emitter.instruction("mov eax, 1");                                  // a default or stdout cell answers php's mode 1
+            emitter.instruction("cmp r10, 3");                                  // 3 was off
+            emitter.instruction("jne __rt_set_display_errors_not_off");         // anything else keeps its answer
+            emitter.instruction("xor eax, eax");                                // off is php's mode 0
+            emitter.label("__rt_set_display_errors_not_off");
+            emitter.instruction("cmp r10, 2");                                  // 2 was stderr
+            emitter.instruction("jne __rt_set_display_errors_ret");             // anything else keeps its answer
+            emitter.instruction("mov eax, 2");                                  // stderr is php's mode 2
+            emitter.label("__rt_set_display_errors_ret");
+        }
+    }
+    emitter.instruction("ret");                                                 // the previous php mode
+}
+
+/// Displays the diagnostic at `x0`/`x1` (pointer, length) where `display_errors` says: stdout
+/// through the echo layer for 0/1 (php CLI's default), the raw stderr descriptor for 2, nowhere
+/// for 3 (off). The cell is `_rt_display_errors`.
+fn emit_display_dispatch_aarch64(emitter: &mut Emitter, tag: &str) {
+    abi::emit_load_symbol_to_reg(emitter, "x9", "_rt_display_errors", 0);       // php's display_errors mode, encoded
+    emitter.instruction("cmp x9, #3");                                          // 3 = display_errors off
+    emitter.instruction(&format!("b.eq __rt_diag_display_done_{tag}"));         // display nothing
+    emitter.instruction("cmp x9, #2");                                          // 2 = display_errors=stderr
+    emitter.instruction(&format!("b.eq __rt_diag_display_stderr_{tag}"));       // raw write to stderr
+    emitter.instruction("bl __rt_stdout_write");                                // ob_*, print_r capture and --web capture apply, as for echo
+    emitter.instruction(&format!("b __rt_diag_display_done_{tag}"));            // displayed
+    emitter.label(&format!("__rt_diag_display_stderr_{tag}"));
+    // php's stderr display has no leading blank line: that newline belongs to the stdout form.
+    if tag == "wrap" {
+        // A fragment writer: the framing newline arrives as its own write of the shared literal.
+        abi::emit_symbol_address(emitter, "x9", "_rt_diag_leading_newline");
+        emitter.instruction("cmp x0, x9");                                      // is this the framing newline fragment?
+        emitter.instruction(&format!("b.eq __rt_diag_display_done_{tag}"));     // it is not part of the stderr form
+    } else {
+        // The whole accumulated diagnostic: it starts with the framing newline.
+        emitter.instruction("ldrb w9, [x0]");                                   // first byte of the diagnostic
+        emitter.instruction("cmp w9, #10");                                     // the stdout framing newline?
+        emitter.instruction(&format!("b.ne __rt_diag_display_write_{tag}"));    // an ordinary byte: write as is
+        emitter.instruction("add x0, x0, #1");                                  // drop the newline
+        emitter.instruction("subs x1, x1, #1");                                 // one byte fewer
+        emitter.instruction(&format!("b.eq __rt_diag_display_done_{tag}"));     // nothing left to write
+        emitter.label(&format!("__rt_diag_display_write_{tag}"));
+    }
+    emitter.instruction("mov x2, x1");                                          // write length
+    emitter.instruction("mov x1, x0");                                          // write buffer
+    emitter.instruction("mov x0, #2");                                          // fd = stderr
+    emitter.syscall(4);
+    emitter.label(&format!("__rt_diag_display_done_{tag}"));
+}
+
+/// x86_64 twin of [`emit_display_dispatch_aarch64`]: pointer in `rdi`, length in `rsi`.
+fn emit_display_dispatch_x86_64(emitter: &mut Emitter, tag: &str) {
+    abi::emit_load_symbol_to_reg(emitter, "r10", "_rt_display_errors", 0);      // php's display_errors mode, encoded
+    emitter.instruction("cmp r10, 3");                                          // 3 = display_errors off
+    emitter.instruction(&format!("je __rt_diag_display_done_{tag}"));           // display nothing
+    emitter.instruction("cmp r10, 2");                                          // 2 = display_errors=stderr
+    emitter.instruction(&format!("je __rt_diag_display_stderr_{tag}"));         // raw write to stderr
+    emitter.instruction("call __rt_stdout_write");                              // ob_*, print_r capture and --web capture apply, as for echo
+    emitter.instruction(&format!("jmp __rt_diag_display_done_{tag}"));          // displayed
+    emitter.label(&format!("__rt_diag_display_stderr_{tag}"));
+    // php's stderr display has no leading blank line: that newline belongs to the stdout form.
+    if tag == "wrap" {
+        // A fragment writer: the framing newline arrives as its own write of the shared literal.
+        abi::emit_symbol_address(emitter, "r10", "_rt_diag_leading_newline");
+        emitter.instruction("cmp rdi, r10");                                    // is this the framing newline fragment?
+        emitter.instruction(&format!("je __rt_diag_display_done_{tag}"));       // it is not part of the stderr form
+    } else {
+        // The whole accumulated diagnostic: it starts with the framing newline.
+        emitter.instruction("cmp BYTE PTR [rdi], 10");                          // the stdout framing newline?
+        emitter.instruction(&format!("jne __rt_diag_display_write_{tag}"));     // an ordinary byte: write as is
+        emitter.instruction("inc rdi");                                         // drop the newline
+        emitter.instruction("dec rsi");                                         // one byte fewer
+        emitter.instruction(&format!("jz __rt_diag_display_done_{tag}"));       // nothing left to write
+        emitter.label(&format!("__rt_diag_display_write_{tag}"));
+    }
+    emitter.instruction("mov rdx, rsi");                                        // write length
+    emitter.instruction("mov rsi, rdi");                                        // write buffer
+    emitter.instruction("mov edi, 2");                                          // fd = stderr
+    emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 = write
+    emitter.instruction("syscall");                                             // emit the diagnostic to stderr
+    emitter.label(&format!("__rt_diag_display_done_{tag}"));
+}
+
+/// Writes the diagnostic at `x1`/`x2` (pointer, length) to stdout, the way php's default
+/// `display_errors=1` does, through `__rt_stdout_write` so output buffering, `print_r` capture
+/// and the `--web` response body see it like any echo.
+///
+/// The raise sites of the hand-written runtime helpers rely on every caller-saved register
+/// surviving `__rt_diag_write`, so the whole set is parked around the call.
+fn emit_stdout_diagnostic_write_aarch64(emitter: &mut Emitter) {
+    emitter.instruction("stp x29, x30, [sp, #-160]!");                          // frame: linkage plus x0-x17
+    emitter.instruction("mov x29, sp");                                         // establish the diagnostic write frame
+    for pair in 0..9 {
+        let (a, b) = (pair * 2, pair * 2 + 1);
+        emitter.instruction(&format!("stp x{}, x{}, [sp, #{}]", a, b, 16 + pair * 16)); // keep the raise site's registers
+    }
+    emitter.instruction("mov x0, x1");                                          // pointer = the diagnostic bytes
+    emitter.instruction("mov x1, x2");                                          // length = the diagnostic length
+    emit_display_dispatch_aarch64(emitter, "wrap");
+    for pair in 0..9 {
+        let (a, b) = (pair * 2, pair * 2 + 1);
+        emitter.instruction(&format!("ldp x{}, x{}, [sp, #{}]", a, b, 16 + pair * 16)); // restore the raise site's registers
+    }
+    emitter.instruction("ldp x29, x30, [sp], #160");                            // release the diagnostic write frame
+}
+
+/// x86_64 twin of [`emit_stdout_diagnostic_write_aarch64`]: pointer in `rdi`, length in `rsi`.
+fn emit_stdout_diagnostic_write_x86_64(emitter: &mut Emitter) {
+    const SAVED: [&str; 9] = ["rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"];
+    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
+    emitter.instruction("mov rbp, rsp");                                        // establish the diagnostic write frame
+    emitter.instruction("sub rsp, 80");                                         // room for nine caller-saved registers, keeping rsp 16-aligned
+    for (index, reg) in SAVED.iter().enumerate() {
+        emitter.instruction(&format!("mov QWORD PTR [rbp - {}], {}", 8 * (index + 1), reg)); // keep the raise site's registers
+    }
+    emit_display_dispatch_x86_64(emitter, "wrap");
+    for (index, reg) in SAVED.iter().enumerate() {
+        emitter.instruction(&format!("mov {}, QWORD PTR [rbp - {}]", reg, 8 * (index + 1))); // restore the raise site's registers
+    }
+    emitter.instruction("mov rsp, rbp");                                        // release the diagnostic write frame
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
 }
 
 /// Emits the AArch64 accumulate-and-dispatch path of `__rt_diag_warning`.
@@ -204,11 +356,10 @@ fn emit_diag_buffered_path_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x11, [sp, #{}]", DIAG_SLOT_RESULT));
     emitter.instruction("cbnz x11, __rt_diag_warning_buffer_ret");              // handled (or already rendered by PHP): write nothing
 
-    // -- nobody took it: the original stderr write, byte for byte --
-    emitter.instruction("mov x0, #2");                                          // fd = stderr for runtime warning diagnostics
-    abi::emit_symbol_address(emitter, "x1", "_rt_diag_buf");
-    emitter.instruction(&format!("ldr x2, [sp, #{}]", DIAG_SLOT_LENGTH));
-    emitter.syscall(4);
+    // -- nobody took it: php's default display, on stdout through the output-buffer layer --
+    abi::emit_symbol_address(emitter, "x0", "_rt_diag_buf");                    // buffer = the accumulated diagnostic
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", DIAG_SLOT_LENGTH));       // length = what was accumulated
+    emit_display_dispatch_aarch64(emitter, "buffered");
 
     emitter.label("__rt_diag_warning_buffer_ret");
     emitter.instruction("ldp x1, x2, [sp, #0]");                                // restore the fragment pointer and length
@@ -276,11 +427,7 @@ fn emit_diagnostics_linux_x86_64(emitter: &mut Emitter, features: RuntimeFeature
     } else {
         emitter.instruction("jnz __rt_diag_warning_done_linux_x86_64");         // suppress the warning while inside an active @ scope
     }
-    emitter.instruction("mov rdx, rsi");                                        // move warning length into the Linux write length register
-    emitter.instruction("mov rsi, rdi");                                        // move warning pointer into the Linux write buffer register
-    emitter.instruction("mov edi, 2");                                          // fd = stderr for runtime warning diagnostics
-    emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 = write
-    emitter.instruction("syscall");                                             // emit the runtime warning diagnostic to stderr
+    emit_stdout_diagnostic_write_x86_64(emitter);
     emitter.label("__rt_diag_warning_done_linux_x86_64");
     emitter.instruction("ret");                                                 // return after either writing or suppressing the warning
 
@@ -376,12 +523,10 @@ fn emit_diag_buffered_path_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // did PHP take responsibility for the display?
     emitter.instruction("jnz __rt_diag_warning_buffer_ret_linux_x86_64");       // handled (or already rendered by PHP): write nothing
 
-    // -- nobody took it: the original stderr write, byte for byte --
-    abi::emit_symbol_address(emitter, "rsi", "_rt_diag_buf");                   // buffer = the accumulated diagnostic
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 80]");                       // length = what was accumulated
-    emitter.instruction("mov edi, 2");                                          // fd = stderr for runtime warning diagnostics
-    emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 = write
-    emitter.instruction("syscall");                                             // emit the runtime warning diagnostic to stderr
+    // -- nobody took it: php's default display, on stdout through the output-buffer layer --
+    abi::emit_symbol_address(emitter, "rdi", "_rt_diag_buf");                   // buffer = the accumulated diagnostic
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 80]");                       // length = what was accumulated
+    emit_display_dispatch_x86_64(emitter, "buffered");
 
     emitter.label("__rt_diag_warning_buffer_ret_linux_x86_64");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // restore the fragment pointer

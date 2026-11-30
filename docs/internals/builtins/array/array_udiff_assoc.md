@@ -1,8 +1,6 @@
 ---
 title: "array_udiff_assoc() - internals"
 description: "Compiler internals for array_udiff_assoc(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 50
 ---
 
 ## `array_udiff_assoc()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
-- **Lowering**: [`src/array_ucompare_prelude.rs`:51](https://github.com/illegalstudio/elephc/blob/main/src/array_ucompare_prelude.rs#L51) (`array_udiff_assoc`)
+- **Lowering**: [`src/array_ucompare_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/array_ucompare_prelude.rs) (`array_udiff_assoc`)
 - **Function symbol**: `array_udiff_assoc()`
 
 

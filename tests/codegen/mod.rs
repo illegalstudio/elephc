@@ -202,6 +202,7 @@ mod generators;
 mod dead_strip;
 mod locals_retype;
 mod local_definedness;
+mod runtime_diagnostics_on_stdout;
 mod diverging_operands;
 mod array_merge_single_operand;
 mod binding_rebind;

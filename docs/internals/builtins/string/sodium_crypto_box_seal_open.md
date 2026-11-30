@@ -1,8 +1,6 @@
 ---
 title: "sodium_crypto_box_seal_open() - internals"
 description: "Compiler internals for sodium_crypto_box_seal_open(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 1044
 ---
 
 ## `sodium_crypto_box_seal_open()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_surfaces.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_surfaces.rs)
-- **Lowering**: [`src/sodium_prelude.rs`:138](https://github.com/illegalstudio/elephc/blob/main/src/sodium_prelude.rs#L138) (`sodium_crypto_box_seal_open`)
+- **Lowering**: [`src/sodium_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/sodium_prelude.rs) (`sodium_crypto_box_seal_open`)
 - **Function symbol**: `sodium_crypto_box_seal_open()`
 
 

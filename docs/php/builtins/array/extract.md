@@ -1,8 +1,6 @@
 ---
 title: "extract()"
 description: "Imports array entries as variables in the current scope."
-sidebar:
-  order: 67
 ---
 
 ## extract()
@@ -22,8 +20,9 @@ Imports array entries as variables in the current scope.
 
 ## Availability
 
-- **Compiled (AOT)**: supported by the Elephc code generator.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/array/extract.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/array/extract.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

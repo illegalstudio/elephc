@@ -125,6 +125,42 @@ pub fn set_ini_overrides(overrides: Vec<(String, String)>) {
     INI_OVERRIDES.with(|entries| *entries.borrow_mut() = overrides);
 }
 
+/// Parses a `display_errors` value like php-src's `php_get_display_errors_mode`: 0 off, 1 stdout,
+/// 2 stderr. `on`/`yes`/`true`/`stdout` are 1, `stderr` is 2, anything else is its leading
+/// integer, and any non-zero integer other than 2 is stdout.
+pub fn display_errors_mode(value: &str) -> u8 {
+    let lower = value.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "on" | "yes" | "true" | "stdout" => return 1,
+        "stderr" => return 2,
+        _ => {}
+    }
+    let text = value.trim_start();
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(rest) => (-1i64, rest),
+        None => (1i64, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let number = digits
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .fold(0i64, |acc, byte| acc.saturating_mul(10).saturating_add(i64::from(byte - b'0')));
+    match sign * number {
+        0 => 0,
+        2 => 2,
+        _ => 1,
+    }
+}
+
+/// The `display_errors` mode this compilation bakes in through `--ini display_errors=...`, in
+/// php's numbering, or `None` when the program keeps php CLI's default (stdout).
+pub fn startup_display_errors() -> Option<u8> {
+    ini_overrides()
+        .iter()
+        .rev()
+        .find(|(key, _)| key.eq_ignore_ascii_case("display_errors"))
+        .map(|(_, value)| display_errors_mode(value))
+}
+
 /// Interprets a PHP INI boolean value with `zend_ini_parse_bool`'s spellings and fallback.
 ///
 /// Both the compiler pipeline and the codegen test harness read `--ini` overrides through this

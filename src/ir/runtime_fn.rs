@@ -905,6 +905,7 @@ pub enum RuntimeFnId {
     ElephcGmmktimeRaw,
     ElephcMktimeRaw,
     ElephcStrtotimeRaw,
+    ElephcDisplayErrorsSet,
     ElephcLastErrorInt,
     /// INTERNAL: native descriptor behind a stream resource (`proc_open()` prelude).
     ElephcStreamFd,
@@ -1936,6 +1937,10 @@ impl RuntimeFnId {
             ),
             // The last-diagnostic record is process state every diagnostic rewrites; field 2
             // clears it, and the string reader allocates its owned copy.
+            // The display cell is process state every diagnostic reads.
+            RuntimeFnId::ElephcDisplayErrorsSet => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits() | crate::ir::Effects::WRITES_GLOBAL.bits(),
+            ),
             RuntimeFnId::ElephcLastErrorInt | RuntimeFnId::ElephcLastErrorStr => {
                 crate::ir::Effects::from_bits_retain(
                     crate::ir::Effects::READS_GLOBAL.bits()
@@ -4386,6 +4391,7 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcGmmktimeRaw => "__elephc_gmmktime_raw",
             RuntimeFnId::ElephcMktimeRaw => "__elephc_mktime_raw",
             RuntimeFnId::ElephcStrtotimeRaw => "__elephc_strtotime_raw",
+            RuntimeFnId::ElephcDisplayErrorsSet => "__elephc_display_errors_set",
             RuntimeFnId::ElephcLastErrorInt => "__elephc_last_error_int",
             RuntimeFnId::ElephcStreamFd => "__elephc_stream_fd",
             RuntimeFnId::ElephcFdToStream => "__elephc_fd_to_stream",

@@ -1,8 +1,6 @@
 ---
 title: "filter_var() - internals"
 description: "Compiler internals for filter_var(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 696
 ---
 
 ## `filter_var()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`src/builtins/system/filter_var.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/system/filter_var.rs)
-- **Lowering**: [`src/builtins/semantics.rs`:752](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L752) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

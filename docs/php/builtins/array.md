@@ -57,10 +57,10 @@ sidebar:
 | [`array_slice()`](./array/array_slice.md) | `(array $array, int $offset, int $length = null, bool $preserve_keys = false): array` | `array` | ✓ | ✓ |
 | [`array_splice()`](./array/array_splice.md) | `(array $array, int $offset, int $length = null, array $replacement = []): array` | `array` | ✓ | ✓ |
 | [`array_sum()`](./array/array_sum.md) | `(array $array): int|float` | `int|float` | ✓ | ✓ |
-| [`array_udiff()`](./array/array_udiff.md) | `(array $array1, array $array2, callable $callback): array` | `array` | ✓ | ✓ |
+| [`array_udiff()`](./array/array_udiff.md) | `(array $array1, array $array2, callable $callback, ...$rest): array` | `array` | ✓ | ✓ |
 | [`array_udiff_assoc()`](./array/array_udiff_assoc.md) | `(array $array, ...$rest): array` | `array` | ✓ | ✓ |
 | [`array_udiff_uassoc()`](./array/array_udiff_uassoc.md) | `(array $array, ...$rest): array` | `array` | ✓ | ✓ |
-| [`array_uintersect()`](./array/array_uintersect.md) | `(array $array1, array $array2, callable $callback): array` | `array` | ✓ | ✓ |
+| [`array_uintersect()`](./array/array_uintersect.md) | `(array $array1, array $array2, callable $callback, ...$rest): array` | `array` | ✓ | ✓ |
 | [`array_uintersect_assoc()`](./array/array_uintersect_assoc.md) | `(array $array, ...$rest): array` | `array` | ✓ | ✓ |
 | [`array_uintersect_uassoc()`](./array/array_uintersect_uassoc.md) | `(array $array, ...$rest): array` | `array` | ✓ | ✓ |
 | [`array_unique()`](./array/array_unique.md) | `(array $array, int $flags = 2): array` | `array` | ✓ | ✓ |

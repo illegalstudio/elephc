@@ -165,7 +165,7 @@ Two consequences worth knowing when adding one:
 
 **Source:** `src/codegen_support/runtime/diagnostics.rs`
 
-These helpers implement PHP's `@` error-suppression operator and the runtime warning channel. The suppression depth lives in `_rt_diag_suppression`; while it is non-zero, suppressible warnings are silently dropped instead of written to stderr. They are emitted before any PHP-visible helper so the rest of the runtime can report warnings through a single path.
+These helpers implement PHP's `@` error-suppression operator and the runtime warning channel. The suppression depth lives in `_rt_diag_suppression`; while it is non-zero, suppressible warnings are silently dropped instead of displayed on stdout. They are emitted before any PHP-visible helper so the rest of the runtime can report warnings through a single path.
 
 Every instruction that can enter another PHP frame, or warn at its own call site, first
 publishes its source coordinates in `_php_diagnostic_line`, `_php_diagnostic_file`, and
@@ -180,7 +180,7 @@ published one yet.
 |---|---|---|---|
 | `__rt_diag_push_suppression` | Enter one nested `@` suppression scope (increment `_rt_diag_suppression`) | — | — |
 | `__rt_diag_pop_suppression` | Leave one `@` suppression scope, clamped against underflow | — | — |
-| `__rt_diag_warning` | Write a runtime warning string to stderr unless suppression is active. In a build that compiled the `set_error_handler()` dispatch prelude (`RuntimeFeatures.diag_user_handler`) the fragment is instead appended to `_rt_diag_buf` and, at its terminating newline, offered to the PHP function `__elephc_diag_render`; the stderr write is the fallback for a diagnostic no handler took | `x1`/`x2` = message string | — |
+| `__rt_diag_warning` | Display a runtime warning string on stdout, as php's default `display_errors=1` does, unless suppression is active. In a build that compiled the `set_error_handler()` dispatch prelude (`RuntimeFeatures.diag_user_handler`) the fragment is instead appended to `_rt_diag_buf` and, at its terminating newline, offered to the PHP function `__elephc_diag_render`; the stdout display is the fallback for a diagnostic no handler took; both paths write through `__rt_stdout_write`, so `ob_*` buffers, `print_r` capture and the `--web` response body see it like an echo | `x1`/`x2` = message string | — |
 | `__rt_diag_message` | The same, for a caller that delivers a WHOLE diagnostic in one call with no trailing newline (the interpreter's warnings). Sets `_rt_diag_complete` and falls into `__rt_diag_warning` | `x1`/`x2` = message string | — |
 
 Array-key conversion uses `__rt_float_key_to_int` to apply PHP's integer

@@ -1,8 +1,6 @@
 ---
 title: "preg_filter()"
 description: "Performs a regular expression search and replace, keeping only the subjects that matched."
-sidebar:
-  order: 778
 ---
 
 ## preg_filter()
@@ -24,8 +22,9 @@ Performs a regular expression search and replace, keeping only the subjects that
 
 ## Availability
 
-- **Compiled (AOT)**: supported through the compiler-injected preg_array prelude.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/regex/preg_filter.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/regex/preg_filter.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

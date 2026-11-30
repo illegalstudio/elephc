@@ -1,8 +1,6 @@
 ---
 title: "get_cfg_var()"
 description: "Returns a php.ini option's value, or false when it is not set."
-sidebar:
-  order: 706
 ---
 
 ## get_cfg_var()
@@ -20,8 +18,9 @@ Returns a php.ini option's value, or false when it is not set.
 
 ## Availability
 
-- **Compiled (AOT)**: supported by the Elephc code generator.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/network_env/get_cfg_var.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/network_env/get_cfg_var.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

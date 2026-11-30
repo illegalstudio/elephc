@@ -6905,6 +6905,9 @@ fn compile_ir_backend_and_run_with_fixture(
     }
     let compile = command
         .current_dir(&dir)
+        // Diagnostics stay on stderr for these fixtures; php's default stdout display is pinned
+        // by `tests/display_errors_tests.rs`.
+        .args(["--ini", "display_errors=stderr"])
         .args(compile_args)
         .arg(&php_path)
         .output()

@@ -1,8 +1,6 @@
 ---
 title: "register_tick_function()"
 description: "Registers a function to run on each tick."
-sidebar:
-  order: 789
 ---
 
 ## register_tick_function()
@@ -21,8 +19,9 @@ Registers a function to run on each tick.
 
 ## Availability
 
-- **Compiled (AOT)**: not available - compiled programs cannot call this builtin (`aot-implementation-pending`).
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/core/tick_functions.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/core/tick_functions.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Not available yet | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

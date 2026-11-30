@@ -1,8 +1,6 @@
 ---
 title: "register_shutdown_function()"
 description: "Registers a callback to run when the script terminates."
-sidebar:
-  order: 1128
 ---
 
 ## register_shutdown_function()
@@ -21,8 +19,9 @@ Registers a callback to run when the script terminates.
 
 ## Availability
 
-- **Compiled (AOT)**: supported through the compiler-injected error_handling prelude.
-- **`eval()` (magician interpreter)**: not available inside eval'd code.
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Not available yet |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

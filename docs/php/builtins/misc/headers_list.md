@@ -1,8 +1,6 @@
 ---
 title: "headers_list()"
 description: "Returns the pending response headers as `Name: value` lines."
-sidebar:
-  order: 721
 ---
 
 ## headers_list()
@@ -19,8 +17,9 @@ Returns the pending response headers as `Name: value` lines.
 
 ## Availability
 
-- **Compiled (AOT)**: supported by the Elephc code generator.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/time/headers_list.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/time/headers_list.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

@@ -136,6 +136,11 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         eprintln!("probe build fingerprint: {}", crate::probe_key::fingerprint(&key));
         ir_module.probe_key = Some(key);
     }
+    ir_module.display_errors_startup = ini_overrides
+        .iter()
+        .rev()
+        .find(|(key, _)| key.eq_ignore_ascii_case("display_errors"))
+        .map(|(_, value)| crate::codegen_support::display_errors_mode(value));
     let configures_mbstring = ir_module.required_runtime_features.mbstring
         || ir_module.required_runtime_features.mbregex
         || ir_module.required_runtime_features.eval_bridge;

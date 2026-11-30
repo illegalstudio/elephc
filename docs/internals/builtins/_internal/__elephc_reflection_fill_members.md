@@ -1,8 +1,6 @@
 ---
 title: "__elephc_reflection_fill_members() - internals"
 description: "Compiler internals for __elephc_reflection_fill_members(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 1341
 ---
 
 ## `__elephc_reflection_fill_members()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`src/builtins/system/__elephc_reflection_fill_members.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/system/__elephc_reflection_fill_members.rs)
-- **Lowering**: [`src/builtins/semantics.rs`:752](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L752) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

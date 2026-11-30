@@ -26,7 +26,7 @@ description: "Compiler internals for array_merge(): lowering path, type checks, 
 - **Result ownership**: `fresh`
 - **Effects**: `static (5 declared effects)`
 - **Requirements**: `static (0 requirements)`
-- **Callable policy**: `static_only`
+- **Callable policy**: `dynamic_target`
 - **Target support**: `macos-aarch64`, `ios-arm64`, `ios-sim-arm64`, `linux-aarch64`, `linux-x86_64`
 
 ## EIR and runtime boundary

@@ -1,8 +1,6 @@
 ---
 title: "array_uintersect_uassoc() - internals"
 description: "Compiler internals for array_uintersect_uassoc(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 54
 ---
 
 ## `array_uintersect_uassoc()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
-- **Lowering**: [`src/array_ucompare_prelude.rs`:54](https://github.com/illegalstudio/elephc/blob/main/src/array_ucompare_prelude.rs#L54) (`array_uintersect_uassoc`)
+- **Lowering**: [`src/array_ucompare_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/array_ucompare_prelude.rs) (`array_uintersect_uassoc`)
 - **Function symbol**: `array_uintersect_uassoc()`
 
 

@@ -1,8 +1,6 @@
 ---
 title: "strtok()"
 description: "Tokenizes a string by a set of delimiter bytes."
-sidebar:
-  order: 1073
 ---
 
 ## strtok()
@@ -21,8 +19,9 @@ Tokenizes a string by a set of delimiter bytes.
 
 ## Availability
 
-- **Compiled (AOT)**: supported through the compiler-injected strtok prelude.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/strtok.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/strtok.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

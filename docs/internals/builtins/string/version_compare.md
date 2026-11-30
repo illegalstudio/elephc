@@ -1,8 +1,6 @@
 ---
 title: "version_compare() - internals"
 description: "Compiler internals for version_compare(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 1089
 ---
 
 ## `version_compare()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_surfaces.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_surfaces.rs)
-- **Lowering**: [`src/version_compare_prelude.rs`:444](https://github.com/illegalstudio/elephc/blob/main/src/version_compare_prelude.rs#L444) (`version_compare`)
+- **Lowering**: [`src/version_compare_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/version_compare_prelude.rs) (`version_compare`)
 - **Function symbol**: `version_compare()`
 
 
