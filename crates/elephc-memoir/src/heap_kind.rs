@@ -61,9 +61,20 @@ pub fn emit_extract_kind_byte(
 /// Loads the low allocation-kind byte without interpreting any adjacent flags.
 pub fn emit_load_kind_byte(emitter: &mut impl Emitter, destination: &str, payload: &str) {
     match emitter.arch() {
-        Arch::AArch64 => emitter.instruction(&format!("ldurb {destination}, [{payload}, #-8]")), // the low byte is the native allocation kind
+        Arch::AArch64 => {
+            let destination = aarch64_byte_destination(destination);
+            emitter.instruction(&format!("ldurb {destination}, [{payload}, #-8]")); // the low byte is the native allocation kind
+        }
         Arch::X86_64 => emitter.instruction(&format!("movzx {destination}, BYTE PTR [{payload} - 8]")), // zero-extend the native allocation kind
     }
+}
+
+/// Returns the 32-bit AArch64 alias required by byte-load instructions.
+fn aarch64_byte_destination(register: &str) -> String {
+    if register.starts_with('w') {
+        return register.to_owned();
+    }
+    format!("w{}", register.strip_prefix('x').expect("integer ARM register"))
 }
 
 /// Compares a known-live x86-64 payload's allocation kind in place.
@@ -278,5 +289,17 @@ pub fn emit_branch_register_outside_heap(
             emitter.instruction(&format!("cmp {candidate}, {scratch}"));        // compare the candidate with initialized heap storage
             emitter.instruction(&format!("jae {outside}"));                    // reject the exclusive end and all higher addresses
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::aarch64_byte_destination;
+
+    /// Byte loads narrow full-width ARM registers while preserving an existing word alias.
+    #[test]
+    fn byte_load_destination_uses_the_arm_word_register() {
+        assert_eq!(aarch64_byte_destination("x10"), "w10");
+        assert_eq!(aarch64_byte_destination("w11"), "w11");
     }
 }
