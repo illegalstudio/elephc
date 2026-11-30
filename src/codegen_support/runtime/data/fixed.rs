@@ -1300,11 +1300,13 @@ pub(crate) fn emit_runtime_data_fixed(
     // actually open https URLs reference elephc-tls (and pull in -lelephc_tls
     // at link time); other programs keep the runtime libc-only.
     out.push_str(&comm_directive("_elephc_tls_connect_fn", 8, target));
-    // _elephc_tls_connect_insecure_fn: same shape as _elephc_tls_connect_fn
-    // but dispatched when the caller has set ssl.verify_peer = false on the
-    // stream context. The runtime picks one over the other at https_open
-    // time so non-TLS programs still don't link elephc-tls.
-    out.push_str(&comm_directive("_elephc_tls_connect_insecure_fn", 8, target));
+    // _elephc_tls_connect_relaxed_fn: dispatched when the stream context relaxes
+    // one verification check (ssl.verify_peer / verify_peer_name false,
+    // allow_self_signed true). Takes (peer_name ptr/len, flags) after the port;
+    // each flag bit relaxes only its own check. The runtime picks it over the
+    // secure variant at https_open time so non-TLS programs still don't link
+    // elephc-tls.
+    out.push_str(&comm_directive("_elephc_tls_connect_relaxed_fn", 8, target));
     // _elephc_tls_connect_cafile_fn: dispatched when the caller has set
     // ssl.cafile on the stream context. Same late-binding pattern; takes two
     // extra args (cafile path ptr/len) that the secure/insecure variants ignore.
