@@ -14,7 +14,7 @@ use crate::codegen::emit::Emitter;
 use crate::codegen::{emit_box_current_owned_value_as_mixed, emit_box_current_value_as_mixed};
 use crate::codegen::platform::Arch;
 use crate::codegen::{CodegenIrError, Result};
-use crate::ir::{Immediate, Instruction, LocalSlotId, Op, ValueDef, ValueId};
+use crate::ir::{Immediate, Instruction, IrHeapKind, IrType, LocalSlotId, Op, ValueDef, ValueId};
 use crate::names::php_symbol_key;
 use crate::types::{ClassInfo, PhpType};
 
@@ -1011,7 +1011,8 @@ pub(crate) fn lower_is_resource(ctx: &mut FunctionContext<'_>, inst: &Instructio
     let value = expect_operand(inst, 0)?;
     match ctx.raw_value_php_type(value)? {
         PhpType::Resource(_) => emit_bool_result(ctx, true),
-        PhpType::Mixed | PhpType::Union(_) => {
+        ty if ty.codegen_repr() == PhpType::Mixed
+            && matches!(ctx.value_ir_type(value)?, IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union)) => {
             ctx.load_value_to_result(value)?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
             match ctx.emitter.target.arch {
