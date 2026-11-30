@@ -250,6 +250,8 @@ pub fn emit_temporary_mixed_cell_address(
 }
 
 /// Stores an immediate tag without exposing target-specific Mixed layout instructions.
+///
+/// Clobbers one target ABI scratch register through [`crate::emit_store_value_tag`].
 pub fn emit_store_mixed_tag_immediate(
     emitter: &mut impl crate::TargetAbi,
     tag: crate::ValueTag,
