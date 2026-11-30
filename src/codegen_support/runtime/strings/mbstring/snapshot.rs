@@ -211,7 +211,13 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r8, rcx");                                         // require type metadata and slot width to agree
     emitter.instruction("jne __rt_mbstring_array_next_error");                  // reject malformed storage before reading an element
     emitter.instruction("mov rcx, QWORD PTR [rsp + 16]");                       // recover the key output descriptor
-    elephc_memoir::emit_store_value_tag(emitter, "rcx", 0, elephc_memoir::ValueTag::INT); // publish the integer key tag
+    elephc_memoir::emit_store_value_tag_with_scratch(
+        emitter,
+        "rcx",
+        0,
+        "r9",
+        elephc_memoir::ValueTag::INT,
+    );                                                                           // publish the integer key tag without clobbering the live cursor pointer in r10
     emitter.instruction("mov QWORD PTR [rcx + 8], r11");                        // publish the logical index without allocating a key cell
     emitter.instruction("mov QWORD PTR [rcx + 16], 0");                         // clear the unused key high word
     emitter.instruction("imul r8, r11");                                        // scale the index by the validated physical slot width

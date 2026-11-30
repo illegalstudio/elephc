@@ -113,6 +113,9 @@ pub fn emit_load_value_tag(
 
 #[cfg(feature = "codegen")]
 /// Stores one canonical value tag at a target address without exposing its numeric identity.
+///
+/// Clobbers one target ABI scratch register. Callers with live scratch values must use
+/// [`emit_store_value_tag_with_scratch`] and name a dead register explicitly.
 pub fn emit_store_value_tag(
     emitter: &mut impl crate::TargetAbi,
     base: &str,
