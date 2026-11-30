@@ -38,5 +38,7 @@ mod modify;
 mod nul_byte_paths;
 #[path = "io/streams_ext.rs"]
 mod streams_ext;
+#[path = "io/tls_verify_options.rs"]
+mod tls_verify_options;
 #[path = "io/symlinks.rs"]
 mod symlinks;
