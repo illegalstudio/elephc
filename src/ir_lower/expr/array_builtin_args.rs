@@ -161,6 +161,10 @@ pub(super) fn lower_builtin_call_args(
     sig: Option<&FunctionSig>,
     args: &[Expr],
 ) -> Vec<crate::ir::ValueId> {
+    debug_assert!(
+        ctx.pending_receiver_layout.is_none(),
+        "a builtin call path lowered renumbering arguments without restoring the receiver's hash"
+    );
     let rewritten = builtin_string_callbacks_as_first_class(sig, args);
     let args = rewritten.as_deref().unwrap_or(args);
     let normalized = declared_callable_callbacks_as_descriptors(ctx, sig, args);

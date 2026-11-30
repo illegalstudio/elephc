@@ -42,13 +42,13 @@ fn emit_entry_points(emitter: &mut Emitter) {
         emitter.instruction(&format!("mov x2, #{}", mode));                     // select the key-sort direction
         emitter.instruction("b __rt_hash_key_sort_enter");                      // resolve PHP $flags into the mode word
     }
-    emit_user_entry(
+    super::emit_user_sort_entry(
         emitter,
         "__rt_hash_uasort",
         super::MODE_USER_VALUE,
         "sort a hash by a user value comparator",
     );
-    emit_user_entry(
+    super::emit_user_sort_entry(
         emitter,
         "__rt_hash_uksort",
         super::MODE_USER_KEY,
@@ -60,25 +60,6 @@ fn emit_entry_points(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov x1, #{}", super::MODE_VALUE_ASCENDING | 8)); // value sort using decimal natural order
     emitter.instruction("b __rt_hash_sort_links");                              // enter the shared relinking engine
     emit_key_sort_entry(emitter);
-}
-
-/// Emits a user-sort entry that keeps the callback in callee-saved registers for the compare step.
-///
-/// Input: `x0` hash, `x1` callback, `x2` optional capture environment. The engine only sees the
-/// mode word. `x19` and `x20` are restored before returning because the caller may be using them.
-fn emit_user_entry(emitter: &mut Emitter, label: &str, mode: i64, description: &str) {
-    emitter.blank();
-    emitter.comment(&format!("--- runtime: {label} ({description}) ---"));
-    emitter.label_global(label);
-    emitter.instruction("stp x19, x20, [sp, #-32]!");                           // preserve the caller's callee-saved callback registers
-    emitter.instruction("str x30, [sp, #16]");                                  // preserve the return address across the engine call
-    emitter.instruction("mov x19, x1");                                         // x19 = user comparator, live across every comparison
-    emitter.instruction("mov x20, x2");                                         // x20 = optional capture environment, or zero
-    emitter.instruction(&format!("mov x1, #{mode}"));                           // select the user key or value mode
-    emitter.instruction("bl __rt_hash_sort_links");                             // relink the hash with the user comparator
-    emitter.instruction("ldr x30, [sp, #16]");                                  // restore the return address the engine call overwrote
-    emitter.instruction("ldp x19, x20, [sp], #32");                             // restore the caller's callee-saved callback registers
-    emitter.instruction("ret");                                                 // return with the table reordered in place
 }
 
 /// Emits the shared key-sort prologue that resolves PHP's `$flags` into a comparator selector.
@@ -120,8 +101,9 @@ fn emit_key_sort_entry(emitter: &mut Emitter) {
 /// Emits the bottom-up merge sort over a hash table's order links.
 ///
 /// Native comparators relink each entry as it is selected, with no allocation. A user
-/// comparator can throw or read the table mid-pass, so it records each pass's order in a
-/// private buffer and publishes the links only once the pass is complete.
+/// comparator can throw or read the table mid-pass, so it records each pass's order in the
+/// buffer its entry passes in the third argument, and publishes the links only once the pass
+/// is complete. The entry owns and frees that buffer.
 ///
 /// Input `x0` is the table and `x1` is the mode. The 128-byte frame stores the table,
 /// entries base, mode, run width, merge cursors and sizes, output head/tail, and merge
@@ -154,12 +136,7 @@ fn emit_sort_links(emitter: &mut Emitter) {
     emitter.instruction("str xzr, [sp, #96]");                                  // native comparators relink in place, with no order buffer
     emitter.instruction("tst x1, #4");                                          // bit 2 selects a user comparator
     emitter.instruction("b.eq __rt_hsort_pass");                                // only user code can throw or read the table mid-pass
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the hash table to size the order buffer
-    emitter.instruction("ldr x0, [x0]");                                        // one index word per live entry
-    emitter.instruction("lsl x0, x0, #3");                                      // convert the entry count to bytes
-    emitter.bl_c("malloc");                                                     // the order buffer stays private until a pass finishes
-    emitter.instruction("cbz x0, __rt_hsort_alloc_failed");                     // terminate like the other hash sidecars
-    emitter.instruction("str x0, [sp, #96]");                                   // save the private order buffer
+    emitter.instruction("str x2, [sp, #96]");                                   // the user entry owns the order buffer and frees it, even on a throw
 
     emitter.label("__rt_hsort_pass");
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the hash-table pointer
@@ -340,13 +317,9 @@ fn emit_sort_links(emitter: &mut Emitter) {
     emitter.instruction("b __rt_hsort_pass");                                   // merge adjacent wider runs
 
     emitter.label("__rt_hsort_finish");
-    emitter.instruction("ldr x0, [sp, #96]");                                   // load the private order buffer
-    emitter.bl_c("free");                                                       // release it after every link has been published
     emitter.instruction("ldp x29, x30, [sp, #128]");                            // restore frame pointer and return address
     emitter.instruction("add sp, sp, #144");                                    // release the merge-sort frame
     emitter.instruction("ret");                                                 // return with the table reordered in place
-    emitter.label("__rt_hsort_alloc_failed");
-    emitter.instruction("b __rt_heap_allocation_failed");                       // terminate exactly like the other hash sidecars
 }
 
 /// Emits the comparator that reads two entry operands and applies the selected PHP rule.

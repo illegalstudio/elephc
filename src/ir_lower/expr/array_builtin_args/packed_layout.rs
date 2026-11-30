@@ -402,7 +402,7 @@ pub(super) fn visible_array_receiver(sig: Option<&FunctionSig>, args: &[Expr]) -
             return plan
                 .into_iter()
                 .find_map(|(slot, arg)| (slot == 0).then_some(arg))
-                .filter(|arg| matches!(arg.kind, ExprKind::Variable(_)));
+                .and_then(|arg| plain_variable(&arg));
         }
     }
     let mut positional = 0usize;
@@ -413,16 +413,27 @@ pub(super) fn visible_array_receiver(sig: Option<&FunctionSig>, args: &[Expr]) -
         match &arg.kind {
             ExprKind::NamedArg { name, value } => {
                 if crate::names::php_symbol_key(name) == "array" {
-                    return matches!(value.kind, ExprKind::Variable(_)).then(|| value.as_ref().clone());
+                    return plain_variable(value);
                 }
             }
-            ExprKind::Variable(_) if positional == 0 => return Some(arg.clone()),
+            _ if positional == 0 => return plain_variable(arg),
             _ => {
                 positional += 1;
             }
         }
     }
     None
+}
+
+/// Returns the plain local an argument names, looking through `&$a` as reflected calls pass it.
+fn plain_variable(arg: &Expr) -> Option<Expr> {
+    match &arg.kind {
+        ExprKind::Variable(_) => Some(arg.clone()),
+        ExprKind::Reference(inner) if matches!(inner.kind, ExprKind::Variable(_)) => {
+            Some(inner.as_ref().clone())
+        }
+        _ => None,
+    }
 }
 
 /// Lowers `array_walk` operands without changing the receiver's type.

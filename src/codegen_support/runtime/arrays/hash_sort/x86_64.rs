@@ -42,13 +42,13 @@ fn emit_entry_points(emitter: &mut Emitter) {
         emitter.instruction(&format!("mov edx, {}", mode));                     // select the key-sort direction
         emitter.instruction("jmp __rt_hash_key_sort_enter");                    // resolve PHP sort flags into the mode word
     }
-    emit_user_entry(
+    super::emit_user_sort_entry(
         emitter,
         "__rt_hash_uasort",
         super::MODE_USER_VALUE,
         "sort a hash by a user value comparator",
     );
-    emit_user_entry(
+    super::emit_user_sort_entry(
         emitter,
         "__rt_hash_uksort",
         super::MODE_USER_KEY,
@@ -60,28 +60,6 @@ fn emit_entry_points(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov esi, {}", super::MODE_VALUE_ASCENDING | 8)); // value sort using decimal natural order
     emitter.instruction("jmp __rt_hash_sort_links");                            // enter the shared relinking engine
     emit_key_sort_entry(emitter);
-}
-
-/// Emits a user-sort entry that keeps the callback in callee-saved registers for the compare step.
-///
-/// Input: `rdi` hash, `rsi` callback, `rdx` optional capture environment. The engine only sees
-/// the mode word. `r12` and `r13` are restored before returning because the caller may be using them.
-fn emit_user_entry(emitter: &mut Emitter, label: &str, mode: i64, description: &str) {
-    emitter.blank();
-    emitter.comment(&format!("--- runtime: {label} ({description}) ---"));
-    emitter.label_global(label);
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer before saving the callback registers
-    emitter.instruction("mov rbp, rsp");                                        // establish a frame so the callback registers can be restored after the engine
-    emitter.instruction("push r12");                                            // preserve the caller's comparator register
-    emitter.instruction("push r13");                                            // preserve the caller's capture-environment register
-    emitter.instruction("mov r12, rsi");                                        // r12 = user comparator, live across every comparison
-    emitter.instruction("mov r13, rdx");                                        // r13 = optional capture environment, or zero
-    emitter.instruction(&format!("mov esi, {mode}"));                           // select the user key or value mode
-    emitter.instruction("call __rt_hash_sort_links");                           // relink the hash with the user comparator
-    emitter.instruction("pop r13");                                             // restore the caller's capture-environment register
-    emitter.instruction("pop r12");                                             // restore the caller's comparator register
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return with the table reordered in place
 }
 
 /// Emits the shared key-sort prologue that resolves PHP's `$flags` into a comparator selector.
@@ -122,8 +100,9 @@ fn emit_key_sort_entry(emitter: &mut Emitter) {
 /// Emits the bottom-up merge sort over a hash table's order links.
 ///
 /// Native comparators relink each entry as it is selected, with no allocation. A user
-/// comparator can throw or read the table mid-pass, so it records each pass's order in a
-/// private buffer and publishes the links only once the pass is complete.
+/// comparator can throw or read the table mid-pass, so it records each pass's order in the
+/// buffer its entry passes in the third argument, and publishes the links only once the pass
+/// is complete. The entry owns and frees that buffer.
 ///
 /// Input `rdi` is the table and `rsi` is the mode. The frame stores the table, entries
 /// base, mode, run width, merge cursors and sizes, output head/tail, and merge count.
@@ -155,13 +134,7 @@ fn emit_sort_links(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 104], 0");                        // native comparators relink in place, with no order buffer
     emitter.instruction("test rsi, 4");                                         // bit 2 selects a user comparator
     emitter.instruction("jz __rt_hsort_pass");                                  // only user code can throw or read the table mid-pass
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the hash table to size the order buffer
-    emitter.instruction("mov rdi, QWORD PTR [rdi]");                            // one index word per live entry
-    emitter.instruction("shl rdi, 3");                                          // convert the entry count to bytes
-    emitter.bl_c("malloc");                                                     // the order buffer stays private until a pass finishes
-    emitter.instruction("test rax, rax");                                       // a failed allocation cannot sort without mutating links early
-    emitter.instruction("jz __rt_hsort_alloc_failed");                          // terminate like the other hash sidecars
-    emitter.instruction("mov QWORD PTR [rbp - 104], rax");                      // save the private order buffer
+    emitter.instruction("mov QWORD PTR [rbp - 104], rdx");                      // the user entry owns the order buffer and frees it, even on a throw
 
     emitter.label("__rt_hsort_pass");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the hash-table pointer
@@ -338,13 +311,9 @@ fn emit_sort_links(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_hsort_pass");                                 // merge adjacent wider runs
 
     emitter.label("__rt_hsort_finish");
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 104]");                      // load the private order buffer
-    emitter.bl_c("free");                                                       // release it after every link has been published
     emitter.instruction("mov rsp, rbp");                                        // release the merge-sort frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return with the table reordered in place
-    emitter.label("__rt_hsort_alloc_failed");
-    emitter.instruction("jmp __rt_heap_allocation_failed");                     // terminate exactly like the other hash sidecars
 }
 
 /// Emits the comparator that reads two entry operands and applies the selected PHP rule.

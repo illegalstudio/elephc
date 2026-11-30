@@ -334,3 +334,66 @@ try {
     );
     assert_eq!(out, "switch 10,20,30\nand 10,20,30\nstatement 10,20,30\n");
 }
+
+/// Verifies `ReflectionFunction::invokeArgs` of `usort` and `array_unshift` leaves an int-keyed
+/// hash receiver in its final state right after the call.
+///
+/// The reflected call lowers the builtin directly, so the receiver's rebuilt hash must replace
+/// the local before the next read, including a `return` with no later builtin call.
+#[test]
+fn test_reflected_renumbering_builtins_finish_before_the_next_read() {
+    let out = compile_and_run(
+        r#"<?php
+function reflected_sort() {
+    $a = [1, 3, 2];
+    asort($a);
+    $r = new ReflectionFunction("usort");
+    $r->invokeArgs([&$a, fn($x, $y) => $y <=> $x]);
+    return $a;
+}
+$a = [1, 3, 2];
+asort($a);
+$sort = new ReflectionFunction("usort");
+$sort->invokeArgs([&$a, fn($x, $y) => $y <=> $x]);
+echo $a[0], ",", $a[1], ",", $a[2], " ", json_encode($a), "\n";
+$b = [1, 3, 2];
+asort($b);
+$unshift = new ReflectionFunction("array_unshift");
+$unshift->invokeArgs([&$b, 9]);
+echo $b[0], ",", $b[3], " ", json_encode($b), "\n";
+echo json_encode(reflected_sort()), "\n";
+"#,
+    );
+    assert_eq!(out, "3,2,1 [3,2,1]\n9,3 [9,1,2,3]\n[3,2,1]\n");
+}
+
+/// Verifies a throwing `uasort` or `uksort` comparator propagates through the hash sort's
+/// exception boundary and leaves the sorted list readable.
+///
+/// The boundary frees the merge-order buffer and rethrows. The table keeps the links of the
+/// last completed pass, so every value is still there.
+#[test]
+fn test_throwing_hash_user_sort_rethrows_and_keeps_values() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [30, 10, 20];
+asort($a);
+for ($i = 0; $i < 3; $i++) {
+    try {
+        uasort($a, function ($x, $y) { throw new Exception("v"); });
+    } catch (Exception $e) {
+        echo $e->getMessage();
+    }
+    try {
+        uksort($a, function ($x, $y) { throw new Exception("k"); });
+    } catch (Exception $e) {
+        echo $e->getMessage();
+    }
+}
+echo " ", count($a), ":", array_sum($a), "\n";
+uasort($a, fn($x, $y) => $y <=> $x);
+echo json_encode($a), "\n";
+"#,
+    );
+    assert_eq!(out, "vkvkvk 3:60\n{\"0\":30,\"2\":20,\"1\":10}\n");
+}
