@@ -42,6 +42,7 @@ mod id;
 mod internal_final;
 mod module;
 mod object_operators;
+mod path_arguments;
 mod php_version;
 mod registry;
 mod requirements;
@@ -84,6 +85,7 @@ pub use object_operators::{
     ObjectShift, BCMATH_NUMBER_OPERATORS, GMP_CASTS, GMP_OPERATORS, TIDY_CASTS, TIDY_OPERATORS,
 };
 pub use catalog_gmp::{FUNCTIONS as GMP_FUNCTIONS, GMP_VERSION};
+pub use path_arguments::{path_nul_message, PathArgument, PathNulPolicy};
 pub use php_version::PhpVersion;
 pub use registry::{contracts, lookup, lookup_id};
 pub use catalog_constants_tokenizer::token_const_id;

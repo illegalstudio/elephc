@@ -5,7 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
-//! - `path_args` makes a NUL byte in the path argument answer `false` (php's null-byte refusal for read-only queries), through the shared registry lowering.
+//! - The contract's `path_arguments` entry makes a NUL byte in the path argument answer `false` (php's null-byte refusal for read-only queries), through the shared registry lowering.
 //! - `check` returns `Union(Int, Bool)` reflecting PHP behaviour where `fileatime`
 //!   returns the last access time as a Unix timestamp on success or `false` on failure.
 //! - The registry pre-infers arguments before calling this hook.
@@ -20,7 +20,6 @@ builtin! {
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::Fileatime,
     ),
-    path_args: crate::builtins::semantics::FALSE_ARG_0,
 }
 
 /// Returns `Union(Int, Bool)` reflecting that `fileatime` can return a timestamp or `false`.

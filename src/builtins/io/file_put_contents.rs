@@ -5,7 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
-//! - `path_args` makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
+//! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
 //! - `check` returns `Int` (the number of bytes written).
 //! - The `check` hook links the PHAR bridge: a literal `phar://` URL writes through
 //!   the read-modify-write bridge and links `elephc_phar` plus `elephc_crypto` (the
@@ -21,7 +21,6 @@ builtin! {
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::FilePutContents,
     ),
-    path_args: crate::builtins::semantics::THROW_ARG_0,
     requirements: crate::builtins::semantics::file_put_contents_requirements,
 }
 

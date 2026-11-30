@@ -5,7 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
-//! - `path_args` makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
+//! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
 //! - `check` delegates to the relocated `check_touch` helper, which validates that
 //!   the optional `mtime`/`atime` timestamp arguments are `int` or `null` and that
 //!   `mtime` is not `null` when `atime` is provided.
@@ -25,7 +25,6 @@ builtin! {
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::Touch,
     ),
-    path_args: crate::builtins::semantics::THROW_ARG_0,
 }
 
 /// Returns `Bool` after validating `touch()` timestamp arguments via `check_touch`.

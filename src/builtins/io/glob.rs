@@ -5,7 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
-//! - `path_args` makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
+//! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
 //! - `check` returns `Array<Str>` (the matched pathnames). A check hook is required
 //!   because the array return type cannot be expressed through the scalar `returns:`
 //!   field.
@@ -20,7 +20,6 @@ builtin! {
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::Glob,
     ),
-    path_args: crate::builtins::semantics::THROW_ARG_0,
 }
 
 /// Returns `Array<Str>` reflecting that `glob` yields the matched pathnames.

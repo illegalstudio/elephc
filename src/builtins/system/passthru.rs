@@ -6,7 +6,7 @@
 //!   `crate::builtins::registry`.
 //!
 //! Key details:
-//! - `path_args` makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
+//! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
 //! - Pure-data builtin: return type (`Void`) is fully determined by the declaration.
 
 
@@ -20,7 +20,6 @@ builtin! {
     semantics: crate::builtins::semantics::host_only_runtime_fn_semantics(
         crate::ir::RuntimeFnId::Passthru,
     ),
-    path_args: crate::builtins::semantics::THROW_ARG_0,
 }
 
 /// Refuses the call on targets whose sandbox forbids spawning a process; the

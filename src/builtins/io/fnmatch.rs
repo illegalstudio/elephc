@@ -5,7 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
-//! - `path_args` makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
+//! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
 //! - `check` validates that the optional `flags` argument, when present, has type `Int`.
 //! - The registry pre-infers all arguments before calling the hook; the hook calls
 //!   `infer_type` on `flags` again (idempotent) to obtain its resolved type.
@@ -20,7 +20,6 @@ builtin! {
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::Fnmatch,
     ),
-    path_args: crate::builtins::semantics::THROW_ARGS_0_1,
 }
 
 /// Returns `Bool`, requiring the optional `flags` argument to be of type `Int`.
