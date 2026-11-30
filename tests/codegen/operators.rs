@@ -1836,6 +1836,44 @@ var_dump(f(new S), S::$t);
     assert_eq!(out, expected);
 }
 
+/// Verifies `++`/`--` on a bool leaves it unchanged and raises php's "has no effect" warning, on
+/// a local, an array element, an instance, typed and static property, a runtime-named property
+/// and a reference, in the statement, postfix and prefix forms. Expected output is `php -n` 8.5.
+#[test]
+fn test_bool_incdec_warns_and_keeps_the_value_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function ($no, $msg, $file, $line) {
+    $tail = ' on type bool has no effect, this will change in the next major version of PHP';
+    echo $no, ':', $msg === 'Increment' . $tail ? 'inc' : ($msg === 'Decrement' . $tail ? 'dec' : $msg), "@$line|";
+    return true;
+});
+class B { public $b = true; public bool $tb = false; public static $sb = true; }
+$o = new B;
+$l = true; $l++; var_dump($l);
+$l = false; $l--; var_dump($l);
+$l = true; $r = $l++; var_dump($r, $l);
+$l = false; $r = ++$l; var_dump($r, $l);
+$a = ['k' => true]; $a['k']++; var_dump($a['k']);
+$a['k']--; var_dump($a['k']);
+$o->b++; var_dump($o->b);
+$r = $o->b--; var_dump($r, $o->b);
+$o->tb++; var_dump($o->tb);
+B::$sb++; var_dump(B::$sb);
+$r = ++B::$sb; var_dump($r);
+$n = 'b'; $o->$n++; var_dump($o->b);
+$ref = &$l; $ref++; var_dump($l);
+"#,
+    );
+    assert_eq!(
+        out,
+        "2:inc@9|bool(true)\n2:dec@10|bool(false)\n2:inc@11|bool(true)\nbool(true)\n2:inc@12|bool(false)\n\
+         bool(false)\n2:inc@13|bool(true)\n2:dec@14|bool(true)\n2:inc@15|bool(true)\n2:dec@16|bool(true)\n\
+         bool(true)\n2:inc@17|bool(false)\n2:inc@18|bool(true)\n2:inc@19|bool(true)\n2:inc@20|bool(true)\n\
+         2:inc@21|bool(false)\n"
+    );
+}
+
 /// Verifies `++`/`--` on a runtime-named property, in the statement, postfix and prefix forms and
 /// through an erased (`mixed`) receiver: a string carries, a null decrement stays null and a
 /// number steps by one, as php's kernel does. Expected output is `php -n` 8.5.10.

@@ -178,7 +178,7 @@ pub(crate) use strbuf::{STRBUF_SIZE, STRBUF_WRITE};
 pub use str_persist::emit_str_persist;
 pub use str_persist_owned::emit_str_persist_owned;
 /// Emit string persistence helper.
-pub use str_inc_dec::{emit_mixed_inc_dec, emit_str_inc_dec, DEC_EMPTY, DEC_NON_NUMERIC, DEC_NULL, INC_NON_NUMERIC};
+pub use str_inc_dec::{emit_mixed_inc_dec, emit_str_inc_dec, DEC_BOOL, DEC_EMPTY, DEC_NON_NUMERIC, DEC_NULL, INC_BOOL, INC_NON_NUMERIC};
 /// Emit PHP's `++`/`--` on a string value and its boxed dispatch entry point.
 pub use strtolower::emit_strtolower;
 /// Emit lowercase string conversion.

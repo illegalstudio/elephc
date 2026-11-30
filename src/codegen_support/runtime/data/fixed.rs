@@ -1255,6 +1255,8 @@ pub(crate) fn emit_runtime_data_fixed(
         ("_diag_incdec_dec", crate::codegen_support::runtime::strings::DEC_NON_NUMERIC),
         ("_diag_incdec_dec_empty", crate::codegen_support::runtime::strings::DEC_EMPTY),
         ("_diag_incdec_dec_null", crate::codegen_support::runtime::strings::DEC_NULL),
+        ("_diag_incdec_inc_bool", crate::codegen_support::runtime::strings::INC_BOOL),
+        ("_diag_incdec_dec_bool", crate::codegen_support::runtime::strings::DEC_BOOL),
     ] {
         out.push_str(&format!(".globl {label}\n{label}:\n    .ascii {message:?}\n"));
     }

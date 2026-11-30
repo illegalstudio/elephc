@@ -1044,6 +1044,11 @@ pub(super) fn lower_inc_dec(
             return if post { return_old } else { ctx.load_local(name, Some(expr.span)) };
         }
     }
+    if matches!(existing_type.codegen_repr(), PhpType::Bool | PhpType::False) {
+        // php leaves a bool unchanged and warns; the local keeps its value in both forms.
+        super::ordinary_property_incdec::bool_incdec_warning(ctx, old, increment, expr);
+        return old;
+    }
     if matches!(existing_type.codegen_repr(), PhpType::Void) {
         if increment {
             let one = lower_int_literal(ctx, 1, expr);

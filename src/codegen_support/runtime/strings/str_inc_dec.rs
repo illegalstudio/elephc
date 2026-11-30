@@ -615,7 +615,25 @@ pub fn emit_mixed_inc_dec(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_from_value");                            // return an independent null owner without consuming the operand
     emitter.instruction("b __rt_mid_return");                                   // retire the helper frame through the common epilogue
     emitter.label("__rt_mid_dispatch");
-    emitter.instruction("cmp x0, #1");                                          // does the boxed operand hold a string payload?
+    // -- a bool is unchanged: warn and return a fresh copy --
+    emitter.instruction("cmp x0, #3");                                          // does the boxed operand hold a bool payload?
+    emitter.instruction("b.ne __rt_mid_not_bool");                              // other payloads keep their ordinary runtime dispatch
+    emitter.instruction("ldr x9, [sp, #8]");                                    // read the saved delta to pick the increment or decrement text
+    emitter.instruction("cmp x9, #0");                                          // is this a decrement?
+    emitter.instruction("b.lt __rt_mid_bool_dec");                              // decrements use their own warning
+    emit_incdec_diag(emitter, "__rt_mid_bool_inc_quiet", "_diag_incdec_inc_bool", INC_BOOL, 1);
+    emitter.instruction("b __rt_mid_bool_copy");                                // share the copy of the unchanged bool
+    emitter.label("__rt_mid_bool_dec");
+    emit_incdec_diag(emitter, "__rt_mid_bool_dec_quiet", "_diag_incdec_dec_bool", DEC_BOOL, 1);
+    emitter.label("__rt_mid_bool_copy");
+    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the borrowed operand cell after the diagnostic call
+    emitter.instruction("ldr x1, [x9, #8]");                                    // the bool payload is returned unchanged
+    emitter.instruction("mov x2, xzr");                                         // bool payloads use no second word
+    emitter.instruction("mov x0, #3");                                          // runtime tag 3 = bool
+    emitter.instruction("bl __rt_mixed_from_value");                            // box an independent owner of the unchanged bool
+    emitter.instruction("b __rt_mid_return");                                   // retire the helper frame through the common epilogue
+    emitter.label("__rt_mid_not_bool");
+    emitter.instruction("cmp x0, #1");                                        // does the boxed operand hold a string payload?
     emitter.instruction("b.ne __rt_mid_numeric");                               // every other payload keeps the existing numeric behavior
     emitter.instruction("ldr x3, [sp, #8]");                                    // reload the delta as the string helper's third argument
     emitter.instruction("bl __rt_str_inc_dec");                                 // apply PHP's string increment/decrement rules
@@ -711,7 +729,24 @@ fn emit_mixed_inc_dec_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_from_value");                          // return an independent null owner without consuming the operand
     emitter.instruction("jmp __rt_mid_return_x86");                             // retire the helper frame through the common epilogue
     emitter.label("__rt_mid_dispatch_x86");
-    emitter.instruction("cmp rax, 1");                                          // does the boxed operand hold a string payload?
+    // -- a bool is unchanged: warn and return a fresh copy --
+    emitter.instruction("cmp rax, 3");                                          // does the boxed operand hold a bool payload?
+    emitter.instruction("jne __rt_mid_not_bool_x86");                           // other payloads keep their ordinary runtime dispatch
+    emitter.instruction("cmp QWORD PTR [rbp - 16], 0");                         // read the saved delta to pick the increment or decrement text
+    emitter.instruction("jl __rt_mid_bool_dec_x86");                            // decrements use their own warning
+    emit_incdec_diag(emitter, "__rt_mid_bool_inc_quiet_x86", "_diag_incdec_inc_bool", INC_BOOL, 1);
+    emitter.instruction("jmp __rt_mid_bool_copy_x86");                          // share the copy of the unchanged bool
+    emitter.label("__rt_mid_bool_dec_x86");
+    emit_incdec_diag(emitter, "__rt_mid_bool_dec_quiet_x86", "_diag_incdec_dec_bool", DEC_BOOL, 1);
+    emitter.label("__rt_mid_bool_copy_x86");
+    emitter.instruction("mov r8, QWORD PTR [rbp - 8]");                         // reload the borrowed operand cell after the diagnostic call
+    emitter.instruction("mov rdi, QWORD PTR [r8 + 8]");                         // the bool payload is returned unchanged
+    emitter.instruction("xor esi, esi");                                        // bool payloads use no second word
+    emitter.instruction("mov rax, 3");                                          // runtime tag 3 = bool
+    emitter.instruction("call __rt_mixed_from_value");                          // box an independent owner of the unchanged bool
+    emitter.instruction("jmp __rt_mid_return_x86");                             // retire the helper frame through the common epilogue
+    emitter.label("__rt_mid_not_bool_x86");
+    emitter.instruction("cmp rax, 1");                                        // does the boxed operand hold a string payload?
     emitter.instruction("jne __rt_mid_numeric_x86");                            // every other payload keeps the existing numeric behavior
     emitter.instruction("mov rax, rdi");                                        // the unboxed payload low word is the string pointer the helper expects in rax
     emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // reload the delta as the string helper's third argument (the length is already in rdx)
@@ -739,6 +774,12 @@ pub const DEC_NON_NUMERIC: &str =
     "Deprecated: Decrement on non-numeric string has no effect and is deprecated\n";
 /// Complete `--` deprecation line for the empty string.
 pub const DEC_EMPTY: &str = "Deprecated: Decrement on empty string is deprecated as non-numeric\n";
+/// Complete warning line for `++` on a bool (php 8.3 and later).
+pub const INC_BOOL: &str =
+    "Warning: Increment on type bool has no effect, this will change in the next major version of PHP\n";
+/// Complete warning line for `--` on a bool (php 8.3 and later).
+pub const DEC_BOOL: &str =
+    "Warning: Decrement on type bool has no effect, this will change in the next major version of PHP\n";
 /// Complete warning line for `--` on null.
 pub const DEC_NULL: &str =
     "Warning: Decrement on type null has no effect, this will change in the next major version of PHP\n";

@@ -74,7 +74,8 @@ pub(super) fn lower_kernel_step(
 /// Whether the capture can hold a value only the incdec kernel steps exactly.
 pub(super) fn kernel_step_applies(ctx: &LoweringContext<'_, '_>, old: &str) -> bool {
     ctx.has_local_slot(old) && matches!(ctx.local_type(old).codegen_repr(),
-        PhpType::Mixed | PhpType::Str | PhpType::Void | PhpType::TaggedScalar)
+        PhpType::Mixed | PhpType::Str | PhpType::Void | PhpType::TaggedScalar
+            | PhpType::Bool | PhpType::False)
 }
 
 /// The synthetic call a marked property `++`/`--` statement writes: `__elephc_incdec_step(read, ±1)`.
@@ -118,7 +119,8 @@ pub(crate) fn step_value(
         PhpType::Mixed if keep_old =>
             (crate::ir_lower::ownership::acquire_if_refcounted(ctx, old, Some(expr.span)), true),
         PhpType::Mixed | PhpType::Str => (old, false),
-        PhpType::Void | PhpType::TaggedScalar => (ctx.box_value_as_mixed(old, ty, Some(expr.span)), true),
+        PhpType::Void | PhpType::TaggedScalar | PhpType::Bool | PhpType::False =>
+            (ctx.box_value_as_mixed(old, ty, Some(expr.span)), true),
         _ => {
             let one = lower_int_literal(ctx, 1, expr);
             return prepared_binary::lower_prepared_binary(ctx, old, &op, one, expr.span);
@@ -135,10 +137,22 @@ pub(crate) fn step_value(
     stepped
 }
 
+/// Reports php's "Increment/Decrement on type bool has no effect" warning for a bool that
+/// `++`/`--` leaves unchanged, through the shared kernel so profile gating and handlers match.
+pub(crate) fn bool_incdec_warning(
+    ctx: &mut LoweringContext<'_, '_>, old: LoweredValue, increment: bool, expr: &Expr,
+) {
+    let ty = ctx.builder.value_php_type(old.value);
+    let boxed = ctx.box_value_as_mixed(old, ty, Some(expr.span));
+    let result = lower_str_inc_dec(ctx, boxed, increment, expr);
+    crate::ir_lower::ownership::release_if_owned(ctx, result, Some(expr.span));
+    crate::ir_lower::ownership::release_if_owned(ctx, boxed, Some(expr.span));
+}
+
 /// Whether the old capture is statically a number, which `old ± 1` steps exactly.
 pub(super) fn numeric_operand(ctx: &LoweringContext<'_, '_>, old: &str) -> bool {
     matches!(ctx.local_type(old).codegen_repr(),
-        PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False)
+        PhpType::Int | PhpType::Float)
 }
 
 /// Tests the old capture after its getter ran, preserving opaque and object arithmetic lifetimes.
