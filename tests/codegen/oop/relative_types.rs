@@ -222,10 +222,11 @@ echo $reflected->newInstance()->n;
 }
 
 /// The REGRESSION test for `reflection_new_instance::constructor_signature_for_class_name`:
-/// Reflection `newInstance()` and `newInstanceArgs()` refuse private and protected
-/// constructors and, unlike a direct `new`, report a `ReflectionException` naming the reflected
-/// class. Reflection has no lexical-scope privilege, so the same refusal applies inside the
-/// declaring class.
+/// Reflection `newInstance()` and `newInstanceArgs()` refuse protected constructors with a
+/// `ReflectionException` naming the reflected class. A private constructor is not inherited, so
+/// the descendant has none: PHP raises the ordinary `Error: Call to private Owner::__construct()
+/// from scope Descendant` instead. Reflection has no lexical-scope privilege, so the same
+/// behaviour applies inside the declaring class.
 #[test]
 fn test_reflection_new_instance_rejects_an_inherited_private_constructor() {
     let out = compile_and_run(
@@ -236,8 +237,8 @@ class PrivReflOwner {
         try {
             (new ReflectionClass('PrivReflChild'))->newInstance();
             return 'bad';
-        } catch (ReflectionException $error) {
-            return $error->getMessage();
+        } catch (Throwable $error) {
+            return get_class($error) . ': ' . $error->getMessage();
         }
     }
 }
@@ -249,30 +250,30 @@ class ProtReflChild extends ProtReflOwner {}
 $reflected = new ReflectionClass('PrivReflChild');
 try {
     $reflected->newInstance();
-} catch (ReflectionException $error) {
-    echo $error->getMessage(), "\n";
+} catch (Throwable $error) {
+    echo get_class($error), ': ', $error->getMessage(), "\n";
 }
 $reflected = new ReflectionClass('ProtReflChild');
 try {
     $reflected->newInstance();
-} catch (ReflectionException $error) {
-    echo $error->getMessage(), "\n";
+} catch (Throwable $error) {
+    echo get_class($error), ': ', $error->getMessage(), "\n";
 }
 $reflected = new ReflectionClass('PrivReflChild');
 try {
     $reflected->newInstanceArgs([]);
-} catch (ReflectionException $error) {
-    echo $error->getMessage(), "\n";
+} catch (Throwable $error) {
+    echo get_class($error), ': ', $error->getMessage(), "\n";
 }
 echo PrivReflOwner::reflectFromInside(), "\n";
 "#,
     );
     assert_eq!(
         out,
-        "Access to non-public constructor of class PrivReflChild\n\
-Access to non-public constructor of class ProtReflChild\n\
-Access to non-public constructor of class PrivReflChild\n\
-Access to non-public constructor of class PrivReflChild\n"
+        "Error: Call to private PrivReflOwner::__construct() from scope PrivReflChild\n\
+ReflectionException: Access to non-public constructor of class ProtReflChild\n\
+Error: Call to private PrivReflOwner::__construct() from scope PrivReflChild\n\
+Error: Call to private PrivReflOwner::__construct() from scope PrivReflChild\n"
     );
 }
 

@@ -705,6 +705,7 @@ fn validate_instruction_immediate(
         ConstStr | ConstClassName | DataAddr | Warn | IncludeOnceMark | IncludeOnceGuard | IncludeOnceTest
         | FunctionVariantMark | FunctionVariantDispatch | LoadPropRefCell
         | LoadPropRefCellChecked
+        | BindPropertyRefCell
         | LoadStaticPropertyRefCell
         | EvalFunctionCallArray | EvalFunctionExists | EvalClassExists | EvalConstantExists
         | EvalConstantFetch
@@ -1017,6 +1018,9 @@ fn validate_opcode_rules(
         | LoadRefCell
         | LoadGlobal
         | LoadGlobalRefCell
+        | GlobalWritten
+        | MarkGlobalWritten
+        | ClearGlobalWritten
         | LoadStaticLocal
         | StaticLocalUninitialized
         | LoadStaticProperty
@@ -1309,7 +1313,7 @@ fn validate_opcode_rules(
         | InstanceOfDynamic => {
             check_count_at_least(inst_id, inst, 1, "at least 1")
         }
-        PropSet => check_count(inst_id, inst, 2, "2"),
+        PropSet | BindPropertyRefCell => check_count(inst_id, inst, 2, "2"),
         PropUnset => check_count(inst_id, inst, 1, "1"),
         // The receiver plus the runtime name. `PropUnset` names its property in an immediate, so
         // it takes one operand; this op takes the name as a VALUE, which is the whole difference

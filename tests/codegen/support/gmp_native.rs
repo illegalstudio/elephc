@@ -4,12 +4,12 @@
 //!
 //! Called from:
 //! - `super::runner::test_link_plan` when a fixture's link plan names `elephc_gmp`.
-//! - `tests/codegen/gmp_phpt.rs` through [`skip_without_gmp_native`].
+//! - `tests/codegen/gmp_php_src.rs` through [`skip_without_gmp_native`].
 //!
 //! Key details:
 //! - This is a TEST PROVIDER, not a fallback: it only reads the durable managed-native
 //!   cache the production resolver writes. A system or Homebrew `libgmp.a` is never
-//!   consulted, so the PHPT corpus always links the pinned 6.3.0 build.
+//!   consulted, so the GMP corpus always links the pinned 6.3.0 build.
 //! - Missing artifacts skip by default; `ELEPHC_TEST_REQUIRE_GMP_NATIVE=1` turns the
 //!   skip into a panic naming the `elephc native add gmp` recovery, which is what CI
 //!   sets after materializing the package.

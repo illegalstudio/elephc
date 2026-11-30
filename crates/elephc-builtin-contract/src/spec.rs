@@ -69,6 +69,8 @@ pub enum Area {
     Sodium,
     /// The core `password` extension's Argon2 provider, implemented over `elephc_sodium`.
     Password,
+    /// The managed ICU-backed `ext/intl` procedural surface.
+    Intl,
 }
 
 /// Describes how a PHP-visible catalog entry reaches executable behavior.

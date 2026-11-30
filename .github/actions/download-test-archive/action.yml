@@ -44,7 +44,7 @@ inputs:
     default: ${{ github.run_attempt }}
   deadline-seconds:
     description: Per-attempt process deadline for the downloader
-    default: '300'
+    default: '600'
   defer-transfer-failure:
     description: Return a recoverable status only for a shard with a mandatory recovery verdict
     default: 'false'

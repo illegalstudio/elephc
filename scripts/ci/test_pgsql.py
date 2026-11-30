@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Exercise compiled ext/pgsql programs and pinned upstream PHPTs on a disposable DB."""
+"""Exercise compiled ext/pgsql programs and pinned upstream cases on a disposable DB."""
 import argparse
+import base64
 from collections import Counter
 from contextlib import contextmanager, nullcontext
 from difflib import unified_diff
@@ -19,6 +20,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 CASES = ROOT / "tests/php_src/pgsql"
 EXAMPLE = ROOT / "examples/pgsql"
+UPSTREAM_CASES = CASES / "upstream_cases.json"
 
 
 @contextmanager
@@ -47,6 +49,11 @@ def database():
         subprocess.run(["docker", "rm", "-f", "-v", container], check=True, stdout=subprocess.DEVNULL)
 
 
+def upstream_cases() -> dict[str, str]:
+    """Returns the pinned upstream fixture text, base64-encoded per file name."""
+    return json.loads(UPSTREAM_CASES.read_text())
+
+
 def inventory():
     """Verify the exact corpus and permit execution only for its functional entries."""
     entries = {}
@@ -56,12 +63,12 @@ def inventory():
             raise ValueError(f"Duplicate inventory entry {name}")
         entries[name] = disposition
         if disposition == "functional":
-            data = (CASES / "upstream" / name).read_bytes()
+            data = base64.b64decode(upstream_cases()[name])
             blob = b"blob " + str(len(data)).encode() + b"\0" + data
             if hashlib.sha1(blob).hexdigest() != oid:
                 raise ValueError(f"Upstream blob mismatch in {name}")
     allowed = {name for name, reason in entries.items() if reason == "functional"}
-    if len(entries) != 102 or allowed != {p.name for p in (CASES / "upstream").glob("*.phpt")}:
+    if len(entries) != 102 or allowed != set(upstream_cases()):
         raise ValueError("Pinned php-8.5.10 inventory differs from the checked-in corpus")
     return sorted(allowed)
 
@@ -121,7 +128,8 @@ def compare(actual, expected, formatted=False):
 
 
 def run_phpt(args, work, env, filename):
-    parts = re.split(r"^--([A-Z]+)--\n", (CASES / "upstream" / filename).read_text(), flags=re.M)
+    source = base64.b64decode(upstream_cases()[filename]).decode("utf-8", "surrogateescape")
+    parts = re.split(r"^--([A-Z]+)--\n", source, flags=re.M)
     sections = dict(zip(parts[1::2], parts[2::2]))
     if "SKIPIF" in sections:
         skip_source = sections["SKIPIF"]
@@ -212,7 +220,7 @@ def main():
     command = parser.add_mutually_exclusive_group()
     command.add_argument("--elephc", type=Path, help="Compiler for application programs")
     command.add_argument("--php", type=Path, help="PHP CLI with ext/pgsql loaded")
-    parser.add_argument("--upstream", action="store_true", help="Run the inventory's functional PHPTs")
+    parser.add_argument("--upstream", action="store_true", help="Run the inventory's functional upstream cases")
     parser.add_argument("--check-inventory", action="store_true", help="Verify provenance and exit")
     parser.add_argument("--case", action="append", help="Run only these exact names")
     parser.add_argument("--ci-service", action="store_true",
@@ -220,7 +228,7 @@ def main():
     args = parser.parse_args()
     upstream = inventory()
     if args.check_inventory:
-        print(f"{len(upstream)} functional PHPTs of 102 inventoried")
+        print(f"{len(upstream)} functional upstream cases of 102 inventoried")
         return 0
     if args.ci_service and (args.upstream or os.getenv("GITHUB_ACTIONS") != "true"):
         parser.error("--ci-service is for local fixtures in the CI service job")

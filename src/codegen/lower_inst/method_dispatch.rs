@@ -402,6 +402,13 @@ pub(super) fn class_is_same_or_subclass(
     false
 }
 
+/// Returns whether a class's emitted `__toString` can reach the optional elephc-phar bridge.
+fn phar_archive_helper_class(ctx: &FunctionContext<'_>, class_name: &str) -> bool {
+    let key = class_name.trim_start_matches('\\').to_ascii_lowercase();
+    matches!(key.as_str(), "phar" | "phardata" | "pharfileinfo")
+        || class_is_same_or_subclass(ctx, class_name, "Phar")
+}
+
 /// Collects concrete class-method candidates for a boxed `Mixed` receiver.
 pub(super) fn mixed_method_candidates(
     ctx: &FunctionContext<'_>,
@@ -422,6 +429,14 @@ fn method_candidates(
     let class_names = ctx.module.class_infos.keys().cloned().collect::<Vec<_>>();
     let mut candidates = Vec::new();
     for class_name in class_names {
+        // `Phar::__toString` reaches the optional elephc-phar bridge. A program that never
+        // uses Phar does not link that bridge, so including the builtin class in a shared
+        // `Mixed` string ladder would leave an undefined symbol at link time.
+        if !ctx.module.required_runtime_features.phar_archive
+            && phar_archive_helper_class(ctx, &class_name)
+        {
+            continue;
+        }
         if let Some(ancestor) = ancestor {
             if !class_is_same_or_subclass(ctx, &class_name, ancestor) {
                 continue;

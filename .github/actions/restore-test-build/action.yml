@@ -12,7 +12,7 @@ inputs:
     default: ${{ github.run_id }}
   download-deadline-seconds:
     description: Per-attempt downloader deadline for the shared test archive
-    default: '300'
+    default: '600'
 runs:
   using: composite
   steps:

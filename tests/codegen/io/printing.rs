@@ -785,3 +785,87 @@ print_r($value);
         "sentinel comparison must precede the print_r object walker call, got:\n{body}"
     );
 }
+
+/// Verifies `var_dump()` renders `DateTime` through PHP's `date`/`timezone_type`/`timezone`
+/// projection instead of leaking the compiler's private backing slots.
+#[test]
+fn test_var_dump_datetime_projects_php_debug_fields() {
+    let out = compile_and_run(
+        r#"<?php
+date_default_timezone_set("UTC");
+var_dump(new DateTime("2024-01-02 03:04:05.123456"));
+"#,
+    );
+    assert_eq!(
+        out,
+        "object(DateTime)#1 (3) {\n  [\"date\"]=>\n  string(26) \"2024-01-02 03:04:05.123456\"\n  [\"timezone_type\"]=>\n  int(3)\n  [\"timezone\"]=>\n  string(3) \"UTC\"\n}\n"
+    );
+}
+
+/// Verifies a bare `@<timestamp>` keeps PHP's fixed `+00:00` zone in the debug projection and
+/// reports `timezone_type` 1 there.
+#[test]
+fn test_var_dump_datetime_at_timestamp_projects_fixed_offset() {
+    let out = compile_and_run(
+        r#"<?php
+var_dump(new DateTimeImmutable("@0"));
+"#,
+    );
+    assert_eq!(
+        out,
+        "object(DateTimeImmutable)#1 (3) {\n  [\"date\"]=>\n  string(26) \"1970-01-01 00:00:00.000000\"\n  [\"timezone_type\"]=>\n  int(1)\n  [\"timezone\"]=>\n  string(6) \"+00:00\"\n}\n"
+    );
+}
+
+/// Verifies a DateTime subclass keeps its own public property ahead of the three debug fields,
+/// matching PHP's `__debugInfo()` ordering and count.
+#[test]
+fn test_var_dump_datetime_subclass_keeps_user_properties() {
+    let out = compile_and_run(
+        r#"<?php
+class MyDateTime extends DateTime { public $foo = 7; }
+date_default_timezone_set("Europe/Paris");
+var_dump(new MyDateTime("2024-01-02 03:04:05"));
+"#,
+    );
+    assert_eq!(
+        out,
+        "object(MyDateTime)#1 (4) {\n  [\"foo\"]=>\n  int(7)\n  [\"date\"]=>\n  string(26) \"2024-01-02 03:04:05.000000\"\n  [\"timezone_type\"]=>\n  int(3)\n  [\"timezone\"]=>\n  string(12) \"Europe/Paris\"\n}\n"
+    );
+}
+
+/// Verifies `print_r()` uses the same DateTime projection rather than the declared backing
+/// slots.
+#[test]
+fn test_print_r_datetime_projects_php_debug_fields() {
+    let out = compile_and_run(
+        r#"<?php
+date_default_timezone_set("Europe/Paris");
+print_r(new DateTime("2024-01-02 03:04:05"));
+"#,
+    );
+    assert_eq!(
+        out,
+        "DateTime Object\n(\n    [date] => 2024-01-02 03:04:05.000000\n    [timezone_type] => 3\n    [timezone] => Europe/Paris\n)\n"
+    );
+}
+
+/// Verifies `var_export()` exports a DateTime through the virtual date fields while a user
+/// class's own `__debugInfo()` still does not affect its declared-property export.
+#[test]
+fn test_var_export_datetime_projects_php_debug_fields() {
+    let out = compile_and_run(
+        r#"<?php
+class MyDateTime extends DateTime { public $foo = 7; }
+class DebugOnly { public $x = 1; public function __debugInfo() { return ["y" => 2]; } }
+date_default_timezone_set("UTC");
+var_export(new MyDateTime("2024-01-02 03:04:05"));
+echo "\n";
+var_export(new DebugOnly());
+"#,
+    );
+    assert_eq!(
+        out,
+        "\\MyDateTime::__set_state(array(\n   'foo' => 7,\n   'date' => '2024-01-02 03:04:05.000000',\n   'timezone_type' => 3,\n   'timezone' => 'UTC',\n))\n\\DebugOnly::__set_state(array(\n   'x' => 1,\n))"
+    );
+}

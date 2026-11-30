@@ -88,10 +88,12 @@ mod codegen {
     mod readline;
     mod readline_php_src;
     mod readline_terminal;
-    mod gmp_phpt;
+    mod gmp_php_src;
     mod gmp_eval;
     mod gmp_class;
     mod gmp_math;
+    mod intl_php_src;
+    mod intl_review_fixes;
     mod simplexml;
     mod simplexml_php_src;
     mod tidy_php_src;

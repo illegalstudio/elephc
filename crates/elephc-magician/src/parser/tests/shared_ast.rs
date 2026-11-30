@@ -415,9 +415,19 @@ fn chopper_scans_tagless_eval_with_runtime_token_boundaries() {
         crate::lexer::Token::new(TokenKind::Semicolon, 2),
         crate::lexer::Token::new(TokenKind::Eof, 2),
     ]);
-    for source in ["return .5;", "return 1.;"] {
+    // A leading-dot float stays split in the legacy token stream, while a trailing-dot
+    // float is a single number token now that the runtime profile shares the trailing-dot
+    // rule with the compiler profile.
+    let tokens = tokenize("return .5;").unwrap();
+    assert_eq!(tokens.iter().filter(|token| matches!(token.kind(), TokenKind::Dot)).count(), 1);
+    for (source, value) in [("return 1.;", 1.0), ("return 1.e3;", 1000.0)] {
         let tokens = tokenize(source).unwrap();
-        assert_eq!(tokens.iter().filter(|token| matches!(token.kind(), TokenKind::Dot)).count(), 1);
+        assert_eq!(tokens.iter().filter(|token| matches!(token.kind(), TokenKind::Dot)).count(), 0);
+        assert_eq!(
+            tokens.iter().filter(|token| matches!(token.kind(), TokenKind::Float(v) if *v == value)).count(),
+            1,
+            "{source}"
+        );
     }
     assert_eq!(tokenize("return $città;"), Err(EvalParseError::UnexpectedToken));
 }

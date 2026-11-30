@@ -381,9 +381,10 @@ pub(super) fn require_array_like_operand(ty: PhpType, name: &str) -> Result<()> 
 pub(super) fn two_hash_operand_needs_conversion(ty: PhpType, name: &str) -> Result<bool> {
     match ty.codegen_repr() {
         PhpType::AssocArray { .. } => Ok(false),
-        PhpType::Array(elem) if matches!(*elem, PhpType::Int | PhpType::Float | PhpType::Bool) => {
-            Ok(true)
-        }
+        // `__rt_array_to_hash` retains strings, heap values and inline tagged scalars alike,
+        // so every indexed element shape can feed a hash-based operand. Keeping this open
+        // also makes an empty `[]` operand (array<never>) convertible.
+        PhpType::Array(_) => Ok(true),
         other => Err(CodegenIrError::unsupported(format!(
             "{} hash operand PHP type {:?}",
             name, other
