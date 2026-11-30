@@ -405,7 +405,8 @@ fn without_include_path(text: &str) -> String {
 #[test]
 fn closed_world_runtime_include_runs_units_answers_once_and_fails_like_php() {
     let dir = include_fixture("cw_include");
-    let flags = closed_flags(&dir);
+    let mut flags = closed_flags(&dir);
+    flags.extend(["--ini".to_string(), "display_errors=stderr".to_string()]);
     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
     compile_ok(&dir, &flags);
     let ours = run(&dir);
@@ -418,9 +419,9 @@ fn closed_world_runtime_include_runs_units_answers_once_and_fails_like_php() {
         .expect("php must be installed to pin the reference behaviour");
 
     // The values: a compiled unit's return value, then `true` twice for `_once`, false for the
-    // failed includes (the first silenced). The failed `require` raises a real `Error`, which
-    // elephc reports uncaught where php's CLI does by default (stdout); this php run sends it to
-    // stderr, so it is split off before the values are compared.
+    // failed includes (the first silenced). The warnings are displayed on stderr on both sides;
+    // the failed `require` raises a real `Error`, which elephc reports uncaught on stdout, so it
+    // is split off before the values are compared (this php run sends it to stderr).
     let ours_stdout = text(&ours.stdout);
     let (values, uncaught) = ours_stdout
         .split_once("\nFatal error: ")
@@ -514,9 +515,17 @@ fn closed_world_program_carries_no_interpreter_symbol() {
 /// Compiles `source` as `main.php` in a fresh dir with `--closed-world --heap-debug`, runs it, and
 /// returns `(stdout, heap summary line, dir)`.
 fn closed_run(prefix: &str, source: &str) -> (String, String, PathBuf) {
+    closed_run_with(prefix, source, &[])
+}
+
+/// `closed_run` with extra compiler flags, e.g. `--ini display_errors=stderr` to keep a runtime
+/// diagnostic off the stdout that is compared with php's.
+fn closed_run_with(prefix: &str, source: &str, extra: &[&str]) -> (String, String, PathBuf) {
     let dir = make_test_dir(prefix);
     fs::write(dir.join("main.php"), source).unwrap();
-    compile_ok(&dir, &["--closed-world", "--heap-debug"]);
+    let mut flags = vec!["--closed-world", "--heap-debug"];
+    flags.extend_from_slice(extra);
+    compile_ok(&dir, &flags);
     let output = run(&dir);
     let heap = text(&output.stderr)
         .lines()
@@ -2723,7 +2732,7 @@ fn closed_world_buffer_builtin_name_in_a_string_compiles() {
 #[test]
 fn closed_world_failed_require_throws_a_catchable_error() {
     let source = "<?php\n$p = __DIR__ . '/missing-' . $argc . '.php';\ntry { require $p; }\ncatch (\\Error $e) { echo 'fallback: ', get_class($e), ': ', str_replace(__DIR__, 'DIR', $e->getMessage()), \"\\n\"; }\nfinally { echo \"finally\\n\"; }\necho \"after\\n\";\n";
-    let (stdout, heap, dir) = closed_run("cw_require_catch", source);
+    let (stdout, heap, dir) = closed_run_with("cw_require_catch", source, &["--ini", "display_errors=stderr"]);
     assert_eq!(stdout, without_include_path(&php_stdout(&dir)));
     assert_eq!(stdout, "fallback: Error: Failed opening required 'DIR/missing-1.php'\nfinally\nafter\n");
     assert!(heap.contains("leak summary: clean"), "{heap}");
@@ -2756,12 +2765,12 @@ fn by_ref_write_back_through_callables_matches_php_closed_and_with_the_interpret
     let dir = make_test_dir("cw_write_back");
     fs::write(dir.join("main.php"), include_str!("fixtures/by_ref_write_back_through_callables.php")).unwrap();
     let expected = php_stdout(&dir);
-    compile_ok(&dir, &["--closed-world", "--heap-debug"]);
+    compile_ok(&dir, &["--closed-world", "--heap-debug", "--ini", "display_errors=stderr"]);
     let closed = run(&dir);
     assert_eq!(text(&closed.stdout), expected, "closed world");
     assert!(text(&closed.stderr).contains("leak summary: clean"), "{}", text(&closed.stderr));
     assert!(!links_interpreter(&dir), "the by-reference query is answered from the descriptor");
-    compile_ok(&dir, &["--with-eval", "--heap-debug"]);
+    compile_ok(&dir, &["--with-eval", "--heap-debug", "--ini", "display_errors=stderr"]);
     let linked = run(&dir);
     assert!(links_interpreter(&dir));
     assert_eq!(text(&linked.stdout), expected, "interpreter linked");
