@@ -3160,6 +3160,291 @@ fn web_multipart_file_contents_readable() {
     assert!(resp.ends_with("UPLOAD-CONTENT-OK"), "upload content not read back: {:?}", resp);
 }
 
+/// Builds one `multipart/form-data` part (boundary `B`) for the upload tests.
+fn upload_part(name: &str, filename: Option<&str>, content_type: Option<&str>, data: &str) -> String {
+    let mut head = format!("Content-Disposition: form-data; name=\"{name}\"");
+    if let Some(filename) = filename {
+        head.push_str(&format!("; filename=\"{filename}\""));
+    }
+    if let Some(content_type) = content_type {
+        head.push_str(&format!("\r\nContent-Type: {content_type}"));
+    }
+    format!("--B\r\n{head}\r\n\r\n{data}\r\n")
+}
+
+/// POSTs `parts` as one multipart body to `path` and returns the response body.
+fn post_multipart(addr: &str, path: &str, parts: &[String]) -> String {
+    let body = format!("{}--B--\r\n", parts.concat());
+    let response = http_request(
+        addr,
+        "POST",
+        path,
+        &[("Content-Type", "multipart/form-data; boundary=B")],
+        &body,
+    );
+    response
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body.to_string())
+        .unwrap_or(response)
+}
+
+/// Replaces every JSON string that holds a spooled upload path with `<TMP>`, so the
+/// remaining text can be compared with what `php -S` printed for the same request.
+fn mask_upload_paths(json: &str) -> String {
+    json.split('"')
+        .enumerate()
+        .map(|(index, piece)| {
+            if index % 2 == 1 && piece.contains("elephc_up") {
+                "<TMP>"
+            } else {
+                piece
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\"")
+}
+
+/// Spawns a web server whose temp directory is `tmp`, so a test can see its spool.
+fn spawn_server_in_tmp(bin: &Path, addr: &str, tmp: &Path, extra_args: &[&str]) -> ServerGuard {
+    let child = Command::new(bin)
+        .env("TMPDIR", tmp)
+        .arg("--listen").arg(addr)
+        .arg("--workers").arg("1")
+        .args(extra_args)
+        .spawn_group()
+        .expect("failed to spawn web server");
+    wait_until_ready(addr);
+    child
+}
+
+/// Counts the spooled upload files currently in `tmp`.
+fn spooled_uploads(tmp: &Path) -> usize {
+    fs::read_dir(tmp)
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("elephc_up")
+        })
+        .count()
+}
+
+/// The `$_FILES` shapes match what `php -S` 8.5.10 printed for the same bodies: the client
+/// name is split into `name` and `full_path` on `/` and `\`, array form names nest, empty
+/// inputs are error 4, `MAX_FILE_SIZE` refuses before writing, and unregistrable names drop.
+#[test]
+fn web_files_shapes_match_php() {
+    let dir = make_test_dir("web_files_shapes");
+    let src = "<?php echo json_encode(['FILES' => $_FILES], JSON_UNESCAPED_SLASHES);";
+    let bin = compile_web(&dir, src, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let big = "this is longer than ten bytes";
+    let cases: Vec<(&str, Vec<String>, &str)> = vec![
+        (
+            "traversal",
+            vec![upload_part("f", Some("../../../../tmp/evil.php"), Some("text/x-foo"), "AAA")],
+            r#"{"FILES":{"f":{"name":"evil.php","full_path":"../../../../tmp/evil.php","type":"text/x-foo","tmp_name":"<TMP>","error":0,"size":3}}}"#,
+        ),
+        (
+            "windows",
+            vec![upload_part("f", Some("C:\\dir\\x.txt"), Some("text/plain"), "AAA")],
+            r#"{"FILES":{"f":{"name":"x.txt","full_path":"C:\\dir\\x.txt","type":"text/plain","tmp_name":"<TMP>","error":0,"size":3}}}"#,
+        ),
+        (
+            "empty",
+            vec![upload_part("f", Some(""), None, "")],
+            r#"{"FILES":{"f":{"name":"","full_path":"","type":"","tmp_name":"","error":4,"size":0}}}"#,
+        ),
+        (
+            "empty with data",
+            vec![upload_part("f", Some(""), None, "zzz")],
+            r#"{"FILES":{"f":{"name":"","full_path":"","type":"","tmp_name":"","error":4,"size":0}}}"#,
+        ),
+        (
+            "array",
+            vec![
+                upload_part("f[]", Some("a/one.txt"), None, "1"),
+                upload_part("f[]", Some("b/two.txt"), None, "22"),
+            ],
+            r#"{"FILES":{"f":{"name":["one.txt","two.txt"],"full_path":["a/one.txt","b/two.txt"],"type":["",""],"tmp_name":["<TMP>","<TMP>"],"error":[0,0],"size":[1,2]}}}"#,
+        ),
+        (
+            "nested",
+            vec![
+                upload_part("f[a][b]", Some("../x.txt"), None, "1"),
+                upload_part("f[a][c]", Some("y.txt"), None, "22"),
+            ],
+            r#"{"FILES":{"f":{"name":{"a":{"b":"x.txt","c":"y.txt"}},"full_path":{"a":{"b":"../x.txt","c":"y.txt"}},"type":{"a":{"b":"","c":""}},"tmp_name":{"a":{"b":"<TMP>","c":"<TMP>"}},"error":{"a":{"b":0,"c":0}},"size":{"a":{"b":1,"c":2}}}}}"#,
+        ),
+        (
+            "dots and trailing separators",
+            vec![
+                upload_part("f", Some(".."), None, "A"),
+                upload_part("g", Some("."), None, "A"),
+                upload_part("h", Some("dir/"), None, "A"),
+                upload_part("i", Some("/"), None, "A"),
+            ],
+            r#"{"FILES":{"f":{"name":"..","full_path":"..","type":"","tmp_name":"<TMP>","error":0,"size":1},"g":{"name":".","full_path":".","type":"","tmp_name":"<TMP>","error":0,"size":1},"h":{"name":"","full_path":"dir/","type":"","tmp_name":"<TMP>","error":0,"size":1},"i":{"name":"","full_path":"/","type":"","tmp_name":"<TMP>","error":0,"size":1}}}"#,
+        ),
+        (
+            "MAX_FILE_SIZE before the file",
+            vec![upload_part("MAX_FILE_SIZE", None, None, "10"), upload_part("f", Some("a.txt"), Some("text/plain; charset=x"), big)],
+            r#"{"FILES":{"f":{"name":"a.txt","full_path":"a.txt","type":"","tmp_name":"","error":2,"size":0}}}"#,
+        ),
+        (
+            "MAX_FILE_SIZE changes between files",
+            vec![
+                upload_part("MAX_FILE_SIZE", None, None, "10"),
+                upload_part("f", Some("a.txt"), None, "short"),
+                upload_part("g", Some("b.txt"), None, big),
+                upload_part("MAX_FILE_SIZE", None, None, "100"),
+                upload_part("h", Some("c.txt"), None, big),
+            ],
+            r#"{"FILES":{"f":{"name":"a.txt","full_path":"a.txt","type":"","tmp_name":"<TMP>","error":0,"size":5},"g":{"name":"b.txt","full_path":"b.txt","type":"","tmp_name":"","error":2,"size":0},"h":{"name":"c.txt","full_path":"c.txt","type":"","tmp_name":"<TMP>","error":0,"size":29}}}"#,
+        ),
+        (
+            "type loses its parameters",
+            vec![upload_part("f", Some("x.txt"), Some("text/html; charset=utf-8"), "AA")],
+            r#"{"FILES":{"f":{"name":"x.txt","full_path":"x.txt","type":"text/html","tmp_name":"<TMP>","error":0,"size":2}}}"#,
+        ),
+        (
+            "type keeps its case",
+            vec![upload_part("f", Some("a.txt"), Some("TEXT/Plain"), "A")],
+            r#"{"FILES":{"f":{"name":"a.txt","full_path":"a.txt","type":"TEXT/Plain","tmp_name":"<TMP>","error":0,"size":1}}}"#,
+        ),
+        (
+            "duplicate name keeps the last",
+            vec![upload_part("f", Some("a.txt"), None, "AA"), upload_part("f", Some("b.txt"), None, "BBB")],
+            r#"{"FILES":{"f":{"name":"b.txt","full_path":"b.txt","type":"","tmp_name":"<TMP>","error":0,"size":3}}}"#,
+        ),
+        (
+            "dot and space in the name",
+            vec![upload_part("a.b", Some("x.txt"), None, "1"), upload_part("c d", Some("y.txt"), None, "2")],
+            r#"{"FILES":{"a_b":{"name":"x.txt","full_path":"x.txt","type":"","tmp_name":"<TMP>","error":0,"size":1},"c_d":{"name":"y.txt","full_path":"y.txt","type":"","tmp_name":"<TMP>","error":0,"size":1}}}"#,
+        ),
+        (
+            "unregistrable name",
+            vec![upload_part("e[f", Some("x.txt"), None, "1")],
+            r#"{"FILES":[]}"#,
+        ),
+    ];
+    for (label, parts, expected) in cases {
+        let body = post_multipart(&addr, "/", &parts);
+        assert_eq!(mask_upload_paths(&body), expected, "case `{label}`");
+    }
+}
+
+/// `--max-file-uploads` bounds the files written, as `php -d max_file_uploads=3` does: the
+/// parts after the limit get no entry (an empty input among them too) and are never spooled.
+#[test]
+fn web_files_limit_flag_matches_php() {
+    let dir = make_test_dir("web_files_limit");
+    let tmp = dir.join("spool");
+    fs::create_dir_all(&tmp).unwrap();
+    let src = "<?php echo json_encode(['FILES' => $_FILES], JSON_UNESCAPED_SLASHES);";
+    let bin = compile_web(&dir, src, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server_in_tmp(&bin, &addr, &tmp, &["--max-file-uploads", "3"]);
+    let mut parts: Vec<String> = (0..5)
+        .map(|i| upload_part(&format!("f{i}"), Some(&format!("n{i}.txt")), Some("text/plain"), &format!("d{i}")))
+        .collect();
+    parts.push(upload_part("late", None, None, "L"));
+    parts.push(upload_part("lateempty", Some(""), None, ""));
+    parts.push(upload_part("latefile", Some("z.txt"), None, "Z"));
+    let body = post_multipart(&addr, "/", &parts);
+    let expected = r#"{"FILES":{"f0":{"name":"n0.txt","full_path":"n0.txt","type":"text/plain","tmp_name":"<TMP>","error":0,"size":2},"f1":{"name":"n1.txt","full_path":"n1.txt","type":"text/plain","tmp_name":"<TMP>","error":0,"size":2},"f2":{"name":"n2.txt","full_path":"n2.txt","type":"text/plain","tmp_name":"<TMP>","error":0,"size":2}}}"#;
+    assert_eq!(mask_upload_paths(&body), expected);
+    assert_eq!(spooled_uploads(&tmp), 0, "the request's files are removed once it ends");
+}
+
+/// A hostile body is bounded: 20,000 file parts write only the default 20 files, and 50,000
+/// empty file inputs register php's 1,020 (1000 + `max_file_uploads`) entries, none written.
+#[test]
+fn web_files_oversized_requests_are_bounded() {
+    let dir = make_test_dir("web_files_bounded");
+    let tmp = dir.join("spool");
+    fs::create_dir_all(&tmp).unwrap();
+    let probe = format!("{}", tmp.display());
+    let src = format!(
+        "<?php $n = 0; foreach (scandir('{probe}') as $e) {{ if (strncmp($e, 'elephc_up', 9) === 0) {{ $n++; }} }} \
+         echo count($_FILES), '|', $n;"
+    );
+    let bin = compile_web(&dir, &src, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server_in_tmp(&bin, &addr, &tmp, &[]);
+    let many: Vec<String> = (0..20_000)
+        .map(|i| upload_part(&format!("f{i}"), Some("n.txt"), None, "d"))
+        .collect();
+    assert_eq!(post_multipart(&addr, "/", &many), "20|20", "20 entries, 20 files on disk");
+    assert_eq!(spooled_uploads(&tmp), 0);
+    let empty: Vec<String> = (0..50_000)
+        .map(|i| upload_part(&format!("f{i}"), Some(""), None, ""))
+        .collect();
+    assert_eq!(post_multipart(&addr, "/", &empty), "1020|0", "php's part bound, nothing written");
+}
+
+/// Every way out of a request removes its upload: normal end, `exit`, an uncaught exception.
+/// A file the script renamed away keeps its new place, and the worker stays usable.
+#[test]
+fn web_uploads_are_removed_when_the_request_ends() {
+    for mode in ["worker", "pool", "request"] {
+        let dir = make_test_dir(&format!("web_upload_cleanup_{mode}"));
+        let tmp = dir.join("spool");
+        fs::create_dir_all(&tmp).unwrap();
+        let probe = dir.join("probe");
+        fs::create_dir_all(&probe).unwrap();
+        let src = format!(
+            "<?php $t = $_FILES['f']['tmp_name'] ?? ''; \
+             file_put_contents('{p}/last.txt', $t); \
+             $during = $t === '' ? 'none' : file_get_contents($t); \
+             $m = $_GET['m'] ?? ''; \
+             if ($m === 'keep') {{ rename($t, '{p}/kept.bin'); }} \
+             if ($m === 'exit') {{ echo $during; exit(0); }} \
+             if ($m === 'throw') {{ throw new Exception('boom'); }} \
+             echo $during;",
+            p = probe.display()
+        );
+        let bin = if mode == "worker" {
+            compile_web(&dir, &src, "app")
+        } else {
+            compile_isolated_web(&dir, &src, "app", mode)
+        };
+        let addr = format!("127.0.0.1:{}", free_port());
+        let _server = spawn_server_in_tmp(&bin, &addr, &tmp, &[]);
+        for query in ["/", "/?m=exit", "/?m=throw", "/?m=keep", "/"] {
+            let parts = [upload_part("f", Some("a.txt"), None, "PAYLOAD")];
+            let body = post_multipart(&addr, query, &parts);
+            let seen = fs::read_to_string(probe.join("last.txt")).unwrap();
+            assert!(seen.contains("elephc_up"), "{mode} {query}: no spooled path: {seen:?}");
+            // `exit()` ends the worker process (or the handler child) before any response is
+            // sent, and an uncaught exception answers with its own error page.
+            if query == "/" || query == "/?m=keep" {
+                assert!(body.starts_with("PAYLOAD"), "{mode} {query}: {body:?}");
+            }
+            assert!(
+                !Path::new(&seen).exists(),
+                "{mode} {query}: {seen} outlived its request"
+            );
+            assert_eq!(spooled_uploads(&tmp), 0, "{mode} {query}: spool not empty");
+            // A worker ended by `exit()` is respawned by the master: wait for it.
+            let mut served = false;
+            for _ in 0..100 {
+                if try_http_get(&addr, "/?m=probe").contains("none") {
+                    served = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(served, "{mode} {query}: the server did not recover");
+        }
+        assert_eq!(fs::read_to_string(probe.join("kept.bin")).unwrap(), "PAYLOAD");
+    }
+}
+
 /// Verifies a namespaced --web program (classes under a namespace) compiles and
 /// serves. The B1 uncaught-exception wrap must not reorder top-level namespace
 /// declarations away from the classes they scope (it skips the wrap entirely when

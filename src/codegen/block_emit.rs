@@ -59,15 +59,23 @@ const HOSTED_EXIT_HOOK: &str = "elephc_php_ext_exit_hook";
 /// transaction counts: runs the one, then the other (`emit_chained_exit_hooks`).
 const CHAINED_EXIT_HOOKS: &str = "__rt_exit_hooks";
 
-/// Emits `__rt_exit_hooks`: the hosted extensions' shutdown, then the APM
-/// flush, each told the exit status the exit sequence passes in the first
-/// argument register. That register's caller-saved, so the status is kept in a
-/// callee-saved one, itself saved and restored: exit sequences stash the code
-/// they exit with there.
-fn emit_chained_exit_hooks(emitter: &mut Emitter, hosted: &str, flush: &str) {
+/// The `--web` bridge's process-exit routine: it removes the request's spooled upload
+/// files, because `exit()` ends the process without returning to the bridge.
+const WEB_EXIT_HOOK: &str = "elephc_web_exit_hook";
+
+/// The chain that runs the other exit hooks, then [`WEB_EXIT_HOOK`].
+const WEB_CHAINED_EXIT_HOOKS: &str = "__rt_exit_hooks_web";
+
+/// Emits the exit hook `label`: the `first` hook, then the `second`, each told
+/// the exit status the exit sequence passes in the first argument register
+/// (the hosted extensions' shutdown, then the APM flush, for `__rt_exit_hooks`).
+/// That register's caller-saved, so the status is kept in a callee-saved one,
+/// itself saved and restored: exit sequences stash the code they exit with
+/// there.
+fn emit_chained_exit_hooks(emitter: &mut Emitter, label: &str, hosted: &str, flush: &str) {
     emitter.blank();
-    emitter.comment("--- runtime: exit_hooks (hosted extensions, then the apm flush) ---");
-    emitter.label_global(CHAINED_EXIT_HOOKS);
+    emitter.comment("--- runtime: exit_hooks (the first hook, then the second) ---");
+    emitter.label_global(label);
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction("stp x29, x30, [sp, #-32]!");                   // save frame pointer and return address
@@ -196,7 +204,7 @@ pub(super) fn emit_module(
                 match emitter.exit_hook.take() {
                     None => emitter.exit_hook = Some(flush),
                     Some(hosted) => {
-                        emit_chained_exit_hooks(emitter, &hosted, &flush);
+                        emit_chained_exit_hooks(emitter, CHAINED_EXIT_HOOKS, &hosted, &flush);
                         emitter.exit_hook = Some(CHAINED_EXIT_HOOKS.to_string());
                     }
                 }
@@ -205,6 +213,19 @@ pub(super) fn emit_module(
         if let Some(key) = module.probe_key {
             let symbol = emitter.target.extern_symbol("elephc_probe_build_key");
             data.add_named_symbol(symbol, &key);
+        }
+    }
+    // `exit()` in a `--web` handler ends the process without returning to the bridge, so the
+    // bridge's own exit routine runs through the same hook: it deletes the request's spooled
+    // upload files, after the hooks above have had their say.
+    if emit == Emit::Executable && web {
+        let cleanup = emitter.target.extern_symbol(WEB_EXIT_HOOK);
+        match emitter.exit_hook.take() {
+            None => emitter.exit_hook = Some(cleanup),
+            Some(previous) => {
+                emit_chained_exit_hooks(emitter, WEB_CHAINED_EXIT_HOOKS, &previous, &cleanup);
+                emitter.exit_hook = Some(WEB_CHAINED_EXIT_HOOKS.to_string());
+            }
         }
     }
     function_variants::emit_dispatchers(module, emitter, data);
@@ -2093,6 +2114,7 @@ mod exit_hook_tests {
             let mut emitter = Emitter::new(target);
             emit_chained_exit_hooks(
                 &mut emitter,
+                CHAINED_EXIT_HOOKS,
                 hosted.split_whitespace().last().unwrap(),
                 flush.split_whitespace().last().unwrap(),
             );

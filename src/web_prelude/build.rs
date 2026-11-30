@@ -225,17 +225,16 @@ fn decl_extern_elephc_web_multipart_name() -> Stmt {
         .build()
 }
 
-/// `elephc_web_multipart_filename` — transcribed from the PHP form.
-fn decl_extern_elephc_web_multipart_filename() -> Stmt {
-    extern_fn("elephc_web_multipart_filename", "elephc_web")
-        .param("i", CType::Int)
-        .returns(CType::Str)
+/// `elephc_web_files_group_count` — the number of `$_FILES` base variables of the request.
+fn decl_extern_elephc_web_files_group_count() -> Stmt {
+    extern_fn("elephc_web_files_group_count", "elephc_web")
+        .returns(CType::Int)
         .build()
 }
 
-/// `elephc_web_multipart_type` — transcribed from the PHP form.
-fn decl_extern_elephc_web_multipart_type() -> Stmt {
-    extern_fn("elephc_web_multipart_type", "elephc_web")
+/// `elephc_web_files_group_query` — the url-encoded `$_FILES` registration query of one base variable.
+fn decl_extern_elephc_web_files_group_query() -> Stmt {
+    extern_fn("elephc_web_files_group_query", "elephc_web")
         .param("i", CType::Int)
         .returns(CType::Str)
         .build()
@@ -1153,15 +1152,69 @@ fn decl_stmt_bootstrap_25() -> Stmt {
     s_assign("_FILES", e_array(vec![]))
 }
 
+/// `__elephc_files_ints` — casts a `$_FILES` `error` / `size` leaf, however deeply an array
+/// form name (`f[a][b]`) nested it, to the integer php stores (the registration query only
+/// carries strings).
+fn decl_fn_elephc_files_ints() -> Stmt {
+    function("__elephc_files_ints")
+        .param("v", t_mixed())
+        .returns(t_mixed())
+        .body(vec![
+            s_if(
+                e_call("is_array", vec![e_var("v")]),
+                vec![
+                    s_assign("out", e_array(vec![])),
+                    s_foreach(e_var("v"), Some("k"), "e", vec![
+                        s_array_assign("out", e_var("k"), e_call("__elephc_files_ints", vec![e_var("e")])),
+                    ]),
+                    s_return(e_var("out")),
+                ],
+                vec![],
+                None,
+            ),
+            s_return(e_cast(CastType::Int, e_var("v"))),
+        ])
+        .build()
+}
+
+/// `__elephc_files_entry` — one base variable of the parsed registration query, with its
+/// `error` and `size` attributes turned back into integers.
+fn decl_fn_elephc_files_entry() -> Stmt {
+    function("__elephc_files_entry")
+        .param("entry", t_mixed())
+        .returns(t_mixed())
+        .body(vec![
+            s_assign("out", e_array(vec![])),
+            s_foreach(e_var("entry"), Some("attr"), "sub", vec![
+                s_if(
+                    e_binop(
+                        e_binop(e_var("attr"), BinOp::StrictEq, e_str("error")),
+                        BinOp::Or,
+                        e_binop(e_var("attr"), BinOp::StrictEq, e_str("size")),
+                    ),
+                    vec![
+                        s_array_assign("out", e_var("attr"), e_call("__elephc_files_ints", vec![e_var("sub")])),
+                    ],
+                    vec![],
+                    Some(vec![
+                        s_array_assign("out", e_var("attr"), e_var("sub")),
+                    ]),
+                ),
+            ]),
+            s_return(e_var("out")),
+        ])
+        .build()
+}
+
 /// `bootstrap 26` — transcribed from the PHP form.
 fn decl_stmt_bootstrap_26() -> Stmt {
     s_if(
         e_binop(e_call("strpos", vec![e_call("strtoupper", vec![e_var("__elephc_ct")]), e_str("MULTIPART/FORM-DATA")]), BinOp::StrictNotEq, e_bool(false)),
         vec![
             s_assign("__elephc_mpc", e_call("elephc_web_multipart_count", vec![])),
+            // The bridge has already split the body: these are the plain form fields only.
             s_for(Some(s_assign("__elephc_mpi", e_int(0))), Some(e_binop(e_var("__elephc_mpi"), BinOp::Lt, e_var("__elephc_mpc"))), Some(s_expr(e_post_inc("__elephc_mpi"))), vec![
                 s_assign("__elephc_mpn", e_call("elephc_web_multipart_name", vec![e_var("__elephc_mpi")])),
-                s_assign("__elephc_mpf", e_call("elephc_web_multipart_filename", vec![e_var("__elephc_mpi")])),
                 s_assign("__elephc_mpv_len", e_call("elephc_web_multipart_value_len", vec![e_var("__elephc_mpi")])),
                 s_assign("__elephc_mpv", e_str("")),
                 s_if(
@@ -1172,25 +1225,18 @@ fn decl_stmt_bootstrap_26() -> Stmt {
                     vec![],
                     None,
                 ),
-                s_if(
-                    e_binop(e_var("__elephc_mpf"), BinOp::StrictEq, e_str("")),
-                    vec![
-                        s_array_assign("_POST", e_var("__elephc_mpn"), e_var("__elephc_mpv")),
-                    ],
-                    vec![],
-                    Some(vec![
-                    s_assign("__elephc_mptmp", e_call("tempnam", vec![e_call("sys_get_temp_dir", vec![]), e_str("elephc_up")])),
-                    s_if(
-                        e_binop(e_var("__elephc_mptmp"), BinOp::StrictNotEq, e_bool(false)),
-                        vec![
-                            s_expr(e_call("file_put_contents", vec![e_var("__elephc_mptmp"), e_var("__elephc_mpv")])),
-                            s_array_assign("_FILES", e_var("__elephc_mpn"), e_array_assoc(vec![(e_str("name"), e_var("__elephc_mpf")), (e_str("type"), e_call("elephc_web_multipart_type", vec![e_var("__elephc_mpi")])), (e_str("tmp_name"), e_var("__elephc_mptmp")), (e_str("error"), e_int(0)), (e_str("size"), e_call("strlen", vec![e_var("__elephc_mpv")]))])),
-                        ],
-                        vec![],
-                        None,
-                    ),
+                s_array_assign("_POST", e_var("__elephc_mpn"), e_var("__elephc_mpv")),
+            ]),
+            // The file inputs arrive as one url-encoded registration query per base variable:
+            // the same engine `parse_str` uses turns `f[name][a][b]=…` into php's nested
+            // `$_FILES` shape, with php's own key rules.
+            s_assign("__elephc_mpg", e_call("elephc_web_files_group_count", vec![])),
+            s_for(Some(s_assign("__elephc_mpi", e_int(0))), Some(e_binop(e_var("__elephc_mpi"), BinOp::Lt, e_var("__elephc_mpg"))), Some(s_expr(e_post_inc("__elephc_mpi"))), vec![
+                s_assign("__elephc_mpf", e_array(vec![])),
+                s_expr(e_call("__elephc_parse_str", vec![e_call("elephc_web_files_group_query", vec![e_var("__elephc_mpi")]), e_var("__elephc_mpf")])),
+                s_foreach(e_var("__elephc_mpf"), Some("__elephc_mpk"), "__elephc_mpe", vec![
+                    s_array_assign("_FILES", e_var("__elephc_mpk"), e_call("__elephc_files_entry", vec![e_var("__elephc_mpe")])),
                 ]),
-                ),
             ]),
         ],
         vec![],
@@ -5483,8 +5529,8 @@ pub(crate) fn web_declarations_with_environment(
             decl_extern_elephc_web_env_value(),
             decl_extern_elephc_web_multipart_count(),
             decl_extern_elephc_web_multipart_name(),
-            decl_extern_elephc_web_multipart_filename(),
-            decl_extern_elephc_web_multipart_type(),
+            decl_extern_elephc_web_files_group_count(),
+            decl_extern_elephc_web_files_group_query(),
             decl_extern_elephc_web_multipart_value_ptr(),
             decl_extern_elephc_web_multipart_value_len(),
             decl_extern_elephc_web_session_reset(),
@@ -5661,6 +5707,8 @@ pub(crate) fn web_declarations_with_environment(
             decl_fn_elephc_is_session_ini(),
             decl_fn_ini_restore(),
             decl_fn_elephc_ini_get_raw(),
+            decl_fn_elephc_files_ints(),
+            decl_fn_elephc_files_entry(),
         ]);
 
         // The shared `opcache.*` INI helpers (`__elephc_opcache_ini_string` / `_access` / `_keys`

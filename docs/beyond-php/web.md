@@ -55,6 +55,7 @@ The produced binary accepts these arguments at runtime:
 | `--trusted-proxy LIST` | No | — | Comma-separated IPv4/IPv6 addresses, CIDRs, or `unix` allowed to supply `Forwarded` / `X-Forwarded-*`; repeatable. Without it, forwarded headers do not change `$_SERVER`. |
 | `--workers N` | No | CPU count | Number of worker processes to prefork. Minimum 1. |
 | `--max-body-size N` | No | `8388608` (8 MiB) | Max request body in bytes. A request whose body exceeds the cap gets `413 Payload Too Large` and the PHP handler never runs. `0` removes the cap in `worker` only: `pool` and `request` hand the body to a separate handler process over the broker protocol, which refuses anything above its own 64 MiB frame limit with the same `413`. |
+| `--max-file-uploads N` | No | `20` | Non-empty file parts accepted per `multipart/form-data` request, PHP's `max_file_uploads`; later parts are skipped without being written. `0` accepts none. See [`$_FILES`](#request-input). |
 | `--max-requests N` | No | `0` (never) | Recycle each worker after N completed requests. It stops accepting, drains active HTTP connections, and exits after isolated handlers/brokers are reaped; the master then respawns it. |
 | `--access-log` | No | off | Log one line per request to stderr (`<ip> "<method> <path>" <status> <ms>`). |
 | `--max-execution-time N` | No | `0` (none) | In `worker`, terminate and respawn the worker. In `pool`/`request`, terminate only the timed-out handler process. |
@@ -103,10 +104,39 @@ every request and readable inside any function scope (no `global` needed):
   same way; a `multipart/form-data` body also fills `$_POST` from its text fields.
   Other content types leave `$_POST` empty — read the raw body via `php://input`.
 - **`$_FILES`** — `multipart/form-data` file uploads, each as
-  `['name' => …, 'type' => …, 'tmp_name' => …, 'error' => 0, 'size' => …]`. The
-  upload is written to a temp file at `tmp_name`; read it with
-  `file_get_contents()`, or move it with `rename()` after validating the upload.
-  `move_uploaded_file()` and `is_uploaded_file()` are currently unavailable.
+  `['name' => …, 'full_path' => …, 'type' => …, 'tmp_name' => …, 'error' => 0, 'size' => …]`,
+  with PHP's rules (`php -S` 8.5 was the reference):
+  - `name` is the basename of the client's file name, split on both `/` and `\`, so
+    `../../tmp/evil.php` and `C:\dir\evil.php` both give `evil.php`; `full_path` keeps the
+    name as sent (cut at a NUL byte). `type` is the part's `Content-Type` up to its first
+    `;`, and is `''` when the entry is an error.
+  - `name="f[]"` and `name="f[a][b]"` build PHP's nested shape
+    (`$_FILES['f']['name'][0]`, `$_FILES['f']['name']['a']['b']`). A form name PHP does not
+    register (`e[f`, `[g]`, `h[i]j`, `u]v`) is dropped.
+  - A file input submitted empty (`filename=""`) is `error` 4 with empty `name`, `full_path`,
+    `type`, `tmp_name` and `size` 0. A part larger than the last `MAX_FILE_SIZE` form field
+    before it (case-insensitive, read like `atol`; `0` means no limit) is `error` 2 with its
+    names kept, no `tmp_name` and `size` 0, and is never written to disk.
+  - At most `--max-file-uploads` parts with a non-empty file name are accepted per request
+    (default 20, PHP's `max_file_uploads`; `0` accepts none). The parts after the limit get no
+    `$_FILES` entry, are never written, and the request logs one
+    `PHP Warning:  PHP Request Startup: Maximum number of allowable file uploads has been exceeded`
+    line on stderr. Empty file inputs do not count. Every part, empty ones included, counts
+    against PHP's `max_multipart_body_parts` (1000 + the upload limit): the parts after it are
+    ignored with a warning, so a body of 100,000 empty parts costs the same as one of 1,020.
+    A part header block over 16 KiB is ignored.
+  - Each accepted upload is written to a private (`0600`) temp file at `tmp_name`, before PHP
+    code runs. Read it with `file_get_contents()`, or keep it with `rename()` / `copy()` after
+    validating the upload. Every temp file still at its `tmp_name` is deleted when the request
+    ends — normal end, `exit`, an uncaught exception — and before the worker takes the next
+    request; a file you renamed away is untouched. A handler killed by `--max-execution-time`
+    or a crash cannot clean up and leaves its files in the temp directory, as `php` does when
+    it is killed.
+  - `move_uploaded_file()` and `is_uploaded_file()` are currently unavailable.
+  - The `$_FILES` registration of one form name goes through the `parse_str()` engine, whose
+    `max_input_vars` limit of 1000 variables is six per entry: the first 166 entries of the
+    same name (`f[]`) are registered, where PHP registers up to its 1,020-part limit.
+    Different form names are independent.
 - **`$_COOKIE`** — the `Cookie` request header parsed into a string-keyed array
   (values percent-decoded).
 - **`$_REQUEST`** — `$_GET` overlaid with `$_POST` (POST wins on key collision),
