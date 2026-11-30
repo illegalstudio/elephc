@@ -44,6 +44,7 @@
 mod outlined;
 
 pub(in crate::codegen) use outlined::emit_pending_property_guard_helpers;
+pub(in crate::codegen) use outlined::lower_argument_mixed_to_union;
 
 use super::*;
 use crate::codegen::lower_inst::runtime_class_messages;
@@ -333,15 +334,23 @@ enum ArmHost<'a> {
 
 impl ArmHost<'_> {
     /// Loads the boxed source into the first integer argument register.
+    ///
+    /// The box is also left in the integer result register: the x86_64 `__rt_mixed_cast_*` and
+    /// `__rt_mixed_unbox` helpers read it from `rax`, not from the first SysV argument register, so
+    /// a stale tag there made a float or string arm dereference the tag (a segfault on x86_64).
     fn load_box(&self, ctx: &mut FunctionContext<'_>) -> Result<()> {
+        let first = abi::int_arg_reg_name(ctx.emitter.target, 0);
         match self {
-            Self::Site(value) => load_value_to_first_int_arg(ctx, *value).map(|_| ()),
+            Self::Site(value) => {
+                load_value_to_first_int_arg(ctx, *value)?;
+            }
             Self::Helper { .. } => {
-                let first = abi::int_arg_reg_name(ctx.emitter.target, 0);
                 abi::emit_load_temporary_stack_slot(ctx.emitter, first, outlined::BOX_OFFSET);
-                Ok(())
             }
         }
+        let result = abi::int_result_reg(ctx.emitter);
+        abi::emit_reg_move(ctx.emitter, result, first);
+        Ok(())
     }
 
     /// Releases the source box when the site owned it. The helper never owns it: the site releases

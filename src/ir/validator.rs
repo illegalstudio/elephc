@@ -786,6 +786,7 @@ fn validate_instruction_immediate(
         | ArgumentStringToInt
         | ArgumentMixedToInt
         | ArgumentMixedToFloat
+        | ArgumentMixedToUnion
         | EnumBackingMixedToInt
         | PackedFieldMixedToInt
         | PackedFieldMixedToFloat

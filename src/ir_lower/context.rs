@@ -6011,6 +6011,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                     | Op::ArrayLocalRefCell
                     | Op::MixedNumericBinop
                     | Op::MixedMinMax
+                    | Op::ArgumentMixedToUnion
                     | Op::StrIncDec
                     | Op::ICheckedAdd
                     | Op::ICheckedSub
@@ -6354,6 +6355,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             Some(
                 Op::MixedNumericBinop
                     | Op::MixedMinMax
+                    | Op::ArgumentMixedToUnion
                     | Op::StrIncDec
                     | Op::ICheckedAdd
                     | Op::ICheckedSub

@@ -420,6 +420,7 @@ fn op_is_frame_independent(op: Op) -> bool {
             | Op::ReturnBoundaryMixedToInt
             | Op::ArgumentMixedToInt
             | Op::ArgumentMixedToFloat
+            | Op::ArgumentMixedToUnion
             // Calls into register-preserving runtime helpers that number a `new`'s object before
             // its arguments run; they consult neither the frame nor the function identity.
             | Op::MixedBox

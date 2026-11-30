@@ -250,6 +250,91 @@ pub(super) fn emit_outlined_guard(
     Ok(Some(done_label))
 }
 
+/// Lowers `Op::ArgumentMixedToUnion`: binds a boxed value to a declared `bool` or scalar-union
+/// parameter the way php's coercive mode does when the call runs.
+///
+/// The per-tag verdicts are the typed-property planner's (`plan_tag_actions`), unchanged, so a
+/// parameter and a property of the same declared type accept, coerce and refuse the same values and
+/// share the type's guard helper. Only the host differs: the refusal descriptor carries the
+/// callee's message (`prefix + "<type> given" + tail`) instead of a property's, and the result is
+/// always a fresh OWNED box. A value the declaration takes as it stands is retained and handed
+/// back; a coerced one is the box the shared arms built. The operand is only read, so the
+/// call-operand owner stays the one place the source box is released.
+pub(in crate::codegen) fn lower_argument_mixed_to_union(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let input = expect_operand(inst, 0)?;
+    let (prefix, tail, declaration) =
+        super::super::super::enums::parse_argument_message(ctx, inst)?;
+    let declared = inst.result_php_type.to_php();
+    let slot = PropertySlot {
+        class_name: String::new(),
+        property: String::new(),
+        php_type: declared.clone(),
+        offset: 0,
+        is_declared: true,
+        is_packed: false,
+        width: None,
+        is_reference: false,
+        abstract_setter_type_error_prefix: None,
+        reference_declaration: None,
+    };
+    let Some(actions) = plan_tag_actions(ctx, &slot)? else {
+        return Err(CodegenIrError::unsupported(format!(
+            "weak parameter binding for PHP type {:?}",
+            declared
+        )));
+    };
+    let coerces = actions.iter().any(produces_value);
+    let (key, key_prefix) = if coerces {
+        (coerce_helper_key(&declared, true), COERCE_PREFIX)
+    } else {
+        (helper_key(&declared, false), HELPER_PREFIX)
+    };
+    let label = ctx.keyed_global_label(&key, key_prefix);
+    ctx.shared.request_property_guard_helper(&key, &label, &declared, false);
+
+    let (message_label, message_len) = ctx.data.add_string(format!(" given{tail}").as_bytes());
+    let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
+    let descriptor = ctx.data.add_words(vec![
+        DataWord::Symbol(message_label),
+        DataWord::U64(message_len as u64),
+        DataWord::Symbol(prefix_label),
+        DataWord::U64(prefix_len as u64),
+    ]);
+    // php binds the argument inside the callee: a deprecation an arm prints names the callee's
+    // declaration line, so that site is published for the helper and the caller's put back after.
+    let site_symbol = abi::php_site_symbol(&ctx.emitter.target);
+    super::super::super::enums::emit_publish_declaration_site(
+        ctx,
+        &site_symbol,
+        declaration.as_ref(),
+    );
+    load_value_to_first_int_arg(ctx, input)?;
+    let descriptor_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
+    abi::emit_symbol_address(ctx.emitter, descriptor_reg, &descriptor);
+    abi::emit_call_label(ctx.emitter, &label);
+
+    let done_label = ctx.next_label("arg_union_done");
+    if coerces {
+        let accept_label = ctx.next_label("arg_union_accept");
+        emit_branch_if_coerce_verdict_is_accept(ctx, &accept_label);
+        abi::emit_jump(ctx.emitter, &done_label);
+        ctx.emitter.label(&accept_label);
+    }
+    // The value is accepted as it stands: the result is one more owner of the source box.
+    ctx.load_value_to_result(input)?;
+    abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+    ctx.emitter.label(&done_label);
+    super::super::super::enums::emit_restore_declaration_site(
+        ctx,
+        &site_symbol,
+        declaration.as_ref(),
+    );
+    store_if_result(ctx, inst)
+}
+
 /// Branches to `accept_label` when the coercion helper answered "accept as it stands".
 ///
 /// The helper leaves its verdict in the symbol scratch register because the result registers hold

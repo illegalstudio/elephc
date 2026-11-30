@@ -261,3 +261,12 @@ fn test_stringable_iterable_object_keeps_iterable_union_member() {
     );
     assert_eq!(out, "iterable");
 }
+
+/// A boxed value bound to a `bool`, `int|string`, `float|string`, `int|float` or `int|bool`
+/// parameter in coercive mode picks the member by php's weak rules, tag by tag, and a value no
+/// member takes is the callee's `TypeError`. The expected output is `php -n` 8.5's own.
+#[test]
+fn test_boxed_value_binds_to_bool_and_scalar_union_parameters_like_php() {
+    let out = compile_and_run(include_str!("weak_union_param.php"));
+    assert_eq!(out, include_str!("weak_union_param.expected"));
+}

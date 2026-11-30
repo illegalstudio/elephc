@@ -603,25 +603,8 @@ pub(super) fn lower_argument_mixed_to_scalar(
     let input = *inst.operands.first().ok_or_else(|| {
         CodegenIrError::unsupported("argument_mixed_to_scalar without operand".to_string())
     })?;
-    let Some(crate::ir::Immediate::Data(data_id)) = inst.immediate else {
-        return Err(CodegenIrError::unsupported(
-            "argument_mixed_to_scalar without a TypeError message immediate".to_string(),
-        ));
-    };
-    let message = ctx
-        .module
-        .data
-        .strings
-        .get(data_id.as_raw() as usize)
-        .cloned()
-        .ok_or_else(|| CodegenIrError::missing_entry("data string", data_id.as_raw()))?;
-    let mut parts = message.split('\u{1}');
-    let prefix = parts.next().unwrap_or("");
-    let tail = parts.next().unwrap_or("").to_string();
-    let declaration = match (parts.next(), parts.next().and_then(|line| line.parse::<u64>().ok())) {
-        (Some(file), Some(line)) => Some((file.to_string(), line)),
-        _ => None,
-    };
+    let (prefix, tail, declaration) = parse_argument_message(ctx, inst)?;
+    let prefix = prefix.as_str();
     let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
     ctx.load_value_to_result(input)?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
@@ -633,23 +616,7 @@ pub(super) fn lower_argument_mixed_to_scalar(
     // php binds the argument inside the callee: a deprecation the arms print names the callee's
     // declaration line, so that site is published for the arms and the caller's put back after.
     let site_symbol = abi::php_site_symbol(&ctx.emitter.target);
-    if let Some((file, line)) = &declaration {
-        let (file_label, file_len) = ctx.data.add_string(file.as_bytes());
-        let descriptor = ctx.data.add_words(vec![
-            crate::codegen_support::data_section::DataWord::Symbol(file_label),
-            crate::codegen_support::data_section::DataWord::U64(file_len as u64),
-        ]);
-        let record = ctx.data.add_words(vec![
-            crate::codegen_support::data_section::DataWord::Symbol(descriptor),
-            crate::codegen_support::data_section::DataWord::U64(*line),
-        ]);
-        let scratch = abi::secondary_scratch_reg(ctx.emitter);
-        abi::emit_reserve_temporary_stack(ctx.emitter, 16);
-        abi::emit_load_symbol_to_reg(ctx.emitter, scratch, &site_symbol, 0);
-        abi::emit_store_to_sp(ctx.emitter, scratch, 0);
-        abi::emit_symbol_address(ctx.emitter, scratch, &record);
-        abi::emit_store_reg_to_symbol(ctx.emitter, scratch, &site_symbol, 0);
-    }
+    emit_publish_declaration_site(ctx, &site_symbol, declaration.as_ref());
     let done = ctx.next_label("arg_mixed_scalar_done");
     let l_int = ctx.next_label("arg_mixed_scalar_int");
     let l_float = ctx.next_label("arg_mixed_scalar_float");
@@ -725,13 +692,78 @@ pub(super) fn lower_argument_mixed_to_scalar(
     ctx.emitter.label(&l_callable);
     emit_throw_param_type_error(ctx, &prefix_label, prefix_len, "Closure", &tail);
     ctx.emitter.label(&done);
-    if declaration.is_some() {
-        let scratch = abi::secondary_scratch_reg(ctx.emitter);
-        abi::emit_load_temporary_stack_slot(ctx.emitter, scratch, 0);
-        abi::emit_store_reg_to_symbol(ctx.emitter, scratch, &site_symbol, 0);
-        abi::emit_release_temporary_stack(ctx.emitter, 16);
-    }
+    emit_restore_declaration_site(ctx, &site_symbol, declaration.as_ref());
     store_if_result(ctx, inst)
+}
+
+/// Splits the message immediate of an argument binding op into its message prefix, its tail and
+/// the optional declaration site (`file`, `line`) of the callee.
+pub(super) fn parse_argument_message(
+    ctx: &FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<(String, String, Option<(String, u64)>)> {
+    let Some(crate::ir::Immediate::Data(data_id)) = inst.immediate else {
+        return Err(CodegenIrError::unsupported(
+            "argument binding without a TypeError message immediate".to_string(),
+        ));
+    };
+    let message = ctx
+        .module
+        .data
+        .strings
+        .get(data_id.as_raw() as usize)
+        .cloned()
+        .ok_or_else(|| CodegenIrError::missing_entry("data string", data_id.as_raw()))?;
+    let mut parts = message.split('\u{1}');
+    let prefix = parts.next().unwrap_or("").to_string();
+    let tail = parts.next().unwrap_or("").to_string();
+    let declaration = match (parts.next(), parts.next().and_then(|line| line.parse::<u64>().ok())) {
+        (Some(file), Some(line)) => Some((file.to_string(), line)),
+        _ => None,
+    };
+    Ok((prefix, tail, declaration))
+}
+
+/// Publishes the callee's declaration site as the current php site, keeping the caller's on a
+/// 16-byte stack slot until [`emit_restore_declaration_site`] puts it back.
+pub(super) fn emit_publish_declaration_site(
+    ctx: &mut FunctionContext<'_>,
+    site_symbol: &str,
+    declaration: Option<&(String, u64)>,
+) {
+    let Some((file, line)) = declaration else {
+        return;
+    };
+    let (file_label, file_len) = ctx.data.add_string(file.as_bytes());
+    let descriptor = ctx.data.add_words(vec![
+        crate::codegen_support::data_section::DataWord::Symbol(file_label),
+        crate::codegen_support::data_section::DataWord::U64(file_len as u64),
+    ]);
+    let record = ctx.data.add_words(vec![
+        crate::codegen_support::data_section::DataWord::Symbol(descriptor),
+        crate::codegen_support::data_section::DataWord::U64(*line),
+    ]);
+    let scratch = abi::secondary_scratch_reg(ctx.emitter);
+    abi::emit_reserve_temporary_stack(ctx.emitter, 16);
+    abi::emit_load_symbol_to_reg(ctx.emitter, scratch, site_symbol, 0);
+    abi::emit_store_to_sp(ctx.emitter, scratch, 0);
+    abi::emit_symbol_address(ctx.emitter, scratch, &record);
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, site_symbol, 0);
+}
+
+/// Puts the caller's php site back after [`emit_publish_declaration_site`].
+pub(super) fn emit_restore_declaration_site(
+    ctx: &mut FunctionContext<'_>,
+    site_symbol: &str,
+    declaration: Option<&(String, u64)>,
+) {
+    if declaration.is_none() {
+        return;
+    }
+    let scratch = abi::secondary_scratch_reg(ctx.emitter);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, scratch, 0);
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, site_symbol, 0);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
 }
 
 /// Throws `prefix + word + " given" + tail` as a catchable `TypeError`.

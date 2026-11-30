@@ -1535,6 +1535,15 @@ pub enum Op {
     /// [`ArgumentMixedToInt`] for a declared `float` parameter: int and bool widen, a float
     /// forwards, a numeric string converts, everything else throws. Result: `F64`.
     ArgumentMixedToFloat,
+    /// Binds a `Mixed` operand to a declared bool or scalar-union parameter (`bool`,
+    /// `int|string`, `float|string`, `int|float`, ...) in coercive mode the way php does when the
+    /// call runs: the runtime tag picks the union member by php's weak rules, a value the
+    /// declaration cannot take throws the callee's `TypeError`. Operand: the boxed value, only
+    /// read. Immediate: data id of `<message prefix>\u{1}<message tail>[\u{1}<file>\u{1}<line>]`,
+    /// as for [`ArgumentMixedToInt`]. The declared type is the result's PHP type (a union of the
+    /// declared members; `bool` is spelled as the one-member union). Result: a fresh OWNED boxed
+    /// `Mixed`: an accepted value is retained, a coerced one is re-boxed.
+    ArgumentMixedToUnion,
     /// Coerces a `Mixed` (dynamically-typed) operand to the integer backing value for an
     /// int-backed enum `from()`/`tryFrom()` call, dispatching on the runtime tag: int/bool
     /// forward the payload, float truncates, null becomes 0, a numeric string coerces (a
@@ -2080,6 +2089,9 @@ impl Op {
             | ReturnBoundaryMixedToInt | PropertyBoundaryCheckedToInt => {
                 E::READS_HEAP | E::ALLOC_HEAP | E::MAY_THROW
             }
+            ArgumentMixedToUnion => {
+                E::READS_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP | E::MAY_THROW
+            }
             EvalFunctionExists | EvalClassExists | EvalConstantExists => E::READS_GLOBAL,
             EvalScopeGet => E::READS_HEAP | E::MAY_FATAL,
             EvalScopeSet => E::READS_HEAP | E::WRITES_HEAP | E::REFCOUNT_OP | E::MAY_FATAL,
@@ -2460,6 +2472,7 @@ impl Op {
             ArgumentStringToInt => "argument_string_to_int",
             ArgumentMixedToInt => "argument_mixed_to_int",
             ArgumentMixedToFloat => "argument_mixed_to_float",
+            ArgumentMixedToUnion => "argument_mixed_to_union",
             EnumBackingMixedToInt => "enum_backing_mixed_to_int",
             PackedFieldMixedToInt => "packed_field_mixed_to_int",
             PackedFieldMixedToFloat => "packed_field_mixed_to_float",

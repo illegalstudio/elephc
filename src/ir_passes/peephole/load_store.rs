@@ -216,6 +216,7 @@ fn consumes_operands_by_value(op: Op) -> bool {
             | MixedCastFloat
             | ArgumentMixedToInt
             | ArgumentMixedToFloat
+            | ArgumentMixedToUnion
             | MixedCastString
             | StrConcat
             | StrAppend

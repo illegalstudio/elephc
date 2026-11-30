@@ -1062,6 +1062,21 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
         }
         return bind_boxed_value_to_scalar_param(ctx, value, &target, declared_param_ty, sig, index, arg);
     }
+    // A boxed value bound to a declared `bool` or scalar-union parameter (`int|string`,
+    // `float|string`, `int|float`, `int|bool`) in coercive mode binds the way php does when the
+    // call runs: the runtime tag picks the member, and a value no member takes is the callee's
+    // `TypeError` instead of the plain cast (or the tag-only check) the boxed value would get.
+    if bindable
+        && !ctx.php_strict_types
+        && matches!(source_ty, PhpType::Mixed | PhpType::Union(_) | PhpType::TaggedScalar)
+        && *declared_param_ty != source_php_ty
+    {
+        if let Some(target) = weak_union_param_target(declared_param_ty) {
+            return bind_boxed_value_to_weak_union_param(
+                ctx, value, target, declared_param_ty, sig, index, arg,
+            );
+        }
+    }
     // An object that only the weak `string` arm of the declaration accepts (`Stringable` passed
     // to `string|iterable`) must convert before boxing; boxing it first hands the callee the
     // object under a union whose string member PHP would have selected.
@@ -1512,28 +1527,15 @@ fn coerce_nullable_int_to_string_param(
     coerce_to_string_at_span(ctx, value, Some(span))
 }
 
-/// Binds a boxed value to a declared `int` or `float` parameter with php's coercive-mode rules
-/// (`Op::ArgumentMixedToInt` / `Op::ArgumentMixedToFloat`), naming the callee, the parameter and
-/// the call site in the `TypeError` the way the null guard does.
-fn bind_boxed_value_to_scalar_param(
+/// The message immediate of an argument binding op: `<prefix>\u{1}<tail>`, plus the callee's
+/// declaration file and line when the checker recorded one for this argument.
+fn argument_binding_message(
     ctx: &mut LoweringContext<'_, '_>,
-    value: LoweredValue,
-    target: &PhpType,
     declared_param_ty: &PhpType,
     sig: &FunctionSig,
     index: usize,
     arg: &Expr,
-) -> LoweredValue {
-    let span = Some(arg.span);
-    // A compact nullable scalar is not a heap box, and the op unboxes what it is given.
-    let boxed = if matches!(
-        ctx.builder.value_php_type(value.value).codegen_repr(),
-        PhpType::TaggedScalar
-    ) {
-        ctx.box_value_as_mixed(value, PhpType::Mixed, span)
-    } else {
-        value
-    };
+) -> String {
     let param_name = sig.params.get(index).map(|(name, _)| name.as_str()).unwrap_or("arg");
     let callable = ctx.call_description.clone().unwrap_or_else(|| "call".to_string());
     let tail = if call_description_is_internal_method(ctx) {
@@ -1569,6 +1571,113 @@ fn bind_boxed_value_to_scalar_param(
         message.push('\u{1}');
         message.push_str(&decl.line.to_string());
     }
+    message
+}
+
+/// The declared type a boxed argument binds through `Op::ArgumentMixedToUnion`, spelled as the
+/// union of its members (`bool` is the one-member union), or `None` when the declaration is not a
+/// bool or a union of scalars, `null` and arrays.
+fn weak_union_param_target(declared: &PhpType) -> Option<PhpType> {
+    match declared {
+        PhpType::Bool => Some(PhpType::Union(vec![PhpType::Bool])),
+        PhpType::Union(members)
+            if declared.codegen_repr() == PhpType::Mixed
+                && !members.is_empty()
+                && members.iter().all(|member| {
+                    matches!(
+                        member,
+                        PhpType::Int
+                            | PhpType::Float
+                            | PhpType::Str
+                            | PhpType::Bool
+                            | PhpType::False
+                            | PhpType::Void
+                            | PhpType::Array(_)
+                            | PhpType::AssocArray { .. }
+                    )
+                }) =>
+        {
+            Some(declared.clone())
+        }
+        _ => None,
+    }
+}
+
+/// Binds a boxed value to a declared `bool` or scalar-union parameter with php's coercive-mode
+/// rules (`Op::ArgumentMixedToUnion`): the runtime tag picks the union member the way php does, and
+/// a value no member takes is the callee's `TypeError`, naming the callee, the parameter and the
+/// call site. The op hands back a fresh owned box; a `bool` parameter unboxes it.
+fn bind_boxed_value_to_weak_union_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    target: PhpType,
+    declared_param_ty: &PhpType,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+) -> LoweredValue {
+    let span = Some(arg.span);
+    let boxed = if matches!(
+        ctx.builder.value_php_type(value.value).codegen_repr(),
+        PhpType::TaggedScalar
+    ) {
+        ctx.box_value_as_mixed(value, PhpType::Mixed, span)
+    } else {
+        value
+    };
+    let message = argument_binding_message(ctx, declared_param_ty, sig, index, arg);
+    let data = ctx.intern_string(&message);
+    let bound = ctx.emit_owned_value(
+        Op::ArgumentMixedToUnion,
+        vec![boxed.value],
+        Some(Immediate::Data(data)),
+        target,
+        Op::ArgumentMixedToUnion.default_effects(),
+        span,
+    );
+    // The op only reads the box: a fresh box (a call result, a boxed compact nullable) is the
+    // call's temporary and retires here.
+    if ctx.value_is_owning_temporary(boxed) {
+        crate::ir_lower::ownership::release_if_owned(ctx, boxed, span);
+    }
+    if boxed.value != value.value && ctx.value_is_owning_temporary(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, span);
+    }
+    if *declared_param_ty != PhpType::Bool {
+        return bound;
+    }
+    // The narrowing retires the owned box itself.
+    crate::ir_lower::gradual_coercions::coerce_gradual_value_to_boundary(
+        ctx,
+        bound,
+        &PhpType::Bool,
+        span,
+    )
+}
+
+/// Binds a boxed value to a declared `int` or `float` parameter with php's coercive-mode rules
+/// (`Op::ArgumentMixedToInt` / `Op::ArgumentMixedToFloat`), naming the callee, the parameter and
+/// the call site in the `TypeError` the way the null guard does.
+fn bind_boxed_value_to_scalar_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    target: &PhpType,
+    declared_param_ty: &PhpType,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+) -> LoweredValue {
+    let span = Some(arg.span);
+    // A compact nullable scalar is not a heap box, and the op unboxes what it is given.
+    let boxed = if matches!(
+        ctx.builder.value_php_type(value.value).codegen_repr(),
+        PhpType::TaggedScalar
+    ) {
+        ctx.box_value_as_mixed(value, PhpType::Mixed, span)
+    } else {
+        value
+    };
+    let message = argument_binding_message(ctx, declared_param_ty, sig, index, arg);
     let data = ctx.intern_string(&message);
     let (op, result_type) = if *target == PhpType::Int {
         (Op::ArgumentMixedToInt, PhpType::Int)

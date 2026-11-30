@@ -556,6 +556,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::ArgumentStringToInt => enums::lower_argument_string_to_int(ctx, &inst),
         Op::ArgumentMixedToInt => enums::lower_argument_mixed_to_scalar(ctx, &inst, false),
         Op::ArgumentMixedToFloat => enums::lower_argument_mixed_to_scalar(ctx, &inst, true),
+        Op::ArgumentMixedToUnion => objects::lower_argument_mixed_to_union(ctx, &inst),
         Op::EnumBackingMixedToInt => enums::lower_enum_backing_mixed_to_int(ctx, &inst),
         Op::PackedFieldMixedToInt => objects::lower_packed_field_mixed_to_int(ctx, &inst),
         Op::PackedFieldMixedToFloat => mixed_narrowing::lower_fixed_field_mixed_narrowing(
