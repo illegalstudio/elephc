@@ -488,14 +488,16 @@ fn test_alternative_syntax_malformed_forms_are_rejected() {
 // --- terminal goto ---
 
 /// Verifies a jump to a terminal fallback tail is desugared, a forward jump to a fall-through label
-/// parses (non-terminal `goto` is supported), and a label nothing jumps to stays rejected.
+/// parses (non-terminal `goto` is supported), and a label nothing jumps to parses too.
 #[test]
 fn test_terminal_goto_is_desugared() {
     assert!(!parse_fails(
         "<?php if ($retry) { fallback: return 1; } try { return 2; } catch (Throwable) { goto fallback; }"
     ));
     assert!(!parse_fails("<?php goto done; done: echo 1;"));
-    assert!(parse_fails("<?php done: echo 1;"));
+    // A label nothing jumps to is valid php (`php -n` prints 1): the codegen test
+    // `test_a_label_nothing_jumps_to_is_valid` runs it.
+    assert!(!parse_fails("<?php done: echo 1;"));
 }
 
 // --- goto ---

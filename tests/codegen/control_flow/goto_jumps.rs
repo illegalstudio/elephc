@@ -219,3 +219,10 @@ foreach ([[1, 1, 0], [1, 0, 0], [0, 0, 1], [0, 0, 0]] as [$x, $y, $z]) {
     );
     assert_eq!(out, "A\nB\nA\n0\n");
 }
+
+/// A label nothing jumps to is valid php: `php -n` prints `1` for this program and exits 0.
+#[test]
+fn test_a_label_nothing_jumps_to_is_valid() {
+    let out = compile_and_run("<?php done: echo 1;");
+    assert_eq!(out, "1");
+}
