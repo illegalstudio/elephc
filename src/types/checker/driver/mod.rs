@@ -596,6 +596,10 @@ fn check_types_pass(
     // the attribute still compiles, just without reflectable arguments.
     drop_unresolvable_attribute_arg_refs(&mut checker);
 
+    // Every class is registered and no body has been checked: the redeclarations of one
+    // untyped property get one storage type before any code is typed against the slot.
+    checker.unify_redeclared_property_slots();
+
     patch_builtin_exception_signatures(&mut checker);
     patch_builtin_fiber_signatures(&mut checker);
     patch_builtin_json_signatures(&mut checker);

@@ -334,6 +334,10 @@ impl Checker {
                 }
             }
 
+            // Writes refined the slots during the pass; a redeclaration that now disagrees with
+            // the slot it shares is joined before the stability check, which then sees the change.
+            self.unify_redeclared_property_slots();
+
             // A pass that denied a view is never the kept one, and it does not spend the class
             // stability budget: denials only grow, so these extra passes are bounded.
             if self.promotable_view_denied.len() != view_denials_before_pass {

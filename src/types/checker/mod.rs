@@ -42,6 +42,7 @@ mod finally_flow;
 mod function_names;
 mod loop_backedges;
 mod dispatch_returns;
+mod redeclared_slots;
 mod method_pass;
 mod member_receivers;
 mod local_values;
