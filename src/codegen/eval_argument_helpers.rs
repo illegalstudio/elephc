@@ -208,7 +208,7 @@ mod tests {
                 assert!(asm.contains("cmp x0, #1"), "{name}");
                 assert!(asm.contains("b.hi invalid_array"), "{name}");
             } else {
-                assert!(asm.contains("sub rax, 4"), "{name}");
+                assert!(asm.contains("lea rax, [rax - 4]"), "{name}");
                 assert!(asm.contains("cmp rax, 1"), "{name}");
                 assert!(asm.contains("ja invalid_array"), "{name}");
             }

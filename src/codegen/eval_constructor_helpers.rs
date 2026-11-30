@@ -2027,7 +2027,7 @@ mod argument_ownership_tests {
                 (PhpType::AssocArray { key: Box::new(PhpType::Str), value: Box::new(PhpType::Int) }, false),
             ] {
                 let asm = constructor_argument_asm(target, param, false);
-                let range = if target.arch == Arch::AArch64 { "sub x0, x0, #4" } else { "sub rax, 4" };
+                let range = if target.arch == Arch::AArch64 { "sub x0, x0, #4" } else { "lea rax, [rax - 4]" };
                 assert_eq!(asm.contains(range), accepts_hash, "{name}: {asm}");
                 assert!(!asm.contains("__rt_incref"), "{name}: borrowed argument acquired an extra owner");
             }
