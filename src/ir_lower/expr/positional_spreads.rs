@@ -72,15 +72,25 @@ pub(super) fn lower_positional_spread_args_with_signature(
     ctx.scalar_guard_deferral = previous_deferral;
     let prefix_object_checks = super::call_arg_coercion::finish_deferred_object_param_checks(ctx);
 
-    let spread_type = match indexed_spread_source_type(ctx, inner) {
-        Some(ty) => ty,
-        // A boxed value at the variadic boundary is sliced by the runtime helper, which
-        // dispatches on the actual payload instead of assuming a raw array layout.
-        None if sig.variadic.is_some() && spread_idx >= regular_param_count => PhpType::Mixed,
-        None => return None,
-    };
+    let known_spread_type = indexed_spread_source_type(ctx, inner);
+    if known_spread_type.is_none()
+        && !(sig.variadic.is_some() && spread_idx >= regular_param_count)
+    {
+        return None;
+    }
     let spread = lower_expr(ctx, inner);
     let spread = root_evaluated_call_argument(ctx, spread, inner.span);
+    // A source with no static list type (a call's result) keeps the list layout it was
+    // lowered with. Only a boxed value at the variadic boundary is sliced by the runtime
+    // helper, which dispatches on the actual payload instead of assuming a raw array layout;
+    // boxing a raw list there instead leaves the tail holding boxed cells under the
+    // variadic's element type.
+    let spread_type = known_spread_type.unwrap_or_else(|| {
+        match ctx.builder.value_php_type(spread.value).codegen_repr() {
+            list @ PhpType::Array(_) => list,
+            _ => PhpType::Mixed,
+        }
+    });
     let temp_name = ctx.declare_hidden_temp(spread_type.clone());
     store_value_into_temp(ctx, &temp_name, spread_type, spread, args[spread_idx].span);
     let spread_expr = Expr::new(ExprKind::Variable(temp_name), inner.span);
