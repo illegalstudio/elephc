@@ -5,6 +5,9 @@
 //! Called from:
 //! - `function_calls::lower_function_call`, which rewrites positional readers first and
 //!   restores a renumbered receiver's hash layout after the call.
+//! - `call_arg_coercion::lower_args_with_signature_options_for_capture`, which unpacks an
+//!   int-keyed hash local for every call whose signature is known (methods, constructors,
+//!   closures).
 //! - `callable_resolution`, which restores that layout after a static-callable builtin call.
 //! - `array_builtin_args::lower_builtin_call_args`, for the operands.
 //! - `function_calls::resolve_registry_builtin_result_type` and the direct builtin call path,
@@ -62,6 +65,22 @@ pub(super) fn rewrite_function_call_args(
         }
     }
     rewritten
+}
+
+/// Rewrites `...$a` of an int-keyed hash local for a callee whose signature is already known.
+///
+/// Method, static method, constructor, and closure calls resolve their signature on their own
+/// paths, so they cannot go through `rewrite_function_call_args`. A by-reference parameter
+/// could bind an unpacked entry and write back into it, so those signatures keep `...$a`.
+pub(super) fn spread_values_for_signature(
+    ctx: &LoweringContext<'_, '_>,
+    sig: &crate::types::FunctionSig,
+    args: &[crate::parser::ast::Expr],
+) -> Option<Vec<crate::parser::ast::Expr>> {
+    if sig.ref_params.iter().any(|by_ref| *by_ref) {
+        return None;
+    }
+    spread_values(ctx, args)
 }
 
 /// Unpacks `array_values($a)` in place of `...$a` for an int-keyed hash local `$a`.

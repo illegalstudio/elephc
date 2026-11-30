@@ -418,3 +418,71 @@ pair(...$b);
     );
     assert_eq!(out, "10:20,30\n1+5\n");
 }
+
+/// Verifies a sorted list unpacks into closures, methods, constructors, and variable calls.
+///
+/// Each of those calls resolves its signature on its own path. The shared argument lowering
+/// unpacks the sorted list's values for all of them, as it did for the packed list.
+#[test]
+fn test_sorted_list_unpacks_into_every_call_form() {
+    let out = compile_and_run(
+        r#"<?php
+function show($first, int ...$rest) { echo $first, ":", implode(",", $rest), "\n"; }
+class C {
+    function m($first, int ...$rest) { echo $first, ":", implode(",", $rest), "\n"; }
+    function p($x, $y) { echo $x, "+", $y, "\n"; }
+    static function s($first, int ...$rest) { echo $first, ":", implode(",", $rest), "\n"; }
+}
+class K { function __construct($first, int ...$rest) { echo $first, ":", implode(",", $rest), "\n"; } }
+$a = [30, 10, 20];
+asort($a);
+$f = function ($first, int ...$rest) { echo $first, ":", implode(",", $rest), "\n"; };
+$f(...$a);
+$g = fn($first, int ...$rest) => print($first . ":" . implode(",", $rest) . "\n");
+$g(...$a);
+(new C())->m(...$a);
+$b = [5, 1];
+asort($b);
+(new C())->p(...$b);
+C::s(...$a);
+new K(...$a);
+$n = "show";
+$n(...$a);
+$m = [new C(), "m"];
+$m(...$a);
+$h = show(...);
+$h(...$a);
+"#,
+    );
+    assert_eq!(out, "10:20,30\n10:20,30\n10:20,30\n1+5\n10:20,30\n10:20,30\n10:20,30\n10:20,30\n10:20,30\n");
+}
+
+/// Verifies a sorted list unpacks with a list's arity: surplus values, two spreads, and a
+/// positional argument past the required parameter.
+///
+/// `array_values()` of the sorted list keeps the list storage type, so a surplus value is
+/// dropped as PHP drops it for a non-variadic callee, two sorted spreads merge into one list,
+/// and a positional prefix joins the unpacked values.
+#[test]
+fn test_sorted_list_unpack_keeps_list_arity() {
+    let out = compile_and_run(
+        r#"<?php
+function show($first, int ...$rest) { echo $first, ":", implode(",", $rest), "\n"; }
+function pair($x, $y) { echo $x, "+", $y, "\n"; }
+$a = [30, 10, 20];
+asort($a);
+$b = [5, 1, 9];
+asort($b);
+pair(...$b);
+$x = [30, 10];
+$y = [3, 1];
+asort($x);
+show(...$x, ...$y);
+asort($y);
+show(...$x, ...$y);
+show(7, 8, ...$a);
+show(7, ...$a);
+"#,
+    );
+    assert_eq!(out, "1+5\n10:30,3,1\n10:30,1,3\n7:8,10,20,30\n7:10,20,30\n");
+}

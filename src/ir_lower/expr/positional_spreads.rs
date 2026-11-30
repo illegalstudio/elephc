@@ -487,7 +487,7 @@ pub(super) fn indexed_spread_source_type(
 /// A key-preserving sort turns a packed list into such a hash, and `...$a` then unpacks
 /// `array_values($a)`. Typing that call as the list `$a` was keeps every unpack shape that a
 /// sorted packed list supported, including one that binds required parameters.
-fn int_keyed_hash_values_type(
+pub(super) fn int_keyed_hash_values_type(
     ctx: &LoweringContext<'_, '_>,
     name: &str,
     args: &[Expr],
