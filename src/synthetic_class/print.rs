@@ -379,6 +379,9 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
                 inner.join("\n")
             )
         }
+        StmtKind::ExternGlobalDecl { name, c_type: ty } => {
+            format!("{indent}extern global {} ${name};", c_type(ty))
+        }
         StmtKind::ExternFunctionDecl {
             name,
             params,
