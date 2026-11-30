@@ -251,24 +251,21 @@ impl Checker {
             }
             if seen_idx < regular_param_count && actual_ty == PhpType::Callable {
                 if let Some((param_name, _)) = param_types.get(seen_idx) {
-                    if let Some(sig) = self.resolve_expr_callable_sig(arg, caller_env)? {
-                        let key = (name.to_string(), param_name.clone());
-                        if self.callable_param_sigs.get(&key) != Some(&sig) {
-                            self.callable_param_sigs.insert(key, sig);
-                            changed = true;
-                        }
-                    }
+                    let key = (name.to_string(), param_name.clone());
+                    changed |= match self.resolve_expr_callable_sig(arg, caller_env)? {
+                        Some(sig) => self.record_callable_param_sig(key, sig),
+                        // No known signature: the record must stop promising one.
+                        None => self.poison_callable_param_sig(key),
+                    };
                 }
             }
             if seen_idx < regular_param_count && is_callable_array_type(&actual_ty) {
                 if let Some((param_name, _)) = param_types.get(seen_idx) {
-                    if let Some(sig) = self.resolve_expr_callable_array_sig(arg, caller_env)? {
-                        let key = (name.to_string(), param_name.clone());
-                        if self.callable_param_sigs.get(&key) != Some(&sig) {
-                            self.callable_param_sigs.insert(key, sig);
-                            changed = true;
-                        }
-                    }
+                    let key = (name.to_string(), param_name.clone());
+                    changed |= match self.resolve_expr_callable_array_sig(arg, caller_env)? {
+                        Some(sig) => self.record_callable_param_sig(key, sig),
+                        None => self.poison_callable_param_sig(key),
+                    };
                 }
             }
             let undeclared_ref_param = seen_idx < regular_param_count

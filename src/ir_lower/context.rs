@@ -5291,9 +5291,14 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     }
 
     /// Returns the specialized signature inferred for a callable parameter in this scope.
+    ///
+    /// A record the checker degraded because the callbacks that reach the parameter disagree
+    /// (or can come from callers it cannot see) answers `None`, exactly like a parameter that
+    /// never had one: the invocation then takes the dynamic path.
     pub(crate) fn callable_param_signature(&self, name: &str) -> Option<&FunctionSig> {
         self.callable_param_sigs
             .get(&(self.owner_name.clone(), name.to_string()))
+            .filter(|sig| !sig.is_opaque_callable())
     }
 
     /// Invalidates one local's callable association after a known mutation.

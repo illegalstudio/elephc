@@ -119,6 +119,7 @@ impl Checker {
             if let Some(sig) = self
                 .callable_param_sigs
                 .get(&(function_key.clone(), pname.clone()))
+                .filter(|sig| !sig.is_opaque_callable())
                 .cloned()
             {
                 self.closure_return_types
@@ -227,9 +228,16 @@ impl Checker {
         self.callable_array_target_versions = saved_callable_array_target_versions;
         body_check_result?;
         for pname in &callable_param_names {
-            if let Some(sig) = self.callable_sigs.get(pname).cloned() {
-                self.callable_param_sigs
-                    .insert((function_key.clone(), pname.clone()), sig);
+            // Only a parameter no caller has described yet takes the body's own view (the
+            // declared `callable(...)` contract). A recorded entry is the merge of every
+            // caller's callback and the body, which can have reassigned the parameter, must
+            // not overwrite it; the first call site replaces a seeded entry.
+            let key = (function_key.clone(), pname.clone());
+            if !self.callable_param_sigs.contains_key(&key) {
+                if let Some(sig) = self.callable_sigs.get(pname).cloned() {
+                    self.callable_param_sigs.insert(key.clone(), sig);
+                    self.callable_param_declared_origin.insert(key);
+                }
             }
         }
         for (pname, saved_sig, saved_return) in saved_callable_metadata {

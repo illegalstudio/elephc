@@ -139,6 +139,15 @@ fn check_types_pass(
     // drift — see `crate::global_decls`, whose preamble also records the measured reason the veto
     // must NOT see further than lowering does.
     checker.program_global_names = crate::global_decls::collect_global_var_names(program);
+    // Which functions a callback can reach without a visible call, known before any body is
+    // walked for the same reason: a callable parameter's record must account for every
+    // caller, and a caller can sit textually after the body it feeds.
+    let reach_usage = crate::optimize::reachability::usage::scan_program(program);
+    checker.callbacks_reach_from_unseen_code = reach_usage.hazards.literal_eval
+        || (reach_usage.hazards.dynamic_function
+            && reach_usage.hazards.dynamic_method
+            && reach_usage.hazards.dynamic_class);
+    checker.indirect_function_names = reach_usage.indirect_functions;
     let mut errors = Vec::new();
 
     errors.extend(validate_yield_contexts(program));

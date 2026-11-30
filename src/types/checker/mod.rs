@@ -137,6 +137,20 @@ pub(crate) struct Checker {
     /// Tracks callable signatures inferred for user-function callable parameters,
     /// keyed by (function_name, param_name).
     pub callable_param_sigs: HashMap<(String, String), FunctionSig>,
+    /// Free-function names (PHP case-folded keys) spelled outside a direct call: string
+    /// literals, literal callable arguments and first-class callables. Such a function can be
+    /// invoked by a path the call-site scan does not see, so the callbacks it receives are
+    /// not exhaustively known (see `Checker::record_callable_param_sig`).
+    pub indirect_function_names: HashSet<String>,
+    /// Set when interpreted code (`eval`, a runtime `include`, Reflection) can call any
+    /// function with any callback.
+    pub callbacks_reach_from_unseen_code: bool,
+    /// Callable-parameter records seeded from a declared `callable(...)` contract rather than
+    /// from a call site; the first call site replaces them.
+    pub callable_param_declared_origin: HashSet<(String, String)>,
+    /// Counts the callable-parameter records written, so a binding step can tell whether
+    /// it recorded anything.
+    pub callable_param_record_events: u64,
     /// Function names written as string literals where a declared `callable` keeps the
     /// string. Runtime string dispatch must reach each of them, including builtins it would
     /// not resolve from an arbitrary runtime name.
