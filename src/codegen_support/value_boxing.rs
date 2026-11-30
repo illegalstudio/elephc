@@ -428,8 +428,14 @@ mod tests {
                 }
                 let asm = emitter.output();
                 assert!(asm.contains("__rt_heap_kind"), "{name}, owned={owned}");
-                let guard = if name == "linux-x86_64" { "cmp rax, 3" } else { "cmp x0, #3" };
-                assert!(asm.contains(guard), "{name}, owned={owned}");
+                let guard = if name == "linux-x86_64" {
+                    ["sub r10, 2", "cmp r10, 1", "cmova rax, r11"]
+                } else {
+                    ["sub x10, x9, #2", "cmp x10, #1", "csel x0, x0, x10, ls"]
+                };
+                for instruction in guard {
+                    assert!(asm.contains(instruction), "{name}, owned={owned}: {asm}");
+                }
                 assert_eq!(asm.matches("__rt_mixed_from_value").count(), 1, "{name}");
             }
             let mut scalar_array = Emitter::new(Target::parse(name).unwrap());
