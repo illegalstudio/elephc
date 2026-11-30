@@ -38,6 +38,22 @@ pub(crate) struct LoweredValue {
     pub ir_type: IrType,
 }
 
+/// A renumbering builtin's receiver that lowering ran on a packed copy, where the checker kept
+/// the int-keyed hash.
+///
+/// `usort`, `array_unshift`, and `array_splice` only run on packed lists. The local becomes the
+/// rebuilt hash only after the call returns, so a throwing comparator leaves it the hash the
+/// checker typed it as.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingReceiverLayout {
+    /// The PHP local the builtin receives by reference.
+    pub(crate) local: String,
+    /// The hidden temporary the builtin ran on, or `None` when it ran on the local itself.
+    pub(crate) staged: Option<String>,
+    /// The int-keyed hash type the checker kept for the local.
+    pub(crate) layout: PhpType,
+}
+
 /// One reachable edge into a control-flow join, deferred so the join can convert it later.
 ///
 /// `if` chains, lazily evaluated expressions and `switch` statements record one per edge and
@@ -429,11 +445,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Source span of the call whose arguments are being lowered, beside `call_description`.
     /// A runtime parameter `TypeError` reports this call's line, as PHP's "called in".
     pub(crate) call_site_span: Option<Span>,
-    /// An int-keyed hash local that a renumbering builtin's arguments copied to a packed list,
-    /// the hidden temporary holding that list when the local is a reference cell, and the hash
-    /// type to restore once the call returns. Set only where the checker kept the receiver a
-    /// hash, so lowering hands it back in that layout.
-    pub(crate) pending_receiver_rehash: Option<(String, Option<String>, PhpType)>,
+    /// A by-reference array receiver whose builtin runs on a copy in another layout, published
+    /// back into the local once the call returns. See `PendingReceiverLayout`.
+    pub(crate) pending_receiver_layout: Option<PendingReceiverLayout>,
     /// `(expression depth, unrecorded)` while positional arguments of a guarded call are
     /// lowered: scalar-parameter checks wait for parameter-order normalization.
     pub(crate) scalar_guard_deferral: Option<(usize, bool)>,
@@ -927,7 +941,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             call_description: None,
             reflected_invoke_call_span: None,
             call_site_span: None,
-            pending_receiver_rehash: None,
+            pending_receiver_layout: None,
             scalar_guard_deferral: None,
             scalar_guards_unrecorded: false,
             pipe_guard_arg_span: None,

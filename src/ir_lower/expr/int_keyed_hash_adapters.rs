@@ -295,44 +295,44 @@ fn replace_with_values(
     operands[index] = values.value;
 }
 
-/// Copies a renumbering builtin's packed receiver back to the int-keyed hash the checker kept.
+/// Rebuilds the int-keyed hash a renumbering builtin's receiver keeps after the call returned.
 ///
 /// `usort`, `array_unshift`, and `array_splice` only run on packed lists, so their argument
-/// lowering copied the hash's values into the receiver, or into a hidden temporary for a
-/// `usort` of a reference cell. Where the checker did not record the call as turning the
-/// receiver into a list, the local is a hash again after it: the keys `0..n-1` are exactly
-/// what PHP renumbers them to.
+/// lowering copied an int-keyed hash's values. Where the checker kept the hash, the copy's
+/// result is rebuilt under keys `0..n-1`, exactly what PHP renumbers them to. A copy staged in a
+/// hidden temporary replaces the local; a splice that ran on the local is rebuilt in place.
 pub(super) fn restore_pending_receiver_hash(ctx: &mut LoweringContext<'_, '_>, span: Span) {
-    let Some((name, staged, hash)) = ctx.pending_receiver_rehash.take() else {
+    let Some(pending) = ctx.pending_receiver_layout.take() else {
         return;
     };
+    let crate::ir_lower::context::PendingReceiverLayout { local, staged, layout } = pending;
     let Some(staged) = staged else {
-        let list = ctx.load_local(&name, Some(span));
+        let list = ctx.load_local(&local, Some(span));
         let rebuilt = ctx.emit_value(
             Op::ArrayToHash,
             vec![list.value],
             None,
-            hash.clone(),
+            layout.clone(),
             Op::ArrayToHash.default_effects(),
             Some(span),
         );
-        ctx.store_retyped_container_local(&name, rebuilt, hash, Some(span));
+        ctx.store_retyped_container_local(&local, rebuilt, layout, Some(span));
         return;
     };
     // The temporary keeps its own reference to the sorted list; the conversion takes another,
-    // and the shared cell's previous hash is released before the rebuilt one replaces it.
+    // and the local's previous hash is released before the rebuilt one replaces it.
     let list = ctx.load_local(&staged, Some(span));
     let list = crate::ir_lower::ownership::acquire_if_refcounted(ctx, list, Some(span));
     let rebuilt = ctx.emit_value(
         Op::ArrayToHash,
         vec![list.value],
         None,
-        hash.clone(),
+        layout.clone(),
         Op::ArrayToHash.default_effects(),
         Some(span),
     );
-    if let Some(slot) = ctx.local_slots.get(&name).copied() {
-        ctx.release_stored_local_value_before_overwrite(&name, slot, Some(span));
+    if let Some(slot) = ctx.local_slots.get(&local).copied() {
+        ctx.release_stored_local_value_before_overwrite(&local, slot, Some(span));
     }
-    ctx.store_retyped_container_local(&name, rebuilt, hash, Some(span));
+    ctx.store_retyped_container_local(&local, rebuilt, layout, Some(span));
 }

@@ -294,3 +294,43 @@ echo implode(",", array_keys($seen)), "|", json_encode($b), "\n";
     );
     assert_eq!(out, "30/3|[10,20,30]\n30|[10,20,30]\n");
 }
+
+/// Verifies a `usort` comparator that throws leaves a sorted list's values readable in `catch`.
+///
+/// In a `switch` arm or a skippable operand the checker keeps the int-keyed hash, so the sort
+/// runs on a copy and the hash is replaced only after a normal return. In statement position the
+/// checker records the list, so the local becomes the list before the comparator runs.
+#[test]
+fn test_throwing_usort_comparator_leaves_the_receiver_readable() {
+    let out = compile_and_run(
+        r#"<?php
+function boom($x, $y) { throw new Exception("boom"); }
+$a = [30, 10, 20];
+asort($a);
+try {
+    switch (1) {
+        case 1:
+            usort($a, "boom");
+    }
+} catch (Exception $e) {
+    echo "switch ", implode(",", $a), "\n";
+}
+$b = [30, 10, 20];
+asort($b);
+$go = $argc > 0;
+try {
+    $go && usort($b, "boom");
+} catch (Exception $e) {
+    echo "and ", implode(",", $b), "\n";
+}
+$c = [30, 10, 20];
+asort($c);
+try {
+    usort($c, "boom");
+} catch (Exception $e) {
+    echo "statement ", implode(",", $c), "\n";
+}
+"#,
+    );
+    assert_eq!(out, "switch 10,20,30\nand 10,20,30\nstatement 10,20,30\n");
+}

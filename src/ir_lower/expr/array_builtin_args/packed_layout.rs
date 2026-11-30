@@ -70,7 +70,11 @@ pub(super) fn recorded_layout_change(ctx: &LoweringContext<'_, '_>, name: &str) 
 /// layout. PHP renumbers the keys of every entry, so the hash keyed `0..n-1` is the result.
 pub(super) fn defer_rehash_unless_recorded(ctx: &mut LoweringContext<'_, '_>, name: &str, hash: &PhpType) {
     if recorded_layout_change(ctx, name).is_none() {
-        ctx.pending_receiver_rehash = Some((name.to_string(), None, hash.clone()));
+        ctx.pending_receiver_layout = Some(crate::ir_lower::context::PendingReceiverLayout {
+            local: name.to_string(),
+            staged: None,
+            layout: hash.clone(),
+        });
     }
 }
 
@@ -165,10 +169,14 @@ pub(in crate::ir_lower::expr) fn reindex_lowered_splice_receiver(
     operands[0] = ctx.load_local(name, Some(receiver.span)).value;
 }
 
-/// Copies an int-keyed hash to a packed list after `usort`'s comparator argument ran.
+/// Copies an int-keyed hash receiver to a packed list after `usort`'s comparator argument ran.
 ///
-/// Where the checker recorded the call, the receiver stays a list afterwards. Anywhere else
-/// it is copied back to a hash once the call returns (`defer_rehash_unless_recorded`).
+/// Where the checker recorded the call, the local becomes the list before the builtin runs,
+/// which is the type the checker gives it afterwards, including in a `catch` the comparator
+/// throws to. Elsewhere the checker keeps the hash: the builtin runs on the copy in a hidden
+/// temporary and the hash rebuilt under keys `0..n-1` replaces the local only after the call
+/// returns, so a comparator that reads the local through a reference, or throws, never sees a
+/// list in hash-typed storage.
 pub(super) fn reindex_usort_receiver_after_arguments(
     ctx: &mut LoweringContext<'_, '_>,
     sig: Option<&FunctionSig>,
@@ -181,26 +189,9 @@ pub(super) fn reindex_usort_receiver_after_arguments(
     let Some(stale_value) = operands.first().copied() else {
         return;
     };
-    let fresh = ctx.load_local(&name, Some(span));
+    let recorded = recorded_layout_change(ctx, &name).is_some();
     let hash = ctx.local_type(&name);
-    if recorded_layout_change(ctx, &name).is_none() && ctx.is_ref_bound_local(&name) {
-        // A comparator can read the shared cell through another name while it runs, and PHP
-        // shows it the array as it was. The packed copy is sorted in a hidden temporary, and
-        // the cell keeps the hash until the call returns.
-        let values = emit_array_values(ctx, fresh.value, packed.clone(), span);
-        crate::ir_lower::ownership::release_if_owned(ctx, fresh, Some(span));
-        let stale = crate::ir_lower::context::LoweredValue {
-            value: stale_value,
-            ir_type: ctx.builder.value_type(stale_value),
-        };
-        crate::ir_lower::ownership::release_if_owned(ctx, stale, Some(span));
-        let staged = ctx.declare_hidden_temp(packed.clone());
-        ctx.store_local(&staged, values, packed, Some(span));
-        operands[0] = ctx.load_local(&staged, Some(span)).value;
-        ctx.pending_receiver_rehash = Some((name, Some(staged), hash));
-        return;
-    }
-    defer_rehash_unless_recorded(ctx, &name, &hash);
+    let fresh = ctx.load_local(&name, Some(span));
     let values = emit_array_values(ctx, fresh.value, packed.clone(), span);
     crate::ir_lower::ownership::release_if_owned(ctx, fresh, Some(span));
     let stale = crate::ir_lower::context::LoweredValue {
@@ -208,12 +199,23 @@ pub(super) fn reindex_usort_receiver_after_arguments(
         ir_type: ctx.builder.value_type(stale_value),
     };
     crate::ir_lower::ownership::release_if_owned(ctx, stale, Some(span));
-    if let Some(slot) = ctx.local_slots.get(&name).copied() {
-        ctx.release_stored_local_value_before_overwrite(&name, slot, Some(span));
+    if recorded {
+        if let Some(slot) = ctx.local_slots.get(&name).copied() {
+            ctx.release_stored_local_value_before_overwrite(&name, slot, Some(span));
+        }
+        ctx.store_retyped_container_local(&name, values, packed.clone(), Some(span));
+        retype_recorded_aliases(ctx, &name, &packed);
+        operands[0] = ctx.load_local(&name, Some(span)).value;
+        return;
     }
-    ctx.store_retyped_container_local(&name, values, packed.clone(), Some(span));
-    retype_recorded_aliases(ctx, &name, &packed);
-    operands[0] = ctx.load_local(&name, Some(span)).value;
+    let staged = ctx.declare_hidden_temp(packed.clone());
+    ctx.store_local(&staged, values, packed, Some(span));
+    operands[0] = ctx.load_local(&staged, Some(span)).value;
+    ctx.pending_receiver_layout = Some(crate::ir_lower::context::PendingReceiverLayout {
+        local: name,
+        staged: Some(staged),
+        layout: hash,
+    });
 }
 
 /// Returns the checker result for the call currently being lowered.
