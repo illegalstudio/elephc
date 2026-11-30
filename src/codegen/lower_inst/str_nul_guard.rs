@@ -101,6 +101,29 @@ fn emit_nul_scan(ctx: &mut FunctionContext<'_>, scan: &str, cold: &str, done: &s
     }
 }
 
+/// Resolves a value to the string a throwing NUL guard forwards.
+///
+/// `guard_path_operands` hands a builtin the `StrNulGuard` result instead of the operand, yet the
+/// guard returns the very same string. A lowering that inspects the DEFINITION of a path operand
+/// (a literal prefix such as `zip://`, to pick a wrapper route or to accept a `$context`) calls
+/// this first so the guard stays transparent to it. `StrNulToEmpty` is deliberately NOT looked
+/// through: it may replace the string by an empty one, so its result is not the operand.
+pub(in crate::codegen::lower_inst) fn str_nul_guard_source(
+    ctx: &FunctionContext<'_>,
+    value: ValueId,
+) -> ValueId {
+    let Some(value_ref) = ctx.function.value(value) else {
+        return value;
+    };
+    let ValueDef::Instruction { inst, .. } = value_ref.def else {
+        return value;
+    };
+    match ctx.function.instruction(inst) {
+        Some(def) if def.op == Op::StrNulGuard => def.operands.first().copied().unwrap_or(value),
+        _ => value,
+    }
+}
+
 /// Returns whether `value` is a `ConstStr` whose bytes contain no NUL, so the scan can fold away.
 fn literal_without_nul(ctx: &FunctionContext<'_>, value: ValueId) -> bool {
     let Some(value) = ctx.function.value(value) else {
