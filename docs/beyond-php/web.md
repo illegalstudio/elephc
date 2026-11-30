@@ -99,9 +99,15 @@ every request and readable inside any function scope (no `global` needed):
   `CONTENT_LENGTH` when present, plus `REMOTE_ADDR`, `REMOTE_PORT`, `SERVER_ADDR`,
   `SERVER_PORT`, `SERVER_NAME`, `SERVER_PROTOCOL`, `REQUEST_TIME`, `REQUEST_SCHEME`,
   `GATEWAY_INTERFACE`, and `SERVER_SOFTWARE`.
-- **`$_GET`** — the query string parsed into a string-keyed array, percent-decoded.
+- **`$_GET`** — the query string, parsed by the same engine as `parse_str()` and with
+  PHP's rules (`php -S` 8.5 was the reference): `a[b]=1` is `$_GET['a']['b']`, `c[]=2&c[]=3`
+  is the list `[2, 3]`, a `.` or space in a name becomes `_`, leading spaces are dropped,
+  a name that starts with `[` or is empty is ignored, and a scalar and an array under the
+  same name replace each other in order. Fields split on `&` only (`arg_separator.input`).
+  See [input limits](#input-limits) for what is bounded.
 - **`$_POST`** — an `application/x-www-form-urlencoded` request body parsed the
-  same way; a `multipart/form-data` body also fills `$_POST` from its text fields.
+  same way; a `multipart/form-data` body also fills `$_POST` from its text fields, with
+  the same rules (`name="a[b]"` nests, a repeated name keeps its last value).
   Other content types leave `$_POST` empty — read the raw body via `php://input`.
 - **`$_FILES`** — `multipart/form-data` file uploads, each as
   `['name' => …, 'full_path' => …, 'type' => …, 'tmp_name' => …, 'error' => 0, 'size' => …]`,
@@ -137,10 +143,43 @@ every request and readable inside any function scope (no `global` needed):
     `max_input_vars` limit of 1000 variables is six per entry: the first 166 entries of the
     same name (`f[]`) are registered, where PHP registers up to its 1,020-part limit.
     Different form names are independent.
-- **`$_COOKIE`** — the `Cookie` request header parsed into a string-keyed array
-  (values percent-decoded).
-- **`$_REQUEST`** — `$_GET` overlaid with `$_POST` (POST wins on key collision),
-  matching PHP's default `request_order = "GP"`.
+- **`$_COOKIE`** — the `Cookie` request header, with PHP's cookie syntax: fields split on
+  `;` only and leading white space is dropped, the name is taken as sent (no `+` or `%XX`
+  decoding) and goes through the same `a[b]` / `c[]` / name-mangling rules as `$_GET`, the
+  value is `rawurldecode`d (`+` stays a plus) and is not trimmed, and a plain cookie
+  (`a=2`) is ignored when the name is already set, so the first of `a=1; a=2` wins. A
+  cookie with brackets (`a[b]=1; a[b]=2`) keeps the last value, as in PHP.
+- **`$_REQUEST`** — `$_GET` overlaid with `$_POST`, matching PHP's default
+  `request_order = "GP"` (cookies are not part of it). The overlay is recursive, as in
+  PHP: with `?a[b]=1&a[c]=2` and a body `a[b]=3`, `$_REQUEST['a']` is `['b' => 3, 'c' => 2]`.
+
+<a id="input-limits"></a>
+#### Input limits
+
+`$_GET`, `$_POST` and `$_COOKIE` are bounded before any array is built, so a hostile request
+costs a fixed amount, not an amount proportional to its size (a 7 MB body of 700,000 keys is
+read as far as the limit and no further):
+
+- `max_input_vars` (default 1000, PHP's) is the number of fields read per superglobal,
+  counted on the raw fields (a repeated name counts each time, an empty name counts too).
+  The fields after the limit are ignored and the request logs one
+  `PHP Warning:  PHP Request Startup: Input variables exceeded 1000. To increase the limit change max_input_vars in php.ini. in Unknown on line 0`
+  line on stderr per superglobal. The multipart part bound (`max_input_vars` plus
+  `--max-file-uploads`) follows it.
+- `max_input_nesting_level` (default 64, PHP's) is the number of bracket pairs a name may
+  carry (`a[x]…[x]` with 64 pairs is kept, 65 drops the variable and any earlier value of
+  that name from the same superglobal). PHP only warns about it when `display_errors` is
+  off.
+
+Both are php.ini directives, so they are set at compile time like every other ini
+directive of a build, with `--ini max_input_vars=5000` and `--ini max_input_nesting_level=32`
+(the value takes PHP's quantity syntax, `5K` included), and `ini_get()` reports them. There
+is no runtime flag for them.
+
+Not like PHP: a urlencoded `$_POST` of more than `max_input_vars` fields keeps exactly
+`max_input_vars`, where PHP 8.5 keeps one more (`max_input_vars` + 1 — its POST reader checks
+the count after storing the field). `ini_get('request_order')` and `ini_get('variables_order')`
+answer `false`, where PHP answers `''` and `'EGPCS'`.
 - **`$_ENV`** - the process environment. The compiler omits the environment
   copy when the program cannot observe it. Direct access, global-table access,
   variable-table inspection, and eval retain a fresh copy for every request.

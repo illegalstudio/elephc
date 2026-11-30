@@ -16,6 +16,7 @@
 mod forwarded;
 mod handler_broker;
 mod handler_ipc;
+mod input;
 mod isolated_worker;
 mod listener;
 mod multipart;
@@ -30,6 +31,9 @@ mod process;
 
 pub use process::{elephc_web_application_popen, elephc_web_application_system};
 
+// Re-exported so the compiled `--web` prelude can bound and convert request input.
+pub use input::{elephc_web_cookie_query, elephc_web_input_exceeded, elephc_web_input_limits};
+
 // Re-exported so the compiled `--web` runtime's `__rt_stdout_write` capture
 // branch links against the real per-request output sink (defined in
 // `request_state`), which replaced the Phase-1 no-op stub.
@@ -41,8 +45,7 @@ pub use request_state::{
     elephc_web_body_len, elephc_web_body_ptr, elephc_web_env_count, elephc_web_env_name,
     elephc_web_env_value, elephc_web_header_count, elephc_web_header_name, elephc_web_header_value,
     elephc_web_exit_hook, elephc_web_files_group_count, elephc_web_files_group_query,
-    elephc_web_method, elephc_web_multipart_count,
-    elephc_web_multipart_name, elephc_web_multipart_value_len, elephc_web_multipart_value_ptr, elephc_web_path, elephc_web_protocol, elephc_web_query_string,
+    elephc_web_method, elephc_web_multipart_query, elephc_web_path, elephc_web_protocol, elephc_web_query_string,
     elephc_web_remote_addr, elephc_web_remote_port, elephc_web_request_scheme,
     elephc_web_request_time, elephc_web_server_addr, elephc_web_server_port, elephc_web_is_https,
     elephc_web_uri,

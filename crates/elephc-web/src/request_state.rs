@@ -759,39 +759,12 @@ pub extern "C" fn elephc_web_exit_hook(_status: i64) {
     release_uploads();
 }
 
-/// Returns the number of non-file `multipart/form-data` fields in the current request.
+/// Returns the non-file `multipart/form-data` fields of the current request as one
+/// url-encoded query (empty when there are none). Parsing it with `parse_str` yields `$_POST`
+/// with php's array, nesting and `max_input_vars` rules.
 #[no_mangle]
-pub unsafe extern "C" fn elephc_web_multipart_count() -> i64 {
-    uploads().fields.len() as i64
-}
-
-/// Returns the `name` of multipart field `i`, or empty when out of range.
-#[no_mangle]
-pub unsafe extern "C" fn elephc_web_multipart_name(i: i64) -> *const c_char {
-    static EMPTY: [c_char; 1] = [0];
-    match usize::try_from(i).ok().and_then(|i| uploads().fields.get(i)) {
-        Some(field) => field.name.as_ptr(),
-        None => EMPTY.as_ptr(),
-    }
-}
-
-/// Returns a pointer to the raw content bytes of multipart field `i` (binary-safe).
-#[no_mangle]
-pub unsafe extern "C" fn elephc_web_multipart_value_ptr(i: i64) -> *const u8 {
-    static EMPTY: [u8; 1] = [0];
-    match usize::try_from(i).ok().and_then(|i| uploads().fields.get(i)) {
-        Some(field) => field.value.as_ptr(),
-        None => EMPTY.as_ptr(),
-    }
-}
-
-/// Returns the content length in bytes of multipart field `i`, or 0 when out of range.
-#[no_mangle]
-pub unsafe extern "C" fn elephc_web_multipart_value_len(i: i64) -> i64 {
-    match usize::try_from(i).ok().and_then(|i| uploads().fields.get(i)) {
-        Some(field) => field.value.len() as i64,
-        None => 0,
-    }
+pub unsafe extern "C" fn elephc_web_multipart_query() -> *const c_char {
+    uploads().field_query.as_ptr()
 }
 
 /// Returns the number of base variable names the request's `$_FILES` entries register under.
