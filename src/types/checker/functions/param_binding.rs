@@ -254,7 +254,7 @@ impl Checker {
                             err.message.as_str(),
                         )
                     })?;
-                self.register_bound_callable_param_sig(owner, sig);
+                self.register_bound_callable_param_sig(owner, sig)?;
                 Ok(())
             }
             ParamBinding::ObjectGuard => Ok(()),
@@ -285,7 +285,7 @@ impl Checker {
                                 err.message.as_str(),
                             )
                         })?;
-                    self.register_bound_callable_param_sig(owner, sig);
+                    self.register_bound_callable_param_sig(owner, sig)?;
                     return Ok(());
                 }
                 self.require_compatible_arg_type(expected, actual, arg.span, context)
@@ -684,7 +684,9 @@ impl Checker {
             if self.callable_param_record_events == events_before
                 && actual.codegen_repr() != PhpType::Callable
             {
-                self.poison_callable_param_sig((owner_name.to_string(), param_name.to_string()));
+                if self.poison_callable_param_sig((owner_name.to_string(), param_name.to_string())) {
+                    self.reresolve_after_callable_record_change(owner_name)?;
+                }
             }
         }
         Ok(())
@@ -749,7 +751,7 @@ impl Checker {
                 .map_err(|err| {
                     Self::param_binding_error(expected, actual, arg, context, err.message.as_str())
                 })?;
-            self.register_bound_callable_param_sig(owner, sig);
+            self.register_bound_callable_param_sig(owner, sig)?;
             if let crate::parser::ast::CallableTarget::Function(name) = &target {
                 self.declared_callable_names.insert(name.as_str().to_string());
             }
@@ -951,16 +953,23 @@ impl Checker {
         self.declared_callable_names.insert(function.as_str().to_string());
     }
 
+    /// Records the signature a bound callable gives the owner's parameter and, when that
+    /// changes the merged record of a function already resolved, walks the callee again: its
+    /// body and return type were inferred from the previous record (`return $f($s)` typed by
+    /// the first caller's callback).
     fn register_bound_callable_param_sig(
         &mut self,
         owner: Option<(&str, &str)>,
         sig: FunctionSig,
-    ) {
+    ) -> Result<(), CompileError> {
         let Some((owner_name, param_name)) = owner else {
-            return;
+            return Ok(());
         };
         let key = (owner_name.to_string(), param_name.to_string());
-        self.record_callable_param_sig(key, sig);
+        if self.record_callable_param_sig(key, sig) {
+            self.reresolve_after_callable_record_change(owner_name)?;
+        }
+        Ok(())
     }
 
     /// Returns whether callbacks can reach function `owner` from a call the checker does not
@@ -968,8 +977,10 @@ impl Checker {
     ///
     /// That is the case for a function named outside a direct call (string literal, literal
     /// callable argument, first-class callable: `call_user_func('f', $cb)`, `f(...)`), for an
-    /// `#[Export]`ed function (a library caller supplies the callback), and for every function
-    /// when interpreted code (`eval`, a runtime `include`, Reflection) is present. A callee
+    /// `#[Export]`ed function (a library caller supplies the callback), for a function a
+    /// literal `eval` fragment calls, and for every function when an `eval` of a runtime
+    /// string is present or Reflection that can invoke a function is (see
+    /// `callbacks_reach_from_unseen_code`). A callee
     /// reached through a callable whose NAME is only computed at run time is not detectable
     /// here.
     fn callable_param_has_unseen_callers(&self, owner: &str) -> bool {
@@ -1000,7 +1011,7 @@ impl Checker {
         sig: FunctionSig,
     ) -> bool {
         self.callable_param_record_events += 1;
-        let incoming =if self.callable_param_has_unseen_callers(&key.0) {
+        let incoming = if self.callable_param_has_unseen_callers(&key.0) {
             FunctionSig::opaque_callable()
         } else {
             sig

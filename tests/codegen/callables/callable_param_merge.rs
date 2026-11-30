@@ -160,6 +160,61 @@ show2(fn() => sf($argc));
     assert_eq!(out, "'TEXT'\n'TEXT'\n'TEXT'\n'TEXT'\n");
 }
 
+/// A function returning `$f($s)` is retyped when a later caller binds a different callback by name.
+#[test]
+fn test_returned_callable_result_follows_the_callback_bound_by_name() {
+    let out = compile_and_run(
+        r#"<?php
+function e2(callable $f, string $s) { return $f($s); }
+var_dump(e2('strlen', "abc"));
+var_dump(e2('strtoupper', "abc"));
+function u2(callable $f, $s) { return $f($s); }
+var_dump(u2('strlen', "abc"));
+var_dump(u2('strtoupper', "abc"));
+var_dump(u2(fn($x) => $x . "!", "abc"));
+"#,
+    );
+    assert_eq!(out, "int(3)\nstring(3) \"ABC\"\nint(3)\nstring(3) \"ABC\"\nstring(4) \"abc!\"\n");
+}
+
+/// The callable result stored in a local, an array, or a returned closure is mixed too.
+#[test]
+fn test_stored_then_returned_callable_result_follows_each_callback() {
+    let out = compile_and_run(
+        r#"<?php
+function viaLocal(callable $f, $s) { $r = $f($s); return $r; }
+function viaArray(callable $f, $s) { $a = [$f($s)]; return $a[0]; }
+var_dump(viaLocal('strlen', "abc"));
+var_dump(viaLocal('strtoupper', "abc"));
+var_dump(viaArray('strlen', "abc"));
+var_dump(viaArray('strtoupper', "abc"));
+$c = function (callable $f, $s) { return $f($s); };
+var_dump($c('strlen', "abc"));
+var_dump($c('strtoupper', "abc"));
+$d = fn(callable $f, $s) => $f($s);
+var_dump($d('strlen', "abc"));
+var_dump($d('strtoupper', "abc"));
+"#,
+    );
+    assert_eq!(
+        out,
+        "int(3)\nstring(3) \"ABC\"\nint(3)\nstring(3) \"ABC\"\nint(3)\nstring(3) \"ABC\"\nint(3)\nstring(3) \"ABC\"\n"
+    );
+}
+
+/// A function called from a literal `eval` fragment receives a callback nothing else sees.
+#[test]
+fn test_function_called_from_a_literal_eval_fragment() {
+    let out = compile_and_run(
+        r#"<?php
+function ev(callable $f): void { $r = $f(); echo var_export($r, true), "\n"; }
+ev(fn() => 7);
+eval('ev("pi");');
+"#,
+    );
+    assert_eq!(out, "7\n3.141592653589793\n");
+}
+
 /// Emits the optimized EIR module text of `source`.
 fn emitted_ir(source: &str) -> String {
     let dir = make_cli_test_dir("elephc_callable_param_merge_ir");
@@ -198,6 +253,51 @@ show(fn() => 9);
     );
     let line = show_invoke_line(&ir);
     assert!(line.contains(": I64 php=int = callable_descriptor_invoke "), "{line}");
+}
+
+/// Callbacks that differ only in parameter name and default expression keep the typed path.
+#[test]
+fn test_callbacks_differing_only_in_parameter_names_keep_the_typed_invocation() {
+    let ir = emitted_ir(
+        r#"<?php
+function show(callable $f): void { $r = $f(3); echo $r + 1, "\n"; }
+show(fn(int $x, int $z = 1): int => $x + $z);
+show(fn(int $y, int $w = 5): int => $y + 2 + $w);
+"#,
+    );
+    let line = show_invoke_line(&ir);
+    assert!(line.contains(": I64 php=int = callable_descriptor_invoke "), "{line}");
+}
+
+/// Reflection that only inspects does not turn the typed path off for the whole program.
+#[test]
+fn test_reflection_inspection_keeps_the_typed_invocation() {
+    let ir = emitted_ir(
+        r#"<?php
+function show(callable $f): void { $r = $f(); echo $r + 1, "\n"; }
+show(fn() => 7);
+$rf = new ReflectionFunction('strlen');
+echo $rf->getNumberOfParameters(), "\n";
+"#,
+    );
+    let line = show_invoke_line(&ir);
+    assert!(line.contains(": I64 php=int = callable_descriptor_invoke "), "{line}");
+}
+
+/// A function reflected by name and invoked has an unseen caller (ReflectionFunction takes a
+/// literal name only, so the name is what exposes it).
+#[test]
+fn test_reflection_invocation_makes_callbacks_opaque() {
+    let ir = emitted_ir(
+        r#"<?php
+function show(callable $f): void { $r = $f(); echo $r + 1, "\n"; }
+show(fn() => 7);
+$rf = new ReflectionFunction('show');
+$rf->invoke(fn() => 2.5);
+"#,
+    );
+    let line = show_invoke_line(&ir);
+    assert!(line.contains(": Heap(Mixed) php=mixed own=owned = callable_descriptor_invoke "), "{line}");
 }
 
 /// Disagreeing callers degrade the invocation to the boxed dynamic result.

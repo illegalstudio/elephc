@@ -16,6 +16,28 @@ use std::collections::HashSet;
 use super::super::super::{Checker, FnDecl};
 
 impl Checker {
+    /// Walks an already resolved function again after the record of one of its callable
+    /// parameters changed (a second caller's callback made it opaque).
+    ///
+    /// The body and the return type were inferred from the previous record, so
+    /// `return $f($s)` would keep the first callback's result type for every caller. A function
+    /// still being resolved, or a variant group, is left to its own walk.
+    pub(crate) fn reresolve_after_callable_record_change(
+        &mut self,
+        name: &str,
+    ) -> Result<(), CompileError> {
+        if self.resolving_functions.contains(name) {
+            return Ok(());
+        }
+        let (Some(stored_sig), Some(decl)) =
+            (self.functions.get(name).cloned(), self.fn_decls.get(name).cloned())
+        else {
+            return Ok(());
+        };
+        self.resolve_function_signature(name, &decl, stored_sig.params.clone())?;
+        Ok(())
+    }
+
     /// Re-specializes a previously resolved function's signature when call-site type
     /// information allows more precise parameter types than the original declaration.
     ///

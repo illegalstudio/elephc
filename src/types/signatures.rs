@@ -114,15 +114,32 @@ impl FunctionSig {
     /// Returns whether two callback signatures describe the same invocation contract, so a
     /// callable parameter that receives both can keep one typed signature.
     ///
-    /// Everything a reader of the parameter's record trusts is compared: parameter names and
-    /// types (named arguments bind by name), by-reference flags, declared flags, defaults,
-    /// the variadic parameter, the result type and by-reference/generator returns.
+    /// What a reader of the parameter's record trusts is compared: arity and parameter types,
+    /// by-reference flags, declared flags, which parameters have a default, whether there is a
+    /// variadic, the result type and by-reference/generator returns.
+    ///
+    /// Parameter names and default expressions are not compared. The descriptor invoker binds
+    /// a named argument at run time against the real callee's names (the record only selects
+    /// by-reference slots by position), and a default is filled by the callee itself. The
+    /// checker's named-argument validation of `$f(x: 1)` reads the names of the first callback
+    /// recorded, which only matters for a call PHP would reject at run time for another
+    /// callback anyway.
     pub fn same_callback_contract(&self, other: &Self) -> bool {
-        self.params == other.params
+        self.params.len() == other.params.len()
+            && self
+                .params
+                .iter()
+                .zip(&other.params)
+                .all(|((_, left), (_, right))| left == right)
             && self.ref_params == other.ref_params
             && self.declared_params == other.declared_params
-            && self.defaults == other.defaults
-            && self.variadic == other.variadic
+            && self.defaults.len() == other.defaults.len()
+            && self
+                .defaults
+                .iter()
+                .zip(&other.defaults)
+                .all(|(left, right)| left.is_some() == right.is_some())
+            && self.variadic.is_some() == other.variadic.is_some()
             && self.return_type == other.return_type
             && self.by_ref_return == other.by_ref_return
             && self.is_generator == other.is_generator

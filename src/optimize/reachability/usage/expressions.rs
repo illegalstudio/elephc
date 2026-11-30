@@ -125,6 +125,12 @@ impl Scanner<'_> {
             ExprKind::MethodCall { object, method, args }
             | ExprKind::NullsafeMethodCall { object, method, args } => {
                 let classes = self.expr_classes(object);
+                if ["invoke", "invokeargs", "getclosure"]
+                    .iter()
+                    .any(|name| method.eq_ignore_ascii_case(name))
+                {
+                    self.usage.hazards.reflection_invoke_name = true;
+                }
                 self.record_instance_method(object, method);
                 self.scan_method_signature_arguments(&classes, method, false, args);
                 self.scan_expr(object);
@@ -694,6 +700,7 @@ impl Scanner<'_> {
     /// Widens the function, method and class hazards together, as a runtime-named lookup of
     /// unknown shape requires.
     pub(super) fn widen_dynamic_hazards(&mut self) {
+        self.usage.hazards.unseen_callers = true;
         self.usage.hazards.dynamic_function = true;
         self.usage.hazards.dynamic_method = true;
         self.usage.hazards.dynamic_class = true;
@@ -1268,6 +1275,10 @@ impl Scanner<'_> {
     /// Records a free-function/extern callable key.
     pub(super) fn record_callable(&mut self, name: &str) -> String {
         let key = php_symbol_key(name.trim_start_matches('\\'));
+        if self.in_eval_fragment {
+            // A fragment's call is made by the interpreter, with arguments built there.
+            self.usage.indirect_functions.insert(key.clone());
+        }
         self.usage.functions.insert(key.clone()); self.usage.externs.insert(key.clone()); key
     }
 
@@ -1310,6 +1321,9 @@ impl Scanner<'_> {
                     self.usage.methods.insert((key.clone(), php_symbol_key(method), false));
                 }
             }
+        }
+        if matches!(key.rsplit('\\').next(), Some("reflectionfunction" | "reflectionmethod")) {
+            self.usage.hazards.reflection_callable_class = true;
         }
         if key
             .rsplit('\\')
