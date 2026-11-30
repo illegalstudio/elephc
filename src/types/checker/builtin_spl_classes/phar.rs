@@ -98,7 +98,13 @@ fn phar_methods(is_data: bool) -> Vec<ClassMethod> {
             "__construct",
             vec![param("filename", TypeExpr::Str)],
             Some(TypeExpr::Void),
-            phar_construct_body(is_data),
+            // php refuses a NUL byte in the archive path before it opens anything.
+            with_nul_refusal(
+                if is_data { "PharData::__construct" } else { "Phar::__construct" },
+                1,
+                "filename",
+                phar_construct_body(is_data),
+            ),
         ),
         method_with_body(
             "__toString",

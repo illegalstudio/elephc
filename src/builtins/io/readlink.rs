@@ -5,7 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
-//! - `path_args` makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
+//! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
 //! - `check` returns `normalize_union_type([Str, Bool])` reflecting PHP behaviour
 //!   where `readlink` returns the symlink target or `false` on failure. A check hook
 //!   is required because the union return cannot be expressed through the scalar
@@ -21,7 +21,6 @@ builtin! {
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::Readlink,
     ),
-    path_args: crate::builtins::semantics::THROW_ARG_0,
 }
 
 /// Returns `Union(Str, Bool)` reflecting the link target on success or `false` on failure.

@@ -6,7 +6,7 @@
 //!   `crate::builtins::registry`.
 //!
 //! Key details:
-//! - `path_args` makes a NUL byte in the path argument answer `false` (php's null-byte refusal for read-only queries), through the shared registry lowering.
+//! - The contract's `path_arguments` entry makes a NUL byte in the path argument answer `false` (php's null-byte refusal for read-only queries), through the shared registry lowering.
 //! - `check` returns `Union(Int, False)` reflecting PHP behaviour where `filemtime`
 //!   returns the modification time as a Unix timestamp on success or `false` on failure,
 //!   matching its `fileatime` and `filectime` siblings.
@@ -22,7 +22,6 @@ builtin! {
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::Filemtime,
     ),
-    path_args: crate::builtins::semantics::FALSE_ARG_0,
 }
 
 /// Returns `Union(Int, False)` reflecting that `filemtime` can return a timestamp or `false`.

@@ -9,8 +9,8 @@
 //! Key details:
 //! - Semantic hooks only see PHP types, AST arguments, EIR values/opcodes, and source spans.
 //! - Assembly contexts, physical registers, frame layout, ABI details, and raw symbols are absent.
-//! - `PathArgument` declarations (the `path_args:` field of `builtin!`) make
-//!   `lower_registry_call` guard string arguments against an embedded NUL byte with one
+//! - `PathArgument` declarations (the neutral contract's `BuiltinContract::path_arguments`,
+//!   shared with the eval interpreter) make `lower_registry_call` guard string arguments against an embedded NUL byte with one
 //!   `StrNulGuard` each, for every route into a registry builtin, and make
 //!   `resolve_builtin_effects` report `MAY_THROW` for the `Throw` policy.
 
@@ -154,69 +154,9 @@ pub enum BuiltinRuntimeFunctions {
     One(RuntimeFnId),
 }
 
-/// What a builtin does when a path-like string argument contains a NUL byte.
-///
-/// php hands such arguments to libc as C strings and refuses an embedded NUL before it can
-/// truncate the name (null-byte injection: `is_file($p . ".png")` must not see `$p` cut short).
-/// Which refusal applies is a per-function php fact, so each builtin declares it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PathNulPolicy {
-    /// php throws `ValueError`: `<fn>(): Argument #N ($name) must not contain any null bytes`.
-    Throw,
-    /// php answers `false` and no exception (`file_exists`, `is_file`, `filesize`, `stat`, ...).
-    ReturnFalse,
-}
-
-/// One string argument of a builtin that must be checked for an embedded NUL byte.
-///
-/// Declared next to the builtin with the `path_args:` field of `builtin!`; the shared EIR
-/// lowering of registry calls (`lower_registry_call`, used by direct calls, first-class
-/// callables, `call_user_func` and string callables alike) inserts one `StrNulGuard` per entry,
-/// so the check, its position in the argument order and its message follow from this table and
-/// the neutral contract's parameter names alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PathArgument {
-    /// Zero-based position of the checked argument in the contract's parameter list.
-    pub index: usize,
-    /// Refusal php applies to this builtin.
-    pub policy: PathNulPolicy,
-    /// `(PHP_VERSION_ID threshold, parameter index)`: profiles older than the threshold name
-    /// that other parameter in the `ValueError`.
-    ///
-    /// `hash_file()` checks `$filename` but php <= 8.5 reports `Argument #1 ($algo)`
-    /// (php/php-src#23534, fixed in 8.6).
-    pub legacy_report: Option<(i64, usize)>,
-}
-
-impl PathArgument {
-    /// Declares an argument whose NUL byte throws php's `ValueError`.
-    pub const fn throw(index: usize) -> Self {
-        Self { index, policy: PathNulPolicy::Throw, legacy_report: None }
-    }
-
-    /// Declares an argument whose NUL byte makes the builtin answer `false`.
-    pub const fn false_on_nul(index: usize) -> Self {
-        Self { index, policy: PathNulPolicy::ReturnFalse, legacy_report: None }
-    }
-
-    /// Makes profiles older than `version_id` name the parameter at `reported` in the error.
-    pub const fn reported_as_before(mut self, version_id: i64, reported: usize) -> Self {
-        self.legacy_report = Some((version_id, reported));
-        self
-    }
-}
-
-/// The first argument throws `ValueError` on a NUL byte (`file_get_contents($filename)`).
-pub const THROW_ARG_0: &[PathArgument] = &[PathArgument::throw(0)];
-
-/// The second argument throws `ValueError` on a NUL byte (`clearstatcache(bool, $filename)`).
-pub const THROW_ARG_1: &[PathArgument] = &[PathArgument::throw(1)];
-
-/// The first two arguments throw `ValueError` on a NUL byte, checked in order (`rename($from, $to)`).
-pub const THROW_ARGS_0_1: &[PathArgument] = &[PathArgument::throw(0), PathArgument::throw(1)];
-
-/// The first argument makes the query answer `false` on a NUL byte (`is_file($filename)`).
-pub const FALSE_ARG_0: &[PathArgument] = &[PathArgument::false_on_nul(0)];
+/// The NUL-byte policy of a path-like argument is a neutral fact shared with the eval
+/// interpreter, so it lives in `elephc-builtin-contract` (`BuiltinContract::path_arguments`).
+pub use elephc_builtin_contract::{PathArgument, PathNulPolicy};
 
 /// Returns whether an argument expression is a string literal that cannot contain a NUL byte.
 fn is_nul_free_literal(expr: &Expr) -> bool {
@@ -915,7 +855,7 @@ fn guard_path_operands(
     span: Span,
 ) -> Vec<ValueId> {
     let mut guarded = operands.to_vec();
-    for argument in def.spec.path_arguments {
+    for argument in def.spec.path_arguments() {
         let Some(&operand) = operands.get(argument.index) else {
             continue;
         };
@@ -948,23 +888,15 @@ fn guard_path_operands(
     guarded
 }
 
-/// Builds php's `<fn>(): Argument #N ($param) must not contain any null bytes` text.
+/// Builds php's `<fn>(): Argument #N ($param) must not contain any null bytes` text with the
+/// neutral contract's builder, which the eval interpreter shares.
 fn path_nul_message(
     ctx: &dyn BuiltinLoweringContext,
     def: &crate::builtins::registry::BuiltinDef,
     argument: &PathArgument,
 ) -> String {
-    let reported = match argument.legacy_report {
-        Some((version_id, other)) if ctx.php_version_id() < version_id => other,
-        _ => argument.index,
-    };
-    let name = def.params.get(reported).map_or("", |(name, _)| name.as_str());
-    format!(
-        "{}(): Argument #{} (${}) must not contain any null bytes",
-        def.name,
-        reported + 1,
-        name,
-    )
+    let contract: &elephc_builtin_contract::BuiltinContract = &def.spec;
+    elephc_builtin_contract::path_nul_message(contract, argument, ctx.php_version_id())
 }
 
 /// Reports whether a declared path argument can make the call throw at run time.
@@ -1021,7 +953,7 @@ pub fn resolve_builtin_effects(
     // surrounding try/catch must not be pruned and operand pins must cover the call.
     if def
         .spec
-        .path_arguments
+        .path_arguments()
         .iter()
         .any(|argument| path_argument_may_throw(argument, input))
     {

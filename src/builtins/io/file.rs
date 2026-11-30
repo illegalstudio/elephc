@@ -5,7 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
-//! - `path_args` makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
+//! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
 //! - PHP's signature is `file(string $filename, int $flags = 0, $context = null)`; elephc declares
 //!   `filename` and `flags`. The stream-context parameter is not modelled, so it is left out
 //!   rather than accepted and ignored.
@@ -27,7 +27,6 @@ builtin! {
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::File,
     ),
-    path_args: crate::builtins::semantics::THROW_ARG_0,
 }
 
 /// Returns `array<string>|false`: the file's lines as strings, or `false` when the read fails.

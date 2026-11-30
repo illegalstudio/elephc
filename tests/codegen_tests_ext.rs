@@ -86,6 +86,7 @@ mod codegen {
     mod tidy;
     mod zip_php_src;
     mod zip;
+    mod nul_byte_preludes;
     mod preg_replace_callback_throw;
     mod autoload_preludes;
     mod autoload_files_functions;

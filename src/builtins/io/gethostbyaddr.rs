@@ -5,7 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
-//! - `path_args` makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
+//! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
 //! - `check` returns `Union(Str, Bool)` reflecting PHP's false-on-failure return.
 //! - `returns: Mixed` is used because the union cannot be expressed through the scalar field.
 
@@ -19,7 +19,6 @@ builtin! {
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::Gethostbyaddr,
     ),
-    path_args: crate::builtins::semantics::THROW_ARG_0,
 }
 
 /// Returns `Union(Str, Bool)` reflecting PHP's false-on-failure return.

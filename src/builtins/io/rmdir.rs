@@ -6,7 +6,7 @@
 //!   `crate::builtins::registry`.
 //!
 //! Key details:
-//! - `path_args` makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
+//! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
 //! - No `check` hook: `rmdir` is a pure-data builtin whose `Bool` return type is
 //!   fully determined by its declaration. Unlike `unlink`, `rmdir` has no PHAR
 //!   side effect, so no library-linking check hook is required. The registry
@@ -19,5 +19,4 @@ builtin! {
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::Rmdir,
     ),
-    path_args: crate::builtins::semantics::THROW_ARG_0,
 }
