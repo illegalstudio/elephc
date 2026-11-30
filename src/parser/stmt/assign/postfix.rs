@@ -807,6 +807,14 @@ pub(crate) fn assignment_target_append_stmt(
             property,
             value,
         },
+        // `$o->{'p:q'}[] = $v` names the property with a quoted literal: the same push as
+        // `$o->p[] = $v`, as the statement form of the append already does.
+        ExprKind::DynamicPropertyAccess { object, property }
+            if matches!(property.kind, ExprKind::StringLiteral(_)) =>
+        {
+            let ExprKind::StringLiteral(property) = property.kind else { unreachable!() };
+            StmtKind::PropertyArrayPush { object, property, value }
+        }
         ExprKind::StaticPropertyAccess { receiver, property } => {
             StmtKind::StaticPropertyArrayPush {
                 receiver,
@@ -1581,6 +1589,15 @@ pub(crate) fn lower_postfix_incdec_assignment(
         && computed_receiver_property_target(&lhs_expr)
     {
         return lower_computed_property_element_update(lhs_expr, op, one, span);
+    }
+
+    if matches!(lhs_expr.kind, ExprKind::StaticPropertyAccess { .. }) {
+        // `C::$s++;` steps through php's incdec kernel like the expression form, not `+= 1`.
+        if let Some(expression) = crate::parser::expr::desugar_scoped_lvalue_incdec(
+            lhs_expr.clone(), is_increment, false, span,
+        ) {
+            return Ok(Stmt::new(StmtKind::ExprStmt(expression), span));
+        }
     }
 
     if computed_storage_property_target(&lhs_expr)
