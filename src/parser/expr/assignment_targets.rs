@@ -237,6 +237,9 @@ fn desugar_lvalue_incdec_with_scope(
         let old = crate::names::generated_local_name(&format!("{stem}__elephc_incdec_old_{}_{}", span.line, span.col));
         let new = crate::names::generated_local_name(&format!("{stem}__elephc_incdec_new_{}_{}", span.line, span.col));
         prelude.push(Stmt::new(StmtKind::Assign { name: old.clone(), value: target.clone() }, span));
+        // The getter runs once, into `old`. The step is spelled `old ± 1`; the lowering keeps that
+        // for an int or a float and runs php's incdec kernel on the same capture otherwise, so a
+        // string or null property steps like php and `__get` is never called a second time.
         prelude.push(Stmt::new(StmtKind::Assign {
             name: new.clone(),
             value: Expr::new(ExprKind::BinaryOp {
@@ -1279,15 +1282,22 @@ fn instanceof_target_contains_equivalent(target: &InstanceOfTarget, needle: &Exp
 
 /// The two arms of `C::$p++` / `C::$p--` over `source`, the value being stepped.
 ///
-/// A numeric value (`is_numeric`) steps by plain `± 1`, the direct path the property took before,
+/// A numeric value (`is_int` or `is_float`) steps by plain `± 1`, the direct path the property took before,
 /// so an int counter in a hot loop costs what `C::$p += 1` costs. Everything else (a string such as
 /// `"Az"`, a null default, an empty string) runs php's incdec kernel on a working copy, so
 /// `"Az"++` is `"Ba"` and `null--` stays null instead of becoming `± 1`.
-fn static_property_incdec_arms(source: &Expr, increment: bool, span: Span) -> (Expr, Expr, Vec<Stmt>, String) {
-    let numeric = Expr::new(ExprKind::FunctionCall {
+fn static_property_incdec_arms(source: &Expr, increment: bool, stem: &str, span: Span) -> (Expr, Expr, Vec<Stmt>, String) {
+    // `is_int || is_float` is a typed predicate: it is decided at compile time for a property
+    // declared or inferred int/float (no test at all) and is an inline tag compare for a boxed one.
+    let predicate = |name: &str| Expr::new(ExprKind::FunctionCall {
         name: crate::names::Name::from_parts(
-            crate::names::NameKind::FullyQualified, vec!["is_numeric".to_string()]),
+            crate::names::NameKind::FullyQualified, vec![name.to_string()]),
         args: vec![source.clone()],
+    }, span);
+    let numeric = Expr::new(ExprKind::BinaryOp {
+        left: Box::new(predicate("is_int")),
+        op: BinOp::Or,
+        right: Box::new(predicate("is_float")),
     }, span);
     let step = Expr::new(ExprKind::BinaryOp {
         left: Box::new(source.clone()),
@@ -1295,7 +1305,7 @@ fn static_property_incdec_arms(source: &Expr, increment: bool, span: Span) -> (E
         right: Box::new(Expr::new(ExprKind::IntLiteral(1), span)),
     }, span);
     let work = crate::names::generated_local_name(&format!(
-        "__elephc_incdec_work_{}_{}", span.line, span.col));
+        "{stem}__elephc_incdec_work_{}_{}", span.line, span.col));
     let kernel_step = if increment {
         ExprKind::PreIncrement(work.clone())
     } else {
@@ -1326,7 +1336,7 @@ fn static_property_incdec(
         prelude.push(Stmt::new(StmtKind::Assign { name: old.clone(), value: target.clone() }, span));
         var(&old)
     };
-    let (numeric, step, kernel_stmts, work) = static_property_incdec_arms(&source, increment, span);
+    let (numeric, step, kernel_stmts, work) = static_property_incdec_arms(&source, increment, "", span);
     let kernel = Expr::new(ExprKind::Assignment {
         target: Box::new(var(&name("kres"))),
         value: Box::new(var(&work)),
@@ -1367,7 +1377,7 @@ pub(crate) fn static_property_incdec_stmt(target: Expr, increment: bool, span: S
     let store = |value: Expr| Stmt::new(StmtKind::StaticPropertyAssign {
         receiver: receiver.clone(), property: property.clone(), value,
     }, span);
-    let (numeric, step, mut kernel, work) = static_property_incdec_arms(&target, increment, span);
+    let (numeric, step, mut kernel, work) = static_property_incdec_arms(&target, increment, "", span);
     kernel.push(store(Expr::new(ExprKind::Variable(work), span)));
     Some(Stmt::new(StmtKind::If {
         condition: numeric,
