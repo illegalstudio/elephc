@@ -114,13 +114,14 @@ pub fn emit_tagged_scalar_to_int_null_as_zero(
     emitter: &mut (impl AssemblyEmitter + TargetAbi),
 ) {
     let tag = tagged_scalar_tag_reg(emitter);
-    crate::emit_compare_value_tag(emitter, tag, ValueTag::NULL);
     match emitter.arch() {
         Arch::AArch64 => {
+            crate::emit_compare_value_tag(emitter, tag, ValueTag::NULL);
             emitter.instruction("csel x0, xzr, x0, eq");                       // PHP casts the null payload to integer zero
         }
         Arch::X86_64 => {
             emitter.instruction("xor r11, r11");                              // prepare the integer zero replacement
+            crate::emit_compare_value_tag(emitter, tag, ValueTag::NULL);
             emitter.instruction("cmove rax, r11");                            // replace only the null payload
         }
     }

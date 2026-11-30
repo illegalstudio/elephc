@@ -300,6 +300,21 @@ pub(crate) use elephc_memoir::values::throwable_storage::emit_throwable_creation
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codegen_support::emit::Emitter;
+    use crate::codegen_support::platform::Target;
+
+    /// x86_64 prepares the zero replacement before comparing the tagged-scalar null tag, so
+    /// the conditional move still observes the comparison instead of the zeroing instruction.
+    #[test]
+    fn tagged_scalar_int_cast_preserves_x86_64_comparison_flags() {
+        let mut emitter = Emitter::new(Target::parse("linux-x86_64").unwrap());
+        emit_tagged_scalar_to_int_null_as_zero(&mut emitter);
+        let asm = emitter.output();
+        let zero = asm.find("xor r11, r11").expect("zero replacement");
+        let compare = asm.find("cmp rdx, 8").expect("null-tag comparison");
+        let select = asm.find("cmove rax, r11").expect("conditional null replacement");
+        assert!(zero < compare && compare < select, "{asm}");
+    }
 
     /// Verifies the x86_64 heap kind word carries the canonical magic ("ELPH") in the
     /// high word and arbitrary low bits — including wide COW/kind encodings.
