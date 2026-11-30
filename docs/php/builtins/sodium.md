@@ -2,7 +2,7 @@
 title: "Sodium builtins"
 description: "Builtins in the Sodium category."
 sidebar:
-  order: 125
+  order: 126
 ---
 
 ## Sodium builtins

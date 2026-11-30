@@ -34,7 +34,7 @@ use crate::ir::{
     Terminator, ValueDef, ValueId,
 };
 use crate::ir_passes::{allocate_registers, Allocation};
-use crate::names::ir_global_symbol;
+use crate::names::{ir_global_symbol, ir_global_written_symbol};
 use crate::types::PhpType;
 
 use super::context::FunctionContext;
@@ -2966,6 +2966,9 @@ fn store_argc_global_if_needed(ctx: &mut FunctionContext<'_>) {
     abi::emit_load_symbol_to_reg(ctx.emitter, result_reg, "_global_argc", 0);
     emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
     abi::emit_store_result_to_symbol(ctx.emitter, &symbol, &PhpType::Mixed, false);
+    let marker = ir_global_written_symbol("argc");
+    ctx.data.add_comm(marker.clone(), 8);
+    abi::emit_store_imm_to_symbol(ctx.emitter, &marker, 0, 1);
 }
 
 /// Initializes program-global `$argv` storage for eval or static `global $argv`.
@@ -2980,6 +2983,9 @@ fn store_argv_global_if_needed(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_build_argv");
     crate::codegen_support::emit_box_current_owned_value_as_mixed(ctx.emitter, &array_ty);
     abi::emit_store_result_to_symbol(ctx.emitter, &symbol, &PhpType::Mixed, false);
+    let marker = ir_global_written_symbol("argv");
+    ctx.data.add_comm(marker.clone(), 8);
+    abi::emit_store_imm_to_symbol(ctx.emitter, &marker, 0, 1);
 }
 
 /// Returns true when a process superglobal needs program-global storage.

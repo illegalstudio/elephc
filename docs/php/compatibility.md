@@ -10,7 +10,7 @@ sidebar:
 
 Baseline: **PHP 8.5.10** (CLI snapshot of 2026-12-02, 68 extensions, 2175 functions, 329 classes, 3189 constants).
 
-Overall coverage: functions **1417 / 2175** (65%), classes **210 / 329** (64%), constants **1871 / 3189** (59%).
+Overall coverage: functions **1604 / 2175** (74%), classes **210 / 329** (64%), constants **1871 / 3189** (59%).
 
 ## Coverage by PHP module
 
@@ -38,7 +38,7 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | `gmp` | 51 / 51 · 100% | 1 / 1 · 100% | 9 / 9 · 100% |
 | `hash` | 9 / 20 · 45% | 1 / 1 · 100% | 0 / 40 · 0% |
 | [`iconv`](./iconv.md#functions) | 10 / 10 · 100% | - | 4 / 4 · 100% |
-| `intl` | 0 / 187 · 0% | 0 / 22 · 0% | 0 / 170 · 0% |
+| [`intl`](./intl.md#functions) | 187 / 187 · 100% | 0 / 22 · 0% | 0 / 170 · 0% |
 | `json` | 5 / 5 · 100% | 2 / 2 · 100% | 29 / 29 · 100% |
 | `ldap` | 0 / 55 · 0% | 0 / 3 · 0% | 0 / 92 · 0% |
 | `libxml` | 0 / 8 · 0% | 0 / 1 · 0% | 18 / 29 · 62% |
@@ -93,6 +93,7 @@ The counts above are what a compiled program has. Exported backend support diffe
 - `gd` functions: 83 / 0
 - `gd` constants: 67 / 0
 - `gmp` constants: 9 / 0
+- `intl` functions: 187 / 0
 - `mysqli` functions: 106 / 0
 - `mysqli` constants: 110 / 0
 - `pdo` functions: 1 / 0

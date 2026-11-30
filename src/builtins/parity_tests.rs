@@ -12,7 +12,7 @@
 use crate::builtins::registry;
 use elephc_builtin_contract::{
     aot_signature_profile, aot_support, Area, BackendImplementation, BackendSupport,
-    BuiltinContract, DefaultSpec, TypeSpec,
+    BuiltinContract, DefaultSpec, PhpModule, TypeSpec,
 };
 
 /// Keeps variadic passing modes in the AOT signature aligned with the shared contract.
@@ -94,6 +94,7 @@ fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program
             ),
         ),
         ("image_prelude", crate::image_prelude::image_declarations()),
+        ("intl_prelude", crate::intl::declaration_program()),
         ("curl_prelude", parsed_curl_prelude()),
         ("xml_prelude", crate::xml_prelude::xml_declarations()),
         ("simplexml_prelude", crate::simplexml_prelude::declarations()),
@@ -490,23 +491,64 @@ fn prelude_contracts_match_their_injected_signatures() {
             let null_reset_storage = sodium_by_ref_storage(name)
                 && param.by_ref
                 && actual.php_type.is_empty();
+            // The compiler cannot yet bind typed by-reference storage from a Mixed/hash-backed
+            // local, so the Intl prelude declares some `array &$x` parameters as `mixed &$x`.
+            // The neutral contract keeps PHP's `array` for documentation and reflection.
+            let intl_by_ref_mixed = contract.module == PhpModule::Intl
+                && param.by_ref
+                && actual.php_type.trim() == "mixed";
+            // These two factories reproduce PHP's internal ZPP wording (`numfmt_create():
+            // Argument #1 ($locale) must be of type string, array given`) with an explicit
+            // runtime guard, so their prelude parameters are intentionally widened to mixed.
+            // The neutral contract keeps the stub's documented parameter types.
+            let intl_runtime_zpp = contract.module == PhpModule::Intl
+                && matches!(name, "numfmt_create" | "msgfmt_create")
+                && actual.php_type.trim() == "mixed";
+            let intl_matches = if contract.module == PhpModule::Intl {
+                php_type_matches_with_intl_refinements(param.ty, &actual.php_type)
+                    || intl_by_ref_mixed
+                    || intl_runtime_zpp
+            } else {
+                php_type_matches(param.ty, &actual.php_type)
+            };
             assert!(
-                tidy_adapter || filter_adapter || null_reset_storage || php_type_matches(param.ty, &actual.php_type),
+                tidy_adapter || filter_adapter || null_reset_storage || intl_matches,
                 "{at}: declared type `{}` is not the contract's {:?}",
                 actual.php_type,
                 param.ty
             );
             match (param.default, actual.default.as_deref()) {
                 (None, None) => {}
-                (Some(expected), Some(text)) => assert!(
-                    default_matches(&expected, text),
-                    "{at}: default `{text}` is not the contract's `{}`",
-                    default_text(&expected)
-                ),
+                (Some(expected), Some(text)) => {
+                    // PHP's stubs spell some Intl defaults by name (`ULOC_ACTUAL_LOCALE`,
+                    // `IDNA_DEFAULT`, ...) where the neutral contract records the folded
+                    // integer, so resolve the named form through the real prelude value.
+                    let intl_constant_default = contract.module == PhpModule::Intl
+                        && matches!(expected, DefaultSpec::Int(_) | DefaultSpec::IntMax)
+                        && match expected {
+                            DefaultSpec::Int(value) => {
+                                crate::intl::constant_int_value(text) == Some(value)
+                            }
+                            DefaultSpec::IntMax => {
+                                crate::intl::constant_int_value(text) == Some(i64::MAX)
+                            }
+                            _ => false,
+                        };
+                    assert!(
+                        default_matches(&expected, text) || intl_constant_default,
+                        "{at}: default `{text}` is not the contract's `{}`",
+                        default_text(&expected)
+                    );
+                }
                 (Some(expected), None) => panic!(
                     "{at}: contract has default `{}`, the prelude declares none",
                     default_text(&expected)
                 ),
+                // Intl entry points that php validates with ZPP at run time declare their
+                // required parameters as `= null` so the checker accepts a short call; the
+                // synthetic body then raises php's ArgumentCountError. The neutral contract
+                // keeps the stub's required parameter for documentation and reflection.
+                (None, Some("null")) if contract.module == PhpModule::Intl => {}
                 (None, Some(text)) => {
                     panic!("{at}: prelude declares default `{text}`, the contract has none")
                 }
@@ -701,6 +743,60 @@ fn php_type_matches(expected: TypeSpec, declared: &str) -> bool {
         }
     };
     declared == scalar
+}
+
+/// Returns whether one declared PHP type matches a contract type, allowing the Intl
+/// synthetic prelude to narrow a neutral `object` member to the concrete class PHP's own
+/// signatures name (`Collator`, `IntlTimeZone`, `DateTimeZone`, ...).
+fn php_type_matches_with_intl_refinements(expected: TypeSpec, declared: &str) -> bool {
+    if php_type_matches(expected, declared) {
+        return true;
+    }
+    match expected {
+        TypeSpec::Object => is_intl_object_type(declared),
+        TypeSpec::Union(members) => {
+            // A neutral `object` member summarizes whatever concrete classes PHP's own
+            // signature names, and one contract member may cover several of them
+            // (`IntlTimeZone|DateTimeZone` for one `object`).
+            let declared_members = declared.split('|').map(str::trim).collect::<Vec<_>>();
+            let declared_objects = declared_members
+                .iter()
+                .filter(|part| is_intl_object_type(part))
+                .count();
+            let declared_scalars = declared_members
+                .iter()
+                .copied()
+                .filter(|part| !is_intl_object_type(part))
+                .collect::<Vec<_>>();
+            let contract_scalars = members
+                .iter()
+                .copied()
+                .filter(|member| !matches!(member, TypeSpec::Object))
+                .collect::<Vec<_>>();
+            let contract_objects = members.len() - contract_scalars.len();
+            contract_objects > 0
+                && declared_objects > 0
+                && declared_scalars.len() == contract_scalars.len()
+                && declared_scalars.iter().all(|part| {
+                    contract_scalars
+                        .iter()
+                        .any(|member| php_type_matches_with_intl_refinements(*member, part))
+                })
+                && contract_scalars.iter().all(|member| {
+                    declared_scalars
+                        .iter()
+                        .any(|part| php_type_matches_with_intl_refinements(*member, part))
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Returns whether a declared PHP type narrows a neutral `object` to a concrete class.
+fn is_intl_object_type(declared: &str) -> bool {
+    let declared = declared.trim().trim_start_matches('?');
+    crate::intl::is_intl_class(declared)
+        || matches!(declared, "DateTime" | "DateTimeImmutable" | "DateTimeInterface" | "DateTimeZone")
 }
 
 /// Returns whether a prelude's default expression is the contract's default value.

@@ -965,15 +965,15 @@ fn ir_backend_handles_fatal_never_implicit_return() {
         !run.status.success(),
         "IR backend fatal fixture unexpectedly succeeded"
     );
-    assert_eq!(
-        display_diagnostics::normalize_stdout(String::from_utf8(run.stdout).expect("fatal stdout should be utf8")),
-        ""
+    assert!(
+        display_diagnostics::normalize_stdout(
+            String::from_utf8(run.stdout).expect("fatal stdout should be utf8")
+        )
+        .contains("never-returning function must not implicitly return"),
+        "unexpected fatal stdout"
     );
     let stderr = String::from_utf8(run.stderr).expect("fatal stderr should be utf8");
-    assert!(
-        stderr.contains("Fatal error: A never-returning function must not implicitly return"),
-        "unexpected fatal stderr: {stderr}"
-    );
+    assert!(stderr.is_empty(), "unexpected fatal stderr: {stderr}");
 }
 
 /// Verifies scalar builtin calls lowered by the EIR backend.
@@ -4894,12 +4894,12 @@ fn ir_backend_handles_indexed_array_set_operations() {
     for (name, source, expected) in [
         (
             "array_diff_indexed_ints",
-            "<?php $a = [1, 2, 3, 4]; $b = [2, 4]; $c = array_diff($a, $b); echo count($c); echo ':'; echo $c[0]; echo ':'; echo $c[1];",
+            "<?php $a = [1, 2, 3, 4]; $b = [2, 4]; $c = array_diff($a, $b); echo count($c); echo ':'; echo $c[0]; echo ':'; echo $c[2];",
             "2:1:3",
         ),
         (
             "array_intersect_indexed_ints",
-            "<?php $a = [1, 2, 3, 4]; $b = [2, 4, 6]; $c = array_intersect($a, $b); echo count($c); echo ':'; echo $c[0]; echo ':'; echo $c[1];",
+            "<?php $a = [1, 2, 3, 4]; $b = [2, 4, 6]; $c = array_intersect($a, $b); echo count($c); echo ':'; echo $c[1]; echo ':'; echo $c[3];",
             "2:2:4",
         ),
     ] {

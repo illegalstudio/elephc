@@ -62,5 +62,6 @@ mod named_arguments;
 mod examples;
 #[path = "types/never.rs"]
 mod never;
+mod fallthrough;
 #[path = "types/iterable/mod.rs"]
 mod iterable;

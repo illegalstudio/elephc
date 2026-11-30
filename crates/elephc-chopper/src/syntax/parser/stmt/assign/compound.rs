@@ -105,6 +105,79 @@ fn parse_ref_assign(
     span: Span,
 ) -> Result<Stmt, CompileError> {
     *pos += 1;
+    // `$ref = &$value[]` needs a storage-specific append-and-bind lowering this compiler does
+    // not have. Report a runtime `Error` for the array/scalar case, but keep PHP's
+    // ArrayAccess object diagnostic (`Cannot apply [] to <Class> object`) for objects. Calling
+    // `get_class()` only inside the object arm avoids the old TypeError on null/scalars.
+    if let Some((Token::Variable(name), name_meta)) = tokens.get(*pos) {
+        if matches!(tokens.get(*pos + 1).map(|(token, _)| token), Some(Token::LBracket))
+            && matches!(tokens.get(*pos + 2).map(|(token, _)| token), Some(Token::RBracket))
+        {
+            let append_span = name_meta.span;
+            *pos += 3;
+            expect_semicolon(tokens, pos)?;
+            let value = Expr::new(ExprKind::Variable(name.clone()), append_span);
+            let class_name = Expr::new(
+                ExprKind::FunctionCall {
+                    name: crate::syntax::names::Name::unqualified("get_class"),
+                    args: vec![value.clone()],
+                },
+                append_span,
+            );
+            let object_message = [
+                Expr::new(ExprKind::StringLiteral("Cannot apply [] to ".to_string()), append_span),
+                class_name,
+                Expr::new(ExprKind::StringLiteral(" object".to_string()), append_span),
+            ]
+            .into_iter()
+            .reduce(|left, right| {
+                Expr::new(
+                    ExprKind::BinaryOp {
+                        left: Box::new(left),
+                        op: BinOp::Concat,
+                        right: Box::new(right),
+                    },
+                    append_span,
+                )
+            })
+            .expect("the append diagnostic always has a prefix");
+            let unsupported = Expr::new(
+                ExprKind::NewObject {
+                    class_name: crate::syntax::names::Name::unqualified("Error"),
+                    args: vec![Expr::new(
+                        ExprKind::StringLiteral(
+                            "Reference append to arrays is not supported yet".to_string(),
+                        ),
+                        append_span,
+                    )],
+                },
+                append_span,
+            );
+            let object_error = Expr::new(
+                ExprKind::NewObject {
+                    class_name: crate::syntax::names::Name::unqualified("Error"),
+                    args: vec![object_message],
+                },
+                append_span,
+            );
+            let is_object = Expr::new(
+                ExprKind::FunctionCall {
+                    name: crate::syntax::names::Name::unqualified("is_object"),
+                    args: vec![value],
+                },
+                append_span,
+            );
+            return Ok(Stmt::new(
+                StmtKind::If {
+                    condition: is_object,
+                    then_body: vec![Stmt::new(StmtKind::Throw(object_error), append_span)],
+                    elseif_clauses: Vec::new(),
+                    else_body: Some(vec![Stmt::new(StmtKind::Throw(unsupported), append_span)]),
+                },
+                span,
+            ));
+        }
+    }
     let source = parse_expr(tokens, pos)?;
     if !is_valid_reference_source(&source.kind) {
         return Err(CompileError::new(

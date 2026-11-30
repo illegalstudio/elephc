@@ -60,7 +60,8 @@ pub(crate) fn lower_boxed_usort_callable(
         }).collect(),
     }, span);
     lower_builtin_callable_body(
-        module, label, signature, strict_php, vec![Stmt::new(StmtKind::ExprStmt(call), span)],
+        module, label, signature, strict_php,
+        vec![Stmt::new(StmtKind::Return(Some(call)), span)],
     )
 }
 
@@ -193,6 +194,7 @@ pub(in crate::ir_lower) fn lower_builtin_callable_body(
         &signature.params,
         None,
         false,
+        Default::default(),
         Default::default(),
         None,
         module.source_path.clone(),

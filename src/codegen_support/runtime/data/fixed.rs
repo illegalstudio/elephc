@@ -134,6 +134,12 @@ pub(crate) fn emit_runtime_data_fixed(
         ));
     }
     out.push_str(&comm_directive("_unser_depth", 8, target));
+    out.push_str(&format!(
+        ".globl _html_entity_decode_doctype_msg\n_html_entity_decode_doctype_msg:\n    .ascii {:?}\n",
+        crate::codegen_support::runtime::strings::DOCTYPE_UNSUPPORTED_MSG,
+    ));
+    out.push_str(&comm_directive("_elephc_c_locale", 8, target));
+    out.push_str(".globl _elephc_c_locale_name\n_elephc_c_locale_name:\n    .asciz \"C\"\n");
     for (symbol, message) in [
         ("_sleep_warning_prefix", super::SLEEP_WARNING_PREFIX),
         ("_sleep_warning_suffix", super::SLEEP_WARNING_SUFFIX),

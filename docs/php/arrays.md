@@ -399,12 +399,13 @@ matching PHP.
 Current limits: a reference element must name a variable. Referencing another
 container place (`[&$items[0]]`, `[&$object->prop]`), `$GLOBALS`, and a bare reference after a
 spread (`[...$items, &$value]`) are rejected with a compile-time diagnostic.
-Writing a reference into a property (`$object->value = &$value`, declared or not) is
-rejected: that shape would need to replace the property's storage with the source cell,
-and the current writer can only do that for a plain local array element
-(`$array[$key] = &$value`). The same rejection covers static properties, property array
-elements, nested elements and temporary array bases. Alias the property with
-`$value =& $object->property` instead.
+Writing a reference into a declared object property (`$object->value = &$value`) is
+supported: it replaces the property's old reference binding with the source local's cell.
+A static property target (`Class::$property = &$value`) is supported only while the property
+has no prior reference alias; rebinding an already-aliased static slot is rejected. The
+`$GLOBALS` element target, property array elements, nested elements and temporary array bases
+are rejected; alias the source direction with `$value =& $object->property` or
+`$value =& Class::$property` instead.
 Appending a reference (`$array[] = &$value`, including nested appends) is also
 rejected: the writer would have to allocate the new key and bind its cell before
 the source read. Alias an existing element with `$b =& $a[0]` when that is the
@@ -540,8 +541,8 @@ foreach ([[1, 2], [3, 4]] as [$x, $y]) {
 | `array_fill_keys()` | `array_fill_keys($keys, $value): array` | Fill with values using keys |
 | `array_pad()` | `array_pad($arr, $size, $value): array` | Pad to length; a negative `$size` pads on the left. A `$size` whose magnitude exceeds `1073741824` — including `PHP_INT_MIN`, whose magnitude is not representable — throws `\ValueError`. |
 | `range()` | `range($start, $end, $step = 1): array` | Sequential integers. `$step`'s sign never picks the direction (`$start` vs `$end` does); a zero step, a negative step on an increasing range, or a step wider than the spanned interval raises `ValueError`, and so does a range of more than `1073741823` elements (`The supplied range exceeds the maximum array size: start=… end=… step=…`, naming the ordered endpoints and `abs($step)`) |
-| `array_diff()` | `array_diff($arr1, $arr2): array` | Values in $arr1 not in $arr2 |
-| `array_intersect()` | `array_intersect($arr1, $arr2): array` | Values in both |
+| `array_diff()` | `array_diff($arr1, $arr2): array` | Values in $arr1 not in $arr2, compared as strings. Preserves the first array's keys, including sparse and string keys. |
+| `array_intersect()` | `array_intersect($arr1, $arr2): array` | Values in both, compared as strings. Preserves the first array's keys, including sparse and string keys, for associative or dynamic operands. |
 | `array_diff_key()` | `array_diff_key($arr1, $arr2): array` | Keys in $arr1 not in $arr2 |
 | `array_intersect_key()` | `array_intersect_key($arr1, $arr2): array` | Keys in both |
 | `array_diff_assoc()` | `array_diff_assoc($arr1, $arr2): array` | Entries of $arr1 whose `(key, value)` pair is absent from $arr2 (values compared as `(string)$a === (string)$b`). Accepts associative arrays or **indexed arrays of scalars** (int/float/bool). |

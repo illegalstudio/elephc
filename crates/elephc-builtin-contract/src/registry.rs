@@ -39,6 +39,7 @@ pub fn contracts() -> &'static [BuiltinContract] {
                     + crate::catalog_filter::CONTRACTS.len()
                     + crate::catalog_ftp::CONTRACTS.len()
                     + crate::catalog_gmp::CONTRACTS.len()
+                    + crate::catalog_intl::CONTRACTS.len()
                     + crate::catalog_locale::CONTRACTS.len()
                     + crate::catalog_sodium::CONTRACTS.len()
                     + crate::catalog_password::CONTRACTS.len()
@@ -55,6 +56,7 @@ pub fn contracts() -> &'static [BuiltinContract] {
             contracts.extend_from_slice(crate::catalog_filter::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_ftp::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_gmp::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_intl::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_locale::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_sodium::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_password::CONTRACTS);
@@ -219,7 +221,7 @@ mod tests {
         // +3: the internal `__elephc_curl_easy_from_id` / `__elephc_curl_easy_setopt_null`
         // helpers the curl prelude calls, plus the `__elephc_set_display_errors` runtime
         // switch that publishes a live `ini_set('display_errors', …)`.
-        assert_eq!(contracts().len(), 1519 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
+        assert_eq!(contracts().len(), 1829 + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }

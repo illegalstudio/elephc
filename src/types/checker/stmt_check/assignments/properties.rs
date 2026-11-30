@@ -21,6 +21,85 @@ use super::super::super::scope_dynamic_storage;
 use super::super::super::Checker;
 use super::properties_null_coalesce::null_coalesce_property_targets_same_slot;
 
+/// Type-checks `$object->property =& $local` after the parser marks the source as a reference.
+///
+/// The target property is promoted to a reference slot and the source local joins the same
+/// managed cell. Only declared, addressable properties are supported; a dynamic or magic
+/// property has no storage-replacement primitive.
+fn check_reference_property_bind(
+    checker: &mut Checker,
+    object: &Expr,
+    property: &str,
+    source: &Expr,
+    span: Span,
+    env: &mut TypeEnv,
+) -> Result<(), CompileError> {
+    let obj_ty = checker.infer_type_with_assignment_effects(object, env)?;
+    checker.record_member_receiver_type(span, &obj_ty);
+    let source_ty = checker.infer_type_with_assignment_effects(source, env)?;
+    let Some(class) = crate::types::checker::single_object_class_name(&obj_ty)
+        .filter(|class| !class.trim_start_matches('\\').is_empty())
+    else {
+        return Err(CompileError::new(
+            source.span,
+            "Reference assignment to a property requires an object of a known class",
+        ));
+    };
+    if checker
+        .classes
+        .get(class.trim_start_matches('\\'))
+        .is_some_and(|info| info.visible_property_index(property).is_none())
+    {
+        return Err(CompileError::new(
+            source.span,
+            "Reference assignment to a dynamic property is not supported; declare the property on the class",
+        ));
+    }
+    check_object_property_write(
+        checker,
+        object,
+        &class,
+        property,
+        source,
+        &source_ty,
+        span,
+        false,
+    )?;
+    let crate::parser::ast::ExprKind::Variable(name) = &source.kind else {
+        return Err(CompileError::new(
+            source.span,
+            "Reference assignment source must be a local variable",
+        ));
+    };
+    checker
+        .reference_property_promotions
+        .insert((class.clone(), property.to_string()));
+    // Mark the physical slot owned immediately. The promotion pass adopts descendants, but a
+    // target-direction bind creates the reference cell here; if the pass later sees an
+    // already-reference slot that is not owned, it keeps it borrowed and object cleanup refuses
+    // to detach it. The local and the object share the cell, so both must own a reference.
+    if let Some(info) = checker.classes.get_mut(class.trim_start_matches('\\')) {
+        if let Some(index) = info.visible_property_index(property) {
+            // An untyped property starts as `Void`; the reference cell can hold any value, so
+            // widen the slot's PHP type before the property write boxes the source value.
+            if !info.property_slot_is_declared(index, property) {
+                info.properties[index].1 = PhpType::Mixed;
+            }
+            info.property_reference_slots.resize(info.properties.len(), false);
+            info.property_reference_slots[index] = true;
+            info.owned_reference_property_slots.insert(index);
+            info.reference_properties.insert(property.to_string());
+            info.owned_reference_properties.insert(property.to_string());
+        }
+    }
+    env.insert(name.clone(), source_ty);
+    checker.active_ref_params.insert(name.clone());
+    checker
+        .property_ref_aliased_locals
+        .insert(name.clone());
+    Ok(())
+}
+
 /// Type-checks a direct property assignment (`$obj->prop = value`).
 ///
 /// Infers the object and value types, then validates write access for `Object` and `Pointer` types.
@@ -34,6 +113,9 @@ pub(super) fn check_property_assign(
     env: &mut TypeEnv,
     compound_property_update: bool,
 ) -> Result<(), CompileError> {
+    if let crate::parser::ast::ExprKind::Reference(source) = &value.kind {
+        return check_reference_property_bind(checker, object, property, source, span, env);
+    }
     let obj_ty = checker.infer_type_with_assignment_effects(object, env)?;
     // Capture the checked receiver view before RHS inference can invalidate property guards.
     checker.record_member_receiver_type(span, &obj_ty);

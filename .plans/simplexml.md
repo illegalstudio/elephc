@@ -59,8 +59,9 @@ Local append, indexed statements, simple offset expressions, deep local stores/a
 ## php-src 8.5.8 PHPT corpus
 
 - Corpus provenance: `tests/php_src/simplexml/` (PHP 8.5.8 `ext/simplexml/tests`).
-- Migration: `scripts/gen_php_src_simplexml_cases.py` emits inline Rust `#[test]`s in
-  `tests/codegen/simplexml_php_src_cases.rs`; the runner never parses `.phpt`.
+- Migration: inline Rust `#[test]`s in `tests/codegen/simplexml_php_src_cases.rs` are
+  canonical; only XML/DTD/entity assets remain under `tests/php_src/simplexml/`. No `.phpt`
+  fixture is committed.
 - Latest local run: 154 passed, 0 failed, 2 ignored (both upstream environment skips;
   every runnable SimpleXML fixture passes). Run with
   `ELEPHC_TEST_REQUIRE_XML_NATIVE=1 cargo test --test codegen_tests php_src_simplexml`.

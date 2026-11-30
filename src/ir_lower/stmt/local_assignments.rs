@@ -451,6 +451,15 @@ pub(in crate::ir_lower) fn lower_ref_assign(ctx: &mut LoweringContext<'_, '_>, t
         | ExprKind::ExprCall { .. } => {
             crate::ir_lower::expr::lower_ref_assign_call(ctx, target, source, span);
         }
+        ExprKind::ArrayAccess { array, index }
+            if matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS") =>
+        {
+            if let ExprKind::StringLiteral(name) = &index.kind {
+                crate::ir_lower::expr::lower_ref_assign_program_global(ctx, target, name, span);
+            } else {
+                crate::ir_lower::expr::lower_ref_assign_array_elem(ctx, target, source, span);
+            }
+        }
         ExprKind::ArrayAccess { .. } => {
             crate::ir_lower::expr::lower_ref_assign_array_elem(ctx, target, source, span);
         }

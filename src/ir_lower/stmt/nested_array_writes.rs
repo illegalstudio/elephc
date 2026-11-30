@@ -28,12 +28,97 @@ pub(super) fn lower_nested_array_assign(
     value: &Expr,
     span: Span,
 ) {
+    // A function-scope `$GLOBALS['name'] = ...` addresses program storage by name; it must not
+    // read the frame's projected `$GLOBALS` hash and write into that copy. The target key is a
+    // literal, so evaluating the value here preserves PHP's order.
+    if !ctx.in_main {
+        if let ExprKind::ArrayAccess { array, index } = &target.kind {
+            if matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS") {
+                if let ExprKind::StringLiteral(name) = &index.kind {
+                    if ctx.global_write_names.contains(name) {
+                        let value = lower_expr(ctx, value);
+                        ctx.store_program_global(name, value, Some(span));
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    if let Some((temp, rewritten, name)) =
+        capture_globals_array_target(ctx, target, span, true)
+    {
+        lower_nested_array_assign_dispatch(ctx, &rewritten, value, span);
+        let updated = ctx.load_local(&temp, Some(span));
+        ctx.store_program_global(&name, updated, Some(span));
+        return;
+    }
     if super::native_reference_mutations::lower_target(ctx, target, span,
         |ctx| lower_nested_array_assign_dispatch(ctx, target, value, span)) { return; }
     lower_nested_array_assign_dispatch(ctx, target, value, span);
 }
 
-/// Selects plain and updating deep stores after the native root layout is established.
+/// Returns the `$GLOBALS['literal']` node at the base of an array-access chain.
+fn globals_array_root(expr: &Expr) -> Option<(&Expr, &str)> {
+    match &expr.kind {
+        ExprKind::ArrayAccess { array, index } => {
+            if matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS") {
+                if let ExprKind::StringLiteral(name) = &index.kind {
+                    return Some((expr, name));
+                }
+            }
+            globals_array_root(array)
+        }
+        _ => None,
+    }
+}
+
+/// Rebuilds an array-access chain with its `$GLOBALS['literal']` base replaced by a local.
+fn replace_globals_array_root(expr: &Expr, name: &str, temp: &str) -> Expr {
+    match &expr.kind {
+        ExprKind::ArrayAccess { array, index } => {
+            if matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS")
+                && matches!(&index.kind, ExprKind::StringLiteral(value) if value == name)
+            {
+                return Expr::new(ExprKind::Variable(temp.to_string()), expr.span);
+            }
+            Expr::new(
+                ExprKind::ArrayAccess {
+                    array: Box::new(replace_globals_array_root(array, name, temp)),
+                    index: index.clone(),
+                },
+                expr.span,
+            )
+        }
+        _ => expr.clone(),
+    }
+}
+
+/// Copies a program global into a hidden temporary and rewrites the target's global base to it.
+///
+/// The caller performs the nested mutation on the temporary, then publishes it back through
+/// `store_program_global`, matching PHP's in-place update of the global symbol.
+pub(crate) fn capture_globals_array_target(
+    ctx: &mut LoweringContext<'_, '_>,
+    target: &Expr,
+    span: Span,
+    require_nested: bool,
+) -> Option<(String, Expr, String)> {
+    let (root, name) = globals_array_root(target)?;
+    if require_nested && std::ptr::eq(root, target) {
+        return None;
+    }
+    let name = name.to_string();
+    let current = ctx.load_program_global(&name, span);
+    // A synthetic PHP local rather than a hidden temp: the nested store path publishes a
+    // mutated Mixed container back through an ordinary local slot, while hidden temporaries
+    // are treated as detached values.
+    let temp = ctx.declare_synthetic_php_local(PhpType::Mixed);
+    ctx.store_local(&temp, current, PhpType::Mixed, Some(span));
+    let rewritten = replace_globals_array_root(target, &name, &temp);
+    Some((temp, rewritten, name))
+}
+
+/// Selects plain and updating deep stores after the native root layout is established./// Selects plain and updating deep stores after the native root layout is established.
 fn lower_nested_array_assign_dispatch(
     ctx: &mut LoweringContext<'_, '_>, target: &Expr, value: &Expr, span: Span,
 ) {

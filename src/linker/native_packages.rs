@@ -39,6 +39,8 @@ const BRIDGE_NATIVE_PACKAGES: &[(&str, &[&str])] = &[
     // The cipher bridge declares libcrypto's provider/EVP symbols without
     // linking them; the package's zlib dependency supplies `libz.a` after it.
     ("elephc_openssl", &["openssl-crypto"]),
+    // The Intl bridge reaches ICU through the managed package's shim archive.
+    ("elephc_intl", &["icu"]),
     // The archive bridge is a thin FFI layer over libzip; the catalog splices in
     // its bzip2/xz/zlib/OpenSSL dependency chain.
     ("elephc_pgsql", &["libpq"]),

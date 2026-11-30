@@ -32,11 +32,17 @@ builtin! {
 /// argument once for side effects. The result preserves the first-operand array shape.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty1 = cx.checker.infer_type(&cx.args[0], cx.env)?;
-    if !matches!(ty1, PhpType::Array(_) | PhpType::AssocArray { .. }) {
-        return Err(CompileError::new(
+    match ty1.codegen_repr() {
+        // `array_diff` preserves the first array's keys, and an indexed source can remove a
+        // prefix. The result is an integer-keyed hash, not a dense packed array.
+        PhpType::Array(value) => Ok(PhpType::AssocArray {
+            key: Box::new(PhpType::Int),
+            value,
+        }),
+        PhpType::AssocArray { .. } => Ok(ty1),
+        _ => Err(CompileError::new(
             cx.span,
             &format!("{}() first argument must be array", cx.name),
-        ));
+        )),
     }
-    Ok(ty1)
 }

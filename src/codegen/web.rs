@@ -32,7 +32,7 @@ use crate::codegen::emit::Emitter;
 use crate::codegen::platform::Arch;
 use crate::codegen::UNINITIALIZED_TYPED_PROPERTY_SENTINEL;
 use crate::ir::Module;
-use crate::names::ir_global_symbol;
+use crate::names::{ir_global_symbol, ir_global_written_symbol};
 use super::runtime_metadata::static_properties_hosting_last;
 use crate::superglobals;
 use crate::types::PhpType;
@@ -116,7 +116,7 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
         if !data.has_comm(&symbol) {
             continue;
         }
-        emit_ordinary_global_reset(emitter, &symbol, &mut labels);
+        emit_ordinary_global_reset(emitter, data, name, &symbol, &mut labels);
     }
     // Request superglobals ($_SERVER/$_GET/$_POST) live in `_eir_global_*` symbol
     // storage and are reassigned by the web prelude every request. Reset them here
@@ -714,9 +714,21 @@ fn emit_superglobal_reset(emitter: &mut Emitter, symbol: &str, labels: &mut Labe
 }
 
 /// Releases and zeroes one ordinary PHP global, whose storage is a boxed Mixed cell.
-fn emit_ordinary_global_reset(emitter: &mut Emitter, symbol: &str, labels: &mut LabelGen) {
+fn emit_ordinary_global_reset(
+    emitter: &mut Emitter,
+    data: &DataSection,
+    name: &str,
+    symbol: &str,
+    labels: &mut LabelGen,
+) {
     let ty = PhpType::Mixed;
     let skip_label = labels.next("skip_global");
+    // The written marker is request state too: a name defined by one request must not appear
+    // in the next request's `$GLOBALS` projection after its payload was released.
+    let marker = ir_global_written_symbol(name);
+    if data.has_comm(&marker) {
+        abi::emit_store_zero_to_symbol(emitter, &marker, 0);
+    }
     emitter.comment(&format!("reset ordinary global {}", symbol));
     abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), symbol, 0);
     abi::emit_branch_if_int_result_zero(emitter, &skip_label);

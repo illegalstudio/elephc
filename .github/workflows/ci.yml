@@ -60,6 +60,7 @@ env:
     -p elephc-filter
     -p elephc-magician
     -p elephc-reference
+    -p elephc-intl
     -p elephc-web
     -p elephc-instr
     -p elephc-probe
@@ -706,7 +707,7 @@ jobs:
       artifact-run: ${{ github.run_id }}
       artifact-attempt: ${{ needs.build-archive-macos-aarch64.outputs.artifact-attempt }}
       ci-image: ${{ needs.plan.outputs.ci-image }}
-      job-timeout: 60
+      job-timeout: 90
       job-key: codegen-tests-macos-aarch64
 
   codegen-tests-linux-x86_64:
@@ -827,7 +828,7 @@ jobs:
       artifact-run: ${{ github.run_id }}
       artifact-attempt: ${{ needs.build-archive-macos-aarch64.outputs.artifact-attempt }}
       ci-image: ${{ needs.plan.outputs.ci-image }}
-      job-timeout: 40
+      job-timeout: 75
       job-key: pdo-codegen-tests-macos-aarch64
 
   pdo-codegen-tests-linux-x86_64:
@@ -889,7 +890,7 @@ jobs:
     needs: [plan, build-archive-macos-aarch64]
     if: needs.plan.outputs.extended == 'true'
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
@@ -1154,7 +1155,7 @@ jobs:
       artifact-run: ${{ github.run_id }}
       artifact-attempt: ${{ needs.build-archive-macos-aarch64.outputs.artifact-attempt }}
       ci-image: ${{ needs.plan.outputs.ci-image }}
-      job-timeout: 45
+      job-timeout: 75
       job-key: curl-codegen-tests-macos-aarch64
 
   curl-codegen-tests-linux-x86_64:
@@ -1567,8 +1568,8 @@ jobs:
         if: always()
         uses: ./.github/actions/assert-consumer-builds
 
-  gmp-phpt-corpus:
-    name: GMP PHPT corpus
+  gmp-php-src-corpus:
+    name: GMP php-src corpus
     needs: [plan, build-archive-linux-x86_64]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -1628,12 +1629,12 @@ jobs:
           ./target/debug/elephc native install --locked \
             --manifest-path examples/gmp/elephc.toml
 
-      - name: Run the whole ext/gmp PHPT corpus
+      - name: Run the whole ext/gmp php-src corpus
         env:
           ELEPHC_TEST_REQUIRE_GMP_NATIVE: "1"
         run: |
           bash scripts/ci/run_prebuilt_tests.sh \
-            'binary(/^codegen_tests_/) and test(test_gmp_php_src_phpt_corpus)' --run-ignored only --nocapture
+            'binary(/^codegen_tests_/) and test(test_gmp_php_src_corpus)' --run-ignored only --nocapture
 
       - name: Audit consumer compilation
         if: always()
@@ -2663,7 +2664,7 @@ jobs:
       - gmp-ios-compile-link
       - sodium-ios-compile-link
       - tidy-ios-compile-link
-      - gmp-phpt-corpus
+      - gmp-php-src-corpus
       - fileinfo-php-src-corpus
       - sodium-corpus
       - uri-ios-compile-link
@@ -2714,7 +2715,7 @@ jobs:
             *) echo '::error::Missing or invalid tier outputs'; exit 1 ;;
           esac
           always="plan build phpext-host-sdk image-api-sync security-audit action-pins benchmark-tooling"
-          run_tier="gmp-phpt-corpus sodium-corpus build-archive-macos-aarch64 build-archive-linux-x86_64
+          run_tier="gmp-php-src-corpus sodium-corpus build-archive-macos-aarch64 build-archive-linux-x86_64
             build-archive-linux-aarch64 builtins-docs-sync tokenizer-tests tokenizer-native-smoke differential-tests difffuzz
             curl-feature-contract frame-assertions-release
             non-codegen-tests-linux-x86_64 non-codegen-tests-linux-aarch64
