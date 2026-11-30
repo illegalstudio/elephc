@@ -321,6 +321,24 @@ pub(super) fn emit_empty_string_to_regs(ctx: &mut FunctionContext<'_>, ptr_reg: 
     abi::emit_load_int_immediate(ctx.emitter, len_reg, len as i64);
 }
 
+/// Loads a constructor operand into the result register converted to its declared parameter type.
+///
+/// The operand can be a boxed `mixed` cell even though the parameter is `int` or `?Throwable`:
+/// a local that `finally`, a by-reference closure capture, `global` or `static` also writes lives
+/// in boxed storage. Storing the raw word would persist the box address, so a boxed source is
+/// unboxed and cast exactly as an ordinary typed call parameter is.
+fn load_throwable_operand_as(
+    ctx: &mut FunctionContext<'_>,
+    value: ValueId,
+    param_ty: &PhpType,
+) -> Result<()> {
+    let source_ty = ctx.load_value_to_result(value)?;
+    if matches!(source_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+        super::super::direct_calls::materialize_direct_call_arg_for_param(ctx, &source_ty, param_ty)?;
+    }
+    Ok(())
+}
+
 /// Writes the integer exception code into the compact Throwable payload.
 pub(super) fn emit_throwable_code_field(ctx: &mut FunctionContext<'_>, code: Option<ValueId>) -> Result<()> {
     match ctx.emitter.target.arch {
@@ -335,7 +353,8 @@ pub(super) fn emit_throwable_code_field_aarch64(
     code: Option<ValueId>,
 ) -> Result<()> {
     if let Some(code) = code {
-        ctx.load_value_to_reg(code, "x1")?;
+        load_throwable_operand_as(ctx, code, &PhpType::Int)?;
+        ctx.emitter.instruction("mov x1, x0");                                  // move the int-typed code into the store register
     } else {
         abi::emit_load_int_immediate(ctx.emitter, "x1", 0);
     }
@@ -350,7 +369,7 @@ pub(super) fn emit_throwable_code_field_x86_64(
     code: Option<ValueId>,
 ) -> Result<()> {
     if let Some(code) = code {
-        ctx.load_value_to_reg(code, "rax")?;
+        load_throwable_operand_as(ctx, code, &PhpType::Int)?;
     } else {
         abi::emit_load_int_immediate(ctx.emitter, "rax", 0);
     }
@@ -379,7 +398,7 @@ pub(super) fn emit_throwable_previous_field_aarch64(
         // -- normalize and retain the previous Throwable --
         let store_label = ctx.next_label("throwable_previous_store");
         let null_label = ctx.next_label("throwable_previous_null");
-        ctx.load_value_to_reg(previous, "x0")?;
+        load_throwable_operand_as(ctx, previous, &PhpType::Object("Throwable".to_string()))?;
         ctx.emitter.instruction(&format!("cbz x0, {}", null_label));            // missing previous → store null
         abi::emit_load_int_immediate(ctx.emitter, "x9", RUNTIME_NULL_SENTINEL);
         ctx.emitter.instruction("cmp x0, x9");                                  // is previous the in-band null sentinel?
@@ -408,7 +427,7 @@ pub(super) fn emit_throwable_previous_field_x86_64(
         // -- normalize and retain the previous Throwable --
         let store_label = ctx.next_label("throwable_previous_store");
         let null_label = ctx.next_label("throwable_previous_null");
-        ctx.load_value_to_reg(previous, "rax")?;
+        load_throwable_operand_as(ctx, previous, &PhpType::Object("Throwable".to_string()))?;
         ctx.emitter.instruction("test rax, rax");                               // missing previous → store null
         ctx.emitter.instruction(&format!("jz {}", null_label));                 // branch around retain for a missing previous
         abi::emit_load_int_immediate(ctx.emitter, "r10", RUNTIME_NULL_SENTINEL);

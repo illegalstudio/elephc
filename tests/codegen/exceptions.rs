@@ -1285,3 +1285,67 @@ echo "n=$n\n";
          n=3\n"
     );
 }
+
+// --- Throwable constructor arguments held in boxed locals ---
+
+/// A code argument held in a boxed local reaches the compact payload as the integer it holds.
+///
+/// A local that `finally`, a by-reference closure capture, `global` or `static` also writes
+/// lives in boxed storage. The compact Throwable initializer stored the raw box address as the
+/// exception code (`c:4511723712` instead of `c:6`). Expected output comes from php 8.5.10; the
+/// arguments derive from `$argc` so no constant folder can hide the boxed read.
+#[test]
+fn test_throwable_code_argument_from_boxed_local_stores_the_integer() {
+    let out = compile_and_run(
+        r#"<?php
+class E1 extends Exception {}
+function t(int $x) { try { throw new E1('big', $x); } catch (E1 $e) { return 'c:' . $e->getCode(); } finally { $x++; } }
+echo t($argc + 5), "\n";
+function t2(string $m) { try { throw new E1($m, 3); } catch (E1 $e) { return 'm:' . $e->getMessage(); } finally { $m .= 'z'; } }
+echo t2('hello' . $argc), "\n";
+function t3(int $x) { $prev = new Exception('p'); try { throw new E1('big', 1, $prev); } catch (E1 $e) { return 'p:' . $e->getPrevious()->getMessage(); } finally { $prev = null; } }
+echo t3($argc), "\n";
+class U extends Exception { public $v; public function __construct($v) { $this->v = $v; parent::__construct('u', 7); } }
+function t4(int $x) { try { throw new U($x); } catch (U $e) { return 'v:' . $e->v; } finally { $x++; } }
+echo t4($argc + 5), "\n";
+function t5(int $x) { $f = function() use (&$x) { $x++; }; try { throw new E1('big', $x); } catch (E1 $e) { $f(); return 'c:' . $e->getCode() . ' x:' . $x; } }
+echo t5($argc + 5), "\n";
+function t6(int $x) { global $gg; try { throw new E1('big', $x); } catch (E1 $e) { return 'c:' . $e->getCode(); } finally { $x++; } }
+echo t6($argc + 5), "\n";
+function t7() { static $s = 3; try { throw new E1('big', $s); } catch (E1 $e) { $s++; return 'c:' . $e->getCode(); } finally { $s++; } }
+echo t7(), t7(), "\n";
+function t8(int $x, string $m) { $r = &$x; try { throw new E1($m, $x); } catch (E1 $e) { $r++; return 'c:' . $e->getCode() . $e->getMessage(); } finally { $m = 'q'; } }
+echo t8($argc + 5, 'mm'), "\n";
+class U2 extends Exception {
+    public function __construct(int $c, string $m) {
+        try { parent::__construct($m, $c); } finally { $c++; $m .= '!'; }
+    }
+}
+function a(int $x) { try { throw new U2($x, 'hi'); } catch (U2 $e) { return $e->getCode() . ':' . $e->getMessage(); } }
+echo a($argc + 5), "\n";
+function b(string $m, int $c) {
+    $f = function () use (&$m, &$c) { $m .= 'x'; $c++; };
+    try { throw new RuntimeException($m, $c); } catch (RuntimeException $e) { $f(); return $e->getCode() . ':' . $e->getMessage() . ':' . $m . ':' . $c; }
+}
+echo b('msg' . $argc, $argc + 2), "\n";
+function c(int $x) {
+    $p = new LogicException('prev');
+    $f = function () use (&$p) { $p = null; };
+    try { throw new Exception('top', $x, $p); } catch (Exception $e) { $f(); return $e->getPrevious() === null ? 'null' : $e->getPrevious()->getMessage(); }
+}
+echo c($argc), "\n";
+function d(int $x) { global $gv; $gv = $x; try { return (new Error('e', $x))->getCode(); } finally { $x = 99; } }
+echo d($argc + 40), "\n";
+function e1(int $x) { static $s = 0; $s += $x; try { return (new InvalidArgumentException('e', $s))->getCode(); } finally { $s++; } }
+echo e1($argc + 4), e1($argc + 4), "\n";
+function f1(?int $x) { try { return (new Exception('e', $x ?? 0))->getCode(); } finally { $x = null; } }
+echo f1($argc + 7), "\n";
+function g1(int $x) { try { throw new Exception('e', $x); } catch (Exception $e) { $x = 100; return $e->getCode(); } finally { $x++; } }
+echo g1($argc + 8), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "c:6\nm:hello1\np:p\nv:6\nc:6 x:7\nc:6\nc:3c:5\nc:6mm\n6:hi\n3:msg1:msg1x:4\nprev\n41\n511\n8\n9\n"
+    );
+}
