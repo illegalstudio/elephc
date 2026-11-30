@@ -122,7 +122,18 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_prop_set(
     }
     match ctx.value_php_type(object)?.codegen_repr() {
         PhpType::Mixed | PhpType::Union(_) => {
-            lower_runtime_mixed_prop_set(ctx, object, property_value, value, None, inst)
+            let Some(done) = super::packed_ref_access::emit_packed_ref_prop_set_arm(
+                ctx,
+                object,
+                value,
+                super::packed_ref_access::PackedFieldName::Value(property_value),
+            )?
+            else {
+                return lower_runtime_mixed_prop_set(ctx, object, property_value, value, None, inst);
+            };
+            lower_runtime_mixed_prop_set(ctx, object, property_value, value, None, inst)?;
+            ctx.emitter.label(&done);
+            Ok(())
         }
         PhpType::Object(class_name) => {
             lower_runtime_object_prop_set(ctx, object, property_value, value, &class_name, inst)
@@ -149,7 +160,12 @@ pub(super) fn lower_const_dynamic_prop_set(
         PhpType::Mixed | PhpType::Union(_)
     ) {
         if let Some(done) =
-            super::packed_ref_access::emit_packed_ref_prop_set_arm(ctx, object, value, property)?
+            super::packed_ref_access::emit_packed_ref_prop_set_arm(
+                ctx,
+                object,
+                value,
+                super::packed_ref_access::PackedFieldName::Literal(property),
+            )?
         {
             lower_const_dynamic_prop_set_unpacked(ctx, object, property_value, value, property, inst)?;
             ctx.emitter.label(&done);

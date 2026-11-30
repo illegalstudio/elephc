@@ -335,10 +335,47 @@ echo $sum, "|", $map->things[3]->w, "|", $map->things[4]->flag, "\n";
 $map->things[2]->id = 77;
 $map->things[2]->flag = 300;
 echo $things[2]->id, "|", $things[2]->flag, "\n";
-var_dump($map->things[1]->missing);
 "#,
     );
-    assert_eq!(out, "100|3.5|4\n77|44\nNULL\n");
+    assert_eq!(out, "100|3.5|4\n77|44\n");
+}
+
+/// A field the record does not declare is refused as the typed record refuses it at compile time
+/// (`Undefined packed field: Thing::nope`), on a read and on a write, with a literal or a
+/// run-time name; a run-time name that is declared writes the field.
+#[test]
+fn test_buffer_packed_record_unknown_fields_raise_and_runtime_names_write() {
+    let out = compile_and_run(
+        r#"<?php
+packed class Thing {
+    public int $id;
+    public float $w;
+}
+class MapData { public $things; }
+buffer<Thing> $things = buffer_new<Thing>(3);
+$map = new MapData();
+$map->things = $things;
+function t($n, $f) {
+    try { $f(); echo $n, ": ok\n"; }
+    catch (\Throwable $e) { echo $n, ": ", get_class($e), " ", $e->getMessage(), "\n"; }
+}
+t("read", function() use ($map) { echo $map->things[1]->nope; });
+t("write", function() use ($map) { $map->things[1]->nope = 5; });
+t("runtime write", function() use ($map) { $n = "id"; $map->things[1]->$n = 41; echo $map->things[1]->id, "\n"; });
+t("runtime unknown", function() use ($map) { $n = "zzz"; $map->things[1]->$n = 41; });
+t("runtime float", function() use ($map) { $n = "w"; $map->things[2]->$n = 2.5; echo $map->things[2]->w, "\n"; });
+echo $things[1]->id, "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "read: Error Undefined packed field: Thing::nope\n\
+         write: Error Undefined packed field: Thing::nope\n\
+         41\nruntime write: ok\n\
+         runtime unknown: Error Undefined packed field: Thing::zzz\n\
+         2.5\nruntime float: ok\n\
+         41\n"
+    );
 }
 
 /// A buffer boxed in a Mixed has its own tag, so no consumer reads it as an int: the type

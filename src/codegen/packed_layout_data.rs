@@ -6,7 +6,8 @@
 //! - `crate::codegen::generate` (the user data section of the module).
 //!
 //! Key details:
-//! - The table for class `C` is `_packed_layout_<mangled C>`: five-word entries
+//! - The table for class `C` is `_packed_layout_<mangled C>`: the class name (pointer, length),
+//!   then five-word entries
 //!   `{name ptr, name length, offset, kind, nested layout}` ended by a zero name pointer.
 //! - `kind` is the element-shape code of `mixed_buffer_access` (1 int-like, 2 float, 3 bool,
 //!   4..=10 the narrow widths) plus 11 for an embedded record, whose layout is the last word.
@@ -54,7 +55,8 @@ pub(crate) fn emit_packed_layout_data(module: &Module) -> String {
                 field.name
             ));
         }
-        out.push_str(&format!(".balign 8\n.globl {symbol}\n{symbol}:\n"));
+        out.push_str(&format!("{symbol}_class:\n    .ascii {:?}\n", name));
+        out.push_str(&format!(".balign 8\n.globl {symbol}\n{symbol}:\n    .quad {symbol}_class\n    .quad {}\n", name.len()));
         for (index, field) in info.fields.iter().enumerate() {
             let kind = field_kind(field.width, &field.php_type);
             let nested = match &field.php_type {

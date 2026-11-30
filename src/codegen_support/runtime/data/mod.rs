@@ -225,6 +225,11 @@ pub(crate) const OBJECT_NOT_ARRAY_PREFIX: &str = "Cannot use object of type ";
 pub(crate) const BUFFER_VALUE_PREFIX: &str = "Cannot use a value of type ";
 /// Name the buffer-as-value Error reports.
 pub(crate) const BUFFER_VALUE_NAME: &str = "buffer";
+/// Message prefix of the Error a Mixed-held packed record raises for a field it does not declare;
+/// the typed record refuses the same name at compile time with the same words.
+pub(crate) const PACKED_FIELD_PREFIX: &str = "Undefined packed field: ";
+/// Separator between the class and the field name in that message.
+pub(crate) const PACKED_FIELD_SEPARATOR: &str = "::";
 /// Name the packed-record-reference-as-value Error reports.
 pub(crate) const PACKED_VALUE_NAME: &str = "packed record";
 /// Suffix of the buffer-as-value Error.

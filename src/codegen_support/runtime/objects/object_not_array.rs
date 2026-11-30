@@ -31,7 +31,7 @@ use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::data::{
-    BUFFER_VALUE_NAME, BUFFER_VALUE_PREFIX, BUFFER_VALUE_SUFFIX, PACKED_VALUE_NAME, OBJECT_NOT_ARRAY_PREFIX,
+    BUFFER_VALUE_NAME, BUFFER_VALUE_PREFIX, BUFFER_VALUE_SUFFIX, PACKED_FIELD_PREFIX, PACKED_FIELD_SEPARATOR, PACKED_VALUE_NAME, OBJECT_NOT_ARRAY_PREFIX,
     OBJECT_NOT_ARRAY_SUFFIX, SERIALIZATION_DENIED_PREFIX,
     SERIALIZATION_DENIED_SUFFIX, SERIALIZABLE_RESULT_SUFFIX, UNSERIALIZATION_DENIED_PREFIX,
 };
@@ -96,6 +96,18 @@ const PACKED_AS_VALUE: ClassNamedThrow = ClassNamedThrow {
     what: "packed-record-as-value Error",
 };
 
+const PACKED_FIELD_UNDEFINED: ClassNamedThrow = ClassNamedThrow {
+    label: None,
+    name_label: Some("__rt_throw_packed_field_name"),
+    local: "__rt_packed_field_undefined",
+    prefix_symbol: "_packed_field_prefix",
+    prefix_len: PACKED_FIELD_PREFIX.len(),
+    suffix_symbol: "_packed_field_suffix",
+    suffix_len: 0,
+    class_id_symbol: "_spl_error_class_id",
+    what: "undefined-packed-field Error",
+};
+
 const SERIALIZATION_DENIED: ClassNamedThrow = ClassNamedThrow {
     label: Some("__rt_throw_serialization_denied"),
     name_label: Some("__rt_throw_serialization_denied_name"),
@@ -142,6 +154,46 @@ pub fn emit_throw_object_not_array(emitter: &mut Emitter) {
 pub fn emit_throw_buffer_as_value(emitter: &mut Emitter) {
     emit_class_named_throw(emitter, &BUFFER_AS_VALUE);
     emit_class_named_throw(emitter, &PACKED_AS_VALUE);
+    emit_class_named_throw(emitter, &PACKED_FIELD_UNDEFINED);
+    emitter.blank();
+    // __rt_throw_packed_unknown_field: AArch64 x1/x2 = the requested field name, x3 = the class's
+    // field table; x86_64 rsi/rdx = the name, rcx = the table. Builds `Class::field` and throws.
+    emitter.label_global("__rt_throw_packed_unknown_field");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("sub sp, sp, #32");                             // frame for the field name
+            emitter.instruction("stp x29, x30, [sp, #16]");                     // preserve the caller frame and return address
+            emitter.instruction("add x29, sp, #16");                            // establish the frame
+            emitter.instruction("stp x1, x2, [sp]");                            // keep the field name across the concats
+            emitter.instruction("ldp x1, x2, [x3]");                            // the class name stored at the head of the table
+            abi::emit_symbol_address(emitter, "x3", "_packed_field_sep");
+            emitter.instruction(&format!("mov x4, #{}", PACKED_FIELD_SEPARATOR.len())); // separator length
+            emitter.instruction("bl __rt_concat");                              // `Class::`
+            emitter.instruction("ldp x3, x4, [sp]");                            // the field name as the right operand
+            emitter.instruction("bl __rt_concat");                              // `Class::field`
+            emitter.instruction("ldp x29, x30, [sp, #16]");                     // drop the helper frame
+            emitter.instruction("add sp, sp, #32");                             // release it
+            emitter.instruction("b __rt_throw_packed_field_name");              // throw the catchable Error
+        }
+        Arch::X86_64 => {
+            emitter.instruction("push rbp");                                    // save the caller frame pointer
+            emitter.instruction("mov rbp, rsp");                                // establish the frame
+            emitter.instruction("sub rsp, 16");                                 // slots for the field name
+            emitter.instruction("mov QWORD PTR [rbp - 8], rsi");                // keep the field name across the concats
+            emitter.instruction("mov QWORD PTR [rbp - 16], rdx");               // and its length
+            emitter.instruction("mov rax, QWORD PTR [rcx]");                    // the class name stored at the head of the table
+            emitter.instruction("mov rdx, QWORD PTR [rcx + 8]");                // and its length
+            abi::emit_symbol_address(emitter, "rdi", "_packed_field_sep");
+            emitter.instruction(&format!("mov rsi, {}", PACKED_FIELD_SEPARATOR.len())); // separator length
+            emitter.instruction("call __rt_concat");                            // `Class::`
+            emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                // the field name as the right operand
+            emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");               // and its length
+            emitter.instruction("call __rt_concat");                            // `Class::field`
+            emitter.instruction("mov rsp, rbp");                                // drop the helper frame
+            emitter.instruction("pop rbp");                                     // restore the frame pointer
+            emitter.instruction("jmp __rt_throw_packed_field_name");            // throw the catchable Error
+        }
+    }
     emitter.blank();
     emitter.label_global("__rt_throw_packed_as_value");
     match emitter.target.arch {

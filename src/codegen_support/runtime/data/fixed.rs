@@ -19,7 +19,7 @@ use super::{
     OB_NTC_G_GET_FLUSH, OB_NTC_NO_CLEAN, OB_NTC_NO_END_CLEAN, OB_NTC_NO_END_FLUSH,
     NAMED_PARAMETER_OVERWRITE_PREFIX, NAMED_PARAMETER_OVERWRITE_SUFFIX,
     OB_NTC_NO_FLUSH, OB_NTC_NO_GET_FLUSH, OBJECT_NOT_ARRAY_PREFIX, OBJECT_NOT_ARRAY_SUFFIX,
-    BUFFER_VALUE_PREFIX, BUFFER_VALUE_NAME, BUFFER_VALUE_SUFFIX, PACKED_VALUE_NAME,
+    BUFFER_VALUE_PREFIX, BUFFER_VALUE_NAME, BUFFER_VALUE_SUFFIX, PACKED_VALUE_NAME, PACKED_FIELD_PREFIX, PACKED_FIELD_SEPARATOR,
     SERIALIZATION_DENIED_PREFIX, SERIALIZATION_DENIED_SUFFIX, SERIALIZABLE_RESULT_SUFFIX, UNSERIALIZATION_DENIED_PREFIX,
     CLOSURE_CLASS_NAME, POSITIONAL_AFTER_NAMED_MSG, UNKNOWN_NAMED_PARAMETER_PREFIX,
     OB_WARN_BAD_CALLBACK_GENERIC,
@@ -160,6 +160,13 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&format!(
         ".globl _packed_value_name\n_packed_value_name:\n    .ascii {PACKED_VALUE_NAME:?}\n"
     ));
+    out.push_str(&format!(
+        ".globl _packed_field_prefix\n_packed_field_prefix:\n    .ascii {PACKED_FIELD_PREFIX:?}\n"
+    ));
+    out.push_str(&format!(
+        ".globl _packed_field_sep\n_packed_field_sep:\n    .ascii {PACKED_FIELD_SEPARATOR:?}\n"
+    ));
+    out.push_str(".globl _packed_field_suffix\n_packed_field_suffix:\n    .ascii \"\"\n");
     out.push_str(&format!(
         ".globl _buffer_value_suffix\n_buffer_value_suffix:\n    .ascii {BUFFER_VALUE_SUFFIX:?}\n"
     ));

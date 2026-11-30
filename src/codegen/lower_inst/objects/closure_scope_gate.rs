@@ -105,7 +105,7 @@ pub(in crate::codegen::lower_inst) fn emit_closure_scope_gate(
             &skip_label,
         );
     } else {
-        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox_lenient");
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
                 ctx.emitter.instruction("cmp x0, #6");                          // runtime tag 6 = object; anything else has no members to gate

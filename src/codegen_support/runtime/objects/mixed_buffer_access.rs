@@ -208,6 +208,7 @@ fn emit_aarch64(e: &mut Emitter) {
     e.label_global("__rt_packed_ref_field");
     e.instruction("ldr x9, [x0, #8]");                                          // the record address
     e.instruction("ldr x10, [x0, #16]");                                        // the layout table
+    e.instruction("add x10, x10, #16");                                         // its entries follow the class name
     e.label("__rt_packed_ref_field_loop");
     e.instruction("ldr x11, [x10]");                                            // the next field name, 0 ends the table
     e.instruction("cbz x11, __rt_packed_ref_field_miss");                       // no such field
@@ -234,8 +235,9 @@ fn emit_aarch64(e: &mut Emitter) {
     e.instruction("ldr x2, [x10, #32]");                                        // the nested layout of an embedded record
     e.instruction("ret");                                                       // x0 = address
     e.label("__rt_packed_ref_field_miss");
+    e.instruction("ldr x3, [x0, #16]");                                         // the table, for the error's class name
     e.instruction("mov x0, #0");                                                // no such field
-    e.instruction("ret");                                                       // x0 = 0
+    e.instruction("ret");                                                       // x0 = 0, x1/x2 = the name, x3 = the table
 
     // __rt_packed_ref_get: x0 = Mixed tag 16, x1 = name, x2 = length -> x0 owned Mixed (null when
     // the record has no such field).
@@ -256,12 +258,7 @@ fn emit_aarch64(e: &mut Emitter) {
     e.instruction("ldp x29, x30, [sp], #16");                                   // restore the frame
     e.instruction("ret");                                                       // x0 = Mixed*
     e.label("__rt_packed_ref_get_miss");
-    e.instruction("mov x0, #8");                                                // tag null
-    e.instruction("mov x1, #0");                                                // no payload
-    e.instruction("mov x2, #0");                                                // no payload
-    e.instruction("bl __rt_mixed_from_value");                                  // box null
-    e.instruction("ldp x29, x30, [sp], #16");                                   // restore the frame
-    e.instruction("ret");                                                       // x0 = Mixed*
+    e.instruction("b __rt_throw_packed_unknown_field");                         // the typed record refuses an unknown field at compile time
 
     // __rt_packed_ref_set: x0 = Mixed tag 16, x1 = name, x2 = length, x3 = boxed value (borrowed).
     e.blank();
@@ -283,8 +280,7 @@ fn emit_aarch64(e: &mut Emitter) {
     e.label("__rt_packed_ref_set_record");
     e.instruction("b __rt_throw_packed_as_value");                              // a record is not a scalar: raise instead of corrupting it
     e.label("__rt_packed_ref_set_miss");
-    e.instruction("ldp x29, x30, [sp], #48");                                   // restore the frame
-    e.instruction("ret");                                                       // nothing to write
+    e.instruction("b __rt_throw_packed_unknown_field");                         // the typed record refuses an unknown field at compile time
 }
 
 /// x86_64: the same three helpers, SysV registers.
@@ -469,6 +465,7 @@ fn emit_x86_64(e: &mut Emitter) {
     e.label_global("__rt_packed_ref_field");
     e.instruction("mov r8, QWORD PTR [rdi + 8]");                               // the record address
     e.instruction("mov r9, QWORD PTR [rdi + 16]");                              // the layout table
+    e.instruction("add r9, 16");                                                // its entries follow the class name
     e.label("__rt_packed_ref_field_loop");
     e.instruction("mov r10, QWORD PTR [r9]");                                   // the next field name, 0 ends the table
     e.instruction("test r10, r10");                                             // end of table?
@@ -494,8 +491,9 @@ fn emit_x86_64(e: &mut Emitter) {
     e.instruction("mov rcx, QWORD PTR [r9 + 32]");                              // the nested layout of an embedded record
     e.instruction("ret");                                                       // rax = address
     e.label("__rt_packed_ref_field_miss");
+    e.instruction("mov rcx, QWORD PTR [rdi + 16]");                             // the table, for the error's class name
     e.instruction("xor eax, eax");                                              // no such field
-    e.instruction("ret");                                                       // rax = 0
+    e.instruction("ret");                                                       // rax = 0, rsi/rdx = the name, rcx = the table
 
     // __rt_packed_ref_get: rdi = Mixed tag 16, rsi = name, rdx = length -> rax owned Mixed.
     e.blank();
@@ -517,12 +515,7 @@ fn emit_x86_64(e: &mut Emitter) {
     e.instruction("pop rbp");                                                   // restore the frame pointer
     e.instruction("ret");                                                       // rax = Mixed*
     e.label("__rt_packed_ref_get_miss");
-    e.instruction("mov eax, 8");                                                // tag null
-    e.instruction("xor edi, edi");                                              // no payload
-    e.instruction("xor esi, esi");                                              // no payload
-    e.instruction("call __rt_mixed_from_value");                                // box null
-    e.instruction("pop rbp");                                                   // restore the frame pointer
-    e.instruction("ret");                                                       // rax = Mixed*
+    e.instruction("call __rt_throw_packed_unknown_field");                      // the typed record refuses an unknown field at compile time
 
     // __rt_packed_ref_set: rdi = Mixed tag 16, rsi = name, rdx = length, rcx = boxed value (borrowed).
     e.blank();
@@ -546,7 +539,5 @@ fn emit_x86_64(e: &mut Emitter) {
     e.label("__rt_packed_ref_set_record");
     e.instruction("call __rt_throw_packed_as_value");                           // a record is not a scalar: raise instead of corrupting it
     e.label("__rt_packed_ref_set_miss");
-    e.instruction("mov rsp, rbp");                                              // restore the stack pointer
-    e.instruction("pop rbp");                                                   // restore the frame pointer
-    e.instruction("ret");                                                       // nothing to write
+    e.instruction("call __rt_throw_packed_unknown_field");                      // the typed record refuses an unknown field at compile time
 }

@@ -58,15 +58,22 @@ pub(super) fn emit_packed_ref_prop_get_arm(
     Ok(Some(done))
 }
 
+/// The property name of a Mixed-receiver write: a literal, or a string value computed at run time.
+pub(super) enum PackedFieldName<'a> {
+    Literal(&'a str),
+    Value(ValueId),
+}
+
 /// Emits the tag-16 arm of a Mixed-receiver property write whose value is already boxed. Returns
 /// the label the caller binds after the ordinary lowering, or `None` when no arm applies.
 pub(super) fn emit_packed_ref_prop_set_arm(
     ctx: &mut FunctionContext<'_>,
     object: ValueId,
     value: ValueId,
-    property: &str,
+    property: PackedFieldName<'_>,
 ) -> Result<Option<String>> {
     if ctx.module.packed_class_infos.is_empty()
+        || matches!(property, PackedFieldName::Value(name) if ctx.value_php_type(name)? != PhpType::Str)
         || !matches!(
             ctx.value_php_type(value)?.codegen_repr(),
             PhpType::Mixed | PhpType::Union(_)
@@ -76,7 +83,10 @@ pub(super) fn emit_packed_ref_prop_set_arm(
     }
     let skip = ctx.next_label("packed_ref_set_skip");
     let done = ctx.next_label("packed_ref_set_done");
-    let (label, len) = ctx.data.add_string(property.as_bytes());
+    let literal = match property {
+        PackedFieldName::Literal(name) => Some(ctx.data.add_string(name.as_bytes())),
+        PackedFieldName::Value(_) => None,
+    };
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.load_value_to_reg(value, "x3")?;
@@ -85,8 +95,14 @@ pub(super) fn emit_packed_ref_prop_set_arm(
             ctx.emitter.instruction("ldr x9, [x0]");                            // the receiver's Mixed tag
             ctx.emitter.instruction("cmp x9, #16");                             // a reference to a packed record?
             ctx.emitter.instruction(&format!("b.ne {skip}"));                   // no: the ordinary path
-            abi::emit_symbol_address(ctx.emitter, "x1", &label);
-            abi::emit_load_int_immediate(ctx.emitter, "x2", len as i64);
+            match (&literal, &property) {
+                (Some((label, len)), _) => {
+                    abi::emit_symbol_address(ctx.emitter, "x1", label);
+                    abi::emit_load_int_immediate(ctx.emitter, "x2", *len as i64);
+                }
+                (None, PackedFieldName::Value(name)) => ctx.load_string_value_to_regs(*name, "x1", "x2")?,
+                (None, PackedFieldName::Literal(_)) => unreachable!("a literal name was interned above"),
+            }
         }
         Arch::X86_64 => {
             ctx.load_value_to_reg(value, "rcx")?;
@@ -95,8 +111,14 @@ pub(super) fn emit_packed_ref_prop_set_arm(
             ctx.emitter.instruction(&format!("je {skip}"));                     // skip the record arm
             ctx.emitter.instruction("cmp QWORD PTR [rdi], 16");                 // a reference to a packed record?
             ctx.emitter.instruction(&format!("jne {skip}"));                    // no: the ordinary path
-            abi::emit_symbol_address(ctx.emitter, "rsi", &label);
-            abi::emit_load_int_immediate(ctx.emitter, "rdx", len as i64);
+            match (&literal, &property) {
+                (Some((label, len)), _) => {
+                    abi::emit_symbol_address(ctx.emitter, "rsi", label);
+                    abi::emit_load_int_immediate(ctx.emitter, "rdx", *len as i64);
+                }
+                (None, PackedFieldName::Value(name)) => ctx.load_string_value_to_regs(*name, "rsi", "rdx")?,
+                (None, PackedFieldName::Literal(_)) => unreachable!("a literal name was interned above"),
+            }
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_packed_ref_set");
