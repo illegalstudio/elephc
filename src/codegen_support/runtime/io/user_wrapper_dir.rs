@@ -651,7 +651,7 @@ mod tests {
                 Platform::Linux,
                 Arch::X86_64,
                 "__rt_uwrd_boxed_x86:\n",
-                "mov QWORD PTR [rax], 0\n",
+                "mov r10, 0\n    mov QWORD PTR [rax], r10\n",
             ),
         ] {
             let asm = emit_for(platform, arch);
