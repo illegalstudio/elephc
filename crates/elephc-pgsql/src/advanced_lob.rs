@@ -38,18 +38,22 @@ fn with_lob<T>(id: i64, missing: T, action: impl FnOnce(Connection, c_int) -> T)
     }
 }
 
-/// Matches the ext/pgsql string-OID parser, including its unsigned 32-bit conversion.
+/// Uses PHP's end-of-string test for strtoul without reading the returned pointer.
+fn parse_oid(input: &CStr) -> Option<u32> {
+    let mut end = ptr::null_mut();
+    let value = unsafe { strtoul(input.as_ptr(), &mut end, 10) };
+    // OID parsing accepts only a complete conversion, including PHP's empty string.
+    let terminator = input.to_bytes().as_ptr_range().end.cast::<c_char>();
+    (end.cast_const() == terminator).then_some(value as u32)
+}
+
+/// Reads the NUL-terminated PHP argument and validates its complete contents.
 #[no_mangle]
 pub unsafe extern "C" fn elephc_pg_lob_parse_oid(input: *const c_char) -> i64 {
     if input.is_null() {
         return -1;
     }
-    let mut end = ptr::null_mut();
-    let value = strtoul(input, &mut end, 10);
-    if end.is_null() || *end != 0 {
-        return -1;
-    }
-    i64::from(value as u32)
+    parse_oid(CStr::from_ptr(input)).map_or(-1, i64::from)
 }
 
 /// Creates or unlinks a large object by OID.
@@ -148,4 +152,26 @@ pub unsafe extern "C" fn elephc_pg_lob_write(key: i64, data: *const c_char) -> i
     with_lob(key, -1, |conn, fd| {
         lo_write(conn, fd, bytes.as_ptr().cast(), bytes.len()).into()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_oid;
+    use std::ffi::CString;
+
+    /// Covers PHP's empty, signed, overflow and incomplete decimal OID cases.
+    #[test]
+    fn pgsql_lob_decimal_oid_uses_php_unsigned_long_rules() {
+        for (text, expected) in [
+            ("", Some(0)), ("0", Some(0)), ("\x0b +42", Some(42)),
+            ("-1", Some(u32::MAX)), ("4294967296", Some(0)),
+            ("-18446744073709551615", Some(1)),
+            ("18446744073709551616", Some(u32::MAX)),
+            ("-18446744073709551616", Some(u32::MAX)),
+            ("+", None), (" ", None), ("+ 4", None), ("--4", None),
+            ("4 ", None), ("184467440737095516160x", None),
+        ] {
+            assert_eq!(parse_oid(&CString::new(text).unwrap()), expected, "{text:?}");
+        }
+    }
 }
