@@ -91,6 +91,14 @@ pub(super) fn lower_array_unshift(ctx: &mut FunctionContext<'_>, inst: &Instruct
                 Arch::X86_64 => lower_array_unshift_x86_64(ctx, array, value)?,
             }
         }
+        // An array still typed `array<never>` carries the empty-array header tag. `__rt_array_unshift`
+        // leaves it, so any reader holding only the array (a copy passed to a `mixed` parameter, a
+        // by-reference `foreach`) took the slots for boxed cells and read `NULL`.
+        if matches!(elem_ty, PhpType::Void | PhpType::Never) {
+            let stored = ctx.value_php_type(expect_operand(inst, 1)?)?.codegen_repr();
+            ctx.load_value_to_reg(array, abi::int_result_reg(ctx.emitter))?;
+            emit_unshift_header_tag(ctx, &stored);
+        }
         // The unique source and every growth already own the transition (see
         // `store_back_after_consuming_split`): a global must only publish the pointer.
         receiver.store_back_after_consuming_split(ctx, array)?;
@@ -100,6 +108,33 @@ pub(super) fn lower_array_unshift(ctx: &mut FunctionContext<'_>, inst: &Instruct
     // Re-reading the logical length after every mutation covers both cases identically.
     load_array_unshift_length_to_result(ctx, array)?;
     store_if_result(ctx, inst)
+}
+
+/// Stamps the array header's value tag for the scalar a prepend stored into an empty-typed array.
+///
+/// The result register holds the unique array. Integers use tag 0 and booleans tag 3, the tags
+/// `$a[] = ...` and an array literal of the same type write, so every header reader agrees.
+fn emit_unshift_header_tag(ctx: &mut FunctionContext<'_>, stored: &PhpType) {
+    let tag: u32 = if *stored == PhpType::Bool { 3 } else { 0 };
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("ldr x10, [x0, #-8]");                      // load the packed array kind word from the heap header
+            ctx.emitter.instruction("mov x12, #0x80ff");                        // keep the indexed-array kind and the persistent COW flag
+            ctx.emitter.instruction("and x10, x10, x12");                       // drop the previous value_type tag
+            ctx.emitter.instruction(&format!("mov x11, #{tag}"));               // materialize the scalar value_type tag
+            ctx.emitter.instruction("lsl x11, x11, #8");                        // move the tag into the kind-word byte lane
+            ctx.emitter.instruction("orr x10, x10, x11");                       // combine the preserved kind bits with the new tag
+            ctx.emitter.instruction("str x10, [x0, #-8]");                      // persist the stamped kind word in the heap header
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov r10, QWORD PTR [rax - 8]");            // load the packed array kind word from the heap header
+            ctx.emitter.instruction("mov r11, 0xffffffff000080ff");             // keep the heap marker, array kind and persistent COW flag
+            ctx.emitter.instruction("and r10, r11");                            // drop the previous value_type tag
+            ctx.emitter.instruction(&format!("mov r11, {}", tag << 8));         // materialize the scalar tag already shifted into its byte lane
+            ctx.emitter.instruction("or r10, r11");                             // combine the preserved kind bits with the new tag
+            ctx.emitter.instruction("mov QWORD PTR [rax - 8], r10");            // persist the stamped kind word in the heap header
+        }
+    }
 }
 
 /// Materializes the indexed array's logical length into the result register.

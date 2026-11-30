@@ -470,3 +470,70 @@ fn tail_resync_branch_passes_each_helper_its_own_argument_register() {
         }
     }
 }
+
+/// An array filled by `array_unshift` into `[]` keeps its element description for later readers.
+///
+/// The receiver stayed typed `array<never>` with the empty-array header tag, so a copy handed to
+/// a function, or a by-reference `foreach` or `&$p[0]` over a parameter, read the raw integer
+/// slots as boxed cells: the untouched copy printed `[NULL]` instead of `[100]`. The same
+/// neighbourhood (literal, appended, keyed, nested and by-value parameter sources) must keep the
+/// copy separate from the iterated array. Expected output comes from php 8.5.10.
+#[test]
+fn test_array_filled_by_unshift_keeps_copy_separate_from_by_ref_iteration() {
+    let out = compile_and_run(
+        r#"<?php
+$a = []; array_unshift($a, 100); $b = $a;
+foreach ($a as $k => &$v) { if (is_int($v)) { $v += 1; } } unset($v);
+echo json_encode([$a, $b]), "\n";
+function k(array $p) { $q = $p; foreach ($p as &$v) { if (is_int($v)) $v++; } unset($v); return $q; }
+function k2(array $p) { $q = $p; foreach ($p as &$v) { $v++; } unset($v); return [$q, $p]; }
+function k3(array $p) { $q = $p; $r = &$p[0]; $r = 9; return [$q, $p]; }
+function k4(array $p) { $q = $p; foreach ($p as $key => &$v) { $v = $key . 'x'; } unset($v); return [$q, $p]; }
+function k5(array $p) { $q = $p; foreach ($p as &$v) { $v[] = 1; } unset($v); return [$q, $p]; }
+function k6($p) { $q = $p; foreach ($p as &$v) { $v++; } unset($v); return [$q, $p]; }
+$u = []; array_unshift($u, 100);
+echo json_encode(k($u)), "\n";
+echo json_encode(k2($u)), "\n";
+echo json_encode(k3($u)), "\n";
+echo json_encode(k6($u)), "\n";
+$u2 = []; array_unshift($u2, 1, 2, 3);
+echo json_encode(k2($u2)), json_encode(k6($u2)), json_encode($u2), "\n";
+$u3 = []; array_unshift($u3, true);
+echo json_encode(k3($u3)), json_encode($u3), "\n";
+echo json_encode(k2([100])), "\n";
+$l = []; $l[] = 100;
+echo json_encode(k2($l)), "\n";
+echo json_encode(k2(['x' => 1, 'y' => 2])), "\n";
+echo json_encode(k3([5, 6])), "\n";
+echo json_encode(k4([5, 6])), json_encode(k4(['a' => 5])), "\n";
+echo json_encode(k5([[1], [2]])), "\n";
+$m = [1, 2]; echo json_encode(k6($m)), json_encode($m), "\n";
+$c = [100]; $d = $c; $r = &$c[0]; $r = 5; unset($r);
+echo json_encode([$c, $d]), "\n";
+$e = ['a' => 1]; $f = $e; foreach ($e as &$ev) { $ev = 2; } unset($ev);
+echo json_encode([$e, $f]), "\n";
+$g = [[1, 2], [3]]; $h = $g; foreach ($g as &$gv) { $gv[] = 9; } unset($gv);
+echo json_encode([$g, $h]), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "[[101],[100]]\n\
+         [100]\n\
+         [[100],[101]]\n\
+         [[100],[9]]\n\
+         [[100],[101]]\n\
+         [[1,2,3],[2,3,4]][[1,2,3],[2,3,4]][1,2,3]\n\
+         [[true],[9]][true]\n\
+         [[100],[101]]\n\
+         [[100],[101]]\n\
+         [{\"x\":1,\"y\":2},{\"x\":2,\"y\":3}]\n\
+         [[5,6],[9,6]]\n\
+         [[5,6],[\"0x\",\"1x\"]][{\"a\":5},{\"a\":\"ax\"}]\n\
+         [[[1],[2]],[[1,1],[2,1]]]\n\
+         [[1,2],[2,3]][1,2]\n\
+         [[5],[100]]\n\
+         [{\"a\":2},{\"a\":1}]\n\
+         [[[1,2,9],[3,9]],[[1,2],[3]]]\n"
+    );
+}

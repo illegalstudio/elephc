@@ -457,6 +457,9 @@ impl Checker {
                 // A key-preserving sort of a packed local leaves an int-keyed hash, and a
                 // renumbering mutator turns an int-keyed hash back into a list.
                 self.apply_array_layout_change(builtin_name, &expanded_args, expr, env);
+                if builtin_name.eq_ignore_ascii_case("array_unshift") {
+                    self.retype_empty_array_after_unshift(&expanded_args, env);
+                }
                 if builtin_name.eq_ignore_ascii_case("openssl_encrypt") {
                     if let Some(arg) = openssl_encrypt_tag_arg(&expanded_args) {
                         if let Some(name) = output_variable(arg) {
@@ -800,6 +803,46 @@ impl Checker {
         self.record_local_storage_effect(name, &PhpType::Mixed);
         env.insert(name.clone(), PhpType::Mixed);
         Ok(())
+    }
+
+    /// Retypes a still-empty array local after `array_unshift($a, <int|bool>...)` filled it.
+    ///
+    /// The receiver is typed `array<never>` while nothing has been stored, a type that says it
+    /// holds no element. The prepend writes eight-byte integer or boolean slots into it, so the
+    /// local must read as `array<int>` or `array<bool>` afterwards: a copy of it handed to a
+    /// function, or a by-reference `foreach` over it, otherwise read those raw slots as boxed
+    /// cells and saw `NULL`. Other value kinds stay as they are, because the unshift lowering
+    /// refuses them instead of storing them.
+    fn retype_empty_array_after_unshift(&mut self, args: &[Expr], env: &mut TypeEnv) {
+        let Some(ExprKind::Variable(name)) = args.first().map(|arg| &arg.kind) else {
+            return;
+        };
+        let Some(PhpType::Array(element)) = env.get(name.as_str()).cloned() else {
+            return;
+        };
+        if !matches!(element.as_ref(), PhpType::Never | PhpType::Void) || args.len() < 2 {
+            return;
+        }
+        let mut stored: Option<PhpType> = None;
+        for value in &args[1..] {
+            if matches!(value.kind, ExprKind::Spread(_)) {
+                return;
+            }
+            let Ok(value_ty) = self.infer_type(value, env) else {
+                return;
+            };
+            let value_ty = value_ty.codegen_repr();
+            if !matches!(value_ty, PhpType::Int | PhpType::Bool) || stored.as_ref().is_some_and(|ty| *ty != value_ty) {
+                return;
+            }
+            stored = Some(value_ty);
+        }
+        let Some(stored) = stored else {
+            return;
+        };
+        let updated = PhpType::Array(Box::new(stored));
+        self.record_local_storage_effect(name, &updated);
+        env.insert(name.clone(), updated);
     }
 
     /// Marks the active statement stream as having crossed eval and widens local facts.
