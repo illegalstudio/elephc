@@ -1974,6 +1974,75 @@ echo c([1, 3])[1];
     assert_eq!(out, "1.5");
 }
 
+/// Verifies an untyped closure that infers a raw `F64` return is boxed before the Mixed map
+/// helper stores it. Regression: the direct-closure wrapper tail-called the closure and the map
+/// helper read the stale `x0` as a Mixed pointer, crashing on `array_sum()`.
+#[test]
+fn test_array_map_untyped_float_callback_boxes_raw_result() {
+    let out = compile_and_run(
+        r#"<?php
+$sum = array_sum(array_map(fn($v) => $v * 1.5, [1, 2, 3]));
+echo $sum, "\n";
+"#,
+    );
+    assert_eq!(out, "9\n");
+}
+
+/// The same untyped float callback through a materialized map and an element write must survive
+/// the generic map path, where the stored-map sink deliberately falls back.
+#[test]
+fn test_array_map_untyped_float_callback_materialized_write() {
+    let out = compile_and_run(
+        r#"<?php
+$values = [1, 2, 3];
+$mapped = array_map(fn($v) => $v * 1.5, $values);
+$mapped[0] = 9.5;
+echo $mapped[0], "|", array_sum($mapped), "\n";
+"#,
+    );
+    assert_eq!(out, "9.5|17\n");
+}
+
+/// A ternary untyped callback can return either an int or a float; the wrapper boxes whichever
+/// representation the closure actually produced.
+#[test]
+fn test_array_map_untyped_mixed_return_callback_boxes_raw_result() {
+    let out = compile_and_run(
+        r#"<?php
+$mapped = array_map(fn($v) => $v > 1 ? 1.5 : 2, [1, 2, 3]);
+echo implode(",", $mapped), "\n";
+"#,
+    );
+    assert_eq!(out, "2,1.5,1.5\n");
+}
+
+/// An untyped `$v / 2` callback must preserve PHP's per-element int/float result: exact
+/// quotients stay integers and only inexact ones become doubles.
+#[test]
+fn test_array_map_untyped_int_division_preserves_int_and_float() {
+    let out = compile_and_run(
+        r#"<?php
+$mapped = array_map(fn($v) => $v / 2, [1, 2, 3, 4]);
+foreach ($mapped as $v) { var_dump($v); }
+"#,
+    );
+    assert_eq!(out, "float(0.5)\nint(1)\nfloat(1.5)\nint(2)\n");
+}
+
+/// A Mixed divisor keeps PHP's exact per-element int/float division result through the
+/// boxed Mixed division helper.
+#[test]
+fn test_array_map_mixed_divisor_preserves_int_and_float() {
+    let out = compile_and_run(
+        r#"<?php
+$divisor = $argc + 1;
+$mapped = array_map(fn($v) => $v / $divisor, [1, 2, 3, 4]);
+foreach ($mapped as $v) { var_dump($v); }
+"#,
+    );
+    assert_eq!(out, "float(0.5)\nint(1)\nfloat(1.5)\nint(2)\n");
+}
+
 /// Verifies a callback returning an ARRAY — also outside the narrowable set — survives the return
 /// boundary and can be indexed twice.
 #[test]
@@ -2559,4 +2628,289 @@ echo count(explode(",", countExplodeSubject("a,b,c"))), "\n";
     };
     check();
     without_ir_opt(check);
+}
+
+/// Verifies local indexed arrays with reference, key, string, first-class and callable-array
+/// walk callbacks are promoted to boxed storage, so every element write is visible and the
+/// uniform invoker receives both PHP arguments.
+#[test]
+fn test_array_walk_local_reference_callbacks_promote_to_boxed_storage() {
+    let out = compile_and_run(
+        r#"<?php
+function bump(&$v) { $v *= 2; }
+class Doubler {
+    public function bump(&$v) { $v *= 2; }
+    public static function stat(&$v) { $v += 10; }
+}
+$by_ref = [1, 2, 3];
+array_walk($by_ref, function (&$v) { $v *= 2; });
+echo implode(",", $by_ref), "\n";
+$with_key = ["a" => 1, "b" => 2];
+array_walk($with_key, function (&$v, $k) { $v = $k . ":" . $v; });
+echo json_encode($with_key), "\n";
+$string_fn = [1, 2];
+array_walk($string_fn, "bump");
+echo implode(",", $string_fn), "\n";
+$first_global = [1, 2];
+array_walk($first_global, bump(...));
+echo implode(",", $first_global), "\n";
+$obj = new Doubler();
+$first_method = [1, 2];
+array_walk($first_method, $obj->bump(...));
+echo implode(",", $first_method), "\n";
+$first_static = [1, 2];
+array_walk($first_static, Doubler::stat(...));
+echo implode(",", $first_static), "\n";
+$callable_array = [1, 2];
+array_walk($callable_array, [$obj, "bump"]);
+echo implode(",", $callable_array), "\n";
+$static_array = [1, 2];
+array_walk($static_array, ["Doubler", "stat"]);
+echo implode(",", $static_array), "\n";
+$captured = [1, 2, 3];
+$count = 0;
+array_walk($captured, function (&$v) use (&$count) { $count++; $v += $count; });
+echo implode(",", $captured), "|", $count, "\n";
+$recursive = [1, [2, 3], 4];
+array_walk_recursive($recursive, function (&$v, $k) { $v = $v * 10 + $k; });
+echo json_encode($recursive), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "2,4,6\n\
+         {\"a\":\"a:1\",\"b\":\"b:2\"}\n\
+         2,4\n\
+         2,4\n\
+         2,4\n\
+         11,12\n\
+         2,4\n\
+         11,12\n\
+         2,4,6|3\n\
+         [10,[20,31],42]\n"
+    );
+}
+
+/// A closure stored in a local reaches `array_map()` through the direct wrapper.
+///
+/// The closure is captured by name in an earlier block than the loop that calls `array_map()`,
+/// so only the unique entry-block store can prove its identity. The direct wrapper calls the
+/// closure entry once per element instead of building a descriptor argument array and crossing
+/// the generic invoker boundary.
+#[test]
+fn test_array_map_local_closure_uses_direct_wrapper() {
+    let source = r#"<?php
+$double = function ($v) { return $v * 2; };
+$nums = [1, 2, 3, 4];
+$out = array_map($double, $nums);
+echo implode(",", $out), "\n";
+"#;
+    assert_eq!(compile_and_run(source), "2,4,6,8\n");
+
+    let dir = make_cli_test_dir("elephc_array_map_direct_local_closure");
+    let (user_asm, _runtime_asm, _required_libraries) =
+        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
+    assert!(
+        user_asm.contains("array_map_direct_closure"),
+        "a local capture-free closure should use the direct array_map wrapper:\n{user_asm}"
+    );
+    assert!(
+        !user_asm.contains("array_map_descriptor_callback_wrapper"),
+        "a local capture-free closure must not cross the descriptor invoker:\n{user_asm}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// `usort()` with a closure stored in a local uses the direct comparator wrapper, and the
+/// wrapper keeps PHP 8's stable ordering for elements the comparator reports equal.
+#[test]
+fn test_usort_local_closure_uses_direct_comparator_wrapper() {
+    let source = r#"<?php
+$cmp = function ($left, $right) { return ($left % 2) <=> ($right % 2); };
+$nums = [1, 3, 2, 4, 5, 7, 6];
+usort($nums, $cmp);
+echo implode(",", $nums), "\n";
+$typed = function (int $left, int $right): int { return $left <=> $right; };
+$sorted = [5, 1, 4, 2, 3];
+usort($sorted, $typed);
+echo implode(",", $sorted), "\n";
+"#;
+    assert_eq!(
+        compile_and_run(source),
+        "2,4,6,1,3,5,7\n1,2,3,4,5\n"
+    );
+
+    let dir = make_cli_test_dir("elephc_usort_direct_local_closure");
+    let (user_asm, _runtime_asm, _required_libraries) =
+        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
+    assert!(
+        user_asm.contains("usort_direct_closure"),
+        "a local capture-free comparator should use the direct usort wrapper:\n{user_asm}"
+    );
+    assert!(
+        !user_asm.contains("array_map_descriptor_callback_wrapper"),
+        "a local capture-free comparator must not cross the descriptor invoker:\n{user_asm}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// The idiomatic `$a <=> $b` comparator on an `array<int>` runs on the native integer sorter.
+///
+/// `sort()` and `usort(..., fn($a, $b) => $a <=> $b)` are the same operation on an integer
+/// list: both compare numerically, both renumber keys, both are stable. The recognizer keeps
+/// the comparator on `__rt_sort_int`/`__rt_rsort_int` instead of boxing two `mixed` cells per
+/// comparison, so the common idiom stays allocation-free.
+#[test]
+fn test_usort_spaceship_comparator_uses_native_int_sort() {
+    let source = r#"<?php
+$cmp = function ($left, $right) { return $left <=> $right; };
+$nums = [5, 1, 4, 2, 3];
+usort($nums, $cmp);
+echo implode(",", $nums), "\n";
+$rev = function ($left, $right) { return $right <=> $left; };
+usort($nums, $rev);
+echo implode(",", $nums), "\n";
+"#;
+    assert_eq!(compile_and_run(source), "1,2,3,4,5\n5,4,3,2,1\n");
+
+    let dir = make_cli_test_dir("elephc_usort_spaceship_native_sort");
+    let (user_asm, _runtime_asm, _required_libraries) =
+        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
+    assert!(
+        user_asm.contains("__rt_sort_int") && user_asm.contains("__rt_rsort_int"),
+        "spaceship comparators should use the native integer sorters:\n{user_asm}"
+    );
+    assert!(
+        !user_asm.contains("__rt_usort"),
+        "a pure spaceship comparator must not reach the callback sorter:\n{user_asm}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A `<=>` comparator over a dynamically built `array<mixed>` reuses the runtime slot comparator.
+///
+/// The elements are already boxed `mixed` cells, so the direct wrapper calls
+/// `__rt_php_compare_slots` on them instead of invoking the closure with two temporary cells.
+/// The fixture pins PHP's scalar ordering across `null`, floats, integers, and numeric and
+/// non-numeric strings (`null < 0.5 < 1 < 2 == "2" < "10" < "b"`), including the stable order of
+/// the numerically equal int and numeric string.
+#[test]
+fn test_usort_mixed_spaceship_comparator_uses_slot_compare() {
+    let source = r#"<?php
+$values = [];
+$values[] = 2;
+$values[] = 0.5;
+$values[] = 1;
+$values[] = "10";
+$values[] = null;
+$values[] = "b";
+$values[] = "2";
+for ($i = 0; $i < 1 + $argc; $i++) {
+    $warm = $values;
+    sort($warm);
+}
+$cmp = function ($left, $right) { return $left <=> $right; };
+for ($i = 0; $i < 2 + $argc; $i++) {
+    $copy = $values;
+    usort($copy, $cmp);
+    $values = $copy;
+}
+foreach ($values as $value) {
+    echo var_export($value, true), ",";
+}
+echo "\n";
+"#;
+    assert_eq!(compile_and_run(source), "NULL,0.5,1,2,'2','10','b',\n");
+
+    let dir = make_cli_test_dir("elephc_usort_mixed_spaceship_slot_compare");
+    let (user_asm, _runtime_asm, _required_libraries) =
+        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
+    assert!(
+        user_asm.contains("usort_mixed_spaceship")
+            && user_asm.contains("__rt_php_compare_slots"),
+        "a mixed spaceship comparator should reuse the runtime slot comparator:\n{user_asm}"
+    );
+    assert!(
+        !user_asm.contains("usort_direct_closure"),
+        "a mixed spaceship comparator must not enter the boxing closure wrapper:\n{user_asm}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A capture-free untyped reducer calls a raw wrapper instead of the descriptor invoker.
+///
+/// `array_reduce` normally builds a two-cell argument array and crosses
+/// `__rt_callable_invoke_owned_args` for every element. An untyped closure can receive the
+/// carry and the acquired input cell directly, so the helper calls its entry point with no
+/// argument array. A captured reducer keeps the descriptor path, which owns the capture
+/// environment.
+#[test]
+fn test_array_reduce_local_closure_uses_direct_callback() {
+    let source = r#"<?php
+$sum = function ($carry, $value) { return $carry + $value; };
+$join = function ($carry, $value) { return $carry . $value; };
+echo array_reduce([1, 2, 3, 4], $sum, 0), "\n";
+echo array_reduce(["a", "b", "c"], $join, ""), "\n";
+$offset = 10;
+$offset_sum = function ($carry, $value) use ($offset) { return $carry + $value + $offset; };
+echo array_reduce([1, 2, 3], $offset_sum, 0), "\n";
+"#;
+    assert_eq!(compile_and_run(source), "10\nabc\n36\n");
+
+    let dir = make_cli_test_dir("elephc_array_reduce_direct_callback");
+    let (user_asm, _runtime_asm, _required_libraries) =
+        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
+    assert!(
+        user_asm.contains("array_reduce_direct_closure")
+            && user_asm.contains("__rt_array_reduce_boxed_direct"),
+        "a capture-free untyped reducer should use the direct callback entry:\n{user_asm}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A closure that returns by reference must keep the descriptor callback path.
+///
+/// The returned reference-cell pointer is not the value the array callback ABI expects, so the
+/// direct wrapper would map every element to the reference word. The descriptor invoker
+/// dereferences the reference exactly like a PHP call, and this fixture pins the values.
+#[test]
+fn test_array_map_byref_return_closure_keeps_values() {
+    let source = r#"<?php
+$byRef = function &($value) { $slot = $value; return $slot; };
+$mapped = array_map($byRef, [1, 2, 3]);
+echo implode(",", $mapped), "\n";
+"#;
+    assert_eq!(compile_and_run(source), "1,2,3\n");
+
+    let dir = make_cli_test_dir("elephc_array_map_byref_return_closure");
+    let (user_asm, _runtime_asm, _required_libraries) =
+        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
+    assert!(
+        user_asm.contains("array_map_descriptor_callback_wrapper"),
+        "a by-reference-returning closure should use the descriptor wrapper:\n{user_asm}"
+    );
+    assert!(
+        !user_asm.contains("array_map_direct_closure"),
+        "a by-reference-returning closure must not use the direct value wrapper:\n{user_asm}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A by-reference-returning reducer keeps the descriptor path and its dereferenced carry.
+#[test]
+fn test_array_reduce_byref_return_closure_keeps_carry_values() {
+    let source = r#"<?php
+$byRef = function &($carry, $value) { $next = $carry + $value; return $next; };
+echo array_reduce([1, 2, 3], $byRef, 0), "\n";
+"#;
+    assert_eq!(compile_and_run(source), "6\n");
+
+    let dir = make_cli_test_dir("elephc_array_reduce_byref_return_closure");
+    let (user_asm, _runtime_asm, _required_libraries) =
+        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
+    assert!(
+        !user_asm.contains("array_reduce_direct_closure"),
+        "a by-reference-returning reducer must not use the direct value wrapper:\n{user_asm}"
+    );
+    let _ = fs::remove_dir_all(dir);
 }

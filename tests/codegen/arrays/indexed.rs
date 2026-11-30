@@ -13,6 +13,9 @@ use crate::support::*;
 mod aggregates;
 #[path = "indexed/heterogeneous.rs"]
 mod heterogeneous;
+#[path = "indexed/nested_literal_types.rs"]
+mod nested_literal_types;
+
 #[path = "indexed/nullsafe_literals.rs"]
 mod nullsafe_literals;
 #[path = "indexed/key_sort_nested_mixed.rs"]
@@ -37,3 +40,5 @@ mod shape_transforms;
 mod sorting;
 #[path = "indexed/oob_reads.rs"]
 mod oob_reads;
+#[path = "indexed/fill_update.rs"]
+mod fill_update;

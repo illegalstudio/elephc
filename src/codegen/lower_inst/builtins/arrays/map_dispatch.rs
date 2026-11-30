@@ -249,16 +249,20 @@ pub(super) fn release_descriptor_callback_env_preserving_result(ctx: &mut Functi
 }
 
 /// Resolves a capture-free closure literal behind transparent ownership wrappers.
+///
+/// A closure stored in a local (`$f = function (...) { ... };`) is resolved through its
+/// unique entry-block store, so `array_map($f, $a)` keeps the direct wrapper instead of paying
+/// the descriptor invocation boundary for every element.
 fn resolve_capture_free_closure_name(
     ctx: &FunctionContext<'_>,
     callback: ValueId,
 ) -> Result<Option<String>> {
     let mut current = callback;
-    for _ in 0..8 {
+    for _ in 0..16 {
         let Some(value) = ctx.function.value(current) else {
             return Ok(None);
         };
-        let ValueDef::Instruction { inst, .. } = value.def else {
+        let ValueDef::Instruction { block, index, inst } = value.def else {
             return Ok(None);
         };
         let Some(inst) = ctx.function.instruction(inst) else {
@@ -269,6 +273,17 @@ fn resolve_capture_free_closure_name(
                 if inst.operands.len() == 1 =>
             {
                 current = inst.operands[0];
+            }
+            Op::LoadLocal => {
+                let Some(Immediate::LocalSlot(slot)) = inst.immediate else {
+                    return Ok(None);
+                };
+                let Some(stored) =
+                    super::callback_sources::static_closure_local_store(ctx, block, index, slot)?
+                else {
+                    return Ok(None);
+                };
+                current = stored;
             }
             Op::ClosureNew if inst.operands.is_empty() => {
                 let name =
@@ -324,6 +339,7 @@ fn try_direct_plain_closure(
     if closure.params.len() > 1
         || closure.flags.is_generator
         || closure.flags.is_fiber_wrapper
+        || closure.flags.by_ref_return
         || closure.return_php_type.codegen_repr() != element
     {
         return Ok(None);
@@ -360,6 +376,7 @@ fn try_emit_direct_closure_wrapper(
         || closure.params[0].variadic
         || closure.flags.is_generator
         || closure.flags.is_fiber_wrapper
+        || closure.flags.by_ref_return
     {
         return Ok(None);
     }
@@ -372,9 +389,49 @@ fn try_emit_direct_closure_wrapper(
         return Ok(None);
     }
     let symbol = crate::names::function_symbol(&closure.name);
+    let return_ty = closure.return_php_type.clone();
     Ok(Some(emit_direct_closure_wrapper(
-        ctx, &symbol, &element, &param,
+        ctx, &symbol, &element, &param, &return_ty,
     )))
+}
+
+/// Boxes one direct closure result into the Mixed cell the map helper expects.
+///
+/// The closure's EIR return type is authoritative: an untyped `fn($v) => $v * 1.5` returns a raw
+/// `F64` in `d0`/`xmm0`, while the Mixed map helper reads an owned Mixed pointer from `x0`/`rax`.
+/// Scalars keep the ordinary value-boxing path; owned string/container results transfer their
+/// owner exactly like the shared callable invoker does.
+fn box_direct_closure_return(emitter: &mut crate::codegen_support::emit::Emitter, return_ty: &PhpType) {
+    let repr = return_ty.codegen_repr();
+    match &repr {
+        PhpType::Mixed | PhpType::Union(_) => {}
+        PhpType::Str
+        | PhpType::Array(_)
+        | PhpType::AssocArray { .. }
+        | PhpType::Iterable
+        | PhpType::Object(_)
+        | PhpType::Callable => {
+            crate::codegen::emit_box_current_owned_value_as_mixed(emitter, &repr)
+        }
+        _ => crate::codegen::emit_box_current_value_as_mixed(emitter, return_ty),
+    }
+}
+
+/// Prepares a raw element as the owned `mixed` cell a directly called closure parameter needs.
+///
+/// A raw scalar is boxed into a fresh cell. An element that is already a boxed `mixed` cell is
+/// borrowed from the array slot, so the wrapper must acquire its own reference before the
+/// closure observes it and release it afterwards; `emit_box_current_value_as_mixed()` is a
+/// no-op for `mixed`, so the acquire is explicit.
+pub(super) fn box_direct_closure_argument(
+    emitter: &mut crate::codegen_support::emit::Emitter,
+    element: &PhpType,
+) {
+    if matches!(element.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+        crate::codegen_support::abi::emit_incref_if_refcounted(emitter, &PhpType::Mixed);
+    } else {
+        crate::codegen_support::emit_box_current_value_as_mixed(emitter, element);
+    }
 }
 
 /// Emits one out-of-line wrapper that calls a closure entry point with the map element.
@@ -383,6 +440,7 @@ fn emit_direct_closure_wrapper(
     closure_symbol: &str,
     element: &PhpType,
     param: &PhpType,
+    return_ty: &PhpType,
 ) -> String {
     let label = ctx.next_global_label("array_map_direct_closure");
     let scope = ctx.emitter.begin_out_of_line();
@@ -394,12 +452,34 @@ fn emit_direct_closure_wrapper(
     }
     ctx.emitter.label_global(&label);
     if param == element {
+        if return_ty.codegen_repr() == PhpType::Mixed {
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => {
+                    ctx.emitter.instruction(&format!("b {closure_symbol}"));    // tail-call a closure that already returns an owned Mixed cell
+                }
+                Arch::X86_64 => {
+                    ctx.emitter.instruction(&format!("jmp {closure_symbol}"));  // tail-call a closure that already returns an owned Mixed cell
+                }
+            }
+            ctx.emitter.end_out_of_line(scope);
+            return label;
+        }
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
-                ctx.emitter.instruction(&format!("b {closure_symbol}"));        // tail-call a closure whose ABI already matches
+                ctx.emitter.instruction("stp x29, x30, [sp, #-16]!");           // preserve the wrapper return address across the closure and boxing calls
+                ctx.emitter.instruction("mov x29, sp");                         // establish a stable wrapper frame
+                ctx.emitter.instruction(&format!("bl {closure_symbol}"));       // invoke the closure with the raw map element
+                box_direct_closure_return(ctx.emitter, return_ty);
+                ctx.emitter.instruction("ldp x29, x30, [sp], #16");             // restore the wrapper return address
+                ctx.emitter.instruction("ret");                                 // return the boxed Mixed result to the map helper
             }
             Arch::X86_64 => {
-                ctx.emitter.instruction(&format!("jmp {closure_symbol}"));      // tail-call a closure whose ABI already matches
+                ctx.emitter.instruction("push rbp");                            // preserve the wrapper return address across the closure and boxing calls
+                ctx.emitter.instruction("mov rbp, rsp");                        // establish a stable wrapper frame
+                ctx.emitter.instruction(&format!("call {closure_symbol}"));     // invoke the closure with the raw map element
+                box_direct_closure_return(ctx.emitter, return_ty);
+                ctx.emitter.instruction("pop rbp");                             // restore the wrapper return address
+                ctx.emitter.instruction("ret");                                 // return the boxed Mixed result to the map helper
             }
         }
         ctx.emitter.end_out_of_line(scope);
@@ -410,16 +490,20 @@ fn emit_direct_closure_wrapper(
             ctx.emitter.instruction("sub sp, sp, #32");                         // reserve the boxed input and result slots
             ctx.emitter.instruction("stp x29, x30, [sp, #16]");                 // preserve the caller frame across the closure call
             ctx.emitter.instruction("add x29, sp, #16");                        // establish a stable frame base
-            crate::codegen_support::emit_box_current_value_as_mixed(
-                ctx.emitter,
-                element,
-            );
-            ctx.emitter.instruction("str x0, [sp, #0]");                        // keep the owned input box across the closure call
+            box_direct_closure_argument(ctx.emitter, element);
+            ctx.emitter.instruction("str x0, [x29, #-16]");                     // keep the owned input box in its cleanup slot
+            ctx.emitter.instruction("add x11, x29, #-16");                      // address the input owner slot for the exception unwinder
+            abi::emit_push_call_operand_owner(ctx.emitter, "x11", false);
+            ctx.emitter.instruction("ldr x0, [x29, #-16]");                     // pass the boxed cell as the closure parameter
             ctx.emitter.instruction(&format!("bl {closure_symbol}"));           // invoke the closure body directly
-            ctx.emitter.instruction("str x0, [sp, #8]");                        // keep the owned Mixed result
-            ctx.emitter.instruction("ldr x0, [sp, #0]");                        // reload the owned input box
+            box_direct_closure_return(ctx.emitter, return_ty);
+            ctx.emitter.instruction("str x0, [x29, #-8]");                      // keep the owned Mixed result
+            ctx.emitter.instruction("ldr x9, [x29, #-16]");                     // load the input box before clearing its cleanup slot
+            ctx.emitter.instruction("str xzr, [x29, #-16]");                    // clear the slot so a throwing release cannot free it twice
+            ctx.emitter.instruction("mov x0, x9");                              // pass the input box to the release helper
             ctx.emitter.instruction("bl __rt_decref_mixed");                    // retire the temporary argument box
-            ctx.emitter.instruction("ldr x0, [sp, #8]");                        // return the owned Mixed result
+            abi::emit_pop_call_operand_owner(ctx.emitter);
+            ctx.emitter.instruction("ldr x0, [x29, #-8]");                      // return the owned Mixed result
             ctx.emitter.instruction("ldp x29, x30, [sp, #16]");                 // restore the caller frame
             ctx.emitter.instruction("add sp, sp, #32");                         // release the wrapper frame
             ctx.emitter.instruction("ret");                                     // return the closure result to the map helper
@@ -429,16 +513,18 @@ fn emit_direct_closure_wrapper(
             ctx.emitter.instruction("mov rbp, rsp");                            // establish a stable frame base
             ctx.emitter.instruction("sub rsp, 32");                             // reserve the boxed input and result slots
             ctx.emitter.instruction("mov rax, rdi");                            // move the raw element into the boxing result register
-            crate::codegen_support::emit_box_current_value_as_mixed(
-                ctx.emitter,
-                element,
-            );
-            ctx.emitter.instruction("mov QWORD PTR [rbp - 8], rax");            // keep the owned input box across the closure call
-            ctx.emitter.instruction("mov rdi, rax");                            // pass the boxed cell as the closure parameter
+            box_direct_closure_argument(ctx.emitter, element);
+            ctx.emitter.instruction("mov QWORD PTR [rbp - 8], rax");            // keep the owned input box in its cleanup slot
+            ctx.emitter.instruction("lea r11, [rbp - 8]");                      // address the input owner slot for the exception unwinder
+            abi::emit_push_call_operand_owner(ctx.emitter, "r11", false);
+            ctx.emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");            // pass the boxed cell as the closure parameter
             ctx.emitter.instruction(&format!("call {closure_symbol}"));         // invoke the closure body directly
+            box_direct_closure_return(ctx.emitter, return_ty);
             ctx.emitter.instruction("mov QWORD PTR [rbp - 16], rax");           // keep the owned Mixed result
-            ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 8]");            // reload the owned input box
+            ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 8]");            // load the input box before clearing its cleanup slot
+            ctx.emitter.instruction("mov QWORD PTR [rbp - 8], 0");              // clear the slot so a throwing release cannot free it twice
             ctx.emitter.instruction("call __rt_decref_mixed");                  // retire the temporary argument box
+            abi::emit_pop_call_operand_owner(ctx.emitter);
             ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 16]");           // return the owned Mixed result
             ctx.emitter.instruction("leave");                                   // restore the caller frame
             ctx.emitter.instruction("ret");                                     // return the closure result to the map helper

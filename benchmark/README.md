@@ -5,7 +5,7 @@ The process suites use one runner and the same versioned JSON format:
 
 | Suite | Workload | Variants |
 |---|---|---|
-| `native` | Integer sum, array reads, string concatenation | elephc, PHP, equivalent C (`-O2`) |
+| `native` | Integer sum, array reads, string concatenation, substring counting | elephc, PHP, PHP+JIT, equivalent C (`-O2`) |
 | `magician` | Literal/dynamic eval, arithmetic, arrays, builtins, callables, includes | elephc native/eval, PHP native/eval |
 | `hot-path` | Equivalent position updates through different storage | elephc buffer, indexed array, associative array |
 
@@ -32,10 +32,13 @@ PHP, elephc, and C are measured again in every CI run. Each case gets one warmup
 and three measured executions in CI; PHP results are not cached between runs.
 
 Each fixture is copied to a temporary directory, each native variant is compiled
-once, and only repeated process execution is timed. Every warmup and measured
-execution must produce `expected.txt` exactly. Temporary sources and binaries
-are removed on success and failure. Use `--timeout SECONDS` to bound individual
-compilation/execution commands (default: 120 seconds).
+once, and only repeated process execution is timed. Process wall is measured from
+just before spawn to the child's `wait4` return (parent-side thread setup is
+included); post-reap pipe draining and report work are excluded. Every warmup and
+measured execution must produce
+`expected.txt` exactly. Temporary sources and binaries are removed on success and
+failure. Use `--timeout SECONDS` to bound individual compilation/execution
+commands (default: 120 seconds).
 
 Missing PHP or C tools appear as skipped baselines, never zero times. The
 compiler, Rust, C, PHP version and mode, runner, architecture, iterations,
@@ -67,6 +70,26 @@ The CLI cannot share OPcache memory between processes. Each PHP execution
 therefore compiles the script and warms the JIT inside its measured process
 time, like PHP startup itself.
 
+### Performance gate
+
+`benchmark/gate.py` turns a recorded run into a non-regression test. It checks
+Elephc's CPU medians against PHP+JIT (10% tolerance by default), against C (a
+regression bound, 200% by default), and against the recent recorded history for
+the same suite (a 2x wall-time trend bound against the median of the last five
+points, each read at its fastest sample so shared-runner noise does not fail the
+gate). The benchmark job runs it on `main`
+after every benchmark, and a Pull Request can run the same suite and gate with
+the `ci:benchmark` label:
+
+```bash
+python3 benchmark/gate.py benchmark-results/results.json --suite native \
+  --require-c --history benchmark/data/native.json \
+  --history benchmark/data/hot-path.json
+```
+
+The history files are the published per-day points; the gate compares only
+Elephc variants, never the moving PHP/C baselines.
+
 Samples recorded before this configuration ran with `opcache.enable_cli=0` and
 `opcache.jit=0`. Their environment says `php_mode: CLI; OPcache/JIT disabled`.
 The reports start a new line where the mode changes, and the SVG header names
@@ -75,6 +98,60 @@ the mode of the latest sample.
 The hot-path variants include initialization and final checksum computation in
 their process time. They replace the former combined in-process stopwatch and
 have no historical series until the first CI run using this harness.
+
+## FrankenPHP comparison
+
+The optional comparison scripts run the same `native` fixtures against
+FrankenPHP's embedded PHP through `frankenphp php-cli`. They do not change the
+default CI variants. Download the latest security release (v1.13.5 at the time of
+writing) and verify its SHA-256 against the release asset digest:
+
+```bash
+gh release download v1.13.5 -R php/frankenphp \
+  -p frankenphp-linux-aarch64-gnu -D /tmp/frankenphp
+sha256sum /tmp/frankenphp/frankenphp-linux-aarch64-gnu
+```
+
+Compare end-to-end process wall time (startup included) with Elephc, PHP, PHP+JIT,
+FrankenPHP and FrankenPHP+JIT:
+
+```bash
+python3 benchmark/frankenphp_compare.py \
+  --compiler target/release/elephc \
+  --frankenphp /tmp/frankenphp/frankenphp-linux-aarch64-gnu \
+  --iterations 5 --warmup 2 --json /tmp/frankenphp-wall.json
+```
+
+Because FrankenPHP's CLI binary pays a large fixed startup cost, use the body
+comparison for runtime claims. It injects a top-level `hrtime(true)` start and a
+body-time marker directly into each fixture, so Elephc's stored-map lowering and
+the original `$argc` shape are preserved:
+
+```bash
+python3 benchmark/frankenphp_body.py \
+  --compiler target/release/elephc \
+  --frankenphp /tmp/frankenphp/frankenphp-linux-aarch64-gnu \
+  --iterations 5 --warmup 2 --json /tmp/frankenphp-body.json
+```
+
+The regular `benchmark/run.py` Markdown report also renders CPU and peak-RSS
+tables for every suite from the same rusage fields.
+
+Both tools also report each child's user+system CPU time and peak resident set
+size from `wait4` rusage, with efficiency ratios against FrankenPHP and
+FrankenPHP+JIT. Pass `--require-ahead` to make every selected case a gate:
+the command exits non-zero unless Elephc beats both FrankenPHP variants on time,
+CPU and peak RSS. The gate is strict by default and is meant for local
+certification runs, not CI; pass `--gate-tolerance 0.05` on a noisy machine to
+allow a five-percent shortfall per metric while still reporting the raw ratios.
+The JSON records keep every raw sample under `cpu_samples_ms`/`rss_samples_kb`,
+so a higher ratio always means Elephc used less CPU or less peak RAM for the same
+fixture.
+
+Both tools pin OPcache/JIT explicitly: the plain FrankenPHP variant uses an
+`opcache.enable_cli=0`/`opcache.jit=0` `PHPRC`, and the `-jit` variant uses the
+same tracing-JIT settings as the PHP+JIT baseline. Missing FrankenPHP is reported
+as a skipped variant, never as a zero time.
 
 ## Reports and dashboard
 

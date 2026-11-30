@@ -151,7 +151,7 @@ jobs:
       packages: read
     outputs:
       ci-image: ${{ steps.image.outputs.image }}
-      benchmark: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      benchmark: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ci:benchmark') }}
       reuse-run: ${{ steps.reuse.outputs.run-id }}
       reuse-attempts: ${{ steps.reuse.outputs.attempts }}
       run: ${{ steps.plan.outputs.run }}
@@ -315,7 +315,7 @@ jobs:
 
   build-benchmark:
     needs: plan
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: needs.plan.outputs.benchmark == 'true'
     uses: ./.github/workflows/ci-build-benchmark.yml
 
   build-ios:
@@ -2393,14 +2393,14 @@ jobs:
       producer-attempt: ${{ needs.plan.outputs.reuse-run != '' && fromJSON(needs.plan.outputs.reuse-attempts)[matrix.target] || needs[format('build-archive-{0}', matrix.target)].outputs.artifact-attempt }}
 
   benchmark:
-    needs: build-benchmark
+    needs: [plan, build-benchmark]
     name: Benchmark Suite
     runs-on: macos-15  # Apple Silicon runner
     env:
       BENCHMARK_RUNNER: macos-15
     # The benchmark suite does a full release build and only tracks trends, so it
-    # runs on pushes to main rather than on every pull request.
-    if: github.ref == 'refs/heads/main'
+    # runs on pushes to main and on a PR only when the `ci:benchmark` label asks for it.
+    if: needs.plan.outputs.benchmark == 'true'
     steps:
       - uses: actions/checkout@v7
 
@@ -2437,6 +2437,14 @@ jobs:
 
       - name: Run all benchmark suites
         run: python3 -B benchmark/run.py --suite all --require-baselines --no-build --iterations 3 --warmup 1 --json benchmark-results/results.json --markdown benchmark-results/results.md
+
+      - name: Gate Elephc against PHP, C, and the previous history
+        run: >-
+          python3 -B benchmark/gate.py benchmark-results/results.json
+          --suite native --php-tolerance 0.10 --c-tolerance 2.0 --require-c
+          --history benchmark/data/native.json
+          --history benchmark/data/hot-path.json
+          --history-tolerance 1.0
 
       - name: Publish benchmark summary
         run: cat benchmark-results/results.md >> "$GITHUB_STEP_SUMMARY"

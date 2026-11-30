@@ -185,7 +185,7 @@ including the PDO live and PHP SDK suites.
 | Core live database suites (`ci-test-pdo.yml`: PostgreSQL 16 and MySQL 8.4) | yes | yes | only if the queue did not test that commit |
 | Optional-driver live database suites (`ci-test-pdo.yml`: `sqlsrv-oci`, `cubrid-dblib`, `firebird-odbc`, `informix-ibm`) | when the PR changes PDO or mysqli code or `Cargo.lock`, or with `ci:pdo-live` | yes | only if the queue did not test that commit |
 | Real PHP 8.5 extension SDK matrix (NTS/ZTS on all three hosts, Valgrind and Apple leaks) | when producer, compiler or SDK inputs change | yes, required by `Build & Test` | only if the queue did not test that commit |
-| Benchmark suite | no | no | yes |
+| Benchmark suite | with `ci:benchmark` | no | yes |
 
 The live database suites also run every night. "CI scheduling" means
 `.github/workflows/ci.yml`, its `ci-*.yml` reusable workflows, `.config/nextest.toml`,
@@ -224,6 +224,7 @@ system calls, the iOS targets) or reproduces a failure the queue reported:
 |---|---|
 | `ci:macos` | The macOS test matrix and the iOS compile and link jobs of `ci.yml`. |
 | `ci:pdo-live` | The optional-driver live database suites coordinated by `ci.yml` (the core PostgreSQL and MySQL suites already run on every PR). |
+| `ci:benchmark` | The full benchmark suite and its PHP/C/history gate on the Pull Request. |
 
 The `plan` job reads the labels when it runs, so adding a label does not start a run by
 itself. After adding it, push a commit or re-run the whole workflow: **Re-run all jobs** in

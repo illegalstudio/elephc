@@ -1105,6 +1105,18 @@ fn array_literal_element_type_for_ir_unboxed(
             // every name outside its hand-written allowlist -- which stamps the literal
             // `array<int>` and makes lowering cast the element to match (#1096). The checker
             // already asked the registry contract about this very call.
+            //
+            // A container-preserving builtin keeps its checked indexed-array type here: the
+            // generic helper below stamps every non-scalar result as `mixed` because some
+            // builtins (array_map) check narrower than their EIR result, which would make a
+            // literal of inline calls `array<mixed>` and force every later element read through
+            // the boxed path. Only builtins whose EIR result is the checked indexed array are
+            // listed; associative results keep the generic mixed stamp.
+            if let Some(resolved) =
+                indexed_container_builtin_call_type(ctx, name.as_str(), item.span)
+            {
+                return resolved;
+            }
             if let Some(resolved) = builtin_call_result_type_for_ir(ctx, item.span) {
                 return resolved;
             }
@@ -1231,6 +1243,30 @@ pub(super) fn materializable_array_element_type(return_type: PhpType) -> PhpType
         PhpType::Void | PhpType::Never => PhpType::Mixed,
         _ => stored,
     }
+}
+
+/// Returns the checked indexed-array type of a container-preserving builtin call.
+///
+/// The generic builtin helper stamps non-scalars as `mixed` because some builtins (notably
+/// `array_map`) check a narrower type than their EIR result. These builtins were verified to
+/// produce exactly their checked indexed-array storage in EIR, so an array literal of inline
+/// calls keeps `array<array<T>>` instead of widening to `array<mixed>`. Associative or boxed
+/// results are left to the generic stamp.
+fn indexed_container_builtin_call_type(
+    ctx: &LoweringContext<'_, '_>,
+    name: &str,
+    span: Span,
+) -> Option<PhpType> {
+    let canonical = name.trim_start_matches('\\');
+    if !matches!(
+        canonical.to_ascii_lowercase().as_str(),
+        "array_reverse" | "array_slice" | "array_values" | "array_merge" | "range"
+    ) {
+        return None;
+    }
+    let checked = ctx.builtin_call_types.get(&span).cloned()?;
+    let stored = ir_array_storage_type(checked);
+    matches!(stored.codegen_repr(), PhpType::Array(_)).then_some(stored)
 }
 
 /// Returns the array-element storage type for a builtin call the checker already resolved.

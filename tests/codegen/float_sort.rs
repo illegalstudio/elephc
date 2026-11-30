@@ -155,8 +155,9 @@ fn key_preserving_sorts_still_refuse_float_elements() {
 
 /// A float sort over `NAN` elements terminates, and so does `usort()` with a comparator that
 /// answers "greater" both ways. `<=>` against `NAN` is 1 in both directions, which made the
-/// runtime's bubble sort swap the same pair forever. Both float-sort directions now match
-/// PHP's exact NAN placement, while arbitrary callbacks remain bounded.
+/// runtime's old bubble pass swap the same pair forever. The stable binary insertion sort
+/// shrinks its search range every iteration, so arbitrary callbacks remain bounded, while
+/// both float-sort directions still match PHP's exact NAN placement.
 /// Regression for #1353.
 #[test]
 fn sort_over_nan_elements_and_an_inconsistent_comparator_terminates() {
