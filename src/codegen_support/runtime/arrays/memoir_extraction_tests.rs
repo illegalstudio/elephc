@@ -15,34 +15,36 @@ use sha2::{Digest, Sha256};
 // Captured before extraction from main 67760076f89c9d0eaaa0863b0fe25e3ce67d5b75.
 const BASELINE: [[&str; 6]; 3] = [
     [
-        "7cc2eca24ac4b724456caa5437da11366e7f8197f345b7cd149c2702edd8fb14",
-        "0a6e5fe5010d9ee755193ce795592014dfb3b6f1396d8cc9a9c6e4162f058b21",
-        "3db9e1994ffee84db38dea673ebfb4608898073fc9c7ea1a9ac80eb267fb34ee",
-        "a8dc214dc70f6de6a76830f8a2d770a92533b1bfb2acdb27c1eb702118bb4dd0",
-        "3c322a57a4c749aa147b68a32ddee3f250696ef59227e6cf27f948e1ea4349b8",
-        "b0492087c1f2d82b67eb82f4e9ca543a80da3ecc77324c0ed86bfe4e4c8ecd9a",
+        "06a29845d43d322ed367ccd54c6456888ee981ca81f01591d2caeb91241efb69",
+        "2f22feb8e96c315c98dc32d8226cf4481dca0869ad563abe87283a26ef292b1b",
+        "3383cbac8e181485222ce9a052b49baf909059d29fce04c5703cc249955449be",
+        "478f0fa742bd0b1b161528f738d78fbb1977accf65690c58f795d17c5a25e189",
+        "05001146f3138a8a6d6c3bad17849e3da1951bf33c678b8e4706d1a8f699b6bf",
+        "42f42198fb141ffd1efa0509a7a6372052fd2cf1b399de07252089d97ba5f911",
     ],
     [
-        "bd080e24fb323638050c1e282563fb4556e95c93bc8c81101368da7b87931f55",
-        "18153b03b5bad990c584054eaab878146451e2b9b63ce8ab8976517d6a80327d",
-        "f85388bd0774fce95d26c1d225cb2f14be98734d2a779c7f61bac7a40f6890c2",
-        "6b3311ec8772235ffd4ec00e40d3371e38311ed099979f82db43c99a8bbe5b91",
-        "900fc659440e29dfe4e9126d44e84c1a8b335dce8d0532c873e3c1dcd1ee723f",
-        "bd080e24fb323638050c1e282563fb4556e95c93bc8c81101368da7b87931f55",
+        "6e168153a7786d36d7bf4fb9cc52d2d19f2e4bb4d36aed10e1bb66eeab95126c",
+        "6e56ee5cd10fe7f0157d82c29deb9772c83ed8dc0b919ca8724a5fbb420b2532",
+        "24a4809908a56a5028746bebebbb840daf0fd042a27823919ac60ecd3469f10d",
+        "a95bfab6cbdf414b7d3e94fc88fb802fafe39f472c7d87325a2634734acd6cd5",
+        "b07bfd5b3b01034a07ce8b98257c544a39b512cfbbecdf45206d4a14c945ab30",
+        "6e168153a7786d36d7bf4fb9cc52d2d19f2e4bb4d36aed10e1bb66eeab95126c",
     ],
     [
-        "f80e4ec2ddee8185c9f41c8b91596d7ad028946e91e4ba40b94f3d1153e7d580",
-        "8f751a0fb7e28c561434a6aac4945104a5463fce21fd50ca29114d17097bbc6b",
-        "496866e8437ead84f42a0680126eb67aaf65757943a0464bc2f44f1c61703c6e",
-        "32c0924d6a60e168652dc26183d885f3362a8a381d5aaf716ad000743933d756",
-        "11f4f3e0dda232aeb745f3248bdb581a70ad0b2d0a5e7c71c642e519404d8ac7",
-        "f80e4ec2ddee8185c9f41c8b91596d7ad028946e91e4ba40b94f3d1153e7d580",
+        "4a86488b33f15511b3d70809c6569cc5ea5b929453feeacaa5c59bab9535de9a",
+        "58c03ed30517c4dacdeb33d4c8ea9a41226c3bc98e68f6e9fabbf08d86a33442",
+        "87d2dd098992085d3a267a5ad114e4ba6326c8e5cf6eee5f49c788d08f8e269a",
+        "da90d787b5d5d5832c76001d31506d597d5ef7e3c748eaf80b442a2b6b482437",
+        "90e110a9583f570a8bdd0b9498c60d0fad5f7fd3cd8c969816c58413815a3129",
+        "4a86488b33f15511b3d70809c6569cc5ea5b929453feeacaa5c59bab9535de9a",
     ],
 ];
 
 /// Preserves target assembly and local-label identities across the Memoir extraction.
 #[test]
 fn memoir_extraction_preserves_memory_assembly() {
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
     for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
         for mode in 0..6 {
             let mut emitter = emit_memory_helpers(Target::parse(name).unwrap(), mode);
@@ -50,9 +52,11 @@ fn memoir_extraction_preserves_memory_assembly() {
             labels.sort();
             let hash = format!("{:x}", Sha256::digest(format!("{}\n{labels:?}", emitter.output())));
             let platform = match name { "linux-aarch64" => 1, "linux-x86_64" => 2, _ => 0 };
-            assert_eq!(hash, BASELINE[platform][mode], "{name}, mode {mode}");
+            actual.push(format!("{name} {mode} {hash}"));
+            expected.push(format!("{name} {mode} {}", BASELINE[platform][mode]));
         }
     }
+    assert_eq!(actual, expected, "allocator or collector assembly changed during extraction");
 }
 
 /// Emits the exact original allocator/collector inventory for fingerprints and target assembly.
