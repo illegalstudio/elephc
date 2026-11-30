@@ -697,6 +697,9 @@ fn join_arm_types(
 /// A list is a hash keyed `0..n-1`, so `if ($c) { asort($a); }` leaves an int-keyed hash on
 /// both paths. The key widens to `Mixed` only when a hash arm has non-integer keys. This is
 /// the type the checker's branch join gives the local, so later code agrees on the layout.
+///
+/// Like the checker, it leaves `array<mixed, mixed>` to the general join: beside `array<mixed>`
+/// that hash is PHP's unrestricted array contract, which the checker keeps as its boxed union.
 fn list_and_hash_arm_join(arm_types: &[PhpType]) -> Option<PhpType> {
     let mut value: Option<PhpType> = None;
     let mut int_keys = true;
@@ -718,9 +721,13 @@ fn list_and_hash_arm_join(arm_types: &[PhpType]) -> Option<PhpType> {
             None => value = Some(*element),
         }
     }
+    let value = value?;
+    if !int_keys && value == PhpType::Mixed {
+        return None;
+    }
     Some(PhpType::AssocArray {
         key: Box::new(if int_keys { PhpType::Int } else { PhpType::Mixed }),
-        value: Box::new(value?),
+        value: Box::new(value),
     })
 }
 

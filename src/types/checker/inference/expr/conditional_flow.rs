@@ -652,6 +652,11 @@ impl Checker {
 }
 
 /// Joins a packed list with a hash of the same value layout into that hash, keys widened.
+///
+/// A join that would give `array<mixed, mixed>` stays the union: `array<mixed>` beside that
+/// hash is PHP's unrestricted array contract (`PhpType::php_array`), whose boxed ABI a declared
+/// `array` return publishes. Collapsing it made `SimpleXMLElement::__elephc_namespaces` return
+/// a concrete hash that `getNamespaces`, which also returns `[]`, could not convert.
 fn join_list_with_hash(left: &PhpType, right: &PhpType) -> Option<PhpType> {
     let (element, key, value) = match (left, right) {
         (PhpType::Array(element), PhpType::AssocArray { key, value })
@@ -663,8 +668,42 @@ fn join_list_with_hash(left: &PhpType, right: &PhpType) -> Option<PhpType> {
     {
         return None;
     }
-    Some(PhpType::AssocArray {
-        key: Box::new(crate::types::merge_array_key_types(PhpType::Int, (**key).clone())),
-        value: Box::new(PhpType::widen_array_branch_element((**element).clone(), (**value).clone())),
-    })
+    let key = crate::types::merge_array_key_types(PhpType::Int, (**key).clone());
+    let value = PhpType::widen_array_branch_element((**element).clone(), (**value).clone());
+    if key == PhpType::Mixed && value == PhpType::Mixed {
+        return None;
+    }
+    Some(PhpType::AssocArray { key: Box::new(key), value: Box::new(value) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Builds the `array<K, V>` checker type.
+    fn hash(key: PhpType, value: PhpType) -> PhpType {
+        PhpType::AssocArray { key: Box::new(key), value: Box::new(value) }
+    }
+
+    /// A list joins a hash of its value layout as that hash, except where the pair is exactly
+    /// PHP's unrestricted array contract, which keeps its boxed union.
+    #[test]
+    fn test_list_and_hash_join_keeps_the_unrestricted_array_contract() {
+        let ints = PhpType::Array(Box::new(PhpType::Int));
+        let mixed = PhpType::Array(Box::new(PhpType::Mixed));
+        assert_eq!(
+            join_list_with_hash(&ints, &hash(PhpType::Int, PhpType::Int)),
+            Some(hash(PhpType::Int, PhpType::Int))
+        );
+        assert_eq!(
+            join_list_with_hash(&hash(PhpType::Str, PhpType::Int), &ints),
+            Some(hash(PhpType::Mixed, PhpType::Int))
+        );
+        assert_eq!(
+            join_list_with_hash(&mixed, &hash(PhpType::Int, PhpType::Mixed)),
+            Some(hash(PhpType::Int, PhpType::Mixed))
+        );
+        assert_eq!(join_list_with_hash(&mixed, &hash(PhpType::Mixed, PhpType::Mixed)), None);
+        assert_eq!(join_list_with_hash(&hash(PhpType::Str, PhpType::Mixed), &mixed), None);
+    }
 }
