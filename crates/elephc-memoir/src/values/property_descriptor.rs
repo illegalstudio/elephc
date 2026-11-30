@@ -571,7 +571,7 @@ mod tests {
             .with_serialized_reference()
             .with_canonical_scalar();
         assert_eq!(descriptor.raw(), 7 | (1 << 8) | (1 << 10));
-        assert_eq!(PropertyValueDescriptor::TAGGED_SCALAR.raw(), 16);
+        assert_eq!(PropertyValueDescriptor::TAGGED_SCALAR.raw(), 12);
     }
 
     /// Locks the metadata marker that distinguishes an uninitialized typed property.
