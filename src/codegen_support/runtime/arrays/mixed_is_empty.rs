@@ -69,6 +69,8 @@ pub fn emit_mixed_is_empty(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_mixed_is_empty_array");                      // hashes are empty when their element count is zero
     emitter.instruction("cmp x9, #6");                                          // is the payload an object?
     emitter.instruction("b.eq __rt_mixed_is_empty_no");                         // objects are never empty in PHP
+    emitter.instruction("cmp x9, #15");                                         // is the payload a boxed buffer handle?
+    emitter.instruction("b.eq __rt_mixed_is_empty_no");                         // a buffer is never empty, as a typed buffer local is not
     emitter.instruction("b __rt_mixed_is_empty_yes");                           // null and unknown payloads are treated as empty
 
     emitter.label("__rt_mixed_is_empty_int");
@@ -136,7 +138,7 @@ fn emit_mixed_is_empty_linux_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: mixed_is_empty ---");
     emitter.label_global("__rt_mixed_is_empty");
 
-    emitter.instruction("call __rt_mixed_unbox");                               // normalize nested mixed boxes to a concrete runtime tag plus payload words for x86_64
+    emitter.instruction("call __rt_mixed_unbox_lenient");                       // normalize nested mixed boxes to a concrete runtime tag plus payload words for x86_64
     emitter.instruction("cmp rax, 0");                                          // check whether the unboxed payload is an integer
     emitter.instruction("je __rt_mixed_is_empty_int_linux_x86_64");             // integers are empty when the unboxed payload is zero
     emitter.instruction("cmp rax, 1");                                          // check whether the unboxed payload is a string
@@ -151,6 +153,8 @@ fn emit_mixed_is_empty_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_mixed_is_empty_array_linux_x86_64");           // hashes are empty when their element count is zero
     emitter.instruction("cmp rax, 6");                                          // check whether the unboxed payload is an object
     emitter.instruction("je __rt_mixed_is_empty_no_linux_x86_64");              // objects are never empty under PHP empty() semantics
+    emitter.instruction("cmp rax, 15");                                         // check whether the unboxed payload is a boxed buffer handle
+    emitter.instruction("je __rt_mixed_is_empty_no_linux_x86_64");              // a buffer is never empty, as a typed buffer local is not
     emitter.instruction("jmp __rt_mixed_is_empty_yes_linux_x86_64");            // null and unknown payload tags are treated as empty for the current mixed contract
 
     emitter.label("__rt_mixed_is_empty_int_linux_x86_64");

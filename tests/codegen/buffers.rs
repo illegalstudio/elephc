@@ -280,6 +280,83 @@ echo $store->values[0], "|", $store->values[1];
     assert_eq!(out, "42|7");
 }
 
+/// A buffer held by an untyped property (a boxed Mixed) reads and writes every scalar element
+/// shape through the Mixed element paths.
+#[test]
+fn test_buffer_in_untyped_property_serves_every_scalar_element_shape() {
+    let out = compile_and_run(
+        r#"<?php
+class S { public $v; public $f; public $b; public $n; public $u; }
+$s = new S();
+$s->v = buffer_new<int>(2);
+$s->v[0] = 42; $s->v[1] = 7; $s->v[1] += 5;
+echo $s->v[0], "|", $s->v[1], "\n";
+$s->f = buffer_new<float>(2);
+$s->f[0] = 1.5; $s->f[1] = 2;
+echo $s->f[0], "|", $s->f[1], "\n";
+$s->b = buffer_new<bool>(2);
+$s->b[1] = true;
+var_dump($s->b[0], $s->b[1]);
+$s->n = buffer_new<i8>(2);
+$s->n[0] = -5; $s->n[1] = 300;
+echo $s->n[0], "|", $s->n[1], "\n";
+$s->u = buffer_new<u16>(1);
+$s->u[0] = 65535;
+echo $s->u[0], "\n";
+"#,
+    );
+    assert_eq!(out, "42|12\n1.5|2\nbool(false)\nbool(true)\n-5|44\n65535\n");
+}
+
+/// A buffer boxed in a Mixed has its own tag, so no consumer reads it as an int: the type
+/// queries answer like the typed buffer, and every use that needs a PHP value raises an Error.
+#[test]
+fn test_buffer_in_mixed_is_never_an_int_for_value_consumers() {
+    let out = compile_and_run(
+        r#"<?php
+class S { public $v; }
+$s = new S();
+$s->v = buffer_new<int>(3);
+$s->v[0] = 5;
+function t($n, $f) {
+    try { $r = $f(); echo $n, ": "; var_dump($r); }
+    catch (\Throwable $e) { echo $n, ": ", get_class($e), "\n"; }
+}
+t("gettype", fn() => gettype($GLOBALS['s']->v));
+t("get_debug_type", fn() => get_debug_type($GLOBALS['s']->v));
+t("is_int", fn() => is_int($GLOBALS['s']->v));
+t("is_array", fn() => is_array($GLOBALS['s']->v));
+t("is_null", fn() => is_null($GLOBALS['s']->v));
+t("empty", fn() => empty($GLOBALS['s']->v));
+t("===", fn() => $GLOBALS['s']->v === 1);
+t("==", fn() => $GLOBALS['s']->v == 1);
+t("+", fn() => $GLOBALS['s']->v + 1);
+t("int", fn() => (int)$GLOBALS['s']->v);
+t("string", fn() => (string)$GLOBALS['s']->v);
+t("serialize", fn() => serialize($GLOBALS['s']->v));
+t("key", function() { $a = []; $a[$GLOBALS['s']->v] = 1; return $a; });
+t("elem", fn() => $GLOBALS['s']->v[0]);
+"#,
+    );
+    assert_eq!(
+        out,
+        "gettype: string(6) \"buffer\"\n\
+         get_debug_type: string(6) \"buffer\"\n\
+         is_int: bool(false)\n\
+         is_array: bool(false)\n\
+         is_null: bool(false)\n\
+         empty: bool(false)\n\
+         ===: Error\n\
+         ==: Error\n\
+         +: Error\n\
+         int: Error\n\
+         string: Error\n\
+         serialize: Error\n\
+         key: Error\n\
+         elem: int(5)\n"
+    );
+}
+
 /// Verifies a method loop can write whole buffer elements through `$this` with a runtime index.
 #[test]
 fn test_buffer_property_method_loop_writes_elements() {

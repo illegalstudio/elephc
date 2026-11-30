@@ -97,6 +97,8 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_mixed_array_set_autovivify");                // PHP keyed writes autovivify null into an array
     emitter.instruction("cmp x9, #1");                                          // is the Mixed payload a string?
     emitter.instruction("b.eq __rt_mixed_array_set_string");                    // a string takes PHP's string offset write
+    emitter.instruction("cmp x9, #15");                                         // tag 15 is a boxed buffer handle
+    emitter.instruction("b.eq __rt_mixed_array_set_buffer");                    // element writes go through the buffer descriptor
     emitter.instruction("b __rt_mixed_array_set_drop");                         // non-array Mixed payloads cannot be mutated here
     emitter.label("__rt_mixed_array_set_indexed");
     emitter.instruction("ldr x10, [x0, #8]");                                   // load the indexed-array pointer from the Mixed payload
@@ -432,6 +434,15 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // release the helper frame
     emitter.instruction("ret");                                                 // return to generated code
+    // A boxed buffer handle (tag 15): the hi word names the element shape.
+    emitter.label("__rt_mixed_array_set_buffer");
+    emitter.instruction("ldr x11, [sp, #16]");                                  // reload key_hi
+    emitter.instruction("cmn x11, #1");                                         // only integer keys address a buffer
+    emitter.instruction("b.ne __rt_mixed_array_set_drop");                      // a string key cannot be applied
+    emitter.instruction("ldr x1, [sp, #8]");                                    // the element index
+    emitter.instruction("ldr x3, [sp, #24]");                                   // the boxed value the write consumes
+    emitter.instruction("bl __rt_mixed_buffer_set");                            // store the element and release the boxed value
+    emitter.instruction("b __rt_mixed_array_set_done");                         // the helper consumed the value
 }
 
 /// x86_64 implementation of the `__rt_mixed_array_set` runtime helper.
@@ -477,6 +488,8 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_mixed_array_set_autovivify");                  // PHP keyed writes autovivify null into an array
     emitter.instruction("cmp r10, 1");                                          // is the Mixed payload a string?
     emitter.instruction("je __rt_mixed_array_set_string");                      // a string takes PHP's string offset write
+    emitter.instruction("cmp r10, 15");                                         // tag 15 is a boxed buffer handle
+    emitter.instruction("je __rt_mixed_array_set_buffer");                      // element accesses go through the buffer descriptor
     emitter.instruction("jmp __rt_mixed_array_set_drop");                       // non-array Mixed payloads cannot be mutated here
     emitter.label("__rt_mixed_array_set_indexed");
     emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // load the indexed-array pointer from the Mixed payload
@@ -798,6 +811,14 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return to generated code
+    // A boxed buffer handle (tag 15): the hi word names the element shape.
+    emitter.label("__rt_mixed_array_set_buffer");
+    emitter.instruction("cmp QWORD PTR [rbp - 24], -1");                        // only integer keys address a buffer
+    emitter.instruction("jne __rt_mixed_array_set_drop");                       // a string key cannot be applied
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // the element index
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // the boxed value the write consumes
+    emitter.instruction("call __rt_mixed_buffer_set");                          // store the element and release the boxed value
+    emitter.instruction("jmp __rt_mixed_array_set_done");                       // the helper consumed the value
 }
 
 const STRING_OFFSET_TYPE_ERROR_MSG_LEN: usize =

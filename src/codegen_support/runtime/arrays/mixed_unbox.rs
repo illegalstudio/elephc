@@ -48,12 +48,22 @@ pub fn emit_mixed_unbox(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_unbox_loop");
     emitter.instruction("mov x10, x0");                                         // preserve the current mixed cell pointer while inspecting its tag
     emitter.instruction("ldr x9, [x0]");                                        // x9 = boxed payload tag
+    emitter.instruction("cmp x9, #7");                                          // does this mixed box wrap another mixed value?
+    emitter.instruction("b.eq __rt_mixed_unbox_nested");                        // peel the nested wrapper
+    emitter.instruction("cmp x9, #12");                                         // every scalar and container tag sits below the marker tags
+    emitter.instruction("b.lo __rt_mixed_unbox_done");                          // the hot path stops after four instructions
     emitter.instruction(&format!("cmp x9, #{}", ARRAY_GLOBAL_REF_CELL_TAG));    // is this an array element that owns a global reference?
     emitter.instruction("b.eq __rt_mixed_unbox_ref");                           // read the referenced value, never the marker
     emitter.instruction(&format!("cmp x9, #{}", ARRAY_LOCAL_REF_CELL_TAG));     // is this an array element that owns a local reference?
     emitter.instruction("b.eq __rt_mixed_unbox_ref");                           // read the referenced value, never the marker
-    emitter.instruction("cmp x9, #7");                                          // does this mixed box wrap another mixed value?
-    emitter.instruction("b.ne __rt_mixed_unbox_done");                          // stop once the payload tag is concrete
+    emitter.instruction("cmp x9, #15");                                         // a boxed buffer handle is not a PHP value
+    emitter.instruction("b.eq __rt_mixed_unbox_buffer");                        // every unbox-based consumer (cast, compare, dump, encode) refuses it
+    emitter.instruction("cmp x9, #16");                                         // nor is a reference to a packed record inside a buffer
+    emitter.instruction("b.ne __rt_mixed_unbox_done");                          // every other marker tag unboxes normally
+    emitter.instruction("b __rt_throw_packed_as_value");                        // refused the same way
+    emitter.label("__rt_mixed_unbox_buffer");
+    emitter.instruction("b __rt_throw_buffer_as_value");                        // a conditional branch cannot reach the external throw
+    emitter.label("__rt_mixed_unbox_nested");
     emitter.instruction("ldr x0, [x0, #8]");                                    // follow the nested mixed pointer stored in value_lo
     emitter.instruction("cbz x0, __rt_mixed_unbox_null");                       // null nested boxes unwrap to the null runtime tag
     emitter.instruction("b __rt_mixed_unbox_loop");                             // continue peeling nested mixed wrappers
@@ -90,6 +100,30 @@ pub fn emit_mixed_unbox(emitter: &mut Emitter) {
     emitter.instruction("mov x1, #0");                                          // null has no low payload word
     emitter.instruction("mov x2, #0");                                          // null has no high payload word
     emitter.instruction("ret");                                                 // return the normalized null payload triple
+
+    // -- the buffer-tolerant entry: gettype()/get_debug_type()/empty() answer for a boxed buffer --
+    emitter.label_global("__rt_mixed_unbox_lenient");
+    emitter.instruction("cbz x0, __rt_mixed_unbox_null");                       // a null box is null
+    emitter.instruction("ldr x9, [x0]");                                        // the box's own tag
+    emitter.instruction("cmp x9, #15");                                         // a boxed buffer handle?
+    emitter.instruction("b.eq __rt_mixed_unbox_lenient_buffer");                // a buffer reports its own tag
+    emitter.instruction("b __rt_mixed_unbox");                                  // everything else unboxes exactly as before
+    emitter.label("__rt_mixed_unbox_lenient_buffer");
+    emitter.instruction("ldr x1, [x0, #8]");                                    // the handle
+    emitter.instruction("ldr x2, [x0, #16]");                                   // its element shape
+    emitter.instruction("mov x0, #15");                                         // report the buffer tag instead of refusing it
+    emitter.instruction("ret");                                                 // return the buffer triple
+
+    // -- the handle extractor: narrowing a Mixed to a typed buffer reads the handle word --
+    emitter.label_global("__rt_mixed_cast_handle");
+    emitter.instruction("cbz x0, __rt_mixed_cast_handle_generic");              // a null box takes the integer cast
+    emitter.instruction("ldr x9, [x0]");                                        // the box's own tag
+    emitter.instruction("cmp x9, #15");                                         // a boxed buffer handle?
+    emitter.instruction("b.ne __rt_mixed_cast_handle_generic");                 // every other box is an ordinary integer cast
+    emitter.instruction("ldr x0, [x0, #8]");                                    // the handle word
+    emitter.instruction("ret");                                                 // return it
+    emitter.label("__rt_mixed_cast_handle_generic");
+    emitter.instruction("b __rt_mixed_cast_int");                               // the ordinary integer cast
 }
 
 /// x86_64 Linux variant of `emit_mixed_unbox` using System V ABI register conventions.
@@ -104,12 +138,20 @@ fn emit_mixed_unbox_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_unbox_loop");
     emitter.instruction("mov r10, rax");                                        // preserve the current mixed cell pointer while inspecting its tag
     emitter.instruction("mov r11, QWORD PTR [rax]");                            // r11 = boxed payload tag
+    emitter.instruction("cmp r11, 7");                                          // does this mixed box wrap another mixed value?
+    emitter.instruction("je __rt_mixed_unbox_nested");                          // peel the nested wrapper
+    emitter.instruction("cmp r11, 12");                                         // every scalar and container tag sits below the marker tags
+    emitter.instruction("jb __rt_mixed_unbox_done");                            // the hot path stops after four instructions
     emitter.instruction(&format!("cmp r11, {}", ARRAY_GLOBAL_REF_CELL_TAG));    // is this an array element that owns a global reference?
     emitter.instruction("je __rt_mixed_unbox_ref");                             // read the referenced value, never the marker
     emitter.instruction(&format!("cmp r11, {}", ARRAY_LOCAL_REF_CELL_TAG));     // is this an array element that owns a local reference?
     emitter.instruction("je __rt_mixed_unbox_ref");                             // read the referenced value, never the marker
-    emitter.instruction("cmp r11, 7");                                          // does this mixed box wrap another mixed value?
-    emitter.instruction("jne __rt_mixed_unbox_done");                           // stop once the payload tag is concrete
+    emitter.instruction("cmp r11, 15");                                         // a boxed buffer handle is not a PHP value
+    emitter.instruction("je __rt_throw_buffer_as_value");                       // every unbox-based consumer (cast, compare, dump, encode) refuses it
+    emitter.instruction("cmp r11, 16");                                         // nor is a reference to a packed record inside a buffer
+    emitter.instruction("jne __rt_mixed_unbox_done");                           // every other marker tag unboxes normally
+    emitter.instruction("jmp __rt_throw_packed_as_value");                      // refused the same way
+    emitter.label("__rt_mixed_unbox_nested");
     emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // follow the nested mixed pointer stored in value_lo
     emitter.instruction("test rax, rax");                                       // null nested boxes unwrap to the null runtime tag
     emitter.instruction("je __rt_mixed_unbox_null");                            // normalize null nested boxes to the null runtime tag
@@ -148,6 +190,30 @@ fn emit_mixed_unbox_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor rdi, rdi");                                        // null has no low payload word
     emitter.instruction("xor rdx, rdx");                                        // null has no high payload word
     emitter.instruction("ret");                                                 // return the normalized null payload triple
+
+    // -- the buffer-tolerant entry: gettype()/get_debug_type()/empty() answer for a boxed buffer --
+    emitter.label_global("__rt_mixed_unbox_lenient");
+    emitter.instruction("test rax, rax");                                       // a null box is null
+    emitter.instruction("je __rt_mixed_unbox_null");                            // normalize it to the null runtime tag
+    emitter.instruction("cmp QWORD PTR [rax], 15");                             // a boxed buffer handle?
+    emitter.instruction("je __rt_mixed_unbox_lenient_buffer");                  // a buffer reports its own tag
+    emitter.instruction("jmp __rt_mixed_unbox");                                // everything else unboxes exactly as before
+    emitter.label("__rt_mixed_unbox_lenient_buffer");
+    emitter.instruction("mov rdi, QWORD PTR [rax + 8]");                        // the handle
+    emitter.instruction("mov rdx, QWORD PTR [rax + 16]");                       // its element shape
+    emitter.instruction("mov rax, 15");                                         // report the buffer tag instead of refusing it
+    emitter.instruction("ret");                                                 // return the buffer triple
+
+    // -- the handle extractor: narrowing a Mixed to a typed buffer reads the handle word --
+    emitter.label_global("__rt_mixed_cast_handle");
+    emitter.instruction("test rax, rax");                                       // a null box takes the integer cast
+    emitter.instruction("je __rt_mixed_cast_handle_generic");                   // generic path
+    emitter.instruction("cmp QWORD PTR [rax], 15");                             // a boxed buffer handle?
+    emitter.instruction("jne __rt_mixed_cast_handle_generic");                  // every other box is an ordinary integer cast
+    emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // the handle word
+    emitter.instruction("ret");                                                 // return it
+    emitter.label("__rt_mixed_cast_handle_generic");
+    emitter.instruction("jmp __rt_mixed_cast_int");                             // the ordinary integer cast
 }
 
 #[cfg(test)]

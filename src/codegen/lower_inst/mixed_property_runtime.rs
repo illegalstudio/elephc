@@ -367,7 +367,8 @@ pub(super) fn cast_loaded_mixed_pointer_to_result(
         PhpType::Mixed | PhpType::Union(_) => return Ok(()),
         PhpType::Str => "__rt_mixed_cast_string",
         // Pointers and typed buffer handles are raw words whose missing value is 0.
-        PhpType::Int | PhpType::Pointer(_) | PhpType::Buffer(_) => "__rt_mixed_cast_int",
+        PhpType::Int | PhpType::Pointer(_) => "__rt_mixed_cast_int",
+        PhpType::Buffer(_) => "__rt_mixed_cast_handle",
         PhpType::Float => "__rt_mixed_cast_float",
         PhpType::Bool => "__rt_mixed_cast_bool",
         PhpType::Void | PhpType::Never => {

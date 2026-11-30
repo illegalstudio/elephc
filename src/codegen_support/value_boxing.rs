@@ -228,7 +228,8 @@ pub(crate) fn emit_box_current_value_as_mixed(emitter: &mut Emitter, ty: &PhpTyp
                 emitter.instruction("call __rt_mixed_from_value");              // retain the callable descriptor and box it into a mixed cell
             }
         },
-        PhpType::Pointer(_) | PhpType::Buffer(_) | PhpType::Packed(_) => {
+        PhpType::Buffer(elem) => emit_box_buffer_handle_as_mixed(emitter, elem),
+        PhpType::Pointer(_) | PhpType::Packed(_) => {
             match emitter.target.arch {
                 Arch::AArch64 => {
                     emitter.instruction("mov x1, x0");                          // move the raw pointer into the mixed helper payload register
@@ -243,6 +244,52 @@ pub(crate) fn emit_box_current_value_as_mixed(emitter: &mut Emitter, ty: &PhpTyp
                     emitter.instruction("call __rt_mixed_from_value");          // box the raw pointer bits into a mixed cell
                 }
             }
+        }
+    }
+}
+
+/// Mixed tag of a boxed buffer handle: not a PHP value, so it is never read as an int. The
+/// runtime's `__rt_mixed_buffer_*` helpers and the Mixed array readers compare against it.
+pub(crate) const BUFFER_TAG: i64 = 15;
+
+/// Returns the element-shape code a boxed buffer handle carries in its hi word, or 0 for a shape
+/// the Mixed element paths do not serve (packed records).
+fn buffer_element_kind(elem: &PhpType) -> u64 {
+    use crate::types::ScalarWidth;
+    match elem.codegen_repr() {
+        PhpType::Int | PhpType::Pointer(_) | PhpType::Resource(_) => 1,
+        PhpType::Float => 2,
+        PhpType::Bool => 3,
+        PhpType::Narrow(width) => match width {
+            ScalarWidth::I8 => 4,
+            ScalarWidth::U8 => 5,
+            ScalarWidth::I16 => 6,
+            ScalarWidth::U16 => 7,
+            ScalarWidth::I32 => 8,
+            ScalarWidth::U32 => 9,
+            ScalarWidth::F32 => 10,
+        },
+        _ => 0,
+    }
+}
+
+/// Boxes a buffer handle under `BUFFER_TAG` with `elem`'s shape code in the hi word, so
+/// `__rt_mixed_array_get`/`set` can address its elements through the Mixed.
+fn emit_box_buffer_handle_as_mixed(emitter: &mut Emitter, elem: &PhpType) {
+    let kind = buffer_element_kind(elem);
+    let hi = kind;
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("mov x1, x0");                                  // the buffer handle is the int payload
+            abi::emit_load_int_immediate(emitter, "x2", hi as i64);
+            abi::emit_load_int_immediate(emitter, "x0", BUFFER_TAG);
+            emitter.instruction("bl __rt_mixed_from_value");                    // box the handle and its element shape
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov rdi, rax");                                // the buffer handle is the int payload
+            abi::emit_load_int_immediate(emitter, "rsi", hi as i64);
+            abi::emit_load_int_immediate(emitter, "rax", BUFFER_TAG);
+            emitter.instruction("call __rt_mixed_from_value");                  // box the handle and its element shape
         }
     }
 }

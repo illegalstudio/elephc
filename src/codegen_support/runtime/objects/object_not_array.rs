@@ -31,7 +31,8 @@ use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::data::{
-    OBJECT_NOT_ARRAY_PREFIX, OBJECT_NOT_ARRAY_SUFFIX, SERIALIZATION_DENIED_PREFIX,
+    BUFFER_VALUE_NAME, BUFFER_VALUE_PREFIX, BUFFER_VALUE_SUFFIX, PACKED_VALUE_NAME, OBJECT_NOT_ARRAY_PREFIX,
+    OBJECT_NOT_ARRAY_SUFFIX, SERIALIZATION_DENIED_PREFIX,
     SERIALIZATION_DENIED_SUFFIX, SERIALIZABLE_RESULT_SUFFIX, UNSERIALIZATION_DENIED_PREFIX,
 };
 use crate::codegen_support::sentinels::{
@@ -69,6 +70,30 @@ const OBJECT_NOT_ARRAY: ClassNamedThrow = ClassNamedThrow {
     suffix_len: OBJECT_NOT_ARRAY_SUFFIX.len(),
     class_id_symbol: "_spl_error_class_id",
     what: "object-not-array Error",
+};
+
+const BUFFER_AS_VALUE: ClassNamedThrow = ClassNamedThrow {
+    label: None,
+    name_label: Some("__rt_throw_buffer_as_value_name"),
+    local: "__rt_buffer_as_value",
+    prefix_symbol: "_buffer_value_prefix",
+    prefix_len: BUFFER_VALUE_PREFIX.len(),
+    suffix_symbol: "_buffer_value_suffix",
+    suffix_len: BUFFER_VALUE_SUFFIX.len(),
+    class_id_symbol: "_spl_error_class_id",
+    what: "buffer-as-value Error",
+};
+
+const PACKED_AS_VALUE: ClassNamedThrow = ClassNamedThrow {
+    label: None,
+    name_label: Some("__rt_throw_packed_as_value_name"),
+    local: "__rt_packed_as_value",
+    prefix_symbol: "_buffer_value_prefix",
+    prefix_len: BUFFER_VALUE_PREFIX.len(),
+    suffix_symbol: "_buffer_value_suffix",
+    suffix_len: BUFFER_VALUE_SUFFIX.len(),
+    class_id_symbol: "_spl_error_class_id",
+    what: "packed-record-as-value Error",
 };
 
 const SERIALIZATION_DENIED: ClassNamedThrow = ClassNamedThrow {
@@ -110,6 +135,41 @@ const SERIALIZABLE_RESULT: ClassNamedThrow = ClassNamedThrow {
 /// Emits the object-pointer and class-name entries for a catchable non-ArrayAccess Error.
 pub fn emit_throw_object_not_array(emitter: &mut Emitter) {
     emit_class_named_throw(emitter, &OBJECT_NOT_ARRAY);
+}
+
+/// Emits `__rt_throw_buffer_as_value`, the argument-free entry every Mixed consumer branches to
+/// when it meets tag 15 (a boxed buffer handle), and the name-taking entry behind it.
+pub fn emit_throw_buffer_as_value(emitter: &mut Emitter) {
+    emit_class_named_throw(emitter, &BUFFER_AS_VALUE);
+    emit_class_named_throw(emitter, &PACKED_AS_VALUE);
+    emitter.blank();
+    emitter.label_global("__rt_throw_packed_as_value");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(emitter, "x1", "_packed_value_name");
+            emitter.instruction(&format!("mov x2, #{}", PACKED_VALUE_NAME.len())); // the class-name pair: "packed record"
+            emitter.instruction("b __rt_throw_packed_as_value_name");           // throw the catchable Error
+        }
+        Arch::X86_64 => {
+            abi::emit_symbol_address(emitter, "rax", "_packed_value_name");
+            emitter.instruction(&format!("mov rdx, {}", PACKED_VALUE_NAME.len())); // the class-name pair: "packed record"
+            emitter.instruction("jmp __rt_throw_packed_as_value_name");         // throw the catchable Error
+        }
+    }
+    emitter.blank();
+    emitter.label_global("__rt_throw_buffer_as_value");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(emitter, "x1", "_buffer_value_name");
+            emitter.instruction(&format!("mov x2, #{}", BUFFER_VALUE_NAME.len())); // the class-name pair: "buffer"
+            emitter.instruction("b __rt_throw_buffer_as_value_name");           // throw the catchable Error
+        }
+        Arch::X86_64 => {
+            abi::emit_symbol_address(emitter, "rax", "_buffer_value_name");
+            emitter.instruction(&format!("mov rdx, {}", BUFFER_VALUE_NAME.len())); // the class-name pair: "buffer"
+            emitter.instruction("jmp __rt_throw_buffer_as_value_name");         // throw the catchable Error
+        }
+    }
 }
 
 /// Emits `__rt_throw_serialization_denied`. Input: the object pointer (`x0` / `rdi`), which is

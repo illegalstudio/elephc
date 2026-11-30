@@ -21,6 +21,7 @@ mod mixed_array_get;
 mod mixed_object_offset_unset;
 mod object_not_array;
 mod mixed_array_set;
+mod mixed_buffer_access;
 mod mixed_cell_autovivify;
 mod new_by_name;
 mod class_id_by_name;
@@ -64,9 +65,10 @@ pub(crate) use mixed_array_fetch_for_write::emit_mixed_array_fetch_for_write;
 pub(crate) use mixed_array_get::emit_mixed_array_get;
 pub(crate) use mixed_object_offset_unset::emit_mixed_object_offset_unset;
 pub(crate) use object_not_array::{
-    emit_throw_object_not_array, emit_throw_serialization_denied, emit_throw_unserialization_denied,
+    emit_throw_buffer_as_value, emit_throw_object_not_array, emit_throw_serialization_denied, emit_throw_unserialization_denied,
 };
 pub(crate) use mixed_array_set::emit_mixed_array_set;
+pub(crate) use mixed_buffer_access::emit_mixed_buffer_access;
 pub(crate) use mixed_cell_autovivify::emit_mixed_cell_autovivify_array;
 pub(crate) use new_by_name::emit_new_by_name;
 pub(crate) use class_id_by_name::emit_class_id_by_name;

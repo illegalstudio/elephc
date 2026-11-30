@@ -311,9 +311,11 @@ fn emit_mixed_get_debug_type(
     let object_case = ctx.next_label("debugtype_mixed_object");
     let closure_case = ctx.next_label("debugtype_mixed_closure");
     let resource_case = ctx.next_label("debugtype_mixed_resource");
+    let buffer_case = ctx.next_label("debugtype_mixed_buffer");
     let done = ctx.next_label("debugtype_mixed_done");
     ctx.load_value_to_result(value)?;
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox_lenient");
+    emit_branch_on_gettype_mixed_tag(ctx, 15, &buffer_case);
     emit_branch_on_gettype_mixed_tag(ctx, 0, &integer_case);
     emit_branch_on_gettype_mixed_tag(ctx, 1, &string_case);
     emit_branch_on_gettype_mixed_tag(ctx, 2, &double_case);
@@ -330,6 +332,7 @@ fn emit_mixed_get_debug_type(
     emit_branch_on_gettype_mixed_tag(ctx, 9, &resource_case);
     abi::emit_jump(ctx.emitter, &null_case);
 
+    emit_mixed_gettype_case(ctx, &buffer_case, b"buffer", &done);
     emit_mixed_gettype_case(ctx, &integer_case, b"int", &done);
     emit_mixed_gettype_case(ctx, &double_case, b"float", &done);
     emit_mixed_gettype_case(ctx, &string_case, b"string", &done);
@@ -420,9 +423,11 @@ pub(in crate::codegen::lower_inst) fn emit_mixed_gettype(ctx: &mut FunctionConte
     let array_case = ctx.next_label("gettype_mixed_array");
     let object_case = ctx.next_label("gettype_mixed_object");
     let resource_case = ctx.next_label("gettype_mixed_resource");
+    let buffer_case = ctx.next_label("gettype_mixed_buffer");
     let done = ctx.next_label("gettype_mixed_done");
     ctx.load_value_to_result(value)?;
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox_lenient");
+    emit_branch_on_gettype_mixed_tag(ctx, 15, &buffer_case);
     emit_branch_on_gettype_mixed_tag(ctx, 0, &integer_case);
     emit_branch_on_gettype_mixed_tag(ctx, 1, &string_case);
     emit_branch_on_gettype_mixed_tag(ctx, 2, &double_case);
@@ -434,6 +439,7 @@ pub(in crate::codegen::lower_inst) fn emit_mixed_gettype(ctx: &mut FunctionConte
     emit_branch_on_gettype_mixed_tag(ctx, 9, &resource_case);
     abi::emit_jump(ctx.emitter, &null_case);
 
+    emit_mixed_gettype_case(ctx, &buffer_case, b"buffer", &done);
     emit_mixed_gettype_case(ctx, &integer_case, b"integer", &done);
     emit_mixed_gettype_case(ctx, &double_case, b"double", &done);
     emit_mixed_gettype_case(ctx, &string_case, b"string", &done);

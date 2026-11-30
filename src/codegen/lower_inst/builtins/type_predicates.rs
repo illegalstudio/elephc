@@ -143,7 +143,7 @@ pub(in crate::codegen::lower_inst) fn emit_mixed_is_iterable(ctx: &mut FunctionC
             ty
         )));
     }
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox_lenient");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("cmp x0, #4");                              // check for a boxed indexed-array payload
@@ -570,7 +570,7 @@ fn emit_mixed_array_predicate(ctx: &mut FunctionContext<'_>, value: ValueId) -> 
     let callable_label = ctx.next_label("is_array_mixed_callable");
     let done_label = ctx.next_label("is_array_mixed_done");
     ctx.load_value_to_result(value)?;
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox_lenient");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("cmp x0, #4");                              // indexed array runtime tag

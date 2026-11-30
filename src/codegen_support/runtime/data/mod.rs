@@ -219,6 +219,16 @@ pub(crate) const UNSER_ALLOWED_CLASSES_ENTRY_PREFIX: &str =
 /// 8.5. The class is only known at run time when the value arrives boxed, so the message is
 /// composed from these two fragments around the name.
 pub(crate) const OBJECT_NOT_ARRAY_PREFIX: &str = "Cannot use object of type ";
+/// Message fragments of the catchable Error raised when a boxed buffer handle is used as a PHP
+/// value (cast, compare, dump, encode): a buffer is not a PHP value, and a typed one is refused
+/// at compile time for the same uses.
+pub(crate) const BUFFER_VALUE_PREFIX: &str = "Cannot use a value of type ";
+/// Name the buffer-as-value Error reports.
+pub(crate) const BUFFER_VALUE_NAME: &str = "buffer";
+/// Name the packed-record-reference-as-value Error reports.
+pub(crate) const PACKED_VALUE_NAME: &str = "packed record";
+/// Suffix of the buffer-as-value Error.
+pub(crate) const BUFFER_VALUE_SUFFIX: &str = " as a PHP value; only its elements can be read and written";
 /// Suffix for PHP's catchable Error when an object is indexed like an array.
 pub(crate) const OBJECT_NOT_ARRAY_SUFFIX: &str = " as array";
 /// Prefix for PHP's catchable Exception when an object's class forbids serialization.

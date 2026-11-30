@@ -3426,8 +3426,11 @@ fn coerce_result_to_type(
             // A buffer handle is boxed as an integer like a pointer word, so the integer cast
             // recovers it for a `buffer<T>` parameter (the `buffer_len(...)` and
             // `buffer_ptr(...)` wrappers forwarded through a `callable`).
-            PhpType::Int | PhpType::Resource(_) | PhpType::Pointer(_) | PhpType::Buffer(_) => {
+            PhpType::Int | PhpType::Resource(_) | PhpType::Pointer(_) => {
                 abi::emit_call_label(emitter, "__rt_mixed_cast_int");
+            }
+            PhpType::Buffer(_) => {
+                abi::emit_call_label(emitter, "__rt_mixed_cast_handle");
             }
             PhpType::Bool => {
                 abi::emit_call_label(emitter, "__rt_mixed_cast_bool");

@@ -282,7 +282,13 @@ fn lower_cast_to_int(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Resul
                 return Ok(());
             }
             load_value_to_first_int_arg(ctx, value)?;
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int");
+            // A Mixed narrowed to a typed buffer reads the handle of a boxed buffer; a user-level
+            // cast has no such reader and refuses it.
+            let handle = inst.result.is_some_and(|result| ctx.value_uses().is_retyped_to_buffer(result));
+            abi::emit_call_label(
+                ctx.emitter,
+                if handle { "__rt_mixed_cast_handle" } else { "__rt_mixed_cast_int" },
+            );
         }
         PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable => {
             predicates::emit_array_truthiness(ctx, value)?;

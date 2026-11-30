@@ -134,6 +134,8 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_mixed_array_get_object");                    // branch on the current JSON decoder condition
     emitter.instruction("cmp x9, #8");                                          // tag = 8 (canonical PHP null)?
     emitter.instruction("b.eq __rt_mixed_array_get_null_container");            // null receivers warn only for ordinary reads
+    emitter.instruction("cmp x9, #15");                                         // tag 15 is a boxed buffer handle
+    emitter.instruction("b.eq __rt_mixed_array_get_buffer");                    // element reads go through the buffer descriptor
     emitter.instruction("b __rt_mixed_array_get_null");                         // any other payload → null
 
     // String: accept integer keys and integer-form numeric strings, then return one owned byte.
@@ -558,6 +560,16 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add sp, sp, #48");                                     // release the local frame
     emitter.instruction("ret");                                                 // return Mixed* in x0
 
+    // A boxed buffer handle (tag 15): the hi word names the element shape.
+    emitter.label("__rt_mixed_array_get_buffer");
+    emitter.instruction("ldr x11, [sp, #16]");                                  // reload key_hi
+    emitter.instruction("cmn x11, #1");                                         // only integer keys address a buffer
+    emitter.instruction("b.ne __rt_mixed_array_get_null");                      // a string key reads null
+    emitter.instruction("ldr x1, [sp, #8]");                                    // the element index
+    emitter.instruction("bl __rt_mixed_buffer_get");                            // read and box the element
+    emitter.instruction("ldp x29, x30, [sp, #24]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #48");                                     // release the local frame
+    emitter.instruction("ret");                                                 // return Mixed* in x0
 }
 
 /// Emits `__rt_mixed_array_get` for x86_64 (SysV ABI).
@@ -605,6 +617,8 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_mixed_array_get_object");                      // branch on the current JSON decoder condition
     emitter.instruction("cmp r10, 8");                                          // tag = 8 (canonical PHP null)?
     emitter.instruction("je __rt_mixed_array_get_null_container");              // null receivers warn only for ordinary reads
+    emitter.instruction("cmp r10, 15");                                         // tag 15 is a boxed buffer handle
+    emitter.instruction("je __rt_mixed_array_get_buffer");                      // element accesses go through the buffer descriptor
     emitter.instruction("jmp __rt_mixed_array_get_null");                       // any other payload → null
 
     // String: accept integer keys and integer-form numeric strings, then return one owned byte.
@@ -1022,6 +1036,15 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return Mixed* in rax
 
+    // A boxed buffer handle (tag 15): the hi word names the element shape.
+    emitter.label("__rt_mixed_array_get_buffer");
+    emitter.instruction("cmp QWORD PTR [rbp - 24], -1");                        // only integer keys address a buffer
+    emitter.instruction("jne __rt_mixed_array_get_null");                       // a string key reads null
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // the element index
+    emitter.instruction("call __rt_mixed_buffer_get");                          // read and box the element
+    emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
+    emitter.instruction("pop rbp");                                             // restore caller frame pointer
+    emitter.instruction("ret");                                                 // return Mixed* in rax
 }
 
 #[cfg(test)]

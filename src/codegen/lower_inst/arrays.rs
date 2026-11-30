@@ -3118,7 +3118,8 @@ fn emit_array_get_in_bounds_aarch64(
             array_reg, index_reg
         );
         ctx.emitter.instruction(&load_widened);                                 // load the boxed element using its widened slot layout
-        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+        let unbox_label = if matches!(elem_ty.codegen_repr(), PhpType::Buffer(_)) { "__rt_mixed_unbox_lenient" } else { "__rt_mixed_unbox" }; // a buffer element is a handle in a tag-15 box
+        abi::emit_call_label(ctx.emitter, unbox_label);
         materialize_widened_array_payload_aarch64(ctx, elem_ty, result_ty);
         ctx.emitter.instruction(&format!("b {}", done));                        // skip the original static-layout load
         ctx.emitter.label(&typed);
@@ -3260,7 +3261,8 @@ fn emit_array_get_in_bounds_x86_64(
             array_reg, index_reg
         );
         ctx.emitter.instruction(&load_widened);                                 // load the boxed element using its widened slot layout
-        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+        let unbox_label = if matches!(elem_ty.codegen_repr(), PhpType::Buffer(_)) { "__rt_mixed_unbox_lenient" } else { "__rt_mixed_unbox" }; // a buffer element is a handle in a tag-15 box
+        abi::emit_call_label(ctx.emitter, unbox_label);
         materialize_widened_array_payload_x86_64(ctx, elem_ty, result_ty);
         ctx.emitter.instruction(&format!("jmp {}", done));                      // skip the original static-layout load
         ctx.emitter.label(&typed);
@@ -4188,7 +4190,8 @@ fn lower_array_push_unboxed_mixed_aarch64(
     elem_ty: &PhpType,
 ) -> Result<()> {
     ctx.load_value_to_reg(value, "x0")?;
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    let unbox_label = if matches!(elem_ty.codegen_repr(), PhpType::Buffer(_)) { "__rt_mixed_unbox_lenient" } else { "__rt_mixed_unbox" }; // a buffer element is a handle in a tag-15 box
+    abi::emit_call_label(ctx.emitter, unbox_label);
     match elem_ty.codegen_repr() {
         PhpType::Callable => {
             // The box keeps its descriptor; the array slot takes a reference of its own.
@@ -4247,7 +4250,8 @@ fn lower_array_push_unboxed_mixed_x86_64(
     elem_ty: &PhpType,
 ) -> Result<()> {
     ctx.load_value_to_reg(value, "rax")?;
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    let unbox_label = if matches!(elem_ty.codegen_repr(), PhpType::Buffer(_)) { "__rt_mixed_unbox_lenient" } else { "__rt_mixed_unbox" }; // a buffer element is a handle in a tag-15 box
+    abi::emit_call_label(ctx.emitter, unbox_label);
     match elem_ty.codegen_repr() {
         PhpType::Callable => {
             // The box keeps its descriptor; the array slot takes a reference of its own.

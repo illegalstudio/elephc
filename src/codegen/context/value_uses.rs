@@ -38,6 +38,9 @@ pub(in crate::codegen) struct ValueUseIndex {
     /// `ArrayPush` instructions that append to an `array_new` of their own block that no other
     /// instruction has used yet: an array literal under construction, still packed storage.
     fresh_literal_pushes: FastSet<u32>,
+    /// Values an `Op::Move` relabels as a `buffer<T>`: a Mixed narrowed to a typed buffer reads the
+    /// handle word, which a boxed buffer (Mixed tag 15) keeps in its low payload.
+    retyped_to_buffer: FastSet<ValueId>,
 }
 
 impl ValueUseIndex {
@@ -61,6 +64,11 @@ impl ValueUseIndex {
                 Op::RuntimeCall => index.runtime_call_operands.extend(inst.operands.iter().copied()),
                 Op::Release => {}
                 _ => index.other_operands.extend(inst.operands.iter().copied()),
+            }
+            if inst.op == Op::Move
+                && matches!(inst.result_php_type.codegen_repr(), crate::types::PhpType::Buffer(_))
+            {
+                index.retyped_to_buffer.extend(inst.operands.iter().copied());
             }
             let position = position as u32;
             match (inst.op, inst.immediate.as_ref()) {
@@ -87,6 +95,11 @@ impl ValueUseIndex {
         }
         index.fresh_literal_pushes = fresh_literal_pushes(function);
         index
+    }
+
+    /// Returns whether `value` is relabelled as a typed buffer by an `Op::Move`.
+    pub(in crate::codegen) fn is_retyped_to_buffer(&self, value: ValueId) -> bool {
+        self.retyped_to_buffer.contains(&value)
     }
 
     /// Returns whether the instruction at `position` appends to an array literal under
