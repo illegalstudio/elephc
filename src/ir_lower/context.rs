@@ -430,9 +430,10 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// A runtime parameter `TypeError` reports this call's line, as PHP's "called in".
     pub(crate) call_site_span: Option<Span>,
     /// An int-keyed hash local that a renumbering builtin's arguments copied to a packed list,
-    /// with the hash type to restore once the call returns. Set only where the checker kept
-    /// the receiver a hash, so lowering hands it back in that layout.
-    pub(crate) pending_receiver_rehash: Option<(String, PhpType)>,
+    /// the hidden temporary holding that list when the local is a reference cell, and the hash
+    /// type to restore once the call returns. Set only where the checker kept the receiver a
+    /// hash, so lowering hands it back in that layout.
+    pub(crate) pending_receiver_rehash: Option<(String, Option<String>, PhpType)>,
     /// `(expression depth, unrecorded)` while positional arguments of a guarded call are
     /// lowered: scalar-parameter checks wait for parameter-order normalization.
     pub(crate) scalar_guard_deferral: Option<(usize, bool)>,

@@ -298,14 +298,31 @@ fn replace_with_values(
 /// Copies a renumbering builtin's packed receiver back to the int-keyed hash the checker kept.
 ///
 /// `usort`, `array_unshift`, and `array_splice` only run on packed lists, so their argument
-/// lowering copied the hash's values into the receiver. Where the checker did not record the
-/// call as turning the receiver into a list, the local is a hash again after it: the keys
-/// `0..n-1` are exactly what PHP renumbers them to.
+/// lowering copied the hash's values into the receiver, or into a hidden temporary for a
+/// `usort` of a reference cell. Where the checker did not record the call as turning the
+/// receiver into a list, the local is a hash again after it: the keys `0..n-1` are exactly
+/// what PHP renumbers them to.
 pub(super) fn restore_pending_receiver_hash(ctx: &mut LoweringContext<'_, '_>, span: Span) {
-    let Some((name, hash)) = ctx.pending_receiver_rehash.take() else {
+    let Some((name, staged, hash)) = ctx.pending_receiver_rehash.take() else {
         return;
     };
-    let list = ctx.load_local(&name, Some(span));
+    let Some(staged) = staged else {
+        let list = ctx.load_local(&name, Some(span));
+        let rebuilt = ctx.emit_value(
+            Op::ArrayToHash,
+            vec![list.value],
+            None,
+            hash.clone(),
+            Op::ArrayToHash.default_effects(),
+            Some(span),
+        );
+        ctx.store_retyped_container_local(&name, rebuilt, hash, Some(span));
+        return;
+    };
+    // The temporary keeps its own reference to the sorted list; the conversion takes another,
+    // and the shared cell's previous hash is released before the rebuilt one replaces it.
+    let list = ctx.load_local(&staged, Some(span));
+    let list = crate::ir_lower::ownership::acquire_if_refcounted(ctx, list, Some(span));
     let rebuilt = ctx.emit_value(
         Op::ArrayToHash,
         vec![list.value],
@@ -314,5 +331,8 @@ pub(super) fn restore_pending_receiver_hash(ctx: &mut LoweringContext<'_, '_>, s
         Op::ArrayToHash.default_effects(),
         Some(span),
     );
+    if let Some(slot) = ctx.local_slots.get(&name).copied() {
+        ctx.release_stored_local_value_before_overwrite(&name, slot, Some(span));
+    }
     ctx.store_retyped_container_local(&name, rebuilt, hash, Some(span));
 }

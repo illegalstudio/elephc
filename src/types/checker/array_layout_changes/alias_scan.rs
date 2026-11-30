@@ -366,6 +366,11 @@ impl Scan {
                     self.scope_escape = true;
                 }
                 if changes_array_layout(&key) {
+                    // A comparator closure built in the arguments captures the receiver before
+                    // the call runs, with the layout it had there.
+                    for arg in args {
+                        self.taint_closure_captures(arg);
+                    }
                     self.record_sort(expr.span, args);
                 }
                 if crate::builtins::registry::lookup(&key).is_none()
@@ -442,6 +447,23 @@ impl Scan {
             self.sites.insert(span, self.groups.members(receiver));
         } else {
             self.sites.remove(&span);
+        }
+    }
+
+    /// Marks the by-reference captures of every closure in `expr`, outside closure bodies.
+    fn taint_closure_captures(&mut self, expr: &Expr) {
+        if let ExprKind::Closure { capture_refs, .. } = &expr.kind {
+            for name in capture_refs {
+                self.groups.mark_imprecise(name);
+            }
+            return;
+        }
+        let mut children = Vec::new();
+        crate::types::checker::loop_storage::visit_child_expressions(expr, &mut |child| {
+            children.push(child);
+        });
+        for child in children {
+            self.taint_closure_captures(child);
         }
     }
 

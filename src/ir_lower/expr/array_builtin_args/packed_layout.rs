@@ -70,7 +70,7 @@ pub(super) fn recorded_layout_change(ctx: &LoweringContext<'_, '_>, name: &str) 
 /// layout. PHP renumbers the keys of every entry, so the hash keyed `0..n-1` is the result.
 pub(super) fn defer_rehash_unless_recorded(ctx: &mut LoweringContext<'_, '_>, name: &str, hash: &PhpType) {
     if recorded_layout_change(ctx, name).is_none() {
-        ctx.pending_receiver_rehash = Some((name.to_string(), hash.clone()));
+        ctx.pending_receiver_rehash = Some((name.to_string(), None, hash.clone()));
     }
 }
 
@@ -183,6 +183,23 @@ pub(super) fn reindex_usort_receiver_after_arguments(
     };
     let fresh = ctx.load_local(&name, Some(span));
     let hash = ctx.local_type(&name);
+    if recorded_layout_change(ctx, &name).is_none() && ctx.is_ref_bound_local(&name) {
+        // A comparator can read the shared cell through another name while it runs, and PHP
+        // shows it the array as it was. The packed copy is sorted in a hidden temporary, and
+        // the cell keeps the hash until the call returns.
+        let values = emit_array_values(ctx, fresh.value, packed.clone(), span);
+        crate::ir_lower::ownership::release_if_owned(ctx, fresh, Some(span));
+        let stale = crate::ir_lower::context::LoweredValue {
+            value: stale_value,
+            ir_type: ctx.builder.value_type(stale_value),
+        };
+        crate::ir_lower::ownership::release_if_owned(ctx, stale, Some(span));
+        let staged = ctx.declare_hidden_temp(packed.clone());
+        ctx.store_local(&staged, values, packed, Some(span));
+        operands[0] = ctx.load_local(&staged, Some(span)).value;
+        ctx.pending_receiver_rehash = Some((name, Some(staged), hash));
+        return;
+    }
     defer_rehash_unless_recorded(ctx, &name, &hash);
     let values = emit_array_values(ctx, fresh.value, packed.clone(), span);
     crate::ir_lower::ownership::release_if_owned(ctx, fresh, Some(span));

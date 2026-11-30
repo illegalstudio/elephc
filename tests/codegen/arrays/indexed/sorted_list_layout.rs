@@ -263,3 +263,34 @@ echo max($c), "\n";
          {\"0\":30,\"2\":20,\"1\":10,\"7\":5}\n30 10 20 5\n30\n"
     );
 }
+
+/// Verifies a `usort` comparator that reads the receiver through a by-reference capture sees the
+/// array as it was before the sort.
+///
+/// The packed copy is sorted aside while the shared cell keeps the int-keyed hash, so the
+/// closure, compiled against the hash, never reads a list. The receiver is a hash keyed `0..n-1`
+/// afterwards.
+#[test]
+fn test_usort_comparator_reads_a_captured_receiver_as_before() {
+    let out = compile_and_run(
+        r#"<?php
+$seen = [];
+$a = [1 => 10, 0 => 30, 2 => 20];
+usort($a, function ($x, $y) use (&$a, &$seen) {
+    $seen[$a[0] . "/" . count($a)] = true;
+    return $x <=> $y;
+});
+echo implode(",", array_keys($seen)), "|", json_encode($a), "\n";
+$seen = [];
+$b = [30, 10, 20];
+asort($b);
+$compare = function ($x, $y) use (&$b, &$seen) {
+    $seen[$b[0] . ""] = true;
+    return $x <=> $y;
+};
+usort($b, $compare);
+echo implode(",", array_keys($seen)), "|", json_encode($b), "\n";
+"#,
+    );
+    assert_eq!(out, "30/3|[10,20,30]\n30|[10,20,30]\n");
+}
