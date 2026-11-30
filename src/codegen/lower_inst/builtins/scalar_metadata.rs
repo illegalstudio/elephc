@@ -428,6 +428,7 @@ pub(in crate::codegen::lower_inst) fn emit_mixed_gettype(ctx: &mut FunctionConte
     ctx.load_value_to_result(value)?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox_lenient");
     emit_branch_on_gettype_mixed_tag(ctx, 15, &buffer_case);
+    emit_branch_on_gettype_mixed_tag(ctx, 16, &object_case);
     emit_branch_on_gettype_mixed_tag(ctx, 0, &integer_case);
     emit_branch_on_gettype_mixed_tag(ctx, 1, &string_case);
     emit_branch_on_gettype_mixed_tag(ctx, 2, &double_case);

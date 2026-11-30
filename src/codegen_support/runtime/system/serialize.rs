@@ -180,7 +180,15 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_serialize_null");                            // serialize null as N;
     emitter.instruction("cmp x0, #10");                                         // is the value a Closure (callable descriptor)?
     emitter.instruction("b.eq __rt_serialize_closure");                         // PHP refuses to serialize a Closure
+    emitter.instruction("cmp x0, #15");                                         // a boxed buffer handle is not a PHP value
+    emitter.instruction("b.eq __rt_serialize_buffer_tag");                      // refuse it explicitly
+    emitter.instruction("cmp x0, #16");                                         // nor is a reference to a packed record
+    emitter.instruction("b.eq __rt_serialize_record_tag");                      // refuse it explicitly
     emitter.instruction("b __rt_serialize_null");                               // unsupported tags serialize as null
+    emitter.label("__rt_serialize_buffer_tag");
+    emitter.instruction("b __rt_throw_buffer_as_value");                        // an Error, like every unbox-based consumer
+    emitter.label("__rt_serialize_record_tag");
+    emitter.instruction("b __rt_throw_packed_as_value");                        // an Error, like every unbox-based consumer
 
     // -- Closure: throw PHP's catchable `Serialization of 'Closure' is not allowed` --
     emitter.label("__rt_serialize_closure");
@@ -1265,7 +1273,15 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_serialize_null");                              // serialize null as N;
     emitter.instruction("cmp rdi, 10");                                         // is the value a Closure (callable descriptor)?
     emitter.instruction("je __rt_serialize_closure");                           // PHP refuses to serialize a Closure
+    emitter.instruction("cmp rdi, 15");                                         // a boxed buffer handle is not a PHP value
+    emitter.instruction("je __rt_serialize_buffer_tag");                        // refuse it explicitly
+    emitter.instruction("cmp rdi, 16");                                         // nor is a reference to a packed record
+    emitter.instruction("je __rt_serialize_record_tag");                        // refuse it explicitly
     emitter.instruction("jmp __rt_serialize_null");                             // unsupported tags serialize as null
+    emitter.label("__rt_serialize_buffer_tag");
+    emitter.instruction("jmp __rt_throw_buffer_as_value");                      // an Error, like every unbox-based consumer
+    emitter.label("__rt_serialize_record_tag");
+    emitter.instruction("jmp __rt_throw_packed_as_value");                      // an Error, like every unbox-based consumer
 
     // -- Closure: throw PHP's catchable `Serialization of 'Closure' is not allowed` --
     emitter.label("__rt_serialize_closure");

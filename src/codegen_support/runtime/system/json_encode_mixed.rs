@@ -66,6 +66,10 @@ pub(crate) fn emit_json_encode_mixed(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.instruction("b.eq __rt_json_encode_mixed_object");                  // encode objects via the public-property descriptor walker
     emitter.instruction("cmp x9, #8");                                          // is the boxed value null?
     emitter.instruction("b.eq __rt_json_encode_mixed_null");                    // encode null via json_encode_null
+    emitter.instruction("cmp x9, #15");                                         // a boxed buffer handle encodes as null, like a typed buffer
+    emitter.instruction("b.eq __rt_json_encode_mixed_null");                    // explicit, not an unknown-tag fall
+    emitter.instruction("cmp x9, #16");                                         // so does a reference to a packed record
+    emitter.instruction("b.eq __rt_json_encode_mixed_null");                    // explicit, not an unknown-tag fall
     ref_markers::emit_follow_boxed_ref_marker(
         emitter,
         "x0",
@@ -206,6 +210,10 @@ fn emit_json_encode_mixed_linux_x86_64(emitter: &mut Emitter, eval_bridge: bool)
     emitter.instruction("je __rt_json_encode_mixed_object");                    // encode objects via the public-property descriptor walker
     emitter.instruction("cmp r10, 8");                                          // is the boxed payload null?
     emitter.instruction("je __rt_json_encode_mixed_null");                      // encode explicit null payloads through the shared helper
+    emitter.instruction("cmp r10, 15");                                         // a boxed buffer handle encodes as null, like a typed buffer
+    emitter.instruction("je __rt_json_encode_mixed_null");                      // explicit, not an unknown-tag fall
+    emitter.instruction("cmp r10, 16");                                         // so does a reference to a packed record
+    emitter.instruction("je __rt_json_encode_mixed_null");                      // explicit, not an unknown-tag fall
     ref_markers::emit_follow_boxed_ref_marker(
         emitter,
         "rax",
