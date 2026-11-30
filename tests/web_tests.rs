@@ -4011,3 +4011,321 @@ fn web_heap_debug_reports_after_each_request() {
     );
     assert!(diagnostics.contains("HEAP DEBUG: leak summary"), "no leak summary: {diagnostics:?}");
 }
+
+/// The PHP source that dumps the four request-input superglobals as one JSON document.
+const INPUT_DUMP_SRC: &str = "<?php echo json_encode(['GET' => $_GET, 'POST' => $_POST, 'COOKIE' => $_COOKIE, 'REQUEST' => $_REQUEST], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION | JSON_FORCE_OBJECT);";
+
+/// Sends one request and returns the response body without its headers.
+fn body_of(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> String {
+    let response = http_request(addr, method, path, headers, body);
+    response
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body.to_string())
+        .unwrap_or(response)
+}
+
+/// `$_GET`, `$_POST` (urlencoded and multipart), `$_COOKIE` and `$_REQUEST` match, byte for
+/// byte, what `php -S` 8.5.10 printed for the same requests: nesting, `[]` append, name
+/// mangling, malformed brackets, scalar/array conflicts, numeric keys, cookie syntax with its
+/// first-wins rule, and the recursive `$_REQUEST` overlay that leaves cookies out.
+#[test]
+fn web_request_input_shapes_match_php() {
+    let dir = make_test_dir("web_input_shapes");
+    let bin = compile_web(&dir, INPUT_DUMP_SRC, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let multipart: &[(&str, &[(&str, &str)], &str)] = &[
+        ("MP a[b] twice", &[("a[b]", "1"), ("a[b]", "2")], r##"{"GET":{},"POST":{"a":{"b":"2"}},"COOKIE":{},"REQUEST":{"a":{"b":"2"}}}"##),
+        ("MP c[] twice", &[("c[]", "1"), ("c[]", "2")], r##"{"GET":{},"POST":{"c":{"0":"1","1":"2"}},"COOKIE":{},"REQUEST":{"c":{"0":"1","1":"2"}}}"##),
+        ("MP a.b twice", &[("a.b", "1"), ("a.b", "2")], r##"{"GET":{},"POST":{"a_b":"2"},"COOKIE":{},"REQUEST":{"a_b":"2"}}"##),
+        ("MP a b twice", &[("a b", "1"), ("a b", "2")], r##"{"GET":{},"POST":{"a_b":"2"},"COOKIE":{},"REQUEST":{"a_b":"2"}}"##),
+        ("MP a[ twice", &[("a[", "1"), ("a[", "2")], r##"{"GET":{},"POST":{"a_":"2"},"COOKIE":{},"REQUEST":{"a_":"2"}}"##),
+        ("MP [a] twice", &[("[a]", "1"), ("[a]", "2")], r##"{"GET":{},"POST":{},"COOKIE":{},"REQUEST":{}}"##),
+        ("MP  lead twice", &[(" lead", "1"), (" lead", "2")], r##"{"GET":{},"POST":{"lead":"2"},"COOKIE":{},"REQUEST":{"lead":"2"}}"##),
+        ("MP mixed", &[("a", "1"), ("a[b]", "2"), ("c[]", "3"), ("c[]", "4"), ("d[x][y]", "5")], r##"{"GET":{},"POST":{"a":{"b":"2"},"c":{"0":"3","1":"4"},"d":{"x":{"y":"5"}}},"COOKIE":{},"REQUEST":{"a":{"b":"2"},"c":{"0":"3","1":"4"},"d":{"x":{"y":"5"}}}}"##),
+    ];
+    let cases: &[(&str, &str, &str, &[(&str, &str)], &str, &str)] = &[
+        (r##"GET a[b]=1"##, "GET", r##"/?a[b]=1"##, &[], r##""##, r##"{"GET":{"a":{"b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
+        (r##"GET c[]=2&c[]=3"##, "GET", r##"/?c[]=2&c[]=3"##, &[], r##""##, r##"{"GET":{"c":{"0":"2","1":"3"}},"POST":{},"COOKIE":{},"REQUEST":{"c":{"0":"2","1":"3"}}}"##),
+        (r##"GET a[b][c][]=x"##, "GET", r##"/?a[b][c][]=x"##, &[], r##""##, r##"{"GET":{"a":{"b":{"c":{"0":"x"}}}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":{"c":{"0":"x"}}}}}"##),
+        (r##"GET a=1&a[b]=2"##, "GET", r##"/?a=1&a[b]=2"##, &[], r##""##, r##"{"GET":{"a":{"b":"2"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"2"}}}"##),
+        (r##"GET a[b]=2&a=1"##, "GET", r##"/?a[b]=2&a=1"##, &[], r##""##, r##"{"GET":{"a":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a":"1"}}"##),
+        (r##"GET a.b=1"##, "GET", r##"/?a.b=1"##, &[], r##""##, r##"{"GET":{"a_b":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a_b":"1"}}"##),
+        (r##"GET a%20b=1"##, "GET", r##"/?a%20b=1"##, &[], r##""##, r##"{"GET":{"a_b":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a_b":"1"}}"##),
+        (r##"GET a[=1"##, "GET", r##"/?a[=1"##, &[], r##""##, r##"{"GET":{"a_":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a_":"1"}}"##),
+        (r##"GET a]b=1"##, "GET", r##"/?a]b=1"##, &[], r##""##, r##"{"GET":{"a]b":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a]b":"1"}}"##),
+        (r##"GET [a]=1"##, "GET", r##"/?[a]=1"##, &[], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{},"REQUEST":{}}"##),
+        (r##"GET a[b=1"##, "GET", r##"/?a[b=1"##, &[], r##""##, r##"{"GET":{"a_b":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a_b":"1"}}"##),
+        (r##"GET %20%20lead=1"##, "GET", r##"/?%20%20lead=1"##, &[], r##""##, r##"{"GET":{"lead":"1"},"POST":{},"COOKIE":{},"REQUEST":{"lead":"1"}}"##),
+        (r##"GET =empty"##, "GET", r##"/?=empty"##, &[], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{},"REQUEST":{}}"##),
+        (r##"GET k="##, "GET", r##"/?k="##, &[], r##""##, r##"{"GET":{"k":""},"POST":{},"COOKIE":{},"REQUEST":{"k":""}}"##),
+        (r##"GET novalue"##, "GET", r##"/?novalue"##, &[], r##""##, r##"{"GET":{"novalue":""},"POST":{},"COOKIE":{},"REQUEST":{"novalue":""}}"##),
+        (r##"GET x=1&&y=2&"##, "GET", r##"/?x=1&&y=2&"##, &[], r##""##, r##"{"GET":{"x":"1","y":"2"},"POST":{},"COOKIE":{},"REQUEST":{"x":"1","y":"2"}}"##),
+        (r##"GET +a+=%41+b"##, "GET", r##"/?+a+=%41+b"##, &[], r##""##, r##"{"GET":{"a_":"A b"},"POST":{},"COOKIE":{},"REQUEST":{"a_":"A b"}}"##),
+        (r##"GET p%zz=%zz%4"##, "GET", r##"/?p%zz=%zz%4"##, &[], r##""##, r##"{"GET":{"p%zz":"%zz%4"},"POST":{},"COOKIE":{},"REQUEST":{"p%zz":"%zz%4"}}"##),
+        (r##"GET dup=1&dup=2"##, "GET", r##"/?dup=1&dup=2"##, &[], r##""##, r##"{"GET":{"dup":"2"},"POST":{},"COOKIE":{},"REQUEST":{"dup":"2"}}"##),
+        (r##"GET nul%00x=1"##, "GET", r##"/?nul%00x=1"##, &[], r##""##, r##"{"GET":{"nul":"1"},"POST":{},"COOKIE":{},"REQUEST":{"nul":"1"}}"##),
+        (r##"GET nul=a%00b"##, "GET", r##"/?nul=a%00b"##, &[], r##""##, r##"{"GET":{"nul":"a\u0000b"},"POST":{},"COOKIE":{},"REQUEST":{"nul":"a\u0000b"}}"##),
+        (r##"GET a[5]=x&a[]=y"##, "GET", r##"/?a[5]=x&a[]=y"##, &[], r##""##, r##"{"GET":{"a":{"5":"x","6":"y"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"5":"x","6":"y"}}}"##),
+        (r##"GET a[-5]=x&a[]=y"##, "GET", r##"/?a[-5]=x&a[]=y"##, &[], r##""##, r##"{"GET":{"a":{"-5":"x","-4":"y"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"-5":"x","-4":"y"}}}"##),
+        (r##"GET a[9223372036854775807]=x&a[]=y"##, "GET", r##"/?a[9223372036854775807]=x&a[]=y"##, &[], r##""##, r##"{"GET":{"a":{"9223372036854775807":"x"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"9223372036854775807":"x"}}}"##),
+        (r##"GET a=1;b=2"##, "GET", r##"/?a=1;b=2"##, &[], r##""##, r##"{"GET":{"a":"1;b=2"},"POST":{},"COOKIE":{},"REQUEST":{"a":"1;b=2"}}"##),
+        (r##"GET a[b]c=1"##, "GET", r##"/?a[b]c=1"##, &[], r##""##, r##"{"GET":{"a":{"b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
+        (r##"GET a[b][=1"##, "GET", r##"/?a[b][=1"##, &[], r##""##, r##"{"GET":{"a":{"b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
+        (r##"GET a[%20b]=1"##, "GET", r##"/?a[%20b]=1"##, &[], r##""##, r##"{"GET":{"a":{" b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{" b":"1"}}}"##),
+        (r##"GET a[b.c]=1"##, "GET", r##"/?a[b.c]=1"##, &[], r##""##, r##"{"GET":{"a":{"b.c":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b.c":"1"}}}"##),
+        (r##"GET a.b[c.d]=1"##, "GET", r##"/?a.b[c.d]=1"##, &[], r##""##, r##"{"GET":{"a_b":{"c.d":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a_b":{"c.d":"1"}}}"##),
+        (r##"GET a%20b[c%20d]=1"##, "GET", r##"/?a%20b[c%20d]=1"##, &[], r##""##, r##"{"GET":{"a_b":{"c d":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a_b":{"c d":"1"}}}"##),
+        (r##"GET a[][b]=1&a[][b]=2"##, "GET", r##"/?a[][b]=1&a[][b]=2"##, &[], r##""##, r##"{"GET":{"a":{"0":{"b":"1"},"1":{"b":"2"}}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"0":{"b":"1"},"1":{"b":"2"}}}}"##),
+        (r##"GET a[b]=1&a[b][c]=2"##, "GET", r##"/?a[b]=1&a[b][c]=2"##, &[], r##""##, r##"{"GET":{"a":{"b":{"c":"2"}}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":{"c":"2"}}}}"##),
+        (r##"GET a[b][c]=2&a[b]=1"##, "GET", r##"/?a[b][c]=2&a[b]=1"##, &[], r##""##, r##"{"GET":{"a":{"b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
+        (r##"GET a[]=1&a=2"##, "GET", r##"/?a[]=1&a=2"##, &[], r##""##, r##"{"GET":{"a":"2"},"POST":{},"COOKIE":{},"REQUEST":{"a":"2"}}"##),
+        (r##"GET 0=x&1=y"##, "GET", r##"/?0=x&1=y"##, &[], r##""##, r##"{"GET":{"0":"x","1":"y"},"POST":{},"COOKIE":{},"REQUEST":{"0":"x","1":"y"}}"##),
+        (r##"GET 01=x&-1=y&1.5=z"##, "GET", r##"/?01=x&-1=y&1.5=z"##, &[], r##""##, r##"{"GET":{"01":"x","-1":"y","1_5":"z"},"POST":{},"COOKIE":{},"REQUEST":{"01":"x","-1":"y","1_5":"z"}}"##),
+        (r##"GET a[__Host-y]=1"##, "GET", r##"/?a[__Host-y]=1"##, &[], r##""##, r##"{"GET":{"a":{}},"POST":{},"COOKIE":{},"REQUEST":{"a":{}}}"##),
+        (r##"GET a[b]]=1"##, "GET", r##"/?a[b]]=1"##, &[], r##""##, r##"{"GET":{"a":{"b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
+        (r##"GET a[[b]=1"##, "GET", r##"/?a[[b]=1"##, &[], r##""##, r##"{"GET":{"a":{"[b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"[b":"1"}}}"##),
+        (r##"GET []=1"##, "GET", r##"/?[]=1"##, &[], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{},"REQUEST":{}}"##),
+        (r##"GET a%5Bb%5D=1"##, "GET", r##"/?a%5Bb%5D=1"##, &[], r##""##, r##"{"GET":{"a":{"b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
+        (r##"GET a%00b[c]=1"##, "GET", r##"/?a%00b[c]=1"##, &[], r##""##, r##"{"GET":{"a":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a":"1"}}"##),
+        (r##"GET a[]=1&a[5]=2&a[]=3"##, "GET", r##"/?a[]=1&a[5]=2&a[]=3"##, &[], r##""##, r##"{"GET":{"a":{"0":"1","5":"2","6":"3"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"0":"1","5":"2","6":"3"}}}"##),
+        (r##"POST a[b]=1"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a[b]=1"##, r##"{"GET":{},"POST":{"a":{"b":"1"}},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
+        (r##"POST c[]=2&c[]=3"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"c[]=2&c[]=3"##, r##"{"GET":{},"POST":{"c":{"0":"2","1":"3"}},"COOKIE":{},"REQUEST":{"c":{"0":"2","1":"3"}}}"##),
+        (r##"POST a=1&a[b]=2"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a=1&a[b]=2"##, r##"{"GET":{},"POST":{"a":{"b":"2"}},"COOKIE":{},"REQUEST":{"a":{"b":"2"}}}"##),
+        (r##"POST a.b=1&a%20b=2"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a.b=1&a%20b=2"##, r##"{"GET":{},"POST":{"a_b":"2"},"COOKIE":{},"REQUEST":{"a_b":"2"}}"##),
+        (r##"POST x=1&&y=2&"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"x=1&&y=2&"##, r##"{"GET":{},"POST":{"x":"1","y":"2"},"COOKIE":{},"REQUEST":{"x":"1","y":"2"}}"##),
+        (r##"POST nul%00x=1&k=a%00b"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"nul%00x=1&k=a%00b"##, r##"{"GET":{},"POST":{"nul":"1","k":"a\u0000b"},"COOKIE":{},"REQUEST":{"nul":"1","k":"a\u0000b"}}"##),
+        (r##"POST a[b][c][]=x&a[b][c][]=y"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a[b][c][]=x&a[b][c][]=y"##, r##"{"GET":{},"POST":{"a":{"b":{"c":{"0":"x","1":"y"}}}},"COOKIE":{},"REQUEST":{"a":{"b":{"c":{"0":"x","1":"y"}}}}}"##),
+        (r##"POST k=%zz&j=%"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"k=%zz&j=%"##, r##"{"GET":{},"POST":{"k":"%zz","j":"%"},"COOKIE":{},"REQUEST":{"k":"%zz","j":"%"}}"##),
+        (r##"COOKIE a=1; b=2"##, "GET", r##"/"##, &[("Cookie", r##"a=1; b=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1","b":"2"},"REQUEST":{}}"##),
+        (r##"COOKIE a=1; a=2; a=3"##, "GET", r##"/"##, &[("Cookie", r##"a=1; a=2; a=3"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1"},"REQUEST":{}}"##),
+        (r##"COOKIE a[b]=1"##, "GET", r##"/"##, &[("Cookie", r##"a[b]=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"b":"1"}},"REQUEST":{}}"##),
+        (r##"COOKIE a[]=1; a[]=2"##, "GET", r##"/"##, &[("Cookie", r##"a[]=1; a[]=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"0":"1","1":"2"}},"REQUEST":{}}"##),
+        (r##"COOKIE a.b=1"##, "GET", r##"/"##, &[("Cookie", r##"a.b=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a_b":"1"},"REQUEST":{}}"##),
+        (r##"COOKIE a b=1"##, "GET", r##"/"##, &[("Cookie", r##"a b=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a_b":"1"},"REQUEST":{}}"##),
+        (r##"COOKIE  a=1"##, "GET", r##"/"##, &[("Cookie", r##" a=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1"},"REQUEST":{}}"##),
+        (r##"COOKIE a=%41+b"##, "GET", r##"/"##, &[("Cookie", r##"a=%41+b"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"A+b"},"REQUEST":{}}"##),
+        (r##"COOKIE a=1&b=2"##, "GET", r##"/"##, &[("Cookie", r##"a=1&b=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1&b=2"},"REQUEST":{}}"##),
+        (r##"COOKIE novalue"##, "GET", r##"/"##, &[("Cookie", r##"novalue"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"novalue":""},"REQUEST":{}}"##),
+        (r##"COOKIE =x"##, "GET", r##"/"##, &[("Cookie", r##"=x"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{},"REQUEST":{}}"##),
+        (r##"COOKIE a=; b=3"##, "GET", r##"/"##, &[("Cookie", r##"a=; b=3"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"","b":"3"},"REQUEST":{}}"##),
+        (r##"COOKIE a b=1; a_b=2"##, "GET", r##"/"##, &[("Cookie", r##"a b=1; a_b=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a_b":"1"},"REQUEST":{}}"##),
+        (r##"COOKIE a_b=2; a b=1"##, "GET", r##"/"##, &[("Cookie", r##"a_b=2; a b=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a_b":"2"},"REQUEST":{}}"##),
+        (r##"COOKIE a[b]=1; a[b]=2"##, "GET", r##"/"##, &[("Cookie", r##"a[b]=1; a[b]=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"b":"2"}},"REQUEST":{}}"##),
+        (r##"COOKIE a[b]=1; a[c]=2"##, "GET", r##"/"##, &[("Cookie", r##"a[b]=1; a[c]=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"b":"1","c":"2"}},"REQUEST":{}}"##),
+        (r##"COOKIE a=b=c"##, "GET", r##"/"##, &[("Cookie", r##"a=b=c"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"b=c"},"REQUEST":{}}"##),
+        (r##"COOKIE a%20b=1"##, "GET", r##"/"##, &[("Cookie", r##"a%20b=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a%20b":"1"},"REQUEST":{}}"##),
+        (r##"COOKIE a+b=1"##, "GET", r##"/"##, &[("Cookie", r##"a+b=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a+b":"1"},"REQUEST":{}}"##),
+        (r##"COOKIE a=%zz"##, "GET", r##"/"##, &[("Cookie", r##"a=%zz"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"%zz"},"REQUEST":{}}"##),
+        (r##"COOKIE a=1; a[b]=2"##, "GET", r##"/"##, &[("Cookie", r##"a=1; a[b]=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"b":"2"}},"REQUEST":{}}"##),
+        (r##"COOKIE a[b]=2; a=1"##, "GET", r##"/"##, &[("Cookie", r##"a[b]=2; a=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"b":"2"}},"REQUEST":{}}"##),
+        (r##"COOKIE a=1; a[]=2; a[]=3"##, "GET", r##"/"##, &[("Cookie", r##"a=1; a[]=2; a[]=3"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"0":"2","1":"3"}},"REQUEST":{}}"##),
+        (r##"COOKIE a[]=1; a=2; a[]=3"##, "GET", r##"/"##, &[("Cookie", r##"a[]=1; a=2; a[]=3"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"0":"1","1":"3"}},"REQUEST":{}}"##),
+        (r##"COOKIE a[=1; a[=2"##, "GET", r##"/"##, &[("Cookie", r##"a[=1; a[=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a_":"1"},"REQUEST":{}}"##),
+        (r##"COOKIE a = 1; b =2"##, "GET", r##"/"##, &[("Cookie", r##"a = 1; b =2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a_":" 1","b_":"2"},"REQUEST":{}}"##),
+        (r##"COOKIE a=%00b"##, "GET", r##"/"##, &[("Cookie", r##"a=%00b"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"\u0000b"},"REQUEST":{}}"##),
+        (r##"COOKIE %00a=1"##, "GET", r##"/"##, &[("Cookie", r##"%00a=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"%00a":"1"},"REQUEST":{}}"##),
+        (r##"COOKIE a=1; a.b=2; a_b=3"##, "GET", r##"/"##, &[("Cookie", r##"a=1; a.b=2; a_b=3"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1","a_b":"2"},"REQUEST":{}}"##),
+        (r##"COOKIE a; a=2"##, "GET", r##"/"##, &[("Cookie", r##"a; a=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":""},"REQUEST":{}}"##),
+        (r##"COOKIE a=1,b=2"##, "GET", r##"/"##, &[("Cookie", r##"a=1,b=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1,b=2"},"REQUEST":{}}"##),
+        (r##"COOKIE  a=1;  b=2 ;c=3"##, "GET", r##"/"##, &[("Cookie", r##" a=1;  b=2 ;c=3"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1","b":"2 ","c":"3"},"REQUEST":{}}"##),
+        (r##"COOKIE __Host-a=1; __Secure-x=2"##, "GET", r##"/"##, &[("Cookie", r##"__Host-a=1; __Secure-x=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"__Host-a":"1","__Secure-x":"2"},"REQUEST":{}}"##),
+        (r##"COOKIE a=1;;b=2;"##, "GET", r##"/"##, &[("Cookie", r##"a=1;;b=2;"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1","b":"2"},"REQUEST":{}}"##),
+        (r##"merge nested"##, "POST", r##"/?a[b]=1&a[c]=2&s=x"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a[b]=3&a[d]=4&s[y]=1"##, r##"{"GET":{"a":{"b":"1","c":"2"},"s":"x"},"POST":{"a":{"b":"3","d":"4"},"s":{"y":"1"}},"COOKIE":{},"REQUEST":{"a":{"b":"3","c":"2","d":"4"},"s":{"y":"1"}}}"##),
+        (r##"merge scalar then array"##, "POST", r##"/?a=1"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a[b]=2"##, r##"{"GET":{"a":"1"},"POST":{"a":{"b":"2"}},"COOKIE":{},"REQUEST":{"a":{"b":"2"}}}"##),
+        (r##"merge array then scalar"##, "POST", r##"/?a[b]=1"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a=2"##, r##"{"GET":{"a":{"b":"1"}},"POST":{"a":"2"},"COOKIE":{},"REQUEST":{"a":"2"}}"##),
+        (r##"merge lists"##, "POST", r##"/?a[]=1&a[]=2"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a[]=3"##, r##"{"GET":{"a":{"0":"1","1":"2"}},"POST":{"a":{"0":"3"}},"COOKIE":{},"REQUEST":{"a":{"0":"3","1":"2"}}}"##),
+        (r##"merge deep"##, "POST", r##"/?a[x][y]=1&a[x][z]=2"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a[x][y]=9&a[w]=8"##, r##"{"GET":{"a":{"x":{"y":"1","z":"2"}}},"POST":{"a":{"x":{"y":"9"},"w":"8"}},"COOKIE":{},"REQUEST":{"a":{"x":{"y":"9","z":"2"},"w":"8"}}}"##),
+        (r##"merge ints"##, "POST", r##"/?3=a&b=1"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"3=b&4=c"##, r##"{"GET":{"3":"a","b":"1"},"POST":{"3":"b","4":"c"},"COOKIE":{},"REQUEST":{"3":"b","b":"1","4":"c"}}"##),
+        (r##"request ignores cookies"##, "POST", r##"/?a=g&b=g&c[x]=g"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##), ("Cookie", r##"a=c; d=c; c[y]=c"##)], r##"a=p&e=p&c[z]=p"##, r##"{"GET":{"a":"g","b":"g","c":{"x":"g"}},"POST":{"a":"p","e":"p","c":{"z":"p"}},"COOKIE":{"a":"c","d":"c","c":{"y":"c"}},"REQUEST":{"a":"p","b":"g","c":{"x":"g","z":"p"},"e":"p"}}"##),
+    ];
+    let mut failures = Vec::new();
+    for (label, method, path, headers, body, expected) in cases {
+        let got = body_of(&addr, method, path, headers, body);
+        if got != *expected {
+            failures.push(format!("{label}\n  php:    {expected}\n  elephc: {got}"));
+        }
+    }
+    for (label, fields, expected) in multipart {
+        let parts: Vec<String> = fields.iter().map(|(n, v)| upload_part(n, None, None, v)).collect();
+        let got = post_multipart(&addr, "/", &parts);
+        if got != *expected {
+            failures.push(format!("{label}\n  php:    {expected}\n  elephc: {got}"));
+        }
+    }
+    assert!(failures.is_empty(), "{} case(s) differ from php:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Compiles a dump app that prints how many variables each superglobal kept, plus its pid.
+fn input_count_app(dir: &Path, flags: &[&str]) -> PathBuf {
+    let src = "<?php echo count($_GET), ',', count($_POST), ',', count($_COOKIE), ',', count($_REQUEST), ',', getmypid(), ',', json_encode(array_key_last($_GET)), ',', json_encode(array_key_last($_POST)), ',', json_encode(array_key_last($_COOKIE));";
+    compile_web_with_flags(dir, src, "app", flags)
+}
+
+/// Builds `n` fields `k0=0&k1=1…` with an optional name wrapper (`a[k%]`).
+fn numbered_fields(n: usize, name: &str) -> String {
+    (0..n)
+        .map(|i| format!("{}=1", name.replace('%', &i.to_string())))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// Splits the count app's answer into (get, post, cookie, request, pid, last get, last post, last cookie).
+fn counts(body: &str) -> Vec<String> {
+    body.split(',').map(str::to_string).collect()
+}
+
+/// `max_input_vars` bounds each superglobal separately, the way `php -S` 8.5.10 does: 1000
+/// fields are read, the 1001st ends the scan, repeated and empty names count, and a request
+/// over the limit is still answered by the same worker.
+#[test]
+fn web_max_input_vars_bounds_every_superglobal_like_php() {
+    let dir = make_test_dir("web_input_limit");
+    let bin = input_count_app(&dir, &[]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let urlenc = [("Content-Type", "application/x-www-form-urlencoded")];
+    let first_pid = counts(&body_of(&addr, "GET", "/", &[], ""))[4].clone();
+    let get = |q: &str| counts(&body_of(&addr, "GET", &format!("/?{q}"), &[], ""));
+    // php: 1000 kept, last k999, for 1000, 1001 and 1005 fields alike.
+    assert_eq!(get(&numbered_fields(1000, "k%"))[0], "1000");
+    let over = get(&numbered_fields(1005, "k%"));
+    assert_eq!((over[0].as_str(), over[5].as_str()), ("1000", "\"k999\""));
+    // php: 2000 copies of one name read 1000 fields and keep one variable.
+    assert_eq!(get(&vec!["a=1"; 2000].join("&"))[0], "1");
+    // php: empty names count; 999 of them leave room for z, 1000 do not.
+    assert_eq!(get(&format!("{}&z=1", vec!["=x"; 999].join("&")))[0], "1");
+    assert_eq!(get(&format!("{}&z=1", vec!["=x"; 1000].join("&")))[0], "0");
+    // php: nested names count one field each, and all their leaves land in one array.
+    let nested = get(&numbered_fields(1001, "a[k%]"));
+    assert_eq!((nested[0].as_str(), nested[3].as_str()), ("1", "1"));
+    // Cookies: 1000 kept for 1000, 1001 and 1002 cookies.
+    let cookie = |n: usize| {
+        let header = (0..n).map(|i| format!("c{i}=1")).collect::<Vec<_>>().join("; ");
+        counts(&body_of(&addr, "GET", "/", &[("Cookie", &header)], ""))
+    };
+    assert_eq!(cookie(1000)[2], "1000");
+    assert_eq!(cookie(1002)[2], "1000");
+    assert_eq!(cookie(1002)[7], "\"c999\"");
+    // Multipart text fields: 1000 kept for 1001 and 1020 fields.
+    let multipart = |n: usize| {
+        let parts: Vec<String> = (0..n).map(|i| upload_part(&format!("f{i}"), None, None, "v")).collect();
+        counts(&post_multipart(&addr, "/", &parts))
+    };
+    assert_eq!(multipart(1000)[1], "1000");
+    assert_eq!(multipart(1001)[1], "1000");
+    assert_eq!(multipart(1100)[1], "1000");
+    // A urlencoded body keeps at least the first 1000 (php keeps 1001, one more: documented).
+    let post = counts(&body_of(&addr, "POST", "/", &urlenc, &numbered_fields(5000, "k%")));
+    assert!(post[1] == "1000" || post[1] == "1001", "post kept {}", post[1]);
+    assert_eq!(post[4], first_pid, "the worker must survive an oversized request");
+}
+
+/// `max_input_nesting_level` is 64 bracket pairs: 64 are kept, 65 drop the variable (and an
+/// earlier value of the same name from the same source) in `$_GET`, `$_POST`, `$_COOKIE` and
+/// multipart fields, like `php -S` 8.5.10.
+#[test]
+fn web_max_input_nesting_level_drops_deep_names_like_php() {
+    let dir = make_test_dir("web_input_nesting");
+    let src = "<?php function depth($v) { return is_array($v) ? 1 + depth(reset($v)) : 0; } foreach (['GET' => $_GET, 'POST' => $_POST, 'COOKIE' => $_COOKIE] as $k => $a) { echo $k, ':', json_encode(array_keys($a)), ':', isset($a['a']) ? depth($a['a']) : '-', ' '; }";
+    let bin = compile_web(&dir, src, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let urlenc = [("Content-Type", "application/x-www-form-urlencoded")];
+    let name = |pairs: usize| format!("a{}", "[x]".repeat(pairs));
+    let get = |q: String| body_of(&addr, "GET", &format!("/?{q}"), &[], "");
+    // 64 pairs: kept, 65 levels deep in all (the root array plus 64).
+    assert_eq!(get(format!("{}=1", name(64))), "GET:[\"a\"]:64 POST:[]:- COOKIE:[]:- ");
+    assert_eq!(get(format!("{}=1", name(65))), "GET:[]:- POST:[]:- COOKIE:[]:- ");
+    // 65 pairs also removes the value the same source stored under that root before.
+    assert_eq!(get(format!("a=0&b=2&{}=1", name(65))), "GET:[\"b\"]:- POST:[]:- COOKIE:[]:- ");
+    assert_eq!(get(format!("a{}=1", "[]".repeat(65))), "GET:[]:- POST:[]:- COOKIE:[]:- ");
+    assert_eq!(get(format!("a{}=1", "[]".repeat(64))), "GET:[\"a\"]:64 POST:[]:- COOKIE:[]:- ");
+    let post = |n: usize| body_of(&addr, "POST", "/", &urlenc, &format!("{}=1", name(n)));
+    assert_eq!(post(64), "GET:[]:- POST:[\"a\"]:64 COOKIE:[]:- ");
+    assert_eq!(post(65), "GET:[]:- POST:[]:- COOKIE:[]:- ");
+    let cookie = |n: usize| body_of(&addr, "GET", "/", &[("Cookie", &format!("{}=1", name(n)))], "");
+    assert_eq!(cookie(64), "GET:[]:- POST:[]:- COOKIE:[\"a\"]:64 ");
+    assert_eq!(cookie(65), "GET:[]:- POST:[]:- COOKIE:[]:- ");
+    let multipart = |n: usize| post_multipart(&addr, "/", &[upload_part(&name(n), None, None, "1")]);
+    assert_eq!(multipart(64), "GET:[]:- POST:[\"a\"]:64 COOKIE:[]:- ");
+    assert_eq!(multipart(65), "GET:[]:- POST:[]:- COOKIE:[]:- ");
+}
+
+/// The parsing cost is linear and the answers stay right on the shapes that make a naive
+/// parser quadratic: 1000 keys nested 64 deep, 1000 keys collapsing into one array, one 8 MiB
+/// value, and a 700,000-key body that used to exhaust the heap and kill the worker. The same
+/// worker (same pid) answers every request.
+#[test]
+fn web_hostile_input_shapes_are_cheap_and_leave_the_worker_alive() {
+    let dir = make_test_dir("web_input_hostile");
+    let src = "<?php function leaves($v) { $n = 0; foreach ($v as $x) { $n += is_array($x) ? leaves($x) : 1; } return $n; } echo count($_POST), ',', leaves($_POST), ',', getmypid(), ',', isset($_POST['v']) ? strlen($_POST['v']) : 0;";
+    let bin = compile_web(&dir, src, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let urlenc = [("Content-Type", "application/x-www-form-urlencoded")];
+    let post = |body: &str| counts(&body_of(&addr, "POST", "/", &urlenc, body));
+    let deep: String = (0..1000).map(|i| format!("k{i}{}={i}", "[x]".repeat(64))).collect::<Vec<_>>().join("&");
+    let deep = post(&deep);
+    assert_eq!((deep[0].as_str(), deep[1].as_str()), ("1000", "1000"));
+    let pid = deep[2].clone();
+    let collide = post(&numbered_fields(1000, "a[k%]"));
+    assert_eq!((collide[0].as_str(), collide[1].as_str(), collide[2].as_str()), ("1", "1000", pid.as_str()));
+    let append = post(&vec!["a[]=1"; 1000].join("&"));
+    assert_eq!((append[0].as_str(), append[1].as_str()), ("1", "1000"));
+    let big = post(&format!("v={}", "a".repeat(8 * 1024 * 1024 - 64)));
+    assert_eq!((big[0].as_str(), big[3].as_str()), ("1", "8388544"));
+    let huge = post(&numbered_fields(700_000, "k%"));
+    assert_eq!((huge[0].as_str(), huge[1].as_str(), huge[2].as_str()), ("1000", "1000", pid.as_str()));
+}
+
+/// Nothing a request put in `$_GET`, `$_POST`, `$_COOKIE` or `$_REQUEST` is visible to the
+/// next request served by the same worker, nested arrays and list counters included.
+#[test]
+fn web_request_input_does_not_leak_into_the_next_request() {
+    let dir = make_test_dir("web_input_isolation");
+    let bin = compile_web(&dir, INPUT_DUMP_SRC, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let urlenc = [("Content-Type", "application/x-www-form-urlencoded"), ("Cookie", "k[n]=c; plain=1")];
+    let first = body_of(&addr, "POST", "/?g[a][b]=1&l[]=1&l[]=2", &urlenc, "p[x][y]=2&l[]=3");
+    assert!(first.contains(r#""g":{"a":{"b":"1"}}"#) && first.contains(r#""k":{"n":"c"}"#), "{first}");
+    let empty = r#"{"GET":{},"POST":{},"COOKIE":{},"REQUEST":{}}"#;
+    assert_eq!(body_of(&addr, "GET", "/", &[], ""), empty);
+    // A list counter does not continue from the earlier request, and a name seen before is new.
+    let second = body_of(&addr, "GET", "/?l[]=9&g[c]=2", &[], "");
+    assert_eq!(
+        second,
+        r#"{"GET":{"l":{"0":"9"},"g":{"c":"2"}},"POST":{},"COOKIE":{},"REQUEST":{"l":{"0":"9"},"g":{"c":"2"}}}"#
+    );
+    assert_eq!(body_of(&addr, "POST", "/", &urlenc[..1], ""), empty);
+}
+
+/// The limits follow the build's ini: `--ini max_input_vars=5` bounds every source at 5 and
+/// logs php's startup warning once per source, `--ini max_input_nesting_level=2` keeps two
+/// bracket pairs, and `5K`-style quantities read like php.
+#[test]
+fn web_input_limits_follow_the_build_ini() {
+    let dir = make_test_dir("web_input_ini");
+    let bin = input_count_app(&dir, &["--ini", "max_input_vars=5", "--ini", "max_input_nesting_level=2"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let stderr_path = dir.join("server.stderr");
+    let stderr = fs::File::create(&stderr_path).expect("create stderr capture");
+    let mut server = Command::new(&bin)
+        .args(["--listen", &addr, "--workers", "1"])
+        .stderr(Stdio::from(stderr))
+        .spawn_group()
+        .expect("spawn server");
+    wait_until_ready(&addr);
+    let urlenc = [("Content-Type", "application/x-www-form-urlencoded"), ("Cookie", "c0=1; c1=1; c2=1; c3=1; c4=1; c5=1; c6=1")];
+    let answer = counts(&body_of(&addr, "POST", "/?k0=1&k1=1&k2=1&k3=1&k4=1&k5=1&k6=1", &urlenc, "p0=1&p1=1&p2=1&p3=1&p4=1&p5=1&p6=1"));
+    assert_eq!(&answer[..3], ["5", "5", "5"], "{answer:?}");
+    let nested = body_of(&addr, "GET", "/?a[x][y]=1&b[x][y][z]=1", &[], "");
+    assert_eq!(counts(&nested)[0], "1", "the 3-deep name is dropped, the 2-deep one kept");
+    let pid = server.id();
+    let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+    let _ = server.wait();
+    let log = fs::read_to_string(&stderr_path).expect("read stderr");
+    let warning = "PHP Warning:  PHP Request Startup: Input variables exceeded 5. To increase the limit change max_input_vars in php.ini. in Unknown on line 0";
+    assert_eq!(log.matches(warning).count(), 3, "one warning per source: {log:?}");
+}

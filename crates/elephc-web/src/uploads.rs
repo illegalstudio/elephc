@@ -39,8 +39,6 @@ use crate::multipart;
 
 /// php's default `max_file_uploads`.
 pub(crate) const DEFAULT_MAX_FILE_UPLOADS: usize = 20;
-/// php's default `max_input_vars`, the part of `max_multipart_body_parts` that bounds fields.
-pub(crate) const MAX_INPUT_VARS: usize = 1000;
 
 /// `UPLOAD_ERR_OK`.
 const UPLOAD_ERR_OK: u8 = 0;
@@ -68,24 +66,21 @@ pub(crate) fn max_file_uploads() -> usize {
 }
 
 /// Returns php's `max_multipart_body_parts` for a given upload limit: every part, empty
-/// file inputs included, counts against it.
+/// file inputs included, counts against it. Its default is the request's `max_input_vars`
+/// (the ini value, 1000 unless `--ini` changed it) plus the upload limit.
 pub(crate) fn max_body_parts(max_file_uploads: usize) -> usize {
-    MAX_INPUT_VARS.saturating_add(max_file_uploads)
-}
-
-/// One non-file form field, in body order.
-pub(crate) struct Field {
-    /// The field name, without interior NUL bytes.
-    pub name: CString,
-    /// The raw field value (binary-safe).
-    pub value: Vec<u8>,
+    crate::input::max_input_vars().saturating_add(max_file_uploads)
 }
 
 /// Everything the prelude needs to populate `$_POST` and `$_FILES` for one request.
 #[derive(Default)]
 pub(crate) struct Processed {
-    /// The non-file fields, for `$_POST`.
-    pub fields: Vec<Field>,
+    /// The non-file fields, in body order, as one url-encoded query (every byte but ASCII
+    /// letters and digits is escaped, so the `parse_str` engine reads each name and value back
+    /// byte for byte). Parsing it yields `$_POST` with php's array and limit rules.
+    pub field_query: CString,
+    /// How many non-file fields `field_query` holds.
+    pub field_count: usize,
     /// The url-encoded `$_FILES` registration queries, one per base variable name in order
     /// of first appearance. Each is parsed on its own, so the `parse_str` engine's
     /// `max_input_vars` bound applies per base name, not to the whole request.
@@ -108,6 +103,7 @@ pub(crate) fn process(
     let scan = multipart::parse(body, content_type, max_parts);
     let mut out = Processed::default();
     let mut groups = FileGroups::default();
+    let mut field_query: Vec<u8> = Vec::new();
     let mut remaining = max_uploads;
     let mut max_file_size: i64 = 0;
     let mut limit_warned = false;
@@ -116,10 +112,13 @@ pub(crate) fn process(
             if part.name.eq_ignore_ascii_case("MAX_FILE_SIZE") {
                 max_file_size = parse_long(&part.content);
             }
-            out.fields.push(Field {
-                name: cstring_lossy(&part.name),
-                value: part.content.to_vec(),
-            });
+            out.field_count += 1;
+            // A NUL in a field name ends it, as in every php C string.
+            crate::input::push_field(
+                &mut field_query,
+                cut_at_nul(&part.name).as_bytes(),
+                part.content,
+            );
             continue;
         };
         if !is_registrable_file_name(&part.name) {
@@ -175,6 +174,7 @@ pub(crate) fn process(
             "PHP Request Startup: Multipart body parts limit exceeded {max_parts}. To increase the limit change max_multipart_body_parts in php.ini."
         ));
     }
+    out.field_query = CString::new(field_query).unwrap_or_default();
     out.file_groups = groups
         .queries
         .into_iter()
@@ -311,10 +311,6 @@ fn percent_encode_into(out: &mut String, bytes: &[u8]) {
     }
 }
 
-/// Builds a `CString`, dropping interior NUL bytes instead of failing.
-fn cstring_lossy(text: &str) -> CString {
-    CString::new(text.replace('\0', "")).unwrap_or_default()
-}
 
 /// Writes `content` to a fresh `0600` file in the system temporary directory and returns
 /// its path, or the `UPLOAD_ERR_*` code for the failure.
@@ -481,7 +477,7 @@ mod tests {
         assert_eq!(processed.spooled.len(), 20);
         assert_eq!(processed.warnings.len(), 1, "one warning per request");
         assert!(processed.warnings[0].contains("Maximum number of allowable file uploads"));
-        assert_eq!(processed.fields.len(), 1);
+        assert_eq!(processed.field_count, 1);
         let query = joined(&processed);
         assert!(!query.contains("f20"), "{query}");
         assert!(!query.contains("lateempty"), "{query}");
