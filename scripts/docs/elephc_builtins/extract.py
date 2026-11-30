@@ -575,6 +575,16 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "web",
         "crates/elephc-builtin-contract/src/catalog_data.rs",
     ),
+    "pgsql": (
+        (
+            "pgsql_prelude/advanced_async.php", "pgsql_prelude/advanced_copy.php",
+            "pgsql_prelude/advanced_lob.php", "pgsql_prelude/fetch_object.php",
+            "pgsql_prelude/build.rs", "pgsql_prelude/relational.rs",
+            "pgsql_prelude/relational_dml.rs", "pgsql_prelude/metadata.rs",
+        ),
+        "pgsql",
+        "crates/elephc-builtin-contract/src/catalog_pgsql.rs",
+    ),
     "mysqli": (
         ("mysqli_prelude/build/procedural.rs", "mysqli_prelude/build/exception.rs"),
         "mysqli",
@@ -712,6 +722,26 @@ def find_prelude_declaration(source: str, canonical: str):
     return re.search(rf"^function\s+{re.escape(canonical)}\s*\(", source, re.MULTILINE)
 
 
+def find_pgsql_builder(source: str, candidate: str, name: str):
+    """Find the row that generates a wrapper shared by a family of PostgreSQL operations."""
+    # build.rs and the relational builders pass full PHP names to constructors
+    # or store them in tuples. metadata.rs also expands bare libpq operations.
+    names = [name]
+    if candidate.endswith("/metadata.rs"):
+        names.append(name.removeprefix("pg_"))
+    for spelling in map(re.escape, names):
+        match = re.search(
+            rf'^\s*(?:\(?|(?:query|fetch|dml|escape_wrapper)\()"{spelling}"(?:[,)]|$)',
+            source, re.MULTILINE,
+        )
+        if match is not None:
+            return match
+    if candidate.endswith("/metadata.rs"):
+        operation = re.escape(name.removeprefix("pg_"))
+        return re.search(rf'for (?:op|\(op, [^)]*\)) in \[[^]]*?"{operation}"', source)
+    return None
+
+
 def resolve_non_registry_lowering(
     repo: Path,
     read,
@@ -721,6 +751,7 @@ def resolve_non_registry_lowering(
     aot_support: dict,
     area: str,
     module: str | None = None,
+    deprecated: str | None = None,
 ) -> LoweringInfo:
     """Describe a compiler route that intentionally has no ``builtin!`` home."""
     contract_file = "crates/elephc-builtin-contract/src/catalog_surfaces.rs"
@@ -756,11 +787,21 @@ def resolve_non_registry_lowering(
         lowering.sig_file = sig_file
         sources = (source,) if isinstance(source, str) else source
         prelude, match = None, None
+        codegen_function = canonical
         for candidate in sources:
             prelude = repo / "src" / candidate
             match = find_prelude_declaration(read(prelude), canonical)
+            if match is None and module == "pgsql" and candidate.endswith(".rs"):
+                match = find_pgsql_builder(read(prelude), candidate, canonical)
             if match is not None:
                 break
+        if match is None and module == "pgsql" and deprecated:
+            # Legacy spellings clone the canonical declaration. The same contract
+            # deprecation message selects the target in add_aliases().
+            if re.fullmatch(r"use pg_\w+\(\) instead", deprecated):
+                prelude = repo / "src/pgsql_prelude/build.rs"
+                codegen_function = "add_aliases"
+                match = re.search(r"^fn add_aliases\(", read(prelude), re.MULTILINE)
         source = "/".join(sources) if match is None else str(prelude.relative_to(repo / "src"))
         if match is None:
             raise ValueError(
@@ -770,7 +811,7 @@ def resolve_non_registry_lowering(
                 f"a prelude that does not implement it."
             )
         lowering.codegen_file = str(prelude.relative_to(repo))
-        lowering.codegen_function = canonical
+        lowering.codegen_function = codegen_function
         lowering.notes.append(f"Implemented by the compiler-injected {label} prelude.")
     elif kind == "name-resolver-rewrite":
         rewriter = repo / "src" / "name_resolver" / "expressions.rs"
@@ -833,7 +874,7 @@ def build_registry(repo: Path) -> list[Builtin]:
         # compiled surface and keep using the AOT profile.
         documented_signature = (
             entry
-            if aot_support.get("signature_override_reason") == "runtime-arity-validation"
+            if aot_support.get("signature_override_reason") in ("runtime-arity-validation", "internal-overload")
             else aot_support
         )
         signature = documented_signature if aot_support.get("supported") else entry
@@ -871,7 +912,7 @@ def build_registry(repo: Path) -> list[Builtin]:
             lowering = resolve_registry_lowering(repo, read, entry, home_rel)
         else:
             lowering = resolve_non_registry_lowering(
-                repo, read, dispatch, lowering_dir, canonical, aot_support, entry["area"], entry.get("module")
+                repo, read, dispatch, lowering_dir, canonical, aot_support, entry["area"], entry.get("module"), entry.get("deprecated")
             )
         if canonical in RUNTIME_HELPER_OVERRIDES:
             lowering.runtime_helpers = RUNTIME_HELPER_OVERRIDES[canonical]
@@ -885,7 +926,10 @@ def build_registry(repo: Path) -> list[Builtin]:
         if is_internal and canonical in INTERNAL_NOTES:
             lowering.notes = INTERNAL_NOTES[canonical] + lowering.notes
 
-        area = resolve_registry_area(canonical, entry["area"])
+        # PostgreSQL lives in the compiler's general I/O area and has a separate
+        # database reference section, like mysqli and PDO.
+        routing_area = "pgsql" if entry["module"] == "pgsql" else entry["area"]
+        area = resolve_registry_area(canonical, routing_area)
 
         builtins.append(
             Builtin(

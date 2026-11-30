@@ -829,6 +829,12 @@ impl ClassInfo {
             && !self.allow_dynamic_properties
     }
 
+    /// Only host row hydration reserves addressable hash storage on readonly classes.
+    /// Existing keys are writable, while ordinary PHP code cannot create new keys.
+    pub fn readonly_hydration_storage(&self) -> bool {
+        self.is_readonly_class && self.scope_dynamic_property_storage
+    }
+
     /// Returns whether an UNDECLARED property name addresses this class's hash directly.
     ///
     /// Eval's reserved storage is deliberately excluded: it is reached only through

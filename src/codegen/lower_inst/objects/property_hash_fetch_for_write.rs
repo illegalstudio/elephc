@@ -29,7 +29,7 @@ pub(in crate::codegen::lower_inst) fn lower_property_hash_fetch_for_write(
     abi::emit_store_to_sp(ctx.emitter, ptr, 32);
     abi::emit_store_to_sp(ctx.emitter, len, 40);
     emit_dynamic_property_creation_deprecation(
-        ctx, &class, offset, 24, 32, inst.span.map_or(0, |span| span.line),
+        ctx, None, &class, offset, 24, 32, inst.span.map_or(0, |span| span.line),
     )?;
     // The warning handler may replace the hash, so select it only after the diagnostic.
     abi::emit_load_temporary_stack_slot(ctx.emitter, scratch, 24);

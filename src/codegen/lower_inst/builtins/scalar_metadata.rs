@@ -175,7 +175,18 @@ pub(in crate::codegen::lower_inst) fn emit_mixed_gettype(ctx: &mut FunctionConte
     emit_mixed_gettype_case(ctx, &null_case, b"NULL", &done);
     emit_mixed_gettype_case(ctx, &array_case, b"array", &done);
     emit_mixed_gettype_case(ctx, &object_case, b"object", &done);
-    emit_mixed_gettype_case(ctx, &resource_case, b"resource", &done);
+    let closed_resource = ctx.next_label("gettype_mixed_closed_resource");
+    ctx.emitter.label(&resource_case);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => ctx.emitter.instruction(&format!("tbnz x1, #63, {closed_resource}")), // a negative payload preserves the id of a closed resource
+        Arch::X86_64 => {
+            ctx.emitter.instruction("test rdi, rdi");                           // inspect the signed native resource payload
+            ctx.emitter.instruction(&format!("js {closed_resource}"));          // a negative payload belongs to a closed resource
+        }
+    }
+    emit_type_name_result(ctx, b"resource");
+    abi::emit_jump(ctx.emitter, &done);
+    emit_mixed_gettype_case(ctx, &closed_resource, b"resource (closed)", &done);
     // -- a callable descriptor: an implicit callable is the string or array it came from --
     ctx.emitter.label(&callable_case);
     let payload = match ctx.emitter.target.arch {

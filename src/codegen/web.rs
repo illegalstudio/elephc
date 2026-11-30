@@ -386,6 +386,8 @@ fn emit_core_handler_reset(emitter: &mut Emitter) {
         crate::codegen::compile_php_version().error_reporting_mask(),
     );
     abi::emit_store_reg_to_symbol(emitter, abi::int_result_reg(emitter), "_php_error_reporting", 0);
+    let reporting_change = emitter.target.extern_symbol(crate::codegen_support::runtime::REPORTING_TEXT_INVALIDATED);
+    abi::emit_store_zero_to_symbol(emitter, &reporting_change, 0);
 }
 
 /// Restores request-local cycle-collector controls and counters to process-start defaults.

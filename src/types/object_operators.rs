@@ -277,6 +277,8 @@ mod tests {
         php_manual: None,
         operators: Some(&OPERATORS),
         dynamic_properties_deprecated: false,
+        no_dynamic_properties: false,
+        not_serializable: false,
         dump_dynamic_properties_first: false,
     };
 

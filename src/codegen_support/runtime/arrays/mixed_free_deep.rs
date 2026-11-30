@@ -113,6 +113,13 @@ pub fn emit_mixed_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
 
     emitter.instruction("ldr x9, [x0, #16]");                                   // load the resource kind from the high payload word
 
+    emitter.instruction("sub x10, x9, #11");                                    // identify the four object-backed PostgreSQL resource subtypes
+    emitter.instruction("cmp x10, #3");                                         // unsigned range check rejects earlier native subtypes
+    emitter.instruction("b.hi __rt_mixed_free_deep_resource_native");           // continue with stream, hash and curl cleanup
+    emitter.instruction("ldr x10, [x0, #8]");                                   // closed cells already released the object reference
+    emitter.instruction("tbnz x10, #63, __rt_mixed_free_deep_box");             // preserve the retired resource id without a second release
+    emitter.instruction("b __rt_mixed_free_deep_value_any");                    // release the live backing object exactly once
+    emitter.label("__rt_mixed_free_deep_resource_native");
     emitter.instruction("cbz x9, __rt_mixed_free_deep_box");                    // kind 0 = generic/unknown resource, no destructor
 
     emitter.instruction("cmp x9, #1");                                          // is the resource a native stream fd?
@@ -322,6 +329,13 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFea
 
     emitter.instruction("mov r9, QWORD PTR [rax + 16]");                        // load the resource kind from the high payload word
 
+    emitter.instruction("lea r10, [r9 - 11]");                                  // translate the four PostgreSQL resource subtypes
+    emitter.instruction("cmp r10, 3");                                          // unsigned range check rejects earlier native subtypes
+    emitter.instruction("ja __rt_mixed_free_deep_resource_native");             // continue with ordinary native handles
+    emitter.instruction("cmp QWORD PTR [rax + 8], 0");                          // explicit release stores a negative resource id
+    emitter.instruction("jl __rt_mixed_free_deep_box");                         // skip an already-released backing object
+    emitter.instruction("jmp __rt_mixed_free_deep_value_any");                  // release the live object reference
+    emitter.label("__rt_mixed_free_deep_resource_native");
     emitter.instruction("test r9, r9");                                         // kind 0 = generic/unknown resource?
 
     emitter.instruction("jz __rt_mixed_free_deep_box");                         // no destructor for generic resources

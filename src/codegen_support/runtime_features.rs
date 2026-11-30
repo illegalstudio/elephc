@@ -97,6 +97,8 @@ pub struct RuntimeFeatures {
     /// Scope cleanup reaps such a pipe through `__rt_pclose`, and that reference was the only
     /// thing keeping `__rt_pclose` alive in every binary, which imported `pclose`.
     pub popen_resource: bool,
+    /// PHP 8.0 registers the four PostgreSQL resource type names.
+    pub pgsql_legacy_resources: bool,
     /// True when the program can hold an `opendir()` directory resource, i.e. when its EIR calls
     /// `RuntimeFnId::Opendir` — the only producer of resource kind 4.
     ///
@@ -166,6 +168,7 @@ impl RuntimeFeatures {
             | ((self.addcslashes as u64) << 18)
             | ((self.user_stream_wrapper as u64) << 19)
             | ((self.sodium as u64) << 20)
+            | ((self.pgsql_legacy_resources as u64) << 21)
     }
 
     /// Returns an empty feature set for programs that need only the base runtime.
@@ -185,6 +188,7 @@ impl RuntimeFeatures {
             fiber: false,
             generator: false,
             popen_resource: false,
+            pgsql_legacy_resources: false,
             directory_resource: false,
             handler_state: false,
             object_clone: false,
@@ -213,6 +217,7 @@ impl RuntimeFeatures {
             fiber: true,
             generator: true,
             popen_resource: true,
+            pgsql_legacy_resources: true,
             directory_resource: true,
             handler_state: true,
             object_clone: true,

@@ -202,6 +202,25 @@ fn test_core_debug_backtrace_aot_optional_and_variadic_arguments() {
     );
 }
 
+/// INI reads retain the configured spelling while diagnostics consult the numeric mask.
+#[test]
+fn test_core_error_reporting_ini_shares_the_diagnostic_mask() {
+    let out = compile_and_run(r#"<?php
+        var_dump(ini_set("error_reporting", "040"));
+        var_dump(ini_get("error_reporting"), error_reporting());
+        error_reporting(40);
+        var_dump(ini_get("error_reporting"));
+        error_reporting(7);
+        error_reporting(40);
+        var_dump(ini_get("error_reporting"));
+        error_reporting(E_ALL);
+        var_dump(ini_get("error_reporting") === strval(E_ALL));
+        ini_restore("error_reporting");
+        var_dump(ini_get("error_reporting"), error_reporting() === E_ALL);
+    "#);
+    assert_eq!(out, "string(0) \"\"\nstring(3) \"040\"\nint(40)\nstring(3) \"040\"\nstring(2) \"40\"\nbool(true)\nstring(0) \"\"\nbool(true)\n");
+}
+
 /// Verifies the process-local reporting mask returns its previous value and accepts null as a query.
 #[test]
 fn test_core_error_reporting_aot_get_set_and_null_query() {

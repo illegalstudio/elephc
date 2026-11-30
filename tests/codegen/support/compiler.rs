@@ -520,7 +520,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
         &overrides,
         &mut prelude_inventory,
     );
-    let resolved = if source.contains("ini_get") || source.contains("ini_set") {
+    let resolved = if source.contains("ini_get") || source.contains("ini_set") || source.contains("ini_restore") {
         // Mirror `pipeline::compile`: the probe lets an autoloaded class file select the
         // OPcache/INI prelude even when the entry program does not name it.
         let autoloaded_preludes = elephc::autoload::prelude_probe::autoloaded_preludes(
@@ -542,7 +542,9 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
             &autoloaded_preludes.functions,
             &mut prelude_inventory,
         );
-        resolved
+        elephc::version_prelude::inject_if_used(
+            resolved, php_version, &autoloaded_preludes.functions, &mut prelude_inventory,
+        )
     } else {
         resolved
     };
@@ -576,6 +578,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
         tidy_clean_output,
         &mut prelude_inventory,
     );
+    let resolved = elephc::pgsql_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::zip_prelude::inject_if_used(resolved, false, false, &mut prelude_inventory);
     let resolved = elephc::fileinfo_prelude::inject_if_used_for_version(
         resolved, false, php_version, &mut prelude_inventory,

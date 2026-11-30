@@ -61,8 +61,9 @@ fn prepare_creation(
 ) -> Result<(), EvalStatus> {
     let readonly = match context.class(class) {
         Some(class) => class.is_readonly_class(),
-        None => values.reflection_class_flags(class)?.is_some_and(|flags|
-            flags & EVAL_REFLECTION_CLASS_FLAG_READONLY != 0),
+        None => elephc_builtin_contract::internal_class_forbids_dynamic_properties(class)
+            || values.reflection_class_flags(class)?.is_some_and(|flags|
+                flags & EVAL_REFLECTION_CLASS_FLAG_READONLY != 0),
     };
     if readonly || context.has_enum(class) || class.eq_ignore_ascii_case("Closure") {
         return eval_throw_error(&format!("Cannot create dynamic property {class}::${property}"), context, values);

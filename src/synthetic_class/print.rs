@@ -69,7 +69,7 @@ fn pad(depth: usize) -> String {
 /// Single quotes unless the value carries a control character, in which case double quotes with
 /// escapes — the same split the prelude sources used (`'Warning: …'` beside `"\n"`), and the one
 /// that keeps a printed statement on a single line.
-fn string_literal(value: &str) -> String {
+pub(crate) fn string_literal(value: &str) -> String {
     if value.chars().any(|character| character.is_control()) {
         let mut out = String::from("\"");
         for character in value.chars() {
@@ -796,6 +796,7 @@ fn c_type(ty: &CType) -> &'static str {
         CType::Int => "int",
         CType::Float => "float",
         CType::Str => "string",
+        CType::NullableStr => "?string",
         CType::Bool => "bool",
         CType::Void => "void",
         CType::Ptr => "ptr",

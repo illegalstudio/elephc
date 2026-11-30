@@ -100,6 +100,12 @@ pub enum TypeSpec {
     Bool,
     /// PHP `object`.
     Object,
+    /// A fully qualified PHP class or interface name.
+    Class(&'static str),
+    /// A parameter or return position with no PHP type declaration.
+    Untyped,
+    /// PHP singleton `true`.
+    True,
     /// PHP singleton `false`, distinct from the broader `bool` type.
     False,
     /// PHP singleton `null`, including an explicit null alternative in a union.
