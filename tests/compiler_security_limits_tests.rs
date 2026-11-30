@@ -220,6 +220,8 @@ fn deeply_nested_unserialize_is_rejected_before_runtime_recursion() {
 
     let compile = Command::new(elephc_bin())
         .env("XDG_CACHE_HOME", dir.join("cache"))
+        // The malformed-data warning is php's, shown on stderr here so stdout is the value alone.
+        .args(["--ini", "display_errors=stderr"])
         .arg(&php)
         .output()
         .expect("compile nested unserialize fixture");
