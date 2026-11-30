@@ -57,3 +57,5 @@ mod fixed_issue_behaviour;
 mod fixed_issue_leaks;
 #[path = "regressions/large_runtime_outputs.rs"]
 mod large_runtime_outputs;
+#[path = "regressions/closure_suppressed_returns.rs"]
+mod closure_suppressed_returns;
