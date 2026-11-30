@@ -1,0 +1,265 @@
+//! Purpose:
+//! Regression tests for packed lists that a key-preserving sort turns into int-keyed hashes,
+//! and for the code that reads such a variable afterwards.
+//!
+//! Called from:
+//! - `cargo test` through Rust's test harness.
+//!
+//! Key details:
+//! - The type checker decides where the list becomes a hash, so every later reader must see
+//!   the hash: spreads, positional readers, returns, set operations, and renumbering mutators.
+//! - A receiver whose storage other code may share keeps the packed list. Those fixtures assert
+//!   the values, which match PHP, rather than the renumbered keys.
+
+use super::*;
+
+/// Verifies a sorted list unpacks into a variadic in iteration order.
+#[test]
+fn test_sorted_list_spreads_into_a_variadic_in_iteration_order() {
+    let out = compile_and_run(
+        r#"<?php
+function joined(int ...$values) { echo implode(",", $values), "\n"; }
+function listed(int ...$values) { foreach ($values as $value) { echo $value, ","; } echo "\n"; }
+$a = [30, 10, 20];
+asort($a);
+joined(...$a);
+$b = [30, 10, 20];
+krsort($b);
+listed(...$b);
+"#,
+    );
+    assert_eq!(out, "10,20,30\n20,10,30,\n");
+}
+
+/// Verifies positional readers of a sorted list take its values in iteration order.
+#[test]
+fn test_sorted_list_feeds_positional_value_readers() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [30, 10, 20];
+asort($a);
+vprintf("%d %d %d\n", $a);
+echo vsprintf("%d-%d-%d", $a), "\n";
+echo call_user_func_array(fn($x, $y, $z) => "$x$y$z", $a), "\n";
+"#,
+    );
+    assert_eq!(out, "10 20 30\n10-20-30\n102030\n");
+}
+
+/// Verifies a sorted list keeps its keys when a function returns it.
+#[test]
+fn test_sorted_list_keeps_its_keys_through_a_return() {
+    let out = compile_and_run(
+        r#"<?php
+function sorted() { $a = [3, 1, 2]; asort($a); return $a; }
+function typed(): array { $a = [3, 1, 2]; arsort($a); return $a; }
+foreach (sorted() as $key => $value) { echo $key, "=", $value, " "; }
+echo "\n";
+foreach (typed() as $key => $value) { echo $key, "=", $value, " "; }
+echo "\n";
+"#,
+    );
+    assert_eq!(out, "1=1 2=2 0=3 \n0=3 2=2 1=1 \n");
+}
+
+/// Verifies set operations and merges accept a sorted list.
+///
+/// `array_merge()` renumbers integer keys, as PHP does. `array_diff()` and
+/// `array_intersect()` keep the right values in the right order.
+#[test]
+fn test_sorted_list_set_operations_and_merges() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [3, 1, 2];
+asort($a);
+echo json_encode(array_merge($a, [5])), "\n";
+echo json_encode(array_unique(array_merge($a, $a))), "\n";
+echo implode(",", array_diff($a, [2])), "\n";
+echo implode(",", array_intersect($a, [1, 3])), "\n";
+echo count(array_diff($a, $a)), "\n";
+"#,
+    );
+    assert_eq!(out, "[1,2,3,5]\n[1,2,3]\n1,3\n1,3\n0\n");
+}
+
+/// Verifies `usort`, `array_unshift`, and `array_splice` turn a sorted list back into a list.
+#[test]
+fn test_renumbering_mutators_turn_a_sorted_list_back_into_a_list() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [3, 1, 2];
+asort($a);
+$removed = array_splice($a, 1);
+echo json_encode($removed), json_encode($a), "\n";
+$b = [3, 1, 2];
+asort($b);
+foreach (array_splice($b, 1) as $key => $value) { echo $key, "=", $value, " "; }
+echo json_encode($b), "\n";
+$c = [3, 1, 2];
+asort($c);
+usort($c, fn($x, $y) => $y <=> $x);
+echo json_encode($c), "\n";
+asort($c);
+echo json_encode($c), "\n";
+$d = [3, 1, 2];
+asort($d);
+array_unshift($d, 9);
+echo json_encode($d), "\n";
+arsort($d);
+echo json_encode($d), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "[2,3][1]\n0=2 1=3 [1]\n[3,2,1]\n{\"2\":1,\"1\":2,\"0\":3}\n[9,1,2,3]\n\
+         {\"0\":9,\"3\":3,\"2\":2,\"1\":1}\n"
+    );
+}
+
+/// Verifies a sort through an exact reference alias retypes every name that shares the cell.
+#[test]
+fn test_exact_reference_alias_sort_retypes_both_names() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [30, 10, 20];
+$r = &$a;
+$s = &$r;
+asort($s);
+foreach ($a as $key => $value) { echo $key, "=", $value, " "; }
+echo "\n";
+$b = [30, 10, 20];
+$t = &$b;
+krsort($t);
+foreach ($b as $key => $value) { echo $key, "=", $value, " "; }
+echo "\n";
+"#,
+    );
+    assert_eq!(out, "1=10 2=20 0=30 \n2=20 1=10 0=30 \n");
+}
+
+/// Verifies a sort through a reference whose alias set differs by path keeps every value intact.
+///
+/// The alias is created in one branch, in a loop, in a `try`, or by a by-reference capture, so
+/// another name may share the cell on some path. The list stays packed and its keys are
+/// renumbered, but no name reads a hash as a list.
+#[test]
+fn test_ambiguous_reference_alias_sort_keeps_values_intact() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [30, 10]; $b = [20, 5]; $r = &$a;
+if ($argc > 1) { $r = &$b; }
+asort($r);
+echo implode(",", $a), "|", implode(",", $b), "\n";
+$c = [30, 10, 20];
+for ($i = 0; $i < 1; $i++) { $s = &$c; }
+asort($s);
+echo implode(",", $c), "\n";
+$d = [30, 10]; $e = [20, 5]; $t = &$d;
+try {
+    if ($argc === 1) { throw new Exception(); }
+    $t = &$e;
+    throw new Exception();
+} catch (Exception $err) {
+    asort($t);
+    echo implode(",", $d), "|", implode(",", $e), "\n";
+}
+$f = [30, 10, 20];
+$show = function () use (&$f) { echo implode(",", $f), "\n"; };
+asort($f);
+$show();
+"#,
+    );
+    assert_eq!(out, "10,30|20,5\n10,20,30\n10,30|20,5\n10,20,30\n");
+}
+
+/// Verifies a sort inside a `switch` arm keeps the values of the list.
+#[test]
+fn test_sort_in_switch_arm_keeps_values() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [3, 1, 2];
+switch ($argc) {
+    case 1: asort($a); break;
+    default: arsort($a);
+}
+echo implode(",", $a), "\n";
+"#,
+    );
+    assert_eq!(out, "1,2,3\n");
+}
+
+/// Verifies a keyed `array_walk` leaves a packed or sorted list readable by later code.
+///
+/// The walk passes each key without changing the local's type, so a later sort, unpack, and
+/// encoding still read the list.
+#[test]
+fn test_array_walk_leaves_lists_readable_for_later_readers() {
+    let out = compile_and_run(
+        r#"<?php
+function listed(int ...$values) { foreach ($values as $value) { echo $value, ","; } echo "\n"; }
+$a = [3, 1, 2];
+array_walk($a, function ($value, $key) { echo $key, "=", $value, " "; });
+echo "\n";
+asort($a);
+array_walk($a, function ($value, $key) { echo $key, "=", $value, " "; });
+echo "\n";
+listed(...$a);
+echo json_encode($a), "\n";
+"#,
+    );
+    assert_eq!(out, "0=3 1=1 2=2 \n1=1 2=2 0=3 \n1,2,3,\n{\"1\":1,\"2\":2,\"0\":3}\n");
+}
+
+
+/// Verifies `array_map` over an int-keyed hash keeps the callback's result type.
+#[test]
+fn test_array_map_over_an_int_keyed_hash_keeps_the_callback_type() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [5 => 10, 7 => 20];
+$m = array_map(fn(int $v): string => "x" . $v, $a);
+echo $m[5], $m[7], "\n";
+$b = [3, 1, 2];
+asort($b);
+foreach (array_map(fn(int $v): string => "y" . $v, $b) as $key => $value) {
+    echo $key, "=", $value, " ";
+}
+echo "\n";
+"#,
+    );
+    assert_eq!(out, "x10x20\n1=y1 2=y2 0=y3 \n");
+}
+
+/// Verifies a list sorted, or written with a new key, in one branch reads as one hash after it.
+///
+/// The branch join keeps the hash layout for both paths, so builtins that take an array and
+/// positional readers accept the joined variable.
+#[test]
+fn test_branch_join_of_a_list_and_a_hash_reads_as_the_hash() {
+    let out = compile_and_run(
+        r#"<?php
+function joined(int ...$values) { echo implode(",", $values), "\n"; }
+$a = [30, 10, 20];
+if ($argc > 0) { asort($a); }
+joined(...$a);
+vprintf("%d %d %d\n", $a);
+echo max($a), count($a), json_encode($a), "\n";
+usort($a, fn($x, $y) => $x <=> $y);
+echo json_encode($a), "\n";
+$b = [30, 10, 20];
+if ($argc > 0) { $b[7] = 5; }
+echo max($b), count($b), "\n";
+arsort($b);
+echo json_encode($b), "\n";
+$c = [30, 10, 20];
+if ($argc > 0) { $c["k"] = 5; }
+vprintf("%d %d %d %d\n", $c);
+echo max($c), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "10,20,30\n10 20 30\n303{\"1\":10,\"2\":20,\"0\":30}\n[10,20,30]\n304\n\
+         {\"0\":30,\"2\":20,\"1\":10,\"7\":5}\n30 10 20 5\n30\n"
+    );
+}

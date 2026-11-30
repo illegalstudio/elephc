@@ -464,10 +464,12 @@ fn function_variadic_tail_needs_iterable(
 /// Returns whether a spread source can carry string keys into a variadic function tail.
 fn function_spread_source_keeps_runtime_keys(expr: &Expr, env: &TypeEnv) -> bool {
     match &expr.kind {
-        ExprKind::Variable(name) => matches!(
-            env.get(name),
-            Some(PhpType::AssocArray { .. } | PhpType::Iterable)
-        ),
+        // A hash keyed only by integers unpacks positionally, like a list.
+        ExprKind::Variable(name) => match env.get(name) {
+            Some(PhpType::AssocArray { key, .. }) => **key != PhpType::Int,
+            Some(PhpType::Iterable) => true,
+            _ => false,
+        },
         ExprKind::ArrayLiteralAssoc(_) => true,
         _ => matches!(
             crate::types::checker::infer_expr_type_syntactic(expr),

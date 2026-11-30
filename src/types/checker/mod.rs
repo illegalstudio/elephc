@@ -49,6 +49,7 @@ mod mixed_storage_scan;
 mod numeric_regions;
 mod packed_counter;
 mod promotable_arrays;
+mod array_layout_changes;
 pub(crate) mod null_probe;
 mod schema;
 mod stmt_check;
@@ -719,6 +720,11 @@ pub(crate) struct Checker {
     /// span -> the SET of local NAMES promoted to hash storage there. See
     /// `CheckResult::sparse_key_write_sites`.
     pub sparse_key_write_sites: HashMap<Span, HashSet<String>>,
+    /// Key-preserving sort calls that promote their packed receiver to an int-keyed hash, as
+    /// call span -> the locals retyped there. See `CheckResult::array_layout_change_sites`.
+    pub array_layout_change_sites: HashMap<Span, HashSet<String>>,
+    /// The current body's key-sort receivers whose alias set is known exactly.
+    pub key_sort_alias_sites: array_layout_changes::KeySortAliasSites,
     /// Typed scalar packed locals promoted to hash storage only at run time, and their whole-value
     /// reads typed `array<mixed>`. See `CheckResult::promotable_arrays`.
     pub promotable_arrays: crate::types::PromotableArrays,
@@ -1782,6 +1788,7 @@ fn check_types_on_compiler_stack(
         local_retype_sites: checker.local_retype_sites,
         mixed_storage_store_sites: checker.mixed_storage_store_sites,
         sparse_key_write_sites: checker.sparse_key_write_sites,
+        array_layout_change_sites: checker.array_layout_change_sites,
         promotable_arrays: checker.promotable_arrays,
     })
 }

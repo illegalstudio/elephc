@@ -657,12 +657,13 @@ fn join_arm_types(
             {
                 continue;
             }
+            // Arms that share one value layout keep it, as the checker's branch join does.
             joined.insert(
                 name,
-                PhpType::AssocArray {
+                list_and_hash_arm_join(&raw_arm_types).unwrap_or(PhpType::AssocArray {
                     key: Box::new(PhpType::Int),
                     value: Box::new(PhpType::Mixed),
-                },
+                }),
             );
             continue;
         }
@@ -689,6 +690,38 @@ fn join_arm_types(
         joined.insert(name, PhpType::Array(Box::new(PhpType::Mixed)));
     }
     (joined, edge_boxed)
+}
+
+/// Joins packed-list and hash arms that share one value layout into a hash of that layout.
+///
+/// A list is a hash keyed `0..n-1`, so `if ($c) { asort($a); }` leaves an int-keyed hash on
+/// both paths. The key widens to `Mixed` only when a hash arm has non-integer keys. This is
+/// the type the checker's branch join gives the local, so later code agrees on the layout.
+fn list_and_hash_arm_join(arm_types: &[PhpType]) -> Option<PhpType> {
+    let mut value: Option<PhpType> = None;
+    let mut int_keys = true;
+    for arm_type in arm_types {
+        let element = match arm_type.codegen_repr() {
+            PhpType::Array(element) => element,
+            PhpType::AssocArray { key, value } => {
+                int_keys &= key.codegen_repr() == PhpType::Int;
+                value
+            }
+            _ => return None,
+        };
+        if matches!(element.codegen_repr(), PhpType::Never | PhpType::Void) {
+            return None;
+        }
+        match &value {
+            Some(shared) if shared.codegen_repr() != element.codegen_repr() => return None,
+            Some(_) => {}
+            None => value = Some(*element),
+        }
+    }
+    Some(PhpType::AssocArray {
+        key: Box::new(if int_keys { PhpType::Int } else { PhpType::Mixed }),
+        value: Box::new(value?),
+    })
 }
 
 /// Returns the index of the arm whose container layout the empty-array arms adopt.

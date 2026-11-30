@@ -110,6 +110,7 @@ mod named_spreads;
 mod variadic_args;
 mod call_return_types;
 mod indexed_array_literals;
+mod int_keyed_hash_adapters;
 pub(in crate::ir_lower) use indexed_array_literals::box_tagged_scalar_element;
 mod object_element_join;
 pub(crate) use object_element_join::{merge_ir_literal_element_type, object_class_is_a};

@@ -11,6 +11,9 @@ use super::*;
 
 /// Lowers a direct function, builtin, or extern call.
 pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name, args: &[Expr], expr: &Expr) -> LoweredValue {
+    // An int-keyed hash read positionally (`...$a`, `vsprintf($f, $a)`) passes its values.
+    let rewritten = super::int_keyed_hash_adapters::rewrite_function_call_args(ctx, name.as_str(), args);
+    let args = rewritten.as_deref().unwrap_or(args);
     let value = lower_function_call_unviewed(ctx, name, args, expr);
     // A call returning a promotable `array<int>` may hand back hash storage; where the checker
     // typed the result as a whole value, it takes the kind-aware `array<mixed>` view. The result
@@ -387,6 +390,8 @@ fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, 
         expr.span,
     );
     retire_call_argument_intermediates(ctx, &evaluation_intermediates);
+    let call = super::int_keyed_hash_adapters::reconcile_result(ctx, canonical, call, expr.span);
+    super::int_keyed_hash_adapters::restore_pending_receiver_hash(ctx, expr.span);
     unbox_raw_word_builtin_result(ctx, call, expr.span)
 }
 
@@ -964,6 +969,16 @@ pub(super) fn resolve_registry_builtin_result_type(
     span: Span,
     checked: Option<PhpType>,
 ) -> Option<PhpType> {
+    // A value-list runtime that read an int-keyed hash's values builds a packed list. The call
+    // is emitted with that type and converted to the checked hash after it returns.
+    if let Some(emitted) = super::int_keyed_hash_adapters::emitted_result_type(
+        ctx,
+        name,
+        operands,
+        checked.as_ref(),
+    ) {
+        return Some(emitted);
+    }
     let def = crate::builtins::registry::lookup(name)?;
     debug_assert!(
         declared_type_is_a_safe_fallback(&def.return_type, checked.as_ref())

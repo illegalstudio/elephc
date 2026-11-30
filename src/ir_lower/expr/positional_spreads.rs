@@ -262,7 +262,7 @@ pub(super) fn lower_spread_length(
 }
 
 /// Rejects runtime builtin arity violations without discarding surplus unpacked values.
-fn emit_builtin_spread_arity_guard(
+pub(super) fn emit_builtin_spread_arity_guard(
     ctx: &mut LoweringContext<'_, '_>,
     spread: ValueId,
     min: usize,

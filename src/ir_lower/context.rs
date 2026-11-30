@@ -429,6 +429,10 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Source span of the call whose arguments are being lowered, beside `call_description`.
     /// A runtime parameter `TypeError` reports this call's line, as PHP's "called in".
     pub(crate) call_site_span: Option<Span>,
+    /// An int-keyed hash local that a renumbering builtin's arguments copied to a packed list,
+    /// with the hash type to restore once the call returns. Set only where the checker kept
+    /// the receiver a hash, so lowering hands it back in that layout.
+    pub(crate) pending_receiver_rehash: Option<(String, PhpType)>,
     /// `(expression depth, unrecorded)` while positional arguments of a guarded call are
     /// lowered: scalar-parameter checks wait for parameter-order normalization.
     pub(crate) scalar_guard_deferral: Option<(usize, bool)>,
@@ -570,6 +574,10 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// mapped to the SET of locals written at that position. Packed storage would zero-fill the
     /// gap, so the write promotes the local with `ArrayToHash` + `HashSet` instead.
     pub sparse_key_write_sites: &'m HashMap<Span, HashSet<String>>,
+    /// Key-preserving sort calls whose packed receiver the CHECKER retyped as an int-keyed hash
+    /// (`CheckResult::array_layout_change_sites`), each mapped to the locals sharing that cell.
+    /// Lowering promotes the list with `ArrayToHash` at exactly these calls.
+    pub array_layout_change_sites: &'m HashMap<Span, HashSet<String>>,
     /// Typed scalar packed locals the checker kept typed under keys that may skip a slot, and the
     /// whole-value reads it typed `array<mixed>` (`CheckResult::promotable_arrays`). Their element
     /// writes and appends carry `Immediate::PromotableArray`; those reads lower through the
@@ -759,6 +767,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         retype_sites: &'m HashMap<Span, HashSet<String>>,
         mixed_storage_store_sites: &'m HashMap<Span, HashSet<String>>,
         sparse_key_write_sites: &'m HashMap<Span, HashSet<String>>,
+        array_layout_change_sites: &'m HashMap<Span, HashSet<String>>,
         promotable_arrays: &'m crate::types::PromotableArrays,
         loop_storage_scope: String,
         constants: &'m HashMap<String, (ExprKind, PhpType)>,
@@ -835,6 +844,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             retype_sites,
             mixed_storage_store_sites,
             sparse_key_write_sites,
+            array_layout_change_sites,
             promotable_arrays,
             loop_storage_scope,
             constants: constants.clone(),
@@ -916,6 +926,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             call_description: None,
             reflected_invoke_call_span: None,
             call_site_span: None,
+            pending_receiver_rehash: None,
             scalar_guard_deferral: None,
             scalar_guards_unrecorded: false,
             pipe_guard_arg_span: None,
@@ -2963,7 +2974,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// over a boxed `Mixed` slot before dropping the reference, which is what lets an abandoned
     /// numeric binding skip its separate `zero_local_slot` (see
     /// `release_and_abandon_local_binding`).
-    fn release_stored_local_value_before_overwrite(
+    pub(crate) fn release_stored_local_value_before_overwrite(
         &mut self,
         name: &str,
         slot: LocalSlotId,
@@ -3984,6 +3995,19 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 .sparse_key_write_sites
                 .get(&span)
                 .is_some_and(|written| written.contains(name))
+    }
+
+    /// Returns the locals the checker retyped as an int-keyed hash at this key-sort call.
+    ///
+    /// `None` means the checker kept the receiver packed, so the sort renumbers its keys. The
+    /// names share one cell: the receiver and every alias the checker proved for it.
+    pub(crate) fn array_layout_change_members(&self, span: Span) -> Option<Vec<String>> {
+        if !span.identifies_a_node() {
+            return None;
+        }
+        let mut names = self.array_layout_change_sites.get(&span)?.iter().cloned().collect::<Vec<_>>();
+        names.sort();
+        Some(names)
     }
 
     /// Returns whether the checker kept `name` a typed packed local whose storage may become a

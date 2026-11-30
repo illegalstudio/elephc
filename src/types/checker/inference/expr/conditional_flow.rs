@@ -418,6 +418,10 @@ impl Checker {
             }
         }
         else if let Some(array) = super::merge_array_branch_types(left, right) { array }
+        // A list is a hash keyed `0..n-1`: one path that turned it into a hash (a key-preserving
+        // sort, a string-key write) joins to that hash when both keep one value layout. Lowering
+        // converts the other path with `join_array_storage_conversion` to the same layout.
+        else if let Some(hash) = join_list_with_hash(left, right) { hash }
         else { self.normalize_union_type(vec![left.clone(), right.clone()]) }
     }
 
@@ -645,4 +649,22 @@ impl Checker {
         }
         self.publish_binding_read_views(env);
     }
+}
+
+/// Joins a packed list with a hash of the same value layout into that hash, keys widened.
+fn join_list_with_hash(left: &PhpType, right: &PhpType) -> Option<PhpType> {
+    let (element, key, value) = match (left, right) {
+        (PhpType::Array(element), PhpType::AssocArray { key, value })
+        | (PhpType::AssocArray { key, value }, PhpType::Array(element)) => (element, key, value),
+        _ => return None,
+    };
+    if element.codegen_repr() != value.codegen_repr()
+        || matches!(element.codegen_repr(), PhpType::Never | PhpType::Void)
+    {
+        return None;
+    }
+    Some(PhpType::AssocArray {
+        key: Box::new(crate::types::merge_array_key_types(PhpType::Int, (**key).clone())),
+        value: Box::new(PhpType::widen_array_branch_element((**element).clone(), (**value).clone())),
+    })
 }
