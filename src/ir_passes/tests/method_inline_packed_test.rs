@@ -101,15 +101,11 @@ echo $counter->post(), $counter->pre(), $counter->postdec(), $counter->predec();
         for name in ["post", "pre", "postdec", "predec", "nullablepost", "nullablepre", "stringpost", "stringpre",
             "boolpost", "boolpre", "floatpost", "floatpre", "optionalfloatpost", "optionalfloatpre", "numericpost", "numericpre"] {
             let function = method(&module, &format!("InlinePropertyCounter::{name}"));
-            // A string or a nullable value steps by php's incdec kernel (`"Az"++` is `"Ba"`,
-            // `null--` stays null), whose boxed result is captured before the property write.
-            let kernel_step = matches!(name, "nullablepost" | "nullablepre" | "stringpost" | "stringpre"
-                | "optionalfloatpost" | "optionalfloatpre" | "numericpost" | "numericpre");
-            assert!(kernel_step || !function.locals.iter().any(|local| local.name.as_deref()
+            assert!(!function.locals.iter().any(|local| local.name.as_deref()
                 .is_some_and(|name| name.contains("__elephc_incdec_new_"))),
                 "{target}, xml={xml}, {name}: the checked sum must feed the property directly\n{}",
                 crate::ir::print_function(function));
-            assert!(kernel_step || !function.locals.iter().any(|local| local.kind == crate::ir::LocalKind::PhpLocal
+            assert!(!function.locals.iter().any(|local| local.kind == crate::ir::LocalKind::PhpLocal
                 && local.php_type == crate::types::PhpType::Mixed
                 && local.name.as_deref().is_some_and(crate::names::is_generated_local_name)),
                 "{target}, xml={xml}, {name}: scalar property updates must not gain Mixed PHP locals\n{}",

@@ -576,8 +576,19 @@ pub fn emit_mixed_inc_dec(emitter: &mut Emitter) {
     // -- shared int cell: box the stepped value without a frame, unbox or numeric dispatch --
     emitter.instruction("cbz x0, __rt_mid_frame");                              // a null pointer needs the generic nullable path
     emitter.instruction("ldr x9, [x0]");                                        // load the boxed cell's runtime tag
-    emitter.instruction("cbnz x9, __rt_mid_frame");                             // only an integer cell steps this way
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load the integer payload
+    emitter.instruction("cbz x9, __rt_mid_shared_int");                         // an integer cell steps by the checked integer add
+    emitter.instruction("cmp x9, #2");                                          // a float cell steps by a double add
+    emitter.instruction("b.ne __rt_mid_frame");                                 // every other tag keeps the generic dispatch
+    emitter.instruction("ldr x9, [x0, #8]");                                    // load the float payload bits
+    emitter.instruction("fmov d0, x9");                                         // move the payload into a float register
+    emitter.instruction("scvtf d1, x1");                                        // convert the +1/-1 delta to a double
+    emitter.instruction("fadd d0, d0, d1");                                     // apply PHP's float increment
+    emitter.instruction("fmov x1, d0");                                         // pass the stepped bits as the boxing helper's low payload word
+    emitter.instruction("mov x2, xzr");                                         // float payloads only use the low word
+    emitter.instruction("mov x0, #2");                                          // runtime tag 2 = float
+    emitter.instruction("b __rt_mixed_from_value");                             // tail-call the boxing helper: it returns the owned result to our caller
+    emitter.label("__rt_mid_shared_int");
+    emitter.instruction("ldr x9, [x0, #8]");                                  // load the integer payload
     emitter.instruction("adds x9, x9, x1");                                     // apply the +1/-1 delta with PHP's overflow check
     emitter.instruction("b.vs __rt_mid_frame");                                 // an overflowing integer promotes to float in the generic path
     emitter.instruction("mov x1, x9");                                          // pass the stepped integer as the boxing helper's low payload word
@@ -661,9 +672,20 @@ fn emit_mixed_inc_dec_linux_x86_64(emitter: &mut Emitter) {
     // -- shared int cell: box the stepped value without a frame, unbox or numeric dispatch --
     emitter.instruction("test rax, rax");                                       // a null pointer needs the generic nullable path
     emitter.instruction("jz __rt_mid_frame_x86");                               // route null cells through the generic helper
-    emitter.instruction("cmp QWORD PTR [rax], 0");                              // only an integer cell steps this way
+    emitter.instruction("mov r8, QWORD PTR [rax]");                             // load the boxed cell's runtime tag
+    emitter.instruction("test r8, r8");                                         // an integer cell steps by the checked integer add
+    emitter.instruction("jz __rt_mid_shared_int_x86");                          // route integers to the integer path
+    emitter.instruction("cmp r8, 2");                                           // a float cell steps by a double add
     emitter.instruction("jne __rt_mid_frame_x86");                              // other tags keep the generic dispatch
-    emitter.instruction("mov r8, QWORD PTR [rax + 8]");                         // load the integer payload
+    emitter.instruction("movq xmm0, QWORD PTR [rax + 8]");                      // load the float payload
+    emitter.instruction("cvtsi2sd xmm1, rdi");                                  // convert the +1/-1 delta to a double
+    emitter.instruction("addsd xmm0, xmm1");                                    // apply PHP's float increment
+    emitter.instruction("movq rdi, xmm0");                                      // pass the stepped bits as the boxing helper's low payload word
+    emitter.instruction("xor esi, esi");                                        // float payloads only use the low word
+    emitter.instruction("mov eax, 2");                                          // runtime tag 2 = float
+    emitter.instruction("jmp __rt_mixed_from_value");                           // tail-call the boxing helper: it returns the owned result to our caller
+    emitter.label("__rt_mid_shared_int_x86");
+    emitter.instruction("mov r8, QWORD PTR [rax + 8]");                       // load the integer payload
     emitter.instruction("add r8, rdi");                                         // apply the +1/-1 delta with PHP's overflow check
     emitter.instruction("jo __rt_mid_frame_x86");                               // an overflowing integer promotes to float in the generic path
     emitter.instruction("mov rdi, r8");                                         // pass the stepped integer as the boxing helper's low payload word

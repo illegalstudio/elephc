@@ -40,28 +40,41 @@ pub(super) fn captured_arithmetic<'a>(
     Some((operation, old))
 }
 
-/// Steps a captured old value that may hold a string or null with php's incdec kernel.
+/// The step of a captured `new = old ± 1`, spelled as a call: `__elephc_incdec_step(old, ±1)`.
 ///
-/// The parser spells every captured property update `new = old ± 1`, which is the whole operator
-/// for an int or a float and is kept as written. A string, a null or a boxed value steps by the
-/// shared kernel (`StrIncDec`, which answers an int or float payload at once and a string or null
-/// by php's own rule), so `"Az"++` is `"Ba"` and `null--` stays null. The property was read once,
-/// into `old`; the step and a postfix result both use that capture, so a magic getter has run
-/// exactly once. A boxed capture is stepped on a copy: it is also the postfix result, and the
-/// kernel steps a sole-owner int cell in place. Returns false for any other capture type.
+/// A string, a null or a boxed capture steps by php's incdec kernel (`"Az"++` is `"Ba"`, `null--`
+/// stays null). The call is the write's value, so the kernel result feeds the property store
+/// directly, as the int and float `old ± 1` does, with no `new` capture local. The old value is
+/// read from its capture, which a postfix result still reads, so the step works on a copy.
+pub(super) fn captured_step_call(operation: &Expr, old: &str) -> Option<Expr> {
+    let ExprKind::BinaryOp { op, .. } = &operation.kind else { return None; };
+    let span = operation.span;
+    let delta = Expr::new(ExprKind::IntLiteral(if matches!(op, BinOp::Add) { 1 } else { -1 }), span);
+    Some(Expr::new(ExprKind::FunctionCall {
+        name: crate::names::Name::from_parts(crate::names::NameKind::FullyQualified, vec![STEP_CALL.to_string()]),
+        args: vec![Expr::new(ExprKind::Variable(old.to_string()), span), delta],
+    }, span))
+}
+
+/// Steps a captured old value into the `new` capture, for the shapes whose write cannot take the
+/// step as its value (a prefix over a target whose result is not re-read from ordinary storage:
+/// the generic path would evaluate a value with a diagnostic twice).
 pub(super) fn lower_kernel_step(
     ctx: &mut LoweringContext<'_, '_>, operation: &Expr, old: &str, new: &str, expr: &Expr,
 ) -> bool {
     let ExprKind::BinaryOp { op, .. } = &operation.kind else { return false; };
-    if !ctx.has_local_slot(old) { return false; }
-    let ty = ctx.local_type(old);
-    if !matches!(ty.codegen_repr(),
-        PhpType::Mixed | PhpType::Str | PhpType::Void | PhpType::TaggedScalar) { return false; }
+    if !kernel_step_applies(ctx, old) { return false; }
     let loaded = ctx.load_local(old, Some(expr.span));
     let stepped = step_value(ctx, loaded, matches!(op, BinOp::Add), true, expr);
     store_value_into_temp(ctx, new, PhpType::Mixed, stepped, expr.span);
     crate::ir_lower::scoped_writes::register_store(ctx, new, expr.span);
     true
+}
+
+/// Whether the capture can hold a value only the incdec kernel steps exactly.
+pub(super) fn kernel_step_applies(ctx: &LoweringContext<'_, '_>, old: &str) -> bool {
+    ctx.has_local_slot(old) && matches!(ctx.local_type(old).codegen_repr(),
+        PhpType::Mixed | PhpType::Str | PhpType::Void | PhpType::TaggedScalar)
 }
 
 /// The synthetic call a marked property `++`/`--` statement writes: `__elephc_incdec_step(read, ±1)`.
@@ -83,15 +96,16 @@ pub(super) fn lower_step_call(ctx: &mut LoweringContext<'_, '_>, args: &[Expr], 
     let old = lower_expr(ctx, &args[0]);
     if ctx.builder.insertion_block_is_terminated() { return old; }
     let increment = matches!(args[1].kind, ExprKind::IntLiteral(1));
-    // A discarded statement keeps no copy of the old value, so a sole-owner int cell steps in place.
-    step_value(ctx, old, increment, false, expr)
+    // A discarded statement keeps no copy of the old value, so a sole-owner int cell steps in
+    // place; a read of a capture local is still needed by a postfix result, so it steps a copy.
+    step_value(ctx, old, increment, matches!(args[0].kind, ExprKind::Variable(_)), expr)
 }
 
 /// Steps an evaluated old value like php's `++`/`--`, the one lowering every site shares.
 ///
 /// An int or a float is `old ± 1` (checked, overflowing to float). A string, a null or a boxed
 /// value runs the kernel (`__rt_mixed_inc_dec` / `__rt_str_inc_dec`), whose result is a boxed
-/// Mixed. `keep_old` clones a boxed operand first: the kernel steps a sole-owner int cell in
+/// Mixed. `keep_old` retains a boxed operand first: the kernel steps a sole-owner int cell in
 /// place, which would also change an old value the caller still reads (a postfix result).
 pub(crate) fn step_value(
     ctx: &mut LoweringContext<'_, '_>, old: LoweredValue, increment: bool, keep_old: bool, expr: &Expr,
@@ -99,8 +113,10 @@ pub(crate) fn step_value(
     let op = if increment { BinOp::Add } else { BinOp::Sub };
     let ty = ctx.builder.value_php_type(old.value);
     let (operand, cloned) = match ty.codegen_repr() {
-        PhpType::Mixed if keep_old => (ctx.emit_owned_value(Op::MixedClone, vec![old.value], None,
-            PhpType::Mixed, Op::MixedClone.default_effects(), Some(expr.span)), true),
+        // A retained second owner is enough: the kernel steps a cell in place only when it is the
+        // sole owner, and a shared one is stepped into a fresh cell, so the old value survives.
+        PhpType::Mixed if keep_old =>
+            (crate::ir_lower::ownership::acquire_if_refcounted(ctx, old, Some(expr.span)), true),
         PhpType::Mixed | PhpType::Str => (old, false),
         PhpType::Void | PhpType::TaggedScalar => (ctx.box_value_as_mixed(old, ty, Some(expr.span)), true),
         _ => {

@@ -1793,6 +1793,49 @@ var_dump($n, $i, C::$i, C::$s);
     assert_eq!(out, "int(6)\nint(8)\nint(1)\nint(8)\n");
 }
 
+/// Verifies the marker that tells a property `++;` statement from `+= 1` survives the AST
+/// optimizer and every pass up to EIR lowering: a string steps by php's carry (`"Az"++` is
+/// `"Ba"`), a null decrement stays null, on instance and static properties, at top level, in a
+/// method and in a loop, where each statement keeps its own diagnostic line. Expected output is
+/// `php -n` 8.5.10.
+#[test]
+fn test_property_incdec_marker_survives_the_optimizer_passes() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function ($no, $msg, $file, $line) {
+    echo "[$no] $msg @$line\n";
+    return true;
+});
+class S { public static $t = "Az"; public static $n = null; public $p = "Az"; public $q = null; public $i = 5;
+    function run() { $this->p++; $this->q--; $this->i++; echo $this->p, '|', var_export($this->q, true), '|', $this->i, "\n"; } }
+$o = new S;
+$o->p = "Az";
+$o->p++;
+var_dump($o->p);
+$o->q = null;
+$o->q--;
+var_dump($o->q);
+S::$t++;
+var_dump(S::$t);
+S::$n--;
+var_dump(S::$n);
+(new S)->run();
+function f(S $s) { for ($k = 0; $k < 2; $k++) { $s->p++; S::$t--; } return $s->p; }
+var_dump(f(new S), S::$t);
+"#,
+    );
+    let increment = "[8192] Increment on non-numeric string is deprecated, use str_increment() instead";
+    let decrement = "[8192] Decrement on non-numeric string has no effect and is deprecated";
+    let null = "[2] Decrement on type null has no effect, this will change in the next major version of PHP";
+    let expected = format!(
+        "{increment} @10\nstring(2) \"Ba\"\n{null} @13\nNULL\n{increment} @15\nstring(2) \"Ba\"\n\
+         {null} @17\nNULL\n{increment} @7\n{null} @7\nBa|NULL|6\n\
+         {increment} @20\n{decrement} @20\n{increment} @20\n{decrement} @20\n\
+         string(2) \"Bb\"\nstring(2) \"Ba\"\n"
+    );
+    assert_eq!(out, expected);
+}
+
 /// Verifies `++`/`--` on a runtime-named property, in the statement, postfix and prefix forms and
 /// through an erased (`mixed`) receiver: a string carries, a null decrement stays null and a
 /// number steps by one, as php's kernel does. Expected output is `php -n` 8.5.10.

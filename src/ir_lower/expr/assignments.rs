@@ -59,6 +59,8 @@ fn lower_ordinary_assignment_expr(
     let incdec = super::ordinary_property_incdec::captured_arithmetic(
         target, value, result_target, prelude, conditional_value_temp,
     );
+    let kernel_step = incdec.and_then(|(operation, old)|
+        super::ordinary_property_incdec::captured_step_call(operation, old));
     let mut value = value;
     let mut prefix_readback = false;
     if let Some(result) = super::append_updates::lower(ctx, value, prelude) {
@@ -127,8 +129,21 @@ fn lower_ordinary_assignment_expr(
         // The captured step of a property `++`/`--` runs php's kernel when `old` may hold a string,
         // a null or anything boxed; an int or a float took the plain `old ± 1` fast path above.
         if let (Some((operation, old)), StmtKind::Assign { name, .. }) = (incdec, &stmt.kind) {
-            if position + 1 == prelude.len() && matches!(target.kind, ExprKind::PropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. })
-                && super::ordinary_property_incdec::lower_kernel_step(ctx, operation, old, name, expr) {
+            let is_property = matches!(target.kind, ExprKind::PropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. });
+            let applies = position + 1 == prelude.len() && is_property
+                && super::ordinary_property_incdec::kernel_step_applies(ctx, old);
+            // The kernel result feeds the write directly, like the numeric `old ± 1` above, when
+            // the write evaluates its value once: the result is the old capture, a re-read of
+            // the target, or a re-read of ordinary storage.
+            // An opaque or object-holding capture keeps its owner capture (`new`), as before.
+            let direct = (result_target.is_some() || super::ordinary_property_incdec::plain_prefix_readback(ctx, target))
+                && super::ordinary_property_incdec::scalar_operand(ctx, old);
+            if let (true, true, Some(step)) = (applies, direct, kernel_step.as_ref()) {
+                value = step;
+                prefix_readback = result_target.is_none();
+                continue;
+            }
+            if applies && super::ordinary_property_incdec::lower_kernel_step(ctx, operation, old, name, expr) {
                 // A prefix result re-reads ordinary storage after weak property coercion (a
                 // `string` property stepped to `6` reads back `"6"`), as the fast path does.
                 prefix_readback = result_target.is_none()
