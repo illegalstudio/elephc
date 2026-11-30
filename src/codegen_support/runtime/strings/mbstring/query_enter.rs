@@ -171,9 +171,10 @@ fn select_existing(emitter: &mut Emitter) {
     jump(emitter, "peel");
     emitter.label(&format!("{NAME}_array"));
     sentinels::emit_branch_if_null_container(emitter, if arm { "x10" } else { "r10" }, if arm { "x13" } else { "r8" }, &format!("{NAME}_fresh"));
-    elephc_memoir::emit_compare_value_tag(emitter, "x9", ValueTag::INDEXED_ARRAY); // dense arrays must be promoted before heterogeneous query writes
+    let tag = if arm { "x9" } else { "r9" };
+    elephc_memoir::emit_compare_value_tag(emitter, tag, ValueTag::INDEXED_ARRAY); // dense arrays must be promoted before heterogeneous query writes
     branch(emitter, "eq", "je", "indexed");
-    elephc_memoir::emit_compare_value_tag(emitter, "x9", ValueTag::ASSOC_ARRAY); // only an existing associative array can retain its identity
+    elephc_memoir::emit_compare_value_tag(emitter, tag, ValueTag::ASSOC_ARRAY); // only an existing associative array can retain its identity
     branch(emitter, "ne", "jne", "fresh");
     emitter.instruction(if arm { "cmp x12, #0" } else { "test edx, edx" });     // any shared ordinary wrapper requires a separate child value
     branch(emitter, "ne", "jne", "clone");

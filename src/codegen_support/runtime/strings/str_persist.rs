@@ -78,7 +78,7 @@ mod tests {
                 assert!(probe.contains("test BYTE PTR [r10 + r9], r11b"), "{name}: {probe}");
                 assert!(probe.contains("cmp DWORD PTR [rax - 12], 0"), "{name}: {probe}");
                 assert!(probe.contains(&format!(
-                    "mov r11, 0x{:x}",
+                    "mov r11, {}",
                     crate::codegen_support::sentinels::x86_64_heap_kind_word(CONCAT_TEMP_HEAP_KIND)
                 )), "{name}: {probe}");
             } else {

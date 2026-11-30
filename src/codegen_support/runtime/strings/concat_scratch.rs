@@ -54,11 +54,11 @@ mod tests {
         emit_concat_scratch(&mut x86);
         let x86_asm = x86.output();
         assert!(x86_asm.contains(&format!(
-            "mov r10, 0x{:x}",
+            "mov r10, {}",
             crate::codegen_support::sentinels::x86_64_heap_kind_word(1)
         )));
         assert!(x86_asm.contains(&format!(
-            "mov r10, 0x{:x}",
+            "mov r10, {}",
             crate::codegen_support::sentinels::x86_64_heap_kind_word(CONCAT_TEMP_HEAP_KIND)
         )));
     }
@@ -93,7 +93,7 @@ mod tests {
             .expect("published base");
         assert!(publish > grow, "{x86_ensure}");
         assert!(x86_ensure.contains(&format!(
-            "mov r10, 0x{:x}",
+            "mov r10, {}",
             crate::codegen_support::sentinels::x86_64_heap_kind_word(1)
         )));
     }
