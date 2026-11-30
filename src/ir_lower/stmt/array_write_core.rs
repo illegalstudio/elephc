@@ -392,7 +392,7 @@ fn lower_concrete_array_reference_bind(
     match current_ty.codegen_repr() {
         PhpType::AssocArray { .. } => {
             let (hash, updated_ty) = super::array_write_storage::prepare_hash_local_write(
-                ctx, array, array_value, cell, span,
+                ctx, array, array_value, cell, Some(index_value), span,
             );
             bind_hash_entry_reference(ctx, hash, index_value, cell, span);
             if let Some(updated_ty) = updated_ty {
@@ -568,7 +568,9 @@ fn lower_array_assign_from_value(
     // A hash whose stamped value type cannot hold the assigned value widens its storage first,
     // like the indexed path does; PHP's untyped arrays keep the runtime value (#1951).
     let (array_value, hash_storeback) = if op == Op::HashSet {
-        super::array_write_storage::prepare_hash_local_write(ctx, array, array_value, value_value, span)
+        super::array_write_storage::prepare_hash_local_write(
+            ctx, array, array_value, value_value, Some(index_value), span,
+        )
     } else {
         (array_value, None)
     };

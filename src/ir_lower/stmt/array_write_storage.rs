@@ -219,7 +219,7 @@ fn lower_array_push_inner(ctx: &mut LoweringContext<'_, '_>, array: &str, value:
     // A hash whose stamped value type cannot hold the appended value widens its storage first,
     // like the indexed path does; PHP's untyped arrays keep the runtime value (#1951).
     let (array_value, hash_storeback) = if op == Op::HashAppend {
-        prepare_hash_local_write(ctx, array, array_value, value, span)
+        prepare_hash_local_write(ctx, array, array_value, value, None, span)
     } else {
         (array_value, None)
     };
@@ -436,17 +436,52 @@ fn indexed_object_write_keeps_element(
 ///
 /// PHP's untyped arrays keep the runtime value, so a value the stamp cannot represent widens
 /// the storage to `Mixed` values — the hash analogue of `indexed_array_write_updated_type`.
-fn assoc_array_write_updated_type(storage: &PhpType, value_ty: &PhpType) -> Option<PhpType> {
+///
+/// The key type is a fact too: a hash typed `array<int, V>` (a list promoted by `unset` or by an
+/// earlier integer write) that receives a string or boxed key holds keys its static type cannot
+/// describe, and `array_keys()` reads them back through that type as raw integers. A written key
+/// of another kind therefore widens the key type to `Mixed`, which is what the checker records
+/// for the same write.
+fn assoc_array_write_updated_type(
+    storage: &PhpType,
+    value_ty: &PhpType,
+    written_key: Option<&PhpType>,
+) -> Option<PhpType> {
     let PhpType::AssocArray { key, value } = storage.codegen_repr() else {
         return None;
     };
-    if value.codegen_repr() == PhpType::Mixed || value.codegen_repr() == value_ty.codegen_repr() {
+    let key = match written_key {
+        Some(written) if key.codegen_repr() != PhpType::Mixed
+            && key.codegen_repr() != written.codegen_repr() => Box::new(PhpType::Mixed),
+        _ => key,
+    };
+    let value_fits = value.codegen_repr() == PhpType::Mixed
+        || value.codegen_repr() == value_ty.codegen_repr();
+    if value_fits && key.codegen_repr() == storage_key(storage) {
         return None;
     }
     Some(PhpType::AssocArray {
         key,
-        value: Box::new(PhpType::Mixed),
+        value: if value_fits { value } else { Box::new(PhpType::Mixed) },
     })
+}
+
+/// Returns the declared key type of a hash storage type, or `Mixed` for any other type.
+fn storage_key(storage: &PhpType) -> PhpType {
+    match storage.codegen_repr() {
+        PhpType::AssocArray { key, .. } => key.codegen_repr(),
+        _ => PhpType::Mixed,
+    }
+}
+
+/// Returns the key kind a hash write stores: `Int` for integer-like keys, `Str` for strings,
+/// and `Mixed` for a boxed or nullable key whose runtime kind is open.
+pub(in crate::ir_lower) fn written_key_type(key: LoweredValue) -> PhpType {
+    match key.ir_type {
+        IrType::I64 | IrType::F64 => PhpType::Int,
+        IrType::Str => PhpType::Str,
+        _ => PhpType::Mixed,
+    }
 }
 
 /// Converts a typed hash to Mixed values when a local write would make it heterogeneous.
@@ -455,13 +490,30 @@ pub(in crate::ir_lower) fn prepare_hash_local_write(
     array: &str,
     array_value: LoweredValue,
     value: LoweredValue,
+    written_key: Option<LoweredValue>,
     span: Span,
 ) -> (LoweredValue, Option<PhpType>) {
     let current_ty = ctx.builder.value_php_type(array_value.value);
     let value_ty = ctx.builder.value_php_type(value.value);
-    let Some(updated_ty) = assoc_array_write_updated_type(&current_ty, &value_ty) else {
+    let written_key = written_key.map(written_key_type);
+    let Some(updated_ty) =
+        assoc_array_write_updated_type(&current_ty, &value_ty, written_key.as_ref())
+    else {
         return (array_value, None);
     };
+    // Only the key fact moved: the entries keep their layout, so the local is retyped in place.
+    // No store-back: re-storing the same owner would retire it as the slot's old value.
+    let value_fits = match current_ty.codegen_repr() {
+        PhpType::AssocArray { value, .. } => {
+            value.codegen_repr() == PhpType::Mixed
+                || value.codegen_repr() == value_ty.codegen_repr()
+        }
+        _ => false,
+    };
+    if value_fits {
+        ctx.set_local_type(array, updated_ty);
+        return (array_value, None);
+    }
     // `HashToMixed` consumes its input owner and a reference-bound local's load is borrowed,
     // so acquire the shared cell first (mirrors the typed-foreach conversion).
     let array_value = if ctx.is_ref_bound_local(array) {
