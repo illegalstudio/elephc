@@ -78,6 +78,8 @@ pub enum PassOrigin {
     IntegerRange,
     Licm,
     LoopOptimize,
+    /// The null store of an `unset($local)` whose slot may hold a reference cell at run time.
+    UnsetStore,
 }
 
 /// One statically inlined include's synthetic PHP frame.
@@ -148,6 +150,7 @@ impl PassOrigin {
             PassOrigin::IntegerRange => "integer_range",
             PassOrigin::Licm => "licm",
             PassOrigin::LoopOptimize => "loop_optimize",
+            PassOrigin::UnsetStore => "unset_store",
         }
     }
 }

@@ -847,6 +847,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     ref_bound_locals: HashSet<String>,
     interior_ref_locals: HashMap<String, PhpType>,
     capture_bound_locals: HashSet<String>,
+    /// The local whose `unset` null store is being emitted; see `store_unset_local`.
+    pending_unset_store: Option<String>,
     pending_ref_bridges: Vec<(crate::ir::ValueId, String, String)>,
     /// Array locals that may contain invoker reference markers, including copies of a
     /// by-reference variadic collector. Their string-key writes must use the storage-aware
@@ -1149,6 +1151,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             reflection_arg_array_locals: HashMap::default(),
             fiber_start_sigs: HashMap::default(),
             ref_bound_locals: HashSet::default(),
+            pending_unset_store: None,
             interior_ref_locals: HashMap::default(),
             capture_bound_locals: HashSet::default(),
             pending_ref_bridges: Vec::new(),
@@ -3856,6 +3859,10 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             Op::ReleaseLocalSlot.default_effects(),
             span,
         );
+        if self.pending_unset_store.as_deref() == Some(name) {
+            // The retirement must not run through a cell the slot holds at run time either.
+            self.builder.tag_last_instruction(crate::ir::PassOrigin::UnsetStore);
+        }
         released_eagerly
     }
 
@@ -3913,7 +3920,16 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         span: Option<Span>,
     ) -> LoweredValue {
         let preserve_storage_type = !self.body_contains_eval;
-        self.store_local_impl(name, value, PhpType::Void, span, preserve_storage_type, true)
+        // The null store must not write through a reference cell the slot holds at run time: a
+        // loop's back edge can reach this `unset` with the name still bound by a later
+        // `foreach (... as &$name)` or `$name = &...` of an earlier pass, which this single
+        // lowering pass has not seen yet. The tagged store drops that binding instead (php: unset
+        // breaks the name's binding and leaves every other alias, a closure's `use (&$name)`
+        // included, with the cell and its value).
+        self.pending_unset_store = Some(name.to_string());
+        let stored = self.store_local_impl(name, value, PhpType::Void, span, preserve_storage_type, true);
+        self.pending_unset_store = None;
+        stored
     }
 
     /// Replaces a call argument's representation without resetting its PHP internal array pointer.
@@ -7589,6 +7605,12 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             op.default_effects(),
             span,
         );
+        if op == Op::StoreLocal
+            && self.pending_unset_store.as_ref().is_some_and(|name| self.local_slots.get(name) == Some(&slot))
+        {
+            self.builder.tag_last_instruction(crate::ir::PassOrigin::UnsetStore);
+            self.pending_unset_store = None;
+        }
         if op == Op::StoreLocal && self.builder.local_kind(slot) == LocalKind::PhpLocal {
             self.assigned_php_local_slots.insert(slot);
         }

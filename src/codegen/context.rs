@@ -1049,6 +1049,38 @@ impl<'a> FunctionContext<'a> {
         }
     }
 
+    /// Drops a runtime reference binding before the null store of an `unset($local)`.
+    ///
+    /// A slot whose state word says it holds a reference cell would take the store THROUGH the
+    /// cell and null every other alias of it. `unset` only breaks this name's binding: the slot's
+    /// cell address and counted provenance are dropped (the cell itself stays with its other
+    /// owners, this name's own owner slot retires its share at the next rebinding or the
+    /// epilogue), and the raw null store that follows lands in the slot.
+    pub(super) fn detach_dynamic_ref_cell_for_unset(&mut self, slot: LocalSlotId) -> Result<()> {
+        if self.local_slot_representation(slot) != LocalSlotRepresentation::Dynamic {
+            return Ok(());
+        }
+        let state_offset = self.dynamic_ref_cell_state_offset(slot)?;
+        let slot_offset = self.local_offset(slot)?;
+        let done = self.next_label("unset_detach_done");
+        let state_reg = abi::secondary_scratch_reg(self.emitter);
+        abi::load_at_offset(self.emitter, state_reg, state_offset);
+        match self.emitter.target.arch {
+            Arch::AArch64 => {
+                self.emitter.instruction(&format!("cbz {}, {}", state_reg, done)); // a raw slot has no binding to drop
+            }
+            Arch::X86_64 => {
+                self.emitter.instruction(&format!("test {}, {}", state_reg, state_reg)); // test the representation flag
+                self.emitter.instruction(&format!("je {}", done));                // a raw slot has no binding to drop
+            }
+        }
+        self.release_counted_ref_binding(slot);
+        abi::emit_store_zero_to_local_slot(self.emitter, state_offset);           // the name is raw again
+        abi::emit_store_zero_to_local_slot(self.emitter, slot_offset);            // forget the cell address
+        self.emitter.label(&done);
+        Ok(())
+    }
+
     /// Records compile-time promotion after a caller has already installed runtime state.
     pub(super) fn record_promoted_ref_cell(&mut self, slot: LocalSlotId) {
         self.current_inst_promoted_ref_cells.insert(slot);

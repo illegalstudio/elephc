@@ -249,3 +249,101 @@ echo json_encode($o->getArrayCopy()), "\n";
     );
     assert_eq!(out, "[2,5,8]\n");
 }
+
+/// A nested by-reference `foreach` over a mixed variable in a program that links `eval()` keeps
+/// the cell a closure captured by reference: the dispatch's rebinding of `$item` on the next
+/// outer pass must not null the shared cell (the Symfony `EventDispatcher::optimizeListeners`
+/// shape).
+///
+/// `php -n` 8.5.6 prints `1210,20,30,2`.
+#[test]
+fn test_eval_by_reference_foreach_keeps_closure_captured_cell() {
+    let out = compile_and_run(
+        r#"<?php
+function f(array $groups, $src) {
+    $out = [];
+    foreach ($groups as &$items) {
+        foreach ($items as &$item) {
+            $out[] = function () use (&$item) { return $item; };
+        }
+    }
+    return $out;
+}
+class Foo { public function run(array $g): array { return f($g, $g); } }
+$o = new ArrayObject([1, 2]);
+foreach ($o as $x) { echo $x; }
+$fns = (new Foo)->run([[10, 20], [30]]);
+foreach ($fns as $fn) { echo $fn(), ","; }
+$ev = $argc > 5 ? 'return 1;' : 'return 2;';
+echo eval($ev), "\n";
+"#,
+    );
+    assert_eq!(out, "1210,20,30,2\n");
+}
+
+/// `unset($name)` of a reference-bound local only breaks that name's binding: a closure's
+/// `use (&$name)`, another `&` variable and an array element keep the cell and its value, also
+/// when the `unset` sits in a loop or an `if` and the program links `eval()`.
+///
+/// `php -n` 8.5.6 prints `571`, an empty line, `[[1,2],[3]]` and `2`.
+#[test]
+fn test_eval_unset_of_reference_bound_local_keeps_other_aliases() {
+    let out = compile_and_run(
+        r#"<?php
+function a($c) {
+    $x = 5;
+    $fn = function () use (&$x) { return $x; };
+    if ($c) { unset($x); }
+    return $fn();
+}
+function c() {
+    $x = 7;
+    $y = &$x;
+    if (true) { unset($x); }
+    return $y;
+}
+function d() {
+    $arr = [1, 2];
+    $x = &$arr[0];
+    if (true) { unset($x); }
+    $x = 9;
+    return $arr[0];
+}
+function e() {
+    $out = [];
+    foreach ([1, 2] as $v) {
+        $x = $v;
+        $y = &$x;
+        $out[] = function () use (&$y) { return $y; };
+        unset($x);
+        $x = 100;
+    }
+    return $out;
+}
+function g(array $groups) {
+    $out = [];
+    foreach ($groups as $items) {
+        if (isset($item)) { unset($item); }
+        foreach ($items as &$item) {
+            $out[] = function () use (&$item) { return $item; };
+        }
+    }
+    return $out;
+}
+function h(array $rows) {
+    $alias = [];
+    foreach ($rows as $row) {
+        unset($cur);
+        foreach ($row as &$cur) { $alias[] = &$cur; }
+    }
+    foreach ($alias as &$a) { $a *= 2; }
+    return $rows;
+}
+echo a(true), c(), d(), "\n";
+echo "\n", json_encode(h([[1, 2], [3]])), "\n";
+$ev = $argc > 5 ? 'return 1;' : 'return 2;';
+echo eval($ev), "\n";
+"#,
+    );
+    assert_eq!(out, "571\n\n[[1,2],[3]]\n2\n");
+}

@@ -34,6 +34,9 @@ pub(super) fn lower_store_local(ctx: &mut FunctionContext<'_>, inst: &Instructio
     let reset_concat_after_store = ctx.local_kind(slot)? == LocalKind::PhpLocal
         && inst.span.is_some_and(|span| span.line > 0)
         && value_is_acquire_of_scratch_string(ctx, value)?;
+    if inst.origin == Some(crate::ir::PassOrigin::UnsetStore) {
+        ctx.detach_dynamic_ref_cell_for_unset(slot)?;
+    }
     ctx.store_value_to_local(slot, value)?;
     if reset_concat_after_store {
         reset_concat_to_frame_base(ctx);
@@ -568,6 +571,11 @@ pub(super) fn lower_release_local_slot(
     inst: &Instruction,
 ) -> Result<()> {
     let slot = expect_local_slot(inst)?;
+    if inst.origin == Some(crate::ir::PassOrigin::UnsetStore) {
+        // `unset` drops this name's binding before retiring anything: the payload belongs to the
+        // cell and its other aliases.
+        ctx.detach_dynamic_ref_cell_for_unset(slot)?;
+    }
     // A slot promoted on a predecessor path holds the cell address, not an
     // owned value. The forward analysis intentionally ignores promotions that
     // occur only after this instruction, including after a loop exit.

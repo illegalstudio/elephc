@@ -842,6 +842,13 @@ impl<'f> Builder<'f> {
         )
     }
 
+    /// Records pass provenance on the instruction emitted last.
+    pub fn tag_last_instruction(&mut self, origin: crate::ir::PassOrigin) {
+        if let Some(inst) = self.func.instructions.last_mut() {
+            inst.origin = Some(origin);
+        }
+    }
+
     /// Emits an instruction using explicitly supplied effects and optional source span.
     #[allow(clippy::too_many_arguments)]
     pub fn emit_with_effects(
