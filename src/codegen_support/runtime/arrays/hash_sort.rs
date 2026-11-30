@@ -242,3 +242,67 @@ fn restore_user_boundary(emitter: &mut Emitter) {
         abi::emit_store_reg_to_symbol(emitter, result, symbol, 0);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codegen_support::platform::Target;
+
+    /// Returns the trimmed lines from `start` up to the next runtime banner.
+    fn section<'a>(asm: &'a str, start: &str) -> Vec<&'a str> {
+        let begin = asm.find(start).unwrap_or_else(|| panic!("missing {start}"));
+        let rest = &asm[begin + start.len()..];
+        let end = rest.find("--- runtime:").unwrap_or(rest.len());
+        rest[..end].lines().map(str::trim).collect()
+    }
+
+    /// Returns the index of the first line equal to `instruction`, failing with `what` otherwise.
+    fn line_of(lines: &[&str], instruction: &str, what: &str) -> usize {
+        lines
+            .iter()
+            .position(|line| *line == instruction)
+            .unwrap_or_else(|| panic!("{what}: missing `{instruction}`"))
+    }
+
+    /// Every target's user sort owns its order buffer: it frees it after a normal sort, and
+    /// before it chains and rethrows an exception a comparator threw. The shared engine neither
+    /// allocates nor frees, so a longjmp out of a comparator cannot skip the release.
+    #[test]
+    fn user_sorts_free_the_order_buffer_before_rethrowing_on_all_targets() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut emitter = Emitter::new(target);
+            emit_hash_sort(&mut emitter);
+            let asm = emitter.output();
+            let (call, jump) = match target.arch {
+                Arch::AArch64 => ("bl", "b"),
+                Arch::X86_64 => ("call", "jmp"),
+            };
+            let call_free = format!("{call} {}", target.extern_symbol("free"));
+            let call_malloc = format!("{call} {}", target.extern_symbol("malloc"));
+            let engine = section(&asm, "__rt_hash_sort_links:\n");
+            assert!(!engine.contains(&call_free.as_str()), "{name}: the engine must not free");
+            assert!(!engine.contains(&call_malloc.as_str()), "{name}: the engine must not allocate");
+            for label in ["__rt_hash_uasort", "__rt_hash_uksort"] {
+                let what = format!("{name} {label}");
+                let entry = section(&asm, &format!("{label}:\n"));
+                let caught_label = format!("{label}_caught:");
+                let caught = line_of(&entry, &caught_label, &what);
+                let malloc = line_of(&entry, &call_malloc, &what);
+                let boundary = entry
+                    .iter()
+                    .position(|line| line.contains(&target.extern_symbol("_setjmp")))
+                    .unwrap_or_else(|| panic!("{what}: missing setjmp"));
+                let sort = line_of(&entry, &format!("{call} __rt_hash_sort_links"), &what);
+                let normal_free = line_of(&entry, &call_free, &what);
+                assert!(malloc < boundary && boundary < sort && sort < normal_free, "{what}");
+                assert!(normal_free < caught, "{what}: the normal exit frees the buffer");
+                let unwind = &entry[caught..];
+                let free = line_of(unwind, &call_free, &what);
+                let chain = line_of(unwind, &format!("{call} __rt_exception_chain"), &what);
+                let rethrow = line_of(unwind, &format!("{jump} __rt_throw_current"), &what);
+                assert!(free < chain && chain < rethrow, "{what}: free before chaining and rethrowing");
+            }
+        }
+    }
+}
