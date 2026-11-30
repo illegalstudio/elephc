@@ -87,6 +87,9 @@ fn compile_raw(
     let mut cmd = Command::new(elephc_bin());
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
     cmd.current_dir(dir);
+    // The suite tells diagnostics from program output by stream; php's default stdout display is
+    // pinned by `tests/display_errors_tests.rs`.
+    cmd.args(["--ini", "display_errors=stderr"]);
     cmd.args(extra_args);
     cmd.arg(&php);
     cmd.output().expect("failed to spawn elephc")
