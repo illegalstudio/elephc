@@ -30,6 +30,9 @@ pub struct Usage {
     pub methods: HashSet<(String, String, bool)>,
     pub externs: HashSet<String>,
     pub hazards: Hazards,
+    /// Free-function names spelled outside a direct call (string literals, literal callable
+    /// arguments, first-class callables), as PHP case-folded keys.
+    pub indirect_functions: HashSet<String>,
     pub(crate) scoped_methods: HashSet<(String, String, bool)>,
     pub(crate) wildcard_methods: HashSet<(String, bool)>,
     pub(crate) instantiated_classes: HashSet<String>,
@@ -65,6 +68,7 @@ impl Usage {
     /// Unions another subtree summary into this one.
     pub(crate) fn merge(&mut self, other: Self) {
         self.functions.extend(other.functions);
+        self.indirect_functions.extend(other.indirect_functions);
         self.classes.extend(other.classes);
         self.methods.extend(other.methods);
         self.externs.extend(other.externs);
