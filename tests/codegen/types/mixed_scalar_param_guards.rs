@@ -73,6 +73,37 @@ echo str($one), " ", num($one), " ", real($one), " ", flag($one), "\n";
     assert_eq!(out, "str(): Argument #1 ($s) must be of type string, null given, called in F on line 11\nnum(): Argument #1 ($i) must be of type int, null given, called in F on line 12\nreal(): Argument #1 ($f) must be of type float, null given, called in F on line 13\nflag(): Argument #1 ($b) must be of type bool, null given, called in F on line 14\nstr(): Argument #1 ($s) must be of type string, array given, called in F on line 15\nnum(): Argument #1 ($i) must be of type int, Plain given, called in F on line 16\ns:name\nnum(): Argument #1 ($i) must be of type int, Name given, called in F on line 18\ns:1 i:1 f:1 b:T\n");
 }
 
+/// Coercive mode still rejects a container or a disallowed `null` at a scalar-union boundary;
+/// scalars keep passing without the union's preferred conversion (documented divergence).
+#[test]
+fn test_weak_mixed_container_to_scalar_union_raises_type_error() {
+    let out = compile_and_run(
+        r#"<?php
+class Plain {}
+function box(mixed $v): mixed { return $v; }
+function g(int|string $v): string { return gettype($v); }
+function h(?string $v): string { return gettype($v); }
+foreach ([["array", []], ["null", null], ["object", new Plain()]] as [$name, $value]) {
+    try { $r = g(box($value)); echo "g($name):$r\n"; }
+    catch (TypeError $e) { echo "g($name):", str_replace(__FILE__, "F", $e->getMessage()), "\n"; }
+    try { $r = h(box($value)); echo "h($name):$r\n"; }
+    catch (TypeError $e) { echo "h($name):", str_replace(__FILE__, "F", $e->getMessage()), "\n"; }
+}
+echo "h(null):", h(box(null)), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "g(array):g(): Argument #1 ($v) must be of type string|int, array given, called in F on line 7\n\
+         h(array):h(): Argument #1 ($v) must be of type ?string, array given, called in F on line 9\n\
+         g(null):g(): Argument #1 ($v) must be of type string|int, null given, called in F on line 7\n\
+         h(null):NULL\n\
+         g(object):g(): Argument #1 ($v) must be of type string|int, Plain given, called in F on line 7\n\
+         h(object):h(): Argument #1 ($v) must be of type ?string, Plain given, called in F on line 9\n\
+         h(null):NULL\n"
+    );
+}
+
 /// `?string`, `mixed`, `string|null` and an implicitly nullable `string $s = null` keep
 /// accepting null, and builtins keep their own null handling (no TypeError).
 #[test]
@@ -1978,4 +2009,26 @@ echo "next\n";
     assert!(output.success, "{}", output.stderr);
     assert_eq!(output.stdout, "dz\ng 2 20\ndz\ng 2 20\ndz\ng 2 20\nnext\n");
     assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
+}
+
+/// Strict scalar unions guard a boxed `mixed` argument from its runtime tag and keep the
+/// caller's `catch` reachable; the message uses the value's runtime type, not a static member.
+#[test]
+fn test_mixed_argument_to_scalar_union_uses_the_runtime_type() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+function want(int|string $v): string { return gettype($v); }
+function box(mixed $v): mixed { return $v; }
+foreach ([true, 1.5, "ok", 3] as $v) {
+    try { echo want(box($v)), "|"; } catch (TypeError $e) { echo str_replace(__FILE__, "F", $e->getMessage()), "|"; }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "want(): Argument #1 ($v) must be of type string|int, true given, called in F on line 6|\
+         want(): Argument #1 ($v) must be of type string|int, float given, called in F on line 6|\
+         string|integer|"
+    );
 }

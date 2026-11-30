@@ -68,6 +68,11 @@ pub(in crate::interpreter) fn eval_builtin_get_loaded_extensions(
     eval_get_loaded_extensions_result(zend_extensions, context, values)
 }
 
+/// Returns the core extension names for eval `phpinfo()` without allocating runtime values.
+pub(in crate::interpreter) fn eval_loaded_extension_names() -> Vec<String> {
+    CORE_LOADED_EXTENSIONS.iter().map(|name| (*name).to_string()).collect()
+}
+
 /// Builds the extension-name array for an already-resolved `$zend_extensions` flag.
 ///
 /// The non-Zend list appends `"curl"` exactly when `cfg!(feature = "curl")` is set — the

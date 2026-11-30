@@ -53,6 +53,7 @@ fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program
             "parse_str_prelude",
             crate::parse_str_prelude::parse_str_declarations(&Default::default()),
         ),
+        ("pack_prelude", crate::pack_prelude::pack_declarations()),
         ("locale_prelude", crate::locale_prelude::locale_declarations()),
         ("random_prelude", crate::random_prelude::random_declarations()),
         ("tz_prelude", crate::tz_prelude::tz_declarations()),
@@ -428,7 +429,16 @@ fn prelude_contracts_match_their_injected_signatures() {
             .map(|param| param.name)
             .chain(signature.variadic)
             .collect::<Vec<_>>();
-        let declared_names = declared
+        let declared_visible = declared
+            .iter()
+            .filter(|param| {
+                // A compiler-generated variadic is printed as its stem (the `#gen` marker
+                // starts a PHP comment), so the reserved prefix also identifies it here.
+                !crate::names::is_generated_local_name(&param.name)
+                    && !param.name.starts_with("__elephc_")
+            })
+            .collect::<Vec<_>>();
+        let declared_names = declared_visible
             .iter()
             .map(|param| param.name.as_str())
             .collect::<Vec<_>>();
@@ -437,7 +447,7 @@ fn prelude_contracts_match_their_injected_signatures() {
             "{name} parameter names drifted from {prelude}"
         );
 
-        for (param, actual) in signature.params.iter().zip(declared) {
+        for (param, actual) in signature.params.iter().zip(declared_visible) {
             let at = format!("{name}(${}) in {prelude}", param.name);
             assert_eq!(actual.by_ref, param.by_ref, "{at}: by-reference marker");
             assert!(!actual.variadic, "{at}: fixed parameter declared variadic");

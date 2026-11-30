@@ -31,7 +31,9 @@ const BRIDGE_NATIVE_PACKAGES: &[(&str, &[&str])] = &[
     ("elephc_tidy", &["libtidy"]),
     // The bridge is a thin adapter over libgmp.
     ("elephc_gmp", &["gmp"]),
-    ("elephc_fileinfo", &["libmagic"]),
+    // The bridge is a thin adapter over libmagic; libmagic's regex backend is the managed
+    // PCRE2 build, linked through the recipe's shim.
+    ("elephc_fileinfo", &["libmagic", "pcre2"]),
     // The cipher bridge declares libcrypto's provider/EVP symbols without
     // linking them; the package's zlib dependency supplies `libz.a` after it.
     ("elephc_openssl", &["openssl-crypto"]),
