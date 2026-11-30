@@ -202,8 +202,7 @@ pub(crate) const UNSER_OPTIONS_TYPE_PREFIX: &str =
 /// and the call-site line.
 pub(crate) const UNSER_ERROR_PREFIX: &str = "Warning: unserialize(): Error at offset ";
 pub(crate) const UNSER_ERROR_OF: &str = " of ";
-pub(crate) const UNSER_ERROR_BYTES_IN: &str = " bytes in ";
-pub(crate) const UNSER_ERROR_ON_LINE: &str = " on line ";
+pub(crate) const UNSER_ERROR_BYTES_IN: &str = " bytes";
 pub(crate) const UNSER_ERROR_NEWLINE: &str = "\n";
 
 /// Prefix for a catchable TypeError naming an invalid `allowed_classes` policy value.

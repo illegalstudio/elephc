@@ -32,7 +32,7 @@ use super::{
     UNSER_ALLOWED_CLASSES_POLICY_PREFIX, UNSER_OBJECT_STRING_ERROR_PREFIX,
     UNSER_OBJECT_STRING_ERROR_SUFFIX, UNSER_OPTIONS_TYPE_PREFIX, UNSER_PROPERTY_ASSIGN_PREFIX,
     UNSER_TYPE_GIVEN_SUFFIX, UNSER_ERROR_PREFIX, UNSER_ERROR_OF, UNSER_ERROR_BYTES_IN,
-    UNSER_ERROR_ON_LINE, UNSER_ERROR_NEWLINE,
+    UNSER_ERROR_NEWLINE,
 };
 use super::super::system;
 use crate::codegen_support::data_section::{comm_directive, comm_directive_aligned};
@@ -211,7 +211,6 @@ pub(crate) fn emit_runtime_data_fixed(
         ("_unser_error_prefix", UNSER_ERROR_PREFIX),
         ("_unser_error_of", UNSER_ERROR_OF),
         ("_unser_error_bytes_in", UNSER_ERROR_BYTES_IN),
-        ("_unser_error_on_line", UNSER_ERROR_ON_LINE),
         ("_unser_error_newline", UNSER_ERROR_NEWLINE),
     ] {
         out.push_str(&format!(

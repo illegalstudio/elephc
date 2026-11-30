@@ -6,7 +6,8 @@
 //!
 //! Key details:
 //! - Reports PHP's exact `Warning: unserialize(): Error at offset N of M bytes` shape.
-//! - The call-site line comes from `_unser_call_line`, stored by the builtin lowering.
+//! - The ` in FILE on line N` location is not part of the message: warning dispatch appends it
+//!   from the published raise site, as for every other runtime warning.
 //! - Fragments go through the shared diagnostic dispatcher, so user error handlers and
 //!   `error_reporting` see one complete warning and the default output matches PHP CLI.
 
@@ -43,16 +44,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_itoa");
     abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
     abi::emit_symbol_address(emitter, "x1", "_unser_error_bytes_in");
-    emitter.instruction("mov x2, #10");                                         // pass the byte-count separator length
-    abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
-    abi::emit_symbol_address(emitter, "x1", "_script_source_file");
-    abi::emit_load_symbol_to_reg(emitter, "x2", "_script_source_file_len", 0);
-    abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
-    abi::emit_symbol_address(emitter, "x1", "_unser_error_on_line");
-    emitter.instruction("mov x2, #9");                                          // pass the location separator length
-    abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
-    emitter.instruction("ldr x0, [sp, #16]");                                   // format the unserialize() call-site line
-    abi::emit_call_label(emitter, "__rt_itoa");
+    emitter.instruction("mov x2, #6");                                          // pass the byte-count suffix length
     abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
     abi::emit_symbol_address(emitter, "x1", "_unser_error_newline");
     emitter.instruction("mov x2, #1");                                          // pass the terminating newline length
@@ -90,18 +82,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, rdx");                                        // pass the formatted total length
     abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
     abi::emit_symbol_address(emitter, "rdi", "_unser_error_bytes_in");
-    emitter.instruction("mov esi, 10");                                         // pass the byte-count separator length
-    abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
-    abi::emit_symbol_address(emitter, "rdi", "_script_source_file");
-    abi::emit_load_symbol_to_reg(emitter, "rsi", "_script_source_file_len", 0);
-    abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
-    abi::emit_symbol_address(emitter, "rdi", "_unser_error_on_line");
-    emitter.instruction("mov esi, 9");                                          // pass the location separator length
-    abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // format the unserialize() call-site line
-    abi::emit_call_label(emitter, "__rt_itoa");
-    emitter.instruction("mov rdi, rax");                                        // pass the formatted line pointer
-    emitter.instruction("mov rsi, rdx");                                        // pass the formatted line length
+    emitter.instruction("mov esi, 6");                                          // pass the byte-count suffix length
     abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
     abi::emit_symbol_address(emitter, "rdi", "_unser_error_newline");
     emitter.instruction("mov esi, 1");                                          // pass the terminating newline length

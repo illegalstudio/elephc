@@ -190,3 +190,18 @@ var_dump(ini_get('display_errors'));
     assert_eq!(stdout, "A:\nstring(6) \"stderr\"\n");
     assert_eq!(stderr, "Warning: Undefined array key 1 in FILE on line 8\n");
 }
+
+/// The malformed-unserialize warning names its location once, as php prints it: the warning text
+/// itself carries no ` in FILE on line N`, warning dispatch appends it from the raise site.
+#[test]
+fn unserialize_warning_names_its_location_once() {
+    let source = "<?php
+var_dump(unserialize('a:1:{'));
+";
+    let (stdout, stderr) = compile_and_run("display_errors_unserialize", source, &[]);
+    assert_eq!(
+        stdout,
+        "\nWarning: unserialize(): Error at offset 5 of 5 bytes in FILE on line 2\nbool(false)\n"
+    );
+    assert_eq!(stderr, "");
+}
