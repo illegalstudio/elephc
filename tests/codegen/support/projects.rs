@@ -346,6 +346,10 @@ pub(crate) fn compile_cli_files_and_run(files: &[(&str, &str)], main_file: &str)
 
     let main_path = dir.join(main_file);
     let mut compile_cmd = elephc_cli_command(&dir);
+    // Like the in-process harness: runtime diagnostics stay on stderr so a fixture can tell them
+    // from program output; the shipped default (php CLI's stdout) is pinned by
+    // `tests/display_errors_tests.rs`.
+    compile_cmd.args(["--ini", "display_errors=stderr"]);
     compile_cmd.arg(&main_path);
     let compile_out = compile_cmd.output().expect("failed to run elephc CLI");
     assert!(
@@ -408,6 +412,10 @@ pub(crate) fn compile_cli_files_with_env_and_run(
 
     let main_path = dir.join(main_file);
     let mut compile_cmd = elephc_cli_command(&dir);
+    // Like the in-process harness: runtime diagnostics stay on stderr so a fixture can tell them
+    // from program output; the shipped default (php CLI's stdout) is pinned by
+    // `tests/display_errors_tests.rs`.
+    compile_cmd.args(["--ini", "display_errors=stderr"]);
     compile_cmd.arg(&main_path);
     compile_cmd.envs(env.iter().copied());
     let compile_out = compile_cmd.output().expect("failed to run elephc CLI");

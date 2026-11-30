@@ -46,7 +46,9 @@ fn compile_autoload_project(dir: &Path, bridges: &[&str]) -> std::process::Outpu
     let mut command = elephc_cli_command(dir);
     configure_prebuilt_cli_bridges(&mut command);
     command
-        .args(["--target", target().as_str(), "main.php"])
+        // Runtime diagnostics (a deprecated `lcg_value()`) stay on stderr, like the in-process
+        // harness, so the stdout assertions compare program output only.
+        .args(["--ini", "display_errors=stderr", "--target", target().as_str(), "main.php"])
         .output()
         .expect("run autoload prelude compiler")
 }
