@@ -180,6 +180,13 @@ impl Checker {
                 }
             })
             .collect::<Result<Vec<_>, CompileError>>()?;
+        let variadic_key = (name.to_string(), regular_count);
+        let first_variadic_call = !self.param_specialization_seen.contains(&variadic_key);
+        let variadic_has_unseen_callers = self.callable_param_has_unseen_callers(name);
+        let variadic_is_declared = stored.as_ref().is_some_and(|sig| {
+            sig.variadic.is_some() && sig.declared_params.last().copied().unwrap_or(false)
+        });
+        let variadic_tail_supplied = args.len() > regular_count;
         if let Some(stored_sig) = self.functions.get_mut(name) {
             let regular_param_count = crate::types::call_args::regular_param_count(stored_sig);
             let mut seen_idx = 0usize;
@@ -213,19 +220,62 @@ impl Checker {
                     if let Some((_, variadic_ty)) = stored_sig.params.last_mut() {
                         *variadic_ty = PhpType::Iterable;
                     }
-                } else {
-                    let mut elem_ty = actual_arg_types[regular_param_count].clone();
-                    for actual_ty in actual_arg_types.iter().skip(regular_param_count + 1) {
-                        elem_ty = Self::wider_type(&elem_ty, actual_ty);
-                    }
-                    elem_ty = Self::variadic_container_elem_ty(elem_ty);
+                } else if !variadic_is_declared {
                     if let Some((_, PhpType::Array(existing_elem_ty))) = stored_sig.params.last_mut() {
-                        **existing_elem_ty = Self::wider_type(existing_elem_ty.as_ref(), &elem_ty);
+                        **existing_elem_ty = Self::variadic_element_after_call(
+                            existing_elem_ty.as_ref(),
+                            &actual_arg_types[regular_param_count..],
+                            first_variadic_call,
+                            variadic_has_unseen_callers,
+                        );
                     }
                 }
             }
         }
+        if variadic_tail_supplied {
+            self.param_specialization_seen.insert(variadic_key);
+        }
         Ok(())
+    }
+
+    /// Computes the element type of an untyped variadic parameter after one more call.
+    ///
+    /// The collected tail is one array whose element type every call site shares, so the
+    /// element is the join of every argument of every call: a call that mixes types, or two
+    /// calls that disagree, give `mixed` (the first call's type used to stand for all of
+    /// them, and a later call's string or float was read back as the first call's integer).
+    /// The first call that supplies a tail replaces the placeholder instead of joining with
+    /// it. A function a caller the checker cannot see can reach (`unseen_callers`) is `mixed`
+    /// whatever the visible calls pass.
+    pub(crate) fn variadic_element_after_call(
+        existing: &PhpType,
+        call_tail: &[PhpType],
+        first_call: bool,
+        unseen_callers: bool,
+    ) -> PhpType {
+        if unseen_callers {
+            return PhpType::Mixed;
+        }
+        let mut joined = if first_call { PhpType::Never } else { existing.clone() };
+        for ty in call_tail {
+            joined = Self::join_variadic_element_types(&joined, ty);
+        }
+        if first_call && call_tail.is_empty() {
+            return existing.clone();
+        }
+        Self::variadic_container_elem_ty(joined)
+    }
+
+    /// Joins two element types of one variadic tail: equal types stay, an element that never
+    /// materializes (`Never`) defers to the other, and any other disagreement is `mixed`.
+    fn join_variadic_element_types(a: &PhpType, b: &PhpType) -> PhpType {
+        if a == b || matches!(b, PhpType::Never) {
+            a.clone()
+        } else if matches!(a, PhpType::Never) {
+            b.clone()
+        } else {
+            PhpType::Mixed
+        }
     }
 
     /// Infers concrete parameter types from actual argument types at a call site and
@@ -249,6 +299,7 @@ impl Checker {
         let mut param_types = stored_sig.params.clone();
         let mut changed = false;
         let mut seen_idx = 0usize;
+        let mut variadic_tail_types: Vec<PhpType> = Vec::new();
 
         for arg in args {
             let supplied_reference = seen_idx < regular_param_count
@@ -268,6 +319,11 @@ impl Checker {
                 }
                 Err(error) => return Err(error),
             };
+            // A spread can feed the variadic tail, and so can every argument past the regular
+            // parameters: their types join into the tail's element below.
+            if matches!(arg.kind, ExprKind::Spread(_)) || seen_idx >= regular_param_count {
+                variadic_tail_types.push(actual_ty.clone());
+            }
             if matches!(arg.kind, ExprKind::Spread(_)) {
                 continue;
             }
@@ -393,16 +449,46 @@ impl Checker {
             seen_idx += 1;
         }
 
-        if !variadic_param_is_by_ref(stored_sig)
-            && function_variadic_tail_needs_iterable(
+        let tail_needs_iterable = function_variadic_tail_needs_iterable(
             args,
             stored_sig,
             regular_param_count,
             caller_env,
             &self.reference_entry_locals,
             &self.active_external_ref_bindings,
-        )
+        );
+        // The element type of an untyped variadic is shared by every call site: it joins what
+        // each call passes instead of keeping what the first call passed.
+        let variadic_is_declared = stored_sig.declared_params.last().copied().unwrap_or(false);
+        if stored_sig.variadic.is_some()
+            && !variadic_param_is_by_ref(stored_sig)
+            && !variadic_is_declared
+            && !tail_needs_iterable
         {
+            if let Some(variadic_index) = stored_sig.variadic.as_deref().and_then(|variadic_name| {
+                param_types.iter().position(|(param_name, _)| param_name == variadic_name)
+            }) {
+                if let PhpType::Array(existing_elem) = param_types[variadic_index].1.clone() {
+                    let key = (name.to_string(), regular_param_count);
+                    let first_call = !self.param_specialization_seen.contains(&key);
+                    let unseen_callers = self.callable_param_has_unseen_callers(name);
+                    let updated = Self::variadic_element_after_call(
+                        existing_elem.as_ref(),
+                        &variadic_tail_types,
+                        first_call,
+                        unseen_callers,
+                    );
+                    if !variadic_tail_types.is_empty() {
+                        self.param_specialization_seen.insert(key);
+                    }
+                    if updated != *existing_elem {
+                        param_types[variadic_index].1 = PhpType::Array(Box::new(updated));
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !variadic_param_is_by_ref(stored_sig) && tail_needs_iterable {
             if let Some(variadic_name) = stored_sig.variadic.as_deref() {
                 if let Some(variadic_index) = param_types
                     .iter()

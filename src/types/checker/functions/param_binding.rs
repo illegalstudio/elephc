@@ -983,7 +983,7 @@ impl Checker {
     /// `callbacks_reach_from_unseen_code`). A callee
     /// reached through a callable whose NAME is only computed at run time is not detectable
     /// here.
-    fn callable_param_has_unseen_callers(&self, owner: &str) -> bool {
+    pub(crate) fn callable_param_has_unseen_callers(&self, owner: &str) -> bool {
         if self.callbacks_reach_from_unseen_code {
             return true;
         }

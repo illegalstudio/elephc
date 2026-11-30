@@ -65,3 +65,5 @@ mod soundness_dispatch_returns;
 mod soundness_redeclared_slots;
 #[path = "regressions/soundness_return_joins.rs"]
 mod soundness_return_joins;
+#[path = "regressions/soundness_variadic_elements.rs"]
+mod soundness_variadic_elements;

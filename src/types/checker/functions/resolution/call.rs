@@ -850,17 +850,31 @@ impl Checker {
             } else if Self::has_unknown_named_variadic_arg(args, &decl.params) {
                 param_types.push((vp.clone(), PhpType::Iterable));
             } else {
-                let variadic_elem_ty = if args.len() > decl.params.len() {
-                    let first = &args[decl.params.len()];
-                    if self.spreads_reference_entry_hash(first, caller_env) {
-                        PhpType::Mixed
-                    } else {
-                        self.infer_type(first, caller_env).unwrap_or(PhpType::Int)
-                    }
-                } else {
-                    PhpType::Int
-                };
-                let variadic_elem_ty = Self::variadic_container_elem_ty(variadic_elem_ty);
+                // The element type is shared by every call site, so it joins everything this
+                // call collects (and is `mixed` when a caller the checker cannot see exists);
+                // later calls join into it (`respecialized_param_types_for_call`).
+                let tail_types: Vec<PhpType> = args
+                    .iter()
+                    .skip(decl.params.len())
+                    .map(|arg| {
+                        // An int-keyed hash with a by-reference entry collects `mixed` values.
+                        if self.spreads_reference_entry_hash(arg, caller_env) {
+                            PhpType::Mixed
+                        } else {
+                            self.infer_type(arg, caller_env).unwrap_or(PhpType::Int)
+                        }
+                    })
+                    .collect();
+                let variadic_elem_ty = Self::variadic_element_after_call(
+                    &PhpType::Int,
+                    &tail_types,
+                    true,
+                    self.callable_param_has_unseen_callers(name),
+                );
+                if !tail_types.is_empty() {
+                    self.param_specialization_seen
+                        .insert((name.to_string(), decl.params.len()));
+                }
                 param_types.push((vp.clone(), PhpType::Array(Box::new(variadic_elem_ty))));
             }
         }
