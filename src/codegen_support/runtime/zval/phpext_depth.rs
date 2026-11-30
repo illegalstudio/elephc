@@ -22,19 +22,19 @@ pub(super) fn emit_guard(emitter: &mut Emitter) {
     let scratch = abi::secondary_scratch_reg(emitter);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #8");                                  // admit known PHP value tags through null before pointer normalization
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                  // admit known PHP value tags through null before pointer normalization
             emitter.instruction(&format!("b.hi {invalid}"));                    // reject callables, resources and raw pointer tags at the host boundary
-            emitter.instruction("cmp x0, #4");                                  // indexed arrays consume one logical nesting level
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                  // indexed arrays consume one logical nesting level
             emitter.instruction(&format!("b.eq {counted}"));                    // count the indexed container before descending into its elements
-            emitter.instruction("cmp x0, #5");                                  // hashes consume the same single logical nesting level
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                  // hashes consume the same single logical nesting level
             emitter.instruction(&format!("b.ne {implementation}"));             // scalars and nested Mixed wrappers do not increase array depth
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 8");                                  // admit known PHP value tags through null before pointer normalization
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                  // admit known PHP value tags through null before pointer normalization
             emitter.instruction(&format!("ja {invalid}"));                      // reject callables, resources and raw pointer tags at the host boundary
-            emitter.instruction("cmp rax, 4");                                  // indexed arrays consume one logical nesting level
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                  // indexed arrays consume one logical nesting level
             emitter.instruction(&format!("je {counted}"));                      // count the indexed container before descending into its elements
-            emitter.instruction("cmp rax, 5");                                  // hashes consume the same single logical nesting level
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                  // hashes consume the same single logical nesting level
             emitter.instruction(&format!("jne {implementation}"));              // scalars and nested Mixed wrappers do not increase array depth
         }
     }

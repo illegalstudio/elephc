@@ -17,15 +17,13 @@
 
 use elephc_memoir::buffers::io_scratch;
 
-use elephc_memoir::strings::concat_window::{self, ReadAhead, WindowSlots};
+use elephc_memoir::strings::concat_window::{
+    self, LINE_INITIAL_CAPACITY, ReadAhead, WindowSlots,
+};
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::abi;
 use crate::codegen_support::fd_tables::{self, FdTable};
-
-/// Initial reserved line capacity, in bytes. Long enough that ordinary text lines never grow,
-/// small enough that a `while (fgets($f))` loop still stays inside the shared concat scratch.
-const INITIAL_LINE_CAPACITY: usize = 4096;
 
 /// Reads one line from a file descriptor into the concat buffer.
 /// dispatches to `emit_fgets_linux_x86_64` on x86_64; falls through to ARM64
@@ -71,7 +69,7 @@ pub fn emit_fgets(emitter: &mut Emitter) {
     // -- save fd and reserve an initial line window --
     emitter.instruction("str x0, [sp, #0]");                                    // save file descriptor on stack
     emitter.instruction("str x1, [sp, #40]");                                   // save the byte budget (0 = unbounded) across the read loop
-    emitter.instruction(&format!("mov x9, #{}", INITIAL_LINE_CAPACITY));        // start from the initial line capacity
+    emitter.instruction(&format!("mov x9, #{}", LINE_INITIAL_CAPACITY));       // start from the initial line capacity
     emitter.instruction("str x9, [sp, #24]");                                   // save the current line capacity
     emitter.instruction("mov x0, x9");                                          // request the initial capacity from the reservation front end
     emitter.instruction("bl __rt_concat_reserve");                              // reserve concat scratch or owned heap storage for the line
@@ -234,8 +232,8 @@ fn emit_fgets_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the file descriptor across the repeated libc read() calls in the fgets() loop
     emitter.instruction("mov QWORD PTR [rbp - 56], rsi");                       // preserve the byte budget (0 = unbounded) across the read loop
-    emitter.instruction(&format!("mov QWORD PTR [rbp - 40], {}", INITIAL_LINE_CAPACITY)); // start from the initial line capacity
-    emitter.instruction(&format!("mov rax, {}", INITIAL_LINE_CAPACITY));        // request the initial capacity from the reservation front end
+    emitter.instruction(&format!("mov QWORD PTR [rbp - 40], {}", LINE_INITIAL_CAPACITY)); // start from the initial line capacity
+    emitter.instruction(&format!("mov rax, {}", LINE_INITIAL_CAPACITY));       // request the initial capacity from the reservation front end
     emitter.instruction("call __rt_concat_reserve");                            // reserve concat scratch or owned heap storage for the line
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve the line start pointer for the final elephc string result
     emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // publish the full reserved capacity

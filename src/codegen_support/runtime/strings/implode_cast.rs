@@ -24,23 +24,23 @@ pub(super) fn emit_implode_element_cast(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #4");                                  // indexed arrays may invoke a PHP warning handler
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                  // indexed arrays may invoke a PHP warning handler
             emitter.instruction("b.eq __rt_implode_cast_object");               // preserve scratch before dispatching the array warning
-            emitter.instruction("cmp x0, #5");                                  // associative arrays share the warning-capable conversion
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                  // associative arrays share the warning-capable conversion
             emitter.instruction("b.eq __rt_implode_cast_object");               // preserve scratch before dispatching the hash warning
-            emitter.instruction("cmp x0, #6");                                  // native objects require their PHP string conversion hook
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                  // native objects require their PHP string conversion hook
             emitter.instruction("b.eq __rt_implode_cast_object");               // preserve scratch before invoking object code
-            emitter.instruction("cmp x0, #10");                                 // closures use the formatter's catchable conversion error
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                                 // closures use the formatter's catchable conversion error
             emitter.instruction("b.eq __rt_implode_cast_object");               // reject callable objects without silently returning empty text
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 4");                                  // indexed arrays may invoke a PHP warning handler
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                  // indexed arrays may invoke a PHP warning handler
             emitter.instruction("je __rt_implode_cast_object");                 // preserve scratch before dispatching the array warning
-            emitter.instruction("cmp rax, 5");                                  // associative arrays share the warning-capable conversion
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                  // associative arrays share the warning-capable conversion
             emitter.instruction("je __rt_implode_cast_object");                 // preserve scratch before dispatching the hash warning
-            emitter.instruction("cmp rax, 6");                                  // native objects require their PHP string conversion hook
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                  // native objects require their PHP string conversion hook
             emitter.instruction("je __rt_implode_cast_object");                 // preserve scratch before invoking object code
-            emitter.instruction("cmp rax, 10");                                 // closures use the formatter's catchable conversion error
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::CALLABLE);                                 // closures use the formatter's catchable conversion error
             emitter.instruction("je __rt_implode_cast_object");                 // reject callable objects without silently returning empty text
         }
     }

@@ -62,7 +62,7 @@ fn emit_store_entry_aarch64(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, "x2", 24);
     abi::load_at_offset(emitter, "x3", 32);
     emit_annotated_arm_instruction(emitter, "mov x4, #0", "boxed Mixed values carry no high payload word");
-    emit_annotated_arm_instruction(emitter, "mov x5, #7", "value tag = boxed Mixed (transfer the box)");
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);
     abi::emit_call_label(emitter, "__rt_hash_set");
     emit_annotated_arm_instruction(emitter, "b __rt_unser_store_done", "return the possibly grown hash");
 
@@ -105,7 +105,7 @@ fn emit_store_entry_x86_64(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, "rdx", 24);
     abi::load_at_offset(emitter, "rcx", 32);
     emitter.instruction("mov r8, 0");                                           // boxed Mixed values carry no high payload word
-    emitter.instruction("mov r9, 7");                                           // value tag = boxed Mixed (transfer the box)
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // value tag = boxed Mixed (transfer the box)
     abi::emit_call_label(emitter, "__rt_hash_set");
     emitter.instruction("jmp __rt_unser_store_done_x");                         // return the possibly grown hash
 

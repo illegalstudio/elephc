@@ -26,9 +26,10 @@ pub(super) fn emit_reflection_assoc_array_to_result(
     abi::emit_load_int_immediate(
         ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), capacity as i64,
     );
-    abi::emit_load_int_immediate(
-        ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1),
-        runtime_value_tag(&value_type.codegen_repr()) as i64,
+    elephc_memoir::emit_load_value_tag(
+        ctx.emitter,
+        abi::int_arg_reg_name(ctx.emitter.target, 1),
+        runtime_value_tag(&value_type.codegen_repr()),
     );
     abi::emit_call_label(ctx.emitter, "__rt_hash_new");
 }
@@ -134,10 +135,10 @@ pub(super) fn emit_reflection_class_hash_insert(ctx: &mut FunctionContext<'_>, k
             abi::emit_pop_reg(ctx.emitter, "x0");
             abi::emit_symbol_address(ctx.emitter, "x1", &key_label);
             abi::emit_load_int_immediate(ctx.emitter, "x2", key_len as i64);
-            abi::emit_load_int_immediate(
+            elephc_memoir::emit_load_value_tag(
                 ctx.emitter,
                 "x5",
-                runtime_value_tag(&PhpType::Object("ReflectionClass".to_string())) as i64,
+                runtime_value_tag(&PhpType::Object("ReflectionClass".to_string())),
             );
             abi::emit_call_label(ctx.emitter, "__rt_hash_set");
         }
@@ -147,10 +148,10 @@ pub(super) fn emit_reflection_class_hash_insert(ctx: &mut FunctionContext<'_>, k
             abi::emit_pop_reg(ctx.emitter, "rdi");
             abi::emit_symbol_address(ctx.emitter, "rsi", &key_label);
             abi::emit_load_int_immediate(ctx.emitter, "rdx", key_len as i64);
-            abi::emit_load_int_immediate(
+            elephc_memoir::emit_load_value_tag(
                 ctx.emitter,
                 "r9",
-                runtime_value_tag(&PhpType::Object("ReflectionClass".to_string())) as i64,
+                runtime_value_tag(&PhpType::Object("ReflectionClass".to_string())),
             );
             abi::emit_call_label(ctx.emitter, "__rt_hash_set");
         }
@@ -167,10 +168,10 @@ pub(super) fn emit_reflection_method_hash_insert(ctx: &mut FunctionContext<'_>, 
             abi::emit_pop_reg(ctx.emitter, "x0");
             abi::emit_symbol_address(ctx.emitter, "x1", &key_label);
             abi::emit_load_int_immediate(ctx.emitter, "x2", key_len as i64);
-            abi::emit_load_int_immediate(
+            elephc_memoir::emit_load_value_tag(
                 ctx.emitter,
                 "x5",
-                runtime_value_tag(&PhpType::Object("ReflectionMethod".to_string())) as i64,
+                runtime_value_tag(&PhpType::Object("ReflectionMethod".to_string())),
             );
             abi::emit_call_label(ctx.emitter, "__rt_hash_set");
         }
@@ -180,10 +181,10 @@ pub(super) fn emit_reflection_method_hash_insert(ctx: &mut FunctionContext<'_>, 
             abi::emit_pop_reg(ctx.emitter, "rdi");
             abi::emit_symbol_address(ctx.emitter, "rsi", &key_label);
             abi::emit_load_int_immediate(ctx.emitter, "rdx", key_len as i64);
-            abi::emit_load_int_immediate(
+            elephc_memoir::emit_load_value_tag(
                 ctx.emitter,
                 "r9",
-                runtime_value_tag(&PhpType::Object("ReflectionMethod".to_string())) as i64,
+                runtime_value_tag(&PhpType::Object("ReflectionMethod".to_string())),
             );
             abi::emit_call_label(ctx.emitter, "__rt_hash_set");
         }
@@ -225,10 +226,10 @@ pub(super) fn emit_reflection_string_assoc_property_by_name(
     };
     abi::emit_pop_reg(ctx.emitter, object_reg);
     abi::emit_store_to_address(ctx.emitter, result_reg, object_reg, low_offset);
-    abi::emit_load_int_immediate(
+    elephc_memoir::emit_load_value_tag(
         ctx.emitter,
         abi::secondary_scratch_reg(ctx.emitter),
-        runtime_value_tag(&assoc_type) as i64,
+        runtime_value_tag(&assoc_type),
     );
     abi::emit_store_to_address(
         ctx.emitter,
@@ -266,7 +267,7 @@ pub(super) fn emit_reflection_string_hash_insert(ctx: &mut FunctionContext<'_>, 
             abi::emit_pop_reg(ctx.emitter, "x0");
             abi::emit_symbol_address(ctx.emitter, "x1", &key_label);
             abi::emit_load_int_immediate(ctx.emitter, "x2", key_len as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "x5", runtime_value_tag(&PhpType::Str) as i64);
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x5", runtime_value_tag(&PhpType::Str));
             abi::emit_call_label(ctx.emitter, "__rt_hash_set");
         }
         Arch::X86_64 => {
@@ -276,7 +277,7 @@ pub(super) fn emit_reflection_string_hash_insert(ctx: &mut FunctionContext<'_>, 
             abi::emit_pop_reg(ctx.emitter, "rdi");
             abi::emit_symbol_address(ctx.emitter, "rsi", &key_label);
             abi::emit_load_int_immediate(ctx.emitter, "rdx", key_len as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "r9", runtime_value_tag(&PhpType::Str) as i64);
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "r9", runtime_value_tag(&PhpType::Str));
             abi::emit_call_label(ctx.emitter, "__rt_hash_set");
         }
     }

@@ -69,9 +69,9 @@ pub fn emit_array_push_int(emitter: &mut impl Emitter) {
     emitter.instruction("ldr x10, [x0, #-8]");                                  // load packed array metadata to clear stale placeholder tagging
     emitter.instruction("lsr x11, x10, #8");                                    // move the value_type tag into the low bits
     emitter.instruction("and x11, x11, #0x7f");                                 // ignore the persistent COW flag while checking the value_type
-    emitter.instruction("cmp x11, #1");                                         // is this the empty-array string fallback tag?
+    crate::emit_compare_array_value_type(emitter, "x11", crate::ValueTag::STRING); // is this the empty-array string fallback tag?
     emitter.instruction("b.eq __rt_array_push_int_shape_clear");                // clear the stale string fallback tag before the first int append
-    emitter.instruction("cmp x11, #8");                                         // is this the empty-array never placeholder tag (e.g. `$dst = []`)?
+    crate::emit_compare_array_value_type(emitter, "x11", crate::ValueTag::NULL); // is this the empty-array never placeholder tag (e.g. `$dst = []`)?
     emitter.instruction("b.ne __rt_array_push_int_shape_ready");                // preserve refcounted tags pre-stamped by array_push_refcounted
     emitter.label("__rt_array_push_int_shape_clear");
     emitter.instruction("mov x12, #0x80ff");                                    // keep indexed-array kind and persistent COW metadata only
@@ -161,9 +161,9 @@ fn emit_array_push_int_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov r8, r11");                                         // copy metadata before isolating the value_type tag
     emitter.instruction("shr r8, 8");                                           // move the value_type tag into the low bits
     emitter.instruction("and r8, 0x7f");                                        // ignore the persistent COW flag while checking the value_type
-    emitter.instruction("cmp r8, 1");                                           // is this the empty-array string fallback tag?
+    crate::emit_compare_array_value_type(emitter, "r8", crate::ValueTag::STRING); // is this the empty-array string fallback tag?
     emitter.instruction("je __rt_array_push_int_x86_shape_clear");              // clear the stale string fallback tag before the first int append
-    emitter.instruction("cmp r8, 8");                                           // is this the empty-array never placeholder tag (e.g. `$dst = []`)?
+    crate::emit_compare_array_value_type(emitter, "r8", crate::ValueTag::NULL); // is this the empty-array never placeholder tag (e.g. `$dst = []`)?
     emitter.instruction("jne __rt_array_push_int_shape_ready");                 // preserve refcounted tags pre-stamped by array_push_refcounted
     emitter.label("__rt_array_push_int_x86_shape_clear");
     emitter.instruction("mov r8, 0xffffffff000080ff");                          // preserve heap marker, indexed-array kind, and persistent COW metadata

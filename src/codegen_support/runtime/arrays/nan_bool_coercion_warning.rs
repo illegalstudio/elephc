@@ -34,7 +34,7 @@
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
-use crate::codegen_support::sentinels::{NULL_SENTINEL, UNINITIALIZED_TYPED_PROPERTY_SENTINEL};
+use crate::codegen_support::sentinels::UNINITIALIZED_TYPED_PROPERTY_SENTINEL;
 
 /// The PHP 8.5 warning text for a NAN coerced to bool.
 ///
@@ -139,7 +139,7 @@ fn emit_nan_coercion_warning_aarch64(emitter: &mut Emitter, coercion: NanCoercio
 
     // -- filter elephc's in-band sentinels, which are quiet-NaN bit patterns php never warns on --
     emitter.instruction("fmov x9, d0");                                         // reinterpret the coerced float as raw bits for the sentinel guards
-    abi::emit_load_int_immediate(emitter, "x10", NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x10");
     emitter.instruction("cmp x9, x10");                                         // is this a missed read's in-band null rather than a user NAN?
     emitter.instruction(&format!("b.eq {done}"));                               // php reports Undefined array key for that, never the NAN warning
     abi::emit_load_int_immediate(emitter, "x10", UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
@@ -187,7 +187,7 @@ fn emit_nan_coercion_warning_x86_64(emitter: &mut Emitter, coercion: NanCoercion
 
     // -- filter elephc's in-band sentinels, which are quiet-NaN bit patterns php never warns on --
     emitter.instruction("movq rax, xmm0");                                      // reinterpret the coerced float as raw bits for the sentinel guards
-    abi::emit_load_int_immediate(emitter, "rcx", NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "rcx");
     emitter.instruction("cmp rax, rcx");                                        // is this a missed read's in-band null rather than a user NAN?
     emitter.instruction(&format!("je {done}"));                                 // php reports Undefined array key for that, never the NAN warning
     abi::emit_load_int_immediate(emitter, "rcx", UNINITIALIZED_TYPED_PROPERTY_SENTINEL);

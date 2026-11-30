@@ -14,7 +14,6 @@
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::abi;
-use crate::codegen_support::sentinels::POINTER_ARRAY_VALUE_TYPE;
 
 /// Emits `__rt_json_encode_array_dynamic`: encodes a PHP indexed array to a JSON array literal.
 ///
@@ -46,8 +45,8 @@ pub(crate) fn emit_json_encode_array_dynamic(emitter: &mut Emitter) {
     // The conditional branch skips OVER an unconditional one because AArch64 cannot name an
     // external label in a conditional branch.
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
-    emitter.instruction("and x9, x9, #0xff");                                   // isolate the low-byte heap kind
-    emitter.instruction("cmp x9, #3");                                          // kind 3 = associative hash storage
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "x9", "x9");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::HASH_KIND);                                          // kind 3 = associative hash storage
     emitter.instruction("b.ne __rt_json_arr_dyn_packed");                       // packed storage encodes inline below
     emitter.instruction("b __rt_json_encode_assoc");                            // hash storage is the object-form encoder's job
     emitter.label("__rt_json_arr_dyn_packed");
@@ -94,8 +93,7 @@ pub(crate) fn emit_json_encode_array_dynamic(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "x3", "x0"); // load the current array length
     emitter.instruction("str x3, [sp, #24]");                                   // save the array length for the element loop
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
-    emitter.instruction("lsr x9, x9, #8");                                      // move the packed value_type tag into the low bits
-    emitter.instruction("and x9, x9, #0x7f");                                   // isolate the packed value_type tag
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x9", "x9");
     emitter.instruction("str x9, [sp, #32]");                                   // save the array element value_type tag
     emitter.instruction("str xzr, [sp, #40]");                                  // initialize the loop index to zero
 
@@ -155,23 +153,27 @@ pub(crate) fn emit_json_encode_array_dynamic(emitter: &mut Emitter) {
 
     // -- dispatch on the array value_type tag --
     emitter.instruction("ldr x12, [sp, #32]");                                  // reload the packed array value_type tag
-    emitter.instruction("cmp x12, #0");                                         // does this array store ints?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::INT); // does this array store ints?
     emitter.instruction("b.eq __rt_json_arr_dyn_value_int");                    // ints encode through itoa
-    emitter.instruction("cmp x12, #1");                                         // does this array store strings?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::STRING); // does this array store strings?
     emitter.instruction("b.eq __rt_json_arr_dyn_value_str");                    // strings encode through the JSON string helper
-    emitter.instruction("cmp x12, #2");                                         // does this array store floats?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::FLOAT);                                         // does this array store floats?
     emitter.instruction("b.eq __rt_json_arr_dyn_value_float");                  // floats encode through ftoa
-    emitter.instruction("cmp x12, #3");                                         // does this array store bools?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::BOOL);                                         // does this array store bools?
     emitter.instruction("b.eq __rt_json_arr_dyn_value_bool");                   // bools encode through the JSON bool helper
-    emitter.instruction("cmp x12, #4");                                         // does this array store nested indexed arrays?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::INDEXED_ARRAY);                                         // does this array store nested indexed arrays?
     emitter.instruction("b.eq __rt_json_arr_dyn_value_array");                  // nested arrays encode recursively
-    emitter.instruction("cmp x12, #5");                                         // does this array store nested associative arrays?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::ASSOC_ARRAY);                                         // does this array store nested associative arrays?
     emitter.instruction("b.eq __rt_json_arr_dyn_value_assoc");                  // nested hashes encode through the assoc helper
-    emitter.instruction("cmp x12, #6");                                         // does this array store object instances?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::OBJECT); // does this array store object instances?
     emitter.instruction("b.eq __rt_json_arr_dyn_value_object");                 // objects encode through the object descriptor walker
-    emitter.instruction("cmp x12, #7");                                         // does this array store boxed mixed payloads?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::MIXED);                                         // does this array store boxed mixed payloads?
     emitter.instruction("b.eq __rt_json_arr_dyn_value_mixed");                  // boxed mixed payloads encode through the mixed helper
-    emitter.instruction(&format!("cmp x12, #{}", POINTER_ARRAY_VALUE_TYPE));    // does this array store raw ?ptr<T> words?
+    elephc_memoir::emit_compare_array_value_type(
+        emitter,
+        "x12",
+        elephc_memoir::ArrayValueType::POINTER_WORD,
+    );                                                                           // does this array store raw nullable pointer words?
     emitter.instruction("b.eq __rt_json_arr_dyn_value_pointer");                // pointer words encode as null or an integer address
     emitter.instruction("b __rt_json_arr_dyn_value_null");                      // null and unsupported payloads encode as JSON null
 
@@ -307,8 +309,8 @@ fn emit_json_encode_array_dynamic_linux_x86_64(emitter: &mut Emitter) {
     // container in RAX and returns rax/rdx exactly as this entry does. NOTE the register:
     // every json encoder here carries the array in RAX, not rdi.
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "r11", "rax");
-    emitter.instruction("and r11, 0xff");                                       // isolate the low-byte heap kind
-    emitter.instruction("cmp r11, 3");                                          // kind 3 = associative hash storage
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "r11", "r11");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "r11", elephc_memoir::layout::HASH_KIND);                                          // kind 3 = associative hash storage
     emitter.instruction("jne __rt_json_arr_dyn_packed");                        // packed storage encodes inline below
     emitter.instruction("jmp __rt_json_encode_assoc");                          // hash storage is the object-form encoder's job
     emitter.label("__rt_json_arr_dyn_packed");
@@ -401,23 +403,27 @@ fn emit_json_encode_array_dynamic_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("lea rdi, [rbp - 96]");                                 // address of the output-buffer descriptor
     emitter.instruction("call __rt_strbuf_sync");                               // nested JSON helpers must not format over the existing prefix
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the packed indexed-array value_type tag for runtime JSON dispatch
-    emitter.instruction("cmp r10, 0");                                          // does this indexed array store integers?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::INT); // does this indexed array store integers?
     emitter.instruction("je __rt_json_arr_dyn_value_int");                      // encode integer elements through the decimal integer helper
-    emitter.instruction("cmp r10, 1");                                          // does this indexed array store strings?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::STRING); // does this indexed array store strings?
     emitter.instruction("je __rt_json_arr_dyn_value_str");                      // encode string elements through the JSON string helper
-    emitter.instruction("cmp r10, 2");                                          // does this indexed array store floats?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::FLOAT);                                          // does this indexed array store floats?
     emitter.instruction("je __rt_json_arr_dyn_value_float");                    // encode float elements through the decimal float helper
-    emitter.instruction("cmp r10, 3");                                          // does this indexed array store bools?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::BOOL);                                          // does this indexed array store bools?
     emitter.instruction("je __rt_json_arr_dyn_value_bool");                     // encode bool elements through the JSON bool helper
-    emitter.instruction("cmp r10, 4");                                          // does this indexed array store nested indexed arrays?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // does this indexed array store nested indexed arrays?
     emitter.instruction("je __rt_json_arr_dyn_value_array");                    // encode nested indexed arrays recursively
-    emitter.instruction("cmp r10, 5");                                          // does this indexed array store nested associative arrays?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // does this indexed array store nested associative arrays?
     emitter.instruction("je __rt_json_arr_dyn_value_assoc");                    // encode nested associative arrays recursively
-    emitter.instruction("cmp r10, 6");                                          // does this indexed array store object instances?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::OBJECT); // does this indexed array store object instances?
     emitter.instruction("je __rt_json_arr_dyn_value_object");                   // encode objects through the object descriptor walker
-    emitter.instruction("cmp r10, 7");                                          // does this indexed array store boxed mixed payloads?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::MIXED);                                          // does this indexed array store boxed mixed payloads?
     emitter.instruction("je __rt_json_arr_dyn_value_mixed");                    // encode boxed mixed payloads through the mixed JSON helper
-    emitter.instruction(&format!("cmp r10, {}", POINTER_ARRAY_VALUE_TYPE));     // does this indexed array store raw ?ptr<T> words?
+    elephc_memoir::emit_compare_array_value_type(
+        emitter,
+        "r10",
+        elephc_memoir::ArrayValueType::POINTER_WORD,
+    );                                                                           // does this indexed array store raw nullable pointer words?
     emitter.instruction("je __rt_json_arr_dyn_value_pointer");                  // pointer words encode as null or an integer address
     emitter.instruction("jmp __rt_json_arr_dyn_value_null");                    // unsupported payloads currently degrade to JSON null
 

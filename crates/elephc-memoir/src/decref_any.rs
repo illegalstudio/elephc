@@ -12,7 +12,6 @@
 
 use crate::{abi, Emitter};
 use crate::Arch;
-use crate::layout::{REFERENCE_CELL_HEAP_KIND, CALLABLE_HEAP_KIND};
 
 
 /// Uniform release dispatcher for mixed heap-backed values.
@@ -53,24 +52,24 @@ pub fn emit_decref_any(emitter: &mut impl Emitter) {
     emitter.instruction("ldr x12, [x12]");                                      // load sweep-only child-release suppression
     emitter.instruction("cbz x12, __rt_decref_any_dispatch");                   // destructor callbacks still balance real graph owners
     emitter.instruction("and x13, x11, #0xff");                                 // isolate the low-byte heap kind tag
-    emitter.instruction("cmp x13, #2");                                         // is this a refcounted indexed array?
+    crate::heap_kind::emit_compare_kind(emitter, "x13", crate::layout::ARRAY_KIND); // is this a refcounted indexed array?
     emitter.instruction("b.lo __rt_decref_any_dispatch");                       // strings should still be freed immediately
     // -- non-graph arrays are released normally because the collector never sweeps them --
     emitter.instruction("b.ne __rt_decref_any_graph_kind");                     // other heap kinds keep their existing graph classification
-    emitter.instruction("ubfx x14, x11, #8, #7");                               // isolate array value_type without the COW or collector flags
-    emitter.instruction("cmp x14, #4");                                         // only reference-bearing indexed arrays participate in the graph
+    crate::values::array_header::emit_extract_value_tag_aarch64(emitter, "x14", "x11");
+    crate::emit_compare_array_value_type(emitter, "x14", crate::ValueTag::INDEXED_ARRAY); // only reference-bearing indexed arrays participate in the graph
     emitter.instruction("b.lo __rt_decref_any_dispatch");                       // scalar and string array leaves retain ordinary cleanup
-    emitter.instruction("cmp x14, #10");                                        // callable slots own descriptors with managed capture graphs
+    crate::emit_compare_array_value_type(emitter, "x14", crate::ValueTag::CALLABLE); // callable slots own descriptors with managed capture graphs
     emitter.instruction("b.eq __rt_decref_any_callable_tag_62");                // admit callable ownership without admitting scalar tags
-    emitter.instruction("cmp x14, #7");                                         // reject unknown element storage from sweep suppression
+    crate::emit_compare_array_value_type(emitter, "x14", crate::ValueTag::MIXED); // reject unknown element storage from sweep suppression
     emitter.instruction("b.hi __rt_decref_any_dispatch");                       // packed integers cannot form cycles and still own their array buffer
     emitter.label("__rt_decref_any_callable_tag_62");
     emitter.label("__rt_decref_any_graph_kind");
-    emitter.instruction(&format!("cmp x13, #{CALLABLE_HEAP_KIND}"));            // callable descriptors own graph captures
+    crate::heap_kind::emit_compare_kind(emitter, "x13", crate::layout::CALLABLE_KIND); // callable descriptors own graph captures
     emitter.instruction("b.eq __rt_decref_any_graph_child");                    // select callable traversal or ownership dispatch
-    emitter.instruction(&format!("cmp x13, #{REFERENCE_CELL_HEAP_KIND}"));      // owned reference cells are collector graph nodes
+    crate::heap_kind::emit_compare_kind(emitter, "x13", crate::layout::REFERENCE_CELL_KIND); // owned reference cells are collector graph nodes
     emitter.instruction("b.eq __rt_decref_any_graph_child");                    // apply sweep suppression to reference cells
-    emitter.instruction("cmp x13, #6");                                         // is this within the refcounted array/hash/object/mixed/throwable range?
+    crate::heap_kind::emit_compare_kind(emitter, "x13", crate::layout::THROWABLE_KIND); // is this within the refcounted array/hash/object/mixed/throwable range?
     emitter.instruction("b.hi __rt_decref_any_dispatch");                       // raw/untyped blocks are not part of refcounted graph cleanup
     emitter.label("__rt_decref_any_graph_child");
     emitter.instruction("tbz x11, #17, __rt_decref_any_dispatch");              // only current snapshot members suppress ordinary releases
@@ -82,21 +81,21 @@ pub fn emit_decref_any(emitter: &mut impl Emitter) {
     // -- dispatch to the concrete release routine --
     emitter.label("__rt_decref_any_dispatch");
     emitter.instruction("and x11, x11, #0xff");                                 // keep only the low-byte heap kind tag
-    emitter.instruction("cmp x11, #1");                                         // is this an owned string buffer?
+    crate::heap_kind::emit_compare_kind(emitter, "x11", crate::layout::STRING_KIND); // is this an owned string buffer?
     emitter.instruction("b.eq __rt_decref_any_string");                         // release strings via heap_free_safe
-    emitter.instruction("cmp x11, #2");                                         // is this an indexed array?
+    crate::heap_kind::emit_compare_kind(emitter, "x11", crate::layout::ARRAY_KIND); // is this an indexed array?
     emitter.instruction("b.eq __rt_decref_any_array");                          // release arrays through __rt_decref_array
-    emitter.instruction("cmp x11, #3");                                         // is this an associative array / hash?
+    crate::heap_kind::emit_compare_kind(emitter, "x11", crate::layout::HASH_KIND); // is this an associative array / hash?
     emitter.instruction("b.eq __rt_decref_any_hash");                           // release hashes through __rt_decref_hash
-    emitter.instruction("cmp x11, #4");                                         // is this an object instance?
+    crate::heap_kind::emit_compare_kind(emitter, "x11", crate::layout::OBJECT_KIND); // is this an object instance?
     emitter.instruction("b.eq __rt_decref_any_object");                         // release objects through __rt_decref_object
-    emitter.instruction("cmp x11, #5");                                         // is this a boxed mixed value?
+    crate::heap_kind::emit_compare_kind(emitter, "x11", crate::layout::MIXED_KIND); // is this a boxed mixed value?
     emitter.instruction("b.eq __rt_decref_any_mixed");                          // release mixed cells through __rt_decref_mixed
-    emitter.instruction(&format!("cmp x11, #{CALLABLE_HEAP_KIND}"));            // callable descriptors own graph captures
+    crate::heap_kind::emit_compare_kind(emitter, "x11", crate::layout::CALLABLE_KIND); // callable descriptors own graph captures
     emitter.instruction("b.eq __rt_decref_any_callable");                       // select callable traversal or ownership dispatch
-    emitter.instruction(&format!("cmp x11, #{REFERENCE_CELL_HEAP_KIND}"));      // recognize independently owned reference cells
+    crate::heap_kind::emit_compare_kind(emitter, "x11", crate::layout::REFERENCE_CELL_KIND); // recognize independently owned reference cells
     emitter.instruction("b.eq __rt_decref_any_reference");                      // select a local dispatch stub for final-owner cell cleanup
-    emitter.instruction("cmp x11, #6");                                         // is this a throwable object?
+    crate::heap_kind::emit_compare_kind(emitter, "x11", crate::layout::THROWABLE_KIND); // is this a throwable object?
     emitter.instruction("b.eq __rt_decref_any_object");                         // release throwables through the object decref helper
     emitter.instruction("ret");                                                 // unknown/raw kinds need no release
 
@@ -166,45 +165,44 @@ fn emit_decref_any_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("jnz __rt_decref_any_dispatch");                        // preserve normal cleanup for reachable children
     emitter.instruction("mov r11, r10");                                        // keep the full kind word until dispatch
     emitter.instruction("and r11d, 0xff");                                      // inspect the concrete heap kind
-    emitter.instruction("cmp r11d, 2");                                         // strings and raw allocations are not swept graph nodes
+    crate::heap_kind::emit_compare_kind(emitter, "r11d", crate::layout::ARRAY_KIND); // strings and raw allocations are not swept graph nodes
     emitter.instruction("jb __rt_decref_any_dispatch");                         // release non-graph children through their ordinary helper
     // -- non-graph arrays are released normally because the collector never sweeps them --
     emitter.instruction("jne __rt_decref_any_graph_kind");                      // other heap kinds keep their existing graph classification
     emitter.instruction("mov r11, r10");                                        // preserve the full header while selecting array storage
-    emitter.instruction("shr r11, 8");                                          // move the array value_type into the low bits
-    emitter.instruction("and r11d, 0x7f");                                      // exclude the persistent COW and transient collector flags
-    emitter.instruction("cmp r11d, 4");                                         // only reference-bearing arrays are swept graph nodes
+    crate::values::array_header::emit_extract_value_tag_x86_64(emitter, "r11", "r11d");
+    crate::emit_compare_array_value_type(emitter, "r11d", crate::ValueTag::INDEXED_ARRAY); // only reference-bearing arrays are swept graph nodes
     emitter.instruction("jb __rt_decref_any_dispatch");                         // scalar and string array leaves retain ordinary cleanup
-    emitter.instruction("cmp r11d, 10");                                        // callable slots own descriptors with managed capture graphs
+    crate::emit_compare_array_value_type(emitter, "r11d", crate::ValueTag::CALLABLE); // callable slots own descriptors with managed capture graphs
     emitter.instruction("je __rt_decref_any_callable_tag_171");                 // admit callable ownership without admitting scalar tags
-    emitter.instruction("cmp r11d, 7");                                         // reject unknown element storage from sweep suppression
+    crate::emit_compare_array_value_type(emitter, "r11d", crate::ValueTag::MIXED); // reject unknown element storage from sweep suppression
     emitter.instruction("ja __rt_decref_any_dispatch");                         // unsupported storage keeps ordinary ownership
     emitter.label("__rt_decref_any_callable_tag_171");
-    emitter.instruction("mov r11d, 2");                                         // restore the concrete kind before the existing graph-range test
+    crate::heap_kind::emit_load_kind(emitter, "r11d", crate::layout::ARRAY_KIND); // restore the concrete kind before the existing graph-range test
     emitter.label("__rt_decref_any_graph_kind");
-    emitter.instruction("cmp r11d, 5");                                         // the collector directly reclaims array, hash, object, and Mixed nodes
+    crate::heap_kind::emit_compare_kind(emitter, "r11d", crate::layout::MIXED_KIND); // the collector directly reclaims array, hash, object, and Mixed nodes
     emitter.instruction("jbe __rt_decref_any_done");                            // never decrement already reclaimed or independently pinned doomed nodes
-    emitter.instruction(&format!("cmp r11d, {CALLABLE_HEAP_KIND}"));            // callable descriptors own graph captures
+    crate::heap_kind::emit_compare_kind(emitter, "r11d", crate::layout::CALLABLE_KIND); // callable descriptors own graph captures
     emitter.instruction("je __rt_decref_any_done");                             // select callable traversal or ownership dispatch
-    emitter.instruction(&format!("cmp r11d, {REFERENCE_CELL_HEAP_KIND}"));      // owned reference cells are independently swept graph nodes
+    crate::heap_kind::emit_compare_kind(emitter, "r11d", crate::layout::REFERENCE_CELL_KIND); // owned reference cells are independently swept graph nodes
     emitter.instruction("je __rt_decref_any_done");                             // leave doomed cell retirement to the collector
     emitter.label("__rt_decref_any_dispatch");
     emitter.instruction("and r10, 0xff");                                       // isolate the low-byte uniform heap kind tag for the concrete release dispatch
-    emitter.instruction("cmp r10, 1");                                          // does this heap-backed payload own a persisted string buffer?
+    crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::STRING_KIND); // does this heap-backed payload own a persisted string buffer?
     emitter.instruction("je __rt_decref_any_string");                           // strings release through heap_free_safe on x86_64
-    emitter.instruction("cmp r10, 2");                                          // does this heap-backed payload point at an indexed array?
+    crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::ARRAY_KIND); // does this heap-backed payload point at an indexed array?
     emitter.instruction("je __rt_decref_any_array");                            // indexed arrays release through the x86_64 array decref helper
-    emitter.instruction("cmp r10, 3");                                          // does this heap-backed payload point at an associative array?
+    crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::HASH_KIND); // does this heap-backed payload point at an associative array?
     emitter.instruction("je __rt_decref_any_hash");                             // hashes release through the x86_64 hash decref helper
-    emitter.instruction("cmp r10, 4");                                          // does this heap-backed payload point at an object instance?
+    crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::OBJECT_KIND); // does this heap-backed payload point at an object instance?
     emitter.instruction("je __rt_decref_any_object");                           // objects release through the x86_64 object decref helper
-    emitter.instruction("cmp r10, 5");                                          // does this heap-backed payload point at a boxed mixed cell?
+    crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::MIXED_KIND); // does this heap-backed payload point at a boxed mixed cell?
     emitter.instruction("je __rt_decref_any_mixed");                            // mixed cells release through the x86_64 mixed decref helper
-    emitter.instruction(&format!("cmp r10, {CALLABLE_HEAP_KIND}"));             // callable descriptors own graph captures
+    crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::CALLABLE_KIND); // callable descriptors own graph captures
     emitter.instruction("je __rt_decref_any_callable");                         // select callable traversal or ownership dispatch
-    emitter.instruction(&format!("cmp r10, {REFERENCE_CELL_HEAP_KIND}"));       // recognize independently owned reference cells
+    crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::REFERENCE_CELL_KIND); // recognize independently owned reference cells
     emitter.instruction("je __rt_decref_any_reference");                        // select a local dispatch stub for final-owner cell cleanup
-    emitter.instruction("cmp r10, 6");                                          // does this heap-backed payload point at a throwable object (issue #448)?
+    crate::heap_kind::emit_compare_kind(emitter, "r10", crate::layout::THROWABLE_KIND); // does this heap-backed payload point at a throwable object (issue #448)?
     emitter.instruction("je __rt_decref_any_object");                           // throwables release through the x86_64 object decref helper like plain objects
     emitter.instruction("jmp __rt_decref_any_done");                            // unknown/raw heap kinds need no release work in the current x86_64 bootstrap runtime
 

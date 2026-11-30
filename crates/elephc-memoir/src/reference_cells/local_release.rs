@@ -8,7 +8,6 @@
 //! - C arguments are a nullable unary payload-release entry, the owned cell pointer, and a defer flag.
 //! - The cell is freed before an accumulated exception rejoins the enclosing exception chain.
 
-use crate::layout::REFERENCE_CELL_HEAP_KIND;
 use crate::{abi, Emitter, Arch, TargetAbi};
 
 const FRAME: usize = 64;
@@ -65,13 +64,11 @@ pub fn emit_local_ref_cell_release(emitter: &mut impl Emitter) {
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction("ldrb w9, [x0, #-8]");                          // distinguish managed property cells from typed local fallback cells
-            emitter.instruction(&format!("cmp w9, #{REFERENCE_CELL_HEAP_KIND}")); // managed cells carry their own payload release metadata
+            crate::heap_kind::emit_compare_kind(emitter, "w9", crate::layout::REFERENCE_CELL_KIND); // managed cells carry their own payload release metadata
             emitter.instruction("b.eq __rt_local_ref_cell_release_managed");    // release the payload using its current cell shape
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!(                                       // managed cells carry their own payload release metadata
-                "cmp BYTE PTR [rax - 8], {REFERENCE_CELL_HEAP_KIND}"
-            ));
+            crate::heap_kind::emit_compare_kind_x86_64(emitter, "rax", crate::layout::REFERENCE_CELL_KIND); // managed cells carry their own payload release metadata
             emitter.instruction("je __rt_local_ref_cell_release_managed");      // release the payload using its current cell shape
         }
     }

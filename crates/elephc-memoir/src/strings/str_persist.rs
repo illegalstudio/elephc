@@ -15,7 +15,6 @@
 //! - The allocator's live-base bitmap rejects interior pointers in constant time.
 //! - Optional INI metadata records fresh lazy origins and preserves complete copies without native heap references.
 
-use crate::layout::CONCAT_TEMP_HEAP_KIND;
 use crate::{Emitter, Arch};
 
 /// Emits a probe that accepts only the exact payload base of a live transient concat block.
@@ -42,7 +41,10 @@ fn emit_transient_base_probe(emitter: &mut impl Emitter) {
         emitter.instruction("test al, 7");                                      // every real payload base has eight-byte alignment
         emitter.instruction("jnz __rt_str_transient_base_zero_x86");            // reject unaligned interior byte pointers
         emitter.instruction("mov r10, QWORD PTR [rax - 8]");                    // cheaply reject ordinary strings before probing the side table
-        emitter.instruction(&format!("mov r11, 0x{:x}", crate::layout::x86_64_heap_kind_word(CONCAT_TEMP_HEAP_KIND))); // materialize the complete transient kind word
+        emitter.emit_load_int_immediate(
+            "r11",
+            crate::layout::x86_64_heap_kind_word(crate::layout::CONCAT_TEMP_KIND.raw()) as i64,
+        );
         emitter.instruction("cmp r10, r11");                                    // do the candidate's preceding bytes even carry the full marker?
         emitter.instruction("jne __rt_str_transient_base_zero_x86");            // ordinary strings avoid all side-table work
         emitter.instruction("mov r9, rax");                                     // copy the candidate before deriving its heap-relative offset
@@ -82,7 +84,7 @@ fn emit_transient_base_probe(emitter: &mut impl Emitter) {
     emitter.instruction("tst x0, #7");                                          // every real payload base has eight-byte alignment
     emitter.instruction("b.ne __rt_str_transient_base_zero");                   // reject unaligned interior byte pointers
     emitter.instruction("ldr x11, [x0, #-8]");                                  // cheaply reject ordinary strings before probing the side table
-    emitter.instruction(&format!("cmp x11, #{}", CONCAT_TEMP_HEAP_KIND));       // do the candidate's preceding bytes carry the complete transient kind?
+    crate::heap_kind::emit_compare_kind(emitter, "x11", crate::layout::CONCAT_TEMP_KIND); // do the candidate's preceding bytes carry the complete transient kind?
     emitter.instruction("b.ne __rt_str_transient_base_zero");                   // ordinary strings avoid all side-table work
     emitter.instruction("sub x11, x0, x9");                                     // derive the candidate's heap-relative byte offset
     emitter.instruction("lsr x12, x11, #6");                                    // select one bitmap byte for each 64 heap bytes
@@ -136,8 +138,7 @@ pub fn emit_str_claim(emitter: &mut impl Emitter, mbstring: bool) {
     emitter.instruction("mov x0, x1");                                          // pass the payload pointer to the uniform heap-kind probe
     emitter.instruction("bl __rt_str_transient_base");                          // require the exact base of a live transient block
     emitter.instruction("cbz x0, __rt_str_claim_keep");                         // scratch, slices, literals and owned strings are already safe to share
-    emitter.instruction("mov x9, #1");                                          // heap kind 1 = owned elephc string
-    emitter.instruction("str x9, [x1, #-8]");                                   // retag the transient block as owned so later persists duplicate it
+    crate::heap_kind::emit_store_kind(emitter, "x1", crate::layout::STRING_KIND, "x9"); // retag the transient block as owned so later persists duplicate it
     if mbstring {
         emitter.instruction("bl __rt_mbstring_ini_fresh");                      // assign a fresh logical origin to the newly owned block
     }
@@ -172,8 +173,7 @@ fn emit_str_claim_linux_x86_64(emitter: &mut impl Emitter, mbstring: bool) {
     emitter.instruction("test eax, eax");                                       // did the exact-base probe accept this payload?
     emitter.instruction("jz __rt_str_claim_keep_x86");                          // scratch, slices, literals and owned strings are already safe to share
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the transient block pointer for the in-place retag
-    emitter.instruction(&format!("mov r10, 0x{:x}", crate::layout::x86_64_heap_kind_word(1))); // materialize the owned-string heap kind word with the x86_64 heap marker
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // retag the transient block as owned so later persists duplicate it
+    crate::heap_kind::emit_store_kind(emitter, "rax", crate::layout::STRING_KIND, "r10"); // retag the transient block as owned so later persists duplicate it
     if mbstring {
         emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                   // restore the length the metadata hook expects in the result pair
         emitter.instruction("call __rt_mbstring_ini_fresh");                    // assign a fresh logical origin to the newly owned block
@@ -222,8 +222,7 @@ pub fn emit_str_persist(emitter: &mut impl Emitter, mbstring: bool) {
     emitter.instruction("bl __rt_str_transient_base");                          // require the exact base of a live transient block
     emitter.instruction("ldp x29, x30, [sp], #16");                             // restore the frame pointer and return address after the probe
     emitter.instruction("cbz x0, __rt_str_persist_duplicate");                  // every other source, including slices, gets a fresh owned duplicate
-    emitter.instruction("mov x9, #1");                                          // heap kind 1 = persisted elephc string
-    emitter.instruction("str x9, [x1, #-8]");                                   // retag the concat temporary as an owned string in place
+    crate::heap_kind::emit_store_kind(emitter, "x1", crate::layout::STRING_KIND, "x9"); // retag the concat temporary as an owned string in place
     if mbstring {
         emitter.instruction("stp x29, x30, [sp, #-16]!");                       // preserve linkage while recording the newly stabilized concat result
         emitter.instruction("bl __rt_mbstring_ini_fresh");                      // assign a fresh logical origin without reading or retaining its bytes
@@ -256,9 +255,7 @@ pub fn emit_str_persist(emitter: &mut impl Emitter, mbstring: bool) {
     emitter.instruction("sub x4, x4, x3");                                      // x4 = 64 - leading_zeros = ceil(log2)
     emitter.instruction("lsl x0, x0, x4");                                      // x0 = 1 << ceil(log2(len)) = next power of 2
     emitter.label("__rt_str_persist_alloc");
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate on heap, x0 = heap pointer
-    emitter.instruction("mov x6, #1");                                          // heap kind 1 = persisted elephc string
-    emitter.instruction("str x6, [x0, #-8]");                                   // store string kind in the uniform heap header
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::STRING_KIND); // allocate and classify persisted string storage
 
     // -- copy bytes from source to heap --
     emitter.instruction("ldr x1, [sp, #0]");                                    // x1 = source pointer (restored)
@@ -325,8 +322,7 @@ fn emit_str_persist_linux_x86_64(emitter: &mut impl Emitter, mbstring: bool) {
     emitter.instruction("test eax, eax");                                       // did the exact-base probe accept this payload?
     emitter.instruction("jz __rt_str_persist_duplicate");                       // every other source, including slices, gets a fresh owned duplicate
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the concat temporary payload pointer for the in-place retag
-    emitter.instruction(&format!("mov r10, 0x{:x}", crate::layout::x86_64_heap_kind_word(1))); // materialize the owned-string heap kind word with the x86_64 heap magic marker
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // retag the concat temporary as an owned string in place
+    crate::heap_kind::emit_store_kind(emitter, "rax", crate::layout::STRING_KIND, "r10"); // retag the concat temporary as an owned string in place
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // restore the original string length for the x86_64 string result pair
     if mbstring {
         emitter.instruction("call __rt_mbstring_ini_fresh");                    // record the newly stabilized concat result before any subsequent alias copy
@@ -337,9 +333,7 @@ fn emit_str_persist_linux_x86_64(emitter: &mut impl Emitter, mbstring: bool) {
 
     emitter.label("__rt_str_persist_duplicate");
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the byte length into the x86_64 heap helper input register
-    emitter.instruction("call __rt_heap_alloc");                                // allocate owned string storage and return the payload pointer in rax
-    emitter.instruction(&format!("mov r10, 0x{:x}", crate::layout::x86_64_heap_kind_word(1))); // materialize the owned-string heap kind word with the x86_64 heap magic marker
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the allocated payload as a persisted elephc string in the uniform heap header
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::STRING_KIND); // allocate and classify persisted string storage
     emitter.instruction("mov r8, rax");                                         // preserve the destination heap pointer for the byte-copy loop and final return value
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the source pointer after the allocator helper returns
     emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // reload the source byte length after the allocator helper returns
@@ -397,15 +391,9 @@ pub fn emit_branch_unless_transient(emitter: &mut impl crate::Emitter, pointer: 
         emitter.emit_reg_move(result, pointer);
     }
     emitter.emit_call_label("__rt_heap_kind");
-    let kind = crate::layout::CONCAT_TEMP_HEAP_KIND;
-    match emitter.arch() {
-        crate::Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {result}, #{kind}"));             // accept only an unadopted native allocation
-            emitter.instruction(&format!("b.ne {skip}"));                       // leave borrowed and adopted values live
-        }
-        crate::Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {result}, {kind}"));              // accept only an unadopted native allocation
-            emitter.instruction(&format!("jne {skip}"));                        // leave borrowed and adopted values live
-        }
-    }
+    crate::heap_kind::emit_compare_kind(emitter, result, crate::layout::CONCAT_TEMP_KIND);
+    emitter.instruction(&match emitter.arch() {
+        crate::Arch::AArch64 => format!("b.ne {skip}"),
+        crate::Arch::X86_64 => format!("jne {skip}"),
+    });                                                                        // leave borrowed and adopted values live
 }

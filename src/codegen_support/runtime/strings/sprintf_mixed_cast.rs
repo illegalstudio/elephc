@@ -53,9 +53,13 @@ fn emit_sprintf_mixed_to_int_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #32");                                    // establish this helper's frame pointer
     emitter.instruction("str x2, [sp, #8]");                                    // preserve integer-versus-float warning kind
     emitter.instruction("str x3, [sp, #16]");                                   // preserve the optional eval context
-    emitter.instruction("cmp x0, #7");                                          // is the record payload a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED);                                          // is the record payload a boxed Mixed cell?
     emitter.instruction("b.eq __rt_sprintf_mixed_int_unbox");                   // inspect the concrete boxed tag
-    emitter.instruction("cmp x0, #11");                                         // type-erased Iterable record?
+    elephc_memoir::strings::sprintf_record::emit_compare(
+        emitter,
+        "x0",
+        elephc_memoir::strings::sprintf_record::SprintfRecordTag::ERASED_ITERABLE,
+    );
     emitter.instruction("b.eq __rt_sprintf_mixed_int_iterable");                // classify it by heap kind
     emitter.instruction("b __rt_sprintf_mixed_int_dispatch");                   // other raw tags are already concrete
     emitter.label("__rt_sprintf_mixed_int_unbox");
@@ -67,25 +71,25 @@ fn emit_sprintf_mixed_to_int_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x1");                                          // pass the erased payload to heap classification
     emitter.instruction("bl __rt_heap_kind");                                   // recover its concrete runtime heap kind
     emitter.instruction("ldr x1, [sp, #0]");                                    // restore the erased payload for conversion
-    emitter.instruction("cmp x0, #2");                                          // indexed-array heap kind?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::ARRAY_KIND);                                          // indexed-array heap kind?
     emitter.instruction("b.eq __rt_sprintf_mixed_int_array");                   // apply PHP array numeric conversion
-    emitter.instruction("cmp x0, #3");                                          // associative-array heap kind?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::HASH_KIND);                                          // associative-array heap kind?
     emitter.instruction("b.eq __rt_sprintf_mixed_int_array");                   // apply PHP array numeric conversion
-    emitter.instruction("cmp x0, #4");                                          // native-object heap kind?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::OBJECT_KIND);                                          // native-object heap kind?
     emitter.instruction("b.eq __rt_sprintf_mixed_int_object");                  // warn and normalize the object to one
-    emitter.instruction("cmp x0, #6");                                          // eval-object heap kind?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::THROWABLE_KIND); // eval-object heap kind?
     emitter.instruction("b.eq __rt_sprintf_mixed_int_object");                  // warn and normalize the object to one
     emitter.instruction("b __rt_sprintf_mixed_int_zero");                       // unknown erased values normalize to zero
     emitter.label("__rt_sprintf_mixed_int_dispatch");
-    emitter.instruction("cmp x0, #4");                                          // indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // indexed array?
     emitter.instruction("b.eq __rt_sprintf_mixed_int_array");                   // arrays cast to zero or one by emptiness
-    emitter.instruction("cmp x0, #5");                                          // associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // associative array?
     emitter.instruction("b.eq __rt_sprintf_mixed_int_array");                   // hashes share PHP's array numeric cast
-    emitter.instruction("cmp x0, #6");                                          // object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // object?
     emitter.instruction("b.eq __rt_sprintf_mixed_int_object");                  // every object warns and casts to integer one
-    emitter.instruction("cmp x0, #9");                                          // resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // resource?
     emitter.instruction("b.eq __rt_sprintf_mixed_int_resource");                // resources format through their public resource id
-    emitter.instruction("cmp x0, #10");                                         // callable descriptor (Closure shape)?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                                         // callable descriptor (Closure shape)?
     emitter.instruction("b.eq __rt_sprintf_mixed_int_callable");                // callable objects warn as Closure and cast to one
     emitter.instruction("mov x0, #0");                                          // unknown non-scalars normalize to zero, never their raw payload
     emitter.instruction("b __rt_sprintf_mixed_int_done");                       // restore the helper frame and return
@@ -146,7 +150,7 @@ fn emit_sprintf_mixed_to_string_aarch64(emitter: &mut Emitter, eval_bridge: bool
     emitter.instruction("str x0, [sp, #104]");                                  // preserve the concrete tag for conversion errors
     emitter.instruction("str x2, [sp, #16]");                                   // save the optional eval context
     emitter.instruction("stp xzr, xzr, [sp, #48]");                             // no eval input box and no ownership yet
-    emitter.instruction("cmp x0, #7");                                          // boxed Mixed record?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED);                                          // boxed Mixed record?
     emitter.instruction("b.ne __rt_sprintf_mixed_string_raw");                  // raw tags are already concrete
     emitter.instruction("str x1, [sp, #48]");                                   // preserve the borrowed box for eval fallback
     emitter.instruction("mov x0, x1");                                          // mixed_unbox consumes the box in x0
@@ -155,33 +159,37 @@ fn emit_sprintf_mixed_to_string_aarch64(emitter: &mut Emitter, eval_bridge: bool
     emitter.instruction("str x1, [sp, #8]");                                    // retain the unboxed payload for diagnostics
     emitter.instruction("b __rt_sprintf_mixed_string_dispatch");                // apply concrete semantics
     emitter.label("__rt_sprintf_mixed_string_raw");
-    emitter.instruction("cmp x0, #11");                                         // type-erased Iterable record?
+    elephc_memoir::strings::sprintf_record::emit_compare(
+        emitter,
+        "x0",
+        elephc_memoir::strings::sprintf_record::SprintfRecordTag::ERASED_ITERABLE,
+    );
     emitter.instruction("b.ne __rt_sprintf_mixed_string_dispatch");             // other raw tags are concrete
     emitter.instruction("mov x0, x1");                                          // classify the erased payload by heap kind
     emitter.instruction("bl __rt_heap_kind");                                   // 2/3 arrays, 4/6 objects
     emitter.instruction("ldr x1, [sp, #8]");                                    // restore the erased payload
-    emitter.instruction("cmp x0, #2");                                          // indexed-array heap kind?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::ARRAY_KIND);                                          // indexed-array heap kind?
     emitter.instruction("b.eq __rt_sprintf_mixed_string_array");                // render the PHP Array placeholder
-    emitter.instruction("cmp x0, #3");                                          // associative-array heap kind?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::HASH_KIND);                                          // associative-array heap kind?
     emitter.instruction("b.eq __rt_sprintf_mixed_string_array");                // render the PHP Array placeholder
-    emitter.instruction("cmp x0, #4");                                          // native-object heap kind?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::OBJECT_KIND);                                          // native-object heap kind?
     emitter.instruction("b.eq __rt_sprintf_mixed_string_object");               // dispatch object string conversion
-    emitter.instruction("cmp x0, #6");                                          // eval-object heap kind?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::THROWABLE_KIND); // eval-object heap kind?
     emitter.instruction("b.eq __rt_sprintf_mixed_string_object");               // dispatch object string conversion
     emitter.instruction("b __rt_sprintf_mixed_string_missing");                 // reject unknown erased values
     emitter.label("__rt_sprintf_mixed_string_dispatch");
-    emitter.instruction("cmp x0, #4");                                          // indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // indexed array?
     emitter.instruction("b.eq __rt_sprintf_mixed_string_array");                // arrays stringify to the literal "Array"
-    emitter.instruction("cmp x0, #5");                                          // associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // associative array?
     emitter.instruction("b.eq __rt_sprintf_mixed_string_array");                // hashes use the same PHP placeholder
-    emitter.instruction("cmp x0, #6");                                          // object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // object?
     emitter.instruction("b.eq __rt_sprintf_mixed_string_object");               // dispatch dynamically through the class __toString table
-    emitter.instruction("cmp x0, #9");                                          // resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // resource?
     emitter.instruction("b.eq __rt_sprintf_mixed_string_resource");             // resources use the public Resource id #N rendering
     emitter.instruction("b __rt_sprintf_mixed_string_missing");                 // callable/unknown values cannot be converted to string
 
     emitter.label("__rt_sprintf_mixed_string_array");
-    emitter.instruction("mov x9, #4");                                          // normalize erased arrays to the indexed-array tag
+    elephc_memoir::emit_load_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // normalize erased arrays to the indexed-array tag
     emitter.instruction("str x9, [sp, #104]");                                  // retain the normalized tag for diagnostics
     emitter.instruction("bl __rt_sprintf_warn_array_to_string");                // emit or suppress PHP's array stringification warning
     abi::emit_symbol_address(emitter, "x1", "_iterable_array_str");
@@ -190,7 +198,7 @@ fn emit_sprintf_mixed_to_string_aarch64(emitter: &mut Emitter, eval_bridge: bool
     emitter.instruction("b __rt_sprintf_mixed_string_done");                    // return the borrowed fixed-data string pair
 
     emitter.label("__rt_sprintf_mixed_string_resource");
-    emitter.instruction("mov x9, #9");                                          // normalize the concrete resource tag
+    elephc_memoir::emit_load_value_tag(emitter, "x9", elephc_memoir::ValueTag::RESOURCE);                                          // normalize the concrete resource tag
     emitter.instruction("str x9, [sp, #104]");                                  // retain the normalized tag for diagnostics
     emitter.instruction("mov x0, x1");                                          // pass the native resource payload to the display helper
     emitter.instruction("bl __rt_resource_to_string");                          // return borrowed Resource id #N text in x1/x2
@@ -198,7 +206,7 @@ fn emit_sprintf_mixed_to_string_aarch64(emitter: &mut Emitter, eval_bridge: bool
     emitter.instruction("b __rt_sprintf_mixed_string_done");                    // share the frame teardown
 
     emitter.label("__rt_sprintf_mixed_string_object");
-    emitter.instruction("mov x9, #6");                                          // normalize erased objects to the object tag
+    elephc_memoir::emit_load_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT);                                          // normalize erased objects to the object tag
     emitter.instruction("str x9, [sp, #104]");                                  // retain the normalized tag for diagnostics
     emitter.instruction("str x1, [sp, #8]");                                    // preserve the receiver for eval fallback
     emitter.instruction("mov x0, x1");                                          // keep the borrowed object as the method receiver
@@ -215,7 +223,7 @@ fn emit_sprintf_mixed_to_string_aarch64(emitter: &mut Emitter, eval_bridge: bool
 
     emitter.label("__rt_sprintf_mixed_string_eval");
     if eval_bridge {
-        emitter.instruction("mov x0, #6");                                      // runtime object tag
+        elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                      // runtime object tag
         emitter.instruction("ldr x1, [sp, #8]");                                // borrowed raw receiver
         emitter.instruction("mov x2, #0");                                      // objects have no high payload
         emitter.instruction("bl __rt_mixed_from_value");                        // retain receiver in a temporary box
@@ -246,7 +254,7 @@ fn emit_sprintf_mixed_to_string_aarch64(emitter: &mut Emitter, eval_bridge: bool
         emitter.instruction("ldr x0, [sp, #72]");                               // boxed string result
         emitter.instruction("str x0, [sp, #48]");                               // preserve it through persistence
         emitter.instruction("bl __rt_mixed_unbox");                             // expose the converted string payload
-        emitter.instruction("cmp x0, #1");                                      // bridge must return a string cell
+        elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // bridge must return a string cell
         emitter.instruction("b.ne __rt_sprintf_mixed_string_eval_bad");         // reject a non-string bridge result
         emitter.instruction("stp x1, x2, [sp, #24]");                           // source pair for persistence
         emitter.instruction("bl __rt_str_persist");                             // formatter-owned stable copy
@@ -292,9 +300,9 @@ fn emit_sprintf_mixed_to_string_aarch64(emitter: &mut Emitter, eval_bridge: bool
     emitter.label("__rt_sprintf_mixed_string_missing");
     emitter.instruction("ldr x9, [sp, #104]");                                  // concrete runtime tag for the failing value
     emitter.instruction("ldr x10, [sp, #8]");                                   // raw object payload when the tag is object
-    emitter.instruction("cmp x9, #6");                                          // is this a native object payload?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT);                                          // is this a native object payload?
     emitter.instruction("csel x0, x10, xzr, eq");                               // pass it only when class metadata can be inspected
-    emitter.instruction("cmp x9, #10");                                         // callable descriptors report class Closure
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::CALLABLE);                                         // callable descriptors report class Closure
     emitter.instruction("cset x1, eq");                                         // second argument selects the fixed Closure class name
     emitter.instruction("ldp x29, x30, [sp, #112]");                            // restore the caller frame before throwing
     emitter.instruction("add sp, sp, #128");                                    // release the coercion helper frame
@@ -323,9 +331,13 @@ fn emit_sprintf_mixed_to_int_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rsi");                        // preserve raw payload across heap classification
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // preserve integer-versus-float warning kind
     emitter.instruction("mov QWORD PTR [rbp - 24], rcx");                       // preserve the optional eval context
-    emitter.instruction("cmp rdi, 7");                                          // is the record payload a boxed Mixed cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::MIXED);                                          // is the record payload a boxed Mixed cell?
     emitter.instruction("je __rt_sprintf_mixed_int_unbox_x64");                 // inspect the concrete boxed tag
-    emitter.instruction("cmp rdi, 11");                                         // type-erased Iterable record?
+    elephc_memoir::strings::sprintf_record::emit_compare(
+        emitter,
+        "rdi",
+        elephc_memoir::strings::sprintf_record::SprintfRecordTag::ERASED_ITERABLE,
+    );
     emitter.instruction("je __rt_sprintf_mixed_int_iterable_x64");              // classify it by heap kind
     emitter.instruction("jmp __rt_sprintf_mixed_int_dispatch_x64");             // other raw tags are concrete
     emitter.label("__rt_sprintf_mixed_int_unbox_x64");
@@ -336,28 +348,28 @@ fn emit_sprintf_mixed_to_int_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, rsi");                                        // pass the erased payload to heap classification
     emitter.instruction("call __rt_heap_kind");                                 // recover its concrete runtime heap kind
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // restore the erased payload for conversion
-    emitter.instruction("cmp rax, 2");                                          // indexed-array heap kind?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::ARRAY_KIND);                                          // indexed-array heap kind?
     emitter.instruction("je __rt_sprintf_mixed_int_array_x64");                 // apply PHP array numeric conversion
-    emitter.instruction("cmp rax, 3");                                          // associative-array heap kind?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::HASH_KIND);                                          // associative-array heap kind?
     emitter.instruction("je __rt_sprintf_mixed_int_array_x64");                 // apply PHP array numeric conversion
-    emitter.instruction("cmp rax, 4");                                          // native-object heap kind?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::OBJECT_KIND);                                          // native-object heap kind?
     emitter.instruction("je __rt_sprintf_mixed_int_object_x64");                // warn and normalize the object to one
-    emitter.instruction("cmp rax, 6");                                          // eval-object heap kind?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::THROWABLE_KIND); // eval-object heap kind?
     emitter.instruction("je __rt_sprintf_mixed_int_object_x64");                // warn and normalize the object to one
     emitter.instruction("jmp __rt_sprintf_mixed_int_zero_x64");                 // unknown erased values normalize to zero
     emitter.label("__rt_sprintf_mixed_int_dispatch_x64");
     emitter.instruction("mov rax, rdi");                                        // raw record tag
     emitter.instruction("mov rdi, rsi");                                        // raw record payload
     emitter.label("__rt_sprintf_mixed_int_dispatch_ready_x64");
-    emitter.instruction("cmp rax, 4");                                          // indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // indexed array?
     emitter.instruction("je __rt_sprintf_mixed_int_array_x64");                 // arrays cast to zero or one by emptiness
-    emitter.instruction("cmp rax, 5");                                          // associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // associative array?
     emitter.instruction("je __rt_sprintf_mixed_int_array_x64");                 // hashes share PHP's array numeric cast
-    emitter.instruction("cmp rax, 6");                                          // object?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // object?
     emitter.instruction("je __rt_sprintf_mixed_int_object_x64");                // every object warns and casts to integer one
-    emitter.instruction("cmp rax, 9");                                          // resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::RESOURCE);                                          // resource?
     emitter.instruction("je __rt_sprintf_mixed_int_resource_x64");              // resources format through their public resource id
-    emitter.instruction("cmp rax, 10");                                         // callable descriptor (Closure shape)?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::CALLABLE);                                         // callable descriptor (Closure shape)?
     emitter.instruction("je __rt_sprintf_mixed_int_callable_x64");              // callable objects warn as Closure and cast to one
     emitter.instruction("xor eax, eax");                                        // unknown non-scalars normalize to zero, never their raw payload
     emitter.instruction("jmp __rt_sprintf_mixed_int_done_x64");                 // restore the helper frame and return
@@ -417,7 +429,7 @@ fn emit_sprintf_mixed_to_string_linux_x86_64(emitter: &mut Emitter, eval_bridge:
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save optional eval context
     emitter.instruction("mov QWORD PTR [rbp - 56], 0");                         // no eval input box yet
     emitter.instruction("mov QWORD PTR [rbp - 64], 0");                         // eval input is borrowed by default
-    emitter.instruction("cmp rdi, 7");                                          // boxed Mixed record?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::MIXED);                                          // boxed Mixed record?
     emitter.instruction("jne __rt_sprintf_mixed_string_raw_x64");               // raw tags are already concrete
     emitter.instruction("mov QWORD PTR [rbp - 56], rsi");                       // preserve borrowed box for eval fallback
     emitter.instruction("mov rax, rsi");                                        // mixed_unbox consumes the box in rax
@@ -426,36 +438,41 @@ fn emit_sprintf_mixed_to_string_linux_x86_64(emitter: &mut Emitter, eval_bridge:
     emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // retain the unboxed payload for diagnostics
     emitter.instruction("jmp __rt_sprintf_mixed_string_dispatch_x64");          // apply concrete semantics
     emitter.label("__rt_sprintf_mixed_string_raw_x64");
-    emitter.instruction("cmp rdi, 11");                                         // type-erased Iterable record?
+    elephc_memoir::strings::sprintf_record::emit_compare(
+        emitter,
+        "rdi",
+        elephc_memoir::strings::sprintf_record::SprintfRecordTag::ERASED_ITERABLE,
+    );
     emitter.instruction("jne __rt_sprintf_mixed_string_raw_ready_x64");         // other raw tags are already concrete
     emitter.instruction("mov rax, rsi");                                        // erased payload for heap classification
     emitter.instruction("call __rt_heap_kind");                                 // recover the erased payload's heap kind
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // restore erased payload
-    emitter.instruction("cmp rax, 2");                                          // indexed-array heap kind?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::ARRAY_KIND);                                          // indexed-array heap kind?
     emitter.instruction("je __rt_sprintf_mixed_string_array_x64");              // render the PHP Array placeholder
-    emitter.instruction("cmp rax, 3");                                          // associative-array heap kind?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::HASH_KIND);                                          // associative-array heap kind?
     emitter.instruction("je __rt_sprintf_mixed_string_array_x64");              // render the PHP Array placeholder
-    emitter.instruction("cmp rax, 4");                                          // native-object heap kind?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::OBJECT_KIND);                                          // native-object heap kind?
     emitter.instruction("je __rt_sprintf_mixed_string_object_x64");             // dispatch object string conversion
-    emitter.instruction("cmp rax, 6");                                          // eval-object heap kind?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::THROWABLE_KIND); // eval-object heap kind?
     emitter.instruction("je __rt_sprintf_mixed_string_object_x64");             // dispatch object string conversion
     emitter.instruction("jmp __rt_sprintf_mixed_string_missing_x64");           // reject unknown erased values
     emitter.label("__rt_sprintf_mixed_string_raw_ready_x64");
     emitter.instruction("mov rax, rdi");                                        // raw record tag
     emitter.instruction("mov rdi, rsi");                                        // raw record payload
     emitter.label("__rt_sprintf_mixed_string_dispatch_x64");
-    emitter.instruction("cmp rax, 4");                                          // indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // indexed array?
     emitter.instruction("je __rt_sprintf_mixed_string_array_x64");              // arrays stringify to the literal "Array"
-    emitter.instruction("cmp rax, 5");                                          // associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // associative array?
     emitter.instruction("je __rt_sprintf_mixed_string_array_x64");              // hashes use the same PHP placeholder
-    emitter.instruction("cmp rax, 6");                                          // object?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // object?
     emitter.instruction("je __rt_sprintf_mixed_string_object_x64");             // dispatch dynamically through the class __toString table
-    emitter.instruction("cmp rax, 9");                                          // resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::RESOURCE);                                          // resource?
     emitter.instruction("je __rt_sprintf_mixed_string_resource_x64");           // resources use the public Resource id #N rendering
     emitter.instruction("jmp __rt_sprintf_mixed_string_missing_x64");           // callable/unknown values cannot be converted to string
 
     emitter.label("__rt_sprintf_mixed_string_array_x64");
-    emitter.instruction("mov QWORD PTR [rbp - 104], 4");                        // normalize erased arrays to the indexed-array tag
+    elephc_memoir::emit_load_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);
+    emitter.instruction("mov QWORD PTR [rbp - 104], r10");                      // normalize erased arrays to the indexed-array tag
     emitter.instruction("call __rt_sprintf_warn_array_to_string_x64");          // emit or suppress PHP's array stringification warning
     abi::emit_symbol_address(emitter, "rax", "_iterable_array_str");
     emitter.instruction("mov edx, 5");                                          // byte length of the literal "Array"
@@ -463,14 +480,16 @@ fn emit_sprintf_mixed_to_string_linux_x86_64(emitter: &mut Emitter, eval_bridge:
     emitter.instruction("jmp __rt_sprintf_mixed_string_done_x64");              // return the borrowed fixed-data string pair
 
     emitter.label("__rt_sprintf_mixed_string_resource_x64");
-    emitter.instruction("mov QWORD PTR [rbp - 104], 9");                        // normalize the concrete resource tag
+    elephc_memoir::emit_load_value_tag(emitter, "r10", elephc_memoir::ValueTag::RESOURCE);
+    emitter.instruction("mov QWORD PTR [rbp - 104], r10");                      // normalize the concrete resource tag
     emitter.instruction("mov rax, rdi");                                        // pass the native resource payload to the display helper
     emitter.instruction("call __rt_resource_to_string");                        // return borrowed Resource id #N text in rax/rdx
     emitter.instruction("xor ecx, ecx");                                        // resource display storage is borrowed
     emitter.instruction("jmp __rt_sprintf_mixed_string_done_x64");              // share the frame teardown
 
     emitter.label("__rt_sprintf_mixed_string_object_x64");
-    emitter.instruction("mov QWORD PTR [rbp - 104], 6");                        // normalize erased objects to the object tag
+    elephc_memoir::emit_load_value_tag(emitter, "r10", elephc_memoir::ValueTag::OBJECT);
+    emitter.instruction("mov QWORD PTR [rbp - 104], r10");                      // normalize erased objects to the object tag
     emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // preserve receiver for eval fallback
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r8", "rdi");
     emitter.instruction("test r8, r8");                                         // reject synthetic negative class ids
@@ -486,7 +505,7 @@ fn emit_sprintf_mixed_to_string_linux_x86_64(emitter: &mut Emitter, eval_bridge:
 
     emitter.label("__rt_sprintf_mixed_string_eval_x64");
     if eval_bridge {
-        emitter.instruction("mov eax, 6");                                      // runtime object tag
+        elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::OBJECT);                                      // runtime object tag
         emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                   // borrowed raw receiver
         emitter.instruction("xor esi, esi");                                    // objects have no high payload
         emitter.instruction("call __rt_mixed_from_value");                      // retain receiver in a temporary box
@@ -518,7 +537,7 @@ fn emit_sprintf_mixed_to_string_linux_x86_64(emitter: &mut Emitter, eval_bridge:
         emitter.instruction("mov rax, QWORD PTR [rbp - 88]");                   // boxed string result
         emitter.instruction("mov QWORD PTR [rbp - 56], rax");                   // preserve through persistence
         emitter.instruction("call __rt_mixed_unbox");                           // expose the converted string payload
-        emitter.instruction("cmp rax, 1");                                      // bridge must return a string cell
+        elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // bridge must return a string cell
         emitter.instruction("jne __rt_sprintf_mixed_string_eval_bad_x64");      // reject a non-string bridge result
         emitter.instruction("mov rax, rdi");                                    // standard string pointer register
         emitter.instruction("call __rt_str_persist");                           // formatter-owned stable copy
@@ -564,12 +583,12 @@ fn emit_sprintf_mixed_to_string_linux_x86_64(emitter: &mut Emitter, eval_bridge:
     emitter.label("__rt_sprintf_mixed_string_missing_x64");
     emitter.instruction("mov r8, QWORD PTR [rbp - 104]");                       // concrete runtime tag for the failing value
     emitter.instruction("xor edi, edi");                                        // default to the generic object class spelling
-    emitter.instruction("cmp r8, 6");                                           // is this a native object payload?
+    elephc_memoir::emit_compare_value_tag(emitter, "r8", elephc_memoir::ValueTag::OBJECT);                                           // is this a native object payload?
     emitter.instruction("jne __rt_sprintf_mixed_string_error_kind_x64");        // no object metadata is safe to inspect
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // pass the native object payload for class lookup
     emitter.label("__rt_sprintf_mixed_string_error_kind_x64");
     emitter.instruction("xor esi, esi");                                        // ordinary objects use resolved/fallback metadata
-    emitter.instruction("cmp r8, 10");                                          // callable descriptors report class Closure
+    elephc_memoir::emit_compare_value_tag(emitter, "r8", elephc_memoir::ValueTag::CALLABLE);                                          // callable descriptors report class Closure
     emitter.instruction("sete sil");                                            // second argument selects the fixed Closure class name
     emitter.instruction("leave");                                               // restore the caller frame before throwing
     emitter.instruction("jmp __rt_sprintf_throw_string_error_x64");             // construct and throw PHP's catchable Error

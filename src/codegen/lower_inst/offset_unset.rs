@@ -277,13 +277,15 @@ fn guard_boxed_array_key(ctx: &mut FunctionContext<'_>, key: ValueId) -> Result<
     ctx.load_value_to_result(key)?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     let result = abi::int_result_reg(ctx.emitter);
-    let arm = ctx.emitter.target.arch == Arch::AArch64;
-    for tag in [4, 5] {
-        ctx.emitter.instruction(&format!("cmp {result}, {}{tag}", if arm { "#" } else { "" })); // reject both PHP array payload representations
-        ctx.emitter.instruction(&format!("{} {array}", if arm { "b.eq" } else { "je" })); // select the array-key TypeError
+    for tag in [
+        elephc_memoir::ValueTag::INDEXED_ARRAY,
+        elephc_memoir::ValueTag::ASSOC_ARRAY,
+    ] {
+        elephc_memoir::emit_compare_value_tag(ctx.emitter, result, tag);         // reject both PHP array payload representations
+        abi::emit_branch_if_equal_wide(ctx.emitter, &array);                    // select the array-key TypeError
     }
-    ctx.emitter.instruction(&format!("cmp {result}, {}6", if arm { "#" } else { "" })); // an object offset must name its runtime class
-    ctx.emitter.instruction(&format!("{} {object}", if arm { "b.eq" } else { "je" })); // select the object-key TypeError
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, result, elephc_memoir::ValueTag::OBJECT); // an object offset must name its runtime class
+    abi::emit_branch_if_equal_wide(ctx.emitter, &object);                        // select the object-key TypeError
     abi::emit_jump(ctx.emitter, &valid);
     ctx.emitter.label(&array);
     super::exceptions::emit_type_error(ctx, "Cannot unset offset of type array on array");

@@ -9,6 +9,7 @@
 //! - The object stores a class id, an owned mixed-cell indexed array, iterator index, and iterator mode.
 //! - Mutating methods take ownership of boxed `Mixed` arguments prepared by call lowering.
 
+use elephc_memoir::ValueTag;
 use elephc_memoir::values::packed_mixed_copy::PackedMixedCopy;
 use elephc_memoir::values::{packed_slots, throwable_storage};
 use crate::codegen_support::abi;
@@ -18,10 +19,6 @@ use elephc_memoir::values::spl_storage;
 
 use super::offset_convert::{SPL_OFFSET_MODE_LIST, SPL_OFFSET_MODE_LIST_NULLABLE};
 
-const NULL_TAG: i64 = elephc_memoir::ValueTag::NULL.raw() as i64;
-const INT_TAG: i64 = elephc_memoir::ValueTag::INT.raw() as i64;
-const STR_TAG: i64 = elephc_memoir::ValueTag::STRING.raw() as i64;
-const BOOL_TAG: i64 = elephc_memoir::ValueTag::BOOL.raw() as i64;
 const ITER_MODE_DELETE: i64 = 1;
 /// The linked-list offset TypeError reads `<method prefix><type> given`.
 const SPL_DLL_OFFSET_TYPE_GIVEN_SUFFIX_LEN: usize = " given".len();
@@ -340,7 +337,7 @@ fn emit_serialize_array_aarch64(emitter: &mut Emitter) {
     let copy = PackedMixedCopy { source: 8, length: 16, array: 24, cursor: 32 };
     copy.emit_allocate(emitter);
     copy.emit_dense_slots(emitter);
-    emitter.instruction("mov x0, #4");                                          // runtime tag 4 = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
     emitter.instruction("ldr x1, [sp, #24]");                                   // pass serialized items array as mixed payload
     emitter.instruction("mov x2, xzr");                                         // array mixed payload uses one word
     emitter.instruction("bl __rt_mixed_from_value");                            // box serialized items array
@@ -350,13 +347,13 @@ fn emit_serialize_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_array_new");                                   // allocate empty serialized properties array
     elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::MIXED);
     emitter.instruction("mov x1, x0");                                          // pass properties array pointer as mixed payload
-    emitter.instruction("mov x0, #4");                                          // runtime tag 4 = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
     emitter.instruction("mov x2, xzr");                                         // array mixed payload uses one word
     emitter.instruction("bl __rt_mixed_from_value");                            // box empty properties array
     emitter.instruction("str x0, [sp, #48]");                                   // save boxed properties value
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload receiver for iterator flags
     spl_storage::emit_load_dll_field(emitter, "x1", "x9", spl_storage::DllField::IteratorMode);
-    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = integer
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
     emitter.instruction("mov x2, xzr");                                         // integer mixed payload uses one word
     emitter.instruction("bl __rt_mixed_from_value");                            // box iterator flags
     emitter.instruction("str x0, [sp, #56]");                                   // save boxed flags value
@@ -429,11 +426,11 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #48]");                                   // save unboxed tag
     emitter.instruction("str x1, [sp, #56]");                                   // save unboxed low payload
     emitter.instruction("str x2, [sp, #64]");                                   // save unboxed high payload
-    emitter.instruction(&format!("cmp x0, #{}", INT_TAG));                      // is this item an integer?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", ValueTag::INT);        // is this item an integer?
     emitter.instruction("b.eq __rt_spl_dll_serialize_int");                     // encode integer values as i:<n>;
-    emitter.instruction(&format!("cmp x0, #{}", STR_TAG));                      // is this item a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", ValueTag::STRING);     // is this item a string?
     emitter.instruction("b.eq __rt_spl_dll_serialize_string");                  // encode string values as s:<len>:\"...\";
-    emitter.instruction(&format!("cmp x0, #{}", BOOL_TAG));                     // is this item a boolean?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", ValueTag::BOOL);       // is this item a boolean?
     emitter.instruction("b.eq __rt_spl_dll_serialize_bool");                    // encode boolean values as b:0; or b:1;
     emitter.instruction("b __rt_spl_dll_serialize_null");                       // unsupported and null-like values serialize as N;
     emitter.label("__rt_spl_dll_serialize_int");
@@ -647,7 +644,7 @@ fn emit_unserialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cinc x10, x10, eq");                                   // skip integer terminator when present
     emitter.label("__rt_spl_dll_unserialize_int_box");
     emitter.instruction("str x10, [sp, #8]");                                   // save parser cursor after integer payload
-    emitter.instruction(&format!("mov x0, #{}", INT_TAG));                      // runtime tag 0 = integer
+    elephc_memoir::emit_load_value_tag(emitter, "x0", ValueTag::INT);           // return the canonical integer tag
     emitter.instruction("ldr x1, [sp, #56]");                                   // pass parsed integer payload
     emitter.instruction("mov x2, xzr");                                         // integer payload has no high word
     emitter.instruction("bl __rt_mixed_from_value");                            // box integer for list storage
@@ -687,7 +684,7 @@ fn emit_unserialize_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_spl_dll_unserialize_string_save_cursor");
     emitter.instruction("str x10, [sp, #8]");                                   // save parser cursor after string payload
     emitter.label("__rt_spl_dll_unserialize_string_box");
-    emitter.instruction(&format!("mov x0, #{}", STR_TAG));                      // runtime tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "x0", ValueTag::STRING);        // return the canonical string tag
     emitter.instruction("ldr x1, [sp, #72]");                                   // pass raw string payload pointer
     emitter.instruction("ldr x2, [sp, #64]");                                   // pass raw string payload length
     emitter.instruction("bl __rt_mixed_from_value");                            // persist and box string for list storage
@@ -699,7 +696,7 @@ fn emit_unserialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cset x1, eq");                                         // boolean payload is 1 for true, 0 for false
     emitter.instruction("add x10, x10, #4");                                    // skip the fixed b:<digit>; payload
     emitter.instruction("str x10, [sp, #8]");                                   // save parser cursor after boolean payload
-    emitter.instruction(&format!("mov x0, #{}", BOOL_TAG));                     // runtime tag 3 = bool
+    elephc_memoir::emit_load_value_tag(emitter, "x0", ValueTag::BOOL);          // return the canonical boolean tag
     emitter.instruction("mov x2, xzr");                                         // boolean payload has no high word
     emitter.instruction("bl __rt_mixed_from_value");                            // box boolean for list storage
     emit_unserialize_append_aarch64(emitter);
@@ -707,7 +704,7 @@ fn emit_unserialize_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_spl_dll_unserialize_null");
     emitter.instruction("add x10, x10, #2");                                    // skip the fixed N; payload
     emitter.instruction("str x10, [sp, #8]");                                   // save parser cursor after null payload
-    emitter.instruction(&format!("mov x0, #{}", NULL_TAG));                     // runtime tag 8 = null
+    elephc_memoir::emit_load_value_tag(emitter, "x0", ValueTag::NULL);          // return the canonical null tag
     emitter.instruction("mov x1, xzr");                                         // null payload low word is empty
     emitter.instruction("mov x2, xzr");                                         // null payload high word is empty
     emitter.instruction("bl __rt_mixed_from_value");                            // box null for list storage
@@ -931,7 +928,7 @@ fn emit_current_aarch64(emitter: &mut Emitter) {
 }
 
 /// Emits `__rt_spl_dll_key` on ARM64: receiver in x0. Reads the iterator index as the
-/// integer key, boxes it as a tagged Mixed (INT_TAG), and returns it. Returns a boxed null
+/// integer key, boxes it as a tagged Mixed integer, and returns it. Returns a boxed null
 /// (via `emit_tail_boxed_null_aarch64`) when the index is out of range.
 fn emit_key_aarch64(emitter: &mut Emitter) {
     emitter.label_global("__rt_spl_dll_key");
@@ -940,7 +937,7 @@ fn emit_key_aarch64(emitter: &mut Emitter) {
     spl_storage::emit_load_dll_field(emitter, "x1", "x0", spl_storage::DllField::IteratorIndex);
     emitter.instruction("cmp x1, x9");                                          // is iterator index valid?
     emitter.instruction("b.hs __rt_spl_dll_key_null");                          // invalid key() returns null
-    emitter.instruction(&format!("mov x0, #{}", INT_TAG));                      // runtime tag 0 = int key
+    elephc_memoir::emit_load_value_tag(emitter, "x0", ValueTag::INT);           // box the canonical integer key tag
     emitter.instruction("mov x2, xzr");                                         // integer keys do not use a high payload word
     emitter.instruction("b __rt_mixed_from_value");                             // box and return the integer key
     emitter.label("__rt_spl_dll_key_null");
@@ -1035,7 +1032,7 @@ fn emit_offset_index_prefix_aarch64(
     emitter.instruction("str x0, [sp, #16]");                                   // save the status (0, like the int tag, when converted)
     emitter.instruction("str x1, [sp, #24]");                                   // save the integer index or the rejected type's name row
     emitter.instruction("ldr x12, [sp, #16]");                                  // reload unboxed offset tag
-    emitter.instruction(&format!("cmp x12, #{}", INT_TAG));                     // offset must be an integer for list addressing
+    elephc_memoir::emit_compare_value_tag(emitter, "x12", ValueTag::INT);       // offset must be an integer for list addressing
     emitter.instruction(&format!("b.ne {}", type_label));                       // reject non-integer offsets
     emitter.instruction("ldr x10, [sp, #24]");                                  // reload integer offset payload
     emitter.instruction("cmp x10, #0");                                         // reject negative offsets
@@ -1077,9 +1074,9 @@ fn emit_offset_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #24]");                                   // save the status (the int or null tag, or a type error)
     emitter.instruction("str x1, [sp, #32]");                                   // save the integer index or the rejected type's name row
     emitter.instruction("ldr x12, [sp, #24]");                                  // reload offset tag
-    emitter.instruction(&format!("cmp x12, #{}", NULL_TAG));                    // null offset means append
+    elephc_memoir::emit_compare_value_tag(emitter, "x12", ValueTag::NULL);      // null offset means append
     emitter.instruction("b.eq __rt_spl_dll_offset_set_append");                 // append when offset is null
-    emitter.instruction(&format!("cmp x12, #{}", INT_TAG));                     // explicit offset must be integer
+    elephc_memoir::emit_compare_value_tag(emitter, "x12", ValueTag::INT);       // explicit offset must be integer
     emitter.instruction("b.ne __rt_spl_dll_offset_set_type_throw");             // reject non-integer offsets
     emitter.instruction("ldr x10, [sp, #32]");                                  // reload integer offset
     emitter.instruction("cmp x10, #0");                                         // reject negative offsets
@@ -1159,10 +1156,10 @@ fn emit_offset_unset_aarch64(emitter: &mut Emitter) {
     );
 }
 
-/// Emits the tail-call sequence to return a boxed null on ARM64: sets x0 to NULL_TAG (8),
+/// Emits the tail-call sequence to return a boxed null on ARM64: loads the canonical null tag,
 /// x1 and x2 to zero, and tail-calls `__rt_mixed_from_value` to construct the boxed null.
 fn emit_tail_boxed_null_aarch64(emitter: &mut Emitter) {
-    emitter.instruction(&format!("mov x0, #{}", NULL_TAG));                     // runtime tag 8 = null
+    elephc_memoir::emit_load_value_tag(emitter, "x0", ValueTag::NULL);          // return the canonical null tag
     emitter.instruction("mov x1, xzr");                                         // null payload low word is empty
     emitter.instruction("mov x2, xzr");                                         // null payload high word is empty
     emitter.instruction("b __rt_mixed_from_value");                             // tail-call boxed Mixed construction
@@ -1456,7 +1453,7 @@ fn emit_serialize_array_x86_64(emitter: &mut Emitter) {
     let copy = PackedMixedCopy { source: 16, length: 24, array: 32, cursor: 40 };
     copy.emit_allocate(emitter);
     copy.emit_dense_slots(emitter);
-    emitter.instruction("mov rax, 4");                                          // runtime tag 4 = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // pass serialized items array as mixed payload
     emitter.instruction("xor rsi, rsi");                                        // array mixed payload uses one word
     emitter.instruction("call __rt_mixed_from_value");                          // box serialized items array
@@ -1466,14 +1463,14 @@ fn emit_serialize_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_array_new");                                 // allocate empty serialized properties array
     elephc_memoir::values::array_header::emit_result_value_type_stamp(emitter, elephc_memoir::ValueTag::MIXED);
     emitter.instruction("mov rdi, rax");                                        // pass properties array pointer as mixed payload
-    emitter.instruction("mov rax, 4");                                          // runtime tag 4 = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
     emitter.instruction("xor rsi, rsi");                                        // array mixed payload uses one word
     emitter.instruction("call __rt_mixed_from_value");                          // box empty properties array
     emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // save boxed properties value
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload receiver for iterator flags
     spl_storage::emit_load_dll_field(emitter, "rdi", "r9", spl_storage::DllField::IteratorMode);
     emitter.instruction("xor esi, esi");                                        // integer mixed payload uses one word
-    emitter.instruction("xor eax, eax");                                        // runtime tag 0 = integer
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
     emitter.instruction("call __rt_mixed_from_value");                          // box iterator flags
     emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // save boxed flags value
     emitter.instruction("mov rdi, 3");                                          // serialized state has flags, dllist, and properties
@@ -1542,11 +1539,11 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // save unboxed tag
     emitter.instruction("mov QWORD PTR [rbp - 72], rdi");                       // save unboxed low payload
     emitter.instruction("mov QWORD PTR [rbp - 80], rdx");                       // save unboxed high payload
-    emitter.instruction(&format!("cmp rax, {}", INT_TAG));                      // is this item an integer?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", ValueTag::INT);       // is this item an integer?
     emitter.instruction("je __rt_spl_dll_serialize_int_x86");                   // encode integer values as i:<n>;
-    emitter.instruction(&format!("cmp rax, {}", STR_TAG));                      // is this item a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", ValueTag::STRING);    // is this item a string?
     emitter.instruction("je __rt_spl_dll_serialize_string_x86");                // encode string values as s:<len>:\"...\";
-    emitter.instruction(&format!("cmp rax, {}", BOOL_TAG));                     // is this item a boolean?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", ValueTag::BOOL);      // is this item a boolean?
     emitter.instruction("je __rt_spl_dll_serialize_bool_x86");                  // encode boolean values as b:0; or b:1;
     emitter.instruction("jmp __rt_spl_dll_serialize_null_x86");                 // unsupported and null-like values serialize as N;
     emitter.label("__rt_spl_dll_serialize_int_x86");
@@ -1762,7 +1759,7 @@ fn emit_unserialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add r10, 1");                                          // skip integer terminator
     emitter.label("__rt_spl_dll_unserialize_int_box_x86");
     emitter.instruction("mov QWORD PTR [rbp - 16], r10");                       // save parser cursor after integer payload
-    emitter.instruction(&format!("mov rax, {}", INT_TAG));                      // runtime tag 0 = integer
+    elephc_memoir::emit_load_value_tag(emitter, "rax", ValueTag::INT);          // return the canonical integer tag
     emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                       // pass parsed integer payload
     emitter.instruction("xor rsi, rsi");                                        // integer payload has no high word
     emitter.instruction("call __rt_mixed_from_value");                          // box integer for list storage
@@ -1803,7 +1800,7 @@ fn emit_unserialize_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_spl_dll_unserialize_string_save_cursor_x86");
     emitter.instruction("mov QWORD PTR [rbp - 16], r10");                       // save parser cursor after string payload
     emitter.label("__rt_spl_dll_unserialize_string_box_x86");
-    emitter.instruction(&format!("mov rax, {}", STR_TAG));                      // runtime tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "rax", ValueTag::STRING);       // return the canonical string tag
     emitter.instruction("mov rdi, QWORD PTR [rbp - 80]");                       // pass raw string payload pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 72]");                       // pass raw string payload length
     emitter.instruction("call __rt_mixed_from_value");                          // persist and box string for list storage
@@ -1816,7 +1813,7 @@ fn emit_unserialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("movzx rdi, dil");                                      // widen boolean payload
     emitter.instruction("add r10, 4");                                          // skip fixed b:<digit>; payload
     emitter.instruction("mov QWORD PTR [rbp - 16], r10");                       // save parser cursor after boolean payload
-    emitter.instruction(&format!("mov rax, {}", BOOL_TAG));                     // runtime tag 3 = bool
+    elephc_memoir::emit_load_value_tag(emitter, "rax", ValueTag::BOOL);         // return the canonical boolean tag
     emitter.instruction("xor rsi, rsi");                                        // boolean payload has no high word
     emitter.instruction("call __rt_mixed_from_value");                          // box boolean for list storage
     emit_unserialize_append_x86_64(emitter);
@@ -1824,7 +1821,7 @@ fn emit_unserialize_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_spl_dll_unserialize_null_x86");
     emitter.instruction("add r10, 2");                                          // skip fixed N; payload
     emitter.instruction("mov QWORD PTR [rbp - 16], r10");                       // save parser cursor after null payload
-    emitter.instruction(&format!("mov rax, {}", NULL_TAG));                     // runtime tag 8 = null
+    elephc_memoir::emit_load_value_tag(emitter, "rax", ValueTag::NULL);         // return the canonical null tag
     emitter.instruction("xor rdi, rdi");                                        // null payload low word is empty
     emitter.instruction("xor rsi, rsi");                                        // null payload high word is empty
     emitter.instruction("call __rt_mixed_from_value");                          // box null for list storage
@@ -2045,7 +2042,7 @@ fn emit_current_x86_64(emitter: &mut Emitter) {
 }
 
 /// Emits `__rt_spl_dll_key` on x86_64: receiver in rdi. Reads the iterator index as the
-/// integer key, boxes it as a tagged Mixed (INT_TAG), and returns it. Returns a boxed null
+/// integer key, boxes it as a tagged Mixed integer, and returns it. Returns a boxed null
 /// (via `emit_tail_boxed_null_x86_64`) when the index is out of range.
 fn emit_key_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_spl_dll_key");
@@ -2054,7 +2051,7 @@ fn emit_key_x86_64(emitter: &mut Emitter) {
     spl_storage::emit_load_dll_field(emitter, "rdi", "rdi", spl_storage::DllField::IteratorIndex);
     emitter.instruction("cmp rdi, r9");                                         // is iterator index valid?
     emitter.instruction("jae __rt_spl_dll_key_null");                           // invalid key returns null
-    emitter.instruction(&format!("mov rax, {}", INT_TAG));                      // runtime tag 0 = int key
+    elephc_memoir::emit_load_value_tag(emitter, "rax", ValueTag::INT);          // box the canonical integer key tag
     emitter.instruction("xor rsi, rsi");                                        // integer keys do not use a high payload word
     emitter.instruction("jmp __rt_mixed_from_value");                           // box and return the integer key
     emitter.label("__rt_spl_dll_key_null");
@@ -2150,7 +2147,7 @@ fn emit_offset_index_prefix_x86_64(
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the status (0, like the int tag, when converted)
     emitter.instruction("mov QWORD PTR [rbp - 32], rdi");                       // save the integer index or the rejected type's name row
     emitter.instruction("mov r12, QWORD PTR [rbp - 24]");                       // reload unboxed offset tag
-    emitter.instruction(&format!("cmp r12, {}", INT_TAG));                      // offset must be an integer for list addressing
+    elephc_memoir::emit_compare_value_tag(emitter, "r12", ValueTag::INT);       // offset must be an integer for list addressing
     emitter.instruction(&format!("jne {}", type_label));                        // reject non-integer offsets
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload integer offset payload
     emitter.instruction("cmp r10, 0");                                          // reject negative offsets
@@ -2195,9 +2192,9 @@ fn emit_offset_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the status (the int or null tag, or a type error)
     emitter.instruction("mov QWORD PTR [rbp - 40], rdi");                       // save the integer index or the rejected type's name row
     emitter.instruction("mov r12, QWORD PTR [rbp - 32]");                       // reload offset tag
-    emitter.instruction(&format!("cmp r12, {}", NULL_TAG));                     // null offset means append
+    elephc_memoir::emit_compare_value_tag(emitter, "r12", ValueTag::NULL);      // null offset means append
     emitter.instruction("je __rt_spl_dll_offset_set_append");                   // append when offset is null
-    emitter.instruction(&format!("cmp r12, {}", INT_TAG));                      // explicit offset must be integer
+    elephc_memoir::emit_compare_value_tag(emitter, "r12", ValueTag::INT);       // explicit offset must be integer
     emitter.instruction("jne __rt_spl_dll_offset_set_type_throw");              // reject non-integer offsets
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload integer offset
     emitter.instruction("cmp r10, 0");                                          // reject negative offsets
@@ -2278,10 +2275,10 @@ fn emit_offset_unset_x86_64(emitter: &mut Emitter) {
     );
 }
 
-/// Emits the tail-call sequence to return a boxed null on x86_64: sets rax to NULL_TAG (8),
+/// Emits the tail-call sequence to return a boxed null on x86_64: loads the canonical null tag,
 /// rdi and rsi to zero, and tail-calls `__rt_mixed_from_value` to construct the boxed null.
 fn emit_tail_boxed_null_x86_64(emitter: &mut Emitter) {
-    emitter.instruction(&format!("mov rax, {}", NULL_TAG));                     // runtime tag 8 = null
+    elephc_memoir::emit_load_value_tag(emitter, "rax", ValueTag::NULL);         // return the canonical null tag
     emitter.instruction("xor rdi, rdi");                                        // null payload low word is empty
     emitter.instruction("xor rsi, rsi");                                        // null payload high word is empty
     emitter.instruction("jmp __rt_mixed_from_value");                           // tail-call boxed Mixed construction

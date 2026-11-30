@@ -103,7 +103,7 @@ pub(super) fn emit_owned_reference_property_cell(
         abi::secondary_scratch_reg(ctx.emitter)
     };
     abi::emit_push_reg(ctx.emitter, object_reg);
-    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0),
+    elephc_memoir::emit_load_value_tag(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0),
         crate::codegen_support::runtime::reference_cells::payload_tag(php_type));
     abi::emit_call_label(ctx.emitter, "__rt_reference_cell_new");
     if starts_uninitialized {
@@ -236,20 +236,20 @@ pub(super) fn emit_dynamic_property_hash_init(ctx: &mut FunctionContext<'_>, obj
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x0", 4);
-            abi::emit_load_int_immediate(
+            elephc_memoir::emit_load_value_tag(
                 ctx.emitter,
                 "x1",
-                runtime_value_tag(&PhpType::Mixed) as i64,
+                runtime_value_tag(&PhpType::Mixed),
             );
             abi::emit_call_label(ctx.emitter, "__rt_hash_new");
             ctx.emitter.instruction(&format!("mov {}, x0", hash_reg));          // preserve the dynamic-property hash across object restore
         }
         Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "rdi", 4);
-            abi::emit_load_int_immediate(
+            elephc_memoir::emit_load_value_tag(
                 ctx.emitter,
                 "rsi",
-                runtime_value_tag(&PhpType::Mixed) as i64,
+                runtime_value_tag(&PhpType::Mixed),
             );
             abi::emit_call_label(ctx.emitter, "__rt_hash_new");
             ctx.emitter.instruction(&format!("mov {}, rax", hash_reg));         // preserve the dynamic-property hash across object restore

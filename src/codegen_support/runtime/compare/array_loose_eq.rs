@@ -79,7 +79,7 @@ fn emit_mixed_array_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x11, #0");                                         // the index/cursor starts at the first entry
     emitter.instruction("str x11, [sp, #48]");                                  // save the initial index/cursor
     emitter.instruction("ldr x9, [sp, #56]");                                   // reload the left container tag
-    emitter.instruction("cmp x9, #4");                                          // is the left container an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the left container an indexed array?
     emitter.instruction("b.ne __rt_male_hash_loop");                            // hashes enumerate through the iterator protocol
 
     // -- indexed arrays are the list 0..count-1, so keys come from the index --
@@ -117,7 +117,7 @@ fn emit_mixed_array_loose_eq_aarch64(emitter: &mut Emitter) {
     // -- one key: it must exist on the right and hold a loosely equal value --
     emitter.label("__rt_male_entry");
     emitter.instruction("ldr x9, [sp, #32]");                                   // reload the right container tag
-    emitter.instruction("cmp x9, #4");                                          // is the right container an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the right container an indexed array?
     emitter.instruction("b.ne __rt_male_entry_hash_lookup");                    // hashes answer key presence themselves
     emitter.instruction("ldr x13, [sp, #80]");                                  // reload the current key high word
     emitter.instruction("cmp x13, #-1");                                        // is the key an integer key?
@@ -283,7 +283,7 @@ fn emit_mixed_array_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the right container tag
     emitter.instruction("mov QWORD PTR [rbp - 48], rdi");                       // save the right container payload pointer
     emitter.instruction("mov QWORD PTR [rbp - 56], 0");                         // the index/cursor starts at the first entry
-    emitter.instruction("cmp QWORD PTR [rbp - 64], 4");                         // is the left container an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 64]", elephc_memoir::ValueTag::INDEXED_ARRAY);                         // is the left container an indexed array?
     emitter.instruction("jne __rt_male_hash_loop");                             // hashes enumerate through the iterator protocol
 
     // -- indexed arrays are the list 0..count-1, so keys come from the index --
@@ -318,7 +318,7 @@ fn emit_mixed_array_loose_eq_x86_64(emitter: &mut Emitter) {
 
     // -- one key: it must exist on the right and hold a loosely equal value --
     emitter.label("__rt_male_entry");
-    emitter.instruction("cmp QWORD PTR [rbp - 40], 4");                         // is the right container an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 40]", elephc_memoir::ValueTag::INDEXED_ARRAY);                         // is the right container an indexed array?
     emitter.instruction("jne __rt_male_entry_hash_lookup");                     // hashes answer key presence themselves
     emitter.instruction("cmp QWORD PTR [rbp - 88], -1");                        // is the key an integer key?
     emitter.instruction("jne __rt_male_false");                                 // a string key cannot exist in a list

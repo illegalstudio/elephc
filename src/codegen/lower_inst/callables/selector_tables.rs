@@ -271,8 +271,8 @@ fn emit_instance_target_table_scan(
     let table = ctx.data.add_words(words);
     let receiver_offset = selector.receiver_offset();
     if matches!(selector, ReceiverSelector::CallableArray) {
-        emit_branch_if_stack_tag_mismatch(ctx, MIXED_RECEIVER_TAG_OFFSET, MIXED_TAG_OBJECT, miss_label);
-        emit_branch_if_stack_tag_mismatch(ctx, MIXED_METHOD_TAG_OFFSET, MIXED_TAG_STRING, miss_label);
+        emit_branch_if_stack_tag_mismatch(ctx, MIXED_RECEIVER_TAG_OFFSET, ValueTag::OBJECT, miss_label);
+        emit_branch_if_stack_tag_mismatch(ctx, MIXED_METHOD_TAG_OFFSET, ValueTag::STRING, miss_label);
     }
     match ctx.emitter.target.arch {
         Arch::AArch64 => {

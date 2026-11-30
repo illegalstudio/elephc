@@ -8,7 +8,7 @@
 //! Key details:
 //! - Tag values and payload register conventions must match `__rt_mixed_from_value`.
 //! - `container_value_tag()` is the tag stored for an array or hash element: pointer words use
-//!   `POINTER_ARRAY_VALUE_TYPE` (13) instead of the integer tag a boxed pointer takes.
+//!   `ArrayValueType::POINTER_WORD` instead of the integer tag a boxed pointer takes.
 //! - `mixed_unbox_payload_reg()` is the matching contract for the OTHER direction: it names
 //!   the register `__rt_mixed_unbox` returns its payload low word in, which is not the first
 //!   argument register on AArch64.
@@ -19,13 +19,6 @@ use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::{abi, platform::Arch};
 use crate::types::PhpType;
 use elephc_memoir::ValueTag;
-
-/// Runtime value tag marking a hash-entry payload that is a managed reference cell.
-///
-/// This is not a [`PhpType`] tag: PHP reference entries store the cell pointer in the low
-/// payload word and must be dereferenced by every value reader. It lives beside the other
-/// runtime value tags so hash writers and reference-cell helpers name the same number.
-pub(crate) const REFERENCE_CELL_VALUE_TAG: u8 = ValueTag::REFERENCE_CELL.raw();
 
 /// Names the register `__rt_mixed_unbox` returns its payload LOW word in, per target.
 ///
@@ -42,23 +35,23 @@ pub(crate) fn mixed_unbox_payload_reg(target: crate::codegen_support::platform::
     }
 }
 
-/// Returns the runtime value tag byte for a PhpType.
-pub(crate) fn runtime_value_tag(ty: &PhpType) -> u8 {
+/// Maps one compiler PHP type to Memoir's canonical runtime value tag.
+pub(crate) fn runtime_value_tag(ty: &PhpType) -> ValueTag {
     match ty {
-        PhpType::Int => ValueTag::INT.raw(),
-        PhpType::Str => ValueTag::STRING.raw(),
-        PhpType::Float => ValueTag::FLOAT.raw(),
-        PhpType::Bool | PhpType::False => ValueTag::BOOL.raw(),
-        PhpType::Array(_) => ValueTag::INDEXED_ARRAY.raw(),
-        PhpType::AssocArray { .. } => ValueTag::ASSOC_ARRAY.raw(),
-        PhpType::Object(_) => ValueTag::OBJECT.raw(),
-        PhpType::Mixed | PhpType::DeclaredCallable => ValueTag::MIXED.raw(),
-        PhpType::Union(_) => ValueTag::MIXED.raw(),
-        PhpType::Iterable => ValueTag::MIXED.raw(),
-        PhpType::Void => ValueTag::NULL.raw(),
-        PhpType::Resource(_) => ValueTag::RESOURCE.raw(),
-        PhpType::Callable => ValueTag::CALLABLE.raw(),
-        PhpType::Pointer(_) | PhpType::Buffer(_) | PhpType::Packed(_) | PhpType::Never | PhpType::Narrow(_) => ValueTag::INT.raw(),
+        PhpType::Int => ValueTag::INT,
+        PhpType::Str => ValueTag::STRING,
+        PhpType::Float => ValueTag::FLOAT,
+        PhpType::Bool | PhpType::False => ValueTag::BOOL,
+        PhpType::Array(_) => ValueTag::INDEXED_ARRAY,
+        PhpType::AssocArray { .. } => ValueTag::ASSOC_ARRAY,
+        PhpType::Object(_) => ValueTag::OBJECT,
+        PhpType::Mixed | PhpType::DeclaredCallable => ValueTag::MIXED,
+        PhpType::Union(_) => ValueTag::MIXED,
+        PhpType::Iterable => ValueTag::MIXED,
+        PhpType::Void => ValueTag::NULL,
+        PhpType::Resource(_) => ValueTag::RESOURCE,
+        PhpType::Callable => ValueTag::CALLABLE,
+        PhpType::Pointer(_) | PhpType::Buffer(_) | PhpType::Packed(_) | PhpType::Never | PhpType::Narrow(_) => ValueTag::INT,
         PhpType::TaggedScalar => {
             unreachable!("TaggedScalar carries its runtime tag in the tag register, not a static tag")
         }
@@ -69,13 +62,13 @@ pub(crate) fn runtime_value_tag(ty: &PhpType) -> u8 {
 /// type `ty`.
 ///
 /// A pointer element (`ptr<T>` or `?ptr<T>`) is stored as its raw word under
-/// `POINTER_ARRAY_VALUE_TYPE`, so dynamic readers show the null pointer as PHP null rather than
+/// `ArrayValueType::POINTER_WORD`, so dynamic readers show the null pointer as PHP null rather than
 /// integer 0. Every other type uses `runtime_value_tag`.
-pub(crate) fn container_value_tag(ty: &PhpType) -> i64 {
+pub(crate) fn container_value_tag(ty: &PhpType) -> elephc_memoir::ArrayValueType {
     if matches!(ty.codegen_repr(), PhpType::Pointer(_)) {
-        crate::codegen_support::sentinels::POINTER_ARRAY_VALUE_TYPE
+        elephc_memoir::ArrayValueType::POINTER_WORD
     } else {
-        runtime_value_tag(ty) as i64
+        runtime_value_tag(ty).into()
     }
 }
 
@@ -126,9 +119,9 @@ pub(crate) fn emit_box_current_value_as_mixed(emitter: &mut Emitter, ty: &PhpTyp
     }
     match &ty.codegen_repr() {
         PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) => {}
-        PhpType::Iterable => emit_box_dynamic_container_as_mixed(emitter, 4),
+        PhpType::Iterable => emit_box_dynamic_container_as_mixed(emitter, elephc_memoir::layout::OBJECT_KIND),
         PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed => {
-            emit_box_dynamic_container_as_mixed(emitter, 3);
+            emit_box_dynamic_container_as_mixed(emitter, elephc_memoir::layout::HASH_KIND);
         }
         PhpType::TaggedScalar => match emitter.target.arch {
             Arch::AArch64 => {
@@ -155,13 +148,13 @@ pub(crate) fn emit_box_current_value_as_mixed(emitter: &mut Emitter, ty: &PhpTyp
             Arch::AArch64 => {
                 emitter.instruction("mov x1, x0");                              // move the current scalar payload into the mixed helper argument register
                 emitter.instruction("mov x2, xzr");                             // scalar mixed payloads do not use a second word
-                emitter.instruction(&format!("mov x0, #{}", runtime_value_tag(ty))); // materialize the static value tag for this scalar
+                elephc_memoir::emit_load_value_tag(emitter, "x0", runtime_value_tag(ty)); // materialize the static value tag for this scalar
                 emitter.instruction("bl __rt_mixed_from_value");                // box the scalar payload into a mixed cell
             }
             Arch::X86_64 => {
                 emitter.instruction("mov rdi, rax");                            // move the current scalar payload into the mixed helper low-word register
                 emitter.instruction("xor rsi, rsi");                            // scalar mixed payloads do not use a second word
-                abi::emit_load_int_immediate(emitter, "rax", runtime_value_tag(ty) as i64);
+                elephc_memoir::emit_load_value_tag(emitter, "rax", runtime_value_tag(ty));
                 emitter.instruction("call __rt_mixed_from_value");              // box the scalar payload into a mixed cell
             }
         },
@@ -169,25 +162,25 @@ pub(crate) fn emit_box_current_value_as_mixed(emitter: &mut Emitter, ty: &PhpTyp
             Arch::AArch64 => {
                 emitter.instruction("fmov x1, d0");                             // move the current float bits into the mixed helper payload register
                 emitter.instruction("mov x2, xzr");                             // float payloads only use the low word
-                emitter.instruction("mov x0, #2");                              // runtime tag 2 = float
+                elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                              // runtime tag 2 = float
                 emitter.instruction("bl __rt_mixed_from_value");                // box the float payload into a mixed cell
             }
             Arch::X86_64 => {
                 emitter.instruction("movq rdi, xmm0");                          // move the current float bits into the mixed helper payload register
                 emitter.instruction("xor rsi, rsi");                            // float payloads only use the low word
-                abi::emit_load_int_immediate(emitter, "rax", 2);
+                elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);
                 emitter.instruction("call __rt_mixed_from_value");              // box the float payload into a mixed cell
             }
         },
         PhpType::Str => match emitter.target.arch {
             Arch::AArch64 => {
-                emitter.instruction("mov x0, #1");                              // runtime tag 1 = string
+                elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                              // runtime tag 1 = string
                 emitter.instruction("bl __rt_mixed_from_value");                // persist the string payload and box it into a mixed cell
             }
             Arch::X86_64 => {
                 emitter.instruction("mov rdi, rax");                            // move the current string pointer into the mixed helper low-word register
                 emitter.instruction("mov rsi, rdx");                            // move the current string length into the mixed helper high-word register
-                abi::emit_load_int_immediate(emitter, "rax", 1);
+                elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);
                 emitter.instruction("call __rt_mixed_from_value");              // box the string payload into a mixed cell
             }
         },
@@ -196,13 +189,13 @@ pub(crate) fn emit_box_current_value_as_mixed(emitter: &mut Emitter, ty: &PhpTyp
                 Arch::AArch64 => {
                     emitter.instruction("mov x1, x0");                          // move the current heap pointer into the mixed helper payload register
                     emitter.instruction("mov x2, xzr");                         // heap-backed payloads only use the low word
-                    emitter.instruction(&format!("mov x0, #{}", runtime_value_tag(ty))); // materialize the heap payload tag for the mixed helper
+                    elephc_memoir::emit_load_value_tag(emitter, "x0", runtime_value_tag(ty)); // materialize the heap payload tag for the mixed helper
                     emitter.instruction("bl __rt_mixed_from_value");            // retain the heap child and box it into a mixed cell
                 }
                 Arch::X86_64 => {
                     emitter.instruction("mov rdi, rax");                        // move the current heap pointer into the mixed helper payload register
                     emitter.instruction("xor rsi, rsi");                        // heap-backed payloads only use the low word
-                    abi::emit_load_int_immediate(emitter, "rax", runtime_value_tag(ty) as i64);
+                    elephc_memoir::emit_load_value_tag(emitter, "rax", runtime_value_tag(ty));
                     emitter.instruction("call __rt_mixed_from_value");          // box the heap child into a mixed cell
                 }
             }
@@ -211,13 +204,13 @@ pub(crate) fn emit_box_current_value_as_mixed(emitter: &mut Emitter, ty: &PhpTyp
             Arch::AArch64 => {
                 emitter.instruction("mov x1, x0");                              // move the callable descriptor into the mixed helper payload register
                 emitter.instruction("mov x2, xzr");                             // callable descriptor payloads only use the low word
-                emitter.instruction("mov x0, #10");                             // runtime tag 10 = callable descriptor
+                elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                             // runtime tag 10 = callable descriptor
                 emitter.instruction("bl __rt_mixed_from_value");                // retain the callable descriptor and box it into a mixed cell
             }
             Arch::X86_64 => {
                 emitter.instruction("mov rdi, rax");                            // move the callable descriptor into the mixed helper payload register
                 emitter.instruction("xor rsi, rsi");                            // callable descriptor payloads only use the low word
-                abi::emit_load_int_immediate(emitter, "rax", 10);
+                elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::CALLABLE);
                 emitter.instruction("call __rt_mixed_from_value");              // retain the callable descriptor and box it into a mixed cell
             }
         },
@@ -226,13 +219,13 @@ pub(crate) fn emit_box_current_value_as_mixed(emitter: &mut Emitter, ty: &PhpTyp
                 Arch::AArch64 => {
                     emitter.instruction("mov x1, x0");                          // move the raw pointer into the mixed helper payload register
                     emitter.instruction("mov x2, xzr");                         // raw pointers only use the low word
-                    emitter.instruction("mov x0, #0");                          // treat unsupported raw pointers as integer-like payloads for now
+                    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT); // treat unsupported raw pointers as integer-like payloads for now
                     emitter.instruction("bl __rt_mixed_from_value");            // box the raw pointer bits into a mixed cell
                 }
                 Arch::X86_64 => {
                     emitter.instruction("mov rdi, rax");                        // move the raw pointer into the mixed helper payload register
                     emitter.instruction("xor rsi, rsi");                        // raw pointers only use the low word
-                    abi::emit_load_int_immediate(emitter, "rax", 0);
+                    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);
                     emitter.instruction("call __rt_mixed_from_value");          // box the raw pointer bits into a mixed cell
                 }
             }
@@ -249,15 +242,16 @@ fn emit_box_nullable_pointer_word_as_mixed(emitter: &mut Emitter) {
             emitter.instruction("mov x1, x0");                                  // move the raw pointer into the mixed helper payload register
             emitter.instruction("mov x2, xzr");                                 // raw pointers only use the low word
             emitter.instruction("cmp x1, #0");                                  // address 0 is PHP null
-            emitter.instruction("mov x9, #8");                                  // stage the runtime null tag
-            emitter.instruction("csel x0, x9, xzr, eq");                        // box a null pointer as null and a live one as an integer-like payload
+            elephc_memoir::emit_load_value_tag(emitter, "x9", elephc_memoir::ValueTag::NULL); // stage the runtime null tag
+            elephc_memoir::emit_load_value_tag(emitter, "x10", elephc_memoir::ValueTag::INT); // stage the runtime integer-like tag
+            emitter.instruction("csel x0, x9, x10, eq");                        // box a null pointer as null and a live one as an integer-like payload
             emitter.instruction("bl __rt_mixed_from_value");                    // box the nullable pointer word into a mixed cell
         }
         Arch::X86_64 => {
             emitter.instruction("mov rdi, rax");                                // move the raw pointer into the mixed helper payload register
             emitter.instruction("xor rsi, rsi");                                // raw pointers only use the low word
-            abi::emit_load_int_immediate(emitter, "rax", 0);
-            abi::emit_load_int_immediate(emitter, "r11", 8);
+            elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);
+            elephc_memoir::emit_load_value_tag(emitter, "r11", elephc_memoir::ValueTag::NULL);
             emitter.instruction("test rdi, rdi");                               // address 0 is PHP null
             emitter.instruction("cmovz rax, r11");                              // box a null pointer as null and a live one as an integer-like payload
             emitter.instruction("call __rt_mixed_from_value");                  // box the nullable pointer word into a mixed cell
@@ -380,21 +374,19 @@ fn emit_box_current_owned_refcounted_as_mixed_for_container(emitter: &mut Emitte
 }
 
 /// Boxes a dynamically shaped container, accepting arrays through kind 3 and iterables through kind 4.
-fn emit_box_dynamic_container_as_mixed(emitter: &mut Emitter, maximum_kind: u8) {
+fn emit_box_dynamic_container_as_mixed(emitter: &mut Emitter, maximum_kind: elephc_memoir::HeapKind) {
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction("str x0, [sp, #-16]!");                         // preserve the iterable heap pointer while probing its concrete heap kind
             emitter.instruction("bl __rt_heap_kind");                           // classify the raw iterable pointer by its heap-kind tag
             emitter.instruction("mov x9, x0");                                  // keep the heap kind available for tag normalization
-            emitter.instruction("cmp x0, #2");                                  // is the heap kind at least the indexed-array tag?
-            emitter.instruction("cset x10, hs");                                // record whether the iterable is in the supported heap-backed range lower bound
-            emitter.instruction(&format!("cmp x0, #{}", maximum_kind));         // restrict dynamic containers to the declared array or iterable family
-            emitter.instruction("cset x11, ls");                                // record whether the iterable is in the supported heap-backed range upper bound
-            emitter.instruction("and x10, x10, x11");                           // combine the lower and upper bound checks into one predicate
-            emitter.instruction("add x9, x9, #2");                              // map heap kind 2/3/4 to mixed tag 4/5/6
-            emitter.instruction("mov x0, #8");                                  // default unknown iterable payloads to the null mixed tag
-            emitter.instruction("cmp x10, #0");                                 // did the heap kind fall inside the supported iterable range?
-            emitter.instruction("csel x0, x9, x0, ne");                         // choose the mapped concrete mixed tag when the range check succeeded
+            elephc_memoir::heap_kind::emit_iterable_value_tag(
+                emitter,
+                "x9",
+                "x0",
+                "x10",
+                maximum_kind,
+            );
             emitter.instruction("ldr x1, [sp], #16");                           // restore the iterable heap pointer as the mixed payload low word
             emitter.instruction("mov x2, xzr");                                 // iterable payloads do not use a high payload word
             emitter.instruction("bl __rt_mixed_from_value");                    // retain the concrete heap payload and return an owned mixed cell
@@ -403,15 +395,13 @@ fn emit_box_dynamic_container_as_mixed(emitter: &mut Emitter, maximum_kind: u8) 
             abi::emit_push_reg(emitter, "rax");                                  // preserve the iterable heap pointer while probing its concrete heap kind
             emitter.instruction("call __rt_heap_kind");                         // classify the raw iterable pointer by its heap-kind tag
             emitter.instruction("mov r10, rax");                                // keep the heap kind available for tag normalization
-            emitter.instruction("cmp rax, 2");                                  // is the heap kind at least the indexed-array tag?
-            emitter.instruction("setae r11b");                                  // record whether the iterable is in the supported heap-backed range lower bound
-            emitter.instruction(&format!("cmp rax, {}", maximum_kind));         // restrict dynamic containers to the declared array or iterable family
-            emitter.instruction("setbe dl");                                    // record whether the iterable is in the supported heap-backed range upper bound
-            emitter.instruction("and dl, r11b");                                // combine the lower and upper bound checks into one predicate byte
-            emitter.instruction("add r10, 2");                                  // map heap kind 2/3/4 to mixed tag 4/5/6
-            emitter.instruction("mov rax, 8");                                  // default unknown iterable payloads to the null mixed tag
-            emitter.instruction("test dl, dl");                                 // did the heap kind fall inside the supported iterable range?
-            emitter.instruction("cmovne rax, r10");                             // choose the mapped concrete mixed tag when the range check succeeded
+            elephc_memoir::heap_kind::emit_iterable_value_tag(
+                emitter,
+                "r10",
+                "rax",
+                "r11",
+                maximum_kind,
+            );
             abi::emit_pop_reg(emitter, "rdi");                                   // restore the iterable heap pointer as the mixed payload low word
             emitter.instruction("xor rsi, rsi");                                // iterable payloads do not use a high payload word
             emitter.instruction("call __rt_mixed_from_value");                  // retain the concrete heap payload and return an owned mixed cell

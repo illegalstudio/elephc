@@ -31,9 +31,9 @@ pub(crate) fn emit(emitter: &mut Emitter) {
         emitter.instruction("cbz x0, __rt_eval_next_index_invalid");            // reject malformed absent boxed cells
         elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
         elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
-        emitter.instruction("cmp x9, #4");                                      // indexed arrays use their dense logical length
+        elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                      // indexed arrays use their dense logical length
         emitter.instruction("b.eq __rt_eval_next_index_dense");                 // share the checked output publication
-        emitter.instruction("cmp x9, #5");                                      // hashes own persistent automatic-key history
+        elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                      // hashes own persistent automatic-key history
         emitter.instruction("b.ne __rt_eval_next_index_invalid");               // leave non-array values untouched
         super::emit_branch_if_null_container(emitter, "x0", "x10", "__rt_eval_next_index_zero");
     } else {
@@ -41,9 +41,9 @@ pub(crate) fn emit(emitter: &mut Emitter) {
         emitter.instruction("jz __rt_eval_next_index_invalid");                 // avoid dereferencing a missing receiver
         elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rax");
         elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "rax");
-        emitter.instruction("cmp r10, 4");                                      // indexed arrays use their dense logical length
+        elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                      // indexed arrays use their dense logical length
         emitter.instruction("je __rt_eval_next_index_dense");                   // share checked output publication
-        emitter.instruction("cmp r10, 5");                                      // hashes own persistent automatic-key history
+        elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::ASSOC_ARRAY);                                      // hashes own persistent automatic-key history
         emitter.instruction("jne __rt_eval_next_index_invalid");                // leave non-array values untouched
         super::emit_branch_if_null_container(emitter, "rax", "r10", "__rt_eval_next_index_zero");
         emitter.instruction("mov rdi, rax");                                    // pass the current hash through the C argument convention

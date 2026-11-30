@@ -12,19 +12,19 @@ use elephc_memoir::values::packed_slots;
 
 use super::*;
 
-/// Returns the runtime value_type tag used by the array-to-Mixed widening helper.
-pub(super) fn runtime_value_tag(name: &str, elem: &PhpType) -> Result<u8> {
+/// Returns Memoir's canonical value tag used by the array-to-Mixed widening helper.
+pub(super) fn runtime_value_tag(name: &str, elem: &PhpType) -> Result<elephc_memoir::ValueTag> {
     match elem {
-        PhpType::Int => Ok(0),
-        PhpType::Str => Ok(1),
-        PhpType::Float => Ok(2),
-        PhpType::Bool => Ok(3),
-        PhpType::Array(_) => Ok(4),
-        PhpType::AssocArray { .. } => Ok(5),
-        PhpType::Object(_) => Ok(6),
-        PhpType::Mixed => Ok(7),
-        PhpType::Void => Ok(8),
-        PhpType::Callable => Ok(10),
+        PhpType::Int => Ok(elephc_memoir::ValueTag::INT),
+        PhpType::Str => Ok(elephc_memoir::ValueTag::STRING),
+        PhpType::Float => Ok(elephc_memoir::ValueTag::FLOAT),
+        PhpType::Bool => Ok(elephc_memoir::ValueTag::BOOL),
+        PhpType::Array(_) => Ok(elephc_memoir::ValueTag::INDEXED_ARRAY),
+        PhpType::AssocArray { .. } => Ok(elephc_memoir::ValueTag::ASSOC_ARRAY),
+        PhpType::Object(_) => Ok(elephc_memoir::ValueTag::OBJECT),
+        PhpType::Mixed => Ok(elephc_memoir::ValueTag::MIXED),
+        PhpType::Void => Ok(elephc_memoir::ValueTag::NULL),
+        PhpType::Callable => Ok(elephc_memoir::ValueTag::CALLABLE),
         other => Err(CodegenIrError::unsupported(format!(
             "{} Mixed widening for element PHP type {:?}",
             name, other
@@ -323,7 +323,7 @@ pub(super) fn lower_array_search_string_aarch64(
     ctx.emitter.label(&found_label);
     ctx.emitter.instruction("mov x1, x12");                                     // move the found index into the mixed helper payload register
     ctx.emitter.instruction("mov x2, #0");                                      // integer mixed payloads do not use a high word
-    ctx.emitter.instruction("mov x0, #0");                                      // runtime tag 0 = integer
+    elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                                      // runtime tag 0 = integer
     abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
     ctx.emitter.instruction(&format!("b {}", done_label));                      // skip false boxing after producing the found index
     ctx.emitter.label(&miss_label);
@@ -368,7 +368,7 @@ pub(super) fn lower_array_search_string_x86_64(
     ctx.emitter.label(&found_label);
     ctx.emitter.instruction("mov rdi, r13");                                    // move the found index into the mixed helper payload register
     ctx.emitter.instruction("xor esi, esi");                                    // integer mixed payloads do not use a high word
-    ctx.emitter.instruction("xor eax, eax");                                    // runtime tag 0 = integer
+    elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);
     abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
     ctx.emitter.instruction(&format!("jmp {}", done_label));                    // skip false boxing after producing the found index
     ctx.emitter.label(&miss_label);
@@ -390,7 +390,7 @@ pub(super) fn box_array_search_result(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.label(&found_label);
             ctx.emitter.instruction("mov x1, x0");                              // move the found index into the mixed helper payload register
             ctx.emitter.instruction("mov x2, #0");                              // integer mixed payloads do not use a high word
-            ctx.emitter.instruction("mov x0, #0");                              // runtime tag 0 = integer
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                              // runtime tag 0 = integer
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&end_label);
         }
@@ -402,7 +402,7 @@ pub(super) fn box_array_search_result(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.label(&found_label);
             ctx.emitter.instruction("mov rdi, rax");                            // move the found index into the mixed helper payload register
             ctx.emitter.instruction("xor esi, esi");                            // integer mixed payloads do not use a high word
-            ctx.emitter.instruction("xor eax, eax");                            // runtime tag 0 = integer
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             ctx.emitter.label(&end_label);
         }
@@ -415,13 +415,13 @@ pub(super) fn box_array_search_miss(ctx: &mut FunctionContext<'_>) {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x1, #0");                              // false mixed payload is zero
             ctx.emitter.instruction("mov x2, #0");                              // bool mixed payloads do not use a high word
-            ctx.emitter.instruction("mov x0, #3");                              // runtime tag 3 = bool
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = bool
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("xor edi, edi");                            // false mixed payload is zero
             ctx.emitter.instruction("xor esi, esi");                            // bool mixed payloads do not use a high word
-            ctx.emitter.instruction("mov eax, 3");                              // runtime tag 3 = bool
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = bool
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
         }
     }

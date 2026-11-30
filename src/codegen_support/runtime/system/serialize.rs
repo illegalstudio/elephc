@@ -76,7 +76,7 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: serialize_mixed (unbox a Mixed cell, then serialize) ---");
     emitter.label_global("__rt_serialize_mixed");
     emitter.instruction("cbz x0, __rt_serialize_mixed_null");                   // a null Mixed pointer serializes as PHP null
-    crate::codegen_support::abi::emit_load_int_immediate(emitter, "x9", crate::codegen_support::NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x9");
     emitter.instruction("cmp x0, x9");                                          // is this the in-band null sentinel?
     emitter.instruction("b.eq __rt_serialize_mixed_null");                      // the null sentinel serializes as PHP null
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
@@ -99,9 +99,9 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.label_global("__rt_serialize_value");
     crate::codegen_support::sentinels::emit_normalize_pointer_word_tag(emitter, "x0", "x1", "x9", "__rt_serialize_value_tag_ready");
 
-    emitter.instruction("cmp x0, #4");                                          // only container-shaped tags can carry the null sentinel
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY); // only container-shaped tags can carry the null sentinel
     emitter.instruction("b.lt __rt_serialize_value_input_ready");               // scalar payloads preserve their original bits
-    emitter.instruction("cmp x0, #6");                                          // indexed arrays, hashes, and objects occupy tags 4 through 6
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // indexed arrays, hashes, and objects occupy tags 4 through 6
     emitter.instruction("b.gt __rt_serialize_value_input_ready");               // nested Mixed and other tags use ordinary dispatch
     emit_branch_if_null_container(
         emitter,
@@ -111,7 +111,7 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     );
     emitter.instruction("b __rt_serialize_value_input_ready");                  // serialize the valid container payload
     emitter.label("__rt_serialize_value_null_input");
-    emitter.instruction("mov x0, #8");                                          // normalize a legacy container-shaped null before serialization
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL); // normalize a legacy container-shaped null before serialization
     emitter.instruction("mov x1, #0");                                          // canonical null has no low payload word
     emitter.instruction("mov x2, #0");                                          // canonical null has no high payload word
     emitter.label("__rt_serialize_value_input_ready");
@@ -135,9 +135,9 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     //    (tag 7), where the inner value is counted instead. Array keys flow through
     //    here too and undo this increment right after they are emitted. --
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the value tag
-    emitter.instruction("cmp x0, #6");                                          // object? counted in the dedup path
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // object? counted in the dedup path
     emitter.instruction("b.eq __rt_serialize_value_counted");                   // skip the generic increment
-    emitter.instruction("cmp x0, #7");                                          // nested-Mixed box? inner value is counted
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED); // nested-Mixed box? inner value is counted
     emitter.instruction("b.eq __rt_serialize_value_counted");                   // skip the generic increment
     emit_symbol_address(emitter, "x9", "_ser_value_counter");
     emitter.instruction("ldr x10, [x9]");                                       // load the running value counter
@@ -147,25 +147,25 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
 
     // -- dispatch on the runtime value tag --
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the value tag for dispatch
-    emitter.instruction("cmp x0, #0");                                          // is the value an integer?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT); // is the value an integer?
     emitter.instruction("b.eq __rt_serialize_int");                             // serialize integers as i:<n>;
-    emitter.instruction("cmp x0, #1");                                          // is the value a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // is the value a string?
     emitter.instruction("b.eq __rt_serialize_str");                             // serialize strings as s:<len>:"...";
-    emitter.instruction("cmp x0, #2");                                          // is the value a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // is the value a float?
     emitter.instruction("b.eq __rt_serialize_float");                           // serialize floats as d:<repr>;
-    emitter.instruction("cmp x0, #3");                                          // is the value a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // is the value a bool?
     emitter.instruction("b.eq __rt_serialize_bool");                            // serialize bools as b:0;/b:1;
-    emitter.instruction("cmp x0, #4");                                          // is the value an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the value an indexed array?
     emitter.instruction("b.eq __rt_serialize_arr_indexed");                     // serialize indexed arrays as a:n:{...}
-    emitter.instruction("cmp x0, #5");                                          // is the value an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the value an associative array?
     emitter.instruction("b.eq __rt_serialize_arr_hash");                        // serialize hashes as a:n:{...}
-    emitter.instruction("cmp x0, #6");                                          // is the value an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // is the value an object?
     emitter.instruction("b.eq __rt_serialize_arr_object");                      // serialize objects as O:len:"Class":n:{...}
-    emitter.instruction("cmp x0, #7");                                          // is the value a boxed nested Mixed?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED); // is the value a boxed nested Mixed?
     emitter.instruction("b.eq __rt_serialize_nested_mixed");                    // unbox and re-dispatch
-    emitter.instruction("cmp x0, #8");                                          // is the value null?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL); // is the value null?
     emitter.instruction("b.eq __rt_serialize_null");                            // serialize null as N;
-    emitter.instruction("cmp x0, #10");                                         // is the value a Closure (callable descriptor)?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                                         // is the value a Closure (callable descriptor)?
     emitter.instruction("b.eq __rt_serialize_closure");                         // PHP refuses to serialize a Closure
     emitter.instruction("b __rt_serialize_null");                               // unsupported tags serialize as null
 
@@ -433,8 +433,8 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     // is appended, because `__rt_serialize_hash` appends its own — jumping after would emit
     // it twice. The hash entry takes the pointer in x0 exactly as this one does.
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
-    emitter.instruction("and x9, x9, #0xff");                                   // isolate the low-byte heap kind
-    emitter.instruction("cmp x9, #3");                                          // kind 3 = associative hash storage
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "x9", "x9");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::HASH_KIND);                                          // kind 3 = associative hash storage
     emitter.instruction("b.ne __rt_serialize_indexed_packed");                  // packed storage appends its own prefix below
     emitter.instruction("b __rt_serialize_hash");                               // hash storage is the hash serializer's job
     emitter.label("__rt_serialize_indexed_packed");
@@ -451,8 +451,7 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "x1", "x0");
     emitter.instruction("str x1, [sp, #8]");                                    // save the element count
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "x2", "x0");
-    emitter.instruction("lsr x2, x2, #8");                                      // shift the value_type field into the low bits
-    emitter.instruction("and x2, x2, #0x7f");                                   // isolate the 7-bit value_type
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x2", "x2");
     emitter.instruction("str x2, [sp, #16]");                                   // save the array value_type
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the element count
     emitter.instruction("bl __rt_serialize_uint");                              // append the element count digits
@@ -464,18 +463,18 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmp x4, x3");                                          // have all elements been serialized?
     emitter.instruction("b.ge __rt_serialize_idx_close");                       // close the container when done
     emitter.instruction("ldr x1, [sp, #24]");                                   // integer key = element index
-    emitter.instruction("mov x0, #0");                                          // key value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // key value tag = int
     emitter.instruction("mov x2, #0");                                          // key high payload word unused
     emitter.instruction("bl __rt_serialize_value");                             // append the i:<index>; key
     emit_uncount_key_aarch64(emitter);                                          // keys do not consume a reference index
     emitter.instruction("ldr x6, [sp, #16]");                                   // reload the array value_type
     emitter.instruction("ldr x7, [sp, #0]");                                    // reload the array pointer
     emitter.instruction("ldr x4, [sp, #24]");                                   // reload the element index
-    emitter.instruction("cmp x6, #1");                                          // is the element type a string (16-byte slots)?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x6", elephc_memoir::ValueTag::STRING); // is the element type a string (16-byte slots)?
     emitter.instruction("b.eq __rt_serialize_idx_str");                         // strings load a ptr/len pair
     emitter.instruction("add x8, x4, #3");                                      // skip the 24-byte (3-word) array header
     emitter.instruction("ldr x1, [x7, x8, lsl #3]");                            // load the 8-byte element payload
-    emitter.instruction("cmp x6, #7");                                          // is the element a boxed Mixed payload?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x6", elephc_memoir::ValueTag::MIXED);                                          // is the element a boxed Mixed payload?
     emitter.instruction("b.eq __rt_serialize_idx_mixed");                       // boxed mixed elements unbox via serialize_mixed
     emitter.instruction("mov x0, x6");                                          // value tag = array value_type
     emitter.instruction("mov x2, #0");                                          // value high payload word unused for 8-byte slots
@@ -487,7 +486,7 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x1, [x7, x8, lsl #3]");                            // load the string pointer
     emitter.instruction("add x8, x8, #1");                                      // advance to the length slot
     emitter.instruction("ldr x2, [x7, x8, lsl #3]");                            // load the string length
-    emitter.instruction("mov x0, #1");                                          // value tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // value tag = string
     emitter.instruction("bl __rt_serialize_value");                             // serialize the string element
     emitter.instruction("b __rt_serialize_idx_next");                           // advance to the next element
     emitter.label("__rt_serialize_idx_mixed");
@@ -544,12 +543,12 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_serialize_hash_key_int");                    // integer keys serialize as i:K;
     emitter.instruction("ldr x1, [sp, #32]");                                   // string key pointer
     emitter.instruction("ldr x2, [sp, #40]");                                   // string key length
-    emitter.instruction("mov x0, #1");                                          // key value tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // key value tag = string
     emitter.instruction("bl __rt_serialize_value");                             // append the s:len:"key"; key
     emitter.instruction("b __rt_serialize_hash_key_done");                      // continue to the value
     emitter.label("__rt_serialize_hash_key_int");
     emitter.instruction("ldr x1, [sp, #32]");                                   // integer key payload
-    emitter.instruction("mov x0, #0");                                          // key value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // key value tag = int
     emitter.instruction("mov x2, #0");                                          // key high payload word unused
     emitter.instruction("bl __rt_serialize_value");                             // append the i:K; key
     emitter.label("__rt_serialize_hash_key_done");
@@ -1119,7 +1118,7 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_serialize_mixed");
     emitter.instruction("test rax, rax");                                       // a null Mixed pointer serializes as PHP null
     emitter.instruction("jz __rt_serialize_mixed_null");                        // branch to the synthesized-null path
-    crate::codegen_support::abi::emit_load_int_immediate(emitter, "r11", crate::codegen_support::NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "r11");
     emitter.instruction("cmp rax, r11");                                        // is this the in-band null sentinel?
     emitter.instruction("je __rt_serialize_mixed_null");                        // the null sentinel serializes as PHP null
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "rdi", "rax");
@@ -1140,9 +1139,9 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_serialize_value");
     crate::codegen_support::sentinels::emit_normalize_pointer_word_tag(emitter, "rdi", "rsi", "r11", "__rt_serialize_value_tag_ready");
 
-    emitter.instruction("cmp rdi, 4");                                          // only container-shaped tags can carry the null sentinel
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::INDEXED_ARRAY); // only container-shaped tags can carry the null sentinel
     emitter.instruction("jl __rt_serialize_value_input_ready");                 // scalar payloads preserve their original bits
-    emitter.instruction("cmp rdi, 6");                                          // indexed arrays, hashes, and objects occupy tags 4 through 6
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::OBJECT); // indexed arrays, hashes, and objects occupy tags 4 through 6
     emitter.instruction("jg __rt_serialize_value_input_ready");                 // nested Mixed and other tags use ordinary dispatch
     emit_branch_if_null_container(
         emitter,
@@ -1152,7 +1151,7 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     );
     emitter.instruction("jmp __rt_serialize_value_input_ready");                // serialize the valid container payload
     emitter.label("__rt_serialize_value_null_input");
-    emitter.instruction("mov rdi, 8");                                          // normalize a legacy container-shaped null before serialization
+    elephc_memoir::emit_load_value_tag(emitter, "rdi", elephc_memoir::ValueTag::NULL); // normalize a legacy container-shaped null before serialization
     emitter.instruction("xor esi, esi");                                        // canonical null has no low payload word
     emitter.instruction("xor edx, edx");                                        // canonical null has no high payload word
     emitter.label("__rt_serialize_value_input_ready");
@@ -1174,9 +1173,9 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     //    AArch64 path). Skip objects (tag 6, counted in the dedup path) and nested
     //    Mixed boxes (tag 7). Array keys flow through here and undo this afterwards. --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // reload the value tag
-    emitter.instruction("cmp rdi, 6");                                          // object? counted in the dedup path
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::OBJECT); // object? counted in the dedup path
     emitter.instruction("je __rt_serialize_value_counted");                     // skip the generic increment
-    emitter.instruction("cmp rdi, 7");                                          // nested-Mixed box? inner value is counted
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::MIXED); // nested-Mixed box? inner value is counted
     emitter.instruction("je __rt_serialize_value_counted");                     // skip the generic increment
     emit_symbol_address(emitter, "r9", "_ser_value_counter");
     emitter.instruction("mov rax, QWORD PTR [r9]");                             // load the running value counter
@@ -1186,25 +1185,25 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
 
     // -- dispatch on the runtime value tag --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // reload the value tag for dispatch
-    emitter.instruction("cmp rdi, 0");                                          // is the value an integer?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::INT); // is the value an integer?
     emitter.instruction("je __rt_serialize_int");                               // serialize integers as i:<n>;
-    emitter.instruction("cmp rdi, 1");                                          // is the value a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::STRING); // is the value a string?
     emitter.instruction("je __rt_serialize_str");                               // serialize strings as s:<len>:"...";
-    emitter.instruction("cmp rdi, 2");                                          // is the value a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::FLOAT);                                          // is the value a float?
     emitter.instruction("je __rt_serialize_float");                             // serialize floats as d:<repr>;
-    emitter.instruction("cmp rdi, 3");                                          // is the value a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::BOOL);                                          // is the value a bool?
     emitter.instruction("je __rt_serialize_bool");                              // serialize bools as b:0;/b:1;
-    emitter.instruction("cmp rdi, 4");                                          // is the value an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is the value an indexed array?
     emitter.instruction("je __rt_serialize_arr_indexed");                       // serialize indexed arrays as a:n:{...}
-    emitter.instruction("cmp rdi, 5");                                          // is the value an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is the value an associative array?
     emitter.instruction("je __rt_serialize_arr_hash");                          // serialize hashes as a:n:{...}
-    emitter.instruction("cmp rdi, 6");                                          // is the value an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::OBJECT); // is the value an object?
     emitter.instruction("je __rt_serialize_arr_object");                        // serialize objects as O:len:"Class":n:{...}
-    emitter.instruction("cmp rdi, 7");                                          // is the value a boxed nested Mixed?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::MIXED); // is the value a boxed nested Mixed?
     emitter.instruction("je __rt_serialize_nested_mixed");                      // unbox and re-dispatch
-    emitter.instruction("cmp rdi, 8");                                          // is the value null?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::NULL); // is the value null?
     emitter.instruction("je __rt_serialize_null");                              // serialize null as N;
-    emitter.instruction("cmp rdi, 10");                                         // is the value a Closure (callable descriptor)?
+    elephc_memoir::emit_compare_value_tag(emitter, "rdi", elephc_memoir::ValueTag::CALLABLE);                                         // is the value a Closure (callable descriptor)?
     emitter.instruction("je __rt_serialize_closure");                           // PHP refuses to serialize a Closure
     emitter.instruction("jmp __rt_serialize_null");                             // unsupported tags serialize as null
 
@@ -1443,8 +1442,8 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     // reason. NOTE the register: this serializer carries the array in RAX, not rdi, so the
     // probe reads through rax and the scratch is a different register.
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "r11", "rax");
-    emitter.instruction("and r11, 0xff");                                       // isolate the low-byte heap kind
-    emitter.instruction("cmp r11, 3");                                          // kind 3 = associative hash storage
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "r11", "r11");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "r11", elephc_memoir::layout::HASH_KIND);                                          // kind 3 = associative hash storage
     emitter.instruction("jne __rt_serialize_indexed_packed");                   // packed storage appends its own prefix below
     emitter.instruction("jmp __rt_serialize_hash");                             // hash storage is the hash serializer's job
     emitter.label("__rt_serialize_indexed_packed");
@@ -1472,18 +1471,18 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rcx, QWORD PTR [rbp - 16]");                       // have all elements been serialized?
     emitter.instruction("jae __rt_serialize_idx_close");                        // close the container when done
     emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // integer key = element index
-    emitter.instruction("mov rdi, 0");                                          // key value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "rdi", elephc_memoir::ValueTag::INT);                                          // key value tag = int
     emitter.instruction("mov rdx, 0");                                          // key high payload word unused
     emitter.instruction("call __rt_serialize_value");                           // append the i:<index>; key
     emit_uncount_key_x86_64(emitter);                                           // keys do not consume a reference index
     emitter.instruction("mov r9, QWORD PTR [rbp - 24]");                        // reload the array value_type
     emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // reload the array pointer
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the element index
-    emitter.instruction("cmp r9, 1");                                           // is the element type a string (16-byte slots)?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r9", elephc_memoir::ValueTag::STRING); // is the element type a string (16-byte slots)?
     emitter.instruction("je __rt_serialize_idx_str");                           // strings load a ptr/len pair
     emitter.instruction("add rcx, 3");                                          // skip the 24-byte (3-word) array header
     emitter.instruction("mov rsi, QWORD PTR [rsi + rcx*8]");                    // load the 8-byte element payload
-    emitter.instruction("cmp r9, 7");                                           // is the element a boxed Mixed payload?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // is the element a boxed Mixed payload?
     emitter.instruction("je __rt_serialize_idx_mixed");                         // boxed mixed elements unbox via serialize_mixed
     emitter.instruction("mov rdi, r9");                                         // value tag = array value_type
     emitter.instruction("mov rdx, 0");                                          // value high payload word unused for 8-byte slots
@@ -1496,7 +1495,7 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rcx, 1");                                          // advance to the length slot
     emitter.instruction("mov rdx, QWORD PTR [rsi + rcx*8]");                    // load the string length
     emitter.instruction("mov rsi, rdi");                                        // value_lo = string pointer
-    emitter.instruction("mov rdi, 1");                                          // value tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "rdi", elephc_memoir::ValueTag::STRING);                                          // value tag = string
     emitter.instruction("call __rt_serialize_value");                           // serialize the string element
     emitter.instruction("jmp __rt_serialize_idx_next");                         // advance to the next element
     emitter.label("__rt_serialize_idx_mixed");
@@ -1552,12 +1551,12 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_serialize_hash_key_int");                      // integer keys serialize as i:K;
     emitter.instruction("mov rsi, QWORD PTR [rbp - 40]");                       // string key pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // string key length
-    emitter.instruction("mov rdi, 1");                                          // key value tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "rdi", elephc_memoir::ValueTag::STRING);                                          // key value tag = string
     emitter.instruction("call __rt_serialize_value");                           // append the s:len:"key"; key
     emitter.instruction("jmp __rt_serialize_hash_key_done");                    // continue to the value
     emitter.label("__rt_serialize_hash_key_int");
     emitter.instruction("mov rsi, QWORD PTR [rbp - 40]");                       // integer key payload
-    emitter.instruction("mov rdi, 0");                                          // key value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "rdi", elephc_memoir::ValueTag::INT);                                          // key value tag = int
     emitter.instruction("mov rdx, 0");                                          // key high payload word unused
     emitter.instruction("call __rt_serialize_value");                           // append the i:K; key
     emitter.label("__rt_serialize_hash_key_done");

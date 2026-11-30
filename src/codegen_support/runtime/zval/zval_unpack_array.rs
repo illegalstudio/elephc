@@ -98,7 +98,7 @@ pub fn emit_zval_unpack_array(emitter: &mut Emitter) {
     // -- packed done: return tag 4 (indexed array) and the rebuilt array --
     emitter.label("__rt_zval_unpack_array_packed_done");
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload the rebuilt array pointer
-    emitter.instruction("mov x0, #4");                                          // tag = 4 (indexed array)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag = 4 (indexed array)
     emitter.instruction("b __rt_zval_unpack_array_epilogue");                   // join the shared return path
 
     // -- hash path: rebuild an elephc assoc array from the zend_array --
@@ -109,7 +109,7 @@ pub fn emit_zval_unpack_array(emitter: &mut Emitter) {
 
     // -- create an elephc hash with room for nNumUsed mixed entries (no growth needed) --
     emitter.instruction("add x0, x12, #8");                                     // capacity = nNumUsed + 8 (headroom avoids mid-insert growth)
-    emitter.instruction("mov x1, #7");                                          // value_type = 7 (mixed entries)
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // value_type = 7 (mixed entries)
     emitter.instruction("bl __rt_hash_new");                                    // x0 = fresh hash (refcount 1)
     emitter.instruction("str x0, [sp, #8]");                                    // save the hash pointer (updated by __rt_hash_set)
 
@@ -160,7 +160,7 @@ pub fn emit_zval_unpack_array(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #48]");                                   // key_hi (string length or -1)
     emitter.instruction("ldr x3, [sp, #56]");                                   // val_lo = the owned Mixed cell
     emitter.instruction("mov x4, xzr");                                         // val_hi = 0
-    emitter.instruction("mov x5, #7");                                          // val_tag = 7 (mixed)
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED); // val_tag = Mixed
     emitter.instruction("bl __rt_hash_set");                                    // x0 = hash pointer (may reallocate)
     emitter.instruction("str x0, [sp, #8]");                                    // update the hash pointer after a possible reallocation
 
@@ -176,7 +176,7 @@ pub fn emit_zval_unpack_array(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp]");                                        // recover Zend's source header independently of the rebuilt entries
     emitter.instruction("ldr x9, [x9, #40]");                                   // import the authoritative signed nNextFreeElement
     emitter.instruction(&format!("str x9, [x1, #{NEXT_INDEX_OFFSET}]"));        // preserve deleted-key history for later native appends
-    emitter.instruction("mov x0, #5");                                          // tag = 5 (associative array)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag = 5 (associative array)
     emitter.instruction("b __rt_zval_unpack_array_epilogue");                   // join the shared return path
 
     // -- shared epilogue: x0 = tag, x1 = array/hash pointer --
@@ -261,7 +261,7 @@ fn emit_zval_unpack_array_linux_x86_64(emitter: &mut Emitter) {
     // -- packed done: return tag 4 (indexed array) and the rebuilt array --
     emitter.label("__rt_zval_unpack_array_packed_done");
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // reload the rebuilt array pointer into the second return register
-    emitter.instruction("mov eax, 4");                                          // tag = 4 (indexed array)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag = 4 (indexed array)
     emitter.instruction("jmp __rt_zval_unpack_array_epilogue");                 // join the shared return path
 
     // -- hash path: rebuild an elephc assoc array from the zend_array --
@@ -272,7 +272,7 @@ fn emit_zval_unpack_array_linux_x86_64(emitter: &mut Emitter) {
 
     // -- create an elephc hash with room for nNumUsed mixed entries (no growth needed) --
     emitter.instruction("lea rdi, [r12 + 8]");                                  // capacity = nNumUsed + 8 (headroom avoids mid-insert growth)
-    emitter.instruction("mov rsi, 7");                                          // value_type = 7 (mixed entries)
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // value_type = 7 (mixed entries)
     emitter.instruction("call __rt_hash_new");                                  // rax = fresh hash (refcount 1)
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the hash pointer (updated by __rt_hash_set)
 
@@ -324,7 +324,7 @@ fn emit_zval_unpack_array_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 56]");                       // key_hi (string length or -1)
     emitter.instruction("mov rcx, QWORD PTR [rbp - 64]");                       // val_lo = the owned Mixed cell
     emitter.instruction("xor r8d, r8d");                                        // val_hi = 0
-    emitter.instruction("mov r9d, 7");                                          // val_tag = 7 (mixed)
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED); // val_tag = Mixed
     emitter.instruction("call __rt_hash_set");                                  // rax = hash pointer (may reallocate)
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // update the hash pointer after a possible reallocation
 
@@ -340,7 +340,7 @@ fn emit_zval_unpack_array_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rcx, QWORD PTR [rbp - 8]");                        // recover Zend's source header independently of live entries
     emitter.instruction("mov rcx, QWORD PTR [rcx + 40]");                       // import the authoritative signed nNextFreeElement
     emitter.instruction(&format!("mov QWORD PTR [rdx + {NEXT_INDEX_OFFSET}], rcx")); // preserve deleted-key history for later native appends
-    emitter.instruction("mov eax, 5");                                          // tag = 5 (associative array)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag = 5 (associative array)
     emitter.instruction("jmp __rt_zval_unpack_array_epilogue");                 // join the shared return path
 
     // -- shared epilogue: rax = tag, rdx = array/hash pointer --

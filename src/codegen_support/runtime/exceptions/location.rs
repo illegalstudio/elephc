@@ -84,14 +84,14 @@ fn emit_borrowed_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [x9, #72]");                                  // borrow the optional boxed filename
     emitter.instruction("cbz x10, __rt_location_line_override");                // an absent cell preserves the default filename
     emitter.instruction("ldr x11, [x10]");                                      // inspect the nullable filename tag
-    emitter.instruction("cmp x11, #8");                                         // null requests the original source filename
+    elephc_memoir::emit_compare_value_tag(emitter, "x11", elephc_memoir::ValueTag::NULL); // null requests the original source filename
     emitter.instruction("b.eq __rt_location_line_override");                    // preserve the default filename for null
     emitter.instruction("ldr x1, [x10, #8]");                                   // borrow explicit filename bytes from the live receiver
     emitter.instruction("ldr x2, [x10, #16]");                                  // preserve an explicitly empty filename length
     emitter.instruction("mov x3, #1");                                          // an explicit filename establishes a location even when empty
     emitter.label("__rt_location_line_override");
     emitter.instruction("ldr x10, [x9, #96]");                                  // inspect the nullable scalar line tag
-    emitter.instruction("cmp x10, #8");                                         // null requests the original construction line
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::NULL); // null requests the original construction line
     emitter.instruction("b.eq __rt_location_return");                           // preserve the default line for null
     emitter.instruction("ldr x0, [x9, #88]");                                   // return the explicit line, including zero or a negative integer
     emitter.instruction("mov x3, #1");                                          // distinguish explicit zero from an unknown synthesized origin
@@ -142,13 +142,13 @@ fn emit_borrowed_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, QWORD PTR [r10 + 72]");                        // borrow the optional boxed filename
     emitter.instruction("test r9, r9");                                         // absent cells preserve the default filename
     emitter.instruction("jz __rt_location_line_override");                      // continue with the independent line override
-    emitter.instruction("cmp QWORD PTR [r9], 8");                               // null requests the original source filename
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [r9]", elephc_memoir::ValueTag::NULL); // null requests the original source filename
     emitter.instruction("je __rt_location_line_override");                      // preserve the default filename for null
     emitter.instruction("mov rax, QWORD PTR [r9 + 8]");                         // borrow explicit filename bytes from the live receiver
     emitter.instruction("mov rdx, QWORD PTR [r9 + 16]");                        // preserve an explicitly empty filename length
     emitter.instruction("mov r8, 1");                                           // an explicit filename establishes a location even when empty
     emitter.label("__rt_location_line_override");
-    emitter.instruction("cmp QWORD PTR [r10 + 96], 8");                         // null requests the original construction line
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [r10 + 96]", elephc_memoir::ValueTag::NULL); // null requests the original construction line
     emitter.instruction("je __rt_location_return");                             // preserve the default line for null
     emitter.instruction("mov rcx, QWORD PTR [r10 + 88]");                       // return the explicit line, including zero or a negative integer
     emitter.instruction("mov r8, 1");                                           // distinguish explicit zero from an unknown synthesized origin
@@ -173,7 +173,7 @@ pub(crate) fn emit_creation_line_load(
     match emitter.target.arch {
         Arch::AArch64 => {
             elephc_memoir::heap_kind::emit_load_kind_byte(emitter, &scratch.replacen('x', "w", 1), object);
-            emitter.instruction(&format!("cmp {scratch}, #6"));                 // compact runtime Throwables retain their fixed metadata word
+            elephc_memoir::heap_kind::emit_compare_kind(emitter, scratch, elephc_memoir::layout::THROWABLE_KIND); // compact runtime Throwables retain their fixed metadata word
             emitter.instruction(&format!("b.eq {compact}"));                    // select the compact payload layout
             elephc_memoir::values::object_storage::emit_load_class_id(
                 emitter,
@@ -190,7 +190,7 @@ pub(crate) fn emit_creation_line_load(
         }
         Arch::X86_64 => {
             elephc_memoir::heap_kind::emit_load_kind_byte(emitter, scratch, object);
-            emitter.instruction(&format!("cmp {scratch}, 6"));                  // compact runtime Throwables retain their fixed metadata word
+            elephc_memoir::heap_kind::emit_compare_kind(emitter, scratch, elephc_memoir::layout::THROWABLE_KIND); // compact runtime Throwables retain their fixed metadata word
             emitter.instruction(&format!("je {compact}"));                      // select the compact payload layout
             elephc_memoir::values::object_storage::emit_load_class_id(
                 emitter,

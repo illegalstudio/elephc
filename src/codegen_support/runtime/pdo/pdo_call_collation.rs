@@ -97,7 +97,7 @@ pub fn emit_pdo_call_collation(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #280]");                                  // save the args array pointer
 
     // -- slot 0: string a (from_value tag 1 persists the bytes into an owned copy) --
-    emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("ldr x1, [sp, #248]");                                  // value_lo = a_ptr
     emitter.instruction("ldr x2, [sp, #256]");                                  // value_hi = a_len
     emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed(string) a
@@ -107,7 +107,7 @@ pub fn emit_pdo_call_collation(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_publish_length(emitter, "x9", "x10"); // update the array length field
 
     // -- slot 1: string b --
-    emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("ldr x1, [sp, #264]");                                  // value_lo = b_ptr
     emitter.instruction("ldr x2, [sp, #272]");                                  // value_hi = b_len
     emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed(string) b
@@ -119,7 +119,7 @@ pub fn emit_pdo_call_collation(emitter: &mut Emitter) {
     // -- box the indexed array as a Mixed cell (tag 4 increfs the array) --
     emitter.instruction("ldr x1, [sp, #280]");                                  // raw args array pointer → payload lo
     emitter.instruction("mov x2, #0");                                          // payload hi unused for an array
-    emitter.instruction("mov x0, #4");                                          // runtime tag 4 = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
     emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed argument cell
     emitter.instruction("str x0, [sp, #288]");                                  // save the boxed Mixed argument cell
 
@@ -213,7 +213,7 @@ fn emit_pdo_call_collation_linux_x86_64(emitter: &mut Emitter) {
     // -- slot 0: string a (from_value tag 1 persists the bytes into an owned copy) --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // value_lo = a_ptr
     emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // value_hi = a_len
-    emitter.instruction("mov eax, 1");                                          // runtime tag 1 = string (tag goes in RAX)
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string (tag goes in RAX)
     emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed(string) a
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the args array pointer
     elephc_memoir::values::packed_slots::emit_store_packed_word(emitter, "r10", "rax", 0);
@@ -222,7 +222,7 @@ fn emit_pdo_call_collation_linux_x86_64(emitter: &mut Emitter) {
     // -- slot 1: string b --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // value_lo = b_ptr
     emitter.instruction("mov rsi, QWORD PTR [rbp - 40]");                       // value_hi = b_len
-    emitter.instruction("mov eax, 1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed(string) b
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the args array pointer
     emitter.instruction("mov QWORD PTR [r10 + 32], rax");                       // store boxed b into slot 1 (data region + 8)
@@ -231,7 +231,7 @@ fn emit_pdo_call_collation_linux_x86_64(emitter: &mut Emitter) {
     // -- box the indexed array as a Mixed cell (tag 4 increfs the array) --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // raw args array pointer → payload lo
     emitter.instruction("xor esi, esi");                                        // payload hi unused for an array
-    emitter.instruction("mov eax, 4");                                          // runtime tag 4 = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
     emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed argument cell
     emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // save the boxed Mixed argument cell
 

@@ -231,11 +231,8 @@ fn emit_boxed_constant_value(
             emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
         }
         ExprKind::Null => {
-            abi::emit_load_int_immediate(
-                ctx.emitter,
-                abi::int_result_reg(ctx.emitter),
-                0x7fff_ffff_ffff_fffe,
-            );
+            let result = abi::int_result_reg(ctx.emitter);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
             emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Void);
         }
         ExprKind::Negate(inner) => emit_boxed_negative_constant(ctx, &inner.kind)?,

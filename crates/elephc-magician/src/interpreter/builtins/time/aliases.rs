@@ -217,14 +217,24 @@ fn eval_idate_alias(
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let result = match args.as_slice() {
-        [format] => eval_date_result("date", *format, None, context, values),
-        [format, timestamp] => eval_date_result("date", *format, Some(*timestamp), context, values),
-        _ => return Err(EvalStatus::RuntimeFatal),
-    }?;
-    let cast = values.cast_int(result);
-    values.release(result)?;
-    cast
+    use crate::runtime_hooks::owner_frames::with_runtime_owners;
+    use elephc_memoir::runtime_owners::StagedRuntimeOwners;
+
+    let temps = StagedRuntimeOwners::default();
+    with_runtime_owners(&temps, || {
+        let result = (|| {
+            let date = match args.as_slice() {
+                [format] => eval_date_result("date", *format, None, context, values),
+                [format, timestamp] => {
+                    eval_date_result("date", *format, Some(*timestamp), context, values)
+                }
+                _ => return Err(EvalStatus::RuntimeFatal),
+            }?;
+            let date = temps.stage(date).borrowed();
+            values.cast_int(date)
+        })();
+        crate::interpreter::scope_cells::finish_staged_runtime_owners(&temps, result, values)
+    })
 }
 
 /// Implements `mktime()` and `gmmktime()` optional argument filling.
@@ -270,14 +280,19 @@ fn eval_new_datetime_alias(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let object = values.new_object(class_name)?;
-    if let Err(status) =
-        eval_native_constructor_with_evaluated_args(class_name, object, positional_args(args), context, values)
-    {
-        let _ = values.release(object);
-        return Err(status);
-    }
-    Ok(object)
+    use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
+
+    let object = RuntimeOwnerSlot::new(values.new_object(class_name)?);
+    with_runtime_owners(&object, || {
+        let result = eval_native_constructor_with_evaluated_args(
+            class_name,
+            object.borrowed(),
+            positional_args(args),
+            context,
+            values,
+        );
+        object.finish(result, |value| values.release(value))
+    })
 }
 
 /// Calls one native/static method alias with positional arguments.
@@ -434,19 +449,21 @@ fn eval_unixtojd_alias(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let (args, temp) = match args.as_slice() {
-        [] => {
-            let now = eval_time_result(values)?;
-            (vec![now], Some(now))
-        }
-        [_] => (args, None),
-        _ => return Err(EvalStatus::RuntimeFatal),
-    };
-    let result = eval_static_alias("DateTime", "__elephc_unixtojd", args, context, values);
-    if let Some(temp) = temp {
-        values.release(temp)?;
-    }
-    result
+    use crate::runtime_hooks::owner_frames::with_runtime_owners;
+    use elephc_memoir::runtime_owners::StagedRuntimeOwners;
+
+    let temps = StagedRuntimeOwners::default();
+    with_runtime_owners(&temps, || {
+        let result = (|| {
+            let args = match args.as_slice() {
+                [] => vec![temps.stage(eval_time_result(values)?).borrowed()],
+                [_] => args,
+                _ => return Err(EvalStatus::RuntimeFatal),
+            };
+            eval_static_alias("DateTime", "__elephc_unixtojd", args, context, values)
+        })();
+        crate::interpreter::scope_cells::finish_staged_runtime_owners(&temps, result, values)
+    })
 }
 
 /// Implements `easter_days()` and `easter_date()` default-year filling.
@@ -459,17 +476,23 @@ fn eval_easter_alias(
     if args.len() > 2 {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let (args, temp) = if args.is_empty() {
-        let year = eval_current_date_part_int("date", "Y", context, values)?;
-        (vec![year], Some(year))
-    } else {
-        (args, None)
-    };
-    let result = eval_static_alias("DateTime", method_name, args, context, values);
-    if let Some(temp) = temp {
-        values.release(temp)?;
-    }
-    result
+    use crate::runtime_hooks::owner_frames::with_runtime_owners;
+    use elephc_memoir::runtime_owners::StagedRuntimeOwners;
+
+    let temps = StagedRuntimeOwners::default();
+    with_runtime_owners(&temps, || {
+        let result = (|| {
+            let args = if args.is_empty() {
+                vec![temps
+                    .stage(eval_current_date_part_int("date", "Y", context, values)?)
+                    .borrowed()]
+            } else {
+                args
+            };
+            eval_static_alias("DateTime", method_name, args, context, values)
+        })();
+        crate::interpreter::scope_cells::finish_staged_runtime_owners(&temps, result, values)
+    })
 }
 
 /// Implements `date_sunrise()` and `date_sunset()` by prepending the synthetic flag.
@@ -482,13 +505,20 @@ fn eval_date_sunfunc_alias(
     if !(1..=6).contains(&args.len()) {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let which = values.int(if sunset { 1 } else { 0 })?;
-    let mut call_args = Vec::with_capacity(args.len() + 1);
-    call_args.push(which);
-    call_args.extend(args);
-    let result = eval_static_alias("DateTime", "__elephc_date_sunfunc", call_args, context, values);
-    values.release(which)?;
-    result
+    use crate::runtime_hooks::owner_frames::with_runtime_owners;
+    use elephc_memoir::runtime_owners::StagedRuntimeOwners;
+
+    let temps = StagedRuntimeOwners::default();
+    with_runtime_owners(&temps, || {
+        let result = (|| {
+            let which = temps.stage(values.int(if sunset { 1 } else { 0 })?).borrowed();
+            let mut call_args = Vec::with_capacity(args.len() + 1);
+            call_args.push(which);
+            call_args.extend(args);
+            eval_static_alias("DateTime", "__elephc_date_sunfunc", call_args, context, values)
+        })();
+        crate::interpreter::scope_cells::finish_staged_runtime_owners(&temps, result, values)
+    })
 }
 
 /// Implements `strftime()` and `gmstrftime()` by adding timestamp and UTC flag.
@@ -539,18 +569,20 @@ fn eval_current_date_part_int(
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let format = values.string(spec)?;
-    let date = match eval_date_result(date_name, format, None, context, values) {
-        Ok(date) => date,
-        Err(status) => {
-            values.release(format)?;
-            return Err(status);
-        }
-    };
-    values.release(format)?;
-    let value = values.cast_int(date);
-    values.release(date)?;
-    value
+    use crate::runtime_hooks::owner_frames::with_runtime_owners;
+    use elephc_memoir::runtime_owners::StagedRuntimeOwners;
+
+    let temps = StagedRuntimeOwners::default();
+    with_runtime_owners(&temps, || {
+        let result = (|| {
+            let format = temps.stage(values.string(spec)?).borrowed();
+            let date = temps
+                .stage(eval_date_result(date_name, format, None, context, values)?)
+                .borrowed();
+            values.cast_int(date)
+        })();
+        crate::interpreter::scope_cells::finish_staged_runtime_owners(&temps, result, values)
+    })
 }
 
 /// Normalizes a possible alias name to its lowercase bare name.

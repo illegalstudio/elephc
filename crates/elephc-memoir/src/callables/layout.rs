@@ -11,6 +11,134 @@ use std::mem::{offset_of, size_of};
 
 use crate::{Arch, Emitter, ValueTag};
 
+/// Physical callable category stored in the first descriptor word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct DescriptorKind(u8);
+
+impl DescriptorKind {
+    /// Lexically captured closure.
+    pub const CLOSURE: Self = Self(1);
+    /// First-class callable syntax.
+    pub const FIRST_CLASS: Self = Self(2);
+    /// Runtime callback adapter.
+    pub const CALLBACK_ADAPTER: Self = Self(3);
+    /// String-shaped callable metadata.
+    pub const STRING: Self = Self(4);
+    /// Array-shaped callable metadata.
+    pub const ARRAY: Self = Self(5);
+    /// Invokable object receiver.
+    pub const OBJECT_INVOKE: Self = Self(6);
+    /// Static method target.
+    pub const STATIC_METHOD: Self = Self(7);
+    /// Instance method target.
+    pub const INSTANCE_METHOD: Self = Self(8);
+    /// Builtin function target.
+    pub const BUILTIN: Self = Self(9);
+    /// External native function target.
+    pub const EXTERN: Self = Self(10);
+    /// User function target.
+    pub const FUNCTION: Self = Self(11);
+
+    /// Returns the complete native descriptor word identity.
+    pub const fn abi_u64(self) -> u64 { self.0 as u64 }
+}
+
+/// Mask selecting [`DescriptorKind`] from a descriptor's first word.
+pub const DESCRIPTOR_KIND_MASK: u64 = 0xff;
+/// Flag recording that an implicit descriptor represents a PHP string callable.
+pub const DESCRIPTOR_ORIGIN_STRING: u64 = 1 << 8;
+/// Flag recording that an implicit descriptor represents a PHP array callable.
+pub const DESCRIPTOR_ORIGIN_ARRAY: u64 = 1 << 9;
+
+/// Physical representation tag stored in callable parameter and return metadata.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct DescriptorTypeTag(u8);
+
+impl DescriptorTypeTag {
+    /// Integer scalar or opaque pointer word.
+    pub const INT: Self = Self(ValueTag::INT.raw());
+    /// Persistent string pair.
+    pub const STRING: Self = Self(ValueTag::STRING.raw());
+    /// IEEE-754 floating-point word.
+    pub const FLOAT: Self = Self(ValueTag::FLOAT.raw());
+    /// Boolean scalar word.
+    pub const BOOL: Self = Self(ValueTag::BOOL.raw());
+    /// Indexed-array owner.
+    pub const INDEXED_ARRAY: Self = Self(ValueTag::INDEXED_ARRAY.raw());
+    /// Associative-array owner.
+    pub const ASSOC_ARRAY: Self = Self(ValueTag::ASSOC_ARRAY.raw());
+    /// Object owner.
+    pub const OBJECT: Self = Self(ValueTag::OBJECT.raw());
+    /// Boxed dynamic value.
+    pub const MIXED: Self = Self(ValueTag::MIXED.raw());
+    /// Void or null result.
+    pub const NULL: Self = Self(ValueTag::NULL.raw());
+    /// Resource handle.
+    pub const RESOURCE: Self = Self(ValueTag::RESOURCE.raw());
+    /// Callable descriptor owner.
+    pub const CALLABLE: Self = Self(ValueTag::CALLABLE.raw());
+    /// Raw pointer representation used by callable signatures.
+    pub const POINTER: Self = Self(11);
+    /// Erased iterable representation used by callable signatures.
+    pub const ITERABLE: Self = Self(12);
+    /// Buffer handle representation used by callable signatures.
+    pub const BUFFER: Self = Self(13);
+    /// Packed native value representation used by callable signatures.
+    pub const PACKED: Self = Self(14);
+    /// Never-returning callable marker.
+    pub const NEVER: Self = Self(15);
+
+    /// Returns the native metadata word stored in a callable signature record.
+    pub const fn raw(self) -> u64 { self.0 as u64 }
+}
+
+/// Physical tag stored beside one serialized callable default value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct DefaultValueKind(u8);
+
+impl DefaultValueKind {
+    /// No default is declared for this parameter.
+    pub const NONE: Self = Self(0);
+    /// One signed integer word.
+    pub const INT: Self = Self(1);
+    /// Static string pointer and byte-count words.
+    pub const STRING: Self = Self(2);
+    /// IEEE-754 floating-point bits.
+    pub const FLOAT: Self = Self(3);
+    /// One boolean word.
+    pub const BOOL: Self = Self(4);
+    /// PHP null with no payload words.
+    pub const NULL: Self = Self(5);
+    /// An empty indexed array with no payload words.
+    pub const EMPTY_ARRAY: Self = Self(6);
+    /// A default that requires compiler-side semantic reconstruction.
+    pub const COMPLEX: Self = Self(255);
+
+    /// Returns the native word written into the callable default table.
+    pub const fn raw(self) -> u64 { self.0 as u64 }
+}
+
+#[cfg(test)]
+mod descriptor_kind_tests {
+    use super::{
+        DESCRIPTOR_KIND_MASK, DESCRIPTOR_ORIGIN_ARRAY, DESCRIPTOR_ORIGIN_STRING, DescriptorKind,
+    };
+
+    /// Descriptor categories and adjacent origin flags retain their shared native ABI identities.
+    #[test]
+    fn descriptor_kinds_keep_their_abi_identities() {
+        assert_eq!(DescriptorKind::CLOSURE.abi_u64(), 1);
+        assert_eq!(DescriptorKind::OBJECT_INVOKE.abi_u64(), 6);
+        assert_eq!(DescriptorKind::FUNCTION.abi_u64(), 11);
+        assert_eq!(DESCRIPTOR_KIND_MASK, 0xff);
+        assert_eq!(DESCRIPTOR_ORIGIN_STRING, 1 << 8);
+        assert_eq!(DESCRIPTOR_ORIGIN_ARRAY, 1 << 9);
+    }
+}
+
 /// Named word fields of the native header record.
 #[repr(C)]
 pub struct DescriptorHeader<T> {
@@ -897,7 +1025,7 @@ fn emit_indexed_row_address(
 
 #[cfg(test)]
 mod tests {
-    use super::BindingTag;
+    use super::{BindingTag, DefaultValueKind, DescriptorTypeTag};
 
     /// Callable binding tags preserve value identities plus their two callable-only forms.
     #[test]
@@ -911,5 +1039,30 @@ mod tests {
         assert_eq!(BindingTag::ITERABLE.raw(), 12);
         assert_eq!(BindingTag::TAGGED_SCALAR.raw(), 16);
         assert_eq!(BindingTag::HEAP_OWNING.len(), 6);
+    }
+
+    /// Callable signature type tags retain their complete compiler representation domain.
+    #[test]
+    fn descriptor_type_tags_keep_their_abi_identities() {
+        assert_eq!(DescriptorTypeTag::INT.raw(), 0);
+        assert_eq!(DescriptorTypeTag::CALLABLE.raw(), 10);
+        assert_eq!(DescriptorTypeTag::POINTER.raw(), 11);
+        assert_eq!(DescriptorTypeTag::ITERABLE.raw(), 12);
+        assert_eq!(DescriptorTypeTag::BUFFER.raw(), 13);
+        assert_eq!(DescriptorTypeTag::PACKED.raw(), 14);
+        assert_eq!(DescriptorTypeTag::NEVER.raw(), 15);
+    }
+
+    /// Callable default tags keep the descriptor ABI consumed by native reflection.
+    #[test]
+    fn callable_default_value_kinds_keep_their_native_identities() {
+        assert_eq!(DefaultValueKind::NONE.raw(), 0);
+        assert_eq!(DefaultValueKind::INT.raw(), 1);
+        assert_eq!(DefaultValueKind::STRING.raw(), 2);
+        assert_eq!(DefaultValueKind::FLOAT.raw(), 3);
+        assert_eq!(DefaultValueKind::BOOL.raw(), 4);
+        assert_eq!(DefaultValueKind::NULL.raw(), 5);
+        assert_eq!(DefaultValueKind::EMPTY_ARRAY.raw(), 6);
+        assert_eq!(DefaultValueKind::COMPLEX.raw(), 255);
     }
 }

@@ -28,7 +28,7 @@ pub(in crate::codegen) fn emit_mixed_string_for_persistent_store(ctx: &mut Funct
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #1");                              // check whether the Mixed payload already holds a string
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING); // check whether the Mixed payload already holds a string
             ctx.emitter.instruction(&format!("b.ne {}", non_string));           // non-string casts need scratch conversion before persistence
             abi::emit_release_temporary_stack(ctx.emitter, 16);
             abi::emit_call_label(ctx.emitter, "__rt_str_persist");
@@ -39,7 +39,7 @@ pub(in crate::codegen) fn emit_mixed_string_for_persistent_store(ctx: &mut Funct
             abi::emit_call_label(ctx.emitter, "__rt_str_persist");
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 1");                              // check whether the Mixed payload already holds a string
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING); // check whether the Mixed payload already holds a string
             ctx.emitter.instruction(&format!("jne {}", non_string));            // non-string casts need scratch conversion before persistence
             abi::emit_release_temporary_stack(ctx.emitter, 16);
             ctx.emitter.instruction("mov rax, rdi");                            // move the unboxed string pointer into str_persist's input register

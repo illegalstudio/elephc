@@ -69,7 +69,7 @@ pub fn emit_touch_meta_array(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #24]");                                   // save the array pointer while filling slots
 
     // -- element 0: box mtime as Mixed(int) and store at array[0] --
-    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = int
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("ldr x1, [sp, #0]");                                    // value_lo = mtime seconds
     emitter.instruction("mov x2, #0");                                          // value_hi = 0 for an integer scalar
     abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // x0 = boxed Mixed(int) mtime
@@ -77,7 +77,7 @@ pub fn emit_touch_meta_array(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_store_packed_word(emitter, "x9", "x0", 0);
 
     // -- element 1: box atime as Mixed(int) and store at array[1] --
-    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = int
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("ldr x1, [sp, #8]");                                    // value_lo = atime seconds
     emitter.instruction("mov x2, #0");                                          // value_hi = 0 for an integer scalar
     abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // x0 = boxed Mixed(int) atime
@@ -87,7 +87,7 @@ pub fn emit_touch_meta_array(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_publish_length(emitter, "x9", "x10"); // publish the indexed-array length
 
     // -- box the array as Mixed(tag 4); this increfs the array to refcount 2 --
-    emitter.instruction("mov x0, #4");                                          // runtime tag 4 = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
     emitter.instruction("ldr x1, [sp, #24]");                                   // value_lo = array pointer
     emitter.instruction("mov x2, #0");                                          // value_hi unused for arrays
     abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // x0 = boxed Mixed(array)
@@ -143,7 +143,7 @@ fn emit_touch_meta_array_linux_x86_64(emitter: &mut Emitter) {
     // -- element 0: box mtime as Mixed(int) and store at array[0] --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // value_lo = mtime seconds
     emitter.instruction("xor esi, esi");                                        // value_hi = 0 for an integer scalar
-    emitter.instruction("xor eax, eax");                                        // runtime tag 0 = int
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
     abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // rax = boxed Mixed(int) mtime
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // reload the array pointer
     elephc_memoir::values::packed_slots::emit_store_packed_word(emitter, "r11", "rax", 0);
@@ -151,7 +151,7 @@ fn emit_touch_meta_array_linux_x86_64(emitter: &mut Emitter) {
     // -- element 1: box atime as Mixed(int) and store at array[1] --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // value_lo = atime seconds
     emitter.instruction("xor esi, esi");                                        // value_hi = 0 for an integer scalar
-    emitter.instruction("xor eax, eax");                                        // runtime tag 0 = int
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
     abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // rax = boxed Mixed(int) atime
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // reload the array pointer
     emitter.instruction("mov QWORD PTR [r11 + 32], rax");                       // array[1] = boxed atime
@@ -160,7 +160,7 @@ fn emit_touch_meta_array_linux_x86_64(emitter: &mut Emitter) {
     // -- box the array as Mixed(tag 4); this increfs the array to refcount 2 --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // value_lo = array pointer
     emitter.instruction("xor esi, esi");                                        // value_hi unused for arrays
-    emitter.instruction("mov eax, 4");                                          // runtime tag 4 = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
     abi::emit_call_label(emitter, "__rt_mixed_from_value");                     // rax = boxed Mixed(array)
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the boxed Mixed pointer (mtime slot reused)
 

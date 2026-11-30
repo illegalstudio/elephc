@@ -8,7 +8,6 @@
 //! - Owned copies have an unwind guard and concat temporaries keep their existing storage.
 
 use crate::{abi, Arch, Emitter, FrameOffset, RecordOffset};
-use crate::layout::CONCAT_TEMP_HEAP_KIND;
 
 /// Native locations of the borrowed string pair and the private owner.
 #[derive(Clone, Copy)]
@@ -62,7 +61,7 @@ pub fn emit_guard_pop(emitter: &mut impl Emitter, guard: CopyGuard<'_>) {
 fn emit_pin_subject_aarch64(emitter: &mut impl Emitter, layout: SnapshotLayout, skip: &str) {
     emitter.instruction(&format!("ldr x0, [sp, #{}]", layout.arm_pair.bytes())); // load the borrowed subject pointer
     abi::emit_call_label(emitter, "__rt_heap_kind");                            // classify its storage
-    emitter.instruction(&format!("cmp x0, #{}", CONCAT_TEMP_HEAP_KIND));        // is it a transient concat temporary?
+    crate::heap_kind::emit_compare_kind(emitter, "x0", crate::layout::CONCAT_TEMP_KIND); // is it a transient concat temporary?
     emitter.instruction(&format!("b.eq {}", skip));                             // nothing can free it: keep borrowing it
     emitter.instruction(&format!("ldp x1, x2, [sp, #{}]", layout.arm_pair.bytes())); // load the borrowed subject pointer and length
     abi::emit_call_label(emitter, "__rt_str_persist");                          // x1 = an owned copy the handler cannot free
@@ -75,7 +74,7 @@ fn emit_pin_subject_aarch64(emitter: &mut impl Emitter, layout: SnapshotLayout, 
 fn emit_pin_subject_x86_64(emitter: &mut impl Emitter, layout: SnapshotLayout, skip: &str) {
     emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {}]", layout.x86_pointer.bytes())); // load the borrowed subject pointer
     abi::emit_call_label(emitter, "__rt_heap_kind");                            // classify its storage
-    emitter.instruction(&format!("cmp eax, {}", CONCAT_TEMP_HEAP_KIND));        // is it a transient concat temporary?
+    crate::heap_kind::emit_compare_kind(emitter, "eax", crate::layout::CONCAT_TEMP_KIND); // is it a transient concat temporary?
     emitter.instruction(&format!("je {}", skip));                               // nothing can free it: keep borrowing it
     emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {}]", layout.x86_pointer.bytes())); // load the borrowed subject pointer
     emitter.instruction(&format!("mov rdx, QWORD PTR [rbp - {}]", layout.x86_length.bytes())); // load the borrowed subject length

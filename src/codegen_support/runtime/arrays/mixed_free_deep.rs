@@ -181,12 +181,13 @@ mod tests {
                 (ResourceCleanupKind::PopenPipe, shapes.popen_branch),
                 (ResourceCleanupKind::Directory, shapes.dir_branch),
             ] {
-                let dispatch = format!("{}{}\n    {}", shapes.compare, kind.stamp(), branch);
+                let dispatch =
+                    format!("{}{}\n    {}", shapes.compare, kind.resource_kind(), branch);
                 assert!(
                     wide.contains(&dispatch),
                     "{arch:?}: {kind:?} must dispatch on the kind its producer stamps ({}), \
                      not on some other number:\n{wide}",
-                    kind.stamp()
+                    kind.resource_kind()
                 );
             }
         }

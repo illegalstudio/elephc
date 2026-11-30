@@ -23,19 +23,9 @@ use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use super::FIBER_SAVED_SP_OFFSET;
-use elephc_memoir::coroutine_storage::{MAIN_SAVED_SP, SuspendedContext};
-
-/// Total bytes saved on the stack by an AArch64 context switch (must stay 16-aligned).
-const AARCH64_SWITCH_SAVE_BYTES: i32 = 160;
-
-/// Total bytes pushed by a Linux x86_64 context switch, excluding the call return address.
-const X86_64_SWITCH_SAVE_BYTES: i32 = 48;
-
-/// Total bytes present in a fresh Linux x86_64 fiber frame, including the resume address.
-const X86_64_INITIAL_FRAME_BYTES: i32 = X86_64_SWITCH_SAVE_BYTES + 8;
-
-/// Offset within the Linux x86_64 initial frame where the resume address lives.
-const X86_64_INITIAL_FRAME_RIP_OFFSET: i32 = X86_64_SWITCH_SAVE_BYTES;
+use elephc_memoir::coroutine_storage::{
+    AARCH64_SWITCH_SAVE_BYTES, MAIN_SAVED_SP, SuspendedContext,
+};
 
 /// Emits `__rt_fiber_switch`: a cooperative context switch between Fiber execution contexts.
 ///
@@ -145,36 +135,6 @@ pub fn emit_fiber_switch(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // resume the target context where it last yielded
 }
 
-
-/// Returns the total bytes reserved on a freshly-created fiber stack for the entry frame.
-///
-/// ARM64: equal to `AARCH64_SWITCH_SAVE_BYTES` (160 bytes, 16-aligned).
-/// x86_64: equal to `X86_64_INITIAL_FRAME_BYTES` (56 bytes, including the resume address slot).
-///
-/// Used during fiber creation to allocate the initial stack area so the first switch into the fiber
-/// can restore registers without reading uninitialized memory.
-pub(crate) fn fiber_initial_stack_frame_bytes(arch: Arch) -> i32 {
-    match arch {
-        Arch::AArch64 => AARCH64_SWITCH_SAVE_BYTES,
-        Arch::X86_64 => X86_64_INITIAL_FRAME_BYTES,
-    }
-}
-
-/// Returns the offset within a fiber's initial stack frame where the entry trampoline address is stored.
-///
-/// ARM64: offset 88 — the entry trampoline lives 88 bytes below the frame base (within the 160-byte save area,
-/// at the slot previously used by the saved x30/LR, which is the resume address for a new fiber).
-/// x86_64: `X86_64_INITIAL_FRAME_RIP_OFFSET` — the resume address occupies the 8-byte slot immediately
-/// after the saved GPRs, at offset 48 in a 56-byte initial frame.
-///
-/// Used when creating a fiber to write the entry-point address into the correct slot so the first switch
-/// to that fiber jumps to the fiber's trampoline.
-pub(crate) fn fiber_initial_entry_offset(arch: Arch) -> i32 {
-    match arch {
-        Arch::AArch64 => 88,
-        Arch::X86_64 => X86_64_INITIAL_FRAME_RIP_OFFSET,
-    }
-}
 
 /// Emits the x86_64 SysV ABI variant of `__rt_fiber_switch`.
 ///

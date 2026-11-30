@@ -168,30 +168,30 @@ pub fn emit_hash_unset(emitter: &mut impl Emitter) {
     emitter.instruction("stp xzr, xzr, [x12, #24]");                            // clear the removed payload words before callback entry
     emitter.instruction("str xzr, [x12, #40]");                                 // retire the old value tag with its payload
     // -- only a value that may own a graph keeps the collection flag --
-    emitter.instruction("cmp x14, #3");                                         // int, string, float and bool tags own no PHP children
+    crate::emit_compare_array_value_type(emitter, "x14", crate::ValueTag::BOOL); // int through bool layouts own no PHP children
     emitter.instruction("b.ls __rt_hash_unset_leaf_value");                     // a leaf value cannot strand a cycle
-    emitter.instruction("cmp x14, #8");                                         // null owns nothing either
+    crate::emit_compare_array_value_type(emitter, "x14", crate::ValueTag::NULL); // null owns nothing either
     emitter.instruction("b.eq __rt_hash_unset_leaf_value");                     // a removed null cannot strand a cycle
-    emitter.instruction("cmp x14, #7");                                         // a boxed Mixed value hides its payload tag
+    crate::emit_compare_array_value_type(emitter, "x14", crate::ValueTag::MIXED); // a boxed Mixed value hides its payload tag
     emitter.instruction("b.ne __rt_hash_unset_owner_value");                    // containers, objects and references keep the flag
     emitter.instruction("cbz x0, __rt_hash_unset_leaf_value");                  // a null box pointer reads as PHP null
     emitter.instruction("ldr x15, [x0]");                                       // read the boxed payload tag without unboxing
-    emitter.instruction("cmp x15, #3");                                         // a boxed int, string, float or bool owns no children
+    crate::emit_compare_value_tag(emitter, "x15", crate::ValueTag::BOOL);     // a boxed int, string, float or bool owns no children
     emitter.instruction("b.ls __rt_hash_unset_leaf_value");                     // the box itself cannot close a cycle
-    emitter.instruction("cmp x15, #8");                                         // a boxed null owns nothing either
+    crate::emit_compare_value_tag(emitter, "x15", crate::ValueTag::NULL);      // a boxed null owns nothing either
     emitter.instruction("b.ne __rt_hash_unset_owner_value");                    // nested boxes and graph payloads keep the flag
     emitter.label("__rt_hash_unset_leaf_value");
     emitter.instruction("str xzr, [sp, #48]");                                  // report a removal that needs no cycle collection
     emitter.label("__rt_hash_unset_owner_value");
     emitter.instruction("ldr x15, [sp, #32]");                                  // a capture guard may already own the detached payload
     emitter.instruction("cbz x15, __rt_hash_unset_done");                       // leave that owner for the outer release
-    emitter.instruction("cmp x14, #8");                                         // null values have no heap owner
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::NULL);     // null values have no heap owner
     emitter.instruction("b.eq __rt_hash_unset_done");                           // return with the removal already committed
-    emitter.instruction("cmp x14, #1");                                         // string values release through the uniform dispatcher
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::STRING);   // string values release through the uniform dispatcher
     emitter.instruction("b.eq __rt_hash_unset_release_any");                    // retire the detached string owner
-    emitter.instruction("cmp x14, #10");                                        // callable descriptors require their dedicated release
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::CALLABLE); // callable descriptors require their dedicated release
     emitter.instruction("b.eq __rt_hash_unset_release_callable");               // retire the detached descriptor owner
-    emitter.instruction("cmp x14, #4");                                         // container and object tags carry heap owners
+    crate::emit_compare_array_value_type(emitter, "x14", crate::ValueTag::INDEXED_ARRAY); // container and object layouts carry heap owners
     emitter.instruction("b.lo __rt_hash_unset_done");                           // scalar values need no release
     emitter.label("__rt_hash_unset_release_any");
     emitter.instruction("bl __rt_decref_any");                                  // release only after the table is consistent for reentrant PHP
@@ -355,31 +355,31 @@ fn emit_hash_unset_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov QWORD PTR [r8 + 32], 0");                          // clear the payload high word
     emitter.instruction("mov QWORD PTR [r8 + 40], 0");                          // retire the old value tag with its payload
     // -- only a value that may own a graph keeps the collection flag --
-    emitter.instruction("cmp r9, 3");                                           // int, string, float and bool tags own no PHP children
+    crate::emit_compare_array_value_type(emitter, "r9", crate::ValueTag::BOOL); // int through bool layouts own no PHP children
     emitter.instruction("jbe __rt_hash_unset_leaf_value");                      // a leaf value cannot strand a cycle
-    emitter.instruction("cmp r9, 8");                                           // null owns nothing either
+    crate::emit_compare_array_value_type(emitter, "r9", crate::ValueTag::NULL); // null owns nothing either
     emitter.instruction("je __rt_hash_unset_leaf_value");                       // a removed null cannot strand a cycle
-    emitter.instruction("cmp r9, 7");                                           // a boxed Mixed value hides its payload tag
+    crate::emit_compare_array_value_type(emitter, "r9", crate::ValueTag::MIXED); // a boxed Mixed value hides its payload tag
     emitter.instruction("jne __rt_hash_unset_owner_value");                     // containers, objects and references keep the flag
     emitter.instruction("test rax, rax");                                       // a null box pointer reads as PHP null
     emitter.instruction("jz __rt_hash_unset_leaf_value");                       // treat the null box as a leaf
     emitter.instruction("mov r11, QWORD PTR [rax]");                            // read the boxed payload tag without unboxing
-    emitter.instruction("cmp r11, 3");                                          // a boxed int, string, float or bool owns no children
+    crate::emit_compare_value_tag(emitter, "r11", crate::ValueTag::BOOL);     // a boxed int, string, float or bool owns no children
     emitter.instruction("jbe __rt_hash_unset_leaf_value");                      // the box itself cannot close a cycle
-    emitter.instruction("cmp r11, 8");                                          // a boxed null owns nothing either
+    crate::emit_compare_value_tag(emitter, "r11", crate::ValueTag::NULL);      // a boxed null owns nothing either
     emitter.instruction("jne __rt_hash_unset_owner_value");                     // nested boxes and graph payloads keep the flag
     emitter.label("__rt_hash_unset_leaf_value");
     emitter.instruction("mov QWORD PTR [rbp - 56], 0");                         // report a removal that needs no cycle collection
     emitter.label("__rt_hash_unset_owner_value");
     emitter.instruction("cmp QWORD PTR [rbp - 40], 0");                         // a capture guard may already own the detached payload
     emitter.instruction("je __rt_hash_unset_done");                             // leave that owner for the outer release
-    emitter.instruction("cmp r9, 8");                                           // null values have no heap owner
+    crate::emit_compare_value_tag(emitter, "r9", crate::ValueTag::NULL);      // null values have no heap owner
     emitter.instruction("je __rt_hash_unset_done");                             // return with the removal already committed
-    emitter.instruction("cmp r9, 1");                                           // string values release through the uniform dispatcher
+    crate::emit_compare_value_tag(emitter, "r9", crate::ValueTag::STRING);    // string values release through the uniform dispatcher
     emitter.instruction("je __rt_hash_unset_release_any");                      // retire the detached string owner
-    emitter.instruction("cmp r9, 10");                                          // callable descriptors require their dedicated release
+    crate::emit_compare_value_tag(emitter, "r9", crate::ValueTag::CALLABLE);  // callable descriptors require their dedicated release
     emitter.instruction("je __rt_hash_unset_release_callable");                 // retire the detached descriptor owner
-    emitter.instruction("cmp r9, 4");                                           // container and object tags carry heap owners
+    crate::emit_compare_array_value_type(emitter, "r9", crate::ValueTag::INDEXED_ARRAY); // container and object layouts carry heap owners
     emitter.instruction("jb __rt_hash_unset_done");                             // scalar values need no release
     emitter.label("__rt_hash_unset_release_any");
     emitter.instruction("call __rt_decref_any");                                // release only after the table is consistent for reentrant PHP

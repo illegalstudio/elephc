@@ -153,7 +153,7 @@ mod tests {
     #[test]
     fn test_reserve_leaves_usable_room_on_a_default_fiber_stack() {
         let fiber_usable =
-            i64::from(crate::codegen_support::runtime::fibers::FIBER_DEFAULT_STACK_SIZE);
+            i64::from(elephc_memoir::coroutine_storage::DEFAULT_FIBER_STACK_BYTES);
         assert!(
             STACK_GUARD_RESERVE_BYTES * 8 <= fiber_usable,
             "reserve {STACK_GUARD_RESERVE_BYTES} is too large for a {fiber_usable}-byte fiber stack"

@@ -76,7 +76,7 @@ pub(in crate::interpreter) fn eval_is_a_relation_result(
     let resolved_target_class = context
         .resolve_class_like_name(target_class)
         .unwrap_or_else(|| target_class.to_string());
-    let is_object = values.type_tag(object_or_class)? == 6;
+    let is_object = values.type_tag(object_or_class)? == EVAL_TAG_OBJECT;
     let exclude_self = name == "is_subclass_of";
     let result = if is_object {
         dynamic_object_is_a(

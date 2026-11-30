@@ -152,10 +152,9 @@ pub(super) fn emit_loaded_value_to_stdout(ctx: &mut FunctionContext<'_>, ty: &Ph
             }
             let skip_label = ctx.next_label("echo_skip_null");
             let sentinel_reg = abi::symbol_scratch_reg(ctx.emitter);
-            abi::emit_load_int_immediate(
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(
                 ctx.emitter,
                 sentinel_reg,
-                crate::codegen::sentinels::NULL_SENTINEL,
             );
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {

@@ -320,7 +320,7 @@ fn materialize_container_result(
             let ready_label = ctx.next_label("min_max_container_float_ready");
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
-                    ctx.emitter.instruction("cmp x0, #2");                      // is the reduced element already a float payload?
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::FLOAT);                      // is the reduced element already a float payload?
                     ctx.emitter.instruction(&format!("b.eq {}", double_label)); // reinterpret its payload word directly
                     ctx.emitter.instruction("scvtf d0, x1");                    // widen an integer-like payload into the float result register
                     abi::emit_jump(ctx.emitter, &ready_label);
@@ -328,7 +328,7 @@ fn materialize_container_result(
                     ctx.emitter.instruction("fmov d0, x1");                     // reinterpret the payload word as the double it encodes
                 }
                 Arch::X86_64 => {
-                    ctx.emitter.instruction("cmp rax, 2");                      // is the reduced element already a float payload?
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::FLOAT);                      // is the reduced element already a float payload?
                     ctx.emitter.instruction(&format!("je {}", double_label));   // reinterpret its payload word directly
                     ctx.emitter.instruction("cvtsi2sd xmm0, rdi");              // widen an integer-like payload into the float result register
                     abi::emit_jump(ctx.emitter, &ready_label);
@@ -343,7 +343,7 @@ fn materialize_container_result(
             let ready_label = ctx.next_label("min_max_container_int_ready");
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
-                    ctx.emitter.instruction("cmp x0, #2");                      // is the reduced element a float payload?
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::FLOAT);                      // is the reduced element a float payload?
                     ctx.emitter.instruction(&format!("b.ne {}", ready_label));  // integer-like payloads publish unchanged
                     ctx.emitter.instruction("fmov d0, x1");                     // reinterpret the payload word as the double it encodes
                     ctx.emitter.instruction("fcvtzs x1, d0");                   // truncate the double toward zero like PHP's int cast
@@ -351,7 +351,7 @@ fn materialize_container_result(
                     ctx.emitter.instruction("mov x0, x1");                      // publish the reduced payload in the integer result register
                 }
                 Arch::X86_64 => {
-                    ctx.emitter.instruction("cmp rax, 2");                      // is the reduced element a float payload?
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::FLOAT);                      // is the reduced element a float payload?
                     ctx.emitter.instruction(&format!("jne {}", ready_label));   // integer-like payloads publish unchanged
                     ctx.emitter.instruction("movq xmm0, rdi");                  // reinterpret the payload word as the double it encodes
                     ctx.emitter.instruction("cvttsd2si rdi, xmm0");             // truncate the double toward zero like PHP's int cast

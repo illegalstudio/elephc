@@ -104,15 +104,15 @@ pub fn emit_foreach_non_iterable_warning(emitter: &mut Emitter) {
     emitter.instruction("mov x9, x1");                                          // preserve the payload low word before x1 becomes the message pointer
 
     // -- select the message that names the offending VALUE, PHP-style --
-    emitter.instruction("cmp x0, #0");                                          // runtime tag 0 = int
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("b.eq __rt_warn_foreach_non_iterable_int");             // report the int-valued foreach argument
-    emitter.instruction("cmp x0, #1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("b.eq __rt_warn_foreach_non_iterable_string");          // report the string-valued foreach argument
-    emitter.instruction("cmp x0, #2");                                          // runtime tag 2 = float
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = float
     emitter.instruction("b.eq __rt_warn_foreach_non_iterable_float");           // report the float-valued foreach argument
-    emitter.instruction("cmp x0, #3");                                          // runtime tag 3 = bool
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // runtime tag 3 = bool
     emitter.instruction("b.eq __rt_warn_foreach_non_iterable_bool");            // choose true/false from the preserved payload
-    emitter.instruction("cmp x0, #9");                                          // runtime tag 9 = resource
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // runtime tag 9 = resource
     emitter.instruction("b.eq __rt_warn_foreach_non_iterable_resource");        // report the resource-valued foreach argument
     emitter.instruction("b __rt_warn_foreach_non_iterable_null");               // tag 8 and every unmapped tag report null
 
@@ -160,15 +160,15 @@ fn emit_foreach_non_iterable_warning_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r11, rdi");                                        // preserve the payload low word before rdi becomes the message pointer
 
     // -- select the message that names the offending VALUE, PHP-style --
-    emitter.instruction("cmp rax, 0");                                          // runtime tag 0 = int
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("je __rt_warn_foreach_non_iterable_int");               // report the int-valued foreach argument
-    emitter.instruction("cmp rax, 1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("je __rt_warn_foreach_non_iterable_string");            // report the string-valued foreach argument
-    emitter.instruction("cmp rax, 2");                                          // runtime tag 2 = float
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = float
     emitter.instruction("je __rt_warn_foreach_non_iterable_float");             // report the float-valued foreach argument
-    emitter.instruction("cmp rax, 3");                                          // runtime tag 3 = bool
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // runtime tag 3 = bool
     emitter.instruction("je __rt_warn_foreach_non_iterable_bool");              // choose true/false from the preserved payload
-    emitter.instruction("cmp rax, 9");                                          // runtime tag 9 = resource
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::RESOURCE);                                          // runtime tag 9 = resource
     emitter.instruction("je __rt_warn_foreach_non_iterable_resource");          // report the resource-valued foreach argument
     emitter.instruction("jmp __rt_warn_foreach_non_iterable_null");             // tag 8 and every unmapped tag report null
 

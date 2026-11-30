@@ -60,14 +60,14 @@ fn emit_materialize_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_iconv_materialize_true");
     emitter.instruction("mov x1, #1");                                          // PHP true payload is a one boolean
     emitter.label("__rt_iconv_materialize_bool");
-    emitter.instruction("mov x0, #3");                                          // runtime tag 3 = boolean
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // runtime tag 3 = boolean
     emitter.instruction("mov x2, #0");                                          // boolean Mixed payloads do not use a high word
     emitter.instruction("bl __rt_mixed_from_value");                            // box the boolean outcome
     emitter.instruction("b __rt_iconv_materialize_done");                       // return the boxed boolean
 
     emitter.label("__rt_iconv_materialize_int");
     emitter.instruction(&format!("ldr x1, [x0, #{}]", RESULT_INT));             // load the integer the bridge computed
-    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = integer
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
     emitter.instruction("mov x2, #0");                                          // integer Mixed payloads do not use a high word
     emitter.instruction("bl __rt_mixed_from_value");                            // box the integer outcome
     emitter.instruction("b __rt_iconv_materialize_done");                       // return the boxed integer
@@ -111,7 +111,7 @@ fn emit_build_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x9, [sp, #0]");                                    // publish the decode cursor
     emitter.instruction("str x10, [sp, #16]");                                  // publish the number of entries still to decode
     emitter.instruction("mov x0, x10");                                         // size the hash for exactly the entries it will hold
-    emitter.instruction("mov x1, #7");                                          // hash value type 7 = heterogeneous Mixed values
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // hash value type 7 = heterogeneous Mixed values
     emitter.instruction("bl __rt_hash_new");                                    // allocate the result hash
     emitter.instruction("str x0, [sp, #8]");                                    // publish the result hash across insertions
 
@@ -142,7 +142,7 @@ fn emit_build_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_str_persist");                                 // copy the value into runtime-owned storage
     emitter.instruction("mov x3, x1");                                          // hash value low word = owned string pointer
     emitter.instruction("mov x4, x2");                                          // hash value high word = string length
-    emitter.instruction("mov x5, #1");                                          // runtime tag 1 = string value
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string value
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the result hash
     emitter.instruction("ldr x1, [sp, #24]");                                   // reload the key pointer
     emitter.instruction("ldr x2, [sp, #32]");                                   // reload the key length
@@ -175,7 +175,7 @@ fn emit_build_array_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_iconv_array_values_done");
     emitter.instruction("ldr x3, [sp, #48]");                                   // hash value low word = nested list pointer
     emitter.instruction("mov x4, #0");                                          // list Mixed payloads do not use a high word
-    emitter.instruction("mov x5, #4");                                          // runtime tag 4 = indexed array value
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array value
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the result hash
     emitter.instruction("ldr x1, [sp, #24]");                                   // reload the key pointer
     emitter.instruction("ldr x2, [sp, #32]");                                   // reload the key length
@@ -217,14 +217,14 @@ fn emit_materialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov edi, 1");                                          // PHP true payload is a one boolean
     emitter.label("__rt_iconv_materialize_bool_linux_x86_64");
     emitter.instruction("xor esi, esi");                                        // boolean Mixed payloads do not use a high word
-    emitter.instruction("mov eax, 3");                                          // runtime tag 3 = boolean
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::BOOL);                                          // runtime tag 3 = boolean
     emitter.instruction("call __rt_mixed_from_value");                          // box the boolean outcome
     emitter.instruction("jmp __rt_iconv_materialize_done_linux_x86_64");        // return the boxed boolean
 
     emitter.label("__rt_iconv_materialize_int_linux_x86_64");
     emitter.instruction(&format!("mov rdi, QWORD PTR [rdi + {}]", RESULT_INT)); // load the integer the bridge computed
     emitter.instruction("xor esi, esi");                                        // integer Mixed payloads do not use a high word
-    emitter.instruction("xor eax, eax");                                        // runtime tag 0 = integer
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
     emitter.instruction("call __rt_mixed_from_value");                          // box the integer outcome
     emitter.instruction("jmp __rt_iconv_materialize_done_linux_x86_64");        // return the boxed integer
 
@@ -272,7 +272,7 @@ fn emit_build_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], r10");                        // publish the decode cursor
     emitter.instruction("mov QWORD PTR [rbp - 24], r11");                       // publish the number of entries still to decode
     emitter.instruction("mov rdi, r11");                                        // size the hash for exactly the entries it will hold
-    emitter.instruction("mov esi, 7");                                          // hash value type 7 = heterogeneous Mixed values
+    elephc_memoir::emit_load_value_tag(emitter, "esi", elephc_memoir::ValueTag::MIXED);                                          // hash value type 7 = heterogeneous Mixed values
     emitter.instruction("call __rt_hash_new");                                  // allocate the result hash
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // publish the result hash across insertions
 
@@ -304,7 +304,7 @@ fn emit_build_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_str_persist");                               // copy the value into runtime-owned storage
     emitter.instruction("mov rcx, rax");                                        // hash value low word = owned string pointer
     emitter.instruction("mov r8, rdx");                                         // hash value high word = string length
-    emitter.instruction("mov r9d, 1");                                          // runtime tag 1 = string value
+    elephc_memoir::emit_load_value_tag(emitter, "r9d", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string value
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the result hash
     emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // reload the key pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // reload the key length
@@ -338,7 +338,7 @@ fn emit_build_array_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_iconv_array_values_done_linux_x86_64");
     emitter.instruction("mov rcx, QWORD PTR [rbp - 56]");                       // hash value low word = nested list pointer
     emitter.instruction("xor r8d, r8d");                                        // list Mixed payloads do not use a high word
-    emitter.instruction("mov r9d, 4");                                          // runtime tag 4 = indexed array value
+    elephc_memoir::emit_load_value_tag(emitter, "r9d", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array value
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the result hash
     emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // reload the key pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // reload the key length

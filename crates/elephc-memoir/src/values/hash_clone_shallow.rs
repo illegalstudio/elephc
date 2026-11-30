@@ -85,19 +85,19 @@ pub fn emit_hash_clone_shallow(emitter: &mut impl Emitter) {
 
     // -- duplicate or retain the entry value according to this entry's runtime tag --
     emitter.instruction("ldr x5, [sp, #40]");                                   // x5 = source entry value_tag
-    emitter.instruction("cmp x5, #1");                                          // is this entry's value a string?
+    crate::emit_compare_value_tag(emitter, "x5", crate::ValueTag::STRING);    // is this entry's value a string?
     emitter.instruction("b.eq __rt_hash_clone_shallow_value_str");              // string values need fresh persisted payloads
-    emitter.instruction("cmp x5, #4");                                          // is this entry's value an indexed array?
+    crate::emit_compare_value_tag(emitter, "x5", crate::ValueTag::INDEXED_ARRAY); // is this entry's value an indexed array?
     emitter.instruction("b.eq __rt_hash_clone_shallow_value_ref");              // nested refcounted values need retains
-    emitter.instruction("cmp x5, #5");                                          // is this entry's value an associative array?
+    crate::emit_compare_value_tag(emitter, "x5", crate::ValueTag::ASSOC_ARRAY); // is this entry's value an associative array?
     emitter.instruction("b.eq __rt_hash_clone_shallow_value_ref");              // nested refcounted values need retains
-    emitter.instruction("cmp x5, #6");                                          // is this entry's value an object?
+    crate::emit_compare_value_tag(emitter, "x5", crate::ValueTag::OBJECT);    // is this entry's value an object?
     emitter.instruction("b.eq __rt_hash_clone_shallow_value_ref");              // nested refcounted values need retains
-    emitter.instruction("cmp x5, #7");                                          // is this entry's value a boxed mixed cell?
+    crate::emit_compare_value_tag(emitter, "x5", crate::ValueTag::MIXED);     // is this entry's value a boxed mixed cell?
     emitter.instruction("b.eq __rt_hash_clone_shallow_value_ref");              // nested refcounted values need retains
-    emitter.instruction("cmp x5, #10");                                         // is this entry's value a callable descriptor?
+    crate::emit_compare_value_tag(emitter, "x5", crate::ValueTag::CALLABLE);  // is this entry's value a callable descriptor?
     emitter.instruction("b.eq __rt_hash_clone_shallow_value_ref");              // runtime descriptors need retains; static descriptors are ignored by incref
-    emitter.instruction("cmp x5, #11");                                         // is this entry a member of a PHP reference set?
+    crate::emit_compare_value_tag(emitter, "x5", crate::ValueTag::REFERENCE_CELL); // is this entry a member of a PHP reference set?
     emitter.instruction("b.eq __rt_hash_clone_shallow_value_reference_cell");   // singleton cells separate while externally aliased reference sets remain shared
     emitter.instruction("ldr x3, [sp, #24]");                                   // x3 = scalar/float value_lo copied as-is
     emitter.instruction("ldr x4, [sp, #32]");                                   // x4 = scalar/float value_hi copied as-is
@@ -119,7 +119,7 @@ pub fn emit_hash_clone_shallow(emitter: &mut impl Emitter) {
     emitter.instruction("ldr x3, [sp, #24]");                                   // x3 = source refcounted child pointer
     emitter.instruction("mov x0, x3");                                          // move the shared child pointer into the retain helper
     emitter.instruction("ldr x9, [sp, #40]");                                   // inspect this entry storage tag
-    emitter.instruction("cmp x9, #7");                                          // only boxed entries may contain PHP references
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::MIXED);     // only boxed entries may contain PHP references
     emitter.instruction("b.ne __rt_hash_clone_shallow_retain_child");           // typed payloads keep ordinary ownership
     emitter.instruction("bl __rt_reference_array_copy");                        // detach orphan references before adding a cloned owner
     emitter.instruction("str x0, [sp, #24]");                                   // publish the cloned boxed entry
@@ -211,19 +211,19 @@ fn emit_hash_clone_shallow_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("call __rt_incref");                                    // retain the shared source key payload for the cloned associative-array owner instead of allocating a new key copy
     emitter.label("__rt_hash_clone_shallow_key_ready");
     emitter.instruction("mov r10, QWORD PTR [rbp - 64]");                       // load the current source runtime value_tag before deciding how the cloned owner should retain it
-    emitter.instruction("cmp r10, 1");                                          // is the current source entry value a string payload that needs a fresh owned copy?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::STRING);   // is the current source entry value a string payload that needs a fresh owned copy?
     emitter.instruction("je __rt_hash_clone_shallow_value_str");                // duplicate string payloads so the cloned associative array owns independent string storage
-    emitter.instruction("cmp r10, 4");                                          // is the current source entry value an indexed-array child pointer that needs a retain?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::INDEXED_ARRAY); // is the current source entry value an indexed-array child pointer that needs a retain?
     emitter.instruction("je __rt_hash_clone_shallow_value_ref");                // retain nested refcounted child pointers for the cloned associative-array owner
-    emitter.instruction("cmp r10, 5");                                          // is the current source entry value an associative-array child pointer that needs a retain?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::ASSOC_ARRAY); // is the current source entry value an associative-array child pointer that needs a retain?
     emitter.instruction("je __rt_hash_clone_shallow_value_ref");                // retain nested refcounted child pointers for the cloned associative-array owner
-    emitter.instruction("cmp r10, 6");                                          // is the current source entry value an object child pointer that needs a retain?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::OBJECT);   // is the current source entry value an object child pointer that needs a retain?
     emitter.instruction("je __rt_hash_clone_shallow_value_ref");                // retain nested refcounted child pointers for the cloned associative-array owner
-    emitter.instruction("cmp r10, 7");                                          // is the current source entry value a boxed mixed child pointer that needs a retain?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::MIXED);    // is the current source entry value a boxed mixed child pointer that needs a retain?
     emitter.instruction("je __rt_hash_clone_shallow_value_ref");                // retain nested refcounted child pointers for the cloned associative-array owner
-    emitter.instruction("cmp r10, 10");                                         // is the current source entry value a callable descriptor that needs a retain?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::CALLABLE); // is the current source entry value a callable descriptor that needs a retain?
     emitter.instruction("je __rt_hash_clone_shallow_value_ref");                // retain runtime descriptors while static descriptor pointers remain unchanged
-    emitter.instruction("cmp r10, 11");                                         // is the current source entry a member of a PHP reference set?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::REFERENCE_CELL); // is the current source entry a member of a PHP reference set?
     emitter.instruction("je __rt_hash_clone_shallow_value_reference_cell");     // singleton cells separate while externally aliased reference sets remain shared
     emitter.instruction("mov rcx, QWORD PTR [rbp - 48]");                       // reload the scalar or float low payload word that can be forwarded into the destination hash unchanged
     emitter.instruction("mov r8, QWORD PTR [rbp - 56]");                        // reload the scalar or float high payload word that can be forwarded into the destination hash unchanged
@@ -243,7 +243,7 @@ fn emit_hash_clone_shallow_linux_x86_64(emitter: &mut impl Emitter) {
 
     emitter.label("__rt_hash_clone_shallow_value_ref");
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // load the shared refcounted child pointer that the cloned associative array must retain
-    emitter.instruction("cmp QWORD PTR [rbp - 64], 7");                         // only boxed entries may contain PHP references
+    crate::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 64]", crate::ValueTag::MIXED); // only boxed entries may contain PHP references
     emitter.instruction("jne __rt_hash_clone_shallow_retain_child");            // typed payloads keep ordinary ownership
     emitter.instruction("call __rt_reference_array_copy");                      // detach orphan references before adding a cloned owner
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // publish the cloned boxed entry

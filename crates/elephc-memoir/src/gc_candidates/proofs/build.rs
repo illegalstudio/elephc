@@ -10,7 +10,8 @@
 //! - Geometric libc storage is reused across refreshes and never becomes a PHP owner.
 
 use super::{load, op, reg, restore, save};
-use crate::{abi, Emitter, Arch, layout::{REFERENCE_CELL_HEAP_KIND, CALLABLE_HEAP_KIND}};
+use super::super::compare_heap_kind;
+use crate::{Arch, Emitter, abi};
 
 /// Emits append, refresh, comparison and request-boundary cache maintenance helpers.
 pub fn emit(e: &mut impl Emitter) {
@@ -34,13 +35,13 @@ fn record(e: &mut impl Emitter) {
     abi::emit_call_label(e, "__rt_gc_candidate_live");
     abi::emit_branch_if_int_result_zero(e, "__rt_gc_proof_record_done");
     op(e, "ldrb w9, [x0, #-8]", "movzx r10d, BYTE PTR [rax - 8]", "exclude raw storage and strings from the spanning forest");
-    op(e, &format!("cmp w9, #{CALLABLE_HEAP_KIND}"), &format!("cmp r10d, {CALLABLE_HEAP_KIND}"), "recognize a managed callable node");
+    compare_heap_kind(e, "w9", "r10d", crate::layout::CALLABLE_KIND, "recognize a managed callable node");
     abi::emit_branch_if_equal_wide(e, "__rt_gc_proof_record_kind");
-    op(e, &format!("cmp w9, #{REFERENCE_CELL_HEAP_KIND}"), &format!("cmp r10d, {REFERENCE_CELL_HEAP_KIND}"), "recognize a managed reference node");
+    compare_heap_kind(e, "w9", "r10d", crate::layout::REFERENCE_CELL_KIND, "recognize a managed reference node");
     abi::emit_branch_if_equal_wide(e, "__rt_gc_proof_record_kind");
-    op(e, "cmp w9, #2", "cmp r10d, 2", "bound the ordinary graph allocation kinds");
+    compare_heap_kind(e, "w9", "r10d", crate::layout::ARRAY_KIND, "bound the ordinary graph allocation kinds");
     op(e, "b.lo __rt_gc_proof_record_done", "jb __rt_gc_proof_record_done", "ignore scalar storage without outgoing graph ownership");
-    op(e, "cmp w9, #5", "cmp r10d, 5", "exclude unrelated native resource representations");
+    compare_heap_kind(e, "w9", "r10d", crate::layout::MIXED_KIND, "exclude unrelated native resource representations");
     op(e, "b.hi __rt_gc_proof_record_done", "ja __rt_gc_proof_record_done", "keep unsupported shapes on ordinary collection paths");
     e.label("__rt_gc_proof_record_kind");
     op(e, "ldr x9, [x0, #-8]", "bts DWORD PTR [rax - 8], 20", "claim temporary discovery membership without owning the value");

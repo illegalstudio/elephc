@@ -28,12 +28,12 @@ pub(super) fn emit_generic_dynamic_new_class_string(
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
-                    ctx.emitter.instruction("cmp x0, #1");                      // require a boxed string class name for dynamic construction
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING); // require a boxed string class name for dynamic construction
                     ctx.emitter
                         .instruction(&format!("b.ne {}", non_string_label)); // non-string class names produce the runtime null fallback
                 }
                 Arch::X86_64 => {
-                    ctx.emitter.instruction("cmp rax, 1");                      // require a boxed string class name for dynamic construction
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING); // require a boxed string class name for dynamic construction
                     ctx.emitter
                         .instruction(&format!("jne {}", non_string_label)); // non-string class names produce the runtime null fallback
                     ctx.emitter.instruction("mov rax, rdi");                    // move the unboxed string pointer into the string result register

@@ -13,7 +13,7 @@ pub use elephc_memoir::strings::str_persist::*;
 use crate::codegen_support::{emit::Emitter};
 
 #[cfg(test)]
-use crate::codegen_support::sentinels::CONCAT_TEMP_HEAP_KIND;
+use elephc_memoir::layout::CONCAT_TEMP_HEAP_KIND;
 
 #[cfg(test)]
 mod tests {

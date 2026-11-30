@@ -61,12 +61,12 @@ pub(super) fn emit(module: &Module, emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction("mov x1, x0");                                  // use the escaping object as the Mixed payload
-            emitter.instruction("mov x0, #6");                                  // tag six describes an object value
+            elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                  // tag six describes an object value
             emitter.instruction("mov x2, #0");                                  // object values have no second payload word
         }
         Arch::X86_64 => {
             emitter.instruction("mov rdi, rax");                                // use the escaping object as the Mixed payload
-            emitter.instruction("mov eax, 6");                                  // tag six describes an object value
+            elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::OBJECT);                                  // tag six describes an object value
             emitter.instruction("xor esi, esi");                                // object values have no second payload word
         }
     }

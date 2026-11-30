@@ -90,29 +90,21 @@ fn subtract_unowned_cell_child(
     let counted = format!("{prefix}_pin_cell_counted");
     branch_zero(emitter, scratch, skip);
     abi::emit_load_from_address(emitter, owners, outer, ValidationPin::KIND);
-    match emitter.arch() {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {owners}, #8"));                  // the record authenticates an exact live managed cell
-            emitter.instruction(&format!("b.ne {skip}"));                       // static or ordinary boxed roots grant no cell-header access
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {owners}, 8"));                   // the record authenticates an exact live managed cell
-            emitter.instruction(&format!("jne {skip}"));                        // static or ordinary boxed roots grant no cell-header access
-        }
-    }
+    crate::heap_kind::emit_compare_kind(emitter, owners, crate::layout::REFERENCE_CELL_KIND); // the record authenticates an exact live managed cell
+    emitter.instruction(&format!("{} {skip}", if emitter.arch() == Arch::AArch64 { "b.ne" } else { "jne" })); // static or ordinary boxed roots grant no cell-header access
     abi::emit_reg_move(emitter, cell, scratch);
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction(&format!("ldur {owners}, [{cell}, #-8]"));      // inspect the cell's physical descriptor
             emitter.instruction(&format!("ubfx {owners}, {owners}, #8, #7"));   // isolate the owned payload shape
-            emitter.instruction(&format!("cmp {owners}, #7"));                  // only Mixed descriptor cells own a wrapper pointer
+            crate::emit_compare_value_tag(emitter, owners, crate::ValueTag::MIXED); // only Mixed descriptor cells own a wrapper pointer
             emitter.instruction(&format!("b.ne {skip}"));                       // raw scalar bits are never interpreted as child owners
         }
         Arch::X86_64 => {
             emitter.instruction(&format!("mov {owners}, QWORD PTR [{cell} - 8]")); // inspect the cell's physical descriptor
             emitter.instruction(&format!("shr {owners}, 8"));                   // position its owned payload shape
             emitter.instruction(&format!("and {owners}, 127"));                 // remove heap and collector flags
-            emitter.instruction(&format!("cmp {owners}, 7"));                   // only Mixed descriptor cells own a wrapper pointer
+            crate::emit_compare_value_tag(emitter, owners, crate::ValueTag::MIXED); // only Mixed descriptor cells own a wrapper pointer
             emitter.instruction(&format!("jne {skip}"));                        // raw scalar bits are never interpreted as child owners
         }
     }

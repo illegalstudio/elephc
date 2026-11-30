@@ -40,7 +40,7 @@ pub fn emit(emitter: &mut impl Emitter) {
         emitter.instruction("ldr x10, [x0, #-8]");                              // inspect final reachability and heap kind
         emitter.instruction("tbnz x10, #16, __rt_gc_weak_next");                // resurrected objects keep their weak observers
         emitter.instruction("and x10, x10, #0xff");                             // isolate the graph node's heap kind
-        emitter.instruction("cmp x10, #4");                                     // only ordinary objects can be weak map keys
+        crate::heap_kind::emit_compare_kind(emitter, "x10", crate::layout::OBJECT_KIND); // only ordinary objects can be weak map keys
         emitter.instruction("b.ne __rt_gc_weak_next");                          // container pins only protect callback data
         crate::weak_cache::emit_branch_if_unobserved(emitter, "x10", "__rt_gc_weak_next");
     } else {
@@ -54,7 +54,7 @@ pub fn emit(emitter: &mut impl Emitter) {
         emitter.instruction("test r10, 0x10000");                               // inspect the final external-root reachability mark
         emitter.instruction("jnz __rt_gc_weak_next");                           // resurrected objects keep their observers
         emitter.instruction("and r10d, 0xff");                                  // isolate the graph-node heap kind
-        emitter.instruction("cmp r10d, 4");                                     // only ordinary objects can be weak map keys
+        crate::heap_kind::emit_compare_kind(emitter, "r10d", crate::layout::OBJECT_KIND); // only ordinary objects can be weak map keys
         emitter.instruction("jne __rt_gc_weak_next");                           // container pins only protect callback data
         crate::weak_cache::emit_branch_if_unobserved(emitter, "x10", "__rt_gc_weak_next");
     }

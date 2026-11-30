@@ -84,11 +84,11 @@ pub(super) fn emit(emitter: &mut Emitter) {
     branch(emitter, "eq", "je", "write");
     emitter.instruction(if arm { "cmp x3, #1" } else { "cmp rcx, 1" });         // recognize an overwritten string owner
     branch(emitter, "eq", "je", "release_any");
-    emitter.instruction(if arm { "cmp x3, #8" } else { "cmp rcx, 8" });         // null owns no native allocation
+    elephc_memoir::emit_compare_value_tag(emitter, if arm { "x3" } else { "rcx" }, elephc_memoir::ValueTag::NULL); // null owns no native allocation
     branch(emitter, "eq", "je", "write");
-    emitter.instruction(if arm { "cmp x3, #10" } else { "cmp rcx, 10" });       // callable descriptors use their dedicated release convention
+    elephc_memoir::emit_compare_value_tag(emitter, if arm { "x3" } else { "rcx" }, elephc_memoir::ValueTag::CALLABLE); // callable descriptors use their dedicated release convention
     branch(emitter, "eq", "je", "release_callable");
-    emitter.instruction(if arm { "cmp x3, #4" } else { "cmp rcx, 4" });         // arrays, objects, and Mixed cells own heap storage
+    elephc_memoir::emit_compare_value_tag(emitter, if arm { "x3" } else { "rcx" }, elephc_memoir::ValueTag::INDEXED_ARRAY); // arrays, objects, and Mixed cells own heap storage
     branch(emitter, "lo", "jb", "write");
     emitter.label(&format!("{NAME}_release_any"));
     elephc_memoir::values::hash_write_guard::emit_stage_borrowed_release(emitter, "__rt_decref_any");

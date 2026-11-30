@@ -10,10 +10,9 @@
 //! - Helpers republish cursors after growth and release only owned transient child results.
 //! - Nested producers synchronize scratch reservations; abandoned heap-backed buffers can be released.
 
-use crate::abi;
-use crate::Emitter;
 use crate::Arch;
-use crate::layout::{x86_64_heap_kind_word, CONCAT_TEMP_HEAP_KIND};
+use crate::Emitter;
+use crate::abi;
 
 
 /// Byte offset of the buffer start inside a strbuf descriptor.
@@ -171,8 +170,7 @@ fn emit_strbuf_aarch64(emitter: &mut impl Emitter) {
     abi::emit_load_int_immediate(emitter, "x11", emitter.concat_capacity() as i64); // load the concat scratch capacity in bytes
     emitter.instruction("cmp x10, x11");                                        // does the result live in the scratch window?
     emitter.instruction("b.lo __rt_strbuf_finish_owned_done");                  // scratch results need no ownership stamp
-    emitter.instruction("mov x9, #1");                                          // heap kind 1 = owned elephc string
-    emitter.instruction("str x9, [x1, #-8]");                                   // the caller now owns the block like any heap string result
+    crate::heap_kind::emit_store_kind(emitter, "x1", crate::layout::STRING_KIND, "x9"); // the caller now owns the block like any heap string result
     emitter.label("__rt_strbuf_finish_owned_done");
     emitter.instruction("ret");                                                 // return the slice in x1/x2
 
@@ -231,7 +229,7 @@ fn emit_strbuf_aarch64(emitter: &mut impl Emitter) {
     // -- a grown child output is a transient block nobody else owns: release it now --
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the source pointer for the heap-kind probe
     emitter.instruction("bl __rt_heap_kind");                                   // classify the source storage
-    emitter.instruction(&format!("cmp x0, #{}", CONCAT_TEMP_HEAP_KIND));        // is it a transient grown buffer?
+    crate::heap_kind::emit_compare_kind(emitter, "x0", crate::layout::CONCAT_TEMP_KIND); // is it a transient grown buffer?
     emitter.instruction("b.ne __rt_strbuf_append_done");                        // scratch, literals, and owned strings stay untouched
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the transient source block
     emitter.instruction("bl __rt_heap_free");                                   // release it now that its bytes are copied
@@ -257,8 +255,7 @@ fn emit_strbuf_aarch64(emitter: &mut impl Emitter) {
     abi::emit_load_int_immediate(emitter, "x11", emitter.concat_capacity() as i64); // load the concat scratch capacity in bytes
     emitter.instruction("cmp x10, x11");                                        // did the reservation land in the scratch window?
     emitter.instruction("b.lo __rt_strbuf_reserve_temp_done");                  // scratch reservations need no stamp
-    emitter.instruction(&format!("mov x9, #{}", CONCAT_TEMP_HEAP_KIND));        // transient string kind
-    emitter.instruction("str x9, [x0, #-8]");                                   // let a parent release it or str_persist adopt it
+    crate::heap_kind::emit_store_kind(emitter, "x0", crate::layout::CONCAT_TEMP_KIND, "x9"); // let a parent release it or str_persist adopt it
     emitter.label("__rt_strbuf_reserve_temp_done");
     emitter.instruction("ldp x29, x30, [sp], #16");                             // restore the frame pointer and return address
     emitter.instruction("ret");                                                 // return the reservation in x0
@@ -375,8 +372,7 @@ fn emit_strbuf_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("sub r10, r9");                                         // candidate scratch offset of the result
     emitter.instruction(&format!("cmp r10, {}", emitter.concat_capacity()));    // does the result live in the scratch window?
     emitter.instruction("jb __rt_strbuf_finish_owned_done_x86");                // scratch results need no ownership stamp
-    emitter.instruction(&format!("mov r10, 0x{:x}", x86_64_heap_kind_word(1))); // owned-string heap kind with the x86_64 heap marker
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // the caller now owns the block like any heap string result
+    crate::heap_kind::emit_store_kind(emitter, "rax", crate::layout::STRING_KIND, "r10"); // the caller now owns the block like any heap string result
     emitter.label("__rt_strbuf_finish_owned_done_x86");
     emitter.instruction("ret");                                                 // return the slice in rax/rdx
 
@@ -435,7 +431,7 @@ fn emit_strbuf_x86_64(emitter: &mut impl Emitter) {
     // -- a grown child output is a transient block nobody else owns: release it now --
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the source pointer for the heap-kind probe
     emitter.instruction("call __rt_heap_kind");                                 // classify the source storage
-    emitter.instruction(&format!("cmp eax, {}", CONCAT_TEMP_HEAP_KIND));        // is it a transient grown buffer?
+    crate::heap_kind::emit_compare_kind(emitter, "eax", crate::layout::CONCAT_TEMP_KIND); // is it a transient grown buffer?
     emitter.instruction("jne __rt_strbuf_append_done_x86");                     // scratch, literals, and owned strings stay untouched
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the transient source block
     emitter.instruction("call __rt_heap_free");                                 // release it now that its bytes are copied
@@ -461,8 +457,7 @@ fn emit_strbuf_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("sub r9, r8");                                          // candidate scratch offset of the reservation
     emitter.instruction(&format!("cmp r9, {}", emitter.concat_capacity()));     // did the reservation land in the scratch window?
     emitter.instruction("jb __rt_strbuf_reserve_temp_done_x86");                // scratch reservations need no stamp
-    emitter.instruction(&format!("mov r10, 0x{:x}", x86_64_heap_kind_word(CONCAT_TEMP_HEAP_KIND))); // transient string kind with the x86_64 heap marker
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // let a parent release it or str_persist adopt it
+    crate::heap_kind::emit_store_kind(emitter, "rax", crate::layout::CONCAT_TEMP_KIND, "r10"); // let a parent release it or str_persist adopt it
     emitter.label("__rt_strbuf_reserve_temp_done_x86");
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the reservation in rax

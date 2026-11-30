@@ -447,11 +447,11 @@ fn emit_exec_tagged_scalar_string(ctx: &mut FunctionContext<'_>) -> Result<()> {
     let done = ctx.next_label("pcntl_exec_tagged_done");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x5, #8");                              // check whether the nullable scalar carries PHP null
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x5", elephc_memoir::ValueTag::NULL);                              // check whether the nullable scalar carries PHP null
             ctx.emitter.instruction(&format!("b.eq {null}"));                   // null stringifies to the empty string
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp r9, 8");                               // check whether the nullable scalar carries PHP null
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "r9", elephc_memoir::ValueTag::NULL);                               // check whether the nullable scalar carries PHP null
             ctx.emitter.instruction(&format!("je {null}"));                     // null stringifies to the empty string
         }
     }

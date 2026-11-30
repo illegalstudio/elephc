@@ -106,7 +106,7 @@ pub fn emit_apply_stream_filter(emitter: &mut Emitter) {
     emitter.label("__rt_asf_strip_tags");
     emitter.instruction("mov x5, #0");                                          // read index
     emitter.instruction("mov x6, #0");                                          // write index
-    emitter.instruction("mov x7, #0");                                          // in_tag flag (0 = outside tag, 1 = inside)
+    elephc_memoir::emit_load_value_tag(emitter, "x7", elephc_memoir::ValueTag::INT);                                          // in_tag flag (0 = outside tag, 1 = inside)
     emitter.label("__rt_asf_strip_loop");
     emitter.instruction("cmp x5, x2");                                          // check whether the current cursor reached its bound
     emitter.instruction("b.ge __rt_asf_strip_done");                            // finish the strip-tags operation when the bound is reached

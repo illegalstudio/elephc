@@ -53,7 +53,7 @@ pub fn emit_pathinfo_array(emitter: &mut Emitter) {
 
     // -- create the hash table (capacity 16, value_tag = 1 = Str) --
     emitter.instruction("mov x0, #16");                                         // initial capacity
-    emitter.instruction("mov x1, #1");                                          // value type = Str
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::STRING);                                          // value type = Str
     emitter.instruction("bl __rt_hash_new");                                    // allocate empty hash; x0 = hash pointer
     emitter.instruction("str x0, [sp, #16]");                                   // save the hash pointer
 
@@ -71,7 +71,7 @@ pub fn emit_pathinfo_array(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #7");                                          // length of "dirname"
     emitter.instruction("ldr x3, [sp, #24]");                                   // value_lo = persisted string pointer
     emitter.instruction("ldr x4, [sp, #32]");                                   // value_hi = persisted string length
-    emitter.instruction("mov x5, #1");                                          // value tag = Str
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // value tag = Str
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload hash pointer
     emitter.instruction("bl __rt_hash_set");                                    // insert dirname; x0 = updated hash pointer
     emitter.instruction("str x0, [sp, #16]");                                   // persist any post-grow hash pointer
@@ -90,7 +90,7 @@ pub fn emit_pathinfo_array(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #8");                                          // length of "basename"
     emitter.instruction("ldr x3, [sp, #24]");                                   // value_lo
     emitter.instruction("ldr x4, [sp, #32]");                                   // value_hi
-    emitter.instruction("mov x5, #1");                                          // value tag = Str
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // value tag = Str
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload hash pointer
     emitter.instruction("bl __rt_hash_set");                                    // insert basename
     emitter.instruction("str x0, [sp, #16]");                                   // persist updated hash pointer
@@ -108,7 +108,7 @@ pub fn emit_pathinfo_array(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #9");                                          // length of "extension"
     emitter.instruction("ldr x3, [sp, #24]");                                   // value_lo
     emitter.instruction("ldr x4, [sp, #32]");                                   // value_hi
-    emitter.instruction("mov x5, #1");                                          // value tag = Str
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // value tag = Str
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload hash pointer
     emitter.instruction("bl __rt_hash_set");                                    // insert extension
     emitter.instruction("str x0, [sp, #16]");                                   // persist updated hash pointer
@@ -127,7 +127,7 @@ pub fn emit_pathinfo_array(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #8");                                          // length of "filename"
     emitter.instruction("ldr x3, [sp, #24]");                                   // value_lo
     emitter.instruction("ldr x4, [sp, #32]");                                   // value_hi
-    emitter.instruction("mov x5, #1");                                          // value tag = Str
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // value tag = Str
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload hash pointer
     emitter.instruction("bl __rt_hash_set");                                    // insert filename
     emitter.instruction("str x0, [sp, #16]");                                   // persist updated hash pointer
@@ -166,7 +166,7 @@ fn emit_pathinfo_array_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save path length
 
     emitter.instruction("mov rdi, 16");                                         // initial capacity
-    emitter.instruction("mov rsi, 1");                                          // value type = Str
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::STRING);                                          // value type = Str
     emitter.instruction("call __rt_hash_new");                                  // allocate empty hash; rax = hash pointer
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save hash pointer
 
@@ -185,7 +185,7 @@ fn emit_pathinfo_array_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, 7");                                          // key length = 7
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // value_lo
     emitter.instruction("mov r8, QWORD PTR [rbp - 40]");                        // value_hi
-    emitter.instruction("mov r9, 1");                                           // value tag = Str
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // value tag = Str
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // hash pointer (first __rt_hash_set arg)
     emitter.instruction("call __rt_hash_set");                                  // insert dirname; rax = updated hash pointer
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // persist updated hash pointer
@@ -204,7 +204,7 @@ fn emit_pathinfo_array_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, 8");                                          // key length = 8
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // value_lo
     emitter.instruction("mov r8, QWORD PTR [rbp - 40]");                        // value_hi
-    emitter.instruction("mov r9, 1");                                           // value tag = Str
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // value tag = Str
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // hash pointer
     emitter.instruction("call __rt_hash_set");                                  // insert basename
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // persist updated hash pointer
@@ -223,7 +223,7 @@ fn emit_pathinfo_array_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, 9");                                          // key length = 9
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // value_lo
     emitter.instruction("mov r8, QWORD PTR [rbp - 40]");                        // value_hi
-    emitter.instruction("mov r9, 1");                                           // value tag = Str
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // value tag = Str
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // hash pointer
     emitter.instruction("call __rt_hash_set");                                  // insert extension
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // persist updated hash pointer
@@ -242,7 +242,7 @@ fn emit_pathinfo_array_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, 8");                                          // key length = 8
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // value_lo
     emitter.instruction("mov r8, QWORD PTR [rbp - 40]");                        // value_hi
-    emitter.instruction("mov r9, 1");                                           // value tag = Str
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // value tag = Str
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // hash pointer
     emitter.instruction("call __rt_hash_set");                                  // insert filename
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // persist updated hash pointer

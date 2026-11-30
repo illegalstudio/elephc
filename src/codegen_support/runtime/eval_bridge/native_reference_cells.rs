@@ -15,7 +15,10 @@ use super::*;
 pub(super) fn emit(emitter: &mut Emitter) {
     emitter.blank();
     label_c_global(emitter, "__elephc_eval_value_native_mixed_reference_cell");
-    elephc_memoir::reference_cells::staged_pin::emit_staged_reference(emitter, 7);
+    elephc_memoir::reference_cells::staged_pin::emit_staged_reference(
+        emitter,
+        elephc_memoir::ValueTag::MIXED,
+    );
     label_c_global(emitter, "__elephc_eval_value_native_reference_owner_pin_v1");
     let first = abi::int_arg_reg_name(emitter.target, 0);
     let second = abi::int_arg_reg_name(emitter.target, 1);

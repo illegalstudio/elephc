@@ -56,7 +56,7 @@ pub fn emit_ob_status_entry(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #16");                                    // establish the status-entry frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the buffer slot index
     emitter.instruction("mov x0, #16");                                         // initial capacity 16 (>= 7 entries, avoids a mid-build realloc)
-    emitter.instruction("mov x1, #7");                                          // value type = mixed (int and string values)
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // value type = mixed (int and string values)
     emitter.instruction("bl __rt_hash_new");                                    // allocate the status hash
     emitter.instruction("str x0, [sp, #8]");                                    // save the hash pointer
     // -- "name" → persisted copy of the slot's handler display name --
@@ -68,7 +68,7 @@ pub fn emit_ob_status_entry(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_str_persist");                                 // copy the name to the heap → x1=ptr, x2=len
     emitter.instruction("mov x3, x1");                                          // value_lo = heap string pointer
     emitter.instruction("mov x4, x2");                                          // value_hi = string length
-    emitter.instruction("mov x5, #1");                                          // value tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // value tag = string
     abi::emit_symbol_address(emitter, "x1", "_ob_k_name");                      // key = "name"
     emitter.instruction("mov x2, #4");                                          // length of "name"
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the hash pointer
@@ -81,7 +81,7 @@ pub fn emit_ob_status_entry(emitter: &mut Emitter) {
     emitter.instruction("cmp x3, #0");                                          // is a user handler installed?
     emitter.instruction("cset x3, ne");                                         // value_lo = 1 (user) or 0 (internal)
     emitter.instruction("mov x4, #0");                                          // value_hi = 0
-    emitter.instruction("mov x5, #0");                                          // value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                          // value tag = int
     abi::emit_symbol_address(emitter, "x1", "_ob_k_type");                      // key = "type"
     emitter.instruction("mov x2, #4");                                          // length of "type"
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the hash pointer
@@ -97,7 +97,7 @@ pub fn emit_ob_status_entry(emitter: &mut Emitter) {
     emitter.instruction("cset x11, ne");                                        // user handlers add PHP's user-handler bit
     emitter.instruction("orr x3, x3, x11");                                     // fold the user-handler bit into the flags
     emitter.instruction("mov x4, #0");                                          // value_hi = 0
-    emitter.instruction("mov x5, #0");                                          // value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                          // value tag = int
     abi::emit_symbol_address(emitter, "x1", "_ob_k_flags");                     // key = "flags"
     emitter.instruction("mov x2, #5");                                          // length of "flags"
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the hash pointer
@@ -106,7 +106,7 @@ pub fn emit_ob_status_entry(emitter: &mut Emitter) {
     // -- "level" → the 0-based buffer index --
     emitter.instruction("ldr x3, [sp, #0]");                                    // value_lo = the buffer slot index
     emitter.instruction("mov x4, #0");                                          // value_hi = 0
-    emitter.instruction("mov x5, #0");                                          // value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                          // value tag = int
     abi::emit_symbol_address(emitter, "x1", "_ob_k_level");                     // key = "level"
     emitter.instruction("mov x2, #5");                                          // length of "level"
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the hash pointer
@@ -117,7 +117,7 @@ pub fn emit_ob_status_entry(emitter: &mut Emitter) {
     output::emit_slot_field_address(emitter, "x10", output::SlotField::ChunkSize);
     emitter.instruction("ldr x3, [x10, x9, lsl #3]");                           // value_lo = the stored chunk size
     emitter.instruction("mov x4, #0");                                          // value_hi = 0
-    emitter.instruction("mov x5, #0");                                          // value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                          // value tag = int
     abi::emit_symbol_address(emitter, "x1", "_ob_k_chunk_size");                // key = "chunk_size"
     emitter.instruction("mov x2, #10");                                         // length of "chunk_size"
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the hash pointer
@@ -127,7 +127,7 @@ pub fn emit_ob_status_entry(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the buffer slot index
     output::emit_load_buffer_field(emitter, output::BufferField::Capacity, "x10", "x9", "x3");
     emitter.instruction("mov x4, #0");                                          // value_hi = 0
-    emitter.instruction("mov x5, #0");                                          // value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                          // value tag = int
     abi::emit_symbol_address(emitter, "x1", "_ob_k_buffer_size");               // key = "buffer_size"
     emitter.instruction("mov x2, #11");                                         // length of "buffer_size"
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the hash pointer
@@ -137,7 +137,7 @@ pub fn emit_ob_status_entry(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the buffer slot index
     output::emit_load_buffer_field(emitter, output::BufferField::Length, "x10", "x9", "x3");
     emitter.instruction("mov x4, #0");                                          // value_hi = 0
-    emitter.instruction("mov x5, #0");                                          // value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                          // value tag = int
     abi::emit_symbol_address(emitter, "x1", "_ob_k_buffer_used");               // key = "buffer_used"
     emitter.instruction("mov x2, #11");                                         // length of "buffer_used"
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the hash pointer
@@ -160,7 +160,7 @@ fn emit_ob_status_entry_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 16");                                         // reserve the status-entry local slots
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the buffer slot index
     emitter.instruction("mov rdi, 16");                                         // initial capacity 16 (>= 7 entries, avoids a mid-build realloc)
-    emitter.instruction("mov rsi, 7");                                          // value type = mixed (int and string values)
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // value type = mixed (int and string values)
     emitter.instruction("call __rt_hash_new");                                  // allocate the status hash
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the hash pointer
     // -- "name" → persisted copy of the slot's handler display name --
@@ -172,7 +172,7 @@ fn emit_ob_status_entry_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_str_persist");                               // copy the name to the heap → rax=ptr, rdx=len
     emitter.instruction("mov rcx, rax");                                        // value_lo = heap string pointer
     emitter.instruction("mov r8, rdx");                                         // value_hi = string length
-    emitter.instruction("mov r9, 1");                                           // value tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // value tag = string
     abi::emit_symbol_address(emitter, "rsi", "_ob_k_name");                     // key = "name"
     emitter.instruction("mov rdx, 4");                                          // length of "name"
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the hash pointer
@@ -186,7 +186,7 @@ fn emit_ob_status_entry_x86_64(emitter: &mut Emitter) {
     emitter.instruction("setnz cl");                                            // low byte = 1 (user) or 0 (internal)
     emitter.instruction("movzx rcx, cl");                                       // value_lo = the zero-extended handler type
     emitter.instruction("mov r8, 0");                                           // value_hi = 0
-    emitter.instruction("mov r9, 0");                                           // value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                           // value tag = int
     abi::emit_symbol_address(emitter, "rsi", "_ob_k_type");                     // key = "type"
     emitter.instruction("mov rdx, 4");                                          // length of "type"
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the hash pointer
@@ -203,7 +203,7 @@ fn emit_ob_status_entry_x86_64(emitter: &mut Emitter) {
     emitter.instruction("movzx rax, al");                                       // zero-extend the user-handler bit
     emitter.instruction("or rcx, rax");                                         // fold the user-handler bit into the flags
     emitter.instruction("mov r8, 0");                                           // value_hi = 0
-    emitter.instruction("mov r9, 0");                                           // value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                           // value tag = int
     abi::emit_symbol_address(emitter, "rsi", "_ob_k_flags");                    // key = "flags"
     emitter.instruction("mov rdx, 5");                                          // length of "flags"
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the hash pointer
@@ -212,7 +212,7 @@ fn emit_ob_status_entry_x86_64(emitter: &mut Emitter) {
     // -- "level" → the 0-based buffer index --
     emitter.instruction("mov rcx, QWORD PTR [rbp - 8]");                        // value_lo = the buffer slot index
     emitter.instruction("mov r8, 0");                                           // value_hi = 0
-    emitter.instruction("mov r9, 0");                                           // value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                           // value tag = int
     abi::emit_symbol_address(emitter, "rsi", "_ob_k_level");                    // key = "level"
     emitter.instruction("mov rdx, 5");                                          // length of "level"
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the hash pointer
@@ -223,7 +223,7 @@ fn emit_ob_status_entry_x86_64(emitter: &mut Emitter) {
     output::emit_slot_field_address(emitter, "r11", output::SlotField::ChunkSize);
     emitter.instruction("mov rcx, QWORD PTR [r11 + r10*8]");                    // value_lo = the stored chunk size
     emitter.instruction("mov r8, 0");                                           // value_hi = 0
-    emitter.instruction("mov r9, 0");                                           // value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                           // value tag = int
     abi::emit_symbol_address(emitter, "rsi", "_ob_k_chunk_size");               // key = "chunk_size"
     emitter.instruction("mov rdx, 10");                                         // length of "chunk_size"
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the hash pointer
@@ -233,7 +233,7 @@ fn emit_ob_status_entry_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the buffer slot index
     output::emit_load_buffer_field(emitter, output::BufferField::Capacity, "r11", "r10", "rcx");
     emitter.instruction("mov r8, 0");                                           // value_hi = 0
-    emitter.instruction("mov r9, 0");                                           // value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                           // value tag = int
     abi::emit_symbol_address(emitter, "rsi", "_ob_k_buffer_size");              // key = "buffer_size"
     emitter.instruction("mov rdx, 11");                                         // length of "buffer_size"
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the hash pointer
@@ -243,7 +243,7 @@ fn emit_ob_status_entry_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the buffer slot index
     output::emit_load_buffer_field(emitter, output::BufferField::Length, "r11", "r10", "rcx");
     emitter.instruction("mov r8, 0");                                           // value_hi = 0
-    emitter.instruction("mov r9, 0");                                           // value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                           // value tag = int
     abi::emit_symbol_address(emitter, "rsi", "_ob_k_buffer_used");              // key = "buffer_used"
     emitter.instruction("mov rdx, 11");                                         // length of "buffer_used"
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the hash pointer
@@ -284,13 +284,13 @@ pub fn emit_ob_get_status(emitter: &mut Emitter) {
     emitter.instruction("b __rt_ob_get_status_done");                           // return the status hash
     emitter.label("__rt_ob_get_status_empty");
     emitter.instruction("mov x0, #8");                                          // minimal capacity for the empty hash
-    emitter.instruction("mov x1, #7");                                          // value type = mixed
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // value type = mixed
     emitter.instruction("bl __rt_hash_new");                                    // allocate the empty hash
     emitter.instruction("b __rt_ob_get_status_done");                           // return the empty hash
     // -- full mode: int-keyed hash of one status entry per level --
     emitter.label("__rt_ob_get_status_full");
     emitter.instruction("mov x0, #8");                                          // initial capacity for the outer hash
-    emitter.instruction("mov x1, #7");                                          // value type = mixed
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // value type = mixed
     emitter.instruction("bl __rt_hash_new");                                    // allocate the outer hash
     emitter.instruction("str x0, [sp, #0]");                                    // save the outer hash pointer
     emitter.instruction("str xzr, [sp, #8]");                                   // start the level cursor at the bottom slot
@@ -303,7 +303,7 @@ pub fn emit_ob_get_status(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_ob_status_entry");                             // build this level's status hash
     emitter.instruction("mov x3, x0");                                          // value_lo = the nested status hash pointer
     emitter.instruction("mov x4, #0");                                          // value_hi = 0
-    emitter.instruction("mov x5, #5");                                          // value tag = assoc hash payload
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // value tag = assoc hash payload
     emitter.instruction("ldr x1, [sp, #8]");                                    // key_lo = the level cursor
     emitter.instruction("mov x2, #-1");                                         // key_hi = -1 marks an integer key
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the outer hash pointer
@@ -344,13 +344,13 @@ fn emit_ob_get_status_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_ob_get_status_done_x86");                     // return the status hash
     emitter.label("__rt_ob_get_status_empty_x86");
     emitter.instruction("mov rdi, 8");                                          // minimal capacity for the empty hash
-    emitter.instruction("mov rsi, 7");                                          // value type = mixed
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // value type = mixed
     emitter.instruction("call __rt_hash_new");                                  // allocate the empty hash
     emitter.instruction("jmp __rt_ob_get_status_done_x86");                     // return the empty hash
     // -- full mode: int-keyed hash of one status entry per level --
     emitter.label("__rt_ob_get_status_full_x86");
     emitter.instruction("mov rdi, 8");                                          // initial capacity for the outer hash
-    emitter.instruction("mov rsi, 7");                                          // value type = mixed
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // value type = mixed
     emitter.instruction("call __rt_hash_new");                                  // allocate the outer hash
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the outer hash pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], 0");                         // start the level cursor at the bottom slot
@@ -362,7 +362,7 @@ fn emit_ob_get_status_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_ob_status_entry");                           // build this level's status hash
     emitter.instruction("mov rcx, rax");                                        // value_lo = the nested status hash pointer
     emitter.instruction("mov r8, 0");                                           // value_hi = 0
-    emitter.instruction("mov r9, 5");                                           // value tag = assoc hash payload
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                           // value tag = assoc hash payload
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // key_lo = the level cursor
     emitter.instruction("mov rdx, -1");                                         // key_hi = -1 marks an integer key
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the outer hash pointer

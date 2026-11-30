@@ -260,12 +260,12 @@ fn load_stream_select_set_to_result(ctx: &mut FunctionContext<'_>, value: ValueI
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
-                    ctx.emitter.instruction("cmp x0, #4");                      // runtime tag 4 = indexed-array payload
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                      // runtime tag 4 = indexed-array payload
                     ctx.emitter.instruction("csel x0, x1, xzr, eq");            // keep the array pointer, or pass no set
                 }
                 Arch::X86_64 => {
                     let kept = ctx.next_label("stream_select_set_kept");
-                    ctx.emitter.instruction("cmp rax, 4");                      // runtime tag 4 = indexed-array payload
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                      // runtime tag 4 = indexed-array payload
                     ctx.emitter.instruction("mov rax, rdi");                    // take the unboxed array pointer
                     ctx.emitter.instruction(&format!("je {kept}"));             // an indexed array is a descriptor set
                     ctx.emitter.instruction("xor eax, eax");                    // anything else (null) passes no set

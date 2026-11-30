@@ -344,7 +344,7 @@ pub(crate) fn emit_microtime_mixed(emitter: &mut Emitter) {
     // -- float form: reuse the float helper and box the double as tag 2 --
     emitter.instruction("bl __rt_microtime");                                   // d0 = seconds.microseconds as a double
     emitter.instruction("fmov x1, d0");                                         // pass the float bits as the Mixed payload low word
-    emitter.instruction("mov x0, #2");                                          // runtime tag 2 = float
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = float
     emitter.instruction("mov x2, #0");                                          // float payloads do not use the high word
     emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed cell pointer
     emitter.instruction("b __rt_microtime_mixed_done");                         // skip the string-form path
@@ -355,7 +355,7 @@ pub(crate) fn emit_microtime_mixed(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_microtime_build_into");                        // write the microtime string into the scratch, x0 = length
     emitter.instruction("mov x2, x0");                                          // x2 = string length (Mixed payload high word)
     emitter.instruction("add x1, sp, #0");                                      // x1 = scratch pointer (Mixed payload low word)
-    emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed cell pointer (persists the string)
 
     // -- tear down stack frame --
@@ -386,7 +386,7 @@ fn emit_microtime_mixed_linux_x86_64(emitter: &mut Emitter) {
     // -- float form: reuse the float helper and box the double as tag 2 --
     emitter.instruction("call __rt_microtime");                                 // xmm0 = seconds.microseconds as a double
     emitter.instruction("movq rdi, xmm0");                                      // pass the float bits as the Mixed payload low word
-    emitter.instruction("mov rax, 2");                                          // runtime tag 2 = float
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = float
     emitter.instruction("xor esi, esi");                                        // float payloads do not use the high word
     emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed cell pointer
     emitter.instruction("jmp __rt_microtime_mixed_done");                       // skip the string-form path
@@ -397,7 +397,7 @@ fn emit_microtime_mixed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_microtime_build_into");                      // write the microtime string into the scratch, rax = length
     emitter.instruction("mov rsi, rax");                                        // rsi = string length (Mixed payload high word)
     emitter.instruction("lea rdi, [rsp]");                                      // rdi = scratch pointer (Mixed payload low word)
-    emitter.instruction("mov rax, 1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed cell pointer (persists the string)
 
     // -- tear down stack frame --

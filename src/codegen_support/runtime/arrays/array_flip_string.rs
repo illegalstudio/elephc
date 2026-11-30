@@ -67,7 +67,7 @@ pub fn emit_array_flip_string(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload destination hash table pointer
     emitter.instruction("ldr x3, [sp, #16]");                                   // use the source index as the flipped hash value
     emitter.instruction("mov x4, #0");                                          // integer values do not use the high payload word
-    emitter.instruction("mov x5, #0");                                          // runtime tag 0 = integer source index value
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer source index value
     emitter.instruction("bl __rt_hash_set");                                    // insert or update the flipped key/value pair
     emitter.instruction("str x0, [sp, #8]");                                    // save possibly-grown destination hash table pointer
 
@@ -125,7 +125,7 @@ fn emit_array_flip_string_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload source index after normalization
     emitter.instruction("mov rcx, r10");                                        // use the source index as the flipped hash value
     emitter.instruction("xor r8d, r8d");                                        // integer values do not use the high payload word
-    emitter.instruction("mov r9, 0");                                           // runtime tag 0 = integer source index value
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                           // runtime tag 0 = integer source index value
     emitter.instruction("call __rt_hash_set");                                  // insert or update the flipped key/value pair
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save possibly-grown destination hash table pointer
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload source index after insertion

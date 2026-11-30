@@ -89,7 +89,7 @@ fn emit_hash_to_hash_unique_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #16]");                                   // the seen table
     emitter.instruction("ldr x1, [sp, #48]");                                   // value low word
     emitter.instruction("ldr x9, [sp, #72]");                                   // value_type
-    emitter.instruction("cmp x9, #1");                                          // is the value a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING); // is the value a string?
     emitter.instruction("b.eq __rt_h2h_uniq_str_probe");                        // strings probe with (pointer, length)
     emitter.instruction("mov x2, #-1");                                         // integer keys carry the -1 sentinel
     emitter.instruction("b __rt_h2h_uniq_probe");                               // integer key is ready to probe
@@ -103,7 +103,7 @@ fn emit_hash_to_hash_unique_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #16]");                                   // the seen table
     emitter.instruction("ldr x1, [sp, #48]");                                   // value low word
     emitter.instruction("ldr x9, [sp, #72]");                                   // value_type
-    emitter.instruction("cmp x9, #1");                                          // string values key on their length too
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING); // string values key on their length too
     emitter.instruction("b.eq __rt_h2h_uniq_str_mark");                         // strings mark with (pointer, length)
     emitter.instruction("mov x2, #-1");                                         // integer-key sentinel
     emitter.instruction("b __rt_h2h_uniq_mark");                                // integer key is ready to mark
@@ -112,17 +112,17 @@ fn emit_hash_to_hash_unique_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_h2h_uniq_mark");
     emitter.instruction("mov x3, #1");                                          // any non-null marker will do
     emitter.instruction("mov x4, #0");                                          // markers have no high word
-    emitter.instruction("mov x5, #0");                                          // runtime tag 0 = int
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("bl __rt_hash_set");                                    // record the value in the seen table
     emitter.instruction("str x0, [sp, #16]");                                   // the seen table may have moved
 
     // The result takes ownership of the payload, the way the indexed-array builder does.
     emitter.instruction("ldr x9, [sp, #72]");                                   // value_type
-    emitter.instruction("cmp x9, #1");                                          // strings are copied, not shared
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING); // strings are copied, not shared
     emitter.instruction("b.eq __rt_h2h_uniq_persist");                          // strings get an independent copy
-    emitter.instruction("cmp x9, #4");                                          // below the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // below the heap-backed tag range?
     emitter.instruction("b.lt __rt_h2h_uniq_insert");                           // scalars need no retain
-    emitter.instruction("cmp x9, #7");                                          // above the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::MIXED);                                          // above the heap-backed tag range?
     emitter.instruction("b.gt __rt_h2h_uniq_insert");                           // non-heap tags need no retain
     hash_payload::emit_retain_staged_pointer(emitter, 48);
     emitter.instruction("b __rt_h2h_uniq_insert");                              // payload retained: insert it
@@ -199,7 +199,7 @@ fn emit_hash_to_hash_unique_x86_64(emitter: &mut Emitter) {
     // See the ARM64 path: the seen-key IS the value, and hash keys compare by value.
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // the seen table
     emitter.instruction("mov rsi, QWORD PTR [rbp - 56]");                       // value low word
-    emitter.instruction("cmp QWORD PTR [rbp - 80], 1");                         // is the value a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 80]", elephc_memoir::ValueTag::STRING); // is the value a string?
     emitter.instruction("je __rt_h2h_uniq_str_probe_x");                        // strings probe with (pointer, length)
     emitter.instruction("mov rdx, -1");                                         // integer keys carry the -1 sentinel
     emitter.instruction("jmp __rt_h2h_uniq_probe_x");                           // integer key is ready to probe
@@ -212,7 +212,7 @@ fn emit_hash_to_hash_unique_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // the seen table
     emitter.instruction("mov rsi, QWORD PTR [rbp - 56]");                       // value low word
-    emitter.instruction("cmp QWORD PTR [rbp - 80], 1");                         // string values key on their length too
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 80]", elephc_memoir::ValueTag::STRING); // string values key on their length too
     emitter.instruction("je __rt_h2h_uniq_str_mark_x");                         // strings mark with (pointer, length)
     emitter.instruction("mov rdx, -1");                                         // integer-key sentinel
     emitter.instruction("jmp __rt_h2h_uniq_mark_x");                            // integer key is ready to mark
@@ -221,16 +221,16 @@ fn emit_hash_to_hash_unique_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_h2h_uniq_mark_x");
     emitter.instruction("mov rcx, 1");                                          // any non-null marker will do
     emitter.instruction("xor r8d, r8d");                                        // markers have no high word
-    emitter.instruction("xor r9d, r9d");                                        // runtime tag 0 = int
+    elephc_memoir::emit_load_value_tag(emitter, "r9d", elephc_memoir::ValueTag::INT);
     emitter.instruction("call __rt_hash_set");                                  // record the value in the seen table
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // the seen table may have moved
 
     emitter.instruction("mov r10, QWORD PTR [rbp - 80]");                       // value_type
-    emitter.instruction("cmp r10, 1");                                          // strings are copied, not shared
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING); // strings are copied, not shared
     emitter.instruction("je __rt_h2h_uniq_persist_x");                          // strings get an independent copy
-    emitter.instruction("cmp r10, 4");                                          // below the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // below the heap-backed tag range?
     emitter.instruction("jl __rt_h2h_uniq_insert_x");                           // scalars need no retain
-    emitter.instruction("cmp r10, 7");                                          // above the heap-backed tag range?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::MIXED);                                          // above the heap-backed tag range?
     emitter.instruction("jg __rt_h2h_uniq_insert_x");                           // non-heap tags need no retain
     hash_payload::emit_retain_staged_pointer(emitter, 56);
     emitter.instruction("jmp __rt_h2h_uniq_insert_x");                          // payload retained: insert it

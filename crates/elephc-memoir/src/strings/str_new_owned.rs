@@ -15,8 +15,7 @@
 //! - Callers must save their live state first: the allocator clobbers caller-saved
 //!   registers on both targets.
 
-use crate::layout::STRING_HEAP_KIND;
-use crate::{abi, Arch, Emitter, HeapKind};
+use crate::{abi, Arch, Emitter};
 
 /// Replaces a work allocation with a larger one, preserving its initialized prefix.
 ///
@@ -53,13 +52,13 @@ pub fn emit_replace_work_buffer(
 
 /// Emits an inline owned-string allocation with the byte count supplied by the caller.
 pub fn emit_allocate_owned_string(emitter: &mut impl Emitter) {
-    crate::heap_alloc::emit_fresh_with_kind(emitter, HeapKind::new(STRING_HEAP_KIND));
+    crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::STRING_KIND);
 }
 
 /// Grows a prepared concat buffer and marks the result as an independent string owner.
 pub fn emit_grow_owned_string(emitter: &mut impl Emitter, x86_scratch: &str) {
     abi::emit_call_label(emitter, "__rt_concat_grow");
-    crate::heap_alloc::emit_stamp_result_kind(emitter, HeapKind::new(STRING_HEAP_KIND), x86_scratch);
+    crate::heap_alloc::emit_stamp_result_kind(emitter, crate::layout::STRING_KIND, x86_scratch);
 }
 
 /// Emits the direct owned-string allocation helper for the active target.

@@ -51,12 +51,12 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_reflection_class_buil
     let done = ctx.next_label("eval_reflection_class_done");
     let (name_ptr, name_len) = match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #1");                              // runtime tag 1 means the slot holds a class name
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                              // runtime tag 1 means the slot holds a class name
             ctx.emitter.instruction(&format!("b.ne {}", not_name));             // any other slot value builds no reflector
             ("x1", "x2")
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 1");                              // runtime tag 1 means the slot holds a class name
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING);                              // runtime tag 1 means the slot holds a class name
             ctx.emitter.instruction(&format!("jne {}", not_name));              // any other slot value builds no reflector
             ("rdi", "rdx")
         }

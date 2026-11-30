@@ -19,13 +19,13 @@ pub fn emit_final_object_identity(emitter: &mut impl Emitter) {
         emitter.instruction("cmp w9, #1");                                      // only the last Mixed owner can free the wrapped payload
         emitter.instruction("b.ne __elephc_eval_value_final_object_none");      // non-final wrapper releases cannot run destructors yet
         emitter.instruction("ldr x9, [x0]");                                    // load the current Mixed runtime tag
-        emitter.instruction("cmp x9, #7");                                      // tag 7 means the payload is another boxed Mixed
+        crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::MIXED);  // the Mixed tag means the payload is another boxed value
         emitter.instruction("b.ne __elephc_eval_value_final_object_check_object"); // concrete payloads can be tested for object ownership
         emitter.instruction("ldr x0, [x0, #8]");                                // follow the nested Mixed payload pointer
         emitter.instruction("cbnz x0, __elephc_eval_value_final_object_loop");  // continue while nested Mixed payloads are present
         emitter.instruction("b __elephc_eval_value_final_object_none");         // null nested payloads cannot release an object
         emitter.label("__elephc_eval_value_final_object_check_object");
-        emitter.instruction("cmp x9, #6");                                      // tag 6 means the concrete payload is a PHP object
+        crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::OBJECT); // the object tag means the concrete payload is a PHP object
         emitter.instruction("b.ne __elephc_eval_value_final_object_none");      // non-object releases have no dynamic destructor
         emitter.instruction("ldr x9, [x0, #8]");                                // load the object payload pointer from the Mixed cell
         crate::layout::emit_branch_if_null_container(
@@ -50,14 +50,14 @@ pub fn emit_final_object_identity(emitter: &mut impl Emitter) {
         emitter.instruction("cmp r10d, 1");                                     // only the last Mixed owner can free the wrapped payload
         emitter.instruction("jne __elephc_eval_value_final_object_none_x86");   // non-final wrapper releases cannot run destructors yet
         emitter.instruction("mov r10, QWORD PTR [rax]");                        // load the current Mixed runtime tag
-        emitter.instruction("cmp r10, 7");                                      // tag 7 means the payload is another boxed Mixed
+        crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::MIXED); // the Mixed tag means the payload is another boxed value
         emitter.instruction("jne __elephc_eval_value_final_object_check_object_x86"); // concrete payloads can be tested for object ownership
         emitter.instruction("mov rax, QWORD PTR [rax + 8]");                    // follow the nested Mixed payload pointer
         emitter.instruction("test rax, rax");                                   // null nested payloads cannot release an object
         emitter.instruction("jnz __elephc_eval_value_final_object_loop_x86");   // continue while nested Mixed payloads are present
         emitter.instruction("jmp __elephc_eval_value_final_object_none_x86");   // return zero for null nested payloads
         emitter.label("__elephc_eval_value_final_object_check_object_x86");
-        emitter.instruction("cmp r10, 6");                                      // tag 6 means the concrete payload is a PHP object
+        crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::OBJECT); // the object tag means the concrete payload is a PHP object
         emitter.instruction("jne __elephc_eval_value_final_object_none_x86");   // non-object releases have no dynamic destructor
         emitter.instruction("mov r10, QWORD PTR [rax + 8]");                    // load the object payload pointer from the Mixed cell
         crate::layout::emit_branch_if_null_container(
@@ -235,9 +235,9 @@ pub fn emit_boxed_array_liveness(
         Arch::AArch64 => {
             emitter.instruction(&format!("cbz x0, {live}"));                    // non-array absent cells keep their existing update semantics
             emitter.instruction("ldr x9, [x0]");                                // inspect the canonical PHP cell tag
-            emitter.instruction("cmp x9, #4");                                  // tag four owns an indexed array payload
+            crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::INDEXED_ARRAY); // the indexed-array tag owns an array payload
             emitter.instruction(&format!("b.eq {payload}"));                    // indexed arrays use the shared payload owner check
-            emitter.instruction("cmp x9, #5");                                  // tag five owns an associative array payload
+            crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::ASSOC_ARRAY); // the associative-array tag owns a hash payload
             emitter.instruction(&format!("b.ne {live}"));                       // do not cancel object or scalar offset behavior here
             emitter.label(payload);
             emitter.instruction("ldr w10, [x0, #-12]");                         // one cell owner is the pending compiler lease
@@ -253,9 +253,9 @@ pub fn emit_boxed_array_liveness(
         Arch::X86_64 => {
             emitter.instruction("test rax, rax");                               // recognize a non-array absent cell
             emitter.instruction(&format!("jz {live}"));                         // absent cells retain their existing update semantics
-            emitter.instruction("cmp QWORD PTR [rax], 4");                      // tag four owns an indexed array payload
+            crate::emit_compare_value_tag(emitter, "QWORD PTR [rax]", crate::ValueTag::INDEXED_ARRAY); // the indexed-array tag owns an array payload
             emitter.instruction(&format!("je {payload}"));                      // indexed arrays share the payload owner check
-            emitter.instruction("cmp QWORD PTR [rax], 5");                      // tag five owns an associative array payload
+            crate::emit_compare_value_tag(emitter, "QWORD PTR [rax]", crate::ValueTag::ASSOC_ARRAY); // the associative-array tag owns a hash payload
             emitter.instruction(&format!("jne {live}"));                        // do not cancel object or scalar offset behavior here
             emitter.label(payload);
             emitter.instruction("mov r11d, DWORD PTR [rax - 12]");              // one cell owner is the pending compiler lease
@@ -278,7 +278,7 @@ pub fn emit_logical_reference_sharing(emitter: &mut impl Emitter) {
     if emitter.arch() == Arch::AArch64 {
         emitter.instruction("cbz x0, __elephc_eval_reference_unshared");        // null cannot own a PHP reference
         emitter.instruction("ldr x9, [x0]");                                    // inspect the boxed runtime tag
-        emitter.instruction("cmp x9, #7");                                      // persistent references use nested Mixed storage
+        crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::MIXED); // persistent references use nested Mixed storage
         emitter.instruction("b.ne __elephc_eval_reference_unshared");           // ordinary boxes have no writable reference
         emitter.instruction("ldr x9, [x0, #16]");                               // inspect the persistent reference flag
         emitter.instruction("cmp x9, #1");                                      // flag one identifies a PHP reference
@@ -297,7 +297,7 @@ pub fn emit_logical_reference_sharing(emitter: &mut impl Emitter) {
     } else {
         emitter.instruction("test rdi, rdi");                                   // null cannot own a PHP reference
         emitter.instruction("jz __elephc_eval_reference_unshared");             // skip an absent boxed value
-        emitter.instruction("cmp QWORD PTR [rdi], 7");                          // persistent references use nested Mixed storage
+        crate::emit_compare_value_tag(emitter, "QWORD PTR [rdi]", crate::ValueTag::MIXED); // persistent references use nested Mixed storage
         emitter.instruction("jne __elephc_eval_reference_unshared");            // ordinary boxes have no writable reference
         emitter.instruction("cmp QWORD PTR [rdi + 16], 1");                     // inspect the persistent reference flag
         emitter.instruction("jne __elephc_eval_reference_unshared");            // unrelated nested boxes remain ordinary

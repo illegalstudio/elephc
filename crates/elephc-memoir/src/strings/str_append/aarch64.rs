@@ -35,7 +35,7 @@ pub(super) fn emit(emitter: &mut impl Emitter, mbstring: bool) {
     // -- check ownership, sharing and RHS overlap --
     emitter.instruction("bl __rt_heap_kind");                                   // return the uniform heap kind
     emitter.instruction("str x0, [sp, #48]");                                   // remember whether an old owned string must be retired
-    emitter.instruction("cmp x0, #1");                                          // mutation is restricted to ordinary owned strings
+    crate::heap_kind::emit_compare_kind(emitter, "x0", crate::layout::STRING_KIND); // mutation is restricted to ordinary owned strings
     emitter.instruction("b.ne __rt_str_append_allocate");                       // copy literals, scratch and borrowed values
     emitter.instruction("ldr x1, [sp, #0]");                                    // recover the old payload pointer
     emitter.instruction("ldr w9, [x1, #-16]");                                  // load its allocator capacity

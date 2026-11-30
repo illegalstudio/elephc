@@ -413,21 +413,18 @@ pub(crate) fn emit_empty_assoc_array_literal_to_result(
     let capacity_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
     let value_tag_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
     abi::emit_load_int_immediate(ctx.emitter, capacity_reg, 16);
-    abi::emit_load_int_immediate(
+    elephc_memoir::emit_load_value_tag(
         ctx.emitter,
         value_tag_reg,
-        crate::codegen::runtime_value_tag(&value_type.codegen_repr()) as i64,
+        crate::codegen::runtime_value_tag(&value_type.codegen_repr()),
     );
     abi::emit_call_label(ctx.emitter, "__rt_hash_new");
 }
 
 /// Emits a boxed PHP null default into the canonical result register.
 pub(crate) fn emit_boxed_null_literal_to_result(ctx: &mut FunctionContext<'_>) {
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        0x7fff_ffff_ffff_fffe,
-    );
+    let result = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
     emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Void);
 }
 
@@ -486,7 +483,7 @@ pub(crate) fn emit_assoc_array_literal_default_to_result(
                 materialize_assoc_literal_value(ctx, value_type, &actual_value_type)?;
                 abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
                 abi::emit_pop_reg(ctx.emitter, "x0");
-                abi::emit_load_int_immediate(
+                elephc_memoir::emit_load_array_value_type(
                     ctx.emitter,
                     "x5",
                     assoc_literal_value_tag(value_type, &actual_value_type),
@@ -499,7 +496,7 @@ pub(crate) fn emit_assoc_array_literal_default_to_result(
                 materialize_assoc_literal_value(ctx, value_type, &actual_value_type)?;
                 abi::emit_pop_reg_pair(ctx.emitter, "rsi", "rdx");
                 abi::emit_pop_reg(ctx.emitter, "rdi");
-                abi::emit_load_int_immediate(
+                elephc_memoir::emit_load_array_value_type(
                     ctx.emitter,
                     "r9",
                     assoc_literal_value_tag(value_type, &actual_value_type),
@@ -768,11 +765,8 @@ fn emit_array_element_value(
             Ok(PhpType::Str)
         }
         LiteralArrayElement::Null => {
-            abi::emit_load_int_immediate(
-                ctx.emitter,
-                abi::int_result_reg(ctx.emitter),
-                0x7fff_ffff_ffff_fffe,
-            );
+            let result = abi::int_result_reg(ctx.emitter);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
             Ok(PhpType::Void)
         }
         LiteralArrayElement::Array {
@@ -1112,10 +1106,13 @@ fn materialize_assoc_literal_concrete_value_x86_64(
 }
 
 /// Returns the runtime value tag to pass for one literal hash insertion. A pointer hash entry
-/// keeps its raw word under `POINTER_ARRAY_VALUE_TYPE`, as `hash_set` stores it.
-fn assoc_literal_value_tag(storage_value_type: &PhpType, actual_value_type: &PhpType) -> i64 {
+/// keeps its raw word under `ArrayValueType::POINTER_WORD`, as `hash_set` stores it.
+fn assoc_literal_value_tag(
+    storage_value_type: &PhpType,
+    actual_value_type: &PhpType,
+) -> elephc_memoir::ArrayValueType {
     if matches!(storage_value_type.codegen_repr(), PhpType::Mixed | PhpType::Iterable) {
-        runtime_value_tag(&actual_value_type.codegen_repr()) as i64
+        runtime_value_tag(&actual_value_type.codegen_repr()).into()
     } else {
         crate::codegen::container_value_tag(&storage_value_type.codegen_repr())
     }

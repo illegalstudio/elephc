@@ -55,7 +55,7 @@ pub fn emit_array_filter_int_direct(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x9", "x22");
     emitter.instruction("ldr x3, [x9, x20, lsl #3]");                           // copy the kept int value
     emitter.instruction("mov x4, #0");                                          // int values use no high payload word
-    emitter.instruction("mov x5, #0");                                          // runtime tag 0 = int
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("bl __rt_hash_set");                                    // insert the kept entry without boxing its value
     emitter.instruction("mov x21, x0");                                         // a growing hash may have moved
 
@@ -107,7 +107,7 @@ fn emit_array_filter_int_direct_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, -1");                                         // mark the key as an integer key
     elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r13", "rbx", "rcx", "r11");
     emitter.instruction("xor r8d, r8d");                                        // int values use no high payload word
-    emitter.instruction("xor r9d, r9d");                                        // runtime tag 0 = int
+    elephc_memoir::emit_load_value_tag(emitter, "r9d", elephc_memoir::ValueTag::INT);
     emitter.instruction("call __rt_hash_set");                                  // insert the kept entry without boxing its value
     emitter.instruction("mov r14, rax");                                        // a growing hash may have moved
 

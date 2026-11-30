@@ -38,6 +38,7 @@
 //!   the string is never scanned twice.
 
 use super::*;
+use elephc_memoir::ValueTag;
 use crate::codegen::lower_inst::runtime_class_messages;
 use crate::codegen_support::emit::Emitter;
 use crate::types::diagnostic_names::php_type_name;
@@ -46,29 +47,18 @@ use crate::types::diagnostic_names::php_union_type_name;
 
 /// Runtime tags `__rt_mixed_unbox` can report, with the PHP type name each carries into a
 /// `TypeError` message. Tag 7 never reaches here: the unbox helper peels nested boxes.
-pub(in crate::codegen) const RUNTIME_TAGS: [(u8, &str); 10] = [
-    (elephc_memoir::ValueTag::INT.raw(), "int"),
-    (elephc_memoir::ValueTag::STRING.raw(), "string"),
-    (elephc_memoir::ValueTag::FLOAT.raw(), "float"),
-    (elephc_memoir::ValueTag::BOOL.raw(), "bool"),
-    (elephc_memoir::ValueTag::INDEXED_ARRAY.raw(), "array"),
-    (elephc_memoir::ValueTag::ASSOC_ARRAY.raw(), "array"),
-    (elephc_memoir::ValueTag::OBJECT.raw(), "object"),
-    (elephc_memoir::ValueTag::NULL.raw(), "null"),
-    (elephc_memoir::ValueTag::RESOURCE.raw(), "resource"),
-    (elephc_memoir::ValueTag::CALLABLE.raw(), "Closure"),
+pub(in crate::codegen) const RUNTIME_TAGS: [(ValueTag, &str); 10] = [
+    (ValueTag::INT, "int"),
+    (ValueTag::STRING, "string"),
+    (ValueTag::FLOAT, "float"),
+    (ValueTag::BOOL, "bool"),
+    (ValueTag::INDEXED_ARRAY, "array"),
+    (ValueTag::ASSOC_ARRAY, "array"),
+    (ValueTag::OBJECT, "object"),
+    (ValueTag::NULL, "null"),
+    (ValueTag::RESOURCE, "resource"),
+    (ValueTag::CALLABLE, "Closure"),
 ];
-
-/// The runtime tag carrying a PHP string payload.
-const STRING_TAG: u8 = elephc_memoir::ValueTag::STRING.raw();
-/// The runtime tag carrying a PHP float payload.
-const FLOAT_TAG: u8 = elephc_memoir::ValueTag::FLOAT.raw();
-/// The runtime tag carrying a PHP object payload.
-pub(in crate::codegen) const OBJECT_TAG: u8 = elephc_memoir::ValueTag::OBJECT.raw();
-/// The runtime tag carrying a PHP bool payload.
-pub(in crate::codegen) const BOOL_TAG: u8 = elephc_memoir::ValueTag::BOOL.raw();
-/// The runtime tag carrying a PHP Closure descriptor.
-const CLOSURE_TAG: u8 = elephc_memoir::ValueTag::CALLABLE.raw();
 
 /// Stack layout of the string-to-int diagnostic frame.
 const STRING_TO_INT_PTR_OFFSET: usize = 0;
@@ -197,8 +187,8 @@ pub(super) fn emit_false_slot_mixed_guard(
     let tag_reg = abi::int_result_reg(ctx.emitter);
     let bool_arm = ctx.next_label("false_slot_bool");
     let ok_label = ctx.next_label("false_slot_ok");
-    let mut refuse_arms: Vec<(u8, String, String)> = Vec::new();
-    for (tag, name) in RUNTIME_TAGS.iter().filter(|(tag, _)| *tag != BOOL_TAG) {
+    let mut refuse_arms: Vec<(ValueTag, String, String)> = Vec::new();
+    for (tag, name) in RUNTIME_TAGS.iter().filter(|(tag, _)| *tag != ValueTag::BOOL) {
         refuse_arms.push((
             *tag,
             (*name).to_string(),
@@ -209,7 +199,7 @@ pub(super) fn emit_false_slot_mixed_guard(
         super::super::enums::emit_mixed_tag_branch(
             ctx,
             tag_reg,
-            elephc_memoir::ValueTag::new(*tag),
+            *tag,
             label,
         );
     }
@@ -224,7 +214,7 @@ pub(super) fn emit_false_slot_mixed_guard(
     refuse(ctx, "mixed");
     for (tag, name, label) in refuse_arms {
         ctx.emitter.label(&label);
-        if tag == OBJECT_TAG {
+        if tag == ValueTag::OBJECT {
             emit_object_property_type_error(ctx, slot);
         } else {
             refuse(ctx, &name);
@@ -281,7 +271,7 @@ fn emit_guard_for_actions(
         super::super::enums::emit_mixed_tag_branch(
             ctx,
             tag_reg,
-            elephc_memoir::ValueTag::new(*tag),
+            *tag,
             label,
         );
     }
@@ -309,10 +299,10 @@ fn emit_guard_for_actions(
             // An object is refused BY CLASS even when no class could have satisfied the
             // declared type: php-src always prints the runtime class here, so `int $n = new T()`
             // reports `T`, never the word `object`.
-            TagAction::Reject if *tag == OBJECT_TAG => emit_object_property_type_error(ctx, slot),
+            TagAction::Reject if *tag == ValueTag::OBJECT => emit_object_property_type_error(ctx, slot),
             // php-src names a refused bool BY VALUE, `true` or `false`, never `bool`, the same
             // way `count()`'s refusal does.
-            TagAction::Reject if *tag == BOOL_TAG => emit_bool_property_type_error(ctx, slot),
+            TagAction::Reject if *tag == ValueTag::BOOL => emit_bool_property_type_error(ctx, slot),
             TagAction::Reject => emit_property_type_error(ctx, slot, type_name),
             TagAction::AcceptIntoInt => {
                 let refuse_label =
@@ -351,7 +341,9 @@ fn emit_guard_for_actions(
                 require_numeric_string,
                 fallback,
             } => {
-                if *target == PhpType::Int && matches!(*tag, STRING_TAG | FLOAT_TAG) {
+                if *target == PhpType::Int
+                    && matches!(*tag, ValueTag::STRING | ValueTag::FLOAT)
+                {
                     // A union that narrows to `int` owes the same PHP 8.5 diagnostics a plain
                     // `int` property owes: a lossy value is deprecated, and one the int range
                     // cannot hold moves on to the union's next member instead.
@@ -643,12 +635,12 @@ fn emit_accept_object_classes(emitter: &mut Emitter, class_ids: &[u64], accepted
 /// anything outside the int range are a `TypeError` rather than a silently wrapped integer.
 fn emit_int_destination_diagnostics(
     ctx: &mut FunctionContext<'_>,
-    tag: u8,
+    tag: ValueTag,
     refuse_label: &str,
 ) {
     match tag {
-        FLOAT_TAG => emit_float_into_int_diagnostics(ctx, refuse_label),
-        STRING_TAG => emit_string_into_int_diagnostics(ctx, refuse_label),
+        ValueTag::FLOAT => emit_float_into_int_diagnostics(ctx, refuse_label),
+        ValueTag::STRING => emit_string_into_int_diagnostics(ctx, refuse_label),
         _ => {}
     }
 }
@@ -927,7 +919,7 @@ fn plan_tag_actions(
 }
 
 /// Builds an action list from one closure over the runtime tag table.
-fn actions_for(mut action: impl FnMut(u8) -> TagAction) -> Vec<TagAction> {
+fn actions_for(mut action: impl FnMut(ValueTag) -> TagAction) -> Vec<TagAction> {
     RUNTIME_TAGS.iter().map(|(tag, _)| action(*tag)).collect()
 }
 
@@ -935,8 +927,8 @@ fn actions_for(mut action: impl FnMut(u8) -> TagAction) -> Vec<TagAction> {
 /// precision diagnostics, nothing else.
 fn int_actions() -> Vec<TagAction> {
     actions_for(|tag| match tag {
-        0 | 3 => TagAction::Accept,
-        STRING_TAG | FLOAT_TAG => TagAction::AcceptIntoInt,
+        ValueTag::INT | ValueTag::BOOL => TagAction::Accept,
+        ValueTag::STRING | ValueTag::FLOAT => TagAction::AcceptIntoInt,
         _ => TagAction::Reject,
     })
 }
@@ -947,8 +939,8 @@ fn int_actions() -> Vec<TagAction> {
 /// already refused by the numeric-string rule, so there is nothing left for PHP to deprecate.
 fn float_actions() -> Vec<TagAction> {
     actions_for(|tag| match tag {
-        0 | 2 | 3 => TagAction::Accept,
-        STRING_TAG => TagAction::NumericString,
+        ValueTag::INT | ValueTag::FLOAT | ValueTag::BOOL => TagAction::Accept,
+        ValueTag::STRING => TagAction::NumericString,
         _ => TagAction::Reject,
     })
 }
@@ -956,7 +948,7 @@ fn float_actions() -> Vec<TagAction> {
 /// `bool` properties: every scalar coerces, including non-numeric strings.
 fn bool_actions() -> Vec<TagAction> {
     actions_for(|tag| match tag {
-        0 | 1 | 2 | 3 => TagAction::Accept,
+        ValueTag::INT | ValueTag::STRING | ValueTag::FLOAT | ValueTag::BOOL => TagAction::Accept,
         _ => TagAction::Reject,
     })
 }
@@ -966,8 +958,8 @@ fn bool_actions() -> Vec<TagAction> {
 fn string_actions(ctx: &FunctionContext<'_>) -> Result<Vec<TagAction>> {
     let stringable = stringable_class_ids(ctx)?;
     Ok(actions_for(|tag| match tag {
-        0 | 1 | 2 | 3 => TagAction::Accept,
-        6 => TagAction::ObjectClasses(ObjectPlan {
+        ValueTag::INT | ValueTag::STRING | ValueTag::FLOAT | ValueTag::BOOL => TagAction::Accept,
+        ValueTag::OBJECT => TagAction::ObjectClasses(ObjectPlan {
             stringable: stringable.clone(),
             ..ObjectPlan::default()
         }),
@@ -978,7 +970,7 @@ fn string_actions(ctx: &FunctionContext<'_>) -> Result<Vec<TagAction>> {
 /// A slot whose declared type is PHP `null` accepts only null.
 fn null_actions() -> Vec<TagAction> {
     actions_for(|tag| match tag {
-        8 => TagAction::Accept,
+        ValueTag::NULL => TagAction::Accept,
         _ => TagAction::Reject,
     })
 }
@@ -986,7 +978,7 @@ fn null_actions() -> Vec<TagAction> {
 /// `array` properties accept both runtime container shapes and nothing else.
 fn array_actions() -> Vec<TagAction> {
     actions_for(|tag| match tag {
-        4 | 5 => TagAction::Accept,
+        ValueTag::INDEXED_ARRAY | ValueTag::ASSOC_ARRAY => TagAction::Accept,
         _ => TagAction::Reject,
     })
 }
@@ -1000,8 +992,8 @@ fn iterable_actions(ctx: &FunctionContext<'_>) -> Vec<TagAction> {
     let traversable = [TRAVERSABLE_INTERFACE.to_string()];
     let class_ids = compatible_class_ids(ctx, &traversable);
     actions_for(|tag| match tag {
-        4 | 5 => TagAction::Accept,
-        6 => TagAction::ObjectClasses(ObjectPlan {
+        ValueTag::INDEXED_ARRAY | ValueTag::ASSOC_ARRAY => TagAction::Accept,
+        ValueTag::OBJECT => TagAction::ObjectClasses(ObjectPlan {
             accepted: class_ids.clone(),
             ..ObjectPlan::default()
         }),
@@ -1012,11 +1004,11 @@ fn iterable_actions(ctx: &FunctionContext<'_>) -> Vec<TagAction> {
 /// The bare `object` type accepts every object and refuses every non-object.
 fn any_object_actions() -> Vec<TagAction> {
     actions_for(|tag| match tag {
-        6 => TagAction::ObjectClasses(ObjectPlan {
+        ValueTag::OBJECT => TagAction::ObjectClasses(ObjectPlan {
             any_class: true,
             ..ObjectPlan::default()
         }),
-        CLOSURE_TAG => TagAction::Accept,
+        ValueTag::CALLABLE => TagAction::Accept,
         _ => TagAction::Reject,
     })
 }
@@ -1025,7 +1017,7 @@ fn any_object_actions() -> Vec<TagAction> {
 fn object_actions(ctx: &FunctionContext<'_>, class_names: &[String]) -> Vec<TagAction> {
     let class_ids = compatible_class_ids(ctx, class_names);
     actions_for(|tag| match tag {
-        6 => TagAction::ObjectClasses(ObjectPlan {
+        ValueTag::OBJECT => TagAction::ObjectClasses(ObjectPlan {
             accepted: class_ids.clone(),
             ..ObjectPlan::default()
         }),
@@ -1106,10 +1098,10 @@ fn union_actions(
             }
         };
         return Ok(Some(actions_for(|tag| match tag {
-            0 if has(&MemberKind::Int) => TagAction::Accept,
-            1 => narrow(true),
-            2 | 3 => narrow(false),
-            8 if has(&MemberKind::Null) => TagAction::Accept,
+            ValueTag::INT if has(&MemberKind::Int) => TagAction::Accept,
+            ValueTag::STRING => narrow(true),
+            ValueTag::FLOAT | ValueTag::BOOL => narrow(false),
+            ValueTag::NULL if has(&MemberKind::Null) => TagAction::Accept,
             _ => TagAction::Reject,
         })));
     }
@@ -1150,16 +1142,16 @@ fn union_actions(
     };
     let string_action = || union_string_action(&kinds);
     Ok(Some(actions_for(|tag| match tag {
-        0 => scalar_action(
+        ValueTag::INT => scalar_action(
             MemberKind::Int,
             &[MemberKind::Float, MemberKind::Str, MemberKind::Bool],
         ),
-        1 => string_action(),
-        2 => scalar_action(
+        ValueTag::STRING => string_action(),
+        ValueTag::FLOAT => scalar_action(
             MemberKind::Float,
             &[MemberKind::Int, MemberKind::Str, MemberKind::Bool],
         ),
-        3 if !has(&MemberKind::Bool) && has(&MemberKind::False) => {
+        ValueTag::BOOL if !has(&MemberKind::Bool) && has(&MemberKind::False) => {
             TagAction::FalseOrScalar(
                 [MemberKind::Int, MemberKind::Float, MemberKind::Str]
                     .iter()
@@ -1167,14 +1159,14 @@ fn union_actions(
                     .map(&member_type),
             )
         }
-        3 => scalar_action(
+        ValueTag::BOOL => scalar_action(
             MemberKind::Bool,
             &[MemberKind::Int, MemberKind::Float, MemberKind::Str],
         ),
-        4 | 5 if has(&MemberKind::Array) => TagAction::Accept,
-        6 if !object_plan.rejects_every_class() => TagAction::ObjectClasses(object_plan.clone()),
-        CLOSURE_TAG if object_plan.any_class => TagAction::Accept,
-        8 if has(&MemberKind::Null) => TagAction::Accept,
+        ValueTag::INDEXED_ARRAY | ValueTag::ASSOC_ARRAY if has(&MemberKind::Array) => TagAction::Accept,
+        ValueTag::OBJECT if !object_plan.rejects_every_class() => TagAction::ObjectClasses(object_plan.clone()),
+        ValueTag::CALLABLE if object_plan.any_class => TagAction::Accept,
+        ValueTag::NULL if has(&MemberKind::Null) => TagAction::Accept,
         _ => TagAction::Reject,
     })))
 }
@@ -1606,7 +1598,7 @@ mod tests {
     fn generic_object_property_accepts_closure_tag() {
         let closure = RUNTIME_TAGS
             .iter()
-            .position(|(tag, _)| *tag == CLOSURE_TAG)
+            .position(|(tag, _)| *tag == ValueTag::CALLABLE)
             .expect("the runtime tag table contains Closure");
         assert!(matches!(any_object_actions()[closure], TagAction::Accept));
         assert_eq!(

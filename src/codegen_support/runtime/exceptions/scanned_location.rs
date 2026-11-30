@@ -23,7 +23,7 @@ pub(super) fn emit_setter(emitter: &mut Emitter) {
             // -- resolve compact or ordinary Throwable metadata storage --
             elephc_memoir::heap_kind::emit_load_kind_byte(emitter, "w9", "x0");
             emitter.instruction("mov x10, #32");                                // compact Throwables reserve the fixed creation-line word
-            emitter.instruction("cmp w9, #6");                                  // kind six is the compact Throwable payload
+            elephc_memoir::heap_kind::emit_compare_kind(emitter, "w9", elephc_memoir::layout::THROWABLE_KIND);                                  // kind six is the compact Throwable payload
             emitter.instruction("b.eq __rt_tokenizer_location_store");          // preserve the compact storage layout
             elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
             abi::emit_symbol_address(emitter, "x10", "_class_throwable_line_offsets");
@@ -44,7 +44,7 @@ pub(super) fn emit_setter(emitter: &mut Emitter) {
             // -- resolve compact or ordinary Throwable metadata storage --
             elephc_memoir::heap_kind::emit_load_kind_byte(emitter, "r9", "rax");
             emitter.instruction("mov r10, 32");                                 // compact Throwables reserve the fixed creation-line word
-            emitter.instruction("cmp r9, 6");                                   // kind six is the compact Throwable payload
+            elephc_memoir::heap_kind::emit_compare_kind(emitter, "r9", elephc_memoir::layout::THROWABLE_KIND);                                   // kind six is the compact Throwable payload
             emitter.instruction("je __rt_tokenizer_location_store");            // preserve the compact storage layout
             elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "rax");
             abi::emit_symbol_address(emitter, "r10", "_class_throwable_line_offsets");

@@ -53,11 +53,11 @@ pub fn emit_mixed_reuse_int_cell(emitter: &mut impl Emitter) {
     emitter.instruction("b.ne __rt_mric_fresh");                                // a shared cell must keep its value for the other owners
     emitter.instruction("ldr x10, [x9]");                                       // load the runtime tag of the value being replaced
     emitter.instruction("cbz x10, __rt_mric_reuse");                            // an integer cell owns no child
-    emitter.instruction("cmp x10, #2");                                         // does the cell hold a float?
+    crate::emit_compare_value_tag(emitter, "x10", crate::ValueTag::FLOAT);    // does the cell hold a float?
     emitter.instruction("b.eq __rt_mric_reuse");                                // a float cell owns no child
-    emitter.instruction("cmp x10, #3");                                         // does the cell hold a bool?
+    crate::emit_compare_value_tag(emitter, "x10", crate::ValueTag::BOOL);     // does the cell hold a bool?
     emitter.instruction("b.eq __rt_mric_reuse");                                // a bool cell owns no child
-    emitter.instruction("cmp x10, #8");                                         // does the cell hold null?
+    crate::emit_compare_value_tag(emitter, "x10", crate::ValueTag::NULL);     // does the cell hold null?
     emitter.instruction("b.ne __rt_mric_fresh");                                // strings, containers and objects need their ordinary release
 
     emitter.label("__rt_mric_reuse");
@@ -69,7 +69,7 @@ pub fn emit_mixed_reuse_int_cell(emitter: &mut impl Emitter) {
     emitter.instruction("ret");                                                 // no allocation was needed
 
     emitter.label("__rt_mric_fresh");
-    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = integer
+    crate::emit_load_value_tag(emitter, "x0", crate::ValueTag::INT);           // select the integer runtime tag
     emitter.instruction("mov x2, #0");                                          // integers do not use the high payload word
     emitter.instruction("b __rt_mixed_from_value");                             // box the integer into a fresh owned cell
 }
@@ -101,11 +101,11 @@ fn emit_mixed_reuse_int_cell_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rax]");                            // load the runtime tag of the value being replaced
     emitter.instruction("test r10, r10");                                       // does the cell hold an integer?
     emitter.instruction("jz __rt_mric_reuse_x86");                              // an integer cell owns no child
-    emitter.instruction("cmp r10, 2");                                          // does the cell hold a float?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::FLOAT);    // does the cell hold a float?
     emitter.instruction("je __rt_mric_reuse_x86");                              // a float cell owns no child
-    emitter.instruction("cmp r10, 3");                                          // does the cell hold a bool?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::BOOL);     // does the cell hold a bool?
     emitter.instruction("je __rt_mric_reuse_x86");                              // a bool cell owns no child
-    emitter.instruction("cmp r10, 8");                                          // does the cell hold null?
+    crate::emit_compare_value_tag(emitter, "r10", crate::ValueTag::NULL);     // does the cell hold null?
     emitter.instruction("jne __rt_mric_fresh_x86");                             // strings, containers and objects need their ordinary release
 
     emitter.label("__rt_mric_reuse_x86");
@@ -118,6 +118,6 @@ fn emit_mixed_reuse_int_cell_x86_64(emitter: &mut impl Emitter) {
     emitter.label("__rt_mric_fresh_x86");
     emitter.instruction("mov rdi, rsi");                                        // pass the integer payload as the low word
     emitter.instruction("xor esi, esi");                                        // integers do not use the high payload word
-    emitter.instruction("mov eax, 0");                                          // runtime tag 0 = integer
+    crate::emit_load_value_tag(emitter, "rax", crate::ValueTag::INT);          // select the integer runtime tag
     emitter.instruction("jmp __rt_mixed_from_value");                           // box the integer into a fresh owned cell
 }

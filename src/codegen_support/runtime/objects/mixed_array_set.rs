@@ -233,17 +233,17 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_mixed_array_set_spl_fixed_null_key");        // box append offsets as PHP null
     emitter.instruction("cmn x11, #1");                                         // restore the integer-key comparison
     emitter.instruction("b.eq __rt_mixed_array_set_spl_fixed_int_key");         // integer keys box as Mixed int
-    emitter.instruction("mov x0, #1");                                          // tag = string for mixed_from_value
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // tag = string for mixed_from_value
     emitter.instruction("ldr x1, [sp, #8]");                                    // key string pointer
     emitter.instruction("ldr x2, [sp, #16]");                                   // key string length
     emitter.instruction("b __rt_mixed_array_set_spl_fixed_box_key");            // share offsetSet after key boxing
     emitter.label("__rt_mixed_array_set_spl_fixed_int_key");
-    emitter.instruction("mov x0, #0");                                          // tag = int for mixed_from_value
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // tag = int for mixed_from_value
     emitter.instruction("ldr x1, [sp, #8]");                                    // key integer payload
     emitter.instruction("mov x2, #0");                                          // integer keys have no high payload
     emitter.instruction("b __rt_mixed_array_set_spl_fixed_box_key");            // integer offsets use the common boxing call
     emitter.label("__rt_mixed_array_set_spl_fixed_null_key");
-    emitter.instruction("mov x0, #8");                                          // runtime tag 8 represents PHP null
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 represents PHP null
     emitter.instruction("mov x1, #0");                                          // null has no low payload
     emitter.instruction("mov x2, #0");                                          // null has no high payload
     emitter.label("__rt_mixed_array_set_spl_fixed_box_key");
@@ -259,17 +259,17 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_mixed_array_set_spl_dll_null_key");          // box append offsets as PHP null
     emitter.instruction("cmn x11, #1");                                         // restore the integer-key comparison
     emitter.instruction("b.eq __rt_mixed_array_set_spl_dll_int_key");           // integer keys box as Mixed int
-    emitter.instruction("mov x0, #1");                                          // tag = string for mixed_from_value
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // tag = string for mixed_from_value
     emitter.instruction("ldr x1, [sp, #8]");                                    // key string pointer
     emitter.instruction("ldr x2, [sp, #16]");                                   // key string length
     emitter.instruction("b __rt_mixed_array_set_spl_dll_box_key");              // share offsetSet after key boxing
     emitter.label("__rt_mixed_array_set_spl_dll_int_key");
-    emitter.instruction("mov x0, #0");                                          // tag = int for mixed_from_value
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // tag = int for mixed_from_value
     emitter.instruction("ldr x1, [sp, #8]");                                    // key integer payload
     emitter.instruction("mov x2, #0");                                          // integer keys have no high payload
     emitter.instruction("b __rt_mixed_array_set_spl_dll_box_key");              // integer offsets use the common boxing call
     emitter.label("__rt_mixed_array_set_spl_dll_null_key");
-    emitter.instruction("mov x0, #8");                                          // runtime tag 8 represents PHP null
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 represents PHP null
     emitter.instruction("mov x1, #0");                                          // null has no low payload
     emitter.instruction("mov x2, #0");                                          // null has no high payload
     emitter.label("__rt_mixed_array_set_spl_dll_box_key");
@@ -297,17 +297,17 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_mixed_array_set_php_null_key");              // box append offsets as PHP null
     emitter.instruction("cmn x11, #1");                                         // restore the integer-key comparison
     emitter.instruction("b.eq __rt_mixed_array_set_php_int_key");               // integer keys box as Mixed int
-    emitter.instruction("mov x0, #1");                                          // tag = string for mixed_from_value
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // tag = string for mixed_from_value
     emitter.instruction("ldr x1, [sp, #8]");                                    // key string pointer
     emitter.instruction("ldr x2, [sp, #16]");                                   // key string length
     emitter.instruction("b __rt_mixed_array_set_php_box_key");                  // share offsetSet after key boxing
     emitter.label("__rt_mixed_array_set_php_int_key");
-    emitter.instruction("mov x0, #0");                                          // tag = int for mixed_from_value
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // tag = int for mixed_from_value
     emitter.instruction("ldr x1, [sp, #8]");                                    // key integer payload
     emitter.instruction("mov x2, #0");                                          // integer keys have no high payload
     emitter.instruction("b __rt_mixed_array_set_php_box_key");                  // integer offsets use the common boxing call
     emitter.label("__rt_mixed_array_set_php_null_key");
-    emitter.instruction("mov x0, #8");                                          // runtime tag 8 represents PHP null
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 represents PHP null
     emitter.instruction("mov x1, #0");                                          // null has no low payload
     emitter.instruction("mov x2, #0");                                          // null has no high payload
     emitter.label("__rt_mixed_array_set_php_box_key");
@@ -547,17 +547,17 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_mixed_array_set_spl_fixed_null_key");          // box append offsets as PHP null
     emitter.instruction("cmp r11, -1");                                         // restore the integer-key comparison
     emitter.instruction("je __rt_mixed_array_set_spl_fixed_int_key");           // integer keys box as Mixed int
-    emitter.instruction("mov rax, 1");                                          // tag = string for mixed_from_value
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // tag = string for mixed_from_value
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // key string pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // key string length
     emitter.instruction("jmp __rt_mixed_array_set_spl_fixed_box_key");          // share offsetSet after key boxing
     emitter.label("__rt_mixed_array_set_spl_fixed_int_key");
-    emitter.instruction("mov rax, 0");                                          // tag = int for mixed_from_value
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // tag = int for mixed_from_value
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // key integer payload
     emitter.instruction("xor esi, esi");                                        // integer keys have no high payload
     emitter.instruction("jmp __rt_mixed_array_set_spl_fixed_box_key");          // integer offsets use the common boxing call
     emitter.label("__rt_mixed_array_set_spl_fixed_null_key");
-    emitter.instruction("mov rax, 8");                                          // runtime tag 8 represents PHP null
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 represents PHP null
     emitter.instruction("xor edi, edi");                                        // null has no low payload
     emitter.instruction("xor esi, esi");                                        // null has no high payload
     emitter.label("__rt_mixed_array_set_spl_fixed_box_key");
@@ -573,17 +573,17 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_mixed_array_set_spl_dll_null_key");            // box append offsets as PHP null
     emitter.instruction("cmp r11, -1");                                         // restore the integer-key comparison
     emitter.instruction("je __rt_mixed_array_set_spl_dll_int_key");             // integer keys box as Mixed int
-    emitter.instruction("mov rax, 1");                                          // tag = string for mixed_from_value
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // tag = string for mixed_from_value
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // key string pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // key string length
     emitter.instruction("jmp __rt_mixed_array_set_spl_dll_box_key");            // share offsetSet after key boxing
     emitter.label("__rt_mixed_array_set_spl_dll_int_key");
-    emitter.instruction("mov rax, 0");                                          // tag = int for mixed_from_value
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // tag = int for mixed_from_value
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // key integer payload
     emitter.instruction("xor esi, esi");                                        // integer keys have no high payload
     emitter.instruction("jmp __rt_mixed_array_set_spl_dll_box_key");            // integer offsets use the common boxing call
     emitter.label("__rt_mixed_array_set_spl_dll_null_key");
-    emitter.instruction("mov rax, 8");                                          // runtime tag 8 represents PHP null
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 represents PHP null
     emitter.instruction("xor edi, edi");                                        // null has no low payload
     emitter.instruction("xor esi, esi");                                        // null has no high payload
     emitter.label("__rt_mixed_array_set_spl_dll_box_key");
@@ -610,17 +610,17 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_mixed_array_set_php_null_key");                // box append offsets as PHP null
     emitter.instruction("cmp r11, -1");                                         // restore the integer-key comparison
     emitter.instruction("je __rt_mixed_array_set_php_int_key");                 // integer keys box as Mixed int
-    emitter.instruction("mov rax, 1");                                          // tag = string for mixed_from_value
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // tag = string for mixed_from_value
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // key string pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // key string length
     emitter.instruction("jmp __rt_mixed_array_set_php_box_key");                // share offsetSet after key boxing
     emitter.label("__rt_mixed_array_set_php_int_key");
-    emitter.instruction("mov rax, 0");                                          // tag = int for mixed_from_value
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // tag = int for mixed_from_value
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // key integer payload
     emitter.instruction("xor esi, esi");                                        // integer keys have no high payload
     emitter.instruction("jmp __rt_mixed_array_set_php_box_key");                // integer offsets use the common boxing call
     emitter.label("__rt_mixed_array_set_php_null_key");
-    emitter.instruction("mov rax, 8");                                          // runtime tag 8 represents PHP null
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 represents PHP null
     emitter.instruction("xor edi, edi");                                        // null has no low payload
     emitter.instruction("xor esi, esi");                                        // null has no high payload
     emitter.label("__rt_mixed_array_set_php_box_key");

@@ -9,9 +9,8 @@
 //! - Box/reference chains stop at an already anchored identity, including cycles.
 //! - Anchor bit 20 exists only during discovery and is cleared before edge counting.
 
-use super::{load, op, restore, save};
+use super::{compare_array_value_type, compare_heap_kind, compare_value_tag, load, op, restore, save};
 use crate::{abi, Emitter, Arch};
-use crate::layout::REFERENCE_CELL_HEAP_KIND;
 
 /// Emits bounded root normalization and exact retirement of temporary anchor metadata.
 pub fn emit(e: &mut impl Emitter) {
@@ -38,20 +37,20 @@ pub fn emit(e: &mut impl Emitter) {
     abi::emit_call_label(e, "__rt_gc_candidate_anchor");
     restore(e, 0);
     op(e, "ldrb w9, [x0, #-8]", "movzx r10d, BYTE PTR [rax - 8]", "classify the validated root before normalizing its prefix");
-    op(e, "cmp w9, #4", "cmp r10d, 4", "identify an object whose direct properties can be anchored");
+    compare_heap_kind(e, "w9", "r10d", crate::layout::OBJECT_KIND, "identify an object whose direct properties can be anchored");
     op(e, "b.eq __rt_gc_candidate_root_object", "je __rt_gc_candidate_root_object", "visit this rooted object's immediate owned children");
-    op(e, "cmp w9, #5", "cmp r10d, 5", "recognize a boxed Mixed root");
+    compare_heap_kind(e, "w9", "r10d", crate::layout::MIXED_KIND, "recognize a boxed Mixed root");
     op(e, "b.eq __rt_gc_candidate_root_box", "je __rt_gc_candidate_root_box", "normalize the box only when it can hold a graph child");
-    op(e, &format!("cmp w9, #{REFERENCE_CELL_HEAP_KIND}"), &format!("cmp r10d, {REFERENCE_CELL_HEAP_KIND}"), "recognize a managed reference prefix");
+    compare_heap_kind(e, "w9", "r10d", crate::layout::REFERENCE_CELL_KIND, "recognize a managed reference prefix");
     op(e, "b.ne __rt_gc_candidate_root_done", "jne __rt_gc_candidate_root_done", "stop normalization at ordinary non-wrapper roots");
     op(e, "ldr x9, [x0, #-8]", "mov r10, QWORD PTR [rax - 8]", "recover the reference cell's current payload descriptor");
     op(e, "ubfx x9, x9, #8, #7", "shr r10, 8", "isolate its runtime payload shape");
     if e.arch() == Arch::X86_64 { op(e, "", "and r10d, 0x7f", "remove flags before deciding whether the cell owns a graph"); }
-    op(e, "cmp x9, #4", "cmp r10d, 4", "exclude scalar and string reference payloads");
+    compare_array_value_type(e, "x9", "r10d", crate::ValueTag::INDEXED_ARRAY, "exclude scalar and string reference payloads");
     op(e, "b.lo __rt_gc_candidate_root_done", "jb __rt_gc_candidate_root_done", "stop before treating a scalar value as a heap pointer");
-    op(e, "cmp x9, #10", "cmp r10, 10", "callable wrappers own managed descriptor nodes");
+    compare_array_value_type(e, "x9", "r10", crate::ValueTag::CALLABLE, "callable wrappers own managed descriptor nodes");
     op(e, "b.eq __rt_gc_candidate_callable_root_51", "je __rt_gc_candidate_callable_root_51", "normalize a callable payload without admitting scalar representations");
-    op(e, "cmp x9, #7", "cmp r10d, 7", "bound supported graph-bearing reference payloads");
+    compare_array_value_type(e, "x9", "r10d", crate::ValueTag::MIXED, "bound supported graph-bearing reference payloads");
     op(e, "b.hi __rt_gc_candidate_root_done", "ja __rt_gc_candidate_root_done", "reject unknown payload shapes");
     e.label("__rt_gc_candidate_callable_root_51");
     op(e, "ldr x0, [x0]", "mov rax, QWORD PTR [rax]", "follow the independently owned cell child");
@@ -59,11 +58,11 @@ pub fn emit(e: &mut impl Emitter) {
     // -- follow only a graph-bearing boxed payload --
     e.label("__rt_gc_candidate_root_box");
     op(e, "ldr x9, [x0]", "mov r10, QWORD PTR [rax]", "inspect the Mixed box's actual runtime tag");
-    op(e, "cmp x9, #4", "cmp r10, 4", "exclude scalar, string and null boxed values");
+    compare_value_tag(e, "x9", "r10", crate::ValueTag::INDEXED_ARRAY, "exclude scalar, string and null boxed values");
     op(e, "b.lo __rt_gc_candidate_root_done", "jb __rt_gc_candidate_root_done", "stop before reading a non-graph boxed payload");
-    op(e, "cmp x9, #10", "cmp r10, 10", "callable wrappers own managed descriptor nodes");
+    compare_value_tag(e, "x9", "r10", crate::ValueTag::CALLABLE, "callable wrappers own managed descriptor nodes");
     op(e, "b.eq __rt_gc_candidate_callable_root_60", "je __rt_gc_candidate_callable_root_60", "normalize a callable payload without admitting scalar representations");
-    op(e, "cmp x9, #7", "cmp r10, 7", "bound supported boxed graph tags");
+    compare_value_tag(e, "x9", "r10", crate::ValueTag::MIXED, "bound supported boxed graph tags");
     op(e, "b.hi __rt_gc_candidate_root_done", "ja __rt_gc_candidate_root_done", "ignore unknown runtime representations");
     e.label("__rt_gc_candidate_callable_root_60");
     op(e, "ldr x0, [x0, #8]", "mov rax, QWORD PTR [rax + 8]", "follow the box's actual owned graph child");

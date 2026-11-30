@@ -33,7 +33,8 @@ pub(in crate::codegen::lower_inst) fn emit_unbox_owned_descriptor_result(
         PhpType::Mixed | PhpType::Union(_) => return Ok(()),
         PhpType::Void | PhpType::Never => {
             abi::emit_call_label(emitter, "__rt_decref_mixed");
-            abi::emit_load_int_immediate(emitter, abi::int_result_reg(emitter), 0x7fff_ffff_ffff_fffe);
+            let result = abi::int_result_reg(emitter);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, result);
             return Ok(());
         }
         // A pointer or buffer handle is one raw word boxed as an integer (a `?ptr<T>` null as

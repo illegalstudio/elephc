@@ -96,7 +96,7 @@ pub fn emit_pdo_call_agg_final(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #248]");                                  // reload the accumulator pointer to store
     emitter.instruction("b __rt_pdo_call_agg_final_slot0_store");               // retained accumulator in x0 → store it into slot 0
     emitter.label("__rt_pdo_call_agg_final_slot0_null");
-    emitter.instruction("mov x0, #8");                                          // runtime tag 8 = Void/NULL
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = Void/NULL
     emitter.instruction("mov x1, #0");                                          // value_lo unused
     emitter.instruction("mov x2, #0");                                          // value_hi unused
     emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed PHP null
@@ -107,7 +107,7 @@ pub fn emit_pdo_call_agg_final(emitter: &mut Emitter) {
     elephc_memoir::values::packed_slots::emit_publish_length(emitter, "x10", "x11"); // update the array length field
 
     // -- slot 1: the row count boxed as a Mixed int --
-    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = int
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("ldr x1, [sp, #256]");                                  // value_lo = row count
     emitter.instruction("mov x2, #0");                                          // value_hi unused
     emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed(int) row count
@@ -119,7 +119,7 @@ pub fn emit_pdo_call_agg_final(emitter: &mut Emitter) {
     // -- box the indexed array as a Mixed cell (tag 4 increfs the array) --
     emitter.instruction("ldr x1, [sp, #272]");                                  // raw args array pointer → payload lo
     emitter.instruction("mov x2, #0");                                          // payload hi unused for an array
-    emitter.instruction("mov x0, #4");                                          // runtime tag 4 = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
     emitter.instruction("bl __rt_mixed_from_value");                            // x0 = boxed Mixed argument cell
     emitter.instruction("str x0, [sp, #280]");                                  // save the boxed Mixed argument cell
 
@@ -144,13 +144,13 @@ pub fn emit_pdo_call_agg_final(emitter: &mut Emitter) {
     // -- type-preserving decode: unbox once and dispatch on the runtime tag --
     emitter.instruction("ldr x0, [sp, #288]");                                  // boxed return
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0 = tag, x1 = lo, x2 = hi (tag-7 wrappers peeled)
-    emitter.instruction("cmp x0, #0");                                          // Mixed int?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT); // Mixed int?
     emitter.instruction("b.eq __rt_pdo_call_agg_final_ret_int");                // yes → emit an INT result
-    emitter.instruction("cmp x0, #2");                                          // Mixed float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // Mixed float?
     emitter.instruction("b.eq __rt_pdo_call_agg_final_ret_float");              // yes → emit a FLOAT result
-    emitter.instruction("cmp x0, #1");                                          // Mixed string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // Mixed string?
     emitter.instruction("b.eq __rt_pdo_call_agg_final_ret_string");             // yes → stage the bytes and emit TEXT
-    emitter.instruction("cmp x0, #3");                                          // Mixed bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // Mixed bool?
     emitter.instruction("b.eq __rt_pdo_call_agg_final_ret_bool");               // yes → emit a BOOL result
     // -- tag 8 (null) or any non-scalar → SQL NULL --
     emitter.instruction("ldr x11, [sp, #264]");                                 // out pointer
@@ -263,7 +263,7 @@ fn emit_pdo_call_agg_final_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_pdo_call_agg_final_slot0_null_x86");
     emitter.instruction("mov rdi, 0");                                          // value_lo unused
     emitter.instruction("mov rsi, 0");                                          // value_hi unused
-    emitter.instruction("mov eax, 8");                                          // runtime tag 8 = Void/NULL
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = Void/NULL
     emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed PHP null
     emitter.label("__rt_pdo_call_agg_final_slot0_store_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // args array pointer
@@ -273,7 +273,7 @@ fn emit_pdo_call_agg_final_linux_x86_64(emitter: &mut Emitter) {
     // -- slot 1: the row count boxed as a Mixed int --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // value_lo = row count
     emitter.instruction("xor esi, esi");                                        // value_hi unused
-    emitter.instruction("mov eax, 0");                                          // runtime tag 0 = int
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = int
     emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed(int) row count
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // args array pointer
     emitter.instruction("mov QWORD PTR [r10 + 32], rax");                       // store the row count into slot 1
@@ -282,7 +282,7 @@ fn emit_pdo_call_agg_final_linux_x86_64(emitter: &mut Emitter) {
     // -- box the indexed array as a Mixed cell (tag 4 increfs the array) --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // raw args array pointer → payload lo
     emitter.instruction("xor esi, esi");                                        // payload hi unused for an array
-    emitter.instruction("mov eax, 4");                                          // runtime tag 4 = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 = indexed array
     emitter.instruction("call __rt_mixed_from_value");                          // rax = boxed Mixed argument cell
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the boxed Mixed argument cell
 
@@ -308,13 +308,13 @@ fn emit_pdo_call_agg_final_linux_x86_64(emitter: &mut Emitter) {
     // -- type-preserving decode: unbox once and dispatch on the runtime tag --
     emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // boxed return (unbox reads RAX)
     emitter.instruction("call __rt_mixed_unbox");                               // rax = tag, rdi = lo, rdx = hi
-    emitter.instruction("cmp rax, 0");                                          // Mixed int?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT); // Mixed int?
     emitter.instruction("je __rt_pdo_call_agg_final_ret_int_x86");              // yes → emit an INT result
-    emitter.instruction("cmp rax, 2");                                          // Mixed float?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // Mixed float?
     emitter.instruction("je __rt_pdo_call_agg_final_ret_float_x86");            // yes → emit a FLOAT result
-    emitter.instruction("cmp rax, 1");                                          // Mixed string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // Mixed string?
     emitter.instruction("je __rt_pdo_call_agg_final_ret_string_x86");           // yes → stage the bytes and emit TEXT
-    emitter.instruction("cmp rax, 3");                                          // Mixed bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // Mixed bool?
     emitter.instruction("je __rt_pdo_call_agg_final_ret_bool_x86");             // yes → emit a BOOL result
     // -- tag 8 (null) or any non-scalar → SQL NULL --
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // out pointer

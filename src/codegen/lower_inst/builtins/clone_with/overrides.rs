@@ -153,7 +153,7 @@ fn emit_override_hash_pointer(
             abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
-                    ctx.emitter.instruction("cmp x0, #3");                      // heap kind 3 identifies a runtime-promoted associative array
+                    elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                      // heap kind 3 identifies a runtime-promoted associative array
                     let hash = ctx.next_label("clone_reference_override_hash");
                     ctx.emitter.instruction(&format!("b.eq {hash}"));           // only hash entries can carry the persistent reference marker
                     abi::emit_pop_reg(ctx.emitter, &result);
@@ -162,7 +162,7 @@ fn emit_override_hash_pointer(
                     abi::emit_pop_reg(ctx.emitter, &result);
                 }
                 Arch::X86_64 => {
-                    ctx.emitter.instruction("cmp rax, 3");                      // heap kind 3 identifies a runtime-promoted associative array
+                    elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                      // heap kind 3 identifies a runtime-promoted associative array
                     let hash = ctx.next_label("clone_reference_override_hash");
                     ctx.emitter.instruction(&format!("je {hash}"));             // only hash entries can carry the persistent reference marker
                     abi::emit_pop_reg(ctx.emitter, &result);
@@ -177,12 +177,12 @@ fn emit_override_hash_pointer(
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
-                    ctx.emitter.instruction("cmp x0, #5");                      // only associative arrays can carry hash-entry reference state
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                      // only associative arrays can carry hash-entry reference state
                     ctx.emitter.instruction(&format!("b.ne {done}"));           // other runtime array shapes have no marked hash entries
                     ctx.emitter.instruction("mov x0, x1");                      // select the associative-array payload for the marker scan
                 }
                 Arch::X86_64 => {
-                    ctx.emitter.instruction("cmp rax, 5");                      // only associative arrays can carry hash-entry reference state
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                      // only associative arrays can carry hash-entry reference state
                     ctx.emitter.instruction(&format!("jne {done}"));            // other runtime array shapes have no marked hash entries
                     ctx.emitter.instruction("mov rax, rdi");                    // select the associative-array payload for the marker scan
                 }

@@ -90,7 +90,7 @@ pub fn emit_heap_free(emitter: &mut impl Emitter, eval_bridge: bool, mbstring: b
         // -- string identity belongs to the child buffer, never its Mixed wrapper --
         emitter.instruction("ldr w9, [x0, #-8]");                               // inspect the validated allocation kind and identity flag after eval observers retire
         emitter.instruction("and w10, w9, #0xff");                              // isolate the top-level heap kind from header flags
-        emitter.instruction("cmp w10, #5");                                     // a Mixed wrapper cannot be a native string identity owner
+        crate::heap_kind::emit_compare_kind(emitter, "w10", crate::layout::MIXED_KIND); // a Mixed wrapper cannot be a native string identity owner
         emitter.instruction("b.eq __rt_heap_free_mbstring_done");               // let the separately owned string child retire its own identity
         emitter.instruction(&format!("tst w9, #{}", crate::layout::MBSTRING_IDENTITY_TRACKED)); // does this allocation carry native string identity metadata?
         emitter.instruction("b.eq __rt_heap_free_mbstring_done");               // untracked strings skip the full bridge callback
@@ -423,7 +423,7 @@ fn emit_heap_free_linux_x86_64(emitter: &mut impl Emitter, eval_bridge: bool, mb
         // -- string identity belongs to the child buffer, never its Mixed wrapper --
         emitter.instruction("mov r10d, DWORD PTR [rax - 8]");                   // inspect the validated allocation kind and identity flag after eval observers retire
         emitter.instruction("and r10d, 0xff");                                  // isolate the top-level heap kind from header flags
-        emitter.instruction("cmp r10d, 5");                                     // a Mixed wrapper cannot be a native string identity owner
+        crate::heap_kind::emit_compare_kind(emitter, "r10d", crate::layout::MIXED_KIND); // a Mixed wrapper cannot be a native string identity owner
         emitter.instruction("je __rt_heap_free_mbstring_done");                 // let the separately owned string child retire its own identity
         emitter.instruction(&format!("test DWORD PTR [rax - 8], 0x{:x}", crate::layout::MBSTRING_IDENTITY_TRACKED)); // does this allocation carry native string identity metadata?
         emitter.instruction("jz __rt_heap_free_mbstring_done");                 // untracked strings skip the full bridge callback

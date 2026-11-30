@@ -40,7 +40,7 @@ pub(crate) fn emit_curl_easy_getinfo_long(emitter: &mut Emitter) {
         "__rt_curl_easy_getinfo_long",
         "_elephc_curl_easy_getinfo_long_fn",
         "curl_easy_getinfo_long (read a long-typed CURLINFO field)",
-        0,
+        elephc_memoir::ValueTag::INT,
     );
 }
 
@@ -52,7 +52,7 @@ pub(crate) fn emit_curl_easy_getinfo_double(emitter: &mut Emitter) {
         "__rt_curl_easy_getinfo_double",
         "_elephc_curl_easy_getinfo_double_fn",
         "curl_easy_getinfo_double (read a double-typed CURLINFO field)",
-        2,
+        elephc_memoir::ValueTag::FLOAT,
     );
 }
 
@@ -64,7 +64,7 @@ fn emit_typed_getinfo(
     label: &str,
     slot: &str,
     description: &str,
-    tag: u8,
+    tag: elephc_memoir::ValueTag,
 ) {
     let false_label = format!("{label}_false");
     let false_label_x86 = format!("{label}_false_x86");
@@ -94,7 +94,7 @@ fn emit_typed_getinfo(
 
             emitter.instruction("mov x2, #0");                                  // scalars carry no high payload word
 
-            emitter.instruction(&format!("mov x0, #{tag}"));                    // runtime tag 0 = int, 2 = float
+            elephc_memoir::emit_load_value_tag(emitter, "x0", tag);            // select the requested scalar result tag
 
             emitter.instruction("bl __rt_mixed_from_value");                    // box the fetched value
 
@@ -109,7 +109,7 @@ fn emit_typed_getinfo(
 
             emitter.instruction("mov x2, #0");                                  // booleans carry no high payload word
 
-            emitter.instruction("mov x0, #3");                                  // runtime tag 3 = boolean
+            elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                  // runtime tag 3 = boolean
 
             emitter.instruction("bl __rt_mixed_from_value");                    // box PHP false, the failure answer curl_getinfo() gives
 
@@ -142,7 +142,7 @@ fn emit_typed_getinfo(
 
             emitter.instruction("xor esi, esi");                                // scalars carry no high payload word
 
-            emitter.instruction(&format!("mov eax, {tag}"));                    // runtime tag 0 = int, 2 = float
+            elephc_memoir::emit_load_value_tag(emitter, "eax", tag);           // select the requested scalar result tag
 
             emitter.instruction("call __rt_mixed_from_value");                  // box the fetched value
 
@@ -157,7 +157,7 @@ fn emit_typed_getinfo(
 
             emitter.instruction("xor esi, esi");                                // booleans carry no high payload word
 
-            emitter.instruction("mov eax, 3");                                  // runtime tag 3 = boolean
+            elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::BOOL);                                  // runtime tag 3 = boolean
 
             emitter.instruction("call __rt_mixed_from_value");                  // box PHP false, the failure answer curl_getinfo() gives
 

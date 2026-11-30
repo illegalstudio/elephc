@@ -30,6 +30,206 @@ const HOST_PAIR_SHIFT: usize = 4;
 const ZIP_URI_SHIFT: usize = 8;
 const ZIP_MODE_SHIFT: usize = 4;
 
+/// One native method entry in a per-class user-wrapper vtable.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum UserWrapperMethod {
+    /// `stream_open`.
+    StreamOpen = 0,
+    /// `stream_close`.
+    StreamClose = 1,
+    /// `stream_read`.
+    StreamRead = 2,
+    /// `stream_write`.
+    StreamWrite = 3,
+    /// `stream_eof`.
+    StreamEof = 4,
+    /// `stream_tell`.
+    StreamTell = 5,
+    /// `stream_seek`.
+    StreamSeek = 6,
+    /// `stream_flush`.
+    StreamFlush = 7,
+    /// `stream_stat`.
+    StreamStat = 8,
+    /// `url_stat`.
+    UrlStat = 9,
+    /// `stream_cast`.
+    StreamCast = 10,
+    /// `stream_lock`.
+    StreamLock = 11,
+    /// `stream_truncate`.
+    StreamTruncate = 12,
+    /// `stream_set_option`.
+    StreamSetOption = 13,
+    /// `stream_metadata`.
+    StreamMetadata = 14,
+    /// `unlink`.
+    Unlink = 15,
+    /// `rename`.
+    Rename = 16,
+    /// `mkdir`.
+    Mkdir = 17,
+    /// `rmdir`.
+    Rmdir = 18,
+    /// `dir_opendir`.
+    DirOpendir = 19,
+    /// `dir_readdir`.
+    DirReaddir = 20,
+    /// `dir_closedir`.
+    DirClosedir = 21,
+    /// `dir_rewinddir`.
+    DirRewinddir = 22,
+}
+
+impl UserWrapperMethod {
+    /// Every method in physical slot order.
+    pub const ALL: [Self; 23] = [
+        Self::StreamOpen,
+        Self::StreamClose,
+        Self::StreamRead,
+        Self::StreamWrite,
+        Self::StreamEof,
+        Self::StreamTell,
+        Self::StreamSeek,
+        Self::StreamFlush,
+        Self::StreamStat,
+        Self::UrlStat,
+        Self::StreamCast,
+        Self::StreamLock,
+        Self::StreamTruncate,
+        Self::StreamSetOption,
+        Self::StreamMetadata,
+        Self::Unlink,
+        Self::Rename,
+        Self::Mkdir,
+        Self::Rmdir,
+        Self::DirOpendir,
+        Self::DirReaddir,
+        Self::DirClosedir,
+        Self::DirRewinddir,
+    ];
+
+    /// Returns the PHP method name stored in this slot.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::StreamOpen => "stream_open",
+            Self::StreamClose => "stream_close",
+            Self::StreamRead => "stream_read",
+            Self::StreamWrite => "stream_write",
+            Self::StreamEof => "stream_eof",
+            Self::StreamTell => "stream_tell",
+            Self::StreamSeek => "stream_seek",
+            Self::StreamFlush => "stream_flush",
+            Self::StreamStat => "stream_stat",
+            Self::UrlStat => "url_stat",
+            Self::StreamCast => "stream_cast",
+            Self::StreamLock => "stream_lock",
+            Self::StreamTruncate => "stream_truncate",
+            Self::StreamSetOption => "stream_set_option",
+            Self::StreamMetadata => "stream_metadata",
+            Self::Unlink => "unlink",
+            Self::Rename => "rename",
+            Self::Mkdir => "mkdir",
+            Self::Rmdir => "rmdir",
+            Self::DirOpendir => "dir_opendir",
+            Self::DirReaddir => "dir_readdir",
+            Self::DirClosedir => "dir_closedir",
+            Self::DirRewinddir => "dir_rewinddir",
+        }
+    }
+
+    /// Returns the method's bit and word index.
+    pub const fn slot(self) -> usize {
+        self as usize
+    }
+
+    /// Returns the method pointer's byte displacement.
+    pub const fn offset(self) -> usize {
+        self.slot() * WORD
+    }
+}
+
+/// Number of native method slots in one user-wrapper vtable.
+pub const USER_WRAPPER_VTABLE_SLOTS: usize = UserWrapperMethod::ALL.len();
+
+/// One per-class user-wrapper dispatch descriptor.
+#[repr(C)]
+pub struct UserWrapperVtable<T> {
+    /// Native method entries in [`UserWrapperMethod`] order.
+    pub methods: [T; USER_WRAPPER_VTABLE_SLOTS],
+    /// Bit mask of methods whose undeclared result is boxed.
+    pub boxed_result_mask: T,
+    /// Erased representation tag returned by `stream_cast`.
+    pub cast_result_tag: T,
+}
+
+impl<T> UserWrapperVtable<T> {
+    /// Returns the native words in their physical vtable order.
+    pub fn into_words(self) -> impl Iterator<Item = T> {
+        self.methods
+            .into_iter()
+            .chain([self.boxed_result_mask, self.cast_result_tag])
+    }
+}
+
+/// Words occupied by one per-class user-wrapper vtable.
+pub const USER_WRAPPER_VTABLE_WORDS: usize = size_of::<UserWrapperVtable<u64>>() / WORD;
+/// Byte offset of the boxed-result mask.
+pub const USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET: usize =
+    offset_of!(UserWrapperVtable<u64>, boxed_result_mask);
+/// Byte offset of the erased `stream_cast` result tag.
+pub const USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET: usize =
+    offset_of!(UserWrapperVtable<u64>, cast_result_tag);
+
+const _: () = assert!(USER_WRAPPER_VTABLE_SLOTS == 23);
+const _: () = assert!(USER_WRAPPER_VTABLE_WORDS == 25);
+
+/// Loads one statically selected native method from a materialized user-wrapper vtable.
+pub fn emit_load_user_wrapper_method(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    vtable: &str,
+    method: UserWrapperMethod,
+) {
+    emitter.emit_load_from_address(destination, vtable, method.offset());
+}
+
+/// Loads one dynamically selected native method from a materialized user-wrapper vtable.
+pub fn emit_load_user_wrapper_method_slot(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    vtable: &str,
+    slot: &str,
+) {
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!(
+            "ldr {destination}, [{vtable}, {slot}, lsl #3]"
+        )),
+        Arch::X86_64 => emitter.instruction(&format!(
+            "mov {destination}, QWORD PTR [{vtable} + {slot} * 8]"
+        )),
+    }
+}
+
+/// Loads the boxed-result mask from a materialized user-wrapper vtable.
+pub fn emit_load_user_wrapper_boxed_mask(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    vtable: &str,
+) {
+    emitter.emit_load_from_address(destination, vtable, USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET);
+}
+
+/// Loads the erased `stream_cast` result tag from a materialized user-wrapper vtable.
+pub fn emit_load_user_wrapper_cast_result_tag(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    vtable: &str,
+) {
+    emitter.emit_load_from_address(destination, vtable, USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET);
+}
+
 /// Bytes reserved for one synthetic stream URI.
 pub const ZIP_URI_SLOT_BYTES: usize = 1 << ZIP_URI_SHIFT;
 /// Maximum stored URI bytes, leaving one byte of spare capacity.
@@ -517,5 +717,38 @@ pub fn emit_load_filter_instance_pair_presence(
                 "or {destination}, QWORD PTR [{base} + {first_index} * 8 + 8]"
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    /// The typed method identities and metadata offsets describe one contiguous native table.
+    #[test]
+    fn user_wrapper_vtable_keeps_one_physical_slot_authority() {
+        for (slot, method) in UserWrapperMethod::ALL.into_iter().enumerate() {
+            assert_eq!(method.slot(), slot);
+            assert_eq!(method.offset(), slot * WORD);
+            assert!(!method.name().is_empty());
+        }
+        assert_eq!(
+            USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET,
+            USER_WRAPPER_VTABLE_SLOTS * WORD
+        );
+        assert_eq!(
+            USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET,
+            (USER_WRAPPER_VTABLE_SLOTS + 1) * WORD
+        );
+
+        let vtable = UserWrapperVtable {
+            methods: std::array::from_fn(|slot| slot as u64),
+            boxed_result_mask: USER_WRAPPER_VTABLE_SLOTS as u64,
+            cast_result_tag: (USER_WRAPPER_VTABLE_SLOTS + 1) as u64,
+        };
+        assert_eq!(
+            vtable.into_words().collect::<Vec<_>>(),
+            (0..USER_WRAPPER_VTABLE_WORDS as u64).collect::<Vec<_>>()
+        );
     }
 }

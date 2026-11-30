@@ -8,17 +8,17 @@
 //! - The cell retains the original reference without copying its payload.
 //! - Pin publication precedes retirement of the cell's allocation owner.
 
-use crate::{Emitter, abi};
+use crate::{Emitter, ValueTag, abi};
 
 /// Retains C argument zero as the new cell payload and publishes the pin in argument one.
-pub fn emit_staged_reference(emitter: &mut impl Emitter, descriptor: i64) {
+pub fn emit_staged_reference(emitter: &mut impl Emitter, descriptor: ValueTag) {
     abi::emit_frame_prologue(emitter, 48);
     let result = abi::int_result_reg(emitter);
     abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter, 1), 16);
     abi::emit_reg_move(emitter, result, abi::int_arg_reg_name(emitter, 0));
     abi::emit_call_label(emitter, "__rt_incref");
     abi::store_at_offset(emitter, result, 8);
-    abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter, 0), descriptor);
+    crate::emit_load_value_tag(emitter, abi::int_arg_reg_name(emitter, 0), descriptor);
     abi::emit_call_label(emitter, "__rt_reference_cell_new");
     let reference = abi::secondary_scratch_reg(emitter);
     abi::load_at_offset(emitter, reference, 8);

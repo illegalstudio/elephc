@@ -8,7 +8,7 @@
 //! - The class name is a persisted byte pair; only the opaque hash is a GC graph edge.
 //! - The hash starts null and can be installed or replaced as the decoder reads properties.
 
-use crate::{abi, Arch, Emitter, HeapKind};
+use crate::{abi, Arch, Emitter};
 
 /// Reserved class identity for the preserved wire object layout.
 pub const CLASS_ID: i64 = -2;
@@ -42,7 +42,7 @@ pub fn emit_new(emitter: &mut impl Emitter, object_slot: usize, name_ptr: usize,
             emitter.instruction(&format!("str xzr, [x0, #{PROPERTY_HASH}]"));   // the decoder has not created the property hash yet
         }
         Arch::X86_64 => {
-            crate::heap_alloc::emit_fresh_with_kind(emitter, HeapKind::new(crate::layout::OBJECT_HEAP_KIND));
+            crate::heap_alloc::emit_fresh_with_kind(emitter, crate::layout::OBJECT_KIND);
             emitter.instruction("mov rdi, rax");                                // preserve the decoder's handle-call argument setup
             crate::object_handles::emit_acquire_object_handle(emitter);
             emitter.instruction(&format!("mov QWORD PTR [rax], {CLASS_ID}"));   // publish the synthetic class identity

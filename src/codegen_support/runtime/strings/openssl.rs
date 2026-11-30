@@ -186,7 +186,7 @@ fn emit_openssl_encrypt_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                        // produced GCM tag length
     emitter.instruction("test r9, r9");                                         // distinguish GCM from non-AEAD success
     emitter.instruction("jz __rt_openssl_encrypt_discard_tag_linux_x86_64");    // non-AEAD calls do not publish a tag
-    emitter.instruction("cmp QWORD PTR [r10 + 112], 0");                        // inspect whether the caller supplied a tag target
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [r10 + 112]", elephc_memoir::ValueTag::INT);                        // inspect whether the caller supplied a tag target
     emitter.instruction("je __rt_openssl_encrypt_fail_linux_x86_64");           // GCM without a tag target returns PHP false
     emitter.instruction("mov r11, QWORD PTR [rbp - 64]");                       // transfer owned tag pointer to caller block
     emitter.instruction("mov QWORD PTR [r10 + 96], r11");                       // publish owned tag pointer

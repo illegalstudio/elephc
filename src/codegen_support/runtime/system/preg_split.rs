@@ -350,7 +350,7 @@ fn emit_box_saved_piece_string_arm64(
     piece_len_off: usize,
     mixed_ptr_off: usize,
 ) {
-    emitter.instruction("mov x0, #1");                                          // runtime value tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime value tag 1 = string
     emitter.instruction(&format!("ldr x1, [sp, #{}]", piece_ptr_off));          // load string payload pointer for boxing
     emitter.instruction(&format!("ldr x2, [sp, #{}]", piece_len_off));          // load string payload length for boxing
     emitter.instruction("bl __rt_mixed_from_value");                            // persist and box the string piece
@@ -732,7 +732,7 @@ fn emit_box_saved_piece_string_x86_64(
     piece_len_off: usize,
     mixed_ptr_off: usize,
 ) {
-    emitter.instruction("mov rax, 1");                                          // runtime value tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // runtime value tag 1 = string
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", piece_ptr_off)); // load string payload pointer for boxing
     emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", piece_len_off)); // load string payload length for boxing
     emitter.instruction("call __rt_mixed_from_value");                          // persist and box the string piece

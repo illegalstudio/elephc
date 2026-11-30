@@ -55,8 +55,8 @@ pub fn emit(e: &mut impl Emitter) {
     op(e, &format!("ldr x0, [x0, #{HEADER_BYTES}]"), &format!("mov rax, QWORD PTR [rax + {HEADER_BYTES}]"), "borrow the current capture payload for exact identity comparison");
     op(e, "cmp x11, #0", "test r10, r10", "choose cell ownership before interpreting a by-value payload tag");
     branch(e, "ne", "nz", "reference");
-    for tag in [4, 5, 6, 7, 10, 12] {
-        op(e, &format!("cmp x10, #{tag}"), &format!("cmp r9, {tag}"), "recognize the same managed capture representations as the shared visitor");
+    for tag in crate::callables::layout::BindingTag::HEAP_OWNING {
+        crate::callables::layout::emit_compare_binding_tag(e, if e.arch() == Arch::AArch64 { "x10" } else { "r9" }, tag);
         branch(e, "eq", "e", "compare");
     }
     abi::emit_jump(e, "__rt_gc_proof_callable_invalid");

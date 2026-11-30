@@ -196,7 +196,7 @@ pub(super) fn lower_in_array_mixed_string_aarch64(
     abi::emit_push_reg_pair(ctx.emitter, "x9", "x10");
     abi::emit_push_reg(ctx.emitter, "x12");
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox"); // unbox the cell → x0=tag, x1=string ptr, x2=string len
-    ctx.emitter.instruction("cmp x0, #1");                                      // is this cell a string value (runtime tag 1)?
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                                      // is this cell a string value (runtime tag 1)?
     ctx.emitter
         .instruction(&format!("b.ne {}", not_string_label)); // non-string cells can never equal a string needle
     ctx.load_string_value_to_regs(needle, "x3", "x4")?;
@@ -245,7 +245,7 @@ pub(super) fn lower_in_array_mixed_string_x86_64(
     abi::emit_push_reg_pair(ctx.emitter, "r11", "r12");
     abi::emit_push_reg(ctx.emitter, "r13");
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox"); // unbox the cell → rax=tag, rdi=string ptr, rdx=string len
-    ctx.emitter.instruction("cmp rax, 1");                                      // is this cell a string value (runtime tag 1)?
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING);                                      // is this cell a string value (runtime tag 1)?
     ctx.emitter
         .instruction(&format!("jne {}", not_string_label)); // non-string cells can never equal a string needle
     ctx.emitter.instruction("mov rsi, rdx");                                    // move the unboxed string length into the comparison argument

@@ -48,6 +48,45 @@ pub fn op(e: &mut impl Emitter, arm: &str, x86: &str, intent: &str) {
     e.instruction(&format!("{instruction:76} {prefix} {intent}"));              // preserve each call site's instruction intent in the emitted assembly
 }
 
+/// Compares target registers with one canonical managed-heap kind.
+pub fn compare_heap_kind(
+    e: &mut impl Emitter,
+    arm: &str,
+    x86: &str,
+    kind: crate::HeapKind,
+    intent: &str,
+) {
+    op(e, &format!("cmp {arm}, #{kind}"), &format!("cmp {x86}, {kind}"), intent);
+}
+
+/// Compares target registers with one canonical indexed-array storage descriptor.
+pub fn compare_array_value_type(
+    e: &mut impl Emitter,
+    arm: &str,
+    x86: &str,
+    value_type: impl Into<crate::ArrayValueType>,
+    intent: &str,
+) {
+    let value_type = value_type.into();
+    op(
+        e,
+        &format!("cmp {arm}, #{value_type}"),
+        &format!("cmp {x86}, {value_type}"),
+        intent,
+    );
+}
+
+/// Compares target registers with one canonical boxed PHP value tag.
+pub fn compare_value_tag(
+    e: &mut impl Emitter,
+    arm: &str,
+    x86: &str,
+    tag: crate::ValueTag,
+    intent: &str,
+) {
+    op(e, &format!("cmp {arm}, #{tag}"), &format!("cmp {x86}, {tag}"), intent);
+}
+
 /// Loads a state word without borrowing another helper's live address register.
 pub fn load(e: &mut impl Emitter, arm: &str, x86: &str, symbol: &str) {
     let reg = if e.arch() == Arch::AArch64 { arm } else { x86 };

@@ -135,17 +135,17 @@ pub fn emit_hash_slice(emitter: &mut Emitter) {
 
     // -- duplicate or retain the entry value according to this entry's runtime tag --
     emitter.instruction("ldr x5, [sp, #40]");                                   // x5 = source entry value_tag
-    emitter.instruction("cmp x5, #1");                                          // is this entry's value a string?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x5", elephc_memoir::ValueTag::STRING); // is this entry's value a string?
     emitter.instruction("b.eq __rt_hash_slice_value_str");                      // string values need fresh persisted payloads
-    emitter.instruction("cmp x5, #4");                                          // is this entry's value an indexed array?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x5", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is this entry's value an indexed array?
     emitter.instruction("b.eq __rt_hash_slice_value_ref");                      // nested refcounted values need retains
-    emitter.instruction("cmp x5, #5");                                          // is this entry's value an associative array?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x5", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is this entry's value an associative array?
     emitter.instruction("b.eq __rt_hash_slice_value_ref");                      // nested refcounted values need retains
-    emitter.instruction("cmp x5, #6");                                          // is this entry's value an object?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x5", elephc_memoir::ValueTag::OBJECT); // is this entry's value an object?
     emitter.instruction("b.eq __rt_hash_slice_value_ref");                      // nested refcounted values need retains
-    emitter.instruction("cmp x5, #7");                                          // is this entry's value a boxed mixed cell?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x5", elephc_memoir::ValueTag::MIXED);                                          // is this entry's value a boxed mixed cell?
     emitter.instruction("b.eq __rt_hash_slice_value_ref");                      // nested refcounted values need retains
-    emitter.instruction("cmp x5, #10");                                         // is this entry's value a callable descriptor?
+    elephc_memoir::emit_compare_array_value_type(emitter, "x5", elephc_memoir::ValueTag::CALLABLE);                                         // is this entry's value a callable descriptor?
     emitter.instruction("b.eq __rt_hash_slice_value_ref");                      // runtime descriptors need retains; static descriptors are ignored by incref
     let payload = HashPayloadSlots { low: 24, reload_later: false };
     payload.emit_reload(emitter);
@@ -277,17 +277,17 @@ fn emit_hash_slice_linux_x86_64(emitter: &mut Emitter) {
 
     // -- duplicate or retain the entry value according to this entry's runtime tag --
     emitter.instruction("mov r10, QWORD PTR [rbp - 56]");                       // r10 = source entry value_tag
-    emitter.instruction("cmp r10, 1");                                          // is this entry's value a string?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::STRING); // is this entry's value a string?
     emitter.instruction("je __rt_hash_slice_value_str");                        // string values need fresh persisted payloads
-    emitter.instruction("cmp r10, 4");                                          // is this entry's value an indexed array?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // is this entry's value an indexed array?
     emitter.instruction("je __rt_hash_slice_value_ref");                        // nested refcounted values need retains
-    emitter.instruction("cmp r10, 5");                                          // is this entry's value an associative array?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // is this entry's value an associative array?
     emitter.instruction("je __rt_hash_slice_value_ref");                        // nested refcounted values need retains
-    emitter.instruction("cmp r10, 6");                                          // is this entry's value an object?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::OBJECT); // is this entry's value an object?
     emitter.instruction("je __rt_hash_slice_value_ref");                        // nested refcounted values need retains
-    emitter.instruction("cmp r10, 7");                                          // is this entry's value a boxed mixed cell?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::MIXED);                                          // is this entry's value a boxed mixed cell?
     emitter.instruction("je __rt_hash_slice_value_ref");                        // nested refcounted values need retains
-    emitter.instruction("cmp r10, 10");                                         // is this entry's value a callable descriptor?
+    elephc_memoir::emit_compare_array_value_type(emitter, "r10", elephc_memoir::ValueTag::CALLABLE);                                         // is this entry's value a callable descriptor?
     emitter.instruction("je __rt_hash_slice_value_ref");                        // runtime descriptors need retains; static descriptors are ignored by incref
     let payload = HashPayloadSlots { low: 40, reload_later: false };
     payload.emit_reload(emitter);

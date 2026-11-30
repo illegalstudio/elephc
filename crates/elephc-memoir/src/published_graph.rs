@@ -9,7 +9,6 @@
 //! - Candidate collection stays disabled and nested collection stays suppressed until every pin is retired.
 //! - The result reports newly dispatched object destructors so callers can repeat after graph mutation.
 
-use crate::layout::{CALLABLE_HEAP_KIND, REFERENCE_CELL_HEAP_KIND};
 use crate::{abi, Arch, Emitter};
 
 const FRAME: usize = 80;
@@ -97,7 +96,7 @@ fn emit_aarch64(emitter: &mut impl Emitter) {
     emitter.instruction("ldr x0, [x10, x9, lsl #3]");                           // borrow the next snapshot-owned payload
     emitter.instruction("ldr x11, [x0, #-8]");                                  // inspect physical kind and persistent destructor state
     emitter.instruction("and x12, x11, #0xff");                                 // isolate the managed heap kind
-    emitter.instruction("cmp x12, #4");                                         // only object nodes dispatch PHP destructors
+    crate::heap_kind::emit_compare_kind(emitter, "x12", crate::layout::OBJECT_KIND); // only object nodes dispatch PHP destructors
     emitter.instruction("b.ne __rt_shutdown_destruct_graph_object_next");       // containers remain pinned without a callback
     emitter.instruction(&format!(
         "tbnz x11, #14, __rt_shutdown_destruct_graph_object_next"
@@ -175,13 +174,13 @@ fn emit_scan_aarch64(emitter: &mut impl Emitter, phase: ScanPhase) {
     emitter.instruction(&format!("cbz w12, {next}"));                           // free-list blocks carry no managed graph owner
     emitter.instruction("ldr x13, [x9, #8]");                                   // load kind plus persistent and transient metadata
     emitter.instruction("and x14, x13, #0xff");                                 // isolate the physical heap kind
-    emitter.instruction("cmp x14, #2");                                         // graph containers start at indexed arrays
+    crate::heap_kind::emit_compare_kind(emitter, "x14", crate::layout::ARRAY_KIND); // graph containers start at indexed arrays
     emitter.instruction(&format!("b.lo {next}"));                               // raw blocks and strings are not traversed
-    emitter.instruction("cmp x14, #5");                                         // ordinary graph containers end at boxed Mixed
+    crate::heap_kind::emit_compare_kind(emitter, "x14", crate::layout::MIXED_KIND); // ordinary graph containers end at boxed Mixed
     emitter.instruction(&format!("b.ls {known}"));                              // admit array, hash, object, and Mixed nodes
-    emitter.instruction(&format!("cmp x14, #{CALLABLE_HEAP_KIND}"));            // callable descriptors own capture graphs
+    crate::heap_kind::emit_compare_kind(emitter, "x14", crate::layout::CALLABLE_KIND); // callable descriptors own capture graphs
     emitter.instruction(&format!("b.eq {ready}"));                              // admit callable graph nodes
-    emitter.instruction(&format!("cmp x14, #{REFERENCE_CELL_HEAP_KIND}"));      // reference cells own typed graph children
+    crate::heap_kind::emit_compare_kind(emitter, "x14", crate::layout::REFERENCE_CELL_KIND); // reference cells own typed graph children
     emitter.instruction(&format!("b.eq {ready}"));                              // admit reference-cell graph nodes
     emitter.instruction(&format!("b {next}"));                                  // ignore unrelated managed block kinds
     emitter.label(&known);
@@ -198,7 +197,7 @@ fn emit_scan_aarch64(emitter: &mut impl Emitter, phase: ScanPhase) {
             abi::load_at_offset(emitter, "x15", COUNT);
             emitter.instruction("add x15, x15, #1");                            // reserve one snapshot slot for this marked node
             abi::store_at_offset(emitter, "x15", COUNT);
-            emitter.instruction("cmp x14, #4");                                 // only objects can require a destructor callback
+            crate::heap_kind::emit_compare_kind(emitter, "x14", crate::layout::OBJECT_KIND); // only objects can require a destructor callback
             emitter.instruction(&format!("b.ne {next}"));                       // other graph nodes need pins but no callback
             emitter.instruction(&format!("tbnz x13, #14, {next}"));             // completed destructors need no new pass
             emitter.instruction(&format!("tbnz w12, #31, {next}"));             // do not reenter an active destructor
@@ -268,7 +267,7 @@ fn emit_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov r11, QWORD PTR [rdi - 8]");                        // inspect physical kind and persistent destructor state
     emitter.instruction("mov r10, r11");                                        // preserve the full metadata word
     emitter.instruction("and r10d, 0xff");                                      // isolate the managed heap kind
-    emitter.instruction("cmp r10d, 4");                                         // only object nodes dispatch PHP destructors
+    crate::heap_kind::emit_compare_kind(emitter, "r10d", crate::layout::OBJECT_KIND); // only object nodes dispatch PHP destructors
     emitter.instruction("jne __rt_shutdown_destruct_graph_object_next");        // containers remain pinned without a callback
     emitter.instruction(&format!(
         "test r11, {:#x}",
@@ -346,13 +345,13 @@ fn emit_scan_x86_64(emitter: &mut impl Emitter, phase: ScanPhase) {
     emitter.instruction("mov r11, QWORD PTR [r8 + 8]");                         // load kind plus persistent and transient metadata
     emitter.instruction("mov edx, r11d");                                       // retain the full word while isolating its kind
     emitter.instruction("and edx, 0xff");                                       // isolate the physical heap kind
-    emitter.instruction("cmp edx, 2");                                          // graph containers start at indexed arrays
+    crate::heap_kind::emit_compare_kind(emitter, "edx", crate::layout::ARRAY_KIND); // graph containers start at indexed arrays
     emitter.instruction(&format!("jb {next}"));                                 // raw blocks and strings are not traversed
-    emitter.instruction("cmp edx, 5");                                          // ordinary graph containers end at boxed Mixed
+    crate::heap_kind::emit_compare_kind(emitter, "edx", crate::layout::MIXED_KIND); // ordinary graph containers end at boxed Mixed
     emitter.instruction(&format!("jbe {known}"));                               // admit array, hash, object, and Mixed nodes
-    emitter.instruction(&format!("cmp edx, {CALLABLE_HEAP_KIND}"));             // callable descriptors own capture graphs
+    crate::heap_kind::emit_compare_kind(emitter, "edx", crate::layout::CALLABLE_KIND); // callable descriptors own capture graphs
     emitter.instruction(&format!("je {ready}"));                                // admit callable graph nodes
-    emitter.instruction(&format!("cmp edx, {REFERENCE_CELL_HEAP_KIND}"));       // reference cells own typed graph children
+    crate::heap_kind::emit_compare_kind(emitter, "edx", crate::layout::REFERENCE_CELL_KIND); // reference cells own typed graph children
     emitter.instruction(&format!("je {ready}"));                                // admit reference-cell graph nodes
     emitter.instruction(&format!("jmp {next}"));                                // ignore unrelated managed block kinds
     emitter.label(&known);
@@ -367,7 +366,7 @@ fn emit_scan_x86_64(emitter: &mut impl Emitter, phase: ScanPhase) {
         }
         ScanPhase::Count => {
             emitter.instruction(&format!("add QWORD PTR [rbp - {COUNT}], 1"));  // reserve one snapshot slot for this marked node
-            emitter.instruction("cmp edx, 4");                                  // only objects can require a destructor callback
+            crate::heap_kind::emit_compare_kind(emitter, "edx", crate::layout::OBJECT_KIND); // only objects can require a destructor callback
             emitter.instruction(&format!("jne {next}"));                        // other graph nodes need pins but no callback
             emitter.instruction(&format!(
                 "test r11, {:#x}",

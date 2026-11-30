@@ -194,9 +194,9 @@ pub fn emit_ob_result_to_bytes(emitter: &mut Emitter) {
     emitter.instruction("cbz x0, __rt_ob_res_none");                            // no result cell — pass the raw bytes through
     emitter.instruction("str x0, [sp, #0]");                                    // save the handler result cell
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the result tag and payload words
-    emitter.instruction("cmp x0, #1");                                          // string payloads already provide a borrowed byte pair
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // string payloads already provide a borrowed byte pair
     emitter.instruction("b.eq __rt_ob_res_persist");                            // persist strings once while their result cell remains alive
-    emitter.instruction("cmp x0, #3");                                          // is the result a boolean cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // is the result a boolean cell?
     emitter.instruction("b.ne __rt_ob_res_cast");                               // non-bool results are stringified
     emitter.instruction("cbnz x1, __rt_ob_res_cast");                           // boolean true is stringified like PHP ("1")
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the result cell for release
@@ -230,12 +230,12 @@ fn emit_ob_result_to_bytes_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_ob_res_none_x86");                             // no result cell — pass the raw bytes through
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the handler result cell
     emitter.instruction("call __rt_mixed_unbox");                               // expose the result tag and payload words
-    emitter.instruction("cmp rax, 1");                                          // a string result already carries its borrowed byte pair
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // a string result already carries its borrowed byte pair
     emitter.instruction("jne __rt_ob_res_nonstring_x86");                       // other PHP values still require scalar string conversion
     emitter.instruction("mov rax, rdi");                                        // adapt the borrowed string payload to persistence input
     emitter.instruction("jmp __rt_ob_res_persist_x86");                         // avoid allocating an unused intermediate string copy
     emitter.label("__rt_ob_res_nonstring_x86");
-    emitter.instruction("cmp rax, 3");                                          // is the result a boolean cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // is the result a boolean cell?
     emitter.instruction("jne __rt_ob_res_cast_x86");                            // non-bool results are stringified
     emitter.instruction("test rdi, rdi");                                       // boolean payload: false = 0
     emitter.instruction("jnz __rt_ob_res_cast_x86");                            // boolean true is stringified like PHP ("1")
@@ -284,7 +284,7 @@ pub fn emit_ob_invoke_descriptor(emitter: &mut Emitter) {
     // (the buffer pointer/length already sit in x1/x2, str_persist's input pair)
     emitter.instruction("bl __rt_str_persist");                                 // copy the buffer prefix into an owned heap string
     emitter.instruction("str x1, [sp, #16]");                                   // save the persisted string pointer
-    emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string payload
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string payload
     emitter.instruction("bl __rt_mixed_from_value");                            // box (and retain) the string into a Mixed cell
     emitter.instruction("str x0, [sp, #24]");                                   // save the boxed buffer-string cell
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the persisted string pointer
@@ -297,7 +297,7 @@ pub fn emit_ob_invoke_descriptor(emitter: &mut Emitter) {
     argument_storage::emit_append_owned_cell(emitter, 16, 24);
     emitter.instruction("ldr x1, [sp, #8]");                                    // phase value = the saved phase argument
     emitter.instruction("mov x2, #0");                                          // integer payloads do not use a high word
-    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = integer payload
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer payload
     emitter.instruction("bl __rt_mixed_from_value");                            // box the phase into a Mixed cell
     emitter.instruction("str x0, [sp, #24]");                                   // save the boxed phase cell
     emitter.instruction("mov x1, x0");                                          // append value = the boxed phase cell
@@ -359,7 +359,7 @@ fn emit_ob_invoke_descriptor_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the persisted string pointer
     emitter.instruction("mov rdi, rax");                                        // Mixed payload low word = the string pointer
     emitter.instruction("mov rsi, rdx");                                        // Mixed payload high word = the string length
-    emitter.instruction("mov eax, 1");                                          // runtime tag 1 = string payload
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string payload
     emitter.instruction("call __rt_mixed_from_value");                          // box (and retain) the string into a Mixed cell
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the boxed buffer-string cell
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload the persisted string pointer
@@ -373,7 +373,7 @@ fn emit_ob_invoke_descriptor_x86_64(emitter: &mut Emitter) {
     argument_storage::emit_append_owned_cell(emitter, 24, 32);
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // Mixed payload low word = the phase value
     emitter.instruction("xor esi, esi");                                        // integer payloads do not use a high word
-    emitter.instruction("xor eax, eax");                                        // runtime tag 0 = integer payload
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
     emitter.instruction("call __rt_mixed_from_value");                          // box the phase into a Mixed cell
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the boxed phase cell
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // append target = the argument array

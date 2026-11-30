@@ -149,7 +149,7 @@ fn emit_reflection_attribute_new_aarch64(
     emit_set_factory_property_aarch64(emitter, layout);
     emit_set_target_property_aarch64(emitter, layout);
     emit_set_repeated_property_aarch64(emitter, layout);
-    emitter.instruction("mov x0, #6");                                          // runtime tag 6 = object
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 = object
     emitter.instruction("ldr x1, [sp, #24]");                                   // move the ReflectionAttribute object pointer into the Mixed payload
     emitter.instruction("mov x2, xzr");                                         // object payloads do not use a high word
     emitter.instruction("bl __rt_mixed_from_value");                            // box the ReflectionAttribute object for eval
@@ -190,7 +190,7 @@ fn emit_reflection_attribute_new_x86_64(emitter: &mut Emitter, layout: &Reflecti
     emit_set_repeated_property_x86_64(emitter, layout);
     emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // move the ReflectionAttribute object pointer into the Mixed payload
     emitter.instruction("xor esi, esi");                                        // object payloads do not use a high word
-    emitter.instruction("mov eax, 6");                                          // runtime tag 6 = object
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 = object
     emitter.instruction("call __rt_mixed_from_value");                          // box the ReflectionAttribute object for eval
     elephc_memoir::values::object_storage::emit_commit_object_construction(emitter, 48);
     emitter.instruction(&format!("jmp {}", done_label));                        // skip the fail-closed return path after boxing
@@ -283,9 +283,9 @@ fn emit_set_args_property_aarch64(
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the boxed eval attribute-argument array
     emitter.instruction(&format!("cbz x0, {}", fail_label));                    // reject malformed null argument arrays
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the argument array tag and payload pointer
-    emitter.instruction("cmp x0, #4");                                          // runtime tag 4 means indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means indexed array
     emitter.instruction(&format!("b.eq {}", args_ok_label));                    // accept indexed argument arrays from older eval paths
-    emitter.instruction("cmp x0, #5");                                          // runtime tag 5 means associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // runtime tag 5 means associative array
     emitter.instruction(&format!("b.ne {}", fail_label));                       // reject non-array argument metadata
     emitter.label(args_ok_label);
     emitter.instruction("str x1, [sp, #32]");                                   // save the unboxed argument array across incref
@@ -294,7 +294,7 @@ fn emit_set_args_property_aarch64(
     emitter.instruction("ldr x1, [sp, #32]");                                   // reload the retained argument array payload
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the ReflectionAttribute object pointer
     abi::emit_store_to_address(emitter, "x1", "x9", layout.args_lo);
-    emitter.instruction("mov x10, #4");                                         // store the native property array tag expected by getArguments()
+    elephc_memoir::emit_load_value_tag(emitter, "x10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                         // store the native property array tag expected by getArguments()
     abi::emit_store_to_address(emitter, "x10", "x9", layout.args_hi);
 }
 
@@ -309,9 +309,9 @@ fn emit_set_args_property_x86_64(
     emitter.instruction("test rax, rax");                                       // check whether the boxed argument array is null
     emitter.instruction(&format!("jz {}", fail_label));                         // reject malformed null argument arrays
     emitter.instruction("call __rt_mixed_unbox");                               // expose the argument array tag and payload pointer
-    emitter.instruction("cmp rax, 4");                                          // runtime tag 4 means indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means indexed array
     emitter.instruction(&format!("je {}", args_ok_label));                      // accept indexed argument arrays from older eval paths
-    emitter.instruction("cmp rax, 5");                                          // runtime tag 5 means associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // runtime tag 5 means associative array
     emitter.instruction(&format!("jne {}", fail_label));                        // reject non-array argument metadata
     emitter.label(args_ok_label);
     emitter.instruction("mov QWORD PTR [rbp - 56], rdi");                       // save the unboxed argument array across incref
@@ -320,7 +320,7 @@ fn emit_set_args_property_x86_64(
     emitter.instruction("mov rdi, QWORD PTR [rbp - 56]");                       // reload the retained argument array payload
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the ReflectionAttribute object pointer
     abi::emit_store_to_address(emitter, "rdi", "r10", layout.args_lo);
-    emitter.instruction("mov r11, 4");                                          // store the native property array tag expected by getArguments()
+    elephc_memoir::emit_load_value_tag(emitter, "r11", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // store the native property array tag expected by getArguments()
     abi::emit_store_to_address(emitter, "r11", "r10", layout.args_hi);
 }
 

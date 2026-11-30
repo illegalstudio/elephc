@@ -129,8 +129,8 @@ fn emit_probe(emitter: &mut Emitter) {
     emitter.instruction("jg __rt_json_integer_tree_probe_unsupported_x86");     // let the general encoder publish the depth error
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "r9", "rdi");
     emitter.instruction("mov r10, r9");                                         // copy the packed metadata for kind isolation
-    emitter.instruction("and r10, 0xff");                                       // isolate the uniform top-level heap kind
-    emitter.instruction("cmp r10, 2");                                          // kind 2 identifies indexed-array storage
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "r10", "r10");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "r10", elephc_memoir::layout::ARRAY_KIND);                                          // kind 2 identifies indexed-array storage
     emitter.instruction("jne __rt_json_integer_tree_probe_unsupported_x86");    // hashes and other containers need the general encoder
     elephc_memoir::values::packed_slots::emit_load_length(emitter, "r10", "rdi"); // load the logical array length
     emitter.instruction("test r10, r10");                                       // reject invalid negative metadata defensively
@@ -144,9 +144,9 @@ fn emit_probe(emitter: &mut Emitter) {
     elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "r9", "r9");
     emitter.instruction("cmp r9, 0");                                           // direct integer slots are eligible
     emitter.instruction("je __rt_json_integer_tree_probe_type_ok_x86");         // accept direct integer storage without a per-slot tag
-    emitter.instruction("cmp r9, 4");                                           // direct indexed-array slots are eligible
+    elephc_memoir::emit_compare_array_value_type(emitter, "r9", elephc_memoir::ValueTag::INDEXED_ARRAY); // direct indexed-array slots are eligible
     emitter.instruction("je __rt_json_integer_tree_probe_type_ok_x86");         // accept direct nested indexed-array storage
-    emitter.instruction("cmp r9, 7");                                           // boxed Mixed slots need per-cell tag checks
+    elephc_memoir::emit_compare_array_value_type(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // boxed Mixed slots need per-cell tag checks
     emitter.instruction("jne __rt_json_integer_tree_probe_unsupported_x86");    // reject every remaining payload layout
     emitter.label("__rt_json_integer_tree_probe_type_ok_x86");
     emitter.instruction("mov QWORD PTR [rbp - 40], r9");                        // save the accepted array value type
@@ -171,18 +171,18 @@ fn emit_probe(emitter: &mut Emitter) {
     emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                        // reload the packed array value type
     emitter.instruction("test r9, r9");                                         // direct integer slots need only decimal width
     emitter.instruction("jz __rt_json_integer_tree_probe_int_x86");             // direct integer slots need only decimal width
-    emitter.instruction("cmp r9, 4");                                           // direct nested arrays recurse without boxing
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::INDEXED_ARRAY); // direct nested arrays recurse without boxing
     emitter.instruction("je __rt_json_integer_tree_probe_array_x86");           // direct nested arrays recurse without boxing
 
     emit_branch_if_null_container(emitter, "r8", "r11", "__rt_json_integer_tree_probe_unsupported_x86");
     elephc_memoir::heap_kind::emit_load_metadata(emitter, "r11", "r8");
-    emitter.instruction("and r11, 0xff");                                       // isolate the uniform kind byte
-    emitter.instruction("cmp r11, 5");                                          // accepted boxed elements must be real Mixed cells
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "r11", "r11");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "r11", elephc_memoir::layout::MIXED_KIND);                                          // accepted boxed elements must be real Mixed cells
     emitter.instruction("jne __rt_json_integer_tree_probe_unsupported_x86");    // reference cells and other owners keep general semantics
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "r8");
     emitter.instruction("test r11, r11");                                       // boxed integers are eligible
     emitter.instruction("jz __rt_json_integer_tree_probe_mixed_int_x86");       // boxed integers are eligible
-    emitter.instruction("cmp r11, 4");                                          // boxed indexed arrays are eligible
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // boxed indexed arrays are eligible
     emitter.instruction("jne __rt_json_integer_tree_probe_unsupported_x86");    // strings, floats, bools, nulls and objects fall back
     elephc_memoir::layout::emit_load_mixed_low(emitter, "r8", "r8");
     emitter.instruction("jmp __rt_json_integer_tree_probe_array_x86");          // reuse the nested-array probe path for the boxed payload
@@ -264,10 +264,10 @@ fn emit_writer(emitter: &mut Emitter) {
     emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                        // reload the array value type
     emitter.instruction("test r9, r9");                                         // direct integer slots format in place
     emitter.instruction("jz __rt_json_integer_tree_write_int_x86");             // direct integer slots format in place
-    emitter.instruction("cmp r9, 4");                                           // direct nested arrays recurse into the same destination
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::INDEXED_ARRAY); // direct nested arrays recurse into the same destination
     emitter.instruction("je __rt_json_integer_tree_write_array_x86");           // direct nested arrays recurse into the same destination
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "r8");
-    emitter.instruction("cmp r11, 0");                                          // distinguish the two already-probed Mixed tags
+    elephc_memoir::emit_compare_value_tag(emitter, "r11", elephc_memoir::ValueTag::INT); // distinguish the two already-probed Mixed tags
     emitter.instruction("jne __rt_json_integer_tree_write_mixed_array_x86");    // the only other accepted Mixed tag is indexed array 4
     elephc_memoir::layout::emit_load_mixed_low(emitter, "r8", "r8");
     emitter.instruction("jmp __rt_json_integer_tree_write_int_x86");            // format the boxed integer through the shared path

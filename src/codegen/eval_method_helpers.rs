@@ -724,7 +724,7 @@ fn emit_method_call_aarch64(
     super::eval_callable_helpers::argument_owners::begin(emitter, 64, 48);
     abi::emit_branch_if_zero_wide(emitter, "x0", fail_label);                    // null Mixed receiver cannot dispatch a method
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose receiver tag and object payload
-    emitter.instruction("cmp x0, #6");                                          // runtime tag 6 means the Mixed receiver is an object
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means the Mixed receiver is an object
     abi::emit_branch_if_not_equal_wide(emitter, fail_label);                       // non-object receivers cannot dispatch instance methods
     emitter.instruction("str x1, [sp, #16]");                                   // save the unboxed object pointer for method calls
     emit_aarch64_builtin_throwable_method_dispatch(
@@ -782,7 +782,7 @@ fn emit_method_call_x86_64(
     emitter.instruction(&format!("jz {}", fail_label));                         // null Mixed receiver cannot dispatch a method
     emitter.instruction("mov rax, rdi");                                        // move the receiver into the mixed-unbox input register
     emitter.instruction("call __rt_mixed_unbox");                               // expose receiver tag and object payload
-    emitter.instruction("cmp rax, 6");                                          // runtime tag 6 means the Mixed receiver is an object
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means the Mixed receiver is an object
     emitter.instruction(&format!("jne {}", fail_label));                        // non-object receivers cannot dispatch instance methods
     emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // save the unboxed object pointer for method calls
     emit_x86_64_builtin_throwable_method_dispatch(
@@ -1310,7 +1310,7 @@ fn emit_aarch64_builtin_throwable_method_bodies(
         "x2",
         "x9",
     );
-    emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("bl __rt_mixed_from_value");                            // box the Throwable message as a Mixed string
     emitter.instruction(&format!("b {}", done_label));                          // return the boxed Throwable method result
 
@@ -1319,7 +1319,7 @@ fn emit_aarch64_builtin_throwable_method_bodies(
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the compact Throwable object for getCode()
     elephc_memoir::values::throwable_storage::emit_load_code(emitter, "x1", "x9");
     emitter.instruction("mov x2, xzr");                                         // integer payloads do not use a high word
-    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = integer
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer
     emitter.instruction("bl __rt_mixed_from_value");                            // box the Throwable code as a Mixed integer
     emitter.instruction(&format!("b {}", done_label));                          // return the boxed Throwable method result
     emit_builtin_throwable_previous_body(module, emitter, done_label, fail_label);
@@ -1342,7 +1342,7 @@ fn emit_x86_64_builtin_throwable_method_bodies(
         "rsi",
         "r10",
     );
-    emitter.instruction("mov eax, 1");                                          // runtime tag 1 = string
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
     emitter.instruction("call __rt_mixed_from_value");                          // box the Throwable message as a Mixed string
     emitter.instruction(&format!("jmp {}", done_label));                        // return the boxed Throwable method result
 
@@ -1351,7 +1351,7 @@ fn emit_x86_64_builtin_throwable_method_bodies(
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the compact Throwable object for getCode()
     elephc_memoir::values::throwable_storage::emit_load_code(emitter, "rdi", "r10");
     emitter.instruction("xor esi, esi");                                        // integer payloads do not use a high word
-    emitter.instruction("xor eax, eax");                                        // runtime tag 0 = integer
+    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
     emitter.instruction("call __rt_mixed_from_value");                          // box the Throwable code as a Mixed integer
     emitter.instruction(&format!("jmp {}", done_label));                        // return the boxed Throwable method result
     emit_builtin_throwable_previous_body(module, emitter, done_label, fail_label);
@@ -2207,10 +2207,20 @@ fn emit_aarch64_cast_eval_arg(
             emit_aarch64_cast_eval_object_arg(module, emitter, data, &class_name, fail_label);
         }
         PhpType::Array(_) => {
-            emit_aarch64_cast_eval_array_arg(emitter, param_ty, 4, fail_label);
+            emit_aarch64_cast_eval_array_arg(
+                emitter,
+                param_ty,
+                elephc_memoir::ValueTag::INDEXED_ARRAY,
+                fail_label,
+            );
         }
         PhpType::AssocArray { .. } => {
-            emit_aarch64_cast_eval_array_arg(emitter, param_ty, 5, fail_label);
+            emit_aarch64_cast_eval_array_arg(
+                emitter,
+                param_ty,
+                elephc_memoir::ValueTag::ASSOC_ARRAY,
+                fail_label,
+            );
         }
         PhpType::Iterable => {
             emit_aarch64_cast_eval_iterable_arg(module, emitter, label_prefix, fail_label);
@@ -2226,7 +2236,7 @@ fn emit_aarch64_cast_eval_tagged_scalar_arg(emitter: &mut Emitter, label_prefix:
     emitter.instruction("ldr x0, [x29, #-16]");                                 // reload the boxed eval argument for nullable-int inspection
     emitter.instruction("str x0, [sp, #-16]!");                                 // preserve the boxed eval argument across tag inspection
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the concrete eval argument tag and payload words
-    emitter.instruction("cmp x0, #8");                                          // runtime tag 8 means the nullable-int argument is null
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 means the nullable-int argument is null
     emitter.instruction(&format!("b.eq {}", null_label));                       // materialize a tagged null for null eval arguments
     emitter.instruction("ldr x0, [sp]");                                        // reload the boxed eval argument for integer coercion
     emitter.instruction("bl __rt_mixed_cast_int");                              // coerce the non-null eval argument to a PHP int payload
@@ -2249,7 +2259,7 @@ fn emit_aarch64_cast_eval_object_arg(
     if class_name.is_empty() {
         emitter.instruction("ldr x0, [x29, #-16]");                             // a generic object hint needs only the runtime object tag
         emitter.instruction("bl __rt_mixed_unbox");                             // expose the borrowed object payload
-        emitter.instruction("cmp x0, #6");                                      // scalars and null do not satisfy object
+        elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // scalars and null do not satisfy object
         abi::emit_branch_if_not_equal_wide(emitter, fail_label);                   // reject a non-object argument
         emitter.instruction("mov x0, x1");                                      // pass the native object pointer
         return;
@@ -2264,18 +2274,22 @@ fn emit_aarch64_cast_eval_object_arg(
     abi::emit_branch_if_zero_wide(emitter, "x0", fail_label);                    // reject values that fail the object type hint
     emitter.instruction("ldr x0, [x29, #-16]");                                 // reload the boxed eval argument for object unboxing
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the object payload for the native method call
-    emitter.instruction("cmp x0, #6");                                          // object type hints require an object payload, not a class string
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // object type hints require an object payload, not a class string
     abi::emit_branch_if_not_equal_wide(emitter, fail_label);                       // reject malformed non-object payloads
     emitter.instruction("mov x0, x1");                                          // place the unboxed object pointer in the result register
 }
 
 /// Validates and unboxes one ARM64 array-typed eval argument for native method dispatch.
-fn emit_aarch64_cast_eval_array_arg(emitter: &mut Emitter, param_ty: &PhpType, expected_tag: i64, fail_label: &str) {
+fn emit_aarch64_cast_eval_array_arg(
+    emitter: &mut Emitter,
+    param_ty: &PhpType,
+    expected_tag: elephc_memoir::ValueTag,
+    fail_label: &str,
+) {
     emitter.instruction("ldr x0, [x29, #-16]");                                 // reload the boxed eval argument for array unboxing
     if super::eval_argument_helpers::emit_unbox_mixed_element_array(emitter, param_ty, fail_label) { return; }
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the array payload for the native method call
-    abi::emit_load_int_immediate(emitter, "x9", expected_tag);
-    emitter.instruction("cmp x0, x9");                                          // compare the eval payload tag with the expected array ABI
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", expected_tag);         // compare the eval payload tag with the expected array ABI
     abi::emit_branch_if_not_equal_wide(emitter, fail_label);                       // reject array payloads with an incompatible ABI shape
     emitter.instruction("mov x0, x1");                                          // place the unboxed array pointer in the result register
 }
@@ -2293,11 +2307,11 @@ fn emit_aarch64_cast_eval_iterable_arg(
     let done = format!("{}_iterable_done", label_prefix);
     emitter.instruction("ldr x0, [x29, #-16]");                                 // reload the boxed eval argument for iterable unboxing
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the concrete iterable payload tag and pointer
-    emitter.instruction("cmp x0, #4");                                          // runtime tag 4 means indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means indexed array
     emitter.instruction(&format!("b.eq {}", payload_ok));                       // indexed arrays satisfy iterable parameters
-    emitter.instruction("cmp x0, #5");                                          // runtime tag 5 means associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // runtime tag 5 means associative array
     emitter.instruction(&format!("b.eq {}", payload_ok));                       // associative arrays satisfy iterable parameters
-    emitter.instruction("cmp x0, #6");                                          // runtime tag 6 means object
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means object
     emitter.instruction(&format!("b.eq {}", object_case));                      // object values need Traversable interface validation
     emitter.instruction(&format!("b {}", fail_label));                          // reject scalar values for iterable parameters
     emitter.label(&payload_ok);
@@ -2388,10 +2402,20 @@ fn emit_x86_64_cast_eval_arg(
             emit_x86_64_cast_eval_object_arg(module, emitter, data, &class_name, fail_label);
         }
         PhpType::Array(_) => {
-            emit_x86_64_cast_eval_array_arg(emitter, param_ty, 4, fail_label);
+            emit_x86_64_cast_eval_array_arg(
+                emitter,
+                param_ty,
+                elephc_memoir::ValueTag::INDEXED_ARRAY,
+                fail_label,
+            );
         }
         PhpType::AssocArray { .. } => {
-            emit_x86_64_cast_eval_array_arg(emitter, param_ty, 5, fail_label);
+            emit_x86_64_cast_eval_array_arg(
+                emitter,
+                param_ty,
+                elephc_memoir::ValueTag::ASSOC_ARRAY,
+                fail_label,
+            );
         }
         PhpType::Iterable => {
             emit_x86_64_cast_eval_iterable_arg(module, emitter, label_prefix, fail_label);
@@ -2406,7 +2430,7 @@ fn emit_x86_64_cast_eval_tagged_scalar_arg(emitter: &mut Emitter, label_prefix: 
     let done_label = format!("{}_tagged_scalar_done", label_prefix);
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed eval argument for nullable-int inspection
     emitter.instruction("call __rt_mixed_unbox");                               // expose the concrete eval argument tag and payload words
-    emitter.instruction("cmp rax, 8");                                          // runtime tag 8 means the nullable-int argument is null
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 means the nullable-int argument is null
     emitter.instruction(&format!("je {}", null_label));                         // materialize a tagged null for null eval arguments
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed eval argument for integer coercion
     emitter.instruction("call __rt_mixed_cast_int");                            // coerce the non-null eval argument to a PHP int payload
@@ -2428,7 +2452,7 @@ fn emit_x86_64_cast_eval_object_arg(
     if class_name.is_empty() {
         emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                   // a generic object hint needs only the runtime object tag
         emitter.instruction("call __rt_mixed_unbox");                           // expose the borrowed object payload
-        emitter.instruction("cmp rax, 6");                                      // scalars and null do not satisfy object
+        elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // scalars and null do not satisfy object
         emitter.instruction(&format!("jne {}", fail_label));                    // reject a non-object argument
         emitter.instruction("mov rax, rdi");                                    // pass the native object pointer
         return;
@@ -2444,18 +2468,22 @@ fn emit_x86_64_cast_eval_object_arg(
     emitter.instruction(&format!("je {}", fail_label));                         // reject values that fail the object type hint
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed eval argument for object unboxing
     emitter.instruction("call __rt_mixed_unbox");                               // expose the object payload for the native method call
-    emitter.instruction("cmp rax, 6");                                          // object type hints require an object payload, not a class string
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // object type hints require an object payload, not a class string
     emitter.instruction(&format!("jne {}", fail_label));                        // reject malformed non-object payloads
     emitter.instruction("mov rax, rdi");                                        // place the unboxed object pointer in the result register
 }
 
 /// Validates and unboxes one x86_64 array-typed eval argument for native method dispatch.
-fn emit_x86_64_cast_eval_array_arg(emitter: &mut Emitter, param_ty: &PhpType, expected_tag: i64, fail_label: &str) {
+fn emit_x86_64_cast_eval_array_arg(
+    emitter: &mut Emitter,
+    param_ty: &PhpType,
+    expected_tag: elephc_memoir::ValueTag,
+    fail_label: &str,
+) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed eval argument for array unboxing
     if super::eval_argument_helpers::emit_unbox_mixed_element_array(emitter, param_ty, fail_label) { return; }
     emitter.instruction("call __rt_mixed_unbox");                               // expose the array payload for the native method call
-    abi::emit_load_int_immediate(emitter, "r10", expected_tag);
-    emitter.instruction("cmp rax, r10");                                        // compare the eval payload tag with the expected array ABI
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", expected_tag);        // compare the eval payload tag with the expected array ABI
     emitter.instruction(&format!("jne {}", fail_label));                        // reject array payloads with an incompatible ABI shape
     emitter.instruction("mov rax, rdi");                                        // place the unboxed array pointer in the result register
 }
@@ -2473,11 +2501,11 @@ fn emit_x86_64_cast_eval_iterable_arg(
     let done = format!("{}_iterable_done", label_prefix);
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed eval argument for iterable unboxing
     emitter.instruction("call __rt_mixed_unbox");                               // expose the concrete iterable payload tag and pointer
-    emitter.instruction("cmp rax, 4");                                          // runtime tag 4 means indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means indexed array
     emitter.instruction(&format!("je {}", payload_ok));                         // indexed arrays satisfy iterable parameters
-    emitter.instruction("cmp rax, 5");                                          // runtime tag 5 means associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // runtime tag 5 means associative array
     emitter.instruction(&format!("je {}", payload_ok));                         // associative arrays satisfy iterable parameters
-    emitter.instruction("cmp rax, 6");                                          // runtime tag 6 means object
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 means object
     emitter.instruction(&format!("je {}", object_case));                        // object values need Traversable interface validation
     emitter.instruction(&format!("jmp {}", fail_label));                        // reject scalar values for iterable parameters
     emitter.label(&payload_ok);
@@ -3099,8 +3127,18 @@ mod source_entry_tests {
             ] {
                 let mut emitter = Emitter::new(target);
                 match target.arch {
-                    Arch::AArch64 => emit_aarch64_cast_eval_array_arg(&mut emitter, &param, 4, "invalid"),
-                    Arch::X86_64 => emit_x86_64_cast_eval_array_arg(&mut emitter, &param, 4, "invalid"),
+                    Arch::AArch64 => emit_aarch64_cast_eval_array_arg(
+                        &mut emitter,
+                        &param,
+                        elephc_memoir::ValueTag::INDEXED_ARRAY,
+                        "invalid",
+                    ),
+                    Arch::X86_64 => emit_x86_64_cast_eval_array_arg(
+                        &mut emitter,
+                        &param,
+                        elephc_memoir::ValueTag::INDEXED_ARRAY,
+                        "invalid",
+                    ),
                 }
                 let asm = emitter.output();
                 let range = if target.arch == Arch::AArch64 { "sub x0, x0, #4" } else { "sub rax, 4" };

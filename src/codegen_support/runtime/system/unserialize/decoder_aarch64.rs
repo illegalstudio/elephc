@@ -150,7 +150,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
 
     // -- null: "N;" --
     emitter.label("__rt_unser_at_null");
-    emitter.instruction("mov x0, #8");                                          // value tag = null
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // value tag = null
     emitter.instruction("mov x1, #0");                                          // null payload low word
     emitter.instruction("mov x2, #0");                                          // null payload high word
     emitter.instruction("bl __rt_mixed_from_value");                            // box the null value
@@ -166,7 +166,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("ldrb w9, [x12, #2]");                                  // load the bool digit at offset 2
     emitter.instruction("sub w9, w9, #48");                                     // ASCII '0'/'1' -> 0/1
     emitter.instruction("and x1, x9, #1");                                      // clamp to a single bool bit
-    emitter.instruction("mov x0, #3");                                          // value tag = bool
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // value tag = bool
     emitter.instruction("mov x2, #0");                                          // bool high payload unused
     emitter.instruction("bl __rt_mixed_from_value");                            // box the bool value
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload position
@@ -204,7 +204,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.label("__rt_unser_at_int_box");
     emitter.instruction("str x10, [sp, #64]");                                  // save the cursor (at ';') across the box call
     emitter.instruction("mov x1, x11");                                         // value payload = parsed int
-    emitter.instruction("mov x0, #0");                                          // value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // value tag = int
     emitter.instruction("mov x2, #0");                                          // int high payload unused
     emitter.instruction("bl __rt_mixed_from_value");                            // box the int value
     emitter.instruction("ldr x10, [sp, #64]");                                  // reload the cursor
@@ -238,7 +238,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("b.ne __rt_unser_at_fail");                             // reject partial conversions such as `1x;`
     emitter.instruction("fmov x9, d0");                                         // move the parsed double into a GPR
     emitter.instruction("mov x1, x9");                                          // value payload = float bits
-    emitter.instruction("mov x0, #2");                                          // value tag = float
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // value tag = float
     emitter.instruction("mov x2, #0");                                          // float high payload unused
     emitter.instruction("bl __rt_mixed_from_value");                            // box the float value
     emitter.instruction("ldr x10, [sp, #64]");                                  // reload the strtod endptr
@@ -272,7 +272,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("str x9, [sp, #64]");                                   // save raw end across the box call
     emitter.instruction("mov x1, x10");                                         // string payload pointer = raw bytes
     emitter.instruction("mov x2, x11");                                         // string payload length
-    emitter.instruction("mov x0, #1");                                          // value tag = string (mixed_from_value persists it)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // value tag = string (mixed_from_value persists it)
     emitter.instruction("bl __rt_mixed_from_value");                            // box an owned copy of the string
     emitter.instruction("ldr x10, [sp, #64]");                                  // reload raw end
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload base
@@ -306,7 +306,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("sub x12, x10, x9");                                    // body position offset
     emitter.instruction("str x12, [sp, #8]");                                   // advance the cursor to the body
     emitter.instruction("mov x0, x11");                                         // hash capacity = entry count
-    emitter.instruction("mov x1, #7");                                          // hash value_type = boxed Mixed
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // hash value_type = boxed Mixed
     emitter.instruction("bl __rt_hash_new");                                    // allocate the destination hash
     emitter.instruction("str x0, [sp, #24]");                                   // save the hash pointer
     emitter.instruction("str x0, [sp, #104]");                                  // keep the unfinished array reachable by exception cleanup
@@ -454,7 +454,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("cbz x10, __rt_unser_obj_default");                     // no __unserialize → inject properties by name
     emitter.instruction("str x10, [sp, #72]");                                  // park the __unserialize target across the body parse
     emitter.instruction("ldr x0, [sp, #32]");                                   // entry count = hash capacity hint
-    emitter.instruction("mov x1, #7");                                          // hash value_type = boxed Mixed
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // hash value_type = boxed Mixed
     emitter.instruction("bl __rt_hash_new");                                    // allocate the $data hash
     emitter.instruction("str x0, [sp, #80]");                                   // save the $data hash pointer
     emitter.instruction("str x0, [sp, #112]");                                  // keep unfinished hydration data reachable by exception cleanup
@@ -495,7 +495,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #80]");                                   // blocked objects own an opaque Mixed property hash
     emitter.instruction("cbnz x9, __rt_unser_obj_default_props");               // hydrated objects use their declared property slots
     emitter.instruction("ldr x0, [sp, #32]");                                   // property count is the hash capacity hint
-    emitter.instruction("mov x1, #7");                                          // values are boxed Mixed cells
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // values are boxed Mixed cells
     emitter.instruction("bl __rt_hash_new");                                    // allocate property hash before parsing values
     emitter.instruction("ldr x9, [sp, #24]");                                   // incomplete-object payload
     emitter.instruction(&format!("str x0, [x9, #{PROPERTY_HASH}]"));            // transfer hash ownership into incomplete object
@@ -642,7 +642,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("cbz x13, __rt_unser_at_ref_fail");                     // reserved but unpublished registry slot → null
     emitter.label("__rt_unser_at_ref_deref");
     emitter.instruction("ldr x10, [x13]");                                      // inspect the registry cell's boxed tag
-    emitter.instruction("cmp x10, #7");                                         // does the slot hold a nested Mixed wrapper?
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::MIXED); // does the slot hold a nested Mixed wrapper?
     emitter.instruction("b.ne __rt_unser_at_ref_deref_done");                   // concrete cells resolve directly
     emitter.instruction("ldr x13, [x13, #8]");                                  // follow the wrapper to the current owner
     emitter.instruction("cbz x13, __rt_unser_at_ref_fail");                     // a cleared wrapper resolves to null
@@ -652,7 +652,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("cmp x10, #114");                                       // lowercase r denotes object identity, not an array reference
     emitter.instruction("b.ne __rt_unser_at_ref_clone");                        // uppercase R accepts any published value shape
     emitter.instruction("ldr x10, [x13]");                                      // inspect the published value tag
-    emitter.instruction("cmp x10, #6");                                         // require an object for lowercase r
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::OBJECT); // require an object for lowercase r
     emitter.instruction("b.ne __rt_unser_at_ref_fail");                         // reject a non-object identity target
     emitter.label("__rt_unser_at_ref_clone");
     emitter.instruction("mov x0, x13");                                         // supply the borrowed registry cell to the shared clone helper
