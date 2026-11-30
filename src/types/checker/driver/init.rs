@@ -147,6 +147,7 @@ impl Checker {
             finally_break_continue_bases: Vec::new(),
             current_loop_storage_scope: crate::types::TOP_LEVEL_SCOPE.to_string(),
             warnings: Vec::new(),
+            active_constant_inferences: Vec::new(),
             reference_property_promotions: HashSet::new(),
             pending_class_parents: HashMap::new(),
             declared_class_ancestry: HashMap::new(),
