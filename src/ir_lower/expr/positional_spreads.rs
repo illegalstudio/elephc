@@ -6,6 +6,8 @@
 //!
 //! Key details:
 //! - Preserves source-order evaluation, EIR typing, effects, and ownership contracts.
+//! - A source without a static list type keeps the concrete list it was lowered as; anything
+//!   else at the variadic boundary is boxed for the runtime slice (`spread_temp_type`).
 
 use super::*;
 use crate::names::NameKind;
@@ -80,17 +82,7 @@ pub(super) fn lower_positional_spread_args_with_signature(
     }
     let spread = lower_expr(ctx, inner);
     let spread = root_evaluated_call_argument(ctx, spread, inner.span);
-    // A source with no static list type (a call's result) keeps the list layout it was
-    // lowered with. Only a boxed value at the variadic boundary is sliced by the runtime
-    // helper, which dispatches on the actual payload instead of assuming a raw array layout;
-    // boxing a raw list there instead leaves the tail holding boxed cells under the
-    // variadic's element type.
-    let spread_type = known_spread_type.unwrap_or_else(|| {
-        match ctx.builder.value_php_type(spread.value).codegen_repr() {
-            list @ PhpType::Array(_) => list,
-            _ => PhpType::Mixed,
-        }
-    });
+    let spread_type = spread_temp_type(ctx, known_spread_type, spread.value);
     let temp_name = ctx.declare_hidden_temp(spread_type.clone());
     store_value_into_temp(ctx, &temp_name, spread_type, spread, args[spread_idx].span);
     let spread_expr = Expr::new(ExprKind::Variable(temp_name), inner.span);
@@ -407,6 +399,28 @@ pub(super) fn static_indexed_spread_len(expr: &Expr) -> Option<usize> {
     }
 }
 
+/// Chooses the type of the hidden temporary an unpacked source is staged in.
+///
+/// A source with a static list type keeps it. A source without one (a call's result) at the
+/// variadic boundary is boxed and sliced by the runtime helper, which dispatches on the actual
+/// payload, unless it was lowered as a list of concrete elements: boxing such a list leaves the
+/// tail holding boxed cells under the variadic's element type, which read as heap addresses.
+fn spread_temp_type(
+    ctx: &LoweringContext<'_, '_>,
+    known: Option<PhpType>,
+    lowered: ValueId,
+) -> PhpType {
+    if let Some(list) = known {
+        return list;
+    }
+    match ctx.builder.value_php_type(lowered).codegen_repr() {
+        PhpType::Array(element) if element.codegen_repr() != PhpType::Mixed => {
+            PhpType::Array(element)
+        }
+        _ => PhpType::Mixed,
+    }
+}
+
 /// Returns the single trailing spread position without assuming its storage layout.
 fn trailing_spread_arg_index(args: &[Expr]) -> Option<usize> {
     let spread_indices = args
@@ -456,6 +470,8 @@ pub(super) fn indexed_spread_source_type(
         ExprKind::ArrayAccess { .. } | ExprKind::ErrorSuppress(_) => {
             spread_source_storage_type_for_ir(ctx, expr)
         }
+        ExprKind::FunctionCall { name, args } => int_keyed_hash_values_type(ctx, name.as_str(), args)
+            .unwrap_or_else(|| array_literal_element_type_for_ir(ctx, expr)),
         _ => array_literal_element_type_for_ir(ctx, expr),
     }
     .codegen_repr();
@@ -463,6 +479,33 @@ pub(super) fn indexed_spread_source_type(
         Some(ty)
     } else {
         None
+    }
+}
+
+/// Returns `array<V>` for `array_values($a)` of a local `$a` stored as an int-keyed hash.
+///
+/// A key-preserving sort turns a packed list into such a hash, and `...$a` then unpacks
+/// `array_values($a)`. Typing that call as the list `$a` was keeps every unpack shape that a
+/// sorted packed list supported, including one that binds required parameters.
+fn int_keyed_hash_values_type(
+    ctx: &LoweringContext<'_, '_>,
+    name: &str,
+    args: &[Expr],
+) -> Option<PhpType> {
+    if crate::names::php_symbol_key(name.trim_start_matches('\\')) != "array_values" {
+        return None;
+    }
+    let [arg] = args else {
+        return None;
+    };
+    let ExprKind::Variable(local) = &arg.kind else {
+        return None;
+    };
+    match ctx.local_type(local).codegen_repr() {
+        PhpType::AssocArray { key, value } if key.codegen_repr() == PhpType::Int => {
+            Some(PhpType::Array(value))
+        }
+        _ => None,
     }
 }
 

@@ -397,3 +397,24 @@ echo json_encode($a), "\n";
     );
     assert_eq!(out, "vkvkvk 3:60\n{\"0\":30,\"2\":20,\"1\":10}\n");
 }
+
+/// Verifies a sorted list unpacked into a required parameter and a variadic binds both.
+///
+/// `...$a` of the sorted list unpacks `array_values($a)`, which keeps the list type `$a` had,
+/// so the first element binds the required parameter as it did for the packed list.
+#[test]
+fn test_sorted_list_spreads_into_required_parameters_and_a_variadic() {
+    let out = compile_and_run(
+        r#"<?php
+function first_and_rest($first, int ...$rest) { echo $first, ":", implode(",", $rest), "\n"; }
+function pair($x, $y) { echo $x, "+", $y, "\n"; }
+$a = [30, 10, 20];
+asort($a);
+first_and_rest(...$a);
+$b = [5, 1];
+asort($b);
+pair(...$b);
+"#,
+    );
+    assert_eq!(out, "10:20,30\n1+5\n");
+}
