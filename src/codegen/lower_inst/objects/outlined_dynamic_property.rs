@@ -758,7 +758,27 @@ fn emit_get_helper_body(
     let class_names = super::dynamic_property_read_entry::class_names_by_id(ctx);
     let arm_owner = super::dynamic_property_read_entry::shared_read_arm_owners(ctx, &class_names, &candidates);
     let match_labels = arm_owner.iter().map(|owner| match_labels[*owner].clone()).collect::<Vec<_>>();
-    let hash_arms = if delegate { Vec::new() } else { mixed_class_hash_arms(ctx, "", &[])? };
+    // A class with both a name-addressable hash and a magic accessor answers from the hash first
+    // and asks `__get` (or `__isset`) only on a miss, as php does: it gets one combined arm, and
+    // is not also a plain hash arm, which would answer null on the miss without asking.
+    let magic_hash_arms = if !delegate
+        && (super::mixed_property_reads::magic_calls_get(mode)
+            || super::mixed_property_reads::magic_isset_alone(mode))
+    {
+        runtime_magic_read_arms(ctx, mode)?
+            .into_iter()
+            .filter(|arm| arm.hash_offset.is_some())
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let magic_hash_ids = magic_hash_arms.iter().map(|arm| arm.magic.class_id).collect::<Vec<_>>();
+    let magic_hash_labels = magic_hash_arms
+        .iter()
+        .map(|arm| ctx.next_label(&format!(
+            "mixed_dyn_prop_get_hashmagic_{}", label_fragment(&arm.magic.class_name))))
+        .collect::<Vec<_>>();
+    let hash_arms = if delegate { Vec::new() } else { mixed_class_hash_arms(ctx, "", &magic_hash_ids)? };
     let hash_labels = hash_arms
         .iter()
         .map(|arm| {
@@ -827,10 +847,20 @@ fn emit_get_helper_body(
         }
         emit_branch_if_stacked_object_class_matches(ctx, arm.class_id, 16, label);
     }
+    for (arm, label) in magic_hash_arms.iter().zip(magic_hash_labels.iter()) {
+        emit_branch_if_stacked_object_class_matches(ctx, arm.magic.class_id, 16, label);
+    }
     if !delegate {
         emit_branch_if_stacked_object_is_stdclass(ctx, 16, &stdclass_label);
     }
     abi::emit_jump(ctx.emitter, &miss_label);
+
+    for (arm, label) in magic_hash_arms.iter().zip(magic_hash_labels.iter()) {
+        ctx.emitter.label(label);
+        // The arm releases the ladder frame itself on every path.
+        emit_runtime_magic_property_arm(ctx, &arm.magic, arm.hash_offset, 16, 0, LADDER_FRAME_BYTES)?;
+        abi::emit_jump(ctx.emitter, &done_label);
+    }
 
     for (index, (arm, label)) in hash_arms.iter().zip(hash_labels.iter()).enumerate() {
         if hash_owner[index] != index || row_plan.as_ref().is_some_and(|plan| plan.hash_rowed[index]) {

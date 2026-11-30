@@ -1874,6 +1874,38 @@ $ref = &$l; $ref++; var_dump($l);
     );
 }
 
+/// Verifies a runtime-named property read, `+=`, `++` and `--` on a class with `__get`/`__set`
+/// calls the accessors like php (a read through a `mixed` receiver included), also when the
+/// program writes a runtime-named property, which gives the class a per-instance hash the read
+/// must consult before `__get`. Expected output is `php -n` 8.5.
+#[test]
+fn test_runtime_named_magic_property_updates_call_get_and_set_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+class M { private $d = ['x' => 5];
+  function __get($k) { echo "get $k|"; return $this->d[$k]; }
+  function __set($k, $v) { echo "set $k=$v|"; $this->d[$k] = $v; } }
+function readMixed(mixed $m, string $n) { return $m->$n; }
+function writeMixed(mixed $m, string $n) { $m->$n = 9; }
+$m = new M; $n = 'x';
+echo readMixed($m, $n), "\n";
+writeMixed($m, $n); echo "\n";
+$m->$n += 1; echo "\n";
+$m->$n++; echo "\n";
+$u = $m->$n++; echo $u, "\n";
+$u = ++$m->$n; echo $u, "\n";
+$u = $m->$n--; echo $u, "\n";
+function upMixed(mixed $o, string $k) { $o->$k += 2; $o->$k++; return ++$o->$k; }
+echo upMixed($m, $n), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "get x|5\nset x=9|\nget x|set x=10|\nget x|set x=11|\nget x|set x=12|11\nget x|set x=13|13\n\
+         get x|set x=12|13\nget x|set x=14|get x|set x=15|get x|set x=16|16\n"
+    );
+}
+
 /// Verifies `++`/`--` on a runtime-named property, in the statement, postfix and prefix forms and
 /// through an erased (`mixed`) receiver: a string carries, a null decrement stays null and a
 /// number steps by one, as php's kernel does. Expected output is `php -n` 8.5.10.
