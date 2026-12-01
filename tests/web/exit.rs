@@ -192,6 +192,45 @@ fn web_exit_200_requests_keep_one_worker_and_flat_memory() {
     assert!(end < warm + 4096, "memory grew from {warm} KiB to {end} KiB over 180 exits");
 }
 
+/// In the application lifecycle `exit()` ends the request, and the one application object keeps
+/// serving in the same process: the count goes on and the pid never changes.
+#[test]
+fn web_exit_ends_the_request_in_application_mode() {
+    let dir = make_test_dir("web_exit_application");
+    let src = r#"<?php
+use Elephc\Web\Request;
+use Elephc\Web\Worker;
+use Elephc\Web\WorkerApplication;
+class Application implements WorkerApplication {
+    private int $count = 0;
+    public function handle(Request $request): void {
+        $this->count++;
+        if (($_SERVER['REQUEST_URI'] ?? '') === '/exit') { ob_start(); echo "before;"; exit("bye"); }
+        echo $this->count, ':', getmypid();
+    }
+    public function shutdown(): void {}
+}
+Worker::register(new Application());
+"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &["--web-lifecycle=application", "--strict-php"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let first = http_request(&addr, "GET", "/", &[], "");
+    let (count, pid) = raw_response_body(&first).split_once(':').expect("count:pid").to_owned();
+    assert_eq!(count, "1", "{first:?}");
+    for round in 0..3 {
+        let exited = http_request(&addr, "GET", "/exit", &[], "");
+        assert!(exited.starts_with("HTTP/1.1 200"), "{exited:?}");
+        assert_eq!(raw_response_body(&exited), "before;bye", "{exited:?}");
+        let next = http_request(&addr, "GET", "/", &[], "");
+        assert_eq!(
+            raw_response_body(&next),
+            format!("{}:{pid}", 3 + 2 * round),
+            "the application did not keep serving in the same process: {next:?}"
+        );
+    }
+}
+
 /// `exit()` inside `eval()` code ends the request like a compiled one: the output so far is
 /// sent, no `finally` of either side runs, and the worker serves the next request. Expected
 /// body from php: `a;e;E`.

@@ -1182,6 +1182,7 @@ pub(super) fn emit_web_exit_landing(ctx: &mut FunctionContext<'_>) {
         }
     }
     abi::emit_store_zero_to_symbol(ctx.emitter, "_exc_value", 0);
+    abi::emit_store_zero_to_symbol(ctx.emitter, "_ob_flushing", 0);
     ctx.emitter.bl_c("elephc_web_handle_uncaught_exception");
     emit_web_exit_pop(ctx);
     emit_exception_activation_pop(ctx);
@@ -1317,6 +1318,10 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
     // php flushes the buffers still open at request shutdown, after the destructors, so
     // `ob_start(); echo "x";` and an `exit()` inside a buffer both send what they buffered.
     abi::emit_call_label(ctx.emitter, "__rt_ob_flush_all");
+    // The drain's re-entry guard stays set after it finishes (a process exit never needs it
+    // back). A handler that returns to a longer-lived loop must clear it, or the application
+    // lifecycle's first request, whose own end-of-request drain follows, would drain nothing.
+    abi::emit_store_zero_to_symbol(ctx.emitter, "_ob_flushing", 0);
     // Per-request local teardown may run PHP destructors, so it belongs inside
     // the request's `{main}` frame just like process-exit teardown does.
     emit_instr_exit(ctx);
