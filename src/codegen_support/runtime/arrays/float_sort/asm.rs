@@ -12,10 +12,13 @@ use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Branch relation shared by the two supported instruction sets.
 #[derive(Clone, Copy)]
-pub(super) enum Cond { Eq, Ne, Lt, Le, Gt, Ge }
+pub(in crate::codegen_support::runtime::arrays) enum Cond { Eq, Ne, Lt, Le, Gt, Ge }
 
 /// Emits the float sort's pointer-word operations through target-aware ABI helpers.
-pub(super) struct Asm<'a> { pub emitter: &'a mut Emitter }
+///
+/// The stable merge sorter (`super::super::merge_sort`) shares this vocabulary so one routine
+/// body serves both instruction sets.
+pub(in crate::codegen_support::runtime::arrays) struct Asm<'a> { pub emitter: &'a mut Emitter }
 
 impl Asm<'_> {
     /// Returns one caller-saved integer argument register.
