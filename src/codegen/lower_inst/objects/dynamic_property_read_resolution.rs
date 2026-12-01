@@ -426,6 +426,31 @@ pub(super) fn lower_runtime_dynamic_declared_prop_get(
     }
 
     ctx.emitter.label(&miss_label);
+    // A name no declared slot answers goes to `__get`/`__isset` on a class that has them, as php
+    // does: the receiver's class and every subclass that carries an accessor get one arm that asks
+    // the per-instance hash first and the accessor on a miss. The arm hands back an owned Mixed.
+    let magic_arms = runtime_magic_read_arms(ctx, mode)?
+        .into_iter()
+        .filter(|arm| super::property_compatibility::class_extends_class(ctx, &arm.magic.class_name, &class_name))
+        .collect::<Vec<_>>();
+    if !magic_arms.is_empty() {
+        let magic_labels = magic_arms
+            .iter()
+            .map(|arm| ctx.next_label(&format!("dyn_prop_magic_{}", label_fragment(&arm.magic.class_name))))
+            .collect::<Vec<_>>();
+        let rest_label = ctx.next_label("dyn_prop_miss_plain");
+        for (arm, label) in magic_arms.iter().zip(magic_labels.iter()) {
+            emit_branch_if_stacked_object_class_matches(ctx, arm.magic.class_id, 16, label);
+        }
+        abi::emit_jump(ctx.emitter, &rest_label);
+        for (arm, label) in magic_arms.iter().zip(magic_labels.iter()) {
+            ctx.emitter.label(label);
+            emit_runtime_magic_property_arm(ctx, &arm.magic, arm.hash_offset, 16, 0, 32)?;
+            cast_owned_property_cell_to_result(ctx, &inst.result_php_type.codegen_repr())?;
+            abi::emit_jump(ctx.emitter, &done_label);
+        }
+        ctx.emitter.label(&rest_label);
+    }
     // A class with per-instance hash storage keeps undeclared names there, so the ladder's miss
     // arm has to probe it before answering null: `$o->{$name}` must see exactly what the clone
     // override applicator, or a literal-name write, stored under the same key.

@@ -1076,6 +1076,18 @@ pub(super) fn lower_magic_get_prop(
     }
     emit_magic_get_args(ctx, object, property)?;
     super::super::emit_resolved_method_call(ctx, &target)?;
+    // A probe typed `?int` holds its answer as payload plus tag; an `int`/`bool`/`void` `__get`
+    // returns the payload alone, so the tag register still holds whatever the call left there.
+    if inst.result_php_type.codegen_repr() == PhpType::TaggedScalar
+        && !target.by_ref_return
+        && matches!(
+            target.return_ty.codegen_repr(),
+            PhpType::Int | PhpType::Bool | PhpType::Void | PhpType::Never
+        )
+    {
+        super::super::coerce_loaded_value_to_tagged_scalar(ctx, &target.return_ty.codegen_repr())?;
+        return store_if_result(ctx, inst);
+    }
     store_method_call_result(ctx, inst, &target)
 }
 

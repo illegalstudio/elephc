@@ -688,6 +688,52 @@ var_dump(empty($k->missing));
     );
 }
 
+/// Verifies `??` and a plain read of an undeclared name on a class with `__get` and no `__isset`
+/// call `__get` and return its value, for a literal and a runtime name on a known class, whatever
+/// scalar `__get` returns (the probe result used to keep a stale tag and read as null, or the
+/// runtime name skipped `__get` and read as the null sentinel). Expected output is `php -n` 8.5.
+#[test]
+fn test_coalesce_and_runtime_name_read_call_get_without_isset_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+class M { public function __get($n) { echo "get($n)\n"; return 1; } }
+class S { public function __get($n) { echo "get($n)\n"; return "s"; } }
+class T { public function __get($n): int { echo "get($n)\n"; return 7; } }
+class U { public function __get($n): mixed { echo "get($n)\n"; return 7; } }
+$o = new M(); $x = $o->missing ?? "dflt"; var_dump($x);
+$o = new S(); $x = $o->missing ?? "dflt"; var_dump($x);
+$o = new T(); $x = $o->missing ?? "dflt"; var_dump($x);
+$o = new U(); $x = $o->missing ?? "dflt"; var_dump($x);
+$o = new U(); $n = 'zz'; $x = $o->$n ?? "dflt"; var_dump($x);
+$o = new T(); $n = 'zz'; $x = $o->$n ?? "dflt"; var_dump($x);
+$p = new M(); $n = 'missing';
+var_dump($p->$n);
+var_dump($p->$n ?? "dflt");
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "get(missing)\n",
+            "int(1)\n",
+            "get(missing)\n",
+            "string(1) \"s\"\n",
+            "get(missing)\n",
+            "int(7)\n",
+            "get(missing)\n",
+            "int(7)\n",
+            "get(zz)\n",
+            "int(7)\n",
+            "get(zz)\n",
+            "int(7)\n",
+            "get(missing)\n",
+            "int(1)\n",
+            "get(missing)\n",
+            "int(1)\n",
+        )
+    );
+}
+
 /// A borrowed string parameter forwarded to a user function ahead of another argument is pinned
 /// while that argument is evaluated. The pin used to be handed to the call as an owned operand,
 /// and a callee returning `mixed` (a conservative return-alias summary) then never released it:
