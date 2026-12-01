@@ -250,6 +250,7 @@ mod sort_str;
 mod undefined_array_key_warning;
 mod float_compare_slots;
 mod float_sort;
+mod merge_sort;
 mod php_compare_slots;
 mod usort;
 mod usort_str;
@@ -643,6 +644,8 @@ pub use float_key_to_int::emit_float_key_to_int;
 pub use float_compare_slots::emit_float_compare_slots;
 /// Emit PHP-compatible sorting for raw float arrays.
 pub use float_sort::emit_float_sort;
+/// Emit the shared stable merge sort behind `sort()`, `rsort()` and `usort()`.
+pub use merge_sort::emit_merge_sort;
 /// Emit user-defined sort helper.
 pub use php_compare_slots::{emit_hash_sort_require_scalars, emit_php_compare_slots};
 pub use usort::emit_usort;
