@@ -2404,14 +2404,21 @@ fn test_float_plus_hex_spelling_string_uses_php_grammar() {
 }
 
 /// Verifies the `INF` spelling libc `strtod` accepts cannot reach the float path through a
-/// boxed `Mixed` operand: PHP has no `INF` numeric string, so the run is empty and the
-/// result stays finite.
+/// boxed `Mixed` operand: PHP has no `INF` numeric string, so the run is empty and, as for every
+/// string with no numeric prefix, the addition raises php's `TypeError` instead of reading
+/// infinity. A leading-numeric `"1e2INF"` keeps its `1e2` prefix (with the warning).
 #[test]
 fn test_float_plus_inf_spelling_string_is_not_infinite() {
     let out = compile_and_run(
-        r#"<?php $a = ["x" => "INF", "y" => 1.5]; var_dump($a["y"] + $a["x"]);"#,
+        r#"<?php $a = ["x" => "INF", "y" => 1.5];
+try { var_dump($a["y"] + $a["x"]); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+set_error_handler(function ($n, $s) { echo "[$s]\n"; return true; });
+var_dump($a["y"] + "1e2INF");"#,
     );
-    assert_eq!(out, "float(1.5)\n");
+    assert_eq!(
+        out,
+        "Unsupported operand types: float + string\n[A non-numeric value encountered]\nfloat(101.5)\n"
+    );
 }
 
 /// Verifies the underscore separator is not part of PHP's numeric-string grammar, so
@@ -2422,14 +2429,15 @@ fn test_underscore_separator_string_uses_numeric_prefix_only() {
     assert_eq!(out, "int(2)\n");
 }
 
-/// Pins the documented incompatibility for a **runtime** non-numeric string: PHP raises a
-/// `TypeError`, elephc coerces the missing numeric prefix to `0`. Only a constant string
-/// literal is rejected at compile time (see
-/// `error_tests::type_system::test_error_arithmetic_on_string`).
+/// A **runtime** non-numeric string in arithmetic raises php's catchable `TypeError`, naming both
+/// operand types, exactly as a constant one does.
 #[test]
-fn test_runtime_non_numeric_string_coerces_to_zero() {
-    let out = compile_and_run(r#"<?php $x = $argc > 99 ? "1" : "hi"; var_dump($x + 1);"#);
-    assert_eq!(out, "int(1)\n");
+fn test_runtime_non_numeric_string_raises_type_error() {
+    let out = compile_and_run(
+        r#"<?php $x = $argc > 99 ? "1" : "hi";
+try { var_dump($x + 1); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }"#,
+    );
+    assert_eq!(out, "Unsupported operand types: string + int\n");
 }
 
 /// Unary plus is `$x * 1`: a numeric string becomes an int or float, a bool or null an int, and
