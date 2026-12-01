@@ -29,6 +29,9 @@ mod apm;
 #[path = "web/application.rs"]
 mod application;
 
+#[path = "web/exit.rs"]
+mod exit;
+
 #[path = "web/isolated_json.rs"]
 mod isolated_json;
 
@@ -2368,7 +2371,8 @@ fn web_sigterm_shuts_down_cleanly() {
 #[test]
 fn web_worker_respawns_after_crash() {
     let dir = make_test_dir("web_respawn");
-    let src = "<?php if (($_SERVER['REQUEST_URI'] ?? '') === '/crash') { exit(1); } echo \"alive\";";
+    // A real crash: `abort()` raises SIGABRT. (`exit()` no longer kills the worker.)
+    let src = "<?php extern function abort(): void;\nif (($_SERVER['REQUEST_URI'] ?? '') === '/crash') { abort(); } echo \"alive\";";
     let bin = compile_web(&dir, src, "app");
     let port = free_port();
     let addr = format!("127.0.0.1:{}", port);
@@ -2396,7 +2400,7 @@ fn web_worker_respawns_after_crash() {
 fn web_handler_crash_returns_500_and_next_request_survives() {
     for mode in ["pool", "request"] {
         let dir = make_test_dir(&format!("web_handler_crash_500_{mode}"));
-        let src = "<?php if (($_SERVER['REQUEST_URI'] ?? '') === '/crash') { exit(1); } echo \"alive\";";
+        let src = "<?php extern function abort(): void;\nif (($_SERVER['REQUEST_URI'] ?? '') === '/crash') { abort(); } echo \"alive\";";
         let bin = compile_isolated_web(&dir, src, "app", mode);
         let port = free_port();
         let addr = format!("127.0.0.1:{port}");

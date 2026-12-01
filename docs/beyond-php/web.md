@@ -257,6 +257,36 @@ defaults to `text/html`; elephc-web sets nothing unless you call `header()`).
 
 See `examples/web-response/` for a runnable demo.
 
+### `exit()` and `die()`
+
+`exit` / `die` ends the **request**, never the worker, in all three modes (default worker,
+`pool`, `request`). The response is what the script had produced: the status and headers
+already set (`header('Location: /x'); exit;` answers `302` with that header),
+the body printed so far plus a string status (`exit("gone")`), and nothing for an integer
+status (`exit(3)` prints nothing and the response is still `200`: a web response has no
+process status). Open output buffers are flushed, the session is saved, upload temp files are
+removed, and the worker serves the next request from the same process (a loop of requests that
+each call `exit` never changes the worker's pid).
+
+The unwind skips every `catch` and `finally` between the `exit` and the request, as php does:
+`try { exit("x"); } finally { echo "f"; }` prints `x` only. Destructors of objects the unwind
+abandons run, and so do those of the objects still alive at the end of the request.
+
+Open output buffers are flushed at the end of every request, an `exit` or not, after the
+destructors have run, so `ob_start(); echo "x";` sends `x`. An `exit` raised while the request is
+ending (inside a destructor, or an output callback running at that point) also ends only the
+request: php stops running further destructors there, and so does the unwind.
+
+An `exit` inside `eval()` code takes the same path.
+
+What is different from php:
+
+- `register_shutdown_function()` does not exist in elephc, so no shutdown function runs after an
+  `exit` (or at the end of any request). `session_register_shutdown()` is the only shutdown
+  registration available.
+- An `exit` raised where no request handler is active (the `opcache.preload` script, which runs
+  once in the master before serving) ends the process, as in a CLI program.
+
 ## A fuller example
 
 `examples/web-framework/` builds a tiny Laravel-style framework on top of `--web`

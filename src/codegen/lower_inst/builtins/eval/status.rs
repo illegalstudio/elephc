@@ -107,6 +107,12 @@ pub(in crate::codegen) fn emit_eval_status_helper_body(ctx: &mut FunctionContext
         &escaping_pcntl_label,
     );
     emit_branch_if_eval_status(ctx, EVAL_STATUS_USER_FATAL, &user_fatal_label);
+    // Only a `--web` handler tells the interpreter to hand `exit()` back (the status never
+    // arrives elsewhere), so only a web module carries the request-ending unwind.
+    let exit_label = ctx.next_label("eval_status_exit");
+    if ctx.module.web {
+        emit_branch_if_eval_status(ctx, EVAL_STATUS_EXIT, &exit_label);
+    }
     emit_eval_fatal_message(ctx, EVAL_RUNTIME_FATAL_MESSAGE);
     ctx.emitter.label(&parse_error_label);
     emit_eval_fatal_message(ctx, EVAL_PARSE_ERROR_MESSAGE);
@@ -116,6 +122,11 @@ pub(in crate::codegen) fn emit_eval_status_helper_body(ctx: &mut FunctionContext
     emit_eval_fatal_message(ctx, EVAL_UNSUPPORTED_MESSAGE);
     ctx.emitter.label(&escaping_pcntl_label);
     emit_eval_fatal_message(ctx, EVAL_ESCAPING_PCNTL_CALLABLE_MESSAGE);
+    if ctx.module.web {
+        ctx.emitter.label(&exit_label);
+        // The interpreter already echoed a string status; the request ends like a compiled exit.
+        super::super::system::emit_exit_zero(ctx);
+    }
     ctx.emitter.label(&user_fatal_label);
     abi::emit_exit(ctx.emitter, 255);
     ctx.emitter.label(&ok_label);
