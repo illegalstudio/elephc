@@ -30,6 +30,13 @@ use crate::codegen::{CodegenIrError, Result};
 /// Lowers a string-to-integer conversion through PHP string cast rules.
 pub(super) fn lower_str_to_int(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let value = expect_operand(inst, 0)?;
+    let arithmetic = matches!(inst.immediate, Some(Immediate::ArithmeticOperand));
+    if arithmetic {
+        // An arithmetic operand reports a leading-numeric string at its own line. The site is
+        // published BEFORE the string is loaded: publishing uses the integer result register,
+        // which holds the string pointer on x86_64.
+        super::core_builtins::publish_warning_site(ctx, inst)?;
+    }
     let ty = ctx.load_value_to_result(value)?;
     if ty != PhpType::Str {
         return Err(CodegenIrError::unsupported(format!(
@@ -38,10 +45,8 @@ pub(super) fn lower_str_to_int(ctx: &mut FunctionContext<'_>, inst: &Instruction
             ty
         )));
     }
-    if matches!(inst.immediate, Some(Immediate::ArithmeticOperand)) {
-        // An arithmetic operand reports a leading-numeric string at its own line; the helper
-        // keeps the string in its result registers for the conversion below.
-        super::core_builtins::publish_warning_site(ctx, inst)?;
+    if arithmetic {
+        // The helper keeps the string in its result registers for the conversion below.
         abi::emit_call_label(ctx.emitter, "__rt_str_arith_warn");
     }
     abi::emit_call_label(ctx.emitter, "__rt_str_to_int");
