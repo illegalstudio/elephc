@@ -148,6 +148,7 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     abi::emit_store_reg_to_symbol(emitter, "x10", "_print_r_mode", 0);          // an escaping exception abandons a print_r(..., true) capture: the report must reach stdout
     abi::emit_store_reg_to_symbol(emitter, "x10", "_ob_in_handler", 0);         // and output produced inside an ob_start() handler is no longer discarded
     emitter.instruction("bl __rt_ob_flush_all");                                // drain every open output buffer before the report is written
+    emitter.instruction("bl __rt_fatal_capture_begin");                         // display_errors=stderr or off: render the report into the capture buffer
 
     abi::emit_load_symbol_to_reg(emitter, "x10", "_uncaught_report_mode", 0);
     abi::emit_load_symbol_to_reg(emitter, "x9", "_exc_value", 0);
@@ -197,15 +198,16 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     emitter.instruction("cbz x10, __rt_uncaught_exit");                         // ordinary uncaught exception: the report is complete
     emitter.instruction("bl __rt_debuginfo_fatal_text");                        // PHP follows the warning with the `__debuginfo() must return an array` fatal
     emitter.label("__rt_uncaught_exit");
+    emitter.instruction("bl __rt_fatal_capture_end");                           // route a captured report: stderr or nowhere
     emitter.instruction("bl __rt_run_exit_hook");                               // shut hosted PHP extensions down (RSHUTDOWN, MSHUTDOWN)
     emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 for an uncaught exception
     emitter.syscall(1);
 
     emitter.label("__rt_uncaught_fallback");
-    abi::emit_symbol_address(emitter, "x1", "_uncaught_exc_msg");
-    emitter.instruction(&format!("mov x2, #{}", UNCAUGHT_FALLBACK_LEN));        // the pre-existing constant message
-    emitter.instruction("mov x0, #1");                                          // fd = stdout
-    emitter.syscall(4);
+    abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_msg");
+    emitter.instruction(&format!("mov x1, #{}", UNCAUGHT_FALLBACK_LEN));        // the pre-existing constant message
+    emitter.instruction("mov x2, #0");                                          // a whole message
+    emitter.instruction("bl __rt_fatal_write");                                 // displayed where display_errors says
     emitter.instruction("bl __rt_run_exit_hook");                               // shut hosted PHP extensions down (RSHUTDOWN, MSHUTDOWN)
     emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // same status as the reporting path
     emitter.syscall(1);
@@ -476,7 +478,9 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp]");                                  // save frame pointer and return address for the helper calls
     emitter.instruction("mov x29, sp");                                         // establish the frame pointer
     emitter.instruction("bl __rt_ob_flush_all");                                // drain every open output buffer before the fatal is written
+    emitter.instruction("bl __rt_fatal_capture_begin");                         // display_errors=stderr or off: render the fatal into the capture buffer
     emitter.instruction("bl __rt_debuginfo_fatal_text");                        // the fatal line with its location
+    emitter.instruction("bl __rt_fatal_capture_end");                           // route a captured fatal: stderr or nowhere
     emitter.instruction("bl __rt_run_exit_hook");                               // shut hosted PHP extensions down (RSHUTDOWN, MSHUTDOWN)
     emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 on a fatal error
     emitter.syscall(1);
@@ -557,6 +561,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     abi::emit_store_reg_to_symbol(emitter, "r10", "_print_r_mode", 0);          // an escaping exception abandons a print_r(..., true) capture: the report must reach stdout
     abi::emit_store_reg_to_symbol(emitter, "r10", "_ob_in_handler", 0);         // and output produced inside an ob_start() handler is no longer discarded
     emitter.instruction("call __rt_ob_flush_all");                              // drain every open output buffer before the report is written
+    emitter.instruction("call __rt_fatal_capture_begin");                       // display_errors=stderr or off: render the report into the capture buffer
 
     abi::emit_load_symbol_to_reg(emitter, "r10", "_uncaught_report_mode", 0);
     abi::emit_load_symbol_to_reg(emitter, "r8", "_exc_value", 0);
@@ -608,6 +613,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_uncaught_exit");                               // ordinary uncaught exception: the report is complete
     emitter.instruction("call __rt_debuginfo_fatal_text");                      // PHP follows the warning with the `__debuginfo() must return an array` fatal
     emitter.label("__rt_uncaught_exit");
+    emitter.instruction("call __rt_fatal_capture_end");                         // route a captured report: stderr or nowhere
     emitter.instruction("call __rt_run_exit_hook");                             // shut hosted PHP extensions down (RSHUTDOWN, MSHUTDOWN)
     emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 for an uncaught exception
     emitter.instruction("mov eax, 60");                                         // Linux x86_64 syscall 60 = exit
@@ -615,12 +621,11 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ud2");                                                 // keep the terminal syscall from falling through into the next helper
 
     emitter.label("__rt_uncaught_fallback");
-    abi::emit_symbol_address(emitter, "rsi", "_uncaught_exc_msg");
-    emitter.instruction(&format!("mov edx, {}", UNCAUGHT_FALLBACK_LEN));        // the pre-existing constant message
-    emitter.instruction("mov edi, 1");                                          // fd = stdout
-    emitter.instruction("mov eax, 1");                                          // syscall 1 = write
-    emitter.instruction("syscall");                                             // write the constant fallback diagnostic to stdout
-    emitter.instruction("and rsp, -16");                                        // align the stack for the exit hook (this path never returns)
+    emitter.instruction("and rsp, -16");                                        // align the stack for the display and exit-hook calls (this path never returns)
+    abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_msg");
+    emitter.instruction(&format!("mov esi, {}", UNCAUGHT_FALLBACK_LEN));        // the pre-existing constant message
+    emitter.instruction("xor edx, edx");                                        // a whole message
+    emitter.instruction("call __rt_fatal_write");                               // displayed where display_errors says
     emitter.instruction("call __rt_run_exit_hook");                             // shut hosted PHP extensions down (RSHUTDOWN, MSHUTDOWN)
     emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS));         // same status as the reporting path
     emitter.instruction("mov eax, 60");                                         // syscall 60 = exit
@@ -898,7 +903,9 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     abi::emit_store_reg_to_symbol(emitter, "r10", "_print_r_mode", 0);          // the fatal abandons a print_r(..., true) capture: it must reach stdout
     abi::emit_store_reg_to_symbol(emitter, "r10", "_ob_in_handler", 0);         // and output produced inside an ob_start() handler is no longer discarded
     emitter.instruction("call __rt_ob_flush_all");                              // drain every open output buffer before the fatal is written
+    emitter.instruction("call __rt_fatal_capture_begin");                       // display_errors=stderr or off: render the fatal into the capture buffer
     emitter.instruction("call __rt_debuginfo_fatal_text");                      // the fatal line with its location
+    emitter.instruction("call __rt_fatal_capture_end");                         // route a captured fatal: stderr or nowhere
     emitter.instruction("call __rt_run_exit_hook");                             // shut hosted PHP extensions down (RSHUTDOWN, MSHUTDOWN)
     emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 on a fatal error
     emitter.instruction("mov eax, 60");                                         // Linux x86_64 syscall 60 = exit

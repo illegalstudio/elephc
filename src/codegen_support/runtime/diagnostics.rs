@@ -61,6 +61,8 @@ pub(crate) fn emit_diagnostics(emitter: &mut Emitter, features: RuntimeFeatures)
     super::last_error::emit_last_error(emitter);
     super::warning_dispatch::emit_warning_dispatch(emitter);
     emit_set_display_errors(emitter);
+    emit_fatal_write(emitter);
+    emit_fatal_capture(emitter);
     if emitter.target.arch == Arch::X86_64 {
         emit_diagnostics_linux_x86_64(emitter, features);
         return;
@@ -153,6 +155,214 @@ fn emit_set_display_errors(emitter: &mut Emitter) {
         }
     }
     emitter.instruction("ret");                                                 // the previous php mode
+}
+
+/// Emits `__rt_fatal_write(ptr, len, kind)`: the one routine every fatal diagnostic goes through,
+/// so a fatal follows php's `display_errors` exactly like a warning does. The text is a complete
+/// diagnostic line, `Fatal error: ...\n`, or one piece of it (`kind`):
+///
+/// - `0`, the whole message, with or without php's leading framing newline;
+/// - `1`, the first piece of a diagnostic written in several parts, which carries its own
+///   framing newline;
+/// - `2`, a later piece, written as it is.
+///
+/// - stdout (the default, mode 0 or 1): php prints the framing newline first (added here for a
+///   whole message that lacks it), then the text, through the echo layer (`__rt_stdout_write`:
+///   output buffers, `--web` response body).
+/// - stderr (mode 2): the text without the framing newline (a whole message or a first piece
+///   drops its leading one), written to descriptor 2.
+/// - off (mode 3): nothing. Unlike a warning, `@` never silences a fatal.
+///
+/// Pointer, length and kind arrive in the `__rt_stdout_write` registers plus the third argument
+/// register (`x0`/`x1`/`x2`, `rdi`/`rsi`/`rdx`). The routine returns, so a caller keeps its own
+/// exit path (`abi::emit_exit`, which also drains the output buffers the stdout form may still
+/// sit in).
+fn emit_fatal_write(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: fatal_write ---");
+    emitter.label_global("__rt_fatal_write");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("stp x29, x30, [sp, #-48]!");                   // frame for the display calls
+            emitter.instruction("mov x29, sp");                                 // establish the frame pointer
+            emitter.instruction("stp x0, x1, [sp, #16]");                       // keep the text pointer and length
+            emitter.instruction("str x2, [sp, #32]");                           // keep the piece kind
+            abi::emit_load_symbol_to_reg(emitter, "x9", "_rt_display_errors", 0); // php's display_errors mode, encoded
+            emitter.instruction("cmp x9, #3");                                  // 3 = display_errors off
+            emitter.instruction("b.eq __rt_fatal_write_done");                  // display nothing
+            emitter.instruction("cmp x9, #2");                                  // 2 = display_errors=stderr
+            emitter.instruction("b.eq __rt_fatal_write_stderr");                // raw write to stderr
+            emitter.instruction("cbnz x2, __rt_fatal_write_stdout");            // a piece never gets a framing newline added
+            emitter.instruction("ldrb w9, [x0]");                               // first byte of the message
+            emitter.instruction("cmp w9, #10");                                 // already framed by php's leading newline?
+            emitter.instruction("b.eq __rt_fatal_write_stdout");                // yes: write as is
+            abi::emit_symbol_address(emitter, "x0", "_rt_diag_leading_newline");
+            emitter.instruction("mov x1, #1");                                  // the framing newline is one byte
+            emitter.instruction("bl __rt_stdout_write");                        // php prints the blank line before a displayed fatal
+            emitter.instruction("ldp x0, x1, [sp, #16]");                       // reload the message
+            emitter.label("__rt_fatal_write_stdout");
+            emitter.instruction("bl __rt_stdout_write");                        // the echo layer: ob_*, print_r capture and --web capture apply
+            emitter.instruction("b __rt_fatal_write_done");                     // displayed
+            emitter.label("__rt_fatal_write_stderr");
+            emitter.instruction("cmp x2, #2");                                  // a later piece is written as it is
+            emitter.instruction("b.eq __rt_fatal_write_stderr_write");          // keep every byte
+            emitter.instruction("ldrb w9, [x0]");                               // first byte of the message or first piece
+            emitter.instruction("cmp w9, #10");                                 // the stdout framing newline?
+            emitter.instruction("b.ne __rt_fatal_write_stderr_write");          // an ordinary byte: write as is
+            emitter.instruction("add x0, x0, #1");                              // drop the newline: php's stderr form has none
+            emitter.instruction("subs x1, x1, #1");                             // one byte fewer
+            emitter.instruction("b.eq __rt_fatal_write_done");                  // nothing left to write
+            emitter.label("__rt_fatal_write_stderr_write");
+            emitter.instruction("mov x2, x1");                                  // write length
+            emitter.instruction("mov x1, x0");                                  // write buffer
+            emitter.instruction("mov x0, #2");                                  // fd = stderr
+            emitter.syscall(4);
+            emitter.label("__rt_fatal_write_done");
+            emitter.instruction("ldp x29, x30, [sp], #48");                     // release the frame
+            emitter.instruction("ret");                                         // back to the fatal site, which exits
+        }
+        Arch::X86_64 => {
+            emitter.instruction("push rbp");                                    // frame for the display calls
+            emitter.instruction("mov rbp, rsp");                                // establish the frame pointer
+            emitter.instruction("sub rsp, 32");                                 // saved text pointer, length and kind
+            emitter.instruction("and rsp, -16");                                // fatal sites may arrive with a skewed stack
+            emitter.instruction("mov QWORD PTR [rsp], rdi");                    // keep the text pointer
+            emitter.instruction("mov QWORD PTR [rsp + 8], rsi");                // keep the text length
+            emitter.instruction("mov QWORD PTR [rsp + 16], rdx");               // keep the piece kind
+            abi::emit_load_symbol_to_reg(emitter, "r10", "_rt_display_errors", 0); // php's display_errors mode, encoded
+            emitter.instruction("cmp r10, 3");                                  // 3 = display_errors off
+            emitter.instruction("je __rt_fatal_write_done");                    // display nothing
+            emitter.instruction("cmp r10, 2");                                  // 2 = display_errors=stderr
+            emitter.instruction("je __rt_fatal_write_stderr");                  // raw write to stderr
+            emitter.instruction("test rdx, rdx");                               // a piece never gets a framing newline added
+            emitter.instruction("jnz __rt_fatal_write_stdout");                 // write the piece as it is
+            emitter.instruction("cmp BYTE PTR [rdi], 10");                      // already framed by php's leading newline?
+            emitter.instruction("je __rt_fatal_write_stdout");                  // yes: write as is
+            abi::emit_symbol_address(emitter, "rdi", "_rt_diag_leading_newline");
+            emitter.instruction("mov esi, 1");                                  // the framing newline is one byte
+            emitter.instruction("call __rt_stdout_write");                      // php prints the blank line before a displayed fatal
+            emitter.instruction("mov rdi, QWORD PTR [rsp]");                    // reload the message pointer
+            emitter.instruction("mov rsi, QWORD PTR [rsp + 8]");                // reload the message length
+            emitter.label("__rt_fatal_write_stdout");
+            emitter.instruction("call __rt_stdout_write");                      // the echo layer: ob_*, print_r capture and --web capture apply
+            emitter.instruction("jmp __rt_fatal_write_done");                   // displayed
+            emitter.label("__rt_fatal_write_stderr");
+            emitter.instruction("cmp rdx, 2");                                  // a later piece is written as it is
+            emitter.instruction("je __rt_fatal_write_stderr_write");            // keep every byte
+            emitter.instruction("cmp BYTE PTR [rdi], 10");                      // the stdout framing newline?
+            emitter.instruction("jne __rt_fatal_write_stderr_write");           // an ordinary byte: write as is
+            emitter.instruction("inc rdi");                                     // drop the newline: php's stderr form has none
+            emitter.instruction("dec rsi");                                     // one byte fewer
+            emitter.instruction("jz __rt_fatal_write_done");                    // nothing left to write
+            emitter.label("__rt_fatal_write_stderr_write");
+            emitter.instruction("mov rdx, rsi");                                // write length
+            emitter.instruction("mov rsi, rdi");                                // write buffer
+            emitter.instruction("mov edi, 2");                                  // fd = stderr
+            emitter.instruction("mov eax, 1");                                  // Linux x86_64 syscall 1 = write
+            emitter.instruction("syscall");                                     // emit the fatal diagnostic to stderr
+            emitter.label("__rt_fatal_write_done");
+            emitter.instruction("mov rsp, rbp");                                // release the frame
+            emitter.instruction("pop rbp");                                     // restore the caller frame pointer
+            emitter.instruction("ret");                                         // back to the fatal site, which exits
+        }
+    }
+}
+
+/// Emits the display_errors routing for the multi-write fatal reports (the uncaught-exception
+/// report, whose trace frames are written by code that only knows the echo funnel).
+///
+/// `__rt_fatal_capture_begin` redirects the echo funnel into the print_r capture buffer when the
+/// mode is stderr or off; `__rt_fatal_capture_end` writes what was captured to stderr (without the
+/// stdout framing newline) or drops it. In the stdout modes both are no-ops and the report goes
+/// through the funnel as it is.
+fn emit_fatal_capture(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: fatal_capture_begin ---");
+    emitter.label_global("__rt_fatal_capture_begin");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_load_symbol_to_reg(emitter, "x9", "_rt_display_errors", 0);
+            emitter.instruction("cmp x9, #2");                                  // 0 and 1 display on stdout
+            emitter.instruction("b.lt __rt_fatal_capture_begin_ret");           // the report goes through the funnel as it is
+            emitter.instruction("sub sp, sp, #16");                             // reserve the linkage frame
+            emitter.instruction("stp x29, x30, [sp]");                          // save frame pointer and return address
+            emitter.instruction("mov x29, sp");                                 // establish the frame pointer
+            emitter.instruction("bl __rt_pr_abort");                            // start from an empty capture buffer
+            emitter.instruction("mov x9, #1");                                  // print_r return mode: the funnel appends to the capture buffer
+            abi::emit_store_reg_to_symbol(emitter, "x9", "_print_r_mode", 0);
+            emitter.instruction("ldp x29, x30, [sp]");                          // restore frame pointer and return address
+            emitter.instruction("add sp, sp, #16");                             // release the linkage frame
+            emitter.label("__rt_fatal_capture_begin_ret");
+            emitter.instruction("ret");                                         // back to the report
+        }
+        Arch::X86_64 => {
+            abi::emit_load_symbol_to_reg(emitter, "r10", "_rt_display_errors", 0);
+            emitter.instruction("cmp r10, 2");                                  // 0 and 1 display on stdout
+            emitter.instruction("jl __rt_fatal_capture_begin_ret");             // the report goes through the funnel as it is
+            emitter.instruction("push rbp");                                    // preserve the caller frame pointer and align the stack
+            emitter.instruction("mov rbp, rsp");                                // establish the frame pointer
+            emitter.instruction("call __rt_pr_abort");                          // start from an empty capture buffer
+            emitter.instruction("mov r10d, 1");                                 // print_r return mode: the funnel appends to the capture buffer
+            abi::emit_store_reg_to_symbol(emitter, "r10", "_print_r_mode", 0);
+            emitter.instruction("pop rbp");                                     // restore the caller frame pointer
+            emitter.label("__rt_fatal_capture_begin_ret");
+            emitter.instruction("ret");                                         // back to the report
+        }
+    }
+
+    emitter.blank();
+    emitter.comment("--- runtime: fatal_capture_end ---");
+    emitter.label_global("__rt_fatal_capture_end");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_load_symbol_to_reg(emitter, "x9", "_print_r_mode", 0);
+            emitter.instruction("cbz x9, __rt_fatal_capture_end_ret");          // nothing was redirected
+            emitter.instruction("mov x9, #0");                                  // the capture ends here
+            abi::emit_store_reg_to_symbol(emitter, "x9", "_print_r_mode", 0);
+            abi::emit_load_symbol_to_reg(emitter, "x9", "_rt_display_errors", 0);
+            emitter.instruction("cmp x9, #2");                                  // 2 = display_errors=stderr; 3 = off drops the report
+            emitter.instruction("b.ne __rt_fatal_capture_end_ret");             // off: display nothing
+            abi::emit_load_symbol_to_reg(emitter, "x1", "_print_r_ptr", 0);
+            abi::emit_load_symbol_to_reg(emitter, "x2", "_print_r_off", 0);
+            emitter.instruction("cbz x2, __rt_fatal_capture_end_ret");          // an empty report writes nothing
+            emitter.instruction("ldrb w9, [x1]");                               // first byte of the report
+            emitter.instruction("cmp w9, #10");                                 // the stdout framing newline?
+            emitter.instruction("b.ne __rt_fatal_capture_end_write");           // an ordinary byte: write as is
+            emitter.instruction("add x1, x1, #1");                              // php's stderr form has no leading blank line
+            emitter.instruction("subs x2, x2, #1");                             // one byte fewer
+            emitter.instruction("b.eq __rt_fatal_capture_end_ret");             // nothing left to write
+            emitter.label("__rt_fatal_capture_end_write");
+            emitter.instruction("mov x0, #2");                                  // fd = stderr
+            emitter.syscall(4);
+            emitter.label("__rt_fatal_capture_end_ret");
+            emitter.instruction("ret");                                         // back to the report
+        }
+        Arch::X86_64 => {
+            abi::emit_load_symbol_to_reg(emitter, "r10", "_print_r_mode", 0);
+            emitter.instruction("test r10, r10");                               // was the report redirected into the capture buffer?
+            emitter.instruction("jz __rt_fatal_capture_end_ret");               // nothing was redirected
+            emitter.instruction("xor r10d, r10d");                              // the capture ends here
+            abi::emit_store_reg_to_symbol(emitter, "r10", "_print_r_mode", 0);
+            abi::emit_load_symbol_to_reg(emitter, "r10", "_rt_display_errors", 0);
+            emitter.instruction("cmp r10, 2");                                  // 2 = display_errors=stderr; 3 = off drops the report
+            emitter.instruction("jne __rt_fatal_capture_end_ret");              // off: display nothing
+            abi::emit_load_symbol_to_reg(emitter, "rsi", "_print_r_ptr", 0);
+            abi::emit_load_symbol_to_reg(emitter, "rdx", "_print_r_off", 0);
+            emitter.instruction("test rdx, rdx");                               // an empty report writes nothing
+            emitter.instruction("jz __rt_fatal_capture_end_ret");               // nothing to write
+            emitter.instruction("cmp BYTE PTR [rsi], 10");                      // the stdout framing newline?
+            emitter.instruction("jne __rt_fatal_capture_end_write");            // an ordinary byte: write as is
+            emitter.instruction("inc rsi");                                     // php's stderr form has no leading blank line
+            emitter.instruction("dec rdx");                                     // one byte fewer
+            emitter.instruction("jz __rt_fatal_capture_end_ret");               // nothing left to write
+            emitter.label("__rt_fatal_capture_end_write");
+            emitter.instruction("mov edi, 2");                                  // fd = stderr
+            emitter.instruction("mov eax, 1");                                  // Linux x86_64 syscall 1 = write
+            emitter.instruction("syscall");                                     // emit the report to stderr
+            emitter.label("__rt_fatal_capture_end_ret");
+            emitter.instruction("ret");                                         // back to the report
+        }
+    }
 }
 
 /// Displays the diagnostic at `x0`/`x1` (pointer, length) where `display_errors` says: stdout

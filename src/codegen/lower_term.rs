@@ -477,23 +477,7 @@ fn lower_fatal(ctx: &mut FunctionContext<'_>, message: DataId) -> Result<()> {
     let (message_label, message_len) = ctx.intern_string_data(message)?;
     ctx.emitter.blank();
     ctx.emitter.comment("fatal");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #2");                              // fd = stderr for the EIR fatal diagnostic
-            ctx.emitter.adrp("x1", &message_label);
-            ctx.emitter.add_lo12("x1", "x1", &message_label);
-            ctx.emitter.instruction(&format!("mov x2, #{}", message_len));      // pass the EIR fatal diagnostic byte length to write
-            ctx.emitter.syscall(4);
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov edi, 2");                              // fd = stderr for the EIR fatal diagnostic
-            abi::emit_symbol_address(ctx.emitter, "rsi", &message_label);
-            ctx.emitter.instruction(&format!("mov edx, {}", message_len));      // pass the EIR fatal diagnostic byte length to write
-            ctx.emitter.instruction("mov eax, 1");                              // Linux x86_64 syscall 1 = write
-            ctx.emitter.instruction("syscall");                                 // emit the EIR fatal diagnostic before exiting
-        }
-    }
-    abi::emit_exit(ctx.emitter, 1);
+    abi::emit_fatal_write_and_exit(ctx.emitter, &message_label, message_len, 1);
     Ok(())
 }
 

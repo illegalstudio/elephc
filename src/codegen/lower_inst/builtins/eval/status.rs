@@ -328,20 +328,10 @@ pub(super) fn emit_eval_fatal_message(ctx: &mut FunctionContext<'_>, message: &s
     let (message_label, message_len) = ctx.data.add_string(message.as_bytes());
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #2");                              // write the eval runtime diagnostic to stderr
-            ctx.emitter.adrp("x1", &message_label);
-            ctx.emitter.add_lo12("x1", "x1", &message_label);
-            ctx.emitter
-                .instruction(&format!("mov x2, #{}", message_len)); // pass the eval runtime diagnostic byte length
-            ctx.emitter.syscall(4);
+            abi::emit_fatal_write(ctx.emitter, &message_label, message_len);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov edi, 2");                              // write the eval runtime diagnostic to Linux stderr
-            abi::emit_symbol_address(ctx.emitter, "rsi", &message_label);
-            ctx.emitter
-                .instruction(&format!("mov edx, {}", message_len)); // pass the eval runtime diagnostic byte length
-            ctx.emitter.instruction("mov eax, 1");                              // Linux x86_64 syscall 1 = write
-            ctx.emitter.instruction("syscall");                                 // emit the eval runtime diagnostic before exiting
+            abi::emit_fatal_write(ctx.emitter, &message_label, message_len);
         }
     }
 }

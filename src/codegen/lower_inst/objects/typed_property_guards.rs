@@ -391,21 +391,14 @@ pub(super) fn emit_uninitialized_typed_property_uncaught_fatal_if_no_handler(
         Arch::AArch64 => {
             abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_exc_handler_top", 0);
             ctx.emitter.instruction(&format!("cbnz x9, {}", throw_label));      // keep typed-property errors catchable when a handler is active
-            abi::emit_symbol_address(ctx.emitter, "x1", fatal_label);          // load the specific uninitialized typed-property fatal text
-            ctx.emitter.instruction(&format!("mov x2, #{}", fatal_len));        // pass the fatal diagnostic byte length to write()
-            ctx.emitter.instruction("mov x0, #2");                              // select stderr for the uninitialized typed-property fatal
-            ctx.emitter.syscall(4);
+            abi::emit_fatal_write(ctx.emitter, &fatal_label, fatal_len);
             abi::emit_exit(ctx.emitter, 1);
         }
         Arch::X86_64 => {
             abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_handler_top", 0);
             ctx.emitter.instruction("test r10, r10");                           // is there an active handler that can catch the Error?
             ctx.emitter.instruction(&format!("jne {}", throw_label));           // keep typed-property errors catchable when a handler is active
-            abi::emit_symbol_address(ctx.emitter, "rsi", fatal_label);          // load the specific uninitialized typed-property fatal text
-            ctx.emitter.instruction(&format!("mov edx, {}", fatal_len));        // pass the fatal diagnostic byte length to write()
-            ctx.emitter.instruction("mov edi, 2");                              // select stderr for the uninitialized typed-property fatal
-            ctx.emitter.instruction("mov eax, 1");                              // select Linux write syscall
-            ctx.emitter.instruction("syscall");                                 // write the specific uninitialized typed-property fatal diagnostic
+            abi::emit_fatal_write(ctx.emitter, &fatal_label, fatal_len);
             abi::emit_exit(ctx.emitter, 1);
         }
     }

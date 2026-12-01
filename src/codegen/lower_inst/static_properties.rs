@@ -268,19 +268,10 @@ fn emit_dynamic_static_property_type_mismatch_fatal(
     let (message_label, message_len) = ctx.data.add_string(message.as_bytes());
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #2");
-            abi::emit_symbol_address(ctx.emitter, "x1", &message_label);
-            ctx.emitter
-                .instruction(&format!("mov x2, #{}", message_len));
-            ctx.emitter.syscall(4);
+            abi::emit_fatal_write(ctx.emitter, &message_label, message_len);
         }
         Arch::X86_64 => {
-            abi::emit_symbol_address(ctx.emitter, "rsi", &message_label);
-            ctx.emitter
-                .instruction(&format!("mov edx, {}", message_len));
-            ctx.emitter.instruction("mov edi, 2");
-            ctx.emitter.instruction("mov eax, 1");
-            ctx.emitter.instruction("syscall");
+            abi::emit_fatal_write(ctx.emitter, &message_label, message_len);
         }
     }
     abi::emit_exit(ctx.emitter, 1);
@@ -1204,17 +1195,10 @@ fn emit_private_static_property_access_fatal(ctx: &mut FunctionContext<'_>) {
     let (message_label, message_len) = ctx.data.add_string(message.as_bytes());
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #2");                              // select stderr for the private static-property fatal
-            abi::emit_symbol_address(ctx.emitter, "x1", &message_label);
-            ctx.emitter.instruction(&format!("mov x2, #{}", message_len));      // pass the fatal diagnostic byte length to write()
-            ctx.emitter.syscall(4);
+            abi::emit_fatal_write(ctx.emitter, &message_label, message_len);
         }
         Arch::X86_64 => {
-            abi::emit_symbol_address(ctx.emitter, "rsi", &message_label);
-            ctx.emitter.instruction(&format!("mov edx, {}", message_len));      // pass the fatal diagnostic byte length to write()
-            ctx.emitter.instruction("mov edi, 2");                              // select stderr for the private static-property fatal
-            ctx.emitter.instruction("mov eax, 1");                              // select Linux write syscall
-            ctx.emitter.instruction("syscall");                                 // write the private static-property fatal diagnostic
+            abi::emit_fatal_write(ctx.emitter, &message_label, message_len);
         }
     }
     abi::emit_exit(ctx.emitter, 1);
@@ -1737,21 +1721,14 @@ fn emit_uninitialized_static_property_uncaught_fatal_if_no_handler(
         Arch::AArch64 => {
             abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_exc_handler_top", 0);
             ctx.emitter.instruction(&format!("cbnz x9, {}", throw_label));      // keep typed static-property errors catchable when a handler is active
-            abi::emit_symbol_address(ctx.emitter, "x1", fatal_label);          // load the specific uninitialized static-property fatal text
-            ctx.emitter.instruction(&format!("mov x2, #{}", fatal_len));        // pass the fatal diagnostic byte length to write()
-            ctx.emitter.instruction("mov x0, #2");                              // select stderr for the uninitialized static-property fatal
-            ctx.emitter.syscall(4);
+            abi::emit_fatal_write(ctx.emitter, &fatal_label, fatal_len);
             abi::emit_exit(ctx.emitter, 1);
         }
         Arch::X86_64 => {
             abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_handler_top", 0);
             ctx.emitter.instruction("test r10, r10");                           // is there an active handler that can catch the Error?
             ctx.emitter.instruction(&format!("jne {}", throw_label));           // keep typed static-property errors catchable when a handler is active
-            abi::emit_symbol_address(ctx.emitter, "rsi", fatal_label);          // load the specific uninitialized static-property fatal text
-            ctx.emitter.instruction(&format!("mov edx, {}", fatal_len));        // pass the fatal diagnostic byte length to write()
-            ctx.emitter.instruction("mov edi, 2");                              // select stderr for the uninitialized static-property fatal
-            ctx.emitter.instruction("mov eax, 1");                              // select Linux write syscall
-            ctx.emitter.instruction("syscall");                                 // write the specific uninitialized static-property fatal diagnostic
+            abi::emit_fatal_write(ctx.emitter, &fatal_label, fatal_len);
             abi::emit_exit(ctx.emitter, 1);
         }
     }

@@ -12,6 +12,7 @@
 //! - Storage comes from `__rt_concat_reserve`, so large repeated strings fall back to heap
 //!   storage instead of overrunning the fixed 64 KiB concat scratch buffer.
 
+use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::data::STR_REPEAT_TIMES_MSG;
@@ -145,12 +146,7 @@ pub fn emit_str_repeat(emitter: &mut Emitter) {
 
     // -- fatal error: negative repetition count --
     emitter.label("__rt_str_repeat_negative_times");
-    emitter.instruction("mov x0, #2");                                          // fd = stderr for the negative-repeat diagnostic
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_str_repeat_times_msg");
-    emitter.instruction(&format!("mov x2, #{}", STR_REPEAT_TIMES_MSG.len()));   // pass the exact negative-repeat diagnostic byte count
-    emitter.syscall(4);
-    emitter.instruction("mov x0, #1");                                          // exit code 1 for the negative-repeat abort path
-    emitter.syscall(1);
+    abi::emit_fatal_write_and_exit(emitter, "_str_repeat_times_msg", STR_REPEAT_TIMES_MSG.len(), 1);
 
     // -- fatal error: length * times does not fit a machine word --
     emitter.label("__rt_str_repeat_size_overflow");
@@ -274,14 +270,7 @@ fn emit_str_repeat_linux_x86_64(emitter: &mut Emitter) {
 
     // -- fatal error: negative repetition count --
     emitter.label("__rt_str_repeat_negative_times_linux_x86_64");
-    emitter.instruction("mov edi, 2");                                          // fd = stderr for the negative-repeat diagnostic
-    crate::codegen_support::abi::emit_symbol_address(emitter, "rsi", "_str_repeat_times_msg");
-    emitter.instruction(&format!("mov edx, {}", STR_REPEAT_TIMES_MSG.len()));   // pass the exact negative-repeat diagnostic byte count
-    emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 = write
-    emitter.instruction("syscall");                                             // emit the fatal negative-repeat message before terminating
-    emitter.instruction("mov edi, 1");                                          // exit code 1 for the negative-repeat abort path
-    emitter.instruction("mov eax, 231");                                        // Linux x86_64 syscall 231 = exit_group
-    emitter.instruction("syscall");                                             // terminate the process after reporting the invalid repeat count
+    abi::emit_fatal_write_and_exit(emitter, "_str_repeat_times_msg", STR_REPEAT_TIMES_MSG.len(), 1);
 
     // -- fatal error: length * times does not fit a machine word --
     emitter.label("__rt_str_repeat_size_overflow_linux_x86_64");

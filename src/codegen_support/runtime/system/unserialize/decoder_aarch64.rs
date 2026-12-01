@@ -7,6 +7,7 @@
 //! Key details:
 //! - The entry owns throw-safe cleanup; the decoder assumes the allocation-free preflight succeeded.
 
+use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::try_handlers::{
     TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
@@ -719,12 +720,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return x0=box, x1=newpos
 
     emitter.label_shared("__rt_unser_depth_fatal");
-    emitter.instruction("mov x0, #2");                                          // stderr file descriptor
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_unser_depth_msg");
-    emitter.instruction("mov x2, #48");                                         // complete unserialize-depth fatal diagnostic length
-    emitter.syscall(4);                                                          // write the fatal diagnostic without recursing further
-    emitter.instruction("mov x0, #1");                                          // non-zero failure status
-    emitter.syscall(1);                                                          // terminate the hostile parse immediately
+    abi::emit_fatal_write_and_exit(emitter, "_unser_depth_msg", 48, 1);
 
     // Back-references clone a registered value with its payload retain. Lowercase r
     // accepts object identity only; uppercase R can also read a completed array.

@@ -555,7 +555,7 @@ write(new Holder());
 /// Error is reported after those effects through the common throwable path.
 #[test]
 fn test_nullable_object_property_assign_on_null_receiver_fatals_after_rhs() {
-    let out = compile_and_run_capture(
+    let out = compile_and_run_capture_php_stdout(
         r#"<?php
 function receiver(): ?Holder {
     echo "receiver|";

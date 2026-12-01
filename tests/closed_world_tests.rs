@@ -419,13 +419,9 @@ fn closed_world_runtime_include_runs_units_answers_once_and_fails_like_php() {
         .expect("php must be installed to pin the reference behaviour");
 
     // The values: a compiled unit's return value, then `true` twice for `_once`, false for the
-    // failed includes (the first silenced). The warnings are displayed on stderr on both sides;
-    // the failed `require` raises a real `Error`, which elephc reports uncaught on stdout, so it
-    // is split off before the values are compared (this php run sends it to stderr).
-    let ours_stdout = text(&ours.stdout);
-    let (values, uncaught) = ours_stdout
-        .split_once("\nFatal error: ")
-        .unwrap_or((ours_stdout.as_str(), ""));
+    // failed includes (the first silenced). Both sides display diagnostics, the warnings and the
+    // failed `require`'s uncaught `Error`, on stderr, so stdout holds the values alone.
+    let values = text(&ours.stdout);
     assert_eq!(values, text(&php.stdout), "stdout differs from php");
     assert!(values.starts_with("array(2) {"));
 
@@ -443,10 +439,50 @@ fn closed_world_runtime_include_runs_units_answers_once_and_fails_like_php() {
 
     // `require` of a missing file is fatal in both, with php's message.
     let missing = format!("Failed opening required '{}/nope-1.php'", dir.display());
-    assert!(uncaught.starts_with(&format!("Uncaught Error: {missing}")), "{ours_stdout}");
+    assert!(
+        text(&ours.stderr).contains(&format!("Fatal error: Uncaught Error: {missing}")),
+        "{}",
+        text(&ours.stderr)
+    );
     assert!(theirs.contains(&format!("Fatal error: Uncaught Error: {missing}")));
     assert_eq!(ours.status.code(), php.status.code());
     assert!(!text(&ours.stdout).contains("unreachable"));
+}
+
+/// The failed `require`'s warnings and uncaught `Error` follow `display_errors` like php: stdout
+/// by default, stderr for `stderr`, nowhere for `0`; the values on stdout stay the same.
+#[test]
+fn closed_world_failed_require_follows_the_three_display_modes() {
+    let dir = include_fixture("cw_include_modes");
+    let missing = format!("Failed opening required '{}/nope-1.php'", dir.display());
+    let run_mode = |mode: Option<&str>| {
+        let mut flags = closed_flags(&dir);
+        if let Some(mode) = mode {
+            flags.extend(["--ini".to_string(), format!("display_errors={mode}")]);
+        }
+        let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+        compile_ok(&dir, &flags);
+        run(&dir)
+    };
+    let off = run_mode(Some("0"));
+    let values = text(&off.stdout);
+    assert!(values.starts_with("array(2) {"), "{values}");
+    assert_eq!(text(&off.stderr), "");
+    assert_eq!(off.status.code(), Some(255));
+
+    let default = run_mode(None);
+    let shown = text(&default.stdout);
+    assert!(shown.starts_with("array(2) {"), "{shown}");
+    assert!(shown.contains("\nWarning: "), "{shown}");
+    assert!(shown.contains(&format!("\n\nFatal error: Uncaught Error: {missing}")), "{shown}");
+    assert_eq!(text(&default.stderr), "");
+    assert_eq!(default.status.code(), Some(255));
+
+    let stderr_mode = run_mode(Some("stderr"));
+    assert_eq!(text(&stderr_mode.stdout), values);
+    let err = text(&stderr_mode.stderr);
+    assert!(err.contains("Warning: ") && err.contains(&format!("Fatal error: Uncaught Error: {missing}")), "{err}");
+    assert_eq!(stderr_mode.status.code(), Some(255));
 }
 
 #[test]

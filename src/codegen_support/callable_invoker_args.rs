@@ -343,18 +343,11 @@ pub(crate) fn emit_call_user_func_array_invalid_mixed_args_abort(
     );
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("mov x0, #2");                                  // write the descriptor argument-shape diagnostic to stderr
-            abi::emit_symbol_address(emitter, "x1", &message_label);
-            emitter.instruction(&format!("mov x2, #{}", message_len));          // pass the descriptor argument-shape diagnostic byte length to write()
-            emitter.syscall(4);
+            abi::emit_fatal_write(emitter, &message_label, message_len);
             abi::emit_exit(emitter, 1);
         }
         Arch::X86_64 => {
-            emitter.instruction("mov edi, 2");                                  // write the descriptor argument-shape diagnostic to stderr
-            abi::emit_symbol_address(emitter, "rsi", &message_label);
-            emitter.instruction(&format!("mov edx, {}", message_len));          // pass the descriptor argument-shape diagnostic byte length to write()
-            emitter.instruction("mov eax, 1");                                  // Linux x86_64 syscall 1 = write
-            emitter.instruction("syscall");                                     // emit the descriptor argument-shape diagnostic
+            abi::emit_fatal_write(emitter, &message_label, message_len);
             abi::emit_exit(emitter, 1);
         }
     }

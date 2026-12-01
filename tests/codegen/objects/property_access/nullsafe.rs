@@ -411,7 +411,7 @@ read(null);
 /// "Call to a member function label() on null" and skips noisy() evaluation.
 #[test]
 fn test_mixed_nullsafe_member_chain_fatals_before_method_arguments_on_real_null() {
-    let out = compile_and_run_capture(
+    let out = compile_and_run_capture_php_stdout(
         r#"<?php
 function noisy(): string {
     echo "noisy|";

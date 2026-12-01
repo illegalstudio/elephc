@@ -975,12 +975,7 @@ fn emit_fatal_paths(emitter: &mut Emitter) {
 /// with status 255 (the status PHP uses for an uncaught fatal error).
 fn emit_fatal(emitter: &mut Emitter, label: &str, symbol: &str, len: usize) {
     emitter.label(label);
-    emitter.instruction("mov x0, #2");                                          // write the diagnostic to stderr
-    abi::emit_symbol_address(emitter, "x1", symbol);
-    emitter.instruction(&format!("mov x2, #{}", len));                          // exact diagnostic byte length
-    emitter.syscall(4);
-    emitter.instruction("mov x0, #255");                                        // PHP exits with 255 on a fatal error
-    emitter.syscall(1);
+    abi::emit_fatal_write_and_exit(emitter, &symbol, len, 255);
 }
 
 #[cfg(test)]

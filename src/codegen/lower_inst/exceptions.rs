@@ -563,10 +563,7 @@ fn emit_uncaught_exception_fatal_if_no_handler(
             // exit without flushing, discarding everything a program had buffered. `bl` leaves sp
             // untouched, so the message slots read below are unaffected.
             ctx.emitter.instruction("bl __rt_ob_flush_all");                    // drain buffered output before the fatal report
-            abi::emit_symbol_address(ctx.emitter, "x1", fatal_label);
-            abi::emit_load_int_immediate(ctx.emitter, "x2", fatal_len as i64);
-            ctx.emitter.instruction("mov x0, #1");                              // fd = stdout, where PHP writes this report
-            ctx.emitter.syscall(4);
+            abi::emit_fatal_write(ctx.emitter, fatal_label, fatal_len);         // PHP writes this report where display_errors says
             emit_uncaught_exit(ctx);
         }
         Arch::X86_64 => {
@@ -581,11 +578,7 @@ fn emit_uncaught_exception_fatal_if_no_handler(
             ctx.emitter.instruction("and rsp, -16");                            // realign the stack to the 16-byte call boundary
             ctx.emitter.instruction("call __rt_ob_flush_all");                  // drain buffered output before the fatal report
             ctx.emitter.instruction("mov rsp, r15");                            // restore the entry rsp once the flush returns
-            abi::emit_symbol_address(ctx.emitter, "rsi", fatal_label);
-            abi::emit_load_int_immediate(ctx.emitter, "rdx", fatal_len as i64);
-            ctx.emitter.instruction("mov edi, 1");                              // fd = stdout, where PHP writes this report
-            ctx.emitter.instruction("mov eax, 1");                              // Linux x86_64 syscall 1 = write
-            ctx.emitter.instruction("syscall");                                 // emit the specific fatal message
+            abi::emit_fatal_write(ctx.emitter, fatal_label, fatal_len);         // PHP writes this report where display_errors says
             emit_uncaught_exit(ctx);
         }
     }
@@ -618,18 +611,15 @@ fn emit_uncaught_dynamic_throwable_fatal_if_no_handler(
             // exit without flushing, discarding everything a program had buffered. `bl` leaves sp
             // untouched, so the message slots read below are unaffected.
             ctx.emitter.instruction("bl __rt_ob_flush_all");                    // drain buffered output before the fatal report
-            ctx.emitter.instruction("mov x0, #1");                              // fd = stdout for the dynamic-error prefix
-            abi::emit_symbol_address(ctx.emitter, "x1", &prefix_label);
-            abi::emit_load_int_immediate(ctx.emitter, "x2", prefix_len as i64);
-            ctx.emitter.syscall(4);
-            ctx.emitter.instruction("mov x0, #1");                              // fd = stdout for the runtime error message
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", 0);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x2", 8);
-            ctx.emitter.syscall(4);
-            ctx.emitter.instruction("mov x0, #1");                              // fd = stdout to terminate the diagnostic
-            abi::emit_symbol_address(ctx.emitter, "x1", &suffix_label);
-            abi::emit_load_int_immediate(ctx.emitter, "x2", suffix_len as i64);
-            ctx.emitter.syscall(4);
+            abi::emit_symbol_address(ctx.emitter, "x0", &prefix_label);
+            abi::emit_load_int_immediate(ctx.emitter, "x1", prefix_len as i64);
+            abi::emit_fatal_write_call(ctx.emitter, abi::FatalPiece::Head);     // the dynamic-error prefix, framed like php's report
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 0);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", 8);
+            abi::emit_fatal_write_call(ctx.emitter, abi::FatalPiece::Tail);     // the runtime error message
+            abi::emit_symbol_address(ctx.emitter, "x0", &suffix_label);
+            abi::emit_load_int_immediate(ctx.emitter, "x1", suffix_len as i64);
+            abi::emit_fatal_write_call(ctx.emitter, abi::FatalPiece::Tail);     // terminate the diagnostic
             emit_uncaught_exit(ctx);
         }
         Arch::X86_64 => {
@@ -644,21 +634,15 @@ fn emit_uncaught_dynamic_throwable_fatal_if_no_handler(
             ctx.emitter.instruction("and rsp, -16");                            // realign the stack to the 16-byte call boundary
             ctx.emitter.instruction("call __rt_ob_flush_all");                  // drain buffered output before the fatal report
             ctx.emitter.instruction("mov rsp, r15");                            // restore the entry rsp so the message stack slots stay addressable
-            abi::emit_symbol_address(ctx.emitter, "rsi", &prefix_label);
-            abi::emit_load_int_immediate(ctx.emitter, "rdx", prefix_len as i64);
-            ctx.emitter.instruction("mov edi, 1");                              // fd = stdout for the dynamic-error prefix
-            ctx.emitter.instruction("mov eax, 1");                              // Linux x86_64 syscall 1 = write
-            ctx.emitter.instruction("syscall");                                 // emit the dynamic-error prefix
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", 0);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdx", 8);
-            ctx.emitter.instruction("mov edi, 1");                              // fd = stdout for the runtime error message
-            ctx.emitter.instruction("mov eax, 1");                              // Linux x86_64 syscall 1 = write
-            ctx.emitter.instruction("syscall");                                 // emit the runtime error message
-            abi::emit_symbol_address(ctx.emitter, "rsi", &suffix_label);
-            abi::emit_load_int_immediate(ctx.emitter, "rdx", suffix_len as i64);
-            ctx.emitter.instruction("mov edi, 1");                              // fd = stdout to terminate the diagnostic
-            ctx.emitter.instruction("mov eax, 1");                              // Linux x86_64 syscall 1 = write
-            ctx.emitter.instruction("syscall");                                 // emit the dynamic-error suffix
+            abi::emit_symbol_address(ctx.emitter, "rdi", &prefix_label);
+            abi::emit_load_int_immediate(ctx.emitter, "rsi", prefix_len as i64);
+            abi::emit_fatal_write_call(ctx.emitter, abi::FatalPiece::Head);     // the dynamic-error prefix, framed like php's report
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 0);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", 8);
+            abi::emit_fatal_write_call(ctx.emitter, abi::FatalPiece::Tail);     // the runtime error message
+            abi::emit_symbol_address(ctx.emitter, "rdi", &suffix_label);
+            abi::emit_load_int_immediate(ctx.emitter, "rsi", suffix_len as i64);
+            abi::emit_fatal_write_call(ctx.emitter, abi::FatalPiece::Tail);     // terminate the diagnostic
             emit_uncaught_exit(ctx);
         }
     }

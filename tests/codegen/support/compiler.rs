@@ -1168,6 +1168,13 @@ pub(crate) fn compile_and_run_capture_with_display_errors(source: &str, mode: &s
     compile_and_run_capture(source)
 }
 
+/// Compiles and runs a fixture with php CLI's shipped `display_errors=1`: the uncaught report and
+/// other fatal diagnostics are on stdout, behind php's blank line, where `php -n` prints them.
+/// The default harness keeps them on stderr, so a test that pins php's stdout form uses this.
+pub(crate) fn compile_and_run_capture_php_stdout(source: &str) -> ProgramOutput {
+    compile_and_run_capture_with_display_errors(source, "1")
+}
+
 /// Compiles and runs a fixture with stderr merged onto stdout, preserving write order.
 ///
 /// PHPT `--EXPECT--` records PHP's displayed diagnostics interleaved with program

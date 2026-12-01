@@ -516,28 +516,10 @@ pub(super) fn emit_dynamic_new_invalid_class_name_fatal(ctx: &mut FunctionContex
     );
 }
 
-/// Writes a fatal diagnostic to stderr and exits.
+/// Displays a fatal diagnostic the way `display_errors` says and exits.
 pub(in crate::codegen::lower_inst) fn emit_fatal_message(ctx: &mut FunctionContext<'_>, message: &[u8]) {
     let (message_label, message_len) = ctx.data.add_string(message);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #2");                              // select stderr for the fatal diagnostic
-            ctx.emitter.adrp("x1", &message_label);
-            ctx.emitter.add_lo12("x1", "x1", &message_label);
-            ctx.emitter
-                .instruction(&format!("mov x2, #{}", message_len)); // pass the fatal diagnostic byte length to write()
-            ctx.emitter.syscall(4);
-        }
-        Arch::X86_64 => {
-            abi::emit_symbol_address(ctx.emitter, "rsi", &message_label);
-            ctx.emitter
-                .instruction(&format!("mov edx, {}", message_len)); // pass the fatal diagnostic byte length to write()
-            ctx.emitter.instruction("mov edi, 2");                              // select stderr for the fatal diagnostic
-            ctx.emitter.instruction("mov eax, 1");                              // select Linux write syscall
-            ctx.emitter.instruction("syscall");                                 // write the fatal diagnostic bytes
-        }
-    }
-    abi::emit_exit(ctx.emitter, 1);
+    abi::emit_fatal_write_and_exit(ctx.emitter, &message_label, message_len, 1);
 }
 
 /// Reports whether this construction SITE passes an argument no lowering can place in the

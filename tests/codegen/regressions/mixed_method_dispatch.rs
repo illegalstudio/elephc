@@ -189,7 +189,7 @@ echo target(true)->value();
 /// member does not declare the method.
 #[test]
 fn test_object_union_missing_runtime_method_fatals() {
-    let out = compile_and_run_capture(
+    let out = compile_and_run_capture_php_stdout(
         r#"<?php
 class ReadyTarget { public function value(): string { return "ready"; } }
 class OtherTarget {}
@@ -232,7 +232,7 @@ echo $c->make("ada")->greet();
 /// (PHP "Call to a member function ... on a non-object") instead of miscompiling.
 #[test]
 fn test_mixed_receiver_non_object_fatals() {
-    let out = compile_and_run_capture(
+    let out = compile_and_run_capture_php_stdout(
         r#"<?php
 class S { public function d(): int { return 1; } }
 function make(int $x): mixed { if ($x < 0) { return false; } return new S(); }

@@ -997,12 +997,6 @@ fn emit_fatal_paths(emitter: &mut Emitter) {
 /// Linux `write` syscall, then exit with status 255 (PHP's fatal-error status).
 fn emit_fatal(emitter: &mut Emitter, label: &str, symbol: &str, len: usize) {
     emitter.label(label);
-    emitter.instruction("mov edi, 2");                                          // write the diagnostic to stderr
-    abi::emit_symbol_address(emitter, "rsi", symbol);
-    emitter.instruction(&format!("mov edx, {}", len));                          // exact diagnostic byte length
-    emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 = write
-    emitter.instruction("syscall");                                             // emit the diagnostic before terminating
-    emitter.instruction("mov edi, 255");                                        // PHP exits with 255 on a fatal error
-    emitter.instruction("mov eax, 60");                                         // Linux x86_64 syscall 60 = exit
-    emitter.instruction("syscall");                                             // terminate the process
+    abi::emit_fatal_write(emitter, &symbol, len);
+    abi::emit_exit(emitter, 255);                                               // PHP exits with 255 on a fatal error
 }

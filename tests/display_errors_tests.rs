@@ -191,6 +191,172 @@ var_dump(ini_get('display_errors'));
     assert_eq!(stderr, "Warning: Undefined array key 1 in FILE on line 8\n");
 }
 
+/// Compiles `source` with `extra` flags and runs it, returning `(stdout, stderr, exit code)` with
+/// every spelling of the source path replaced by `FILE`. The program is expected to die with a
+/// fatal error, so a non-zero exit is not a failure here.
+fn compile_and_run_fatal(prefix: &str, source: &str, extra: &[&str]) -> (String, String, i32) {
+    let dir = make_test_dir(prefix);
+    let php = dir.join("app.php");
+    fs::write(&php, source).unwrap();
+    let compile = Command::new(elephc_bin())
+        .env("XDG_CACHE_HOME", dir.join("cache-root"))
+        .current_dir(&dir)
+        .args(extra)
+        .arg(&php)
+        .output()
+        .expect("failed to spawn elephc");
+    assert!(
+        compile.status.success(),
+        "elephc compile failed:\n{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(Path::new(&dir).join("app")).output().expect("run");
+    // The canonical spelling first: it contains the plain one on macOS (`/private/var/...`).
+    let spellings = [fs::canonicalize(&php).unwrap().display().to_string(), php.display().to_string()];
+    let strip = |bytes: &[u8]| {
+        let mut text = String::from_utf8_lossy(bytes).into_owned();
+        for spelling in &spellings {
+            text = text.replace(spelling.as_str(), "FILE");
+        }
+        text
+    };
+    (strip(&run.stdout), strip(&run.stderr), run.status.code().unwrap_or(-1))
+}
+
+const UNCAUGHT: &str = "<?php
+function f($x) { throw new RuntimeException(\"boom\"); }
+echo \"before\\n\";
+f(1);
+echo \"after\\n\";
+";
+
+const UNCAUGHT_REPORT: &str = "Fatal error: Uncaught RuntimeException: boom in FILE:2
+Stack trace:
+#0 FILE(4): f(1)
+#1 {main}
+  thrown in FILE on line 2
+";
+
+/// An uncaught exception is displayed on stdout by default, behind php's blank line, like
+/// `php -n`; the program exits 255.
+#[test]
+fn uncaught_exception_is_displayed_on_stdout_by_default() {
+    let (stdout, stderr, code) = compile_and_run_fatal("display_errors_fatal_stdout", UNCAUGHT, &[]);
+    assert_eq!(stdout, format!("before\n\n{UNCAUGHT_REPORT}"));
+    assert_eq!(stderr, "");
+    assert_eq!(code, 255);
+}
+
+/// `display_errors=stderr` sends the same report to stderr without the blank line; stdout keeps
+/// only the program's own output.
+#[test]
+fn uncaught_exception_follows_display_errors_stderr() {
+    let (stdout, stderr, code) = compile_and_run_fatal(
+        "display_errors_fatal_stderr",
+        UNCAUGHT,
+        &["--ini", "display_errors=stderr"],
+    );
+    assert_eq!(stdout, "before\n");
+    assert_eq!(stderr, UNCAUGHT_REPORT);
+    assert_eq!(code, 255);
+}
+
+/// `display_errors=0` displays nothing on either stream (php -n has no `log_errors`), and the
+/// exit status is still 255.
+#[test]
+fn uncaught_exception_follows_display_errors_off() {
+    let (stdout, stderr, code) =
+        compile_and_run_fatal("display_errors_fatal_off", UNCAUGHT, &["--ini", "display_errors=0"]);
+    assert_eq!(stdout, "before\n");
+    assert_eq!(stderr, "");
+    assert_eq!(code, 255);
+}
+
+/// The mode switched at run time with `ini_set()` decides where the fatal goes, and output still
+/// sitting in an `ob_start()` buffer precedes the stdout report like in php.
+#[test]
+fn uncaught_exception_follows_ini_set_and_flushes_output_buffers_first() {
+    let source = "<?php
+ob_start();
+echo \"buffered\\n\";
+ini_set('display_errors', 'stderr');
+throw new LogicException(\"inner\");
+";
+    let (stdout, stderr, code) = compile_and_run_fatal("display_errors_fatal_ini_set", source, &[]);
+    assert_eq!(stdout, "buffered\n");
+    assert_eq!(
+        stderr,
+        "Fatal error: Uncaught LogicException: inner in FILE:5\nStack trace:\n#0 {main}\n  thrown in FILE on line 5\n"
+    );
+    assert_eq!(code, 255);
+    let source = "<?php
+ob_start();
+echo \"buffered\\n\";
+throw new LogicException(\"inner\");
+";
+    let (stdout, stderr, code) = compile_and_run_fatal("display_errors_fatal_ob", source, &[]);
+    assert_eq!(
+        stdout,
+        "buffered\n\nFatal error: Uncaught LogicException: inner in FILE:4\nStack trace:\n#0 {main}\n  thrown in FILE on line 4\n"
+    );
+    assert_eq!(stderr, "");
+    assert_eq!(code, 255);
+}
+
+/// An error raised by the runtime itself (here `intdiv()`'s `DivisionByZeroError`, which takes
+/// the shared static-throw path and not the user `throw` one) follows the same three modes. The
+/// trace block is not compared: php lists the internal `intdiv(1, 0)` frame, elephc does not.
+#[test]
+fn runtime_raised_error_follows_the_three_display_modes() {
+    let source = "<?php
+echo \"x\\n\";
+$d = (int) ($argv[1] ?? 0);
+echo intdiv(1, $d);
+";
+    let head = "Fatal error: Uncaught DivisionByZeroError: Division by zero in FILE:4\nStack trace:\n";
+    let (stdout, stderr, code) = compile_and_run_fatal("display_errors_fatal_rt_default", source, &[]);
+    assert!(stdout.starts_with(&format!("x\n\n{head}")), "{stdout}");
+    assert_eq!((stderr.as_str(), code), ("", 255));
+    let (stdout, stderr, code) = compile_and_run_fatal(
+        "display_errors_fatal_rt_stderr",
+        source,
+        &["--ini", "display_errors=stderr"],
+    );
+    assert_eq!(stdout, "x\n");
+    assert!(stderr.starts_with(head), "{stderr}");
+    assert_eq!(code, 255);
+    let (stdout, stderr, code) =
+        compile_and_run_fatal("display_errors_fatal_rt_off", source, &["--ini", "display_errors=0"]);
+    assert_eq!((stdout.as_str(), stderr.as_str(), code), ("x\n", "", 255));
+}
+
+/// A call to an undefined function is an uncaught `Error` in php; it follows the three display
+/// modes like any other fatal.
+#[test]
+fn undefined_function_call_follows_the_three_display_modes() {
+    let source = "<?php
+echo \"x\\n\";
+$f = $argv[1] ?? 'nope_fn';
+$f();
+";
+    // The trace block is not compared: elephc lists its internal callback frame, php lists none.
+    let head = "Fatal error: Uncaught Error: Call to undefined function nope_fn() in FILE:4\nStack trace:\n";
+    let tail = "  thrown in FILE on line 4\n";
+    let (stdout, stderr, code) = compile_and_run_fatal("display_errors_undef_default", source, &[]);
+    assert!(stdout.starts_with(&format!("x\n\n{head}")) && stdout.ends_with(tail), "{stdout}");
+    assert_eq!((stderr.as_str(), code), ("", 255));
+    let (stdout, stderr, code) = compile_and_run_fatal(
+        "display_errors_undef_stderr",
+        source,
+        &["--ini", "display_errors=stderr"],
+    );
+    assert!(stderr.starts_with(head) && stderr.ends_with(tail), "{stderr}");
+    assert_eq!((stdout.as_str(), code), ("x\n", 255));
+    let (stdout, stderr, code) =
+        compile_and_run_fatal("display_errors_undef_off", source, &["--ini", "display_errors=0"]);
+    assert_eq!((stdout.as_str(), stderr.as_str(), code), ("x\n", "", 255));
+}
+
 /// The malformed-unserialize warning names its location once, as php prints it: the warning text
 /// itself carries no ` in FILE on line N`, warning dispatch appends it from the raise site.
 #[test]

@@ -178,7 +178,7 @@ pub(super) fn emit_closed_include(module: &Module, emitter: &mut Emitter, data: 
     );
     let middle = data.add_string(b"): Failed to open stream: No such file or directory\n");
     let tail = data.add_string(b"' for inclusion\n");
-    let not_compiled_head = data.add_string(b"Fatal error: Uncaught Error: Cannot include '");
+    let not_compiled_head = data.add_string(b"\nFatal error: Uncaught Error: Cannot include '");
     let not_compiled_tail = data.add_string(
         b"': it is part of this closed-world build but its top level cannot be run from an include\n",
     );
@@ -257,43 +257,24 @@ fn lexically_normalized(path: &str) -> Option<String> {
     Some(format!("/{}", parts.join("/")))
 }
 
-/// Writes `text` to stderr (AArch64: pointer in `x1` length in `x2`; x86_64: `rsi`/`rdx` are set
-/// from the same two arguments by the caller already).
-fn write_stderr(emitter: &mut Emitter, label: &str, length: usize) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("mov x0, #2");                                  // stderr
-            abi::emit_symbol_address(emitter, "x1", label);
-            emitter.instruction(&format!("mov x2, #{length}"));                 // byte count
-            emitter.syscall(4);
-        }
-        Arch::X86_64 => {
-            emitter.instruction("mov edi, 2");                                  // stderr
-            abi::emit_symbol_address(emitter, "rsi", label);
-            emitter.instruction(&format!("mov edx, {length}"));                 // byte count
-            emitter.instruction("mov eax, 1");                                  // write
-            emitter.instruction("syscall");
-        }
-    }
+/// Displays one piece of the closed-world include fatal where `display_errors` says.
+fn write_fatal(emitter: &mut Emitter, label: &str, length: usize, piece: abi::FatalPiece) {
+    abi::emit_fatal_write_piece(emitter, label, length, piece);
 }
 
-/// Writes the path saved in the frame to stderr.
-fn write_stderr_path(emitter: &mut Emitter) {
+/// Displays the path saved in the frame as the middle piece of the include fatal.
+fn write_fatal_path(emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("mov x0, #2");                                  // stderr
-            abi::load_at_offset(emitter, "x1", PATH);
-            abi::load_at_offset(emitter, "x2", LEN);
-            emitter.syscall(4);
+            abi::load_at_offset(emitter, "x0", PATH);
+            abi::load_at_offset(emitter, "x1", LEN);
         }
         Arch::X86_64 => {
-            emitter.instruction("mov edi, 2");                                  // stderr
-            abi::load_at_offset(emitter, "rsi", PATH);
-            abi::load_at_offset(emitter, "rdx", LEN);
-            emitter.instruction("mov eax, 1");                                  // write
-            emitter.instruction("syscall");
+            abi::load_at_offset(emitter, "rdi", PATH);
+            abi::load_at_offset(emitter, "rsi", LEN);
         }
     }
+    abi::emit_fatal_write_call(emitter, abi::FatalPiece::Tail);
 }
 
 fn emit_runtime_include(emitter: &mut Emitter, not_compiled_head: &(String, usize), not_compiled_tail: &(String, usize)) {
@@ -465,9 +446,9 @@ fn emit_runtime_include(emitter: &mut Emitter, not_compiled_head: &(String, usiz
     }
     // Known to the closed world but not replayable: name the file and stop.
     emitter.label(&not_compiled);
-    write_stderr(emitter, &not_compiled_head.0, not_compiled_head.1);
-    write_stderr_path(emitter);
-    write_stderr(emitter, &not_compiled_tail.0, not_compiled_tail.1);
+    write_fatal(emitter, &not_compiled_head.0, not_compiled_head.1, abi::FatalPiece::Head);
+    write_fatal_path(emitter);
+    write_fatal(emitter, &not_compiled_tail.0, not_compiled_tail.1, abi::FatalPiece::Tail);
     abi::emit_exit(emitter, 255);
 }
 

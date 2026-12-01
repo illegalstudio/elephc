@@ -721,23 +721,7 @@ fn emit_dynamic_non_object_projection_fatal(ctx: &mut FunctionContext<'_>, cast_
         b"Fatal error: get_object_vars(): Argument #1 ($object) must be of type object\n".as_slice()
     };
     let (label, len) = ctx.data.add_string(message);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #2");                              // select stderr for the dynamic projection fatal diagnostic
-            abi::emit_symbol_address(ctx.emitter, "x1", &label);
-            abi::emit_load_int_immediate(ctx.emitter, "x2", len as i64);       // pass the exact dynamic projection diagnostic byte length
-            ctx.emitter.syscall(4);
-            abi::emit_exit(ctx.emitter, 1);
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov edi, 2");                              // select stderr for the dynamic projection fatal diagnostic
-            abi::emit_symbol_address(ctx.emitter, "rsi", &label);
-            abi::emit_load_int_immediate(ctx.emitter, "rdx", len as i64);      // pass the exact dynamic projection diagnostic byte length
-            ctx.emitter.instruction("mov eax, 1");                              // select the Linux write syscall for the diagnostic
-            ctx.emitter.instruction("syscall");                                 // write the dynamic projection diagnostic before exiting
-            abi::emit_exit(ctx.emitter, 1);
-        }
-    }
+    abi::emit_fatal_write_and_exit(ctx.emitter, &label, len, 1);
 }
 
 /// Lowers `is_a()` and `is_subclass_of()` for object operands and literal targets.

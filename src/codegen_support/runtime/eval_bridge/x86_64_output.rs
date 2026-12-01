@@ -290,11 +290,7 @@ pub(super) fn emit_x86_64_output(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_diag_warning");                               // one WHOLE interpreted diagnostic: it carries no trailing newline
 
     label_c_global(emitter, "__elephc_eval_fatal");
-    emitter.instruction("mov rdx, rsi");                                        // move fatal length into the stderr write-length register
-    emitter.instruction("mov rsi, rdi");                                        // move fatal pointer into the stderr write-buffer register
-    emitter.instruction("mov edi, 2");                                          // select stderr for the unsuppressible fatal diagnostic
-    emitter.instruction("mov eax, 1");                                          // select Linux write for the fatal diagnostic
-    emitter.instruction("syscall");                                             // write the unsuppressible fatal diagnostic
+    abi::emit_fatal_write_call(emitter, abi::FatalPiece::Whole);                // pointer and length already sit in rdi/rsi: displayed where display_errors says
     abi::emit_exit(emitter, UNCAUGHT_EXIT_STATUS);
 
     label_c_global(emitter, "__elephc_eval_set_pcntl_dispatching");

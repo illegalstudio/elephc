@@ -96,6 +96,57 @@ pub fn emit_exit(emitter: &mut Emitter, code: u32) {
     }
 }
 
+/// Which part of a fatal diagnostic a call to `__rt_fatal_write` carries.
+#[derive(Clone, Copy)]
+pub enum FatalPiece {
+    /// The whole message, with or without php's leading framing newline.
+    Whole = 0,
+    /// The first piece of a diagnostic written in several parts; it carries its own newline.
+    Head = 1,
+    /// A later piece, written as it is.
+    Tail = 2,
+}
+
+/// Calls `__rt_fatal_write` for the text already in the first two argument registers
+/// (pointer, length), declaring which `piece` of a diagnostic it is.
+pub fn emit_fatal_write_call(emitter: &mut Emitter, piece: FatalPiece) {
+    match emitter.target.arch {
+        Arch::AArch64 => emitter.instruction(&format!("mov x2, #{}", piece as u8)), // the piece kind
+        Arch::X86_64 => emitter.instruction(&format!("mov edx, {}", piece as u8)),  // the piece kind
+    }
+    super::emit_call_label(emitter, "__rt_fatal_write");
+}
+
+/// Displays the fatal diagnostic literal at `label` (`len` bytes) the way php's `display_errors`
+/// says, through the shared `__rt_fatal_write` routine: stdout by default, stderr for
+/// `display_errors=stderr`, nowhere for `0`. Every fatal site uses this instead of a raw
+/// `write(2, ...)`. Control returns; the site ends with [`emit_exit`], which also drains the
+/// output buffers the stdout form may still sit in.
+pub fn emit_fatal_write(emitter: &mut Emitter, label: &str, len: usize) {
+    emit_fatal_write_piece(emitter, label, len, FatalPiece::Whole);
+}
+
+/// [`emit_fatal_write`] for one piece of a diagnostic written in several parts.
+pub fn emit_fatal_write_piece(emitter: &mut Emitter, label: &str, len: usize, piece: FatalPiece) {
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            super::emit_symbol_address(emitter, "x0", label);
+            emitter.instruction(&format!("mov x1, #{}", len));                  // pass the fatal diagnostic byte length
+        }
+        Arch::X86_64 => {
+            super::emit_symbol_address(emitter, "rdi", label);
+            emitter.instruction(&format!("mov esi, {}", len));                  // pass the fatal diagnostic byte length
+        }
+    }
+    emit_fatal_write_call(emitter, piece);
+}
+
+/// [`emit_fatal_write`] followed by the process exit with `code`.
+pub fn emit_fatal_write_and_exit(emitter: &mut Emitter, label: &str, len: usize, code: u32) {
+    emit_fatal_write(emitter, label, len);
+    emit_exit(emitter, code);
+}
+
 /// The shared flush-and-exit tail every process-exit site branches to.
 ///
 /// Not a mangled runtime symbol: it is reached by `b`/`jmp` from compiled code in the same object,

@@ -887,7 +887,7 @@ fn test_readonly_class_property_write_is_catchable_error() {
 /// Verifies that an uncaught private method call produces a fatal exit (issue #383).
 #[test]
 fn test_private_method_access_uncaught_is_fatal() {
-    let output = compile_and_run_capture(
+    let output = compile_and_run_capture_php_stdout(
         "<?php class C { private function secret() {} } $c = new C(); $c->secret();",
     );
     assert!(!output.success, "expected a fatal exit");
@@ -906,7 +906,7 @@ fn test_private_method_access_uncaught_is_fatal() {
 /// Verifies that an uncaught readonly property write produces a fatal exit (issue #383).
 #[test]
 fn test_readonly_property_write_uncaught_is_fatal() {
-    let output = compile_and_run_capture(
+    let output = compile_and_run_capture_php_stdout(
         "<?php class Box { public readonly int $x; public function __construct() { $this->x = 1; } } $b = new Box(); $b->x = 2;",
     );
     assert!(!output.success, "expected a fatal exit");

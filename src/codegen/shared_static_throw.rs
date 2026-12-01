@@ -205,16 +205,14 @@ fn emit_static_throw_from_result(ctx: &mut FunctionContext<'_>) -> Result<()> {
             }
             // Drain buffered output first: PHP emits it before the report.
             ctx.emitter.instruction("bl __rt_ob_flush_all");                 // drain buffered output before the fatal report
-            abi::emit_load_from_address(ctx.emitter, "x1", record, field::FATAL);
-            abi::emit_load_from_address(ctx.emitter, "x2", record, field::FATAL_LEN);
-            ctx.emitter.instruction("mov x0, #1");                           // fd = stdout, where PHP writes this report
-            ctx.emitter.syscall(4);
+            abi::emit_load_from_address(ctx.emitter, "x0", record, field::FATAL);
+            abi::emit_load_from_address(ctx.emitter, "x1", record, field::FATAL_LEN);
+            abi::emit_fatal_write_call(ctx.emitter, abi::FatalPiece::Whole);   // PHP writes this report where display_errors says
             abi::emit_exit(ctx.emitter, UNCAUGHT_EXIT_STATUS);
             ctx.emitter.label(&typed_property_label);
-            abi::emit_load_from_address(ctx.emitter, "x1", record, field::FATAL);
-            abi::emit_load_from_address(ctx.emitter, "x2", record, field::FATAL_LEN);
-            ctx.emitter.instruction("mov x0, #2");                           // select stderr for the uninitialized typed-property fatal
-            ctx.emitter.syscall(4);
+            abi::emit_load_from_address(ctx.emitter, "x0", record, field::FATAL);
+            abi::emit_load_from_address(ctx.emitter, "x1", record, field::FATAL_LEN);
+            abi::emit_fatal_write_call(ctx.emitter, abi::FatalPiece::Whole);   // the typed-property fatal follows display_errors too
             abi::emit_exit(ctx.emitter, 1);
             ctx.emitter.label(&throw_label);
             throwable_layout::emit_allocate(ctx.emitter, throwable_layout::PAYLOAD_SIZE);
@@ -264,18 +262,14 @@ fn emit_static_throw_from_result(ctx: &mut FunctionContext<'_>) -> Result<()> {
             // The helper frame is already 16-byte aligned, and the report text lives in the
             // record rather than in stack temporaries, so no rsp dance is needed here.
             ctx.emitter.instruction("call __rt_ob_flush_all");               // drain buffered output before the fatal report
-            abi::emit_load_from_address(ctx.emitter, "rsi", record, field::FATAL);
-            abi::emit_load_from_address(ctx.emitter, "rdx", record, field::FATAL_LEN);
-            ctx.emitter.instruction("mov edi, 1");                           // fd = stdout, where PHP writes this report
-            ctx.emitter.instruction("mov eax, 1");                           // Linux x86_64 syscall 1 = write
-            ctx.emitter.instruction("syscall");                              // emit the specific fatal message
+            abi::emit_load_from_address(ctx.emitter, "rdi", record, field::FATAL);
+            abi::emit_load_from_address(ctx.emitter, "rsi", record, field::FATAL_LEN);
+            abi::emit_fatal_write_call(ctx.emitter, abi::FatalPiece::Whole);   // PHP writes this report where display_errors says
             abi::emit_exit(ctx.emitter, UNCAUGHT_EXIT_STATUS);
             ctx.emitter.label(&typed_property_label);
-            abi::emit_load_from_address(ctx.emitter, "rsi", record, field::FATAL);
-            abi::emit_load_from_address(ctx.emitter, "rdx", record, field::FATAL_LEN);
-            ctx.emitter.instruction("mov edi, 2");                           // select stderr for the uninitialized typed-property fatal
-            ctx.emitter.instruction("mov eax, 1");                           // Linux x86_64 syscall 1 = write
-            ctx.emitter.instruction("syscall");                              // emit the typed-property fatal diagnostic
+            abi::emit_load_from_address(ctx.emitter, "rdi", record, field::FATAL);
+            abi::emit_load_from_address(ctx.emitter, "rsi", record, field::FATAL_LEN);
+            abi::emit_fatal_write_call(ctx.emitter, abi::FatalPiece::Whole);   // the typed-property fatal follows display_errors too
             abi::emit_exit(ctx.emitter, 1);
             ctx.emitter.label(&throw_label);
             throwable_layout::emit_allocate(ctx.emitter, throwable_layout::PAYLOAD_SIZE);

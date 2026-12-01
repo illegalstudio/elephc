@@ -27,6 +27,8 @@ pub use bootstrap::emit_copy_frame_pointer;
 pub use bootstrap::{
     emit_cdylib_exit_escape, emit_enable_heap_debug_flag, emit_enable_web_heap_guard_flag,
     emit_exit, emit_exit_code_helper, emit_exit_hook, emit_exit_with_result_reg,
+    emit_fatal_write, emit_fatal_write_and_exit, emit_fatal_write_call, emit_fatal_write_piece,
+    FatalPiece,
     emit_store_process_args_to_globals,
 };
 pub use borrowed_numeric::emit_mixed_numeric_integer_rhs_call;
