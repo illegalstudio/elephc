@@ -3210,3 +3210,57 @@ t(fn() => "abc" + 1); t(fn() => 2 * "xyz");
     );
 }
 
+
+/// Verifies an array operand of `-`, `*`, `/`, `**`, `&` and `|` raises php's "Unsupported operand
+/// types" TypeError (`[] + []` stays the union), and that a closure returning `$a | $b` of two strings
+/// returns the byte-wise string, not an integer. Expected output is `php -n` 8.5.
+#[test]
+fn test_array_operands_raise_type_errors_and_closure_string_bitwise_stays_a_string() {
+    let out = compile_and_run(
+        r#"<?php
+function t($f){ try { var_dump($f()); } catch (\Throwable $e) { echo get_class($e),": ",$e->getMessage(),"\n"; } }
+$arr = $argc > 5 ? 1 : [1];
+$a2 = $argc > 5 ? 1 : [2];
+$i = 3; $s = $argc > 5 ? "x" : "5";
+t(fn() => 1 * $arr); t(fn() => $arr * 2); t(fn() => 1 - $arr); t(fn() => $arr - $i); t(fn() => $arr / 2); t(fn() => 2 / $arr);
+t(fn() => $arr ** 2); t(fn() => 2 ** $arr); t(fn() => $arr + 1); t(fn() => 1 + $arr); t(fn() => $arr + $a2);
+t(fn() => $arr * $a2); t(fn() => $s * $arr); t(fn() => $arr - $s);
+t(fn() => $arr & 1); t(fn() => 1 | $arr);
+$b = $argc > 5 ? "x" : "abc"; $c = $argc > 5 ? "x" : "ab";
+t(fn() => $b | $c); t(fn() => $b & $c); t(fn() => $b ^ $c);
+$g = fn($x, $y) => $x | $y; var_dump($g("abc", "ab"), $g(5, 3));
+$h = function (string $x, string $y) { return $x ^ $y; }; var_dump($h("ab", "  "));
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "TypeError: Unsupported operand types: array * int\n",
+            "TypeError: Unsupported operand types: array * int\n",
+            "TypeError: Unsupported operand types: int - array\n",
+            "TypeError: Unsupported operand types: array - int\n",
+            "TypeError: Unsupported operand types: array / int\n",
+            "TypeError: Unsupported operand types: int / array\n",
+            "TypeError: Unsupported operand types: array ** int\n",
+            "TypeError: Unsupported operand types: int ** array\n",
+            "TypeError: Unsupported operand types: array + int\n",
+            "TypeError: Unsupported operand types: int + array\n",
+            "array(1) {\n",
+            "  [0]=>\n",
+            "  int(1)\n",
+            "}\n",
+            "TypeError: Unsupported operand types: array * array\n",
+            "TypeError: Unsupported operand types: string * array\n",
+            "TypeError: Unsupported operand types: array - string\n",
+            "TypeError: Unsupported operand types: array & int\n",
+            "TypeError: Unsupported operand types: array | int\n",
+            "string(3) \"abc\"\n",
+            "string(2) \"ab\"\n",
+            "string(2) \"\n",
+            "string(3) \"abc\"\n",
+            "int(7)\n",
+            "string(2) \"AB\"\n",
+        )
+    );
+}
+

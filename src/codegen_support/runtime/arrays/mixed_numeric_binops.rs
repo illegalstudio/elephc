@@ -53,7 +53,17 @@ pub fn emit_mixed_numeric_binops(emitter: &mut Emitter) {
     // -- classify operands so float payloads force floating-point arithmetic --
     emitter.instruction("bl __rt_mixed_unbox");                                 // inspect the left boxed payload tag and value words
     emitter.instruction("cmp x0, #1");                                          // does the left operand hold a numeric string candidate?
-    emitter.instruction("b.ne __rt_mixed_numeric_left_classified");             // keep non-string runtime tags unchanged
+    emitter.instruction("b.eq __rt_mixed_numeric_left_is_string");              // a string operand is scanned below
+    emitter.instruction("cmp x0, #4");                                          // an indexed array operand?
+    emitter.instruction("b.eq __rt_mixed_numeric_left_array");                  // php's TypeError
+    emitter.instruction("cmp x0, #5");                                          // an associative array operand?
+    emitter.instruction("b.ne __rt_mixed_numeric_left_classified");             // keep the other runtime tags unchanged
+    emitter.label("__rt_mixed_numeric_left_array");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // the left box
+    emitter.instruction("ldr x1, [sp, #8]");                                    // the right box
+    emitter.instruction("ldr x2, [sp, #16]");                                   // the operator code (0 add, 1 sub, 2 mul)
+    emitter.instruction("bl __rt_throw_unsupported_operands_by_code");          // throws, never returns
+    emitter.label("__rt_mixed_numeric_left_is_string");
     emitter.instruction("bl __rt_cstr");                                        // copy the bounded left string into numeric scratch storage
     emitter.instruction("bl __rt_php_num_scan");                                // classify integer-like versus decimal/exponent syntax
     emitter.instruction("cbnz x1, __rt_mixed_numeric_left_warn_skip");          // a fully numeric string never warns
@@ -77,7 +87,17 @@ pub fn emit_mixed_numeric_binops(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #8]");                                    // load the boxed right operand pointer for unboxing
     emitter.instruction("bl __rt_mixed_unbox");                                 // inspect the right boxed payload tag and value words
     emitter.instruction("cmp x0, #1");                                          // does the right operand hold a numeric string candidate?
-    emitter.instruction("b.ne __rt_mixed_numeric_right_classified");            // keep non-string runtime tags unchanged
+    emitter.instruction("b.eq __rt_mixed_numeric_right_is_string");             // a string operand is scanned below
+    emitter.instruction("cmp x0, #4");                                          // an indexed array operand?
+    emitter.instruction("b.eq __rt_mixed_numeric_right_array");                 // php's TypeError
+    emitter.instruction("cmp x0, #5");                                          // an associative array operand?
+    emitter.instruction("b.ne __rt_mixed_numeric_right_classified");            // keep the other runtime tags unchanged
+    emitter.label("__rt_mixed_numeric_right_array");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // the left box
+    emitter.instruction("ldr x1, [sp, #8]");                                    // the right box
+    emitter.instruction("ldr x2, [sp, #16]");                                   // the operator code (0 add, 1 sub, 2 mul)
+    emitter.instruction("bl __rt_throw_unsupported_operands_by_code");          // throws, never returns
+    emitter.label("__rt_mixed_numeric_right_is_string");
     emitter.instruction("bl __rt_cstr");                                        // copy the bounded right string into numeric scratch storage
     emitter.instruction("bl __rt_php_num_scan");                                // classify integer-like versus decimal/exponent syntax
     emitter.instruction("cbnz x1, __rt_mixed_numeric_right_warn_skip");         // a fully numeric string never warns
@@ -250,7 +270,17 @@ fn emit_mixed_numeric_binops_linux_x86_64(emitter: &mut Emitter) {
     // -- classify operands so float payloads force floating-point arithmetic --
     emitter.instruction("call __rt_mixed_unbox");                               // inspect the left boxed payload tag and value words
     emitter.instruction("cmp rax, 1");                                          // does the left operand hold a numeric string candidate?
-    emitter.instruction("jne __rt_mixed_numeric_left_classified_linux_x86_64"); // keep non-string runtime tags unchanged
+    emitter.instruction("je __rt_mixed_numeric_left_is_string_linux_x86_64");   // a string operand is scanned below
+    emitter.instruction("cmp rax, 4");                                          // an indexed array operand?
+    emitter.instruction("je __rt_mixed_numeric_left_array_linux_x86_64");       // php's TypeError
+    emitter.instruction("cmp rax, 5");                                          // an associative array operand?
+    emitter.instruction("jne __rt_mixed_numeric_left_classified_linux_x86_64"); // keep the other runtime tags unchanged
+    emitter.label("__rt_mixed_numeric_left_array_linux_x86_64");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // the left box
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // the right box
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // the operator code (0 add, 1 sub, 2 mul)
+    emitter.instruction("call __rt_throw_unsupported_operands_by_code");        // throws, never returns
+    emitter.label("__rt_mixed_numeric_left_is_string_linux_x86_64");
     emitter.instruction("mov rax, rdi");                                        // move the left string pointer into the C-string ABI
     emitter.instruction("call __rt_cstr");                                      // copy the bounded left string into numeric scratch storage
     emitter.instruction("mov rdi, rax");                                        // pass the scratch pointer to the numeric scanner
@@ -278,7 +308,17 @@ fn emit_mixed_numeric_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // load the boxed right operand pointer for unboxing
     emitter.instruction("call __rt_mixed_unbox");                               // inspect the right boxed payload tag and value words
     emitter.instruction("cmp rax, 1");                                          // does the right operand hold a numeric string candidate?
-    emitter.instruction("jne __rt_mixed_numeric_right_classified_linux_x86_64"); // keep non-string runtime tags unchanged
+    emitter.instruction("je __rt_mixed_numeric_right_is_string_linux_x86_64");  // a string operand is scanned below
+    emitter.instruction("cmp rax, 4");                                          // an indexed array operand?
+    emitter.instruction("je __rt_mixed_numeric_right_array_linux_x86_64");      // php's TypeError
+    emitter.instruction("cmp rax, 5");                                          // an associative array operand?
+    emitter.instruction("jne __rt_mixed_numeric_right_classified_linux_x86_64"); // keep the other runtime tags unchanged
+    emitter.label("__rt_mixed_numeric_right_array_linux_x86_64");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // the left box
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // the right box
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // the operator code (0 add, 1 sub, 2 mul)
+    emitter.instruction("call __rt_throw_unsupported_operands_by_code");        // throws, never returns
+    emitter.label("__rt_mixed_numeric_right_is_string_linux_x86_64");
     emitter.instruction("mov rax, rdi");                                        // move the right string pointer into the C-string ABI
     emitter.instruction("call __rt_cstr");                                      // copy the bounded right string into numeric scratch storage
     emitter.instruction("mov rdi, rax");                                        // pass the scratch pointer to the numeric scanner

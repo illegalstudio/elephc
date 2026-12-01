@@ -45,6 +45,8 @@ fn emit_mixed_bitwise_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_mixed_bitwise_string");                     // only two strings use byte-wise string semantics
 
     emitter.label("__rt_mixed_bitwise_int");
+    super::arith_operand_error::emit_bitwise_operand_check(emitter, "bit_l", "[sp, #0]", "[sp, #0]", "[sp, #8]", "[sp, #16]");  // a non-numeric left string or an array throws, a leading-numeric one warns, as php converts it first
+    super::arith_operand_error::emit_bitwise_operand_check(emitter, "bit_r", "[sp, #8]", "[sp, #0]", "[sp, #8]", "[sp, #16]");  // then the right operand
     emitter.instruction("ldr x0, [sp]");                                       // reload the boxed left operand for integer coercion
     emitter.instruction("bl __rt_mixed_cast_int");                             // cast the left scalar through PHP integer rules
     emitter.instruction("str x0, [sp, #72]");                                  // preserve the left integer across the right cast
@@ -128,6 +130,8 @@ fn emit_mixed_bitwise_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_mixed_bitwise_string_x86_64");                // only two strings use byte-wise string semantics
 
     emitter.label("__rt_mixed_bitwise_int_x86_64");
+    super::arith_operand_error::emit_bitwise_operand_check(emitter, "bit_l_x86", "QWORD PTR [rbp - 8]", "QWORD PTR [rbp - 8]", "QWORD PTR [rbp - 16]", "QWORD PTR [rbp - 24]");  // a non-numeric left string or an array throws, a leading-numeric one warns, as php converts it first
+    super::arith_operand_error::emit_bitwise_operand_check(emitter, "bit_r_x86", "QWORD PTR [rbp - 16]", "QWORD PTR [rbp - 8]", "QWORD PTR [rbp - 16]", "QWORD PTR [rbp - 24]");  // then the right operand
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                       // reload the boxed left operand for integer coercion
     emitter.instruction("call __rt_mixed_cast_int");                           // cast the left scalar through PHP integer rules
     emitter.instruction("mov QWORD PTR [rbp - 80], rax");                      // preserve the left integer across the right cast

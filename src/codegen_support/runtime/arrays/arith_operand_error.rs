@@ -38,6 +38,9 @@ const OPERATORS: &[(&str, usize)] = &[
     ("_unsupported_op_div", 1),
     ("_unsupported_op_mod", 1),
     ("_unsupported_op_pow", 2),
+    ("_unsupported_op_and", 1),
+    ("_unsupported_op_or", 1),
+    ("_unsupported_op_xor", 1),
 ];
 
 /// Emits `__rt_arith_type_name`, `__rt_throw_unsupported_operands`,
@@ -203,6 +206,10 @@ fn emit_str_check(emitter: &mut Emitter) {
         emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                   // keep the right box
         emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                   // keep the operator code
         emitter.instruction("call __rt_mixed_unbox");                           // rax=tag, rdi=string ptr, rdx=string length
+        emitter.instruction("cmp rax, 4");                                      // an indexed array operand?
+        emitter.instruction("je __rt_mixed_numeric_str_check_throw");           // php's TypeError
+        emitter.instruction("cmp rax, 5");                                      // an associative array operand?
+        emitter.instruction("je __rt_mixed_numeric_str_check_throw");           // php's TypeError
         emitter.instruction("cmp rax, 1");                                      // only a string operand can be non-numeric
         emitter.instruction("jne __rt_mixed_numeric_str_check_done");           // numbers, bools and null never warn or throw
         emitter.instruction("mov rax, rdi");                                    // move the string pointer into the C-string ABI
@@ -231,6 +238,10 @@ fn emit_str_check(emitter: &mut Emitter) {
     emitter.instruction("stp x1, x2, [sp]");                                    // keep the two boxes
     emitter.instruction("str x3, [sp, #16]");                                   // keep the operator code
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0=tag, x1=string ptr, x2=string length
+    emitter.instruction("cmp x0, #4");                                          // an indexed array operand?
+    emitter.instruction("b.eq __rt_mixed_numeric_str_check_throw");             // php's TypeError
+    emitter.instruction("cmp x0, #5");                                          // an associative array operand?
+    emitter.instruction("b.eq __rt_mixed_numeric_str_check_throw");             // php's TypeError
     emitter.instruction("cmp x0, #1");                                          // only a string operand can be non-numeric
     emitter.instruction("b.ne __rt_mixed_numeric_str_check_done");              // numbers, bools and null never warn or throw
     emitter.instruction("bl __rt_cstr");                                        // copy the bounded string into numeric scratch storage
@@ -262,6 +273,46 @@ pub(super) fn emit_string_operand_check(
     right: &str,
     code: i64,
 ) {
+    emit_operand_gate(emitter, id, this, left, right, &|emitter: &mut Emitter| {
+        if emitter.target.arch == Arch::X86_64 {
+            emitter.instruction(&format!("mov rdx, {code}"));                   // the operator code
+        } else {
+            emitter.instruction(&format!("mov x3, #{code}"));                   // the operator code
+        }
+    });
+}
+
+/// The same gate for the bitwise helper, whose operator (0 `&`, 1 `|`, 2 `^`) is a runtime
+/// selector in a frame slot; the operator code is `6 + selector`.
+pub(super) fn emit_bitwise_operand_check(
+    emitter: &mut Emitter,
+    id: &str,
+    this: &str,
+    left: &str,
+    right: &str,
+    selector: &str,
+) {
+    emit_operand_gate(emitter, id, this, left, right, &|emitter: &mut Emitter| {
+        if emitter.target.arch == Arch::X86_64 {
+            emitter.instruction(&format!("mov rdx, {selector}"));               // the operator selector
+            emitter.instruction("add rdx, 6");                                  // bitwise operator codes follow the arithmetic ones
+        } else {
+            emitter.instruction(&format!("ldr x3, {selector}"));                // the operator selector
+            emitter.instruction("add x3, x3, #6");                              // bitwise operator codes follow the arithmetic ones
+        }
+    });
+}
+
+/// Shared body of the operand gates; `load_code` puts the operator code in the check's argument
+/// register.
+fn emit_operand_gate(
+    emitter: &mut Emitter,
+    id: &str,
+    this: &str,
+    left: &str,
+    right: &str,
+    load_code: &dyn Fn(&mut Emitter),
+) {
     let skip = format!("__rt_numchk_skip_{id}");
     let slow = format!("__rt_numchk_slow_{id}");
     if emitter.target.arch == Arch::X86_64 {
@@ -272,11 +323,15 @@ pub(super) fn emit_string_operand_check(
         emitter.instruction("cmp r11, 1");                                      // a string payload
         emitter.instruction(&format!("je {slow}"));                             // may be non-numeric
         emitter.instruction("cmp r11, 7");                                      // a nested box hides its own tag
+        emitter.instruction(&format!("je {slow}"));                             // look inside
+        emitter.instruction("cmp r11, 4");                                      // an indexed array
+        emitter.instruction(&format!("je {slow}"));                             // php's TypeError
+        emitter.instruction("cmp r11, 5");                                      // an associative array
         emitter.instruction(&format!("jne {skip}"));                            // every other payload is fine
         emitter.label(&slow);
         emitter.instruction(&format!("mov rdi, {left}"));                       // the left box
         emitter.instruction(&format!("mov rsi, {right}"));                      // the right box
-        emitter.instruction(&format!("mov rdx, {code}"));                       // the operator code
+        load_code(emitter);
         emitter.instruction("call __rt_mixed_numeric_str_check");               // warn or throw for a non-numeric string
         emitter.label(&skip);
     } else {
@@ -286,11 +341,15 @@ pub(super) fn emit_string_operand_check(
         emitter.instruction("cmp x9, #1");                                      // a string payload
         emitter.instruction(&format!("b.eq {slow}"));                           // may be non-numeric
         emitter.instruction("cmp x9, #7");                                      // a nested box hides its own tag
+        emitter.instruction(&format!("b.eq {slow}"));                           // look inside
+        emitter.instruction("cmp x9, #4");                                      // an indexed array
+        emitter.instruction(&format!("b.eq {slow}"));                           // php's TypeError
+        emitter.instruction("cmp x9, #5");                                      // an associative array
         emitter.instruction(&format!("b.ne {skip}"));                           // every other payload is fine
         emitter.label(&slow);
         emitter.instruction(&format!("ldr x1, {left}"));                        // the left box
         emitter.instruction(&format!("ldr x2, {right}"));                       // the right box
-        emitter.instruction(&format!("mov x3, #{code}"));                       // the operator code
+        load_code(emitter);
         emitter.instruction("bl __rt_mixed_numeric_str_check");                 // warn or throw for a non-numeric string
         emitter.label(&skip);
     }

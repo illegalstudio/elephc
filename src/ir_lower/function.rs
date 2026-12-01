@@ -3388,6 +3388,25 @@ fn direct_closure_return_expr_type(
         // Laravel's bootstrap path became "0".
         return PhpType::Mixed;
     }
+    // `&`, `|` and `^` are byte-wise on TWO strings and integer operations otherwise, so a string
+    // or boxed operand pair decides the result type. The syntactic default answered `int`, and the
+    // body then converted the string it computed: `fn ($a, $b) => $a | $b` returned `int(0)` for
+    // `"abc" | "ab"`, where php answers `"abc"`.
+    if let ExprKind::BinaryOp { left, op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor, right } = &expr.kind {
+        let left_ty = direct_closure_return_expr_type(left, captures, params, ctx);
+        let right_ty = direct_closure_return_expr_type(right, captures, params, ctx);
+        if left_ty == PhpType::Str && right_ty == PhpType::Str {
+            return PhpType::Str;
+        }
+        let may_be_string = |ty: &PhpType| match ty {
+            PhpType::Str | PhpType::Mixed => true,
+            PhpType::Union(members) => members.iter().any(|m| matches!(m, PhpType::Str | PhpType::Mixed)),
+            _ => false,
+        };
+        if may_be_string(&left_ty) && may_be_string(&right_ty) {
+            return PhpType::Mixed;
+        }
+    }
     // A conditional's arms are typed the way a whole return is, so a local assigned in the
     // condition reaches the arm as the `Mixed` above rather than as the syntactic `int`.
     let arms = match &expr.kind {
