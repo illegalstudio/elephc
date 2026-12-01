@@ -42,6 +42,7 @@ mod object_boundary_checks;
 mod program;
 mod program_eval;
 mod boxed_operators;
+mod string_bitwise;
 mod reference_property_validators;
 pub use reference_property_validators::enable_native_reference_validation;
 mod property_initializers;
