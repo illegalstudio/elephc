@@ -116,6 +116,38 @@ pub(super) fn prepare_deferred_call_site(
     publish_call_site(ctx, inst, false)
 }
 
+/// Returns the label of the static `{file descriptor, line}` record naming `inst`'s source site, the
+/// word a call site hands the mixed numeric helpers' `_at` entries, or `None` for a node with no
+/// place in the program. It is the record `publish_call_site` stores in `php_site`.
+pub(in crate::codegen::lower_inst) fn site_record_label(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Option<String> {
+    if !inst.span.is_some_and(|span| span.is_from_source()) {
+        return None;
+    }
+    let span_file = ctx.span_source_file(inst.span).map(str::to_string);
+    let line = u64::from(inst.span.map_or(0, |span| span.line));
+    let descriptor = match &span_file {
+        None if crate::eval_aot::is_eir_fragment_function_name(&ctx.function.name) => {
+            crate::codegen_support::data_section::DataWord::Symbol("_rt_eval_site_file".to_string())
+        }
+        Some(path) => {
+            let (label, len) = ctx.data.add_string(path.as_bytes());
+            let descriptor = ctx.data.add_words(vec![
+                crate::codegen_support::data_section::DataWord::Symbol(label),
+                crate::codegen_support::data_section::DataWord::U64(len as u64),
+            ]);
+            crate::codegen_support::data_section::DataWord::Symbol(descriptor)
+        }
+        None => crate::codegen_support::data_section::DataWord::U64(0),
+    };
+    Some(ctx.data.add_words(vec![
+        descriptor,
+        crate::codegen_support::data_section::DataWord::U64(line),
+    ]))
+}
+
 /// Publishes the source site for an instruction whose runtime helper can raise a diagnostic
 /// without its effects saying so (the string `++`/`--` deprecations).
 pub(super) fn publish_warning_site(

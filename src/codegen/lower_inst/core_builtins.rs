@@ -44,6 +44,14 @@ pub(super) fn publish_warning_site(
     backtrace::publish_warning_site(ctx, inst)
 }
 
+/// The label of the static `{file, line}` record naming `inst`'s source site, if it has one.
+pub(super) fn site_record_label(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Option<String> {
+    backtrace::site_record_label(ctx, inst)
+}
+
 /// Publishes the deferred call site on the warning branch of a cached runtime dispatch.
 pub(super) fn prepare_deferred_call_site(
     ctx: &mut FunctionContext<'_>,

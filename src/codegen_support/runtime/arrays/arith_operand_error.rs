@@ -162,6 +162,7 @@ fn emit_throw(emitter: &mut Emitter) {
         emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                   // keep the right box
         emitter.instruction("mov QWORD PTR [rbp - 24], rsi");                   // keep the operator pointer
         emitter.instruction("mov QWORD PTR [rbp - 32], rdx");                   // keep the operator length
+        emitter.instruction("call __rt_numeric_site_resolve");                  // the TypeError names the numeric call site's line
         emitter.instruction("call __rt_arith_type_name");                       // rdi/rsi = the left operand's type name
         emitter.instruction("mov QWORD PTR [rbp - 40], rdi");                   // keep the left type name
         emitter.instruction("mov QWORD PTR [rbp - 48], rsi");                   // and its length
@@ -195,6 +196,7 @@ fn emit_throw(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #80");                                    // establish a stable helper frame pointer
     emitter.instruction("stp x0, x1, [sp]");                                    // keep the two boxes
     emitter.instruction("stp x2, x3, [sp, #16]");                               // keep the operator text
+    emitter.instruction("bl __rt_numeric_site_resolve");                        // the TypeError names the numeric call site's line
     emitter.instruction("bl __rt_arith_type_name");                             // x3/x4 = the left operand's type name
     emitter.instruction("stp x3, x4, [sp, #32]");                               // keep the left type name
     emitter.instruction("ldr x0, [sp, #8]");                                    // the right box

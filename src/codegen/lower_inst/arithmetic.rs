@@ -653,71 +653,13 @@ pub(in crate::codegen) fn lower_mixed_arith_operands(
     Ok(())
 }
 
-/// Publishes the diagnostic site of `inst` when the boxed Mixed in the integer result register may
-/// make the numeric helper warn or throw: a string, an array, a nested box. An int, a float, a bool
-/// and null skip it with the tag test alone, so a numeric accumulator loop pays no store.
-/// `keep` names one more register (the borrowed integer operand) that the publication must not
-/// clobber.
-fn emit_site_unless_numeric_box(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-    keep: Option<&str>,
-) -> Result<()> {
-    let skip = ctx.next_label("mixed_site_numeric");
-    let slow = ctx.next_label("mixed_site_publish");
-    let result = abi::int_result_reg(ctx.emitter);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cbz x0, {skip}"));                // a null box never warns
-            ctx.emitter.instruction("ldr x9, [x0]");                            // the box's payload tag
-            ctx.emitter.instruction("mov x10, #13");                            // bit mask of the numeric tags: int 0, float 2, bool 3
-            ctx.emitter.instruction("lsr x10, x10, x9");                        // bit 0 now says whether this tag is numeric
-            ctx.emitter.instruction(&format!("tbnz x10, #0, {skip}"));          // numeric operands skip the site
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("test rax, rax");                           // a null box never warns
-            ctx.emitter.instruction(&format!("jz {skip}"));                     // nothing to report for null
-            ctx.emitter.instruction("mov rcx, QWORD PTR [rax]");                // the box's payload tag
-            ctx.emitter.instruction("mov r11d, 13");                            // bit mask of the numeric tags: int 0, float 2, bool 3
-            ctx.emitter.instruction("shr r11, cl");                             // bit 0 now says whether this tag is numeric
-            ctx.emitter.instruction("test r11b, 1");                            // numeric?
-            ctx.emitter.instruction(&format!("jnz {skip}"));                    // numeric operands skip the site
-        }
-    }
-    ctx.emitter.label(&slow);
-    // The store lives in one shared out-of-line stub per source site, so the numeric function
-    // body holds only a call to it.
-    let stub = site_publication_stub(ctx, inst, result);
-    let _ = keep; // the stub touches no register but the result one, which it preserves
-    abi::emit_call_label(ctx.emitter, &stub);
-    ctx.emitter.label(&skip);
-    Ok(())
-}
-
-/// Returns the label of the shared stub that publishes `inst`'s diagnostic site, emitting it out of
-/// line the first time a body needs it. It preserves the integer result register.
-fn site_publication_stub(ctx: &mut FunctionContext<'_>, inst: &Instruction, result: &str) -> String {
-    let file = ctx.span_source_file(inst.span).unwrap_or("").to_string();
-    let line = inst.span.map_or(0, |span| span.line);
-    let key = format!("numeric_site:{file}:{line}");
-    let label = ctx.keyed_global_label(&key, "numeric_site");
-    if !ctx.shared.first_keyed_helper_emission(&key) {
-        return label;
-    }
-    let frame_slot_base = ctx.emitter.frame_slot_base.take();
-    let scope = ctx.emitter.begin_out_of_line();
-    ctx.emit_keyed_helper(&key, |ctx| {
-        ctx.emitter.label_global(&label);
-        abi::emit_frame_prologue(ctx.emitter, 16);
-        abi::emit_push_reg(ctx.emitter, result);
-        let _ = super::core_builtins::publish_warning_site(ctx, inst);
-        abi::emit_pop_reg(ctx.emitter, result);
-        abi::emit_frame_restore(ctx.emitter, 16);
-        abi::emit_return(ctx.emitter);
-    });
-    ctx.emitter.end_out_of_line(scope);
-    ctx.emitter.frame_slot_base = frame_slot_base;
-    label
+/// Records the call just emitted in the numeric call-site table, so a warning or a throw the
+/// helper raises resolves this instruction's file and line from the call's return address
+/// (`__rt_numeric_site_resolve`). Nothing runs for it: the pair lives in a data section.
+fn register_numeric_call_site(ctx: &mut FunctionContext<'_>, inst: &Instruction) {
+    let Some(record) = super::core_builtins::site_record_label(ctx, inst) else { return };
+    let after_call = ctx.next_label("numeric_site_ra");
+    crate::codegen_support::runtime::emit_numeric_site_entry(ctx.emitter, &after_call, &record);
 }
 
 /// Lowers a dynamic mixed numeric add/sub/mul through the boxed-Mixed runtime helpers.
@@ -747,9 +689,9 @@ pub(super) fn lower_mixed_numeric_binop(
     if may_hold_string(&lhs_ty) || may_hold_string(&rhs_ty) {
         super::core_builtins::publish_warning_site(ctx, inst)?;
     }
-    // A `mixed` operand publishes the site only when its box does not hold an int, a float or a
-    // bool (see `emit_site_unless_numeric_box`), so a numeric hot path stays store-free.
-    let site_for_mixed = !(may_hold_string(&lhs_ty) || may_hold_string(&rhs_ty));
+    // A string that reaches the helper through a `mixed` operand is located by the helper's own
+    // slow path, from the call's return address (see `register_numeric_call_site`).
+    let site_record = super::core_builtins::site_record_label(ctx, inst);
     if matches!(op, MixedNumericOp::Add | MixedNumericOp::Sub | MixedNumericOp::Mul)
         && is_mixed_like(&lhs_ty)
         && ctx.value_ir_type(lhs)? == IrType::Heap(IrHeapKind::Mixed)
@@ -761,10 +703,9 @@ pub(super) fn lower_mixed_numeric_binop(
         if let Some(integer) = integer_rhs_constant(ctx.function, rhs) {
             ctx.load_value_to_result(lhs)?;
             abi::emit_load_int_immediate(ctx.emitter, rhs_reg, integer);
-            if site_for_mixed {
-                emit_site_unless_numeric_box(ctx, inst, Some(rhs_reg))?;
-            }
-            assert!(abi::emit_mixed_numeric_integer_rhs_call(ctx.emitter, op));
+            let after_call = ctx.next_label("numeric_site_ra");
+            let site = site_record.as_deref().map(|record| (after_call.as_str(), record));
+            assert!(abi::emit_mixed_numeric_integer_rhs_call_at(ctx.emitter, op, site));
             return store_if_result(ctx, inst);
         }
         // A proven scalar counter is already an integer payload. Lend it to the same
@@ -774,10 +715,9 @@ pub(super) fn lower_mixed_numeric_binop(
         {
             ctx.load_value_to_result(lhs)?;
             ctx.load_value_to_reg(rhs, rhs_reg)?;
-            if site_for_mixed {
-                emit_site_unless_numeric_box(ctx, inst, Some(rhs_reg))?;
-            }
-            assert!(abi::emit_mixed_numeric_integer_rhs_call(ctx.emitter, op));
+            let after_call = ctx.next_label("numeric_site_ra");
+            let site = site_record.as_deref().map(|record| (after_call.as_str(), record));
+            assert!(abi::emit_mixed_numeric_integer_rhs_call_at(ctx.emitter, op, site));
             return store_if_result(ctx, inst);
         }
     }
@@ -788,18 +728,12 @@ pub(super) fn lower_mixed_numeric_binop(
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     materialize_value_as_mixed(ctx, rhs, &rhs_ty)?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    if site_for_mixed {
-        // Both boxes are on the temporary stack: the left one at 16, the right one at 0.
-        for offset in [16, 0] {
-            load_mixed_cell_at(ctx, offset, abi::int_result_reg(ctx.emitter));
-            emit_site_unless_numeric_box(ctx, inst, None)?;
-        }
-    }
     if op == MixedNumericOp::Add {
-        lower_mixed_add_runtime_dispatch(ctx)?;
+        lower_mixed_add_runtime_dispatch(ctx, inst)?;
     } else {
         load_mixed_binary_operands(ctx);
         abi::emit_call_label(ctx.emitter, mixed_numeric_helper(op));
+        register_numeric_call_site(ctx, inst);
     }
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     if left_box_temp {
@@ -845,7 +779,7 @@ fn integer_rhs_constant(function: &Function, value: ValueId) -> Option<i64> {
 }
 
 /// Dispatches boxed PHP `+` operands between numeric addition and array union at runtime.
-fn lower_mixed_add_runtime_dispatch(ctx: &mut FunctionContext<'_>) -> Result<()> {
+fn lower_mixed_add_runtime_dispatch(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let left_array = ctx.next_label("mixed_add_left_array");
     let array_union = ctx.next_label("mixed_add_array_union");
     let numeric = ctx.next_label("mixed_add_numeric");
@@ -881,6 +815,7 @@ fn lower_mixed_add_runtime_dispatch(ctx: &mut FunctionContext<'_>) -> Result<()>
     ctx.emitter.label(&numeric);
     load_mixed_binary_operands(ctx);
     abi::emit_call_label(ctx.emitter, mixed_numeric_helper(MixedNumericOp::Add));
+    register_numeric_call_site(ctx, inst);
     ctx.emitter.label(&done);
     Ok(())
 }

@@ -30,6 +30,7 @@ use crate::codegen_support::{
 ///         x86_64 rax=left Mixed*, rdi=right Mixed*
 /// Output: boxed Mixed pointer in the integer result register (x0 / rax)
 pub fn emit_mixed_numeric_binops(emitter: &mut Emitter) {
+    emit_numeric_site_resolve(emitter);
     if emitter.target.arch == Arch::X86_64 {
         emit_mixed_numeric_binops_linux_x86_64(emitter);
         return;
@@ -243,6 +244,116 @@ fn emit_aarch64_entry(emitter: &mut Emitter, label: &str, opcode: i64) {
     emitter.instruction("add x29, sp, #64");                                    // establish a stable helper frame pointer
     abi::emit_load_int_immediate(emitter, "x9", opcode);
     emitter.instruction("b __rt_mixed_numeric_common");                         // enter the shared mixed numeric implementation
+}
+
+/// The assembler directive that opens the call-site table section: one `{return address, record}`
+/// pair of words per compiled call of a mixed numeric helper, found by a warning on its slow path
+/// alone (see [`emit_numeric_site_resolve`]). The fast path carries no instruction for it.
+pub(crate) fn numeric_site_section(target: crate::codegen_support::platform::Target) -> &'static str {
+    use crate::codegen_support::platform::Platform;
+    match target.platform {
+        Platform::MacOS => ".section __DATA,__numsite,regular,no_dead_strip",
+        Platform::Linux | Platform::Windows => ".section numsite,\"aw\",@progbits",
+    }
+}
+
+/// The linker-defined bounds of the call-site table section.
+fn numeric_site_bounds(target: crate::codegen_support::platform::Target) -> (&'static str, &'static str) {
+    use crate::codegen_support::platform::Platform;
+    match target.platform {
+        Platform::MacOS => ("section$start$__DATA$__numsite", "section$end$__DATA$__numsite"),
+        Platform::Linux | Platform::Windows => ("__start_numsite", "__stop_numsite"),
+    }
+}
+
+/// Records, right after a compiled call of a mixed numeric helper, the pair `{return address,
+/// {file, line} record}` in the call-site table. `after_call` is the label placed right after the
+/// call instruction. No instruction runs for it: the pair lives in a data section.
+pub(crate) fn emit_numeric_site_entry(emitter: &mut Emitter, after_call: &str, record: &str) {
+    emitter.label(after_call);
+    emitter.raw(&format!(".pushsection {}", &numeric_site_section(emitter.target)[".section ".len()..]));
+    emitter.raw(".p2align 3");
+    emitter.raw(&format!(".quad {after_call}"));
+    emitter.raw(&format!(".quad {record}"));
+    emitter.raw(".popsection");
+}
+
+/// The table's always-present terminator, so the section (and its bounds) exist in every program.
+pub(crate) fn numeric_site_table_seed(target: crate::codegen_support::platform::Target) -> String {
+    format!(
+        ".pushsection {}\n.p2align 3\n    .quad 0\n    .quad 0\n.popsection\n",
+        &numeric_site_section(target)[".section ".len()..]
+    )
+}
+
+/// Emits `__rt_numeric_site_resolve`, which a numeric warning or throw calls on its slow path to
+/// replace the published diagnostic site by the call site the helper was entered from.
+///
+/// It walks the frame-pointer chain from the caller's frame, at most six frames up, comparing each
+/// saved return address with the call-site table; the first hit stores that call's `{file, line}`
+/// record in `php_site`. A miss leaves the site the caller published untouched. Leaf routine:
+/// aarch64 clobbers x9-x14; x86_64 clobbers r8-r11 and preserves rcx/rdx.
+pub(crate) fn emit_numeric_site_resolve(emitter: &mut Emitter) {
+    let (start, end) = numeric_site_bounds(emitter.target);
+    let site = abi::php_site_symbol(&emitter.target);
+    emitter.blank();
+    emitter.comment("--- runtime: __rt_numeric_site_resolve ---");
+    emitter.label_global("__rt_numeric_site_resolve");
+    if emitter.target.arch == Arch::X86_64 {
+        emitter.instruction("push rdx");                                        // preserve the callers' scratch register
+        emitter.instruction("mov r8, rbp");                                     // walk the frame chain from the caller's frame
+        emitter.instruction("mov r9d, 6");                                      // at most six frames up
+        emitter.label("__rt_numeric_site_resolve_frame");
+        emitter.instruction("test r8, r8");                                     // end of the chain?
+        emitter.instruction("jz __rt_numeric_site_resolve_done");               // nothing named the site
+        emitter.instruction("mov r10, QWORD PTR [r8 + 8]");                     // this frame's return address
+        emitter.instruction("mov r8, QWORD PTR [r8]");                          // the next frame up
+        abi::emit_symbol_address(emitter, "r11", start);
+        abi::emit_symbol_address(emitter, "rdx", end);
+        emitter.label("__rt_numeric_site_resolve_scan");
+        emitter.instruction("cmp r11, rdx");                                    // end of the table?
+        emitter.instruction("jae __rt_numeric_site_resolve_next");              // this return address is not a numeric call site
+        emitter.instruction("cmp QWORD PTR [r11], r10");                        // is it this call's return address?
+        emitter.instruction("je __rt_numeric_site_resolve_found");              // the record names the call's line
+        emitter.instruction("add r11, 16");                                     // next table pair
+        emitter.instruction("jmp __rt_numeric_site_resolve_scan");              // keep scanning
+        emitter.label("__rt_numeric_site_resolve_next");
+        emitter.instruction("dec r9d");                                         // one frame less to try
+        emitter.instruction("jnz __rt_numeric_site_resolve_frame");             // try the next frame up
+        emitter.instruction("jmp __rt_numeric_site_resolve_done");              // no frame was a numeric call site
+        emitter.label("__rt_numeric_site_resolve_found");
+        emitter.instruction("mov r11, QWORD PTR [r11 + 8]");                    // the call site's record
+        abi::emit_store_reg_to_symbol(emitter, "r11", &site, 0);
+        emitter.label("__rt_numeric_site_resolve_done");
+        emitter.instruction("pop rdx");                                         // restore the callers' scratch register
+        emitter.instruction("ret");                                             // back to the warning path
+    } else {
+        emitter.instruction("mov x9, x29");                                     // walk the frame chain from the caller's frame
+        emitter.instruction("mov w13, #6");                                     // at most six frames up
+        emitter.label("__rt_numeric_site_resolve_frame");
+        emitter.instruction("cbz x9, __rt_numeric_site_resolve_done");          // end of the chain: nothing named the site
+        emitter.instruction("ldr x10, [x9, #8]");                               // this frame's return address
+        emitter.instruction("ldr x9, [x9]");                                    // the next frame up
+        abi::emit_symbol_address(emitter, "x11", start);
+        abi::emit_symbol_address(emitter, "x12", end);
+        emitter.label("__rt_numeric_site_resolve_scan");
+        emitter.instruction("cmp x11, x12");                                    // end of the table?
+        emitter.instruction("b.hs __rt_numeric_site_resolve_next");             // this return address is not a numeric call site
+        emitter.instruction("ldr x14, [x11]");                                  // the pair's return address
+        emitter.instruction("cmp x14, x10");                                    // is it this call's return address?
+        emitter.instruction("b.eq __rt_numeric_site_resolve_found");            // the record names the call's line
+        emitter.instruction("add x11, x11, #16");                               // next table pair
+        emitter.instruction("b __rt_numeric_site_resolve_scan");                // keep scanning
+        emitter.label("__rt_numeric_site_resolve_next");
+        emitter.instruction("subs w13, w13, #1");                               // one frame less to try
+        emitter.instruction("b.ne __rt_numeric_site_resolve_frame");            // try the next frame up
+        emitter.instruction("ret");                                             // no frame was a numeric call site
+        emitter.label("__rt_numeric_site_resolve_found");
+        emitter.instruction("ldr x11, [x11, #8]");                              // the call site's record
+        abi::emit_store_reg_to_symbol(emitter, "x11", &site, 0);
+        emitter.label("__rt_numeric_site_resolve_done");
+        emitter.instruction("ret");                                             // back to the warning path
+    }
 }
 
 /// Emits the Linux x86_64 ABI helpers for mixed numeric add/sub/mul.
@@ -620,6 +731,7 @@ fn emit_numeric_str_warn(emitter: &mut Emitter) {
         emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                   // keep the decimal flag for the caller
         abi::emit_load_symbol_to_reg(emitter, "r10", &site, 0);
         emitter.instruction("mov QWORD PTR [rbp - 24], r10");                   // keep the published source site: a user handler republishes its own
+        emitter.instruction("call __rt_numeric_site_resolve");                  // name the numeric call site the helper was entered from
         abi::emit_symbol_address(emitter, "rdi", "_aggregate_leading_numeric");
         abi::emit_load_int_immediate(emitter, "rsi", message_len);
         emitter.instruction("call __rt_diag_warning");                          // report through the shared diagnostic channel
@@ -636,6 +748,7 @@ fn emit_numeric_str_warn(emitter: &mut Emitter) {
         emitter.instruction("stp x0, x2, [sp]");                                // keep the clipped run and the decimal flag for the caller
         abi::emit_load_symbol_to_reg(emitter, "x10", &site, 0);
         emitter.instruction("str x10, [sp, #16]");                              // keep the published source site: a user handler republishes its own
+        emitter.instruction("bl __rt_numeric_site_resolve");                    // name the numeric call site the helper was entered from
         abi::emit_symbol_address(emitter, "x1", "_aggregate_leading_numeric");
         abi::emit_load_int_immediate(emitter, "x2", message_len);
         emitter.instruction("bl __rt_diag_warning");                            // report through the shared diagnostic channel

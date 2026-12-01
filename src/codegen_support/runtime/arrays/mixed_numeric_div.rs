@@ -34,6 +34,7 @@ pub fn emit_mixed_numeric_div(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: mixed_numeric_div ---");
     emitter.label_global("__rt_mixed_numeric_div");
+    emitter.label_shared("__rt_mixed_numeric_div_body");
 
     // -- frame slots: [sp,#0] left box, [sp,#8] right box, [sp,#16] left int, [sp,#24] left double --
     emitter.instruction("sub sp, sp, #48");                                     // allocate the operand slots and the saved FP/LR area
@@ -116,6 +117,7 @@ fn emit_mixed_numeric_div_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: mixed_numeric_div ---");
     emitter.label_global("__rt_mixed_numeric_div");
+    emitter.label_shared("__rt_mixed_numeric_div_body");
 
     // -- frame slots: [rbp-8] left box, [rbp-16] right box, [rbp-24] left int, [rbp-32] left double --
     emitter.instruction("push rbp");                                            // save the caller frame pointer before nested runtime calls

@@ -32,7 +32,7 @@ pub use bootstrap::{
     FatalPiece,
     emit_store_process_args_to_globals,
 };
-pub use borrowed_numeric::emit_mixed_numeric_integer_rhs_call;
+pub use borrowed_numeric::{emit_mixed_numeric_integer_rhs_call, emit_mixed_numeric_integer_rhs_call_at};
 pub use calls::{
     build_outgoing_arg_assignments_for_target, emit_call_label, emit_call_reg,
     emit_load_temporary_stack_slot, emit_pop_float_reg, emit_pop_reg, emit_pop_reg_pair,

@@ -669,6 +669,7 @@ pub use mixed_free_deep::emit_mixed_free_deep;
 pub use mixed_is_empty::emit_mixed_is_empty;
 /// Emit Mixed emptiness check helper.
 pub use mixed_numeric_binops::emit_mixed_numeric_binops;
+pub(crate) use mixed_numeric_binops::{emit_numeric_site_entry, numeric_site_table_seed};
 pub use mixed_bitwise::emit_mixed_bitwise;
 /// Emit Mixed numeric binary operations helper.
 pub use int_checked_binops::emit_int_checked_binops;

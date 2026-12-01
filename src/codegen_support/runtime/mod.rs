@@ -11,6 +11,7 @@
 
 mod arrays;
 pub(crate) use arrays::emit_native_frame_owners;
+pub(crate) use arrays::{emit_numeric_site_entry, numeric_site_table_seed};
 mod buffers;
 pub(crate) mod callables;
 /// PHP loose-equality (`==`) walkers for boxed Mixed values, arrays, and objects.

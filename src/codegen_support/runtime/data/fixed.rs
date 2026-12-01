@@ -480,6 +480,9 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _php_site_none\n.p2align 3\n_php_site_none:\n    .quad 0\n    .quad 0\n");
     let site = crate::codegen_support::abi::php_site_symbol(&target);
     out.push_str(&format!(".globl {site}\n.p2align 3\n{site}:\n    .quad _php_site_none\n"));
+    // The call-site table of the mixed numeric helpers (see `emit_numeric_site_entry`) always
+    // has its terminating pair, so the section and its linker-defined bounds exist everywhere.
+    out.push_str(&crate::codegen_support::runtime::numeric_site_table_seed(target));
     // The record an interpreter-published site is written into (see `__elephc_eval_publish_*`).
     out.push_str(&comm_directive("_php_site_eval", 16, target));
     // Active boxed-value validation roots are excluded from PHP-visible sharing counts.

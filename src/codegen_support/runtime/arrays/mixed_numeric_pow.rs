@@ -36,6 +36,7 @@ pub fn emit_mixed_numeric_pow(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: mixed_numeric_pow ---");
     emitter.label_global("__rt_mixed_numeric_pow");
+    emitter.label_shared("__rt_mixed_numeric_pow_body");
 
     emitter.instruction("sub sp, sp, #64");                                     // allocate slots for both boxed operands and the saved left value
     emitter.instruction("stp x29, x30, [sp, #48]");                             // save frame pointer and return address across helper calls
@@ -106,6 +107,7 @@ fn emit_mixed_numeric_pow_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: mixed_numeric_pow ---");
     emitter.label_global("__rt_mixed_numeric_pow");
+    emitter.label_shared("__rt_mixed_numeric_pow_body");
 
     emitter.instruction("push rbp");                                            // save the caller frame pointer before nested runtime calls
     emitter.instruction("mov rbp, rsp");                                        // establish a stable helper frame pointer
