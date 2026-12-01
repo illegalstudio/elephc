@@ -381,6 +381,7 @@ impl Checker {
             regular_param_count,
             caller_env,
             &self.reference_entry_locals,
+            &self.active_external_ref_bindings,
         )
         {
             if let Some(variadic_name) = stored_sig.variadic.as_deref() {
@@ -439,6 +440,7 @@ fn function_variadic_tail_needs_iterable(
     regular_param_count: usize,
     env: &TypeEnv,
     reference_entry_locals: &HashSet<String>,
+    external_ref_bindings: &HashSet<String>,
 ) -> bool {
     if sig.variadic.is_none() {
         return false;
@@ -447,7 +449,12 @@ fn function_variadic_tail_needs_iterable(
         matches!(
             &arg.kind,
             ExprKind::Spread(inner)
-                if function_spread_source_keeps_runtime_keys(inner, env, reference_entry_locals)
+                if function_spread_source_keeps_runtime_keys(
+                    inner,
+                    env,
+                    reference_entry_locals,
+                    external_ref_bindings,
+                )
         )
     }) {
         return true;
@@ -472,11 +479,14 @@ fn function_variadic_tail_needs_iterable(
 /// tail, as every hash did before, when its values are `mixed` (lowering can only convert
 /// values the checker proved to be the variadic's scalar) or when an entry of it is bound by
 /// reference somewhere in the body (lowering then holds its values boxed, which the checked
-/// value type does not show).
+/// value type does not show), or when it is a by-reference parameter or capture of the body
+/// (code outside it can store other values, and a closure's capture keeps the type it had when
+/// the closure was checked).
 fn function_spread_source_keeps_runtime_keys(
     expr: &Expr,
     env: &TypeEnv,
     reference_entry_locals: &HashSet<String>,
+    external_ref_bindings: &HashSet<String>,
 ) -> bool {
     match &expr.kind {
         ExprKind::Variable(name) => match env.get(name) {
@@ -484,6 +494,7 @@ fn function_spread_source_keeps_runtime_keys(
                 **key != PhpType::Int
                     || matches!(value.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
                     || reference_entry_locals.contains(name)
+                    || external_ref_bindings.contains(name)
             }
             Some(PhpType::Iterable) => true,
             _ => false,

@@ -629,6 +629,38 @@ for ($i = 0; $i < 3; $i++) { $y = $i; $q = [1 => 9, 0 => 8]; $q[0] =& $y; $qc = 
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+/// A by-reference capture unpacks the values it holds, not the type it had when checked.
+///
+/// The closure is checked once, with the capture typed `array<int, int>`, and a loop then
+/// stores strings into it. Its spread keeps the boxed variadic tail and boxes each entry by its
+/// runtime tag, so the strings arrive intact. A sorted list captured by reference still
+/// unpacks in iteration order, into a variadic and into a required parameter.
+#[test]
+fn test_by_reference_capture_unpacks_the_values_it_holds() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function listed(...$values) { foreach ($values as $v) { echo var_export($v, true), ","; } echo "|"; }
+function typed(int ...$values) { foreach ($values as $v) { echo $v, ","; } echo "|"; }
+function split(int $p, int ...$rest) { echo $p, ":"; foreach ($rest as $v) { echo $v, ","; } echo "|"; }
+$a = [0 => 10, 1 => 20];
+$f = function () use (&$a) { listed(...$a); };
+for ($i = 0; $i < 2; $i++) {
+    $f();
+    $a = [0 => "ab", 1 => "cd"];
+}
+$i = 0;
+while ($i < 2) { $f(); $a = [1 => "x", 0 => "y"]; $i++; }
+$s = [30, 10, 20];
+asort($s);
+$g = function () use (&$s) { typed(...$s); split(...$s); };
+$g();
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "10,20,|'ab','cd',|'ab','cd',|'x','y',|10,20,30,|10:20,30,|");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Binding an entry by reference keeps the hash's declared element type at a typed return.
 ///
 /// The checked value type stays the source's, so a return declared `array<int, int>` still

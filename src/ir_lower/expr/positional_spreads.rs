@@ -341,6 +341,15 @@ fn spread_scalar_element(
         .then_some(element)
 }
 
+/// Reports whether the signature's variadic collects boxed `mixed` values.
+fn variadic_collects_mixed(sig: &FunctionSig) -> bool {
+    sig.variadic.is_some()
+        && matches!(
+            super::variadic_args::variadic_array_type(sig),
+            PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed
+        )
+}
+
 /// Reports whether the checker types `expr` as an int-keyed hash of `element` values.
 ///
 /// The values copy converts an entry stored with another tag through a PHP cast, which is not
@@ -418,14 +427,16 @@ fn convert_int_keyed_hash_spread(
     Some(emit_hash_values_as(ctx, hash, element, span))
 }
 
-/// Lowers `array_values($hash)` of a `mixed`-valued int-keyed hash as a list of the scalar the
-/// unpacked parameters take.
+/// Lowers `array_values($hash)` of an int-keyed hash local as the list the unpacked parameters
+/// take.
 ///
-/// A reference bind boxes a hash's values while the checker keeps their concrete type, so a
-/// variadic typed from that type expects `int` slots the hash does not hold. The values copy
-/// converts each entry by its runtime tag into that scalar, which the tail slice then copies as
-/// it is. Every parameter the spread fills (the remaining regular ones and the variadic) must
-/// take that one scalar, so no element is converted for a parameter of another type.
+/// A variadic that collects `mixed` values gets every entry boxed by its runtime tag, which
+/// holds whatever the local's storage type claims. Otherwise a reference bind may have boxed a
+/// hash's values while the checker keeps their concrete type, so a variadic typed from that
+/// type expects `int` slots the hash does not hold: the copy then converts each entry by its
+/// runtime tag into that scalar, which the tail slice copies as it is. Every parameter the
+/// spread fills (the remaining regular ones and the variadic) must take that one scalar, and
+/// the checker must prove the values have it.
 fn lower_converted_hash_values(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
@@ -448,15 +459,24 @@ fn lower_converted_hash_values(
     let PhpType::AssocArray { key, value } = ctx.local_type(local).codegen_repr() else {
         return None;
     };
-    if key.codegen_repr() != PhpType::Int
-        || !matches!(value.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
-    {
+    if key.codegen_repr() != PhpType::Int {
         return None;
     }
-    let element = spread_scalar_element(sig, spread_idx, regular_param_count)?;
-    if !proven_scalar_hash(ctx, source, &element) {
-        return None;
-    }
+    // A variadic that collects `mixed` values takes each entry boxed by its runtime tag, so a
+    // stale storage type (a by-reference capture the checker typed when the closure was
+    // checked) is never trusted for the copy.
+    let element = if variadic_collects_mixed(sig) {
+        PhpType::Mixed
+    } else {
+        if !matches!(value.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+            return None;
+        }
+        let element = spread_scalar_element(sig, spread_idx, regular_param_count)?;
+        if !proven_scalar_hash(ctx, source, &element) {
+            return None;
+        }
+        element
+    };
     let source = lower_expr(ctx, source);
     Some(emit_hash_values_as(ctx, source, element, spread.span))
 }

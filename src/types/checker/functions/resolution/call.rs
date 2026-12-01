@@ -27,10 +27,13 @@ impl Checker {
         }
     }
 
-    /// Reports whether `arg` unpacks an int-keyed hash local that has an entry bound by reference.
+    /// Reports whether `arg` unpacks an int-keyed hash local whose checked value type may not
+    /// describe its storage.
     ///
-    /// Lowering holds every value of such a hash boxed, while its checked value type is still
-    /// the source's, so an untyped variadic it fills first must collect `mixed` values.
+    /// Lowering holds every value of a hash with an entry bound by reference boxed, while its
+    /// checked value type is still the source's. A by-reference parameter or capture can hold
+    /// values stored by code outside the body. An untyped variadic either fills first must
+    /// collect `mixed` values.
     pub(super) fn spreads_reference_entry_hash(
         &self,
         arg: &Expr,
@@ -42,7 +45,8 @@ impl Checker {
         let ExprKind::Variable(name) = &inner.kind else {
             return false;
         };
-        self.reference_entry_locals.contains(name)
+        (self.reference_entry_locals.contains(name)
+            || self.active_external_ref_bindings.contains(name))
             && matches!(
                 env.get(name),
                 Some(PhpType::AssocArray { key, .. }) if **key == PhpType::Int

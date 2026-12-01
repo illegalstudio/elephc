@@ -195,10 +195,15 @@ pub(in crate::codegen::lower_inst::builtins) fn emit_loaded_dynamic_mixed_array_
 /// Returns the element layout an associative `array_values()` builds.
 ///
 /// A scalar result element is honoured even when the hash stores another layout, because the
-/// append converts each entry by its runtime tag. Any other result keeps the source layout.
+/// append converts each entry by its runtime tag. A `mixed` result boxes each entry by its
+/// runtime tag, whatever the hash's static value type says. Any other result keeps the source
+/// layout.
 fn assoc_array_values_target(inst: &Instruction, source_value: &PhpType) -> PhpType {
     match inst.result_php_type.codegen_repr() {
-        PhpType::Array(element) if converted_scalar_tag(&element.codegen_repr()).is_some() => {
+        PhpType::Array(element)
+            if converted_scalar_tag(&element.codegen_repr()).is_some()
+                || element.codegen_repr() == PhpType::Mixed =>
+        {
             element.codegen_repr()
         }
         _ => source_value.clone(),
