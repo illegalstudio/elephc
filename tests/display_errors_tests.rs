@@ -363,7 +363,7 @@ fn resource_exhaustion_fatals_follow_the_three_display_modes() {
     let cases = [
         (
             "<?php\nfunction f($n) { return f($n + 1) + 1; }\necho \"x\\n\";\necho f(0);\n",
-            "Fatal error: Maximum call stack size",
+            "Fatal error: Uncaught Error: Maximum call stack size of ",
         ),
         (
             "<?php\necho \"x\\n\";\n$a = array_fill(0, 2147483647, 7);\necho count($a);\n",
@@ -389,6 +389,52 @@ fn resource_exhaustion_fatals_follow_the_three_display_modes() {
         );
         assert_eq!((stdout.as_str(), stderr.as_str(), code), ("x\n", "", 255));
     }
+}
+
+/// The whole shape of the two reports against php 8.5's (`php -n`):
+///
+/// ```text
+/// Fatal error: Allowed memory size of 4194304 bytes exhausted (tried to allocate 200000000032 bytes) in FILE on line 3
+/// Stack trace:
+/// #0 {main}
+///
+/// Fatal error: Uncaught Error: Maximum call stack size of 8339456 bytes (zend.max_allowed_stack_size - zend.reserved_stack_size) reached. Infinite recursion? in FILE:3
+/// Stack trace:
+/// #0 {main}
+///   thrown in FILE on line 3
+/// ```
+///
+/// The byte counts depend on the limits (heap size, `ulimit -s`) and the trace lists no frames
+/// where php lists thousands, so the numbers are parsed and only their form is pinned.
+#[test]
+fn resource_exhaustion_fatals_carry_php_wording_and_location() {
+    let digits = |text: &str| text.chars().take_while(char::is_ascii_digit).count();
+    let stack = "<?php\necho \"x\\n\";\nfunction f($n) {\n    return f($n + 1) + 1;\n}\necho f(0);\n";
+    let (stdout, _, code) = compile_and_run_fatal("display_errors_stack_shape", stack, &[]);
+    assert_eq!(code, 255);
+    let rest = stdout
+        .strip_prefix("x\n\nFatal error: Uncaught Error: Maximum call stack size of ")
+        .unwrap_or_else(|| panic!("{stdout}"));
+    let width = digits(rest);
+    assert!(width >= 6, "{stdout}");
+    assert_eq!(
+        &rest[width..],
+        " bytes (zend.max_allowed_stack_size - zend.reserved_stack_size) reached. Infinite recursion? in FILE:4\nStack trace:\n#0 {main}\n  thrown in FILE on line 4\n"
+    );
+    let memory = "<?php\necho \"x\\n\";\n$a = array_fill(0, 2147483647, 7);\n";
+    let (stdout, _, code) = compile_and_run_fatal("display_errors_memory_shape", memory, &[]);
+    assert_eq!(code, 255);
+    let rest = stdout
+        .strip_prefix("x\n\nFatal error: Allowed memory size of ")
+        .unwrap_or_else(|| panic!("{stdout}"));
+    let width = digits(rest);
+    assert!(width >= 6, "{stdout}");
+    let rest = rest[width..]
+        .strip_prefix(" bytes exhausted (tried to allocate ")
+        .unwrap_or_else(|| panic!("{stdout}"));
+    let width = digits(rest);
+    assert!(width >= 1, "{stdout}");
+    assert_eq!(&rest[width..], " bytes) in FILE on line 3\nStack trace:\n#0 {main}\n");
 }
 
 /// The compiler's internal helper frame never shows in `getTraceAsString()` / `getTrace()`.

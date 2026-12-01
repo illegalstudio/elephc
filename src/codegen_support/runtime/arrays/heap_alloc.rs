@@ -696,6 +696,7 @@ fn emit_heap_alloc_linux_x86_64(emitter: &mut Emitter) {
         emitter.instruction("jmp __rt_throw_current");                          // unwind to the cdylib handler with allocation status recorded
         emitter.label("__rt_heap_exhausted_fatal");
     }
+    emitter.instruction("mov rdi, rax");                                        // the failed request size, still in the size register on every route here
     emitter.instruction("call __rt_fatal_memory_limit");                        // php's "Allowed memory size of N bytes exhausted", shown where display_errors says
     emitter.instruction("mov edi, 255");                                        // exit code 255, php's status for a fatal error
     emitter.instruction("mov eax, 231");                                        // Linux x86_64 syscall 231 = exit_group

@@ -27,7 +27,7 @@ use super::{
     PHP_UNAME_MODE_LEN_MSG, PHP_UNAME_MODE_VALUE_MSG, SPRINTF_ARGCOUNT_MSG,
     SPRINTF_ARRAY_TO_STRING_WARNING, SPRINTF_OBJECT_NUMERIC_WARNING_PREFIX,
     SPRINTF_OBJECT_TO_FLOAT_WARNING_SUFFIX, SPRINTF_OBJECT_TO_INT_WARNING_SUFFIX,
-    SPRINTF_UNKNOWN_SPEC_MSG, SPRINTF_WIDTH_MSG, STACK_OVERFLOW_MSG,
+    SPRINTF_UNKNOWN_SPEC_MSG, SPRINTF_WIDTH_MSG,
     STR_REPEAT_TIMES_MSG, UNSER_ALLOWED_CLASSES_ENTRY_PREFIX,
     UNSER_ALLOWED_CLASSES_POLICY_PREFIX, UNSER_OBJECT_STRING_ERROR_PREFIX,
     UNSER_OBJECT_STRING_ERROR_SUFFIX, UNSER_OPTIONS_TYPE_PREFIX, UNSER_PROPERTY_ASSIGN_PREFIX,
@@ -567,6 +567,9 @@ pub(crate) fn emit_runtime_data_fixed(
     // stack; while a fiber runs, _stack_limit holds that fiber's own floor instead.
     out.push_str(&comm_directive("_stack_limit", 8, target));
     out.push_str(&comm_directive("_stack_limit_main", 8, target));
+    // _stack_limit_bytes: the stack budget php's overflow fatal reports ("Maximum call stack size
+    // of N bytes"), measured once by __rt_stack_limit_init.
+    out.push_str(&comm_directive("_stack_limit_bytes", 8, target));
     out.push_str(&comm_directive("_elephc_eval_dynamic_object_destruct_fn", 8, target));
     // _elephc_eval_owner_filter: the interpreter's per-bucket count of eval-owned object
     // identities, published with the destructor callback. Zero (no interpreter) means no object
@@ -979,8 +982,9 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _resource_id_next\n_resource_id_next:\n    .quad 5\n");
     out.push_str(&format!(".globl _heap_max\n_heap_max:\n    .quad {}\n", heap_size));
     out.push_str(".globl _heap_err_msg\n_heap_err_msg:\n    .ascii \"Fatal error: heap memory exhausted\\n\"\n");
-    out.push_str(".globl _fatal_memory_head\n_fatal_memory_head:\n    .ascii \"\\nFatal error: Allowed memory size of \"\n");
-    out.push_str(".globl _fatal_memory_tail\n_fatal_memory_tail:\n    .ascii \" bytes exhausted\\n\"\n");
+    for (symbol, text) in crate::codegen_support::runtime::diagnostics::FATAL_TEXTS {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii {text:?}\n"));
+    }
     out.push_str(".globl _heap_stats_hash_origin_msg\n_heap_stats_hash_origin_msg:\n    .ascii \"Heap stats: hash_new_origin=\"\n");
     out.push_str(".globl _heap_stats_return_msg\n_heap_stats_return_msg:\n    .ascii \"Heap stats: caller_return=\"\n");
     out.push_str(".globl _heap_stats_request_msg\n_heap_stats_request_msg:\n    .ascii \"Heap stats: request=\"\n");
@@ -1000,10 +1004,6 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _heap_dbg_chain_msg\n_heap_dbg_chain_msg:\n    .ascii \"Fatal error: heap debug detected a hash whose insertion order left the table\\n\"\n");
     out.push_str(".globl _heap_dbg_overlap_msg\n_heap_dbg_overlap_msg:\n    .ascii \"Fatal error: heap debug detected a hash clone overlapping its source\\n\"\n");
     out.push_str(".globl _heap_dbg_free_list_msg\n_heap_dbg_free_list_msg:\n    .ascii \"Fatal error: heap debug detected free-list corruption\\n\"\n");
-    out.push_str(&format!(
-        ".globl _stack_err_msg\n_stack_err_msg:\n    .ascii {:?}\n",
-        STACK_OVERFLOW_MSG
-    ));
     out.push_str(&format!(
         ".globl _arr_cap_err_msg\n_arr_cap_err_msg:\n    .ascii {:?}\n",
         ARRAY_ALLOC_SIZE_MSG

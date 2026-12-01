@@ -18,7 +18,7 @@ mod compare;
 /// `ext/curl` easy-handle runtime helpers (`__rt_curl_*`) over the `elephc_curl` bridge.
 mod curl;
 pub(crate) mod data;
-mod diagnostics;
+pub(crate) mod diagnostics;
 mod error_handlers;
 mod handler_state;
 /// The last-diagnostic record `error_get_last()` reads.

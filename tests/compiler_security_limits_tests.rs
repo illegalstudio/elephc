@@ -121,7 +121,7 @@ echo descend(0);
         "the call-stack fatal must use PHP's fatal-error status: {stderr}"
     );
     assert!(
-        stderr.contains("Maximum call stack size reached. Infinite recursion?"),
+        stderr.contains("bytes (zend.max_allowed_stack_size - zend.reserved_stack_size) reached. Infinite recursion?"),
         "expected a controlled runtime recursion diagnostic, got status {:?}: {}",
         output.status,
         stderr
@@ -172,7 +172,7 @@ fn large_frames_report_runtime_recursion_limit_before_stack_overflow() {
         "the large-frame call-stack fatal must use PHP's fatal-error status: {stderr}"
     );
     assert!(
-        stderr.contains("Maximum call stack size reached. Infinite recursion?"),
+        stderr.contains("bytes (zend.max_allowed_stack_size - zend.reserved_stack_size) reached. Infinite recursion?"),
         "expected a controlled stack-limit diagnostic, got status {:?}: {stderr}",
         output.status
     );

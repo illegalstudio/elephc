@@ -372,88 +372,312 @@ fn emit_fatal_write_raw(emitter: &mut Emitter, web: bool) {
     }
 }
 
-/// Emits `__rt_fatal_memory_limit`: php's `Allowed memory size of N bytes exhausted` fatal, N
-/// being the heap limit baked into `_heap_max`. Non-returning in spirit but it returns to its
-/// site, which exits. Drains the output buffers first (php flushes them before the fatal), then
-/// writes the three pieces through `__rt_fatal_write_raw`. The digits are formatted into a small
-/// stack buffer: no allocation, no scratch string.
-fn emit_fatal_memory_limit(emitter: &mut Emitter) {
+/// The literal pieces of the resource-exhaustion fatals, as `(symbol, text)`; fixed data emits
+/// each one. php 8.5 words (checked with `php -n`):
+///
+/// ```text
+/// Fatal error: Allowed memory size of 134217728 bytes exhausted (tried to allocate 262144 bytes) in FILE on line 3
+/// Stack trace:
+/// #0 {main}
+///
+/// Fatal error: Uncaught Error: Maximum call stack size of 8339456 bytes (zend.max_allowed_stack_size - zend.reserved_stack_size) reached. Infinite recursion? in FILE:3
+/// Stack trace:
+/// #0 {main}
+///   thrown in FILE on line 3
+/// ```
+pub(crate) const FATAL_TEXTS: &[(&str, &str)] = &[
+    ("_fatal_memory_head", "\nFatal error: Allowed memory size of "),
+    ("_fatal_memory_mid", " bytes exhausted (tried to allocate "),
+    ("_fatal_memory_after", " bytes) in "),
+    ("_fatal_on_line", " on line "),
+    ("_fatal_trace_tail", "\nStack trace:\n#0 {main}\n"),
+    ("_fatal_stack_head", "\nFatal error: Uncaught Error: Maximum call stack size of "),
+    (
+        "_fatal_stack_mid",
+        " bytes (zend.max_allowed_stack_size - zend.reserved_stack_size) reached. Infinite recursion? in ",
+    ),
+    ("_fatal_colon", ":"),
+    ("_fatal_stack_thrown", "\nStack trace:\n#0 {main}\n  thrown in "),
+    ("_fatal_nl", "\n"),
+];
+
+/// The bytes php subtracts from the stack budget before it reports the overflow
+/// (`8 MiB - 8339456`), so the reported size matches php's for the same `ulimit -s`.
+pub(crate) const FATAL_STACK_REPORT_SLACK_BYTES: i64 = 49152;
+
+fn fatal_text_len(symbol: &str) -> usize {
+    FATAL_TEXTS.iter().find(|(name, _)| *name == symbol).map(|(_, text)| text.len()).expect("known fatal text")
+}
+
+/// Writes the fatal literal `symbol` as piece `kind` (1 = first, 2 = later) through the raw leaf.
+fn emit_fatal_piece(emitter: &mut Emitter, symbol: &str, kind: u8) {
+    let len = fatal_text_len(symbol);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(emitter, "x0", symbol);
+            emitter.instruction(&format!("mov x1, #{}", len));                  // the literal's byte length
+            emitter.instruction(&format!("mov x2, #{}", kind));                 // the piece kind
+            emitter.instruction("bl __rt_fatal_write_raw");                     // written where display_errors says
+        }
+        Arch::X86_64 => {
+            abi::emit_symbol_address(emitter, "rdi", symbol);
+            emitter.instruction(&format!("mov esi, {}", len));                  // the literal's byte length
+            emitter.instruction(&format!("mov edx, {}", kind));                 // the piece kind
+            emitter.instruction("call __rt_fatal_write_raw");                   // written where display_errors says
+        }
+    }
+}
+
+/// Calls `routine` (a `__rt_fatal_raw_*` helper that takes no argument).
+fn emit_fatal_call(emitter: &mut Emitter, routine: &str) {
+    match emitter.target.arch {
+        Arch::AArch64 => emitter.instruction(&format!("bl {routine}")),         // helper call
+        Arch::X86_64 => emitter.instruction(&format!("call {routine}")),        // helper call
+    }
+}
+
+/// Writes the decimal value of the 64-bit cell `symbol` as a later piece.
+fn emit_fatal_uint_of_symbol(emitter: &mut Emitter, symbol: &str) {
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_load_symbol_to_reg(emitter, "x0", symbol, 0);
+            emitter.instruction("bl __rt_fatal_raw_uint");                      // digits
+        }
+        Arch::X86_64 => {
+            abi::emit_load_symbol_to_reg(emitter, "rdi", symbol, 0);
+            emitter.instruction("call __rt_fatal_raw_uint");                    // digits
+        }
+    }
+}
+
+/// Emits the helpers the resource-exhaustion fatals share, all written for a stack that is
+/// nearly spent: they use only a small frame (the guard's 32 KiB reserve covers it), allocate
+/// nothing, and write through `__rt_fatal_write_raw`.
+///
+/// - `__rt_fatal_raw_uint(value)`: the decimal digits of `value`, as a later piece.
+/// - `__rt_fatal_raw_site_file()` / `__rt_fatal_raw_site_line()`: the file and line of the call
+///   site the program last published in `php_site` (the call whose callee tripped the fatal);
+///   the entry file and line 0 when none was published.
+fn emit_fatal_raw_helpers(emitter: &mut Emitter) {
+    let site = abi::php_site_symbol(&emitter.target);
     emitter.blank();
-    emitter.comment("--- runtime: fatal_memory_limit ---");
-    emitter.label_global("__rt_fatal_memory_limit");
+    emitter.comment("--- runtime: fatal_raw_uint ---");
+    emitter.label_global("__rt_fatal_raw_uint");
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction("stp x29, x30, [sp, #-48]!");                   // frame: 32 bytes of digit buffer
             emitter.instruction("mov x29, sp");                                 // establish the frame pointer
-            emitter.instruction("bl __rt_ob_flush_all");                        // php flushes the output buffers before the fatal
-            abi::emit_symbol_address(emitter, "x0", "_fatal_memory_head");
-            emitter.instruction(&format!("mov x1, #{}", FATAL_MEMORY_HEAD.len())); // "\nFatal error: Allowed memory size of "
-            emitter.instruction("mov x2, #1");                                  // first piece, carries its own framing newline
-            emitter.instruction("bl __rt_fatal_write_raw");                     // head
-            abi::emit_load_symbol_to_reg(emitter, "x9", "_heap_max", 0);        // the limit in bytes
             emitter.instruction("add x10, sp, #48");                            // one past the digit buffer; digits are written backwards
             emitter.instruction("mov x11, #10");                                // decimal base
-            emitter.label("__rt_fatal_memory_limit_digit");
-            emitter.instruction("udiv x12, x9, x11");                           // quotient
-            emitter.instruction("msub x13, x12, x11, x9");                      // remainder = last digit
+            emitter.label("__rt_fatal_raw_uint_digit");
+            emitter.instruction("udiv x12, x0, x11");                           // quotient
+            emitter.instruction("msub x13, x12, x11, x0");                      // remainder = last digit
             emitter.instruction("add x13, x13, #48");                           // ASCII digit
             emitter.instruction("sub x10, x10, #1");                            // step back one byte
             emitter.instruction("strb w13, [x10]");                             // store the digit
-            emitter.instruction("mov x9, x12");                                 // continue with the quotient
-            emitter.instruction("cbnz x9, __rt_fatal_memory_limit_digit");      // until no digits remain
+            emitter.instruction("mov x0, x12");                                 // continue with the quotient
+            emitter.instruction("cbnz x0, __rt_fatal_raw_uint_digit");          // until no digits remain
             emitter.instruction("add x1, sp, #48");                             // end of the digits
             emitter.instruction("sub x1, x1, x10");                             // digit count
             emitter.instruction("mov x0, x10");                                 // digits pointer
             emitter.instruction("mov x2, #2");                                  // later piece
             emitter.instruction("bl __rt_fatal_write_raw");                     // digits
-            abi::emit_symbol_address(emitter, "x0", "_fatal_memory_tail");
-            emitter.instruction(&format!("mov x1, #{}", FATAL_MEMORY_TAIL.len())); // " bytes exhausted\n"
-            emitter.instruction("mov x2, #2");                                  // later piece
-            emitter.instruction("bl __rt_fatal_write_raw");                     // tail
             emitter.instruction("ldp x29, x30, [sp], #48");                     // release the frame
-            emitter.instruction("ret");                                         // back to the site, which exits
+            emitter.instruction("ret");                                         // done
         }
         Arch::X86_64 => {
             emitter.instruction("push rbp");                                    // frame for the digit buffer
             emitter.instruction("mov rbp, rsp");                                // establish the frame pointer
             emitter.instruction("sub rsp, 48");                                 // 32 bytes of digit buffer, kept 16-byte aligned
-            emitter.instruction("and rsp, -16");                                // fatal sites may arrive with a skewed stack
-            emitter.instruction("call __rt_ob_flush_all");                      // php flushes the output buffers before the fatal
-            abi::emit_symbol_address(emitter, "rdi", "_fatal_memory_head");
-            emitter.instruction(&format!("mov esi, {}", FATAL_MEMORY_HEAD.len())); // "\nFatal error: Allowed memory size of "
-            emitter.instruction("mov edx, 1");                                  // first piece, carries its own framing newline
-            emitter.instruction("call __rt_fatal_write_raw");                   // head
-            abi::emit_load_symbol_to_reg(emitter, "rax", "_heap_max", 0);       // the limit in bytes
+            emitter.instruction("and rsp, -16");                                // callers may arrive with a skewed stack
+            emitter.instruction("mov rax, rdi");                                // the value to print
             emitter.instruction("lea r8, [rsp + 32]");                          // one past the digit buffer; digits are written backwards
             emitter.instruction("mov ecx, 10");                                 // decimal base
-            emitter.label("__rt_fatal_memory_limit_digit");
+            emitter.label("__rt_fatal_raw_uint_digit");
             emitter.instruction("xor edx, edx");                                // clear the high dividend half
             emitter.instruction("div rcx");                                     // rax = quotient, rdx = last digit
             emitter.instruction("add dl, 48");                                  // ASCII digit
             emitter.instruction("dec r8");                                      // step back one byte
             emitter.instruction("mov BYTE PTR [r8], dl");                       // store the digit
             emitter.instruction("test rax, rax");                               // any digits left?
-            emitter.instruction("jnz __rt_fatal_memory_limit_digit");           // until no digits remain
+            emitter.instruction("jnz __rt_fatal_raw_uint_digit");               // until no digits remain
             emitter.instruction("lea rsi, [rsp + 32]");                         // end of the digits
             emitter.instruction("sub rsi, r8");                                 // digit count
             emitter.instruction("mov rdi, r8");                                 // digits pointer
             emitter.instruction("mov edx, 2");                                  // later piece
             emitter.instruction("call __rt_fatal_write_raw");                   // digits
-            abi::emit_symbol_address(emitter, "rdi", "_fatal_memory_tail");
-            emitter.instruction(&format!("mov esi, {}", FATAL_MEMORY_TAIL.len())); // " bytes exhausted\n"
+            emitter.instruction("mov rsp, rbp");                                // release the frame
+            emitter.instruction("pop rbp");                                     // restore the caller frame pointer
+            emitter.instruction("ret");                                         // done
+        }
+    }
+
+    emitter.blank();
+    emitter.comment("--- runtime: fatal_raw_site_file ---");
+    emitter.label_global("__rt_fatal_raw_site_file");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("stp x29, x30, [sp, #-16]!");                   // frame for the write call
+            emitter.instruction("mov x29, sp");                                 // establish the frame pointer
+            abi::emit_load_symbol_to_reg(emitter, "x9", &site, 0);              // the last published call-site record {descriptor, line}
+            emitter.instruction("cbz x9, __rt_fatal_raw_site_file_entry");      // none published: the entry file
+            emitter.instruction("ldr x10, [x9]");                               // the record's file descriptor {ptr, len}
+            emitter.instruction("cbz x10, __rt_fatal_raw_site_file_entry");     // a zero descriptor names the entry file
+            emitter.instruction("ldr x0, [x10]");                               // file pointer
+            emitter.instruction("ldr x1, [x10, #8]");                           // file length
+            emitter.instruction("b __rt_fatal_raw_site_file_write");            // write it
+            emitter.label("__rt_fatal_raw_site_file_entry");
+            abi::emit_symbol_address(emitter, "x0", "_script_source_file");   // the entry file's bytes
+            abi::emit_load_symbol_to_reg(emitter, "x1", "_script_source_file_len", 0); // and length
+            emitter.label("__rt_fatal_raw_site_file_write");
+            emitter.instruction("mov x2, #2");                                  // later piece
+            emitter.instruction("bl __rt_fatal_write_raw");                     // the file name
+            emitter.instruction("ldp x29, x30, [sp], #16");                     // release the frame
+            emitter.instruction("ret");                                         // done
+        }
+        Arch::X86_64 => {
+            emitter.instruction("push rbp");                                    // frame for the write call (also aligns the stack)
+            emitter.instruction("mov rbp, rsp");                                // establish the frame pointer
+            emitter.instruction("and rsp, -16");                                // callers may arrive with a skewed stack
+            abi::emit_load_symbol_to_reg(emitter, "r9", &site, 0);              // the last published call-site record {descriptor, line}
+            emitter.instruction("test r9, r9");                                 // was a site published?
+            emitter.instruction("jz __rt_fatal_raw_site_file_entry");           // none: the entry file
+            emitter.instruction("mov r10, QWORD PTR [r9]");                     // the record's file descriptor {ptr, len}
+            emitter.instruction("test r10, r10");                               // a zero descriptor names the entry file
+            emitter.instruction("jz __rt_fatal_raw_site_file_entry");           // the entry file
+            emitter.instruction("mov rdi, QWORD PTR [r10]");                    // file pointer
+            emitter.instruction("mov rsi, QWORD PTR [r10 + 8]");                // file length
+            emitter.instruction("jmp __rt_fatal_raw_site_file_write");          // write it
+            emitter.label("__rt_fatal_raw_site_file_entry");
+            abi::emit_symbol_address(emitter, "rdi", "_script_source_file");  // the entry file's bytes
+            abi::emit_load_symbol_to_reg(emitter, "rsi", "_script_source_file_len", 0); // and length
+            emitter.label("__rt_fatal_raw_site_file_write");
             emitter.instruction("mov edx, 2");                                  // later piece
-            emitter.instruction("call __rt_fatal_write_raw");                   // tail
+            emitter.instruction("call __rt_fatal_write_raw");                   // the file name
+            emitter.instruction("mov rsp, rbp");                                // release the frame
+            emitter.instruction("pop rbp");                                     // restore the caller frame pointer
+            emitter.instruction("ret");                                         // done
+        }
+    }
+
+    emitter.blank();
+    emitter.comment("--- runtime: fatal_raw_site_line ---");
+    emitter.label_global("__rt_fatal_raw_site_line");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_load_symbol_to_reg(emitter, "x9", &site, 0);              // the last published call-site record {descriptor, line}
+            emitter.instruction("mov x0, #0");                                  // line 0 when none was published
+            emitter.instruction("cbz x9, __rt_fatal_raw_site_line_go");         // none published
+            emitter.instruction("ldr x0, [x9, #8]");                            // the record's line
+            emitter.label("__rt_fatal_raw_site_line_go");
+            emitter.instruction("b __rt_fatal_raw_uint");                       // print the digits and return to the caller
+        }
+        Arch::X86_64 => {
+            abi::emit_load_symbol_to_reg(emitter, "r9", &site, 0);              // the last published call-site record {descriptor, line}
+            emitter.instruction("xor edi, edi");                                // line 0 when none was published
+            emitter.instruction("test r9, r9");                                 // was a site published?
+            emitter.instruction("jz __rt_fatal_raw_site_line_go");              // none
+            emitter.instruction("mov rdi, QWORD PTR [r9 + 8]");                 // the record's line
+            emitter.label("__rt_fatal_raw_site_line_go");
+            emitter.instruction("jmp __rt_fatal_raw_uint");                     // print the digits and return to the caller
+        }
+    }
+}
+
+/// Emits `__rt_fatal_memory_limit(requested)`: php's memory-limit fatal,
+/// `Allowed memory size of N bytes exhausted (tried to allocate M bytes) in FILE on line L`
+/// plus php 8.5's `Stack trace:` block. N is the heap limit baked into `_heap_max`, M the
+/// request that failed, FILE and L the call site last published in `php_site`. Drains the output
+/// buffers first (php flushes them before the fatal) and returns to its site, which exits.
+fn emit_fatal_memory_limit(emitter: &mut Emitter) {
+    emit_fatal_raw_helpers(emitter);
+    emitter.blank();
+    emitter.comment("--- runtime: fatal_memory_limit ---");
+    emitter.label_global("__rt_fatal_memory_limit");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("stp x29, x30, [sp, #-32]!");                   // frame
+            emitter.instruction("mov x29, sp");                                 // establish the frame pointer
+            emitter.instruction("str x0, [sp, #16]");                           // keep the failed request size
+            emitter.instruction("bl __rt_ob_flush_all");                        // php flushes the output buffers before the fatal
+        }
+        Arch::X86_64 => {
+            emitter.instruction("push rbp");                                    // frame
+            emitter.instruction("mov rbp, rsp");                                // establish the frame pointer
+            emitter.instruction("sub rsp, 16");                                 // slot for the request size
+            emitter.instruction("and rsp, -16");                                // fatal sites may arrive with a skewed stack
+            emitter.instruction("mov QWORD PTR [rsp], rdi");                    // keep the failed request size
+            emitter.instruction("call __rt_ob_flush_all");                      // php flushes the output buffers before the fatal
+        }
+    }
+    emit_fatal_piece(emitter, "_fatal_memory_head", 1);
+    emit_fatal_uint_of_symbol(emitter, "_heap_max");
+    emit_fatal_piece(emitter, "_fatal_memory_mid", 2);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("ldr x0, [sp, #16]");                           // the failed request size
+            emitter.instruction("bl __rt_fatal_raw_uint");                      // M
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov rdi, QWORD PTR [rsp]");                    // the failed request size
+            emitter.instruction("call __rt_fatal_raw_uint");                    // M
+        }
+    }
+    emit_fatal_piece(emitter, "_fatal_memory_after", 2);
+    emit_fatal_call(emitter, "__rt_fatal_raw_site_file");
+    emit_fatal_piece(emitter, "_fatal_on_line", 2);
+    emit_fatal_call(emitter, "__rt_fatal_raw_site_line");
+    emit_fatal_piece(emitter, "_fatal_trace_tail", 2);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("ldp x29, x30, [sp], #32");                     // release the frame
+            emitter.instruction("ret");                                         // back to the site, which exits
+        }
+        Arch::X86_64 => {
             emitter.instruction("mov rsp, rbp");                                // release the frame
             emitter.instruction("pop rbp");                                     // restore the caller frame pointer
             emitter.instruction("ret");                                         // back to the site, which exits
         }
     }
-}
 
-/// First piece of php's memory-limit fatal, with the framing newline of the stdout form.
-pub(crate) const FATAL_MEMORY_HEAD: &str = "\nFatal error: Allowed memory size of ";
-/// Last piece of php's memory-limit fatal, after the byte count.
-pub(crate) const FATAL_MEMORY_TAIL: &str = " bytes exhausted\n";
+    // php 8.5 reports a call-stack overflow as an uncaught Error naming the stack budget.
+    emitter.blank();
+    emitter.comment("--- runtime: fatal_stack_overflow_text ---");
+    emitter.label_global("__rt_fatal_stack_overflow_text");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("stp x29, x30, [sp, #-16]!");                   // frame
+            emitter.instruction("mov x29, sp");                                 // establish the frame pointer
+        }
+        Arch::X86_64 => {
+            emitter.instruction("push rbp");                                    // frame
+            emitter.instruction("mov rbp, rsp");                                // establish the frame pointer
+            emitter.instruction("and rsp, -16");                                // the overflow is entered by a jump: align the stack
+        }
+    }
+    emit_fatal_piece(emitter, "_fatal_stack_head", 1);
+    emit_fatal_uint_of_symbol(emitter, "_stack_limit_bytes");
+    emit_fatal_piece(emitter, "_fatal_stack_mid", 2);
+    emit_fatal_call(emitter, "__rt_fatal_raw_site_file");
+    emit_fatal_piece(emitter, "_fatal_colon", 2);
+    emit_fatal_call(emitter, "__rt_fatal_raw_site_line");
+    emit_fatal_piece(emitter, "_fatal_stack_thrown", 2);
+    emit_fatal_call(emitter, "__rt_fatal_raw_site_file");
+    emit_fatal_piece(emitter, "_fatal_on_line", 2);
+    emit_fatal_call(emitter, "__rt_fatal_raw_site_line");
+    emit_fatal_piece(emitter, "_fatal_nl", 2);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("ldp x29, x30, [sp], #16");                     // release the frame
+            emitter.instruction("ret");                                         // back to the overflow entry, which exits
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov rsp, rbp");                                // release the frame
+            emitter.instruction("pop rbp");                                     // restore the caller frame pointer
+            emitter.instruction("ret");                                         // back to the overflow entry, which exits
+        }
+    }
+}
 
 /// Emits the display_errors routing for the multi-write fatal reports (the uncaught-exception
 /// report, whose trace frames are written by code that only knows the echo funnel).
