@@ -70,7 +70,7 @@ extern "elephc_ftp" {
     function elephc_ftp_nb_write_begin(int $handle): int;
     function elephc_ftp_nb_write_end(int $handle, int $sent, int $end_of_stream): int;
     function elephc_ftp_unlink(string $path, int $path_len): void;
-    function elephc_ftp_open_error(string $path, int $path_len, int $write): int;
+    function elephc_ftp_open_error(string $path, int $path_len, int $mode): int;
     function elephc_ftp_out_ptr(): ptr;
     function elephc_ftp_out_len(): int;
     function elephc_ftp_warning_next(): int;
@@ -346,11 +346,12 @@ function __elephc_ftp_stream(mixed $stream, string $function, int $argument): vo
  */
 function __elephc_ftp_open_local(string $path, string $mode, string $function): mixed
 {
+    $_update = $mode === "rb+" || $mode === "rt+";
     if (elephc_stream_path_has_user_wrapper($path, strlen($path)) === 1) {
         $_stream = fopen($path, $mode);
     } else {
         // The native opener currently needs the plus immediately after the mode letter.
-        $_native_mode = $mode === "rb+" || $mode === "rt+" ? "r+b" : $mode;
+        $_native_mode = $_update ? "r+b" : $mode;
         $_stream = @fopen($path, $_native_mode);
     }
     if (is_resource($_stream)) {
@@ -358,7 +359,8 @@ function __elephc_ftp_open_local(string $path, string $mode, string $function): 
     }
     $_reason = "operation failed";
     if (strpos($path, "://") === false) {
-        $_length = elephc_ftp_open_error($path, strlen($path), $mode === "rb" || $mode === "rt" ? 0 : 1);
+        $_probe_mode = $_update ? 2 : ($mode === "rb" || $mode === "rt" ? 0 : 1);
+        $_length = elephc_ftp_open_error($path, strlen($path), $_probe_mode);
         if ($_length >= 0) {
             $_reason = __elephc_ftp_out($_length);
         }

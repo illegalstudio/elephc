@@ -721,9 +721,8 @@ pub unsafe extern "C" fn elephc_ftp_unlink(path: *const c_char, path_len: i64) {
 /// message for the failure in the output buffer and returns its length, or `-1`
 /// when the bridge finds no reason.
 ///
-/// php-src's "Failed to open stream" warning ends with `strerror(errno)`. `write`
-/// zero asks about reading; non-zero asks about writing, without creating or
-/// truncating anything.
+/// php-src's "Failed to open stream" warning ends with `strerror(errno)`. Mode
+/// 0 reads an existing file, 1 permits creation, and 2 updates an existing file.
 ///
 /// # Safety
 ///
@@ -732,10 +731,18 @@ pub unsafe extern "C" fn elephc_ftp_unlink(path: *const c_char, path_len: i64) {
 pub unsafe extern "C" fn elephc_ftp_open_error(
     path: *const c_char,
     path_len: i64,
-    write: i64,
+    mode: i64,
 ) -> i64 {
+    use crate::local::OpenMode;
+
+    let mode = match mode {
+        0 => OpenMode::Read,
+        1 => OpenMode::Create,
+        2 => OpenMode::Update,
+        _ => return -1,
+    };
     let path = unsafe { bytes(path, path_len) };
-    guard(-1, || match crate::local::open_failure(path, write != 0) {
+    guard(-1, || match crate::local::open_failure(path, mode) {
         Some(code) => set_out(&crate::net::strerror(code)),
         None => -1,
     })

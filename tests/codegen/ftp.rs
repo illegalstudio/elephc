@@ -798,6 +798,44 @@ bool(true)"#,
         ]);
 }
 
+/// A resume attempt reports the missing file before retrying in create mode.
+#[test]
+fn test_ftp_resume_missing_local_file_reports_open_failure_and_creates_it() {
+    let source = r#"<?php
+$ftp = ftp_connect('127.0.0.1', {PORT});
+ftp_login($ftp, 'user', 'pass');
+var_dump(ftp_get($ftp, 'blocking.txt', 'fgetresume.txt', FTP_BINARY, 1));
+var_dump(bin2hex(file_get_contents('blocking.txt')));
+$status = ftp_nb_get($ftp, 'nonblocking.txt', 'fgetresume.txt', FTP_ASCII, 1);
+while ($status === FTP_MOREDATA) {
+    $status = ftp_nb_continue($ftp);
+}
+var_dump($status, bin2hex(file_get_contents('nonblocking.txt')));
+var_dump(ftp_close($ftp));
+"#;
+    for (profile, get, nb_get) in [
+        (PhpVersion::Php85, "ftp_get(blocking.txt)", "ftp_nb_get(nonblocking.txt)"),
+        (PhpVersion::Php86, "ftp_get()", "ftp_nb_get()"),
+    ] {
+        let run = run_ftp_program(source, Some(FtpScenario::default()), profile);
+        assert!(run.success, "{}", run.output);
+        assert_expectf(
+            &run.output,
+            &format!(
+                r#"
+Warning: {get}: Failed to open stream: No such file or directory in %stest.php on line 4
+bool(true)
+string(12) "004261720d0a"
+
+Warning: {nb_get}: Failed to open stream: No such file or directory in %stest.php on line 6
+int(1)
+string(10) "004261720a"
+bool(true)"#
+            ),
+        );
+    }
+}
+
 /// `--with-ftp` declares the surface for a program whose only use is inside `eval()`
 /// source the compiler cannot read, and reports the extension as loaded.
 #[test]

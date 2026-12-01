@@ -406,7 +406,7 @@ pub(super) fn decl_extern_elephc_ftp_open_error() -> Stmt {
     extern_fn("elephc_ftp_open_error", "elephc_ftp")
         .param("path", CType::Str)
         .param("path_len", CType::Int)
-        .param("write", CType::Int)
+        .param("mode", CType::Int)
         .returns(CType::Int)
         .build()
 }

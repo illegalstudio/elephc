@@ -368,6 +368,7 @@ pub(super) fn decl_fn_elephc_ftp_open_local() -> Stmt {
         .param("function", TypeExpr::Str)
         .returns(t_mixed())
         .body(vec![
+            s_assign("_update", e_binop(e_binop(e_var("mode"), BinOp::StrictEq, e_str("rb+")), BinOp::Or, e_binop(e_var("mode"), BinOp::StrictEq, e_str("rt+")))),
             s_if(
                 e_binop(e_call("elephc_stream_path_has_user_wrapper", vec![e_var("path"), e_call("strlen", vec![e_var("path")])]), BinOp::StrictEq, e_int(1)),
                 vec![
@@ -375,7 +376,7 @@ pub(super) fn decl_fn_elephc_ftp_open_local() -> Stmt {
                 ],
                 vec![],
                 Some(vec![
-                s_assign("_native_mode", e_ternary(e_binop(e_binop(e_var("mode"), BinOp::StrictEq, e_str("rb+")), BinOp::Or, e_binop(e_var("mode"), BinOp::StrictEq, e_str("rt+"))), e_str("r+b"), e_var("mode"))),
+                s_assign("_native_mode", e_ternary(e_var("_update"), e_str("r+b"), e_var("mode"))),
                 s_assign("_stream", e_error_suppress(e_call("fopen", vec![e_var("path"), e_var("_native_mode")]))),
             ]),
             ),
@@ -391,7 +392,8 @@ pub(super) fn decl_fn_elephc_ftp_open_local() -> Stmt {
             s_if(
                 e_binop(e_call("strpos", vec![e_var("path"), e_str("://")]), BinOp::StrictEq, e_bool(false)),
                 vec![
-                    s_assign("_length", e_call("elephc_ftp_open_error", vec![e_var("path"), e_call("strlen", vec![e_var("path")]), e_ternary(e_binop(e_binop(e_var("mode"), BinOp::StrictEq, e_str("rb")), BinOp::Or, e_binop(e_var("mode"), BinOp::StrictEq, e_str("rt"))), e_int(0), e_int(1))])),
+                    s_assign("_probe_mode", e_ternary(e_var("_update"), e_int(2), e_ternary(e_binop(e_binop(e_var("mode"), BinOp::StrictEq, e_str("rb")), BinOp::Or, e_binop(e_var("mode"), BinOp::StrictEq, e_str("rt"))), e_int(0), e_int(1)))),
+                    s_assign("_length", e_call("elephc_ftp_open_error", vec![e_var("path"), e_call("strlen", vec![e_var("path")]), e_var("_probe_mode")])),
                     s_if(
                         e_binop(e_var("_length"), BinOp::GtEq, e_int(0)),
                         vec![

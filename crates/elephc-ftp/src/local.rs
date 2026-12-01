@@ -9,12 +9,11 @@
 //! - A path is used as a file system path exactly as given, cut at its first NUL like
 //!   every C string in php-src. A stream wrapper URL names no file here; the prelude
 //!   only asks about plain paths.
-//! - The failure probe never creates, truncates or blocks on anything. A write probe
-//!   opens an existing file for writing and, for a missing file, checks the directory
-//!   that would receive it.
+//! - Probes open existing files without creating, truncating or blocking. For a
+//!   create-capable mode, a missing file instead triggers a check of its directory.
 
 use std::ffi::{CString, OsStr};
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -30,31 +29,34 @@ pub(crate) fn remove(path: &[u8]) {
     let _ = std::fs::remove_file(OsStr::from_bytes(path));
 }
 
-/// Returns the `errno` that keeps `path` from being opened, or `None` when the probe
-/// finds nothing wrong.
-///
-/// `write` selects the access to test. For writing, a missing file is not a failure by
-/// itself, because `fopen()` would create it: the answer is then whether its directory
-/// exists and allows creating an entry.
-pub(crate) fn open_failure(path: &[u8], write: bool) -> Option<i32> {
+/// The access requested by the PHP stream opener.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpenMode {
+    /// Read an existing file.
+    Read,
+    /// Write to a file, creating it if needed.
+    Create,
+    /// Read and write an existing file during a resumed download.
+    Update,
+}
+
+/// Returns the `errno` that keeps `path` from being opened in the requested mode.
+pub(crate) fn open_failure(path: &[u8], mode: OpenMode) -> Option<i32> {
     let path = cstr(path);
     if path.is_empty() {
         return Some(libc::ENOENT);
     }
     let path = Path::new(OsStr::from_bytes(path));
-    let attempt = if write {
-        OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-            .open(path)
-    } else {
-        File::open(path)
-    };
+    let attempt = OpenOptions::new()
+        .read(mode != OpenMode::Create)
+        .write(mode != OpenMode::Read)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path);
     let code = match attempt {
         Ok(_) => return None,
         Err(error) => error.raw_os_error()?,
     };
-    if !write || code != libc::ENOENT {
+    if mode != OpenMode::Create || code != libc::ENOENT {
         return Some(code);
     }
     let directory = match path.parent() {
@@ -104,9 +106,12 @@ mod tests {
         let dir = scratch("read");
         let file = dir.join("present.txt");
         std::fs::write(&file, b"x").expect("write fixture");
-        assert_eq!(open_failure(&raw(&file), false), None);
-        assert_eq!(open_failure(&raw(&dir.join("absent.txt")), false), Some(libc::ENOENT));
-        assert_eq!(open_failure(b"", false), Some(libc::ENOENT));
+        assert_eq!(open_failure(&raw(&file), OpenMode::Read), None);
+        assert_eq!(
+            open_failure(&raw(&dir.join("absent.txt")), OpenMode::Read),
+            Some(libc::ENOENT)
+        );
+        assert_eq!(open_failure(b"", OpenMode::Read), Some(libc::ENOENT));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -116,16 +121,18 @@ mod tests {
     fn write_probe_checks_the_directory_without_creating_the_file() {
         let dir = scratch("write");
         let wanted = dir.join("new.txt");
-        assert_eq!(open_failure(&raw(&wanted), true), None);
+        assert_eq!(open_failure(&raw(&wanted), OpenMode::Create), None);
+        assert_eq!(open_failure(&raw(&wanted), OpenMode::Update), Some(libc::ENOENT));
         assert!(!wanted.exists(), "the probe must not create the file");
         assert_eq!(
-            open_failure(&raw(&dir.join("missing").join("new.txt")), true),
+            open_failure(&raw(&dir.join("missing").join("new.txt")), OpenMode::Create),
             Some(libc::ENOENT)
         );
-        assert_eq!(open_failure(&raw(&dir), true), Some(libc::EISDIR));
+        assert_eq!(open_failure(&raw(&dir), OpenMode::Create), Some(libc::EISDIR));
         let existing = dir.join("kept.txt");
         std::fs::write(&existing, b"content").expect("write fixture");
-        assert_eq!(open_failure(&raw(&existing), true), None);
+        assert_eq!(open_failure(&raw(&existing), OpenMode::Create), None);
+        assert_eq!(open_failure(&raw(&existing), OpenMode::Update), None);
         assert_eq!(std::fs::read(&existing).expect("read fixture"), b"content");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -140,7 +147,10 @@ mod tests {
         let dir = scratch("readonly");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500))
             .expect("make the directory read-only");
-        assert_eq!(open_failure(&raw(&dir.join("new.txt")), true), Some(libc::EACCES));
+        assert_eq!(
+            open_failure(&raw(&dir.join("new.txt")), OpenMode::Create),
+            Some(libc::EACCES)
+        );
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
             .expect("restore the directory mode");
         let _ = std::fs::remove_dir_all(&dir);
