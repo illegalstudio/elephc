@@ -974,3 +974,39 @@ hidden\n"
         out.stderr
     );
 }
+
+/// Verifies a read of a declared property after `unset()` is answered by `__get`, for an untyped as
+/// well as a typed property and through arithmetic on the result, while a class without `__get`
+/// reports the property absent. Expected output is `php -n` 8.5.
+#[test]
+fn test_read_of_unset_declared_property_calls_get_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+class M { public $pub = 2; public $keep = 3;
+  function __get($n) { echo "get($n)\n"; return 10; } }
+class N { public $pub = 2; }
+$m = new M; unset($m->pub);
+var_dump($m->pub);
+var_dump($m->keep);
+$x = $m->pub + 1; var_dump($x);
+$n = new N; unset($n->pub);
+var_dump(isset($n->pub));
+class T { public int $t = 1; function __get($n) { echo "get($n)\n"; return 5; } }
+$t = new T; unset($t->t); var_dump($t->t);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "get(pub)\n",
+            "int(10)\n",
+            "int(3)\n",
+            "get(pub)\n",
+            "int(11)\n",
+            "bool(false)\n",
+            "get(t)\n",
+            "int(5)\n",
+        )
+    );
+}
+

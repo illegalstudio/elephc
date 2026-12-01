@@ -30,9 +30,8 @@ fn lazy_property_get_class(ctx: &FunctionContext<'_>, slot: &PropertySlot) -> Op
     let class_name = slot.class_name.trim_start_matches('\\');
     let info = ctx.module.class_infos.get(class_name)?;
     let get = info.methods.get("__get")?;
-    let answers_boxed = matches!(get.return_type.codegen_repr(), PhpType::Mixed | PhpType::Union(_));
+    let _ = get;
     (info.lazily_unset_properties.contains(&slot.property)
-        && answers_boxed
         && !ctx.function.name.ends_with("__get"))
     .then(|| class_name.to_string())
 }
@@ -70,6 +69,8 @@ fn emit_lazy_property_get(
         }
     }
     super::super::emit_resolved_method_call(ctx, &target)?;
+    // The read hands back a boxed Mixed whatever `__get` declares or infers as its return.
+    box_method_result_as_mixed(ctx, &target.return_ty);
     if let PropertyReadMissingResult::Instruction(inst) = missing_result {
         cast_loaded_mixed_pointer_to_result(ctx, &inst.result_php_type.codegen_repr())?;
     }
@@ -120,6 +121,13 @@ pub(super) fn emit_property_read_state_guard(
     }
     if !slot.is_declared && !slot_supports_untyped_unset_marker(slot) {
         return Ok(None);
+    }
+    // A removed untyped slot of a class with `__get` is answered by `__get`, as for a typed one.
+    if !slot.is_declared && mode.is_read() {
+        if let Some(class_name) = lazy_property_get_class(ctx, slot) {
+            return emit_lazy_property_get(ctx, slot, object_reg, &class_name, missing_result)
+                .map(Some);
+        }
     }
 
     let initialized_label = ctx.next_label("property_present");
