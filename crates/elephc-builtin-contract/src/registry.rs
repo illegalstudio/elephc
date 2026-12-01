@@ -165,7 +165,7 @@ mod tests {
     fn catalog_is_valid_and_complete_for_all_contract_surfaces() {
         // The PHP-visible `curl_*` surface is published only with the `curl`
         // feature; see `crate::catalog_curl`'s module doc.
-        let curl_surface = if cfg!(feature = "curl") { 34 } else { 0 };
+        let curl_surface = if cfg!(feature = "curl") { 35 } else { 0 };
         // +11 over main: the `__elephc_opcache_rt_*` runtime script-cache helpers this
         // branch adds (see `support.rs` for the roll-call).
         // +4: the `ptr_read_f32`/`ptr_write_f32`/`ptr_read_f64`/`ptr_write_f64` pointer builtins.

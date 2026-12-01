@@ -26,7 +26,7 @@ use elephc_builtin_contract::{
 /// `Cargo.toml`). Feature-off the number is zero and every assertion below reduces to
 /// "the surface is absent"; feature-on it is the complete surface, and the curl
 /// contracts are audited by exactly the same machinery as every other builtin.
-const CURL_SURFACE_LEN: usize = if cfg!(feature = "curl") { 34 } else { 0 };
+const CURL_SURFACE_LEN: usize = if cfg!(feature = "curl") { 35 } else { 0 };
 
 /// The two curl contracts whose eval route needs caller-addressable storage.
 ///

@@ -366,9 +366,9 @@ mod tests {
             }
         }
 
-        // The thirty-four prelude-provided `curl_*` contracts are published only
+        // The thirty-five prelude-provided `curl_*` contracts are published only
         // with the `curl` feature; see `crate::catalog_curl`'s module doc.
-        let curl_surface = if cfg!(feature = "curl") { 34 } else { 0 };
+        let curl_surface = if cfg!(feature = "curl") { 35 } else { 0 };
         // The shared INI helper is internal but participates in both runtime registries.
         // The sixty-four `xml_*` / `xmlwriter_*` contracts, which eval binds
         // through forwarding homes (see `eval_support`), the twenty-four `tidy_*`
@@ -482,7 +482,7 @@ mod tests {
             }
         }
 
-        let curl_surface = if cfg!(feature = "curl") { 34 } else { 0 };
+        let curl_surface = if cfg!(feature = "curl") { 35 } else { 0 };
         // Includes the internal tokenizer ParseError location operation.
         // Includes the five native heap metric operations.
         assert_eq!(shared_runtime, 91);

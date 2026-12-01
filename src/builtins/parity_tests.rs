@@ -233,7 +233,7 @@ fn prelude_sources() -> Vec<(&'static str, String)> {
 /// exception is configuration-bound: the curl slice is feature-gated (`catalog_curl.rs`), so
 /// with the root `curl` feature off the catalog does not claim the curl prelude's surface at
 /// all and "declared implies contracted" is not an invariant of that configuration —
-/// asserting it there would fail on all thirty-four names for no defect.
+/// asserting it there would fail on all thirty-five names for no defect.
 fn catalog_hosted_preludes() -> Vec<(&'static str, String, bool)> {
     prelude_sources()
         .into_iter()
@@ -247,16 +247,6 @@ fn catalog_hosted_preludes() -> Vec<(&'static str, String, bool)> {
 /// PHP-visible functions a catalog-hosted prelude declares WITHOUT a shared contract,
 /// with the reason each exclusion is correct rather than an oversight.
 const UNCONTRACTED_PRELUDE_DECLARATIONS: &[(&str, &str)] = &[
-    (
-        "curl_file_create",
-        "a plain alias of the CURLFile constructor. It has no `builtin!` binding (the prelude \
-         is the whole implementation) and no `eval_builtin!` home either — inside eval() it \
-         resolves through the native-class fallback, see elephc-magician's \
-         interpreter::builtins::curl module doc. A contract would need an eval binding that \
-         does not exist, or an EvalImplementationPending label that would be false because \
-         eval() can already call it. Consequence, accepted: the PHP comparison page counts \
-         the curl module 34/35 rather than 35/35.",
-    ),
     (
         "ob_tidyhandler",
         "the output-buffering callback registered by ob_start('ob_tidyhandler'). php-src \
@@ -382,7 +372,7 @@ struct PreludeParam {
 /// catalog side has the committed `builtin_registry.json` as a review backstop; the
 /// prelude side has none but this test.
 ///
-/// Covers the four `hash_*` contracts in every configuration and the thirty-four `curl_*`
+/// Covers the four `hash_*` contracts in every configuration and the thirty-five `curl_*`
 /// contracts whenever the root `curl` feature publishes them.
 #[test]
 fn prelude_contracts_match_their_injected_signatures() {
@@ -514,7 +504,7 @@ fn prelude_contracts_match_their_injected_signatures() {
     // not a supported configuration.
     assert_eq!(
         curl_checked,
-        if cfg!(feature = "curl") { 34 } else { 0 },
+        if cfg!(feature = "curl") { 35 } else { 0 },
         "curl prelude contracts audited"
     );
 }

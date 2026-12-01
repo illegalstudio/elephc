@@ -77,7 +77,7 @@ def run_gen_builtins(repo: Path) -> list[dict]:
     in ``elephc-builtin-contract``'s feature-gated ``catalog_curl`` module and
     Magician's matching ``eval_builtin!`` homes behind its own ``curl`` feature, so
     a default-feature exporter simply cannot see that surface — it would silently
-    emit a catalog thirty-four functions short. The committed registry and pages are
+    emit a catalog thirty-five functions short. The committed registry and pages are
     generated feature-on, and :func:`_require_canonical_configuration` below refuses
     to continue against a default-feature build rather than let a stale prebuilt
     binary regenerate a different, smaller catalog.
@@ -138,7 +138,7 @@ _REQUIRED_SURFACES = (
     (
         "PHP-visible curl_*",
         lambda entry: entry["name"].startswith("curl_"),
-        34,
+        35,
         "--features curl",
     ),
 )
