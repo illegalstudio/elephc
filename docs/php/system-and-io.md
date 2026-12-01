@@ -255,6 +255,10 @@ default-profile CLI binary that is identical to the compiled surface.
 |---|---|---|
 | `date()` | `date($format [, $timestamp]): string` | Format a timestamp (or the current time) in the default timezone using the specifiers below. |
 | `gmdate()` | `gmdate($format [, $timestamp]): string` | Same as `date()` but formats in UTC, so the result is independent of the configured timezone. |
+
+`date()`, `gmdate()`, `getdate()` and `localtime()` accept every 64-bit timestamp, like PHP: they never depend on libc's `gmtime`/`localtime` succeeding. `date('Y-m-d', PHP_INT_MAX)` is `292277026596-12-04`, years past 9999 print all their digits, negative years print with PHP's widths (`Y` `-0001`, `y` `-1`, `c`/`r` `-001`), and `U` is signed. Passing `-1` formats 1969-12-31 23:59:59 (an omitted or `null` timestamp is the only way to ask for "now"). For local time at timestamps beyond libc's range the UTC offset and DST flag are those of the same calendar date in an equivalent year (the Gregorian calendar repeats every 400 years), which PHP only approximates for timestamps near `PHP_INT_MIN`/`PHP_INT_MAX` in zones other than UTC.
+
+Remaining differences: `idate()` is `(int) date()`, so it does not truncate to 32 bits or return `false` for `-1` as PHP does for years beyond the `int` range, and `mktime()`/`gmmktime()` still normalize through libc's `int` year.
 | `idate()` | `idate($format [, $timestamp]): int` | Like `date()` for a single integer-valued specifier, returning an `int` instead of a string (e.g. `idate("Y")`, `idate("U")`). Equivalent to `(int) date($format, $timestamp)`. |
 | `date_default_timezone_set()` | `date_default_timezone_set($timezoneId): bool` | Set the default timezone used by `date()` (and `DateTime::format()`). Accepts any IANA identifier (e.g. `"Europe/Paris"`, `"UTC"`); the UTC offset and daylight-saving transitions are resolved from the system timezone database. Returns `true`. |
 | `date_default_timezone_get()` | `date_default_timezone_get(): string` | Return the current default timezone identifier (defaults to `"UTC"` when none has been set). |
