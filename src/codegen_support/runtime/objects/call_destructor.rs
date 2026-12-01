@@ -172,37 +172,29 @@ mod tests {
             assert!(asm.find(status).unwrap() < asm.find("__rt_throw_boxed_destructor_exception").unwrap(), "{name}");
         }
     }
+
+    /// Eval Throwable publication retains the payload before consuming its source box.
+    #[test]
+    fn eval_destructor_throw_transfers_box_ownership_on_all_targets() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut emitter = Emitter::new(target);
+            emit_eval_throwable(&mut emitter);
+            let asm = emitter.output();
+            let unbox = asm.find("__rt_mixed_unbox").unwrap();
+            let retain = asm.find("__rt_incref").unwrap();
+            let retire = asm.find("__rt_decref_mixed").unwrap();
+            let publish = asm.find("_exc_value").unwrap();
+            let propagate = asm.find("__rt_throw_current").unwrap();
+            assert!(unbox < retain && retain < retire, "{name}");
+            assert!(retire < publish && publish < propagate, "{name}");
+        }
+    }
 }
 
 /// Publishes an owned eval Throwable box before entering the native exception unwinder.
 fn emit_eval_throwable(emitter: &mut Emitter) {
     emitter.label_global("__rt_destructor_throw_mixed");
-    if emitter.target.arch == Arch::AArch64 {
-    emitter.instruction("sub sp, sp, #32");                                     // reserve boxed ownership and native linkage for exception publication
-    emitter.instruction("stp x29, x30, [sp, #16]");                             // retain the native cleanup caller while transferring Throwable ownership
-    emitter.instruction("add x29, sp, #16");                                    // establish the native publication frame
-    emitter.instruction("str x0, [sp]");                                        // preserve the sole boxed Throwable owner
-    emitter.instruction("bl __rt_mixed_unbox");                                 // resolve the concrete object payload before acquiring its pending owner
-    emitter.instruction("mov x0, x1");                                          // adapt the raw Throwable payload to the retain convention
-    emitter.instruction("bl __rt_incref");                                      // retain the object independently from its boxed callback owner
-        abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);
-    emitter.instruction("ldr x0, [sp]");                                        // recover the callback box after publishing raw Throwable ownership
-    emitter.instruction("bl __rt_decref_mixed");                                // consume the box while its object remains owned by the pending slot
-    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore the native caller before propagating the exception
-    emitter.instruction("add sp, sp, #32");                                     // release publication storage after ownership transfer
-    emitter.instruction("b __rt_throw_current");                                // enter the cleanup handler without any remaining Rust frame
-    } else {
-    emitter.instruction("push rbp");                                            // preserve native linkage and align the publication calls
-    emitter.instruction("mov rbp, rsp");                                        // establish the Throwable publication frame
-    emitter.instruction("sub rsp, 16");                                         // reserve the callback box across native unboxing and retention
-    emitter.instruction("mov QWORD PTR [rsp], rax");                            // retain the owned box while its object gains independent ownership
-    emitter.instruction("call __rt_mixed_unbox");                               // resolve the concrete Throwable object payload
-    emitter.instruction("mov rax, rdi");                                        // pass the unboxed object to the native retain helper
-    emitter.instruction("call __rt_incref");                                    // acquire the object owner transferred to pending exception storage
-        abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);
-    emitter.instruction("mov rax, QWORD PTR [rsp]");                            // recover the boxed callback owner after publishing its object
-    emitter.instruction("call __rt_decref_mixed");                              // consume the box without releasing the still-pending Throwable
-    emitter.instruction("leave");                                               // restore native linkage after the ownership transfer is complete
-    emitter.instruction("jmp __rt_throw_current");                              // propagate through the enclosing protected cleanup handler
-    }
+    elephc_memoir::cleanup_preserve::emit_publish_owned_mixed_exception(emitter);
+    abi::emit_jump(emitter, "__rt_throw_current");
 }

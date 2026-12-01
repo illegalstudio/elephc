@@ -11,11 +11,34 @@
 //!   PHP null, so every tag-dispatch consumer receives a safe structural shape.
 //! - The return triple is `(tag, payload_lo, payload_hi)` in `x0`/`x1`/`x2` on AArch64 and
 //!   `rax`/`rdi`/`rdx` on x86_64. Callers read the payload register from
-//!   `crate::codegen_support::mixed_unbox_payload_reg()`; the compiler integration test holds that helper
-//!   and this emitter together on every supported target.
+//!   `payload_low_result_reg()`; compiler adapters consume that Memoir-owned contract.
 
 use crate::{Arch, Emitter};
 use crate::layout::emit_branch_if_null_container;
+
+/// Returns the low payload register of the Mixed unbox result triple.
+pub const fn payload_low_result_reg(arch: Arch) -> &'static str {
+    match arch {
+        Arch::AArch64 => "x1",
+        Arch::X86_64 => "rdi",
+    }
+}
+
+/// Normalizes the unbox tag/low pair into the inline tagged-scalar result convention.
+pub fn emit_inline_tagged_scalar_result(emitter: &mut impl Emitter) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction("mov x9, x0");
+            emitter.instruction("mov x0, x1");
+            emitter.instruction("mov x1, x9");
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov r10, rax");
+            emitter.instruction("mov rax, rdi");
+            emitter.instruction("mov rdx, r10");
+        }
+    }
+}
 
 /// Unwraps a boxed Mixed cell into a concrete runtime payload triple.
 ///

@@ -516,6 +516,32 @@ pub fn emit_acquire_entry_result(emitter: &mut impl Emitter, box_value: &str, ow
     emitter.label(owned);
 }
 
+/// Acquires an entry owner before unlinking and publishes it in a frame slot.
+pub fn emit_take_entry_to_frame(
+    emitter: &mut impl Emitter,
+    box_value: &str,
+    owned: &str,
+    destination: usize,
+) {
+    emit_acquire_entry_result(emitter, box_value, owned);
+    let result = emitter.int_result_reg();
+    emitter.store_at_offset(result, destination);
+}
+
+/// Acquires an entry owner before unlinking and publishes it through an addressed out-slot.
+pub fn emit_take_entry_to_out_slot(
+    emitter: &mut impl Emitter,
+    box_value: &str,
+    owned: &str,
+    out_slot_pointer: usize,
+) {
+    emit_acquire_entry_result(emitter, box_value, owned);
+    let result = emitter.int_result_reg();
+    let destination = emitter.int_arg_reg_name(1);
+    emitter.load_at_offset(destination, out_slot_pointer);
+    emitter.emit_store_to_address(result, destination, 0);
+}
+
 /// Transfers a newly filled hash into its Mixed cell before retiring the displaced hash.
 pub fn emit_publish_hash_replacement(emitter: &mut impl Emitter, cell_slot: usize, old_slot: usize) {
     let cell = if emitter.arch() == Arch::AArch64 { "x9" } else { "r10" };

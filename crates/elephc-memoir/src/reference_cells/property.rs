@@ -175,6 +175,28 @@ pub fn emit_replace_with_uninitialized(emitter: &mut impl Emitter) {
     abi::emit_store_zero_to_address(emitter, scratch, 8);
 }
 
+/// Publishes a fresh uninitialized cell, runs host integration, then retires the displaced owner.
+pub fn emit_unset_transaction<E: Emitter>(
+    emitter: &mut E,
+    integrate: impl FnOnce(&mut E, usize, usize),
+) {
+    const SLOT: usize = 8;
+    const DISPLACED: usize = 16;
+    const REPLACEMENT: usize = 24;
+    let result = abi::int_result_reg(emitter);
+    emitter.blank();
+    emitter.label_global("__rt_reference_property_unset");
+    abi::emit_frame_prologue(emitter, 48);
+    abi::store_at_offset(emitter, result, SLOT);
+    emit_replace_with_uninitialized(emitter);
+    abi::store_at_offset(emitter, result, REPLACEMENT);
+    integrate(emitter, SLOT, REPLACEMENT);
+    abi::load_at_offset(emitter, result, DISPLACED);
+    abi::emit_call_label(emitter, "__rt_decref_any");
+    abi::emit_frame_restore(emitter, 48);
+    abi::emit_return(emitter);
+}
+
 /// Keeps only a live allocator-owned reference cell carrying typed-property metadata.
 pub fn emit_check_managed_guard(emitter: &mut impl Emitter, done: &str) {
     match emitter.arch() {

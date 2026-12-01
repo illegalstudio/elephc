@@ -11,6 +11,21 @@
 
 use crate::{abi, Arch, Emitter, ScopedOwnerState};
 
+/// Declares the policy, nesting and owner-chain state shared by unserialize scopes.
+pub fn append_unserialize_storage(out: &mut String, target: &impl crate::data::DataTarget) {
+    for symbol in [
+        "_unser_depth",
+        "_unser_allowed_mode",
+        "_unser_allowed_list",
+        "_unser_allowed_list_mixed",
+        "_unser_active",
+        "_unser_context",
+        "_unser_temporaries",
+    ] {
+        out.push_str(&target.common(symbol, 8));
+    }
+}
+
 /// Consumes one data owner into a depth-stamped context node without changing its payload.
 ///
 /// A direct hydration-hook call has no active decoder boundary to drain the

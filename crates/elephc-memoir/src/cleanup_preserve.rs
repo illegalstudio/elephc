@@ -11,6 +11,26 @@
 
 use crate::{abi, Arch, Emitter, FrameOffset, TargetAbi};
 
+/// Global owner of the Throwable currently published by the runtime.
+pub const EXCEPTION_STORAGE: crate::data::StaticStorage = crate::data::StaticStorage {
+    symbol: "_exc_value",
+    bytes: 8,
+};
+
+/// Declares the runtime's pending-exception owner slot.
+pub fn append_storage(out: &mut String, target: &impl crate::data::DataTarget) {
+    EXCEPTION_STORAGE.append(out, target);
+}
+
+/// Consumes an owned Mixed Throwable box and publishes one independent object owner.
+pub fn emit_publish_owned_mixed_exception(emitter: &mut impl Emitter) {
+    abi::emit_frame_prologue(emitter, 32);
+    crate::values::mixed_transfer::emit_detach_owned_refcounted_payload(emitter);
+    let result = emitter.int_result_reg();
+    emitter.emit_store_reg_to_symbol(result, EXCEPTION_STORAGE.symbol, 0);
+    abi::emit_frame_restore(emitter, 32);
+}
+
 const FRAME: usize = 64;
 const ENTRY: usize = 8;
 const PAYLOAD: usize = 16;
