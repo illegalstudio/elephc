@@ -12,6 +12,7 @@ use crate::{Arch, Emitter, abi};
 pub mod argument_pins;
 pub mod invoker_marker;
 pub mod property;
+pub mod native_validation_publish;
 pub mod validation_pins;
 use validation_pins::subtract as subtract_validation_pins;
 

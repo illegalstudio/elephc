@@ -10,6 +10,88 @@
 
 use crate::{abi, Arch, Emitter};
 
+/// Encoding used by the source container's runtime payload tag.
+#[derive(Clone, Copy)]
+pub enum PayloadTagEncoding {
+    /// Canonical hash/Mixed value tags.
+    Value,
+    /// Indexed-array element-layout tags.
+    ArrayValue,
+}
+
+/// Routes one borrowed payload to its string, refcounted or scalar acquisition path.
+pub fn emit_classify_for_copy(
+    emitter: &mut impl Emitter,
+    encoding: PayloadTagEncoding,
+    tag: &str,
+    scratch: &str,
+    string: &str,
+    refcounted: &str,
+    scalar: &str,
+    include_callable: bool,
+) {
+    match encoding {
+        PayloadTagEncoding::Value => crate::emit_compare_value_tag(
+            emitter,
+            tag,
+            crate::ValueTag::STRING,
+        ),
+        PayloadTagEncoding::ArrayValue => crate::emit_compare_array_value_type(
+            emitter,
+            tag,
+            crate::ValueTag::STRING,
+        ),
+    }
+    branch_equal(emitter, string);
+    if include_callable {
+        match encoding {
+            PayloadTagEncoding::Value => crate::emit_compare_value_tag(
+                emitter,
+                tag,
+                crate::ValueTag::CALLABLE,
+            ),
+            PayloadTagEncoding::ArrayValue => crate::emit_compare_array_value_type(
+                emitter,
+                tag,
+                crate::ValueTag::CALLABLE,
+            ),
+        }
+        branch_equal(emitter, refcounted);
+    }
+    match encoding {
+        PayloadTagEncoding::Value => crate::emit_compare_value_tag_range(
+            emitter,
+            scratch,
+            tag,
+            crate::REFCOUNTED_VALUE_TAGS,
+        ),
+        PayloadTagEncoding::ArrayValue => crate::emit_compare_array_value_type_range(
+            emitter,
+            scratch,
+            tag,
+            crate::REFCOUNTED_VALUE_TAGS,
+        ),
+    }
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("b.ls {refcounted}"));
+            emitter.instruction(&format!("b {scalar}"));
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("jbe {refcounted}"));
+            emitter.instruction(&format!("jmp {scalar}"));
+        }
+    }
+}
+
+/// Emits the target branch selected by the immediately preceding equality comparison.
+fn branch_equal(emitter: &mut impl Emitter, label: &str) {
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!("b.eq {label}")),
+        Arch::X86_64 => emitter.instruction(&format!("je {label}")),
+    }
+}
+
 /// Native slots for one hash value, including any reloaded copy.
 #[derive(Clone, Copy)]
 pub struct HashPayloadSlots {

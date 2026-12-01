@@ -1283,7 +1283,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
         "forbidden": ("[x10, #16]", "[x10, #24]", "[r10 + 16]", "[r10 + 24]"),
     },
-    "src/codegen_support/runtime/arrays/hash_may_have_cyclic_values.rs": {
+    "crates/elephc-memoir/src/hash_may_have_cyclic_values.rs": {
         "required": (
             "hash_layout::emit_load_header_field(",
             "hash_layout::emit_load_entry_field(",
@@ -1294,15 +1294,37 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "hash_layout::emit_load_header_field(",
             "hash_layout::emit_load_entry_field(",
+            "hash_payload::emit_classify_for_copy(",
         ),
         "forbidden": ("[x0, #8]", "[x10, #16]", "[r10 + 8]", "[rcx + 16]"),
+    },
+    "src/codegen_support/runtime/arrays/array_hash_union.rs": {
+        "required": ("hash_payload::emit_classify_for_copy(",),
+        "forbidden": ("emit_compare_array_value_type_range(",),
+    },
+    "src/codegen_support/runtime/arrays/hash_array_union.rs": {
+        "required": ("hash_payload::emit_classify_for_copy(",),
+        "forbidden": ("emit_compare_array_value_type_range(",),
+    },
+    "src/codegen_support/runtime/arrays/array_union.rs": {
+        "required": ("hash_payload::emit_classify_for_copy(",),
+        "forbidden": (
+            "emit_compare_array_value_type_range(",
+            "emit_compare_value_tag(emitter",
+        ),
     },
     "src/codegen_support/runtime/arrays/array_take_boxed.rs": {
         "required": (
             "hash_layout::emit_load_header_field(",
             "hash_layout::emit_entry_value(",
+            "boxed_array::emit_take_entry_to_frame(",
+            "boxed_array::emit_take_entry_to_out_slot(",
         ),
-        "forbidden": ("QWORD PTR [rax], 0", "QWORD PTR [rdi], 0"),
+        "forbidden": (
+            "QWORD PTR [rax], 0",
+            "QWORD PTR [rdi], 0",
+            "boxed_array::emit_acquire_entry_result(",
+        ),
     },
     "src/codegen_support/runtime/arrays/array_reverse_boxed.rs": {
         "required": (
@@ -1527,8 +1549,146 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "RUNTIME_WRAPPER_CLASS.append(",
             "append_zip_metadata(",
+            "cleanup_preserve::append_storage(",
+            "handler_owners::append_storage(",
+            "scoped_owners::append_unserialize_storage(",
+            "owned_handoff::append_socket_storage(",
+            "append_deferred_capture_storage(",
         ),
-        "forbidden": ("comm_directive(\"_zip_stream_", "comm_directive(\"_runtime_wrapper_class_buf"),
+        "forbidden": (
+            "comm_directive(\"_zip_stream_",
+            "comm_directive(\"_runtime_wrapper_class_buf",
+            "comm_directive(\"_exc_value",
+            "comm_directive(\"_unser_context",
+            "comm_directive(\"_php_error_handler_",
+            "comm_directive(\"_php_exception_handler_",
+            "comm_directive(\"_accept_peer_",
+            "comm_directive(\"_recvfrom_addr_",
+            "comm_directive(\"_mbstring_deferred_capture_",
+        ),
+    },
+    "src/codegen_support/value_boxing.rs": {
+        "required": (
+            "values::mixed_boxing::emit_payload(",
+            "values::mixed_boxing::emit_tagged_scalar(",
+            "values::mixed_boxing::emit_box_then_retire_original(",
+            "values::mixed_boxing::emit_claimed_string_box_then_retire(",
+            "temporary_owners::emit_retire_stacked_owner_preserving_result(",
+        ),
+        "forbidden": (
+            "fn mixed_unbox_payload_reg(",
+            "emit_load_temporary_stack_slot(",
+            "__rt_str_claim",
+            "__rt_heap_free_safe",
+        ),
+    },
+    "src/codegen/lower_inst/callables/results.rs": {
+        "required": (
+            "values::mixed_transfer::emit_convert_owned_box(",
+            "values::mixed_transfer::emit_detach_owned_refcounted_payload(",
+        ),
+        "forbidden": (
+            "fn emit_object_descriptor_result(",
+            "fn emit_tagged_scalar_result(",
+            'abi::emit_call_label(emitter, "__rt_decref_mixed")',
+        ),
+    },
+    "src/codegen/runtime_callable_invoker/defaults.rs": {
+        "required": (
+            "values::mixed_transfer::emit_detach_owned_refcounted_payload(",
+            "values::mixed_transfer::emit_discard_owned_box(",
+            "invoker_object_default_allocation_fail",
+            "invoker_object_default_constructor_fail",
+        ),
+        "forbidden": (
+            'abi::emit_call_label(emitter, "__rt_mixed_unbox")',
+            'abi::emit_call_label(emitter, "__rt_incref")',
+            'abi::emit_call_label(emitter, "__rt_decref_mixed")',
+        ),
+    },
+    "src/codegen_support/runtime/objects/call_destructor.rs": {
+        "required": ("cleanup_preserve::emit_publish_owned_mixed_exception(",),
+        "forbidden": (
+            'instruction("bl __rt_mixed_unbox")',
+            'instruction("bl __rt_incref")',
+            'instruction("bl __rt_decref_mixed")',
+            'instruction("call __rt_mixed_unbox")',
+            'instruction("call __rt_incref")',
+            'instruction("call __rt_decref_mixed")',
+        ),
+    },
+    "src/codegen/lower_inst/builtins/io/stream_dispatch_helpers.rs": {
+        "required": (
+            "owned_handoff::ACCEPT_PEER.emit_take(",
+            "owned_handoff::RECVFROM_ADDRESS.emit_take(",
+            "publish_current_owned_output(",
+            "handoff.emit_discard(",
+        ),
+        "forbidden": ("_accept_peer_ptr", "_recvfrom_addr_ptr"),
+    },
+    "src/codegen_support/runtime/io/stream_socket_accept.rs": {
+        "required": (
+            "owned_handoff::ACCEPT_PEER.emit_publish(",
+            "owned_handoff::ACCEPT_PEER.emit_discard(",
+        ),
+        "forbidden": ("_accept_peer_ptr", "_accept_peer_len"),
+    },
+    "src/codegen_support/runtime/io/stream_socket_recvfrom.rs": {
+        "required": (
+            "owned_handoff::RECVFROM_ADDRESS.emit_publish(",
+            "owned_handoff::RECVFROM_ADDRESS.emit_discard(",
+        ),
+        "forbidden": ("_recvfrom_addr_ptr", "_recvfrom_addr_len"),
+    },
+    "src/codegen_support/runtime/reference_cells/validation_publish.rs": {
+        "required": ("reference_cells::native_validation_publish::emit(",),
+        "forbidden": (
+            "__rt_reference_commit_native_rooted",
+            "fn enter_pin(",
+            "fn branch_unless_conflict(",
+        ),
+    },
+    "src/codegen_support/runtime/reference_cells/property_unset.rs": {
+        "required": ("reference_cells::property::emit_unset_transaction(",),
+        "forbidden": ("emit_replace_with_uninitialized(",),
+    },
+    "crates/elephc-magician/src/interpreter/reflection/class_lookup.rs": {
+        "required": ("with_collection_cells(", "owners.stage("),
+        "forbidden": ("values.release(names_array)?", "values.release(cast_filter)?"),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/symbols/get_class_methods.rs": {
+        "required": ("with_collection_cells(", "owners.stage("),
+        "forbidden": ("values.release(method_names)?",),
+    },
+    "crates/elephc-magician/src/interpreter/reflection/class_member_api.rs": {
+        "required": ("with_collection_cells(", "owners.stage("),
+        "forbidden": ("values.release(names_array)?",),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/filesystem/user_wrapper_controls.rs": {
+        "required": ("with_collection_cells(", "owners.stage(result)"),
+        "forbidden": (
+            "let ok = values.truthy(result)?;",
+            "let position = eval_int_value(result, values)?;",
+        ),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/filesystem/user_wrapper_streams.rs": {
+        "required": ("with_collection_cells(", "owners.stage(result)"),
+        "forbidden": (
+            "let bytes = values.string_bytes(result)?;",
+            "let written = eval_int_value(result, values)?;",
+            "let eof = values.truthy(result)?;",
+        ),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/filesystem/user_wrapper_directories.rs": {
+        "required": ("with_collection_result(", "result.replace(Some(value))"),
+        "forbidden": (
+            "if values.type_tag(result)?",
+            "values.string_bytes(result)?",
+        ),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/core/backtrace_runtime.rs": {
+        "required": ("owners.stage(eval_current_function_arg(",),
+        "forbidden": ("values.release(value)?",),
     },
     "src/codegen_support/runtime/io/user_filter.rs": {
         "required": ("UserFilterVtableField::Filter", "UserFilterVtableField::BrigadeArity"),
@@ -2031,6 +2191,42 @@ def audit_class_name_table_access(location: str, source: str) -> list[Finding]:
     return findings
 
 
+def audit_semantic_memory_transactions(location: str, source: str) -> list[Finding]:
+    """Reject ownership algorithms that must remain behind Memoir's semantic API."""
+    findings = []
+    if "fn emit_hash_may_have_cyclic_values" in source:
+        findings.append(Finding(
+            "gc-classifier",
+            location,
+            "GC graph classifiers must be implemented in Memoir",
+        ))
+    socket_handoff_symbols = (
+        "_accept_peer_ptr", "_accept_peer_len", "_recvfrom_addr_ptr", "_recvfrom_addr_len",
+    )
+    for symbol in socket_handoff_symbols:
+        if symbol in source:
+            findings.append(Finding(
+                "owned-handoff",
+                location,
+                f"owned socket handoff {symbol} must be accessed through Memoir",
+            ))
+    production_source = source.split("#[cfg(test)]", maxsplit=1)[0]
+    direct_mixed_transfer = re.search(
+        r"(?:emit_call_label|instruction)\([^\n]*__rt_mixed_unbox"
+        r".{0,1600}(?:emit_call_label|instruction)\([^\n]*__rt_incref"
+        r".{0,1600}(?:emit_call_label|instruction)\([^\n]*__rt_decref_mixed",
+        production_source,
+        re.DOTALL,
+    )
+    if direct_mixed_transfer is not None:
+        findings.append(Finding(
+            "mixed-transfer",
+            location,
+            "Mixed unbox, retain and source retirement must use Memoir's transfer transaction",
+        ))
+    return findings
+
+
 def audit_archive_symbols(location: str, symbols: str) -> list[Finding]:
     """Require the eval registry and reject compiler emitter definitions in Magician."""
     memoir_symbols = [line for line in symbols.splitlines() if "elephc_memoir" in line]
@@ -2098,6 +2294,7 @@ def main() -> int:
                 findings.extend(audit_class_name_table_access(location, source))
                 findings.extend(audit_canonical_value_tags(location, source))
                 findings.extend(audit_raw_runtime_identities(location, source))
+                findings.extend(audit_semantic_memory_transactions(location, source))
         for archive in args.magician_archive:
             findings.extend(audit_magician_archive(archive))
     except subprocess.CalledProcessError as error:

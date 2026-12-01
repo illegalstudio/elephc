@@ -72,26 +72,31 @@ pub fn emit_hash_array_union(emitter: &mut Emitter) {
     emitter.instruction("cbnz x0, __rt_hash_array_union_next");                 // duplicate keys keep the left value and skip insertion
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the current right numeric key after lookup clobbered registers
     emitter.instruction("ldr x12, [sp, #32]");                                  // reload the right value_type tag
-    elephc_memoir::emit_compare_array_value_type(emitter, "x12", elephc_memoir::ValueTag::STRING); // is the right indexed array storing string slots?
-    emitter.instruction("b.eq __rt_hash_array_union_string");                   // strings need persistence before hash insertion
+    hash_payload::emit_classify_for_copy(
+        emitter,
+        hash_payload::PayloadTagEncoding::ArrayValue,
+        "x12",
+        "x10",
+        "__rt_hash_array_union_string",
+        "__rt_hash_array_union_refcounted",
+        "__rt_hash_array_union_scalar",
+        true,
+    );                                                                          // select the ownership acquisition required by the indexed payload layout
+
+    emitter.label("__rt_hash_array_union_refcounted");
     emitter.instruction("ldr x11, [sp, #0]");                                   // reload the right indexed-array pointer
     elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x11", "x11");
     emitter.instruction("ldr x3, [x11, x9, lsl #3]");                           // load the scalar or pointer payload for this numeric key
     emitter.instruction("str x3, [sp, #40]");                                   // save the copied low payload word across optional retain calls
-    elephc_memoir::emit_compare_array_value_type_range(
-        emitter,
-        "x10",
-        "x12",
-        elephc_memoir::REFCOUNTED_VALUE_TAGS,
-    );                                                                          // identify ordinary refcounted container payload layouts
-    emitter.instruction("b.hi __rt_hash_array_union_scalar");                   // scalar and unknown layouts fall back to scalar copying
     hash_payload::emit_retain_indexed_pointer_for_insert(emitter, 40, 32);
     emitter.instruction("b __rt_hash_array_union_insert");                      // insert the retained right payload
 
     emitter.label("__rt_hash_array_union_scalar");
-    emitter.instruction("ldr x3, [sp, #40]");                                   // reload the scalar right payload low word
+    emitter.instruction("ldr x11, [sp, #0]");                                   // reload the right indexed-array pointer
+    elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(emitter, "x11", "x11");
+    emitter.instruction("ldr x3, [x11, x9, lsl #3]");                           // load the scalar right payload low word
     emitter.instruction("mov x4, xzr");                                         // scalar copied values do not use a high payload word here
-    emitter.instruction("ldr x5, [sp, #32]");                                   // reload the scalar runtime value tag
+    emitter.instruction("mov x5, x12");                                         // preserve the scalar runtime value tag
     emitter.instruction("b __rt_hash_array_union_insert");                      // insert the scalar right payload
 
     emitter.label("__rt_hash_array_union_string");
@@ -169,25 +174,31 @@ fn emit_hash_array_union_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jnz __rt_hash_array_union_x86_next");                  // duplicate keys keep the left value and skip insertion
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the current right numeric key after lookup clobbered registers
     emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // reload the right value_type tag
-    elephc_memoir::emit_compare_array_value_type(emitter, "r11", elephc_memoir::ValueTag::STRING); // is the right indexed array storing string slots?
-    emitter.instruction("je __rt_hash_array_union_x86_string");                 // strings need persistence before hash insertion
+    hash_payload::emit_classify_for_copy(
+        emitter,
+        hash_payload::PayloadTagEncoding::ArrayValue,
+        "r11",
+        "r10",
+        "__rt_hash_array_union_x86_string",
+        "__rt_hash_array_union_x86_refcounted",
+        "__rt_hash_array_union_x86_scalar",
+        true,
+    );                                                                          // select the ownership acquisition required by the indexed payload layout
+
+    emitter.label("__rt_hash_array_union_x86_refcounted");
+    emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the current right numeric key after classification
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the right indexed-array pointer
     elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "rax", "r10", "rcx", "r11");
     emitter.instruction("mov QWORD PTR [rbp - 48], rcx");                       // save the copied low payload word across optional retain calls
-    elephc_memoir::emit_compare_array_value_type_range(
-        emitter,
-        "r10",
-        "r11",
-        elephc_memoir::REFCOUNTED_VALUE_TAGS,
-    );                                                                          // identify ordinary refcounted container payload layouts
-    emitter.instruction("ja __rt_hash_array_union_x86_scalar");                 // scalar and unknown layouts fall back to scalar copying
     hash_payload::emit_retain_indexed_pointer_for_insert(emitter, 48, 40);
     emitter.instruction("jmp __rt_hash_array_union_x86_insert");                // insert the retained right payload
 
     emitter.label("__rt_hash_array_union_x86_scalar");
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 48]");                       // reload the scalar right payload low word
+    emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the current right numeric key after classification
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the right indexed-array pointer
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "rax", "r10", "rcx", "rax");
     emitter.instruction("xor r8d, r8d");                                        // scalar copied values do not use a high payload word here
-    emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                        // reload the scalar runtime value tag
+    emitter.instruction("mov r9, r11");                                         // preserve the scalar runtime value tag
     emitter.instruction("jmp __rt_hash_array_union_x86_insert");                // insert the scalar right payload
 
     emitter.label("__rt_hash_array_union_x86_string");

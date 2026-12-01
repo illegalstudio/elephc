@@ -6,8 +6,22 @@
 //!
 //! Key details:
 //! - Acquisition precedes source retirement; PHP validation stays in the compiler.
+//! - Result preservation and retirement of already-stacked owners remain one transaction.
 
 use crate::{abi, Arch, Emitter};
+
+/// Retires the owner in the caller's top aligned stack slot while preserving the current result.
+pub fn emit_retire_stacked_owner_preserving_result<E: Emitter>(
+    emitter: &mut E,
+    retire: impl FnOnce(&mut E),
+) {
+    let result = emitter.int_result_reg();
+    emitter.emit_push_reg(result);
+    emitter.emit_load_temporary_stack_slot(result, 16);
+    retire(emitter);
+    emitter.emit_pop_reg(result);
+    emitter.emit_release_temporary_stack(16);
+}
 
 /// Retains a register-passed boxed argument that its callee consumes.
 ///

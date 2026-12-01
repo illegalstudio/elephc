@@ -68,8 +68,12 @@ fn emit_take(emitter: &mut Emitter) {
             super::hash_entry_reference::emit_inline_entry_deref(emitter, "__rt_array_take_deref_done", "rax", "rdi", "rsi");
         }
     }
-    boxed_array::emit_acquire_entry_result(emitter, "__rt_array_take_box_value", "__rt_array_take_unlink");
-    abi::store_at_offset(emitter, result, 24);
+    boxed_array::emit_take_entry_to_frame(
+        emitter,
+        "__rt_array_take_box_value",
+        "__rt_array_take_unlink",
+        24,
+    );
     abi::load_at_offset(emitter, arg0, 16);
     abi::load_at_offset(emitter, arg1, 32);
     abi::load_at_offset(emitter, arg2, 40);
@@ -179,8 +183,12 @@ fn emit_hash_pop(emitter: &mut Emitter) {
             );
         }
     }
-    boxed_array::emit_acquire_entry_result(emitter, "__rt_hash_pop_boxed_box_value", "__rt_hash_pop_boxed_unlink");
-    abi::store_at_offset(emitter, result, 32);
+    boxed_array::emit_take_entry_to_frame(
+        emitter,
+        "__rt_hash_pop_boxed_box_value",
+        "__rt_hash_pop_boxed_unlink",
+        32,
+    );
     abi::load_at_offset(emitter, arg0, 8);
     abi::load_at_offset(emitter, arg1, 16);
     abi::load_at_offset(emitter, arg2, 24);
@@ -270,9 +278,12 @@ fn emit_hash_shift(emitter: &mut Emitter) {
             );
         }
     }
-    boxed_array::emit_acquire_entry_result(emitter, "__rt_hash_shift_boxed_box_value", "__rt_hash_shift_boxed_value_ready");
-    abi::load_at_offset(emitter, arg1, 32);                                     // write the removed value into the caller's out-slot
-    abi::emit_store_to_address(emitter, result, arg1, 0);
+    boxed_array::emit_take_entry_to_out_slot(
+        emitter,
+        "__rt_hash_shift_boxed_box_value",
+        "__rt_hash_shift_boxed_value_ready",
+        32,
+    );
     abi::load_at_offset(emitter, arg0, 8);                                      // remove the head entry before rebuilding
     abi::load_at_offset(emitter, arg1, 16);
     abi::load_at_offset(emitter, arg2, 24);

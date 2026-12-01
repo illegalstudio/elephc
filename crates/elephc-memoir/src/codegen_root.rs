@@ -42,6 +42,7 @@ pub mod gc_note_child_ref;
 pub mod gc_object_children;
 pub mod gc_weak_observers;
 pub mod hash_layout;
+pub mod hash_may_have_cyclic_values;
 pub mod heap_alloc;
 pub mod heap_consolidate;
 pub mod heap_debug_check_live;

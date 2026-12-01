@@ -20,7 +20,6 @@
 
 use elephc_memoir::strings::str_new_owned::emit_allocate_owned_string;
 use crate::codegen_support::{
-    abi,
     emit::Emitter,
     platform::{Arch, Platform},
 };
@@ -41,7 +40,7 @@ fn family_byte_offset(platform: Platform) -> i64 {
 /// Input:  AArch64 x0 = fd, x1 = length, x2 = flags
 ///         x86_64  rdi = fd, rsi = length, rdx = flags
 /// Output: string pointer/length, or a null pointer on failure.
-///         The sender address is stashed in `_recvfrom_addr_ptr` / `_len`.
+///         The sender address is stashed in Memoir's owned handoff.
 pub fn emit_stream_socket_recvfrom(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_stream_socket_recvfrom_linux_x86_64(emitter);
@@ -89,10 +88,7 @@ pub fn emit_stream_socket_recvfrom(emitter: &mut Emitter) {
     emitter.instruction(&plat.branch_on_syscall_success("__rt_ssr_ok"));        // continue when recvfrom succeeded
 
     // -- failure: clear the stashed address and return a null string --
-    abi::emit_symbol_address(emitter, "x9", "_recvfrom_addr_ptr");
-    emitter.instruction("str xzr, [x9]");                                       // clear the stashed sender address pointer
-    abi::emit_symbol_address(emitter, "x9", "_recvfrom_addr_len");
-    emitter.instruction("str xzr, [x9]");                                       // clear the stashed sender address length
+    elephc_memoir::strings::owned_handoff::RECVFROM_ADDRESS.emit_discard(emitter);
     emitter.instruction("mov x1, #0");                                          // a null pointer signals a failed receive
     emitter.instruction("mov x2, #0");                                          // zero length for the failure case
     emitter.instruction("ldp x29, x30, [sp, #176]");                            // restore frame pointer and return address
@@ -144,10 +140,7 @@ pub fn emit_stream_socket_recvfrom(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #0");                                          // empty address length
 
     emitter.label("__rt_ssr_stash_addr");
-    abi::emit_symbol_address(emitter, "x9", "_recvfrom_addr_ptr");
-    emitter.instruction("str x1, [x9]");                                        // stash the sender address pointer
-    abi::emit_symbol_address(emitter, "x9", "_recvfrom_addr_len");
-    emitter.instruction("str x2, [x9]");                                        // stash the sender address length
+    elephc_memoir::strings::owned_handoff::RECVFROM_ADDRESS.emit_publish(emitter, "x1", "x2");
     emitter.instruction("ldr x1, [sp, #24]");                                   // owned buffer pointer becomes the result
     emitter.instruction("ldr x2, [sp, #168]");                                  // received byte count becomes the length
     emitter.instruction("ldp x29, x30, [sp, #176]");                            // restore frame pointer and return address
@@ -241,10 +234,7 @@ fn emit_stream_socket_recvfrom_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor edx, edx");                                        // empty address length
 
     emitter.label("__rt_ssr_stash_addr_x86");
-    abi::emit_symbol_address(emitter, "r10", "_recvfrom_addr_ptr");             // address of the stashed-pointer global
-    emitter.instruction("mov QWORD PTR [r10], rax");                            // stash the sender address pointer
-    abi::emit_symbol_address(emitter, "r10", "_recvfrom_addr_len");             // address of the stashed-length global
-    emitter.instruction("mov QWORD PTR [r10], rdx");                            // stash the sender address length
+    elephc_memoir::strings::owned_handoff::RECVFROM_ADDRESS.emit_publish(emitter, "rax", "rdx");
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // owned buffer pointer becomes the result
     emitter.instruction("mov rdx, QWORD PTR [rbp - 176]");                      // received byte count becomes the length
     emitter.instruction("add rsp, 176");                                        // release the frame
@@ -252,13 +242,44 @@ fn emit_stream_socket_recvfrom_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the received string slice
 
     emitter.label("__rt_ssr_fail_x86");
-    abi::emit_symbol_address(emitter, "r10", "_recvfrom_addr_ptr");             // address of the stashed-pointer global
-    emitter.instruction("mov QWORD PTR [r10], 0");                              // clear the stashed sender address pointer
-    abi::emit_symbol_address(emitter, "r10", "_recvfrom_addr_len");             // address of the stashed-length global
-    emitter.instruction("mov QWORD PTR [r10], 0");                              // clear the stashed sender address length
+    elephc_memoir::strings::owned_handoff::RECVFROM_ADDRESS.emit_discard(emitter);
     emitter.instruction("xor eax, eax");                                        // a null pointer signals a failed receive
     emitter.instruction("xor edx, edx");                                        // zero length for the failure case
     emitter.instruction("add rsp, 176");                                        // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the failure result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codegen_support::platform::Target;
+
+    /// Every recvfrom ABI replaces stale address ownership and clears it on failure.
+    #[test]
+    fn socket_recvfrom_owned_handoff_replaces_and_clears_on_every_target() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let mut emitter = Emitter::new(Target::parse(name).unwrap());
+            emit_stream_socket_recvfrom(&mut emitter);
+            let assembly = emitter.output();
+            let (stash, failure) = if name == "linux-x86_64" {
+                (
+                    assembly.split_once("__rt_ssr_stash_addr_x86:").unwrap().1
+                        .split_once("__rt_ssr_fail_x86:").unwrap().0,
+                    assembly.split_once("__rt_ssr_fail_x86:").unwrap().1,
+                )
+            } else {
+                let failure = assembly.split_once("__rt_stream_socket_recvfrom:").unwrap().1
+                    .split_once("__rt_ssr_ok:").unwrap().0;
+                let stash = assembly.split_once("__rt_ssr_stash_addr:").unwrap().1;
+                (stash, failure)
+            };
+            for path in [stash, failure] {
+                let handoff = elephc_memoir::strings::owned_handoff::RECVFROM_ADDRESS;
+                assert!(path.contains(handoff.pointer.symbol), "{name}: {path}");
+                assert!(path.contains(handoff.length.symbol), "{name}: {path}");
+                assert!(path.contains("__rt_heap_free_safe"), "{name}: {path}");
+            }
+        }
+    }
 }

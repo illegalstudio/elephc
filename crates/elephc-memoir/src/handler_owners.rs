@@ -31,6 +31,13 @@ pub const EXCEPTION_FIELDS: [&str; 5] = [
 /// Frame offset of the pending exception owner shared with the host completion routine.
 pub const PENDING: usize = 8;
 
+/// Declares every active handler owner and saved-stack head managed by this module.
+pub fn append_storage(out: &mut String, target: &impl crate::data::DataTarget) {
+    for symbol in ERROR_FIELDS.into_iter().chain(EXCEPTION_FIELDS) {
+        out.push_str(&target.common(symbol, 8));
+    }
+}
+
 /// Transfers active registration fields to an addressed suspension record.
 pub fn emit_suspend(
     emitter: &mut impl Emitter,
