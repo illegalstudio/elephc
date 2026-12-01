@@ -174,6 +174,7 @@ fn dummy_check_result() -> CheckResult {
         local_retype_sites: Default::default(),
         mixed_storage_store_sites: Default::default(),
         sparse_key_write_sites: Default::default(),
+        array_layout_change_sites: Default::default(),
         promotable_arrays: Default::default(),
     }
 }

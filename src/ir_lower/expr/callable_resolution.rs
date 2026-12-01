@@ -159,8 +159,10 @@ pub(super) fn lower_static_callable_call(
             // final operands after a successful call, and only the intermediates it did not
             // consume are retired here.
             begin_call_argument_evaluation(ctx);
+            let previous_call_site = ctx.call_site_span.replace(expr.span);
             let mut operands =
                 lower_builtin_call_args(ctx, &function_name, sig.as_ref(), callback_args);
+            ctx.call_site_span = previous_call_site;
             box_nullable_pointer_builtin_operands(ctx, sig.as_ref(), &mut operands, expr.span);
             let php_type = static_callable_builtin_result_type(
                 ctx,
@@ -180,6 +182,7 @@ pub(super) fn lower_static_callable_call(
                 eval_literal,
             );
             retire_call_argument_intermediates(ctx, &evaluation_intermediates);
+            super::int_keyed_hash_adapters::restore_pending_receiver_hash(ctx, expr.span);
             Some(call)
         }
         StaticCallableBinding::Closure {

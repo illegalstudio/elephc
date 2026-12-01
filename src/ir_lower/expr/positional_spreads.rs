@@ -6,6 +6,8 @@
 //!
 //! Key details:
 //! - Preserves source-order evaluation, EIR typing, effects, and ownership contracts.
+//! - A source without a static list type keeps the concrete list it was lowered as; anything
+//!   else at the variadic boundary is boxed for the runtime slice (`spread_temp_type`).
 
 use super::*;
 use crate::names::NameKind;
@@ -72,15 +74,30 @@ pub(super) fn lower_positional_spread_args_with_signature(
     ctx.scalar_guard_deferral = previous_deferral;
     let prefix_object_checks = super::call_arg_coercion::finish_deferred_object_param_checks(ctx);
 
-    let spread_type = match indexed_spread_source_type(ctx, inner) {
-        Some(ty) => ty,
-        // A boxed value at the variadic boundary is sliced by the runtime helper, which
-        // dispatches on the actual payload instead of assuming a raw array layout.
-        None if sig.variadic.is_some() && spread_idx >= regular_param_count => PhpType::Mixed,
-        None => return None,
-    };
-    let spread = lower_expr(ctx, inner);
+    let known_spread_type = indexed_spread_source_type(ctx, inner);
+    let converts = spread_scalar_element(sig, spread_idx, regular_param_count)
+        .is_some_and(|element| proven_scalar_hash(ctx, inner, &element));
+    if known_spread_type.is_none()
+        && !converts
+        && !(sig.variadic.is_some() && spread_idx >= regular_param_count)
+    {
+        return None;
+    }
+    let (spread, known_spread_type) =
+        match lower_converted_hash_values(ctx, sig, inner, spread_idx, regular_param_count) {
+            Some((spread, list)) => (spread, Some(list)),
+            None => {
+                let spread = lower_expr(ctx, inner);
+                match convert_int_keyed_hash_spread(
+                    ctx, sig, spread, inner.span, spread_idx, regular_param_count,
+                ) {
+                    Some((values, list)) => (values, Some(list)),
+                    None => (spread, known_spread_type),
+                }
+            }
+        };
     let spread = root_evaluated_call_argument(ctx, spread, inner.span);
+    let spread_type = spread_temp_type(ctx, known_spread_type, spread.value);
     let temp_name = ctx.declare_hidden_temp(spread_type.clone());
     store_value_into_temp(ctx, &temp_name, spread_type, spread, args[spread_idx].span);
     let spread_expr = Expr::new(ExprKind::Variable(temp_name), inner.span);
@@ -262,7 +279,7 @@ pub(super) fn lower_spread_length(
 }
 
 /// Rejects runtime builtin arity violations without discarding surplus unpacked values.
-fn emit_builtin_spread_arity_guard(
+pub(super) fn emit_builtin_spread_arity_guard(
     ctx: &mut LoweringContext<'_, '_>,
     spread: ValueId,
     min: usize,
@@ -299,6 +316,169 @@ fn emit_builtin_spread_arity_guard(
         ctx.builder.terminate(Terminator::Throw { value: exception.value });
         ctx.builder.position_at_end(ok);
     }
+}
+
+/// Returns the one scalar every parameter a spread fills takes, when there is one.
+///
+/// The spread fills the regular parameters from `spread_idx` on and the variadic. Converting
+/// its elements to that scalar changes no element bound to a parameter of another type.
+fn spread_scalar_element(
+    sig: &FunctionSig,
+    spread_idx: usize,
+    regular_param_count: usize,
+) -> Option<PhpType> {
+    sig.variadic.as_ref()?;
+    let PhpType::Array(element) = super::variadic_args::variadic_array_type(sig) else {
+        return None;
+    };
+    let element = element.codegen_repr();
+    if !matches!(element, PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str) {
+        return None;
+    }
+    sig.params[spread_idx.min(regular_param_count)..regular_param_count]
+        .iter()
+        .all(|(_, ty)| ty.codegen_repr() == element)
+        .then_some(element)
+}
+
+/// Reports whether the signature's variadic collects boxed `mixed` values.
+fn variadic_collects_mixed(sig: &FunctionSig) -> bool {
+    sig.variadic.is_some()
+        && matches!(
+            super::variadic_args::variadic_array_type(sig),
+            PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed
+        )
+}
+
+/// Reports whether the checker types `expr` as an int-keyed hash of `element` values.
+///
+/// The values copy converts an entry stored with another tag through a PHP cast, which is not
+/// parameter coercion: it would turn `"abc"` into `0` where PHP throws a `TypeError`. It is
+/// therefore only used to recover values the checker already proved to be `element`, such as
+/// the boxed cells a reference bind leaves behind. A local answers from its checked read at
+/// this spread, anything else from its predicted type.
+fn proven_scalar_hash(ctx: &LoweringContext<'_, '_>, expr: &Expr, element: &PhpType) -> bool {
+    let checked = match &expr.kind {
+        ExprKind::Variable(name) => ctx
+            .local_value_read_types
+            .get(&(ctx.loop_storage_scope.clone(), expr.span, name.to_string()))
+            .cloned(),
+        _ => Some(array_literal_element_type_for_ir(ctx, expr)),
+    };
+    checked.is_some_and(|checked| {
+        matches!(
+            checked.codegen_repr(),
+            PhpType::AssocArray { key, value }
+                if key.codegen_repr() == PhpType::Int && value.codegen_repr() == *element
+        )
+    })
+}
+
+/// Emits `array_values()` of an int-keyed hash as a list of `element`.
+///
+/// The backend copies an entry whose runtime tag is `element` as it is and converts any other,
+/// such as the boxed cell a reference bind leaves behind, through the matching cast helper.
+fn emit_hash_values_as(
+    ctx: &mut LoweringContext<'_, '_>,
+    hash: LoweredValue,
+    element: PhpType,
+    span: crate::span::Span,
+) -> (LoweredValue, PhpType) {
+    let list = PhpType::Array(Box::new(element));
+    let target = crate::ir::RuntimeFnId::ArrayValues;
+    let values = ctx.emit_value(
+        Op::RuntimeCall,
+        vec![hash.value],
+        Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::Function(target))),
+        list.clone(),
+        target.effects(),
+        Some(span),
+    );
+    (values, list)
+}
+
+/// Converts a spread whose lowered value is an int-keyed hash of the scalar the unpacked
+/// parameters take into a list of that scalar.
+///
+/// A returned hash keeps the function's checked value type even when a reference bind boxed
+/// its entries, and the boxed tail slice copies those cells as that type. Reading the values
+/// through the tag-aware copy binds what PHP binds. The hash is rooted as a call operand, so
+/// it is released after the call like the spread value it replaces.
+fn convert_int_keyed_hash_spread(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    spread: LoweredValue,
+    span: crate::span::Span,
+    spread_idx: usize,
+    regular_param_count: usize,
+) -> Option<(LoweredValue, PhpType)> {
+    let PhpType::AssocArray { key, value } =
+        ctx.builder.value_php_type(spread.value).codegen_repr()
+    else {
+        return None;
+    };
+    let element = spread_scalar_element(sig, spread_idx, regular_param_count)?;
+    // The value type is the callee's checked return type, so a matching one proves the values;
+    // a boxed `mixed` hash proves nothing and keeps the boxed path.
+    if key.codegen_repr() != PhpType::Int || value.codegen_repr() != element {
+        return None;
+    }
+    let hash = root_evaluated_call_argument(ctx, spread, span);
+    Some(emit_hash_values_as(ctx, hash, element, span))
+}
+
+/// Lowers `array_values($hash)` of an int-keyed hash local as the list the unpacked parameters
+/// take.
+///
+/// A variadic that collects `mixed` values gets every entry boxed by its runtime tag, which
+/// holds whatever the local's storage type claims. Otherwise a reference bind may have boxed a
+/// hash's values while the checker keeps their concrete type, so a variadic typed from that
+/// type expects `int` slots the hash does not hold: the copy then converts each entry by its
+/// runtime tag into that scalar, which the tail slice copies as it is. Every parameter the
+/// spread fills (the remaining regular ones and the variadic) must take that one scalar, and
+/// the checker must prove the values have it.
+fn lower_converted_hash_values(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    spread: &Expr,
+    spread_idx: usize,
+    regular_param_count: usize,
+) -> Option<(LoweredValue, PhpType)> {
+    let ExprKind::FunctionCall { name, args } = &spread.kind else {
+        return None;
+    };
+    if crate::names::php_symbol_key(name.as_str().trim_start_matches('\\')) != "array_values" {
+        return None;
+    }
+    let [source] = args.as_slice() else {
+        return None;
+    };
+    let ExprKind::Variable(local) = &source.kind else {
+        return None;
+    };
+    let PhpType::AssocArray { key, value } = ctx.local_type(local).codegen_repr() else {
+        return None;
+    };
+    if key.codegen_repr() != PhpType::Int {
+        return None;
+    }
+    // A variadic that collects `mixed` values takes each entry boxed by its runtime tag, so a
+    // stale storage type (a by-reference capture the checker typed when the closure was
+    // checked) is never trusted for the copy.
+    let element = if variadic_collects_mixed(sig) {
+        PhpType::Mixed
+    } else {
+        if !matches!(value.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+            return None;
+        }
+        let element = spread_scalar_element(sig, spread_idx, regular_param_count)?;
+        if !proven_scalar_hash(ctx, source, &element) {
+            return None;
+        }
+        element
+    };
+    let source = lower_expr(ctx, source);
+    Some(emit_hash_values_as(ctx, source, element, spread.span))
 }
 
 /// Lowers a compiler-generated spread tail with the variadic slot's concrete element layout.
@@ -397,6 +577,28 @@ pub(super) fn static_indexed_spread_len(expr: &Expr) -> Option<usize> {
     }
 }
 
+/// Chooses the type of the hidden temporary an unpacked source is staged in.
+///
+/// A source with a static list type keeps it. A source without one (a call's result) at the
+/// variadic boundary is boxed and sliced by the runtime helper, which dispatches on the actual
+/// payload, unless it was lowered as a list of concrete elements: boxing such a list leaves the
+/// tail holding boxed cells under the variadic's element type, which read as heap addresses.
+fn spread_temp_type(
+    ctx: &LoweringContext<'_, '_>,
+    known: Option<PhpType>,
+    lowered: ValueId,
+) -> PhpType {
+    if let Some(list) = known {
+        return list;
+    }
+    match ctx.builder.value_php_type(lowered).codegen_repr() {
+        PhpType::Array(element) if element.codegen_repr() != PhpType::Mixed => {
+            PhpType::Array(element)
+        }
+        _ => PhpType::Mixed,
+    }
+}
+
 /// Returns the single trailing spread position without assuming its storage layout.
 fn trailing_spread_arg_index(args: &[Expr]) -> Option<usize> {
     let spread_indices = args
@@ -446,6 +648,8 @@ pub(super) fn indexed_spread_source_type(
         ExprKind::ArrayAccess { .. } | ExprKind::ErrorSuppress(_) => {
             spread_source_storage_type_for_ir(ctx, expr)
         }
+        ExprKind::FunctionCall { name, args } => int_keyed_hash_values_type(ctx, name.as_str(), args)
+            .unwrap_or_else(|| array_literal_element_type_for_ir(ctx, expr)),
         _ => array_literal_element_type_for_ir(ctx, expr),
     }
     .codegen_repr();
@@ -453,6 +657,33 @@ pub(super) fn indexed_spread_source_type(
         Some(ty)
     } else {
         None
+    }
+}
+
+/// Returns `array<V>` for `array_values($a)` of a local `$a` stored as an int-keyed hash.
+///
+/// A key-preserving sort turns a packed list into such a hash, and `...$a` then unpacks
+/// `array_values($a)`. Typing that call as the list `$a` was keeps every unpack shape that a
+/// sorted packed list supported, including one that binds required parameters.
+pub(super) fn int_keyed_hash_values_type(
+    ctx: &LoweringContext<'_, '_>,
+    name: &str,
+    args: &[Expr],
+) -> Option<PhpType> {
+    if crate::names::php_symbol_key(name.trim_start_matches('\\')) != "array_values" {
+        return None;
+    }
+    let [arg] = args else {
+        return None;
+    };
+    let ExprKind::Variable(local) = &arg.kind else {
+        return None;
+    };
+    match ctx.local_type(local).codegen_repr() {
+        PhpType::AssocArray { key, value } if key.codegen_repr() == PhpType::Int => {
+            Some(PhpType::Array(value))
+        }
+        _ => None,
     }
 }
 

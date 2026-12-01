@@ -49,6 +49,7 @@ mod mixed_storage_scan;
 mod numeric_regions;
 mod packed_counter;
 mod promotable_arrays;
+mod array_layout_changes;
 pub(crate) mod null_probe;
 mod schema;
 mod stmt_check;
@@ -719,6 +720,11 @@ pub(crate) struct Checker {
     /// span -> the SET of local NAMES promoted to hash storage there. See
     /// `CheckResult::sparse_key_write_sites`.
     pub sparse_key_write_sites: HashMap<Span, HashSet<String>>,
+    /// Key-preserving sort calls that promote their packed receiver to an int-keyed hash, as
+    /// call span -> the locals retyped there. See `CheckResult::array_layout_change_sites`.
+    pub array_layout_change_sites: HashMap<Span, HashSet<String>>,
+    /// The current body's key-sort receivers whose alias set is known exactly.
+    pub key_sort_alias_sites: array_layout_changes::KeySortAliasSites,
     /// Typed scalar packed locals promoted to hash storage only at run time, and their whole-value
     /// reads typed `array<mixed>`. See `CheckResult::promotable_arrays`.
     pub promotable_arrays: crate::types::PromotableArrays,
@@ -775,6 +781,14 @@ pub(crate) struct Checker {
     /// yet") and therefore cannot answer this question: an `unset` above the body's only `eval`
     /// sees no barrier at all. Per-body, like every other field in [`SavedLocalBindingScope`].
     pub body_contains_eval: bool,
+    /// Locals of the body being checked that receive `$local[$key] = &$source` ANYWHERE in it.
+    ///
+    /// Recorded by `mixed_storage_scan::run_mixed_storage_scan` before the body's first statement
+    /// is checked. Binding an entry by reference makes lowering box every value of a hash, while
+    /// the checked type keeps the source's value type, so a spread of such a hash keeps PHP's
+    /// boxed `iterable` variadic tail instead of specializing it from that type. Per-body, like
+    /// every other field in [`SavedLocalBindingScope`].
+    pub reference_entry_locals: HashSet<String>,
     /// Whether any checked body contains eval. Runtime fragments can write missing names on AOT
     /// objects even when no equivalent property mutation is visible in the source AST.
     pub program_contains_eval: bool,
@@ -896,6 +910,7 @@ pub(crate) struct SavedLocalBindingScope {
     guarded_unions: HashMap<String, GuardedLocalStorage>,
     pending_ref_captures: HashSet<String>,
     contains_eval: bool,
+    reference_entry_locals: HashSet<String>,
     numeric_regions: HashMap<Span, HashSet<String>>,
     numeric_region_retypes: HashSet<(Span, String)>,
     numeric_region_dependents: HashMap<String, HashSet<String>>,
@@ -1123,6 +1138,7 @@ impl Checker {
             guarded_unions: std::mem::take(&mut self.guarded_union_types),
             pending_ref_captures: std::mem::take(&mut self.pending_ref_capture_invalidations),
             contains_eval: self.body_contains_eval,
+            reference_entry_locals: std::mem::take(&mut self.reference_entry_locals),
             numeric_regions: std::mem::take(&mut self.numeric_region_sites),
             numeric_region_retypes: std::mem::take(&mut self.numeric_region_retypes),
             numeric_region_dependents: std::mem::take(&mut self.numeric_region_dependents),
@@ -1164,6 +1180,7 @@ impl Checker {
         self.guarded_union_types = saved.guarded_unions;
         self.pending_ref_capture_invalidations = saved.pending_ref_captures;
         self.body_contains_eval = saved.contains_eval;
+        self.reference_entry_locals = saved.reference_entry_locals;
         self.numeric_region_sites = saved.numeric_regions;
         self.numeric_region_retypes = saved.numeric_region_retypes;
         self.numeric_region_dependents = saved.numeric_region_dependents;
@@ -1782,6 +1799,7 @@ fn check_types_on_compiler_stack(
         local_retype_sites: checker.local_retype_sites,
         mixed_storage_store_sites: checker.mixed_storage_store_sites,
         sparse_key_write_sites: checker.sparse_key_write_sites,
+        array_layout_change_sites: checker.array_layout_change_sites,
         promotable_arrays: checker.promotable_arrays,
     })
 }

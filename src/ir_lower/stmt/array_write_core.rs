@@ -327,6 +327,10 @@ fn lower_array_reference_assignment(
     // interior element alias owns no cell this frame may hand out. Keep the established
     // two-step lowering for those receivers: store the source value, then join the
     // element's cell. The parser stabilizes any effectful key, so re-reading it is safe.
+    let array_value = match auto_viv {
+        None => widen_hash_for_reference_entry(ctx, array, array_value, span),
+        Some(_) => array_value,
+    };
     lower_array_assign_from_value(
         ctx, array, array_value, index, source, span, key_already_diagnosed, incdec, auto_viv,
     );
@@ -440,6 +444,44 @@ fn bind_hash_entry_reference(
         effects_lookup::runtime_effects(),
         Some(span),
     );
+}
+
+/// Widens a concrete-valued hash receiver to Mixed values before a fallback reference bind.
+///
+/// Joining an entry's cell boxes the hash's values at runtime, since a reference entry
+/// carries a boxed Mixed payload. The local must say so, as the direct bind does through
+/// `prepare_hash_local_write`: with its old concrete value type, a reader that copies values
+/// by that type (`array_values`, `implode`, a spread) reads the boxed cells as values.
+fn widen_hash_for_reference_entry(
+    ctx: &mut LoweringContext<'_, '_>,
+    array: &str,
+    array_value: LoweredValue,
+    span: Span,
+) -> LoweredValue {
+    let current_ty = ctx.builder.value_php_type(array_value.value);
+    let PhpType::AssocArray { key, value } = current_ty.codegen_repr() else {
+        return array_value;
+    };
+    if value.codegen_repr() == PhpType::Mixed {
+        return array_value;
+    }
+    let updated_ty = PhpType::AssocArray { key, value: Box::new(PhpType::Mixed) };
+    // `HashToMixed` consumes its input owner and a reference-bound local's load is borrowed.
+    let array_value = if ctx.is_ref_bound_local(array) {
+        crate::ir_lower::ownership::acquire_if_refcounted(ctx, array_value, Some(span))
+    } else {
+        array_value
+    };
+    let converted = ctx.emit_value(
+        Op::HashToMixed,
+        vec![array_value.value],
+        None,
+        updated_ty.clone(),
+        Op::HashToMixed.default_effects(),
+        Some(span),
+    );
+    ctx.store_mutated_local(array, converted, updated_ty, Some(span));
+    converted
 }
 
 /// Returns the payload type a fallback reference binding exposes through its local.

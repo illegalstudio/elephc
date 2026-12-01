@@ -324,6 +324,10 @@ pub struct CheckResult {
     /// a non-empty packed array, as span -> the SET of local NAMES written there. Keyed like
     /// `local_bind_kill_sites`; the decision is idempotent, so post-typecheck clones need no veto.
     pub sparse_key_write_sites: HashMap<Span, HashSet<String>>,
+    /// Key-preserving sort calls (`asort`, `ksort` with a string flag, ...) whose packed receiver
+    /// the checker retyped as an int-keyed hash, as call span -> the locals sharing that cell.
+    /// Lowering promotes the list to a hash at exactly these calls and nowhere else.
+    pub array_layout_change_sites: HashMap<Span, HashSet<String>>,
     /// Typed scalar packed locals that may be promoted to a hash at run time; see
     /// [`PromotableArrays`].
     pub promotable_arrays: PromotableArrays,

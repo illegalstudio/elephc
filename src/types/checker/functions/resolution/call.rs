@@ -27,6 +27,32 @@ impl Checker {
         }
     }
 
+    /// Reports whether `arg` unpacks an int-keyed hash local whose checked value type may not
+    /// describe its storage.
+    ///
+    /// Lowering holds every value of a hash with an entry bound by reference boxed, while its
+    /// checked value type is still the source's. A by-reference parameter or capture can hold
+    /// values stored by code outside the body. An untyped variadic either fills first must
+    /// collect `mixed` values.
+    pub(super) fn spreads_reference_entry_hash(
+        &self,
+        arg: &Expr,
+        env: &crate::types::TypeEnv,
+    ) -> bool {
+        let ExprKind::Spread(inner) = &arg.kind else {
+            return false;
+        };
+        let ExprKind::Variable(name) = &inner.kind else {
+            return false;
+        };
+        (self.reference_entry_locals.contains(name)
+            || self.active_external_ref_bindings.contains(name))
+            && matches!(
+                env.get(name),
+                Some(PhpType::AssocArray { key, .. }) if **key == PhpType::Int
+            )
+    }
+
     /// Returns true if any named argument in `args` does not correspond to a
     /// declared regular (non-variadic) parameter in `regular_params`.
     ///
@@ -817,8 +843,12 @@ impl Checker {
                 param_types.push((vp.clone(), PhpType::Iterable));
             } else {
                 let variadic_elem_ty = if args.len() > decl.params.len() {
-                    self.infer_type(&args[decl.params.len()], caller_env)
-                        .unwrap_or(PhpType::Int)
+                    let first = &args[decl.params.len()];
+                    if self.spreads_reference_entry_hash(first, caller_env) {
+                        PhpType::Mixed
+                    } else {
+                        self.infer_type(first, caller_env).unwrap_or(PhpType::Int)
+                    }
                 } else {
                     PhpType::Int
                 };

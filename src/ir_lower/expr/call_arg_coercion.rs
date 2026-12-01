@@ -2880,6 +2880,9 @@ pub(super) fn lower_args_with_signature_options_for_capture(
     };
     let literal_bound = rewrite_literal_param_bindings(sig, args);
     let args = literal_bound.as_deref().unwrap_or(args);
+    // A sorted list stored as an int-keyed hash unpacks its values, as the packed list did.
+    let spread_bound = super::int_keyed_hash_adapters::spread_values_for_signature(ctx, sig, args);
+    let args = spread_bound.as_deref().unwrap_or(args);
     if crate::func_args::sig_collects_surplus_args(sig) {
         if let Some(operands) = dynamic_spreads::lower_boxed_spread_args(ctx, sig, args, "", false) {
             return operands;

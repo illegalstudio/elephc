@@ -337,14 +337,18 @@ pub(super) fn lower_reflection_builtin_function_call(
     let operands = lower_builtin_call_args(ctx, function_name, Some(signature), args);
     let php_type = registry_builtin_result_type(ctx, function_name, args, &operands, expr.span)
         .unwrap_or_else(|| call_return_type(ctx, function_name, &operands));
-    emit_builtin_call_value(
+    let call = emit_builtin_call_value(
         ctx,
         function_name,
         operands,
         php_type,
         expr.span,
         None,
-    )
+    );
+    // `usort` and `array_unshift` of an int-keyed hash ran on a packed copy; the local takes
+    // its rebuilt hash right after the call, before anything else reads it.
+    super::int_keyed_hash_adapters::restore_pending_receiver_hash(ctx, expr.span);
+    call
 }
 
 /// Returns direct `ReflectionFunction::invoke(...$args)` arguments after static spread expansion.
