@@ -475,21 +475,21 @@ echo "start\n";
 catch (Throwable $e) { echo "caught\n"; } finally { echo "outer finally\n"; }
 echo "unreachable\n";
 "#;
-    let nested = compile_and_run_capture(&format!("{classes}try {{ print_r($outer); }}{tail}"));
+    let nested = compile_and_run_capture_php_stdout(&format!("{classes}try {{ print_r($outer); }}{tail}"));
     assert_debug_info_exception_report(&nested, "start\n");
 
-    let in_array = compile_and_run_capture(&format!("{classes}try {{ print_r([1, [\"k\" => $outer], 3]); }}{tail}"));
+    let in_array = compile_and_run_capture_php_stdout(&format!("{classes}try {{ print_r([1, [\"k\" => $outer], 3]); }}{tail}"));
     assert_debug_info_exception_report(&in_array, "start\n");
 
-    let returned = compile_and_run_capture(&format!("{classes}try {{ $t = print_r($outer, true); echo \"got\\n\"; }}{tail}"));
+    let returned = compile_and_run_capture_php_stdout(&format!("{classes}try {{ $t = print_r($outer, true); echo \"got\\n\"; }}{tail}"));
     assert_debug_info_exception_report(&returned, "start\n");
 
-    let buffered = compile_and_run_capture(&format!(
+    let buffered = compile_and_run_capture_php_stdout(&format!(
         "{classes}try {{ ob_start(); echo \"buffered;\"; print_r($outer); echo \"never\"; ob_end_flush(); }}{tail}"
     ));
     assert_debug_info_exception_report(&buffered, "start\nbuffered;");
 
-    let runtime_flag = compile_and_run_capture(&format!(
+    let runtime_flag = compile_and_run_capture_php_stdout(&format!(
         "{classes}$flag = $_SERVER[\"argc\"] > 5; try {{ print_r($outer, $flag); }}{tail}"
     ));
     assert_debug_info_exception_report(&runtime_flag, "start\n");
@@ -626,7 +626,7 @@ echo "\n";
 /// Both used to be skipped, so the dump showed the declared properties instead.
 #[test]
 fn test_debug_info_returning_nothing_still_runs() {
-    let thrower = compile_and_run_capture(r#"<?php
+    let thrower = compile_and_run_capture_php_stdout(r#"<?php
 class Inner {
     public function __debugInfo() { throw new RuntimeException("boom"); }
 }

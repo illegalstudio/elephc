@@ -54,6 +54,7 @@ pub(crate) fn lower_print_r(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     if inst.operands.is_empty() || inst.operands.len() > 2 {
         return Err(CodegenIrError::unsupported("print_r() takes 1 or 2 arguments"));
     }
+    publish_dump_site(ctx, inst, 1);
     let value = expect_operand(inst, 0)?;
     match inst.result_php_type.codegen_repr() {
         PhpType::Str | PhpType::Bool => {
@@ -72,6 +73,29 @@ pub(crate) fn lower_print_r(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
             store_if_result(ctx, inst)
         }
         _ => lower_print_r_runtime_flag(ctx, inst, value),
+    }
+}
+
+/// Publishes the dump call's file and line when a dumped operand can hold an object: a
+/// `__debugInfo()` that returns a non-array makes php's fatal name this call site
+/// (`... must return an array in FILE on line N`), and the runtime fetch reads it from here.
+/// A statically scalar operand cannot reach `__debugInfo()`, so such a call publishes nothing.
+fn publish_dump_site(ctx: &mut FunctionContext<'_>, inst: &Instruction, dumped: usize) {
+    let may_hold_object = inst.operands.iter().take(dumped).any(|value| {
+        !matches!(
+            ctx.raw_value_php_type(*value).map(|ty| ty.codegen_repr()),
+            Ok(PhpType::Int
+                | PhpType::Float
+                | PhpType::Str
+                | PhpType::Bool
+                | PhpType::Void
+                | PhpType::Never
+                | PhpType::TaggedScalar
+                | PhpType::Resource(_))
+        )
+    });
+    if may_hold_object {
+        super::super::core_builtins::publish_diagnostic_site(ctx, inst);
     }
 }
 
@@ -223,6 +247,7 @@ pub(crate) fn lower_var_dump(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
             "var_dump() requires at least 1 argument",
         ));
     }
+    publish_dump_site(ctx, inst, inst.operands.len());
     for (index, operand) in inst.operands.iter().enumerate() {
         ctx.emitter.blank();
         if index > 0 {
