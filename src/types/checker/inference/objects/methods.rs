@@ -2280,7 +2280,15 @@ impl Checker {
                 if class_name == "WeakReference" && method_key == "create" {
                     if let Some(argument) = normalized_args.first() {
                         let actual = self.infer_type(argument, env)?;
-                        if !matches!(actual, PhpType::Object(_) | PhpType::Callable | PhpType::Mixed) {
+                        // A union that can hold an object (a loop-assigned local is `Foo|null`
+                        // after the loop, since the loop may not run) is php-valid: the prelude
+                        // throws the TypeError at run time when the value is not an object.
+                        let may_be_object = |ty: &PhpType| {
+                            matches!(ty, PhpType::Object(_) | PhpType::Callable | PhpType::Mixed)
+                        };
+                        let accepted = may_be_object(&actual)
+                            || matches!(&actual, PhpType::Union(members) if members.iter().any(may_be_object));
+                        if !accepted {
                             return Err(CompileError::new(argument.span,
                                 "WeakReference::create() argument must be an object"));
                         }
