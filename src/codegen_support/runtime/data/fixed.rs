@@ -979,6 +979,8 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _resource_id_next\n_resource_id_next:\n    .quad 5\n");
     out.push_str(&format!(".globl _heap_max\n_heap_max:\n    .quad {}\n", heap_size));
     out.push_str(".globl _heap_err_msg\n_heap_err_msg:\n    .ascii \"Fatal error: heap memory exhausted\\n\"\n");
+    out.push_str(".globl _fatal_memory_head\n_fatal_memory_head:\n    .ascii \"\\nFatal error: Allowed memory size of \"\n");
+    out.push_str(".globl _fatal_memory_tail\n_fatal_memory_tail:\n    .ascii \" bytes exhausted\\n\"\n");
     out.push_str(".globl _heap_stats_hash_origin_msg\n_heap_stats_hash_origin_msg:\n    .ascii \"Heap stats: hash_new_origin=\"\n");
     out.push_str(".globl _heap_stats_return_msg\n_heap_stats_return_msg:\n    .ascii \"Heap stats: caller_return=\"\n");
     out.push_str(".globl _heap_stats_request_msg\n_heap_stats_request_msg:\n    .ascii \"Heap stats: request=\"\n");

@@ -368,11 +368,8 @@ pub fn emit_heap_alloc(emitter: &mut Emitter) {
         emitter.instruction("b __rt_throw_current");                            // unwind to the cdylib handler with allocation status recorded
         emitter.label("__rt_heap_exhausted_fatal");
     }
-    emitter.instruction("mov x0, #2");                                          // fd = stderr
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_heap_err_msg");
-    emitter.instruction("mov x2, #35");                                         // message length: "Fatal error: heap memory exhausted\n"
-    emitter.syscall(4);
-    emitter.instruction("mov x0, #1");                                          // exit code 1
+    emitter.instruction("bl __rt_fatal_memory_limit");                          // php's "Allowed memory size of N bytes exhausted", shown where display_errors says
+    emitter.instruction("mov x0, #255");                                        // exit code 255, php's status for a fatal error
     emitter.syscall(1);
 
     emitter.label("__rt_heap_alloc_size_overflow");
@@ -699,12 +696,8 @@ fn emit_heap_alloc_linux_x86_64(emitter: &mut Emitter) {
         emitter.instruction("jmp __rt_throw_current");                          // unwind to the cdylib handler with allocation status recorded
         emitter.label("__rt_heap_exhausted_fatal");
     }
-    emitter.instruction("mov edi, 2");                                          // fd = stderr for the heap exhaustion fatal error message
-    crate::codegen_support::abi::emit_symbol_address(emitter, "rsi", "_heap_err_msg");
-    emitter.instruction("mov edx, 35");                                         // pass the exact heap exhaustion message length to the Linux write syscall
-    emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 = write
-    emitter.instruction("syscall");                                             // print the fatal heap exhaustion message to stderr
-    emitter.instruction("mov edi, 1");                                          // exit code 1 for heap exhaustion
+    emitter.instruction("call __rt_fatal_memory_limit");                        // php's "Allowed memory size of N bytes exhausted", shown where display_errors says
+    emitter.instruction("mov edi, 255");                                        // exit code 255, php's status for a fatal error
     emitter.instruction("mov eax, 231");                                        // Linux x86_64 syscall 231 = exit_group
     emitter.instruction("syscall");                                             // terminate the process after reporting heap exhaustion
 

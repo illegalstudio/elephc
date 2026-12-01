@@ -62,6 +62,8 @@ pub(crate) fn emit_diagnostics(emitter: &mut Emitter, features: RuntimeFeatures)
     super::warning_dispatch::emit_warning_dispatch(emitter);
     emit_set_display_errors(emitter);
     emit_fatal_write(emitter);
+    emit_fatal_write_raw(emitter, features.web);
+    emit_fatal_memory_limit(emitter);
     emit_fatal_capture(emitter);
     if emitter.target.arch == Arch::X86_64 {
         emit_diagnostics_linux_x86_64(emitter, features);
@@ -267,6 +269,191 @@ fn emit_fatal_write(emitter: &mut Emitter) {
         }
     }
 }
+
+/// Emits `__rt_fatal_write_raw(ptr, len, kind)`: `__rt_fatal_write` for the fatals that may
+/// strike with almost no stack or memory left (call-stack overflow, memory exhaustion, array
+/// size limits). Same contract and same three display modes, but a leaf: it needs no stack
+/// frame, allocates nothing and writes straight to descriptor 1 or 2, skipping the echo layer
+/// (which can allocate). A `--web` build, whose response body only the echo layer reaches,
+/// tail-calls `__rt_fatal_write` instead.
+fn emit_fatal_write_raw(emitter: &mut Emitter, web: bool) {
+    emitter.blank();
+    emitter.comment("--- runtime: fatal_write_raw ---");
+    emitter.label_global("__rt_fatal_write_raw");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            if web {
+                emitter.instruction("b __rt_fatal_write");                      // the response body is only reachable through the echo layer
+                return;
+            }
+            emitter.instruction("mov x4, x0");                                  // keep the text pointer across the syscalls
+            emitter.instruction("mov x5, x1");                                  // keep the text length
+            abi::emit_load_symbol_to_reg(emitter, "x9", "_rt_display_errors", 0); // php's display_errors mode, encoded
+            emitter.instruction("cmp x9, #3");                                  // 3 = display_errors off
+            emitter.instruction("b.eq __rt_fatal_write_raw_done");              // display nothing
+            emitter.instruction("cmp x9, #2");                                  // 2 = display_errors=stderr
+            emitter.instruction("b.eq __rt_fatal_write_raw_stderr");            // stderr form
+            emitter.instruction("cbnz x2, __rt_fatal_write_raw_stdout");        // a piece never gets a framing newline added
+            emitter.instruction("ldrb w9, [x4]");                               // first byte of the message
+            emitter.instruction("cmp w9, #10");                                 // already framed by php's leading newline?
+            emitter.instruction("b.eq __rt_fatal_write_raw_stdout");            // yes: write as is
+            abi::emit_symbol_address(emitter, "x1", "_rt_diag_leading_newline");
+            emitter.instruction("mov x2, #1");                                  // the framing newline is one byte
+            emitter.instruction("mov x0, #1");                                  // fd = stdout
+            emitter.syscall(4);
+            emitter.label("__rt_fatal_write_raw_stdout");
+            emitter.instruction("mov x1, x4");                                  // write buffer
+            emitter.instruction("mov x2, x5");                                  // write length
+            emitter.instruction("mov x0, #1");                                  // fd = stdout
+            emitter.syscall(4);
+            emitter.instruction("ret");                                         // displayed
+            emitter.label("__rt_fatal_write_raw_stderr");
+            emitter.instruction("cmp x2, #2");                                  // a later piece is written as it is
+            emitter.instruction("b.eq __rt_fatal_write_raw_stderr_write");      // keep every byte
+            emitter.instruction("ldrb w9, [x4]");                               // first byte of the message or first piece
+            emitter.instruction("cmp w9, #10");                                 // the stdout framing newline?
+            emitter.instruction("b.ne __rt_fatal_write_raw_stderr_write");      // an ordinary byte: write as is
+            emitter.instruction("add x4, x4, #1");                              // drop the newline: php's stderr form has none
+            emitter.instruction("subs x5, x5, #1");                             // one byte fewer
+            emitter.instruction("b.eq __rt_fatal_write_raw_done");              // nothing left to write
+            emitter.label("__rt_fatal_write_raw_stderr_write");
+            emitter.instruction("mov x1, x4");                                  // write buffer
+            emitter.instruction("mov x2, x5");                                  // write length
+            emitter.instruction("mov x0, #2");                                  // fd = stderr
+            emitter.syscall(4);
+            emitter.label("__rt_fatal_write_raw_done");
+            emitter.instruction("ret");                                         // back to the fatal site, which exits
+        }
+        Arch::X86_64 => {
+            if web {
+                emitter.instruction("jmp __rt_fatal_write");                    // the response body is only reachable through the echo layer
+                return;
+            }
+            emitter.instruction("mov r8, rdi");                                 // keep the text pointer across the syscalls
+            emitter.instruction("mov r9, rsi");                                 // keep the text length
+            abi::emit_load_symbol_to_reg(emitter, "r10", "_rt_display_errors", 0); // php's display_errors mode, encoded
+            emitter.instruction("cmp r10, 3");                                  // 3 = display_errors off
+            emitter.instruction("je __rt_fatal_write_raw_done");                // display nothing
+            emitter.instruction("cmp r10, 2");                                  // 2 = display_errors=stderr
+            emitter.instruction("je __rt_fatal_write_raw_stderr");              // stderr form
+            emitter.instruction("test rdx, rdx");                               // a piece never gets a framing newline added
+            emitter.instruction("jnz __rt_fatal_write_raw_stdout");             // write the piece as it is
+            emitter.instruction("cmp BYTE PTR [r8], 10");                       // already framed by php's leading newline?
+            emitter.instruction("je __rt_fatal_write_raw_stdout");              // yes: write as is
+            abi::emit_symbol_address(emitter, "rsi", "_rt_diag_leading_newline");
+            emitter.instruction("mov edx, 1");                                  // the framing newline is one byte
+            emitter.instruction("mov edi, 1");                                  // fd = stdout
+            emitter.instruction("mov eax, 1");                                  // Linux x86_64 syscall 1 = write
+            emitter.instruction("syscall");                                     // php prints the blank line before a displayed fatal
+            emitter.label("__rt_fatal_write_raw_stdout");
+            emitter.instruction("mov rsi, r8");                                 // write buffer
+            emitter.instruction("mov rdx, r9");                                 // write length
+            emitter.instruction("mov edi, 1");                                  // fd = stdout
+            emitter.instruction("mov eax, 1");                                  // Linux x86_64 syscall 1 = write
+            emitter.instruction("syscall");                                     // the fatal text on stdout
+            emitter.instruction("ret");                                         // displayed
+            emitter.label("__rt_fatal_write_raw_stderr");
+            emitter.instruction("cmp rdx, 2");                                  // a later piece is written as it is
+            emitter.instruction("je __rt_fatal_write_raw_stderr_write");        // keep every byte
+            emitter.instruction("cmp BYTE PTR [r8], 10");                       // the stdout framing newline?
+            emitter.instruction("jne __rt_fatal_write_raw_stderr_write");       // an ordinary byte: write as is
+            emitter.instruction("inc r8");                                      // drop the newline: php's stderr form has none
+            emitter.instruction("dec r9");                                      // one byte fewer
+            emitter.instruction("jz __rt_fatal_write_raw_done");                // nothing left to write
+            emitter.label("__rt_fatal_write_raw_stderr_write");
+            emitter.instruction("mov rsi, r8");                                 // write buffer
+            emitter.instruction("mov rdx, r9");                                 // write length
+            emitter.instruction("mov edi, 2");                                  // fd = stderr
+            emitter.instruction("mov eax, 1");                                  // Linux x86_64 syscall 1 = write
+            emitter.instruction("syscall");                                     // the fatal text on stderr
+            emitter.label("__rt_fatal_write_raw_done");
+            emitter.instruction("ret");                                         // back to the fatal site, which exits
+        }
+    }
+}
+
+/// Emits `__rt_fatal_memory_limit`: php's `Allowed memory size of N bytes exhausted` fatal, N
+/// being the heap limit baked into `_heap_max`. Non-returning in spirit but it returns to its
+/// site, which exits. Drains the output buffers first (php flushes them before the fatal), then
+/// writes the three pieces through `__rt_fatal_write_raw`. The digits are formatted into a small
+/// stack buffer: no allocation, no scratch string.
+fn emit_fatal_memory_limit(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: fatal_memory_limit ---");
+    emitter.label_global("__rt_fatal_memory_limit");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("stp x29, x30, [sp, #-48]!");                   // frame: 32 bytes of digit buffer
+            emitter.instruction("mov x29, sp");                                 // establish the frame pointer
+            emitter.instruction("bl __rt_ob_flush_all");                        // php flushes the output buffers before the fatal
+            abi::emit_symbol_address(emitter, "x0", "_fatal_memory_head");
+            emitter.instruction(&format!("mov x1, #{}", FATAL_MEMORY_HEAD.len())); // "\nFatal error: Allowed memory size of "
+            emitter.instruction("mov x2, #1");                                  // first piece, carries its own framing newline
+            emitter.instruction("bl __rt_fatal_write_raw");                     // head
+            abi::emit_load_symbol_to_reg(emitter, "x9", "_heap_max", 0);        // the limit in bytes
+            emitter.instruction("add x10, sp, #48");                            // one past the digit buffer; digits are written backwards
+            emitter.instruction("mov x11, #10");                                // decimal base
+            emitter.label("__rt_fatal_memory_limit_digit");
+            emitter.instruction("udiv x12, x9, x11");                           // quotient
+            emitter.instruction("msub x13, x12, x11, x9");                      // remainder = last digit
+            emitter.instruction("add x13, x13, #48");                           // ASCII digit
+            emitter.instruction("sub x10, x10, #1");                            // step back one byte
+            emitter.instruction("strb w13, [x10]");                             // store the digit
+            emitter.instruction("mov x9, x12");                                 // continue with the quotient
+            emitter.instruction("cbnz x9, __rt_fatal_memory_limit_digit");      // until no digits remain
+            emitter.instruction("add x1, sp, #48");                             // end of the digits
+            emitter.instruction("sub x1, x1, x10");                             // digit count
+            emitter.instruction("mov x0, x10");                                 // digits pointer
+            emitter.instruction("mov x2, #2");                                  // later piece
+            emitter.instruction("bl __rt_fatal_write_raw");                     // digits
+            abi::emit_symbol_address(emitter, "x0", "_fatal_memory_tail");
+            emitter.instruction(&format!("mov x1, #{}", FATAL_MEMORY_TAIL.len())); // " bytes exhausted\n"
+            emitter.instruction("mov x2, #2");                                  // later piece
+            emitter.instruction("bl __rt_fatal_write_raw");                     // tail
+            emitter.instruction("ldp x29, x30, [sp], #48");                     // release the frame
+            emitter.instruction("ret");                                         // back to the site, which exits
+        }
+        Arch::X86_64 => {
+            emitter.instruction("push rbp");                                    // frame for the digit buffer
+            emitter.instruction("mov rbp, rsp");                                // establish the frame pointer
+            emitter.instruction("sub rsp, 48");                                 // 32 bytes of digit buffer, kept 16-byte aligned
+            emitter.instruction("and rsp, -16");                                // fatal sites may arrive with a skewed stack
+            emitter.instruction("call __rt_ob_flush_all");                      // php flushes the output buffers before the fatal
+            abi::emit_symbol_address(emitter, "rdi", "_fatal_memory_head");
+            emitter.instruction(&format!("mov esi, {}", FATAL_MEMORY_HEAD.len())); // "\nFatal error: Allowed memory size of "
+            emitter.instruction("mov edx, 1");                                  // first piece, carries its own framing newline
+            emitter.instruction("call __rt_fatal_write_raw");                   // head
+            abi::emit_load_symbol_to_reg(emitter, "rax", "_heap_max", 0);       // the limit in bytes
+            emitter.instruction("lea r8, [rsp + 32]");                          // one past the digit buffer; digits are written backwards
+            emitter.instruction("mov ecx, 10");                                 // decimal base
+            emitter.label("__rt_fatal_memory_limit_digit");
+            emitter.instruction("xor edx, edx");                                // clear the high dividend half
+            emitter.instruction("div rcx");                                     // rax = quotient, rdx = last digit
+            emitter.instruction("add dl, 48");                                  // ASCII digit
+            emitter.instruction("dec r8");                                      // step back one byte
+            emitter.instruction("mov BYTE PTR [r8], dl");                       // store the digit
+            emitter.instruction("test rax, rax");                               // any digits left?
+            emitter.instruction("jnz __rt_fatal_memory_limit_digit");           // until no digits remain
+            emitter.instruction("lea rsi, [rsp + 32]");                         // end of the digits
+            emitter.instruction("sub rsi, r8");                                 // digit count
+            emitter.instruction("mov rdi, r8");                                 // digits pointer
+            emitter.instruction("mov edx, 2");                                  // later piece
+            emitter.instruction("call __rt_fatal_write_raw");                   // digits
+            abi::emit_symbol_address(emitter, "rdi", "_fatal_memory_tail");
+            emitter.instruction(&format!("mov esi, {}", FATAL_MEMORY_TAIL.len())); // " bytes exhausted\n"
+            emitter.instruction("mov edx, 2");                                  // later piece
+            emitter.instruction("call __rt_fatal_write_raw");                   // tail
+            emitter.instruction("mov rsp, rbp");                                // release the frame
+            emitter.instruction("pop rbp");                                     // restore the caller frame pointer
+            emitter.instruction("ret");                                         // back to the site, which exits
+        }
+    }
+}
+
+/// First piece of php's memory-limit fatal, with the framing newline of the stdout form.
+pub(crate) const FATAL_MEMORY_HEAD: &str = "\nFatal error: Allowed memory size of ";
+/// Last piece of php's memory-limit fatal, after the byte count.
+pub(crate) const FATAL_MEMORY_TAIL: &str = " bytes exhausted\n";
 
 /// Emits the display_errors routing for the multi-write fatal reports (the uncaught-exception
 /// report, whose trace frames are written by code that only knows the echo funnel).

@@ -141,6 +141,25 @@ pub fn emit_fatal_write_piece(emitter: &mut Emitter, label: &str, len: usize, pi
     emit_fatal_write_call(emitter, piece);
 }
 
+/// [`emit_fatal_write`] for a fatal that may strike with almost no stack or memory left
+/// (stack overflow, array size limits): the leaf `__rt_fatal_write_raw` writes straight to the
+/// descriptor the display mode names, without a frame, an allocation or the echo layer.
+pub fn emit_fatal_write_raw(emitter: &mut Emitter, label: &str, len: usize) {
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            super::emit_symbol_address(emitter, "x0", label);
+            emitter.instruction(&format!("mov x1, #{}", len));                  // pass the fatal diagnostic byte length
+            emitter.instruction("mov x2, #0");                                  // a whole message
+        }
+        Arch::X86_64 => {
+            super::emit_symbol_address(emitter, "rdi", label);
+            emitter.instruction(&format!("mov esi, {}", len));                  // pass the fatal diagnostic byte length
+            emitter.instruction("xor edx, edx");                                // a whole message
+        }
+    }
+    super::emit_call_label(emitter, "__rt_fatal_write_raw");
+}
+
 /// [`emit_fatal_write`] followed by the process exit with `code`.
 pub fn emit_fatal_write_and_exit(emitter: &mut Emitter, label: &str, len: usize, code: u32) {
     emit_fatal_write(emitter, label, len);

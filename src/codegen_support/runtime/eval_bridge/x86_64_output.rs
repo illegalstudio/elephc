@@ -290,6 +290,9 @@ pub(super) fn emit_x86_64_output(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_diag_warning");                               // one WHOLE interpreted diagnostic: it carries no trailing newline
 
     label_c_global(emitter, "__elephc_eval_fatal");
+    if emitter.target.arch == crate::codegen_support::platform::Arch::X86_64 {
+        emitter.instruction("and rsp, -16");                                    // C entry leaves the stack skewed: align it for the display call
+    }
     abi::emit_fatal_write_call(emitter, abi::FatalPiece::Whole);                // pointer and length already sit in rdi/rsi: displayed where display_errors says
     abi::emit_exit(emitter, UNCAUGHT_EXIT_STATUS);
 

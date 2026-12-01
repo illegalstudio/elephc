@@ -354,6 +354,43 @@ $f();
     assert_eq!((stdout.as_str(), stderr.as_str(), code), ("x\n", "", 255));
 }
 
+/// The fatals that strike with almost no stack or memory left (call-stack overflow, memory
+/// exhaustion) are written straight to the descriptor the display mode names: stdout behind
+/// php's blank line by default, stderr without it for `stderr`, nowhere for `0`. The wording
+/// is elephc's (php's byte counts differ), so only the routing and the shared prefix are pinned.
+#[test]
+fn resource_exhaustion_fatals_follow_the_three_display_modes() {
+    let cases = [
+        (
+            "<?php\nfunction f($n) { return f($n + 1) + 1; }\necho \"x\\n\";\necho f(0);\n",
+            "Fatal error: Maximum call stack size",
+        ),
+        (
+            "<?php\necho \"x\\n\";\n$a = array_fill(0, 2147483647, 7);\necho count($a);\n",
+            "Fatal error: Allowed memory size of ",
+        ),
+    ];
+    for (index, (source, head)) in cases.iter().enumerate() {
+        let (stdout, stderr, code) =
+            compile_and_run_fatal(&format!("display_errors_exhaust_default_{index}"), source, &[]);
+        assert!(stdout.starts_with(&format!("x\n\n{head}")), "{stdout}");
+        assert_eq!((stderr.as_str(), code), ("", 255));
+        let (stdout, stderr, code) = compile_and_run_fatal(
+            &format!("display_errors_exhaust_stderr_{index}"),
+            source,
+            &["--ini", "display_errors=stderr"],
+        );
+        assert_eq!((stdout.as_str(), code), ("x\n", 255));
+        assert!(stderr.starts_with(head), "{stderr}");
+        let (stdout, stderr, code) = compile_and_run_fatal(
+            &format!("display_errors_exhaust_off_{index}"),
+            source,
+            &["--ini", "display_errors=0"],
+        );
+        assert_eq!((stdout.as_str(), stderr.as_str(), code), ("x\n", "", 255));
+    }
+}
+
 /// The compiler's internal helper frame never shows in `getTraceAsString()` / `getTrace()`.
 #[test]
 fn internal_helper_frames_are_hidden_from_exception_traces() {

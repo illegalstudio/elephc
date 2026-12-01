@@ -195,20 +195,14 @@ pub fn emit_stack_overflow(emitter: &mut Emitter) {
     }
     match emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_symbol_address(emitter, "x1", "_stack_err_msg");
-            emitter.instruction(&format!("mov x2, #{}", msg_len));              // byte length of the call-stack overflow message
-            emitter.instruction("mov x0, #2");                                  // write the diagnostic to stderr
-            emitter.syscall(4);
+            abi::emit_fatal_write_raw(emitter, "_stack_err_msg", msg_len);      // leaf write where display_errors says: no frame needed
             abi::emit_cdylib_exit_escape(emitter);
             emitter.instruction("mov x0, #255");                                // exit status 255, matching PHP's uncaught fatal error
             emitter.syscall(1);
         }
         Arch::X86_64 => {
-            abi::emit_symbol_address(emitter, "rsi", "_stack_err_msg");
-            emitter.instruction(&format!("mov edx, {}", msg_len));              // byte length of the call-stack overflow message
-            emitter.instruction("mov edi, 2");                                  // write the diagnostic to stderr
-            emitter.instruction("mov eax, 1");                                  // Linux x86_64 syscall number 1 = write
-            emitter.instruction("syscall");                                     // emit the call-stack overflow diagnostic
+            emitter.instruction("and rsp, -16");                                // the fatal is entered by a jump: align the stack for the display call
+            abi::emit_fatal_write_raw(emitter, "_stack_err_msg", msg_len);      // leaf write where display_errors says: no frame needed
             abi::emit_cdylib_exit_escape(emitter);
             emitter.instruction("mov edi, 255");                                // exit status 255, matching PHP's uncaught fatal error
             emitter.instruction("mov eax, 60");                                 // Linux x86_64 syscall number 60 = exit
@@ -284,13 +278,13 @@ mod tests {
         let mut arm = Emitter::new(Target::new(Platform::MacOS, Arch::AArch64));
         emit_stack_overflow(&mut arm);
         let arm = arm.output();
-        assert!(arm.contains(&format!("mov x2, #{len}")), "{arm}");
+        assert!(arm.contains(&format!("mov x1, #{len}")) && arm.contains("bl __rt_fatal_write_raw"), "{arm}");
         assert!(arm.contains("mov x0, #255"), "{arm}");
 
         let mut x86 = Emitter::new(Target::new(Platform::Linux, Arch::X86_64));
         emit_stack_overflow(&mut x86);
         let x86 = x86.output();
-        assert!(x86.contains(&format!("mov edx, {len}")), "{x86}");
+        assert!(x86.contains(&format!("mov esi, {len}")) && x86.contains("call __rt_fatal_write_raw"), "{x86}");
         assert!(x86.contains("mov edi, 255"), "{x86}");
     }
 

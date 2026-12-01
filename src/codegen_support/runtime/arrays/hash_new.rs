@@ -64,10 +64,7 @@ pub fn emit_hash_new(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the stable hash header
     emitter.label("__rt_hash_cap_overflow");
     if emitter.phpext_output { abi::emit_cdylib_exit_escape(emitter); }
-    emitter.instruction("mov x0, #2");                                          // send the allocation diagnostic to stderr
-    abi::emit_symbol_address(emitter, "x1", "_arr_cap_err_msg");
-    emitter.instruction(&format!("mov x2, #{}", ARRAY_ALLOC_SIZE_MSG.len()));   // provide the exact diagnostic length
-    emitter.syscall(4);
+    abi::emit_fatal_write_raw(emitter, "_arr_cap_err_msg", ARRAY_ALLOC_SIZE_MSG.len()); // shown where display_errors says
     abi::emit_cdylib_exit_escape(emitter);
     emitter.instruction("mov x0, #1");                                          // report allocation failure
     emitter.syscall(1);
@@ -123,11 +120,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the stable hash header
     emitter.label("__rt_hash_cap_overflow");
     if emitter.phpext_output { abi::emit_cdylib_exit_escape(emitter); }
-    emitter.instruction("mov edi, 2");                                          // send the allocation diagnostic to stderr
-    abi::emit_symbol_address(emitter, "rsi", "_arr_cap_err_msg");
-    emitter.instruction(&format!("mov edx, {}", ARRAY_ALLOC_SIZE_MSG.len()));   // provide the exact diagnostic length
-    emitter.instruction("mov eax, 1");                                          // select the Linux write syscall
-    emitter.instruction("syscall");                                             // write the allocation diagnostic
+    abi::emit_fatal_write_raw(emitter, "_arr_cap_err_msg", ARRAY_ALLOC_SIZE_MSG.len()); // shown where display_errors says
     abi::emit_cdylib_exit_escape(emitter);
     emitter.instruction("mov edi, 1");                                          // report allocation failure
     emitter.instruction("mov eax, 60");                                         // select the Linux exit syscall
