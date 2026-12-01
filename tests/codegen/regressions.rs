@@ -67,5 +67,7 @@ mod soundness_recursive_params;
 mod soundness_redeclared_slots;
 #[path = "regressions/soundness_return_joins.rs"]
 mod soundness_return_joins;
+#[path = "regressions/soundness_try_catch_join.rs"]
+mod soundness_try_catch_join;
 #[path = "regressions/soundness_variadic_elements.rs"]
 mod soundness_variadic_elements;

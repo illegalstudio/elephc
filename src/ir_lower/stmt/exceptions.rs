@@ -8,6 +8,7 @@
 //! - Preserves statement ordering, CFG shape, EIR effects, and ownership contracts.
 
 use super::*;
+use crate::ir_lower::context::IfArmExit;
 
 /// Lowers a throwing statement into a terminator.
 pub(super) fn lower_throw(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) {
@@ -59,6 +60,8 @@ pub(super) fn lower_try_catch(
     let after_block = ctx.builder.create_named_block("try.after", Vec::new());
     let handler_token = handler_block.as_raw() as i64;
     let mut after_reachable = false;
+    // The body and every catch reach `try.after` with the local types their own path left.
+    let mut arms: Vec<IfArmExit> = Vec::new();
 
     ctx.emit_void(
         Op::TryPushHandler,
@@ -81,16 +84,26 @@ pub(super) fn lower_try_catch(
     lower_block(ctx, try_body);
     ctx.pop_try_loop_depth();
     pop_finally_frame_if_active(ctx, depth);
+    // The handler-side blocks start from the facts the body ended with, whichever way the join
+    // below converts the body's own edge.
+    let handler_types = ctx.local_types_snapshot();
+    let handler_initialized = ctx.initialized_slots_snapshot();
     if !ctx.builder.insertion_block_is_terminated() {
         emit_try_pop_handler(ctx, handler_token, span);
-        branch_to(ctx, after_block);
+        record_if_arm_exit(ctx, &mut arms);
         after_reachable = true;
     }
 
     ctx.builder.position_at_end(handler_block);
+    ctx.restore_local_types(handler_types);
+    ctx.restore_initialized_slots(handler_initialized);
     ctx.clear_static_callable_locals();
     emit_try_pop_handler(ctx, handler_token, span);
-    after_reachable |= lower_catch_dispatch(ctx, catches, after_block, span);
+    after_reachable |= lower_catch_dispatch(ctx, catches, &mut arms, span);
+    // Joined like the arms of an `if`: a local the paths disagree on is boxed on the edges that
+    // need it, and reads after the statement use the joined type instead of the type of the
+    // last path lowered.
+    finish_if_type_join(ctx, arms, after_block, span);
     ctx.builder.position_at_end(after_block);
     if !after_reachable {
         ctx.builder.terminate(Terminator::Unreachable);
@@ -137,6 +150,8 @@ pub(super) fn lower_try_catch_finally(
     let after_block = ctx.builder.create_named_block("try.after", Vec::new());
     let handler_token = handler_block.as_raw() as i64;
     let mut after_reachable = false;
+    // See the twin in `lower_try_catch`: every path reaching `try.after` is joined like an `if`.
+    let mut arms: Vec<IfArmExit> = Vec::new();
 
     ctx.emit_void(
         Op::TryPushHandler,
@@ -165,7 +180,7 @@ pub(super) fn lower_try_catch_finally(
         emit_try_pop_handler(ctx, handler_token, span);
         lower_block(ctx, finally_body);
         if !ctx.builder.insertion_block_is_terminated() {
-            branch_to(ctx, after_block);
+            record_if_arm_exit(ctx, &mut arms);
             after_reachable = true;
         }
     }
@@ -176,7 +191,8 @@ pub(super) fn lower_try_catch_finally(
     ctx.clear_static_callable_locals();
     emit_try_pop_handler(ctx, handler_token, span);
     after_reachable |=
-        lower_catch_dispatch_with_finally(ctx, catches, after_block, finally_body, span);
+        lower_catch_dispatch_with_finally(ctx, catches, &mut arms, finally_body, span);
+    finish_if_type_join(ctx, arms, after_block, span);
     ctx.builder.position_at_end(after_block);
     if !after_reachable {
         ctx.builder.terminate(Terminator::Unreachable);
@@ -199,7 +215,7 @@ pub(super) fn emit_try_pop_handler(ctx: &mut LoweringContext<'_, '_>, handler_to
 pub(super) fn lower_catch_dispatch(
     ctx: &mut LoweringContext<'_, '_>,
     catches: &[CatchClause],
-    after_block: BlockId,
+    arms: &mut Vec<IfArmExit>,
     span: Span,
 ) -> bool {
     let mut after_reachable = false;
@@ -215,7 +231,7 @@ pub(super) fn lower_catch_dispatch(
         lower_catch_bind(ctx, catch, span);
         lower_block(ctx, &catch.body);
         if !ctx.builder.insertion_block_is_terminated() {
-            branch_to(ctx, after_block);
+            record_if_arm_exit(ctx, arms);
             after_reachable = true;
         }
         ctx.clear_static_callable_locals();
@@ -234,7 +250,7 @@ pub(super) fn lower_catch_dispatch(
 pub(super) fn lower_catch_dispatch_with_finally(
     ctx: &mut LoweringContext<'_, '_>,
     catches: &[CatchClause],
-    after_block: BlockId,
+    arms: &mut Vec<IfArmExit>,
     finally_body: &[Stmt],
     span: Span,
 ) -> bool {
@@ -283,7 +299,7 @@ pub(super) fn lower_catch_dispatch_with_finally(
             emit_try_pop_handler(ctx, body_token, span);
             lower_block(ctx, finally_body);
             if !ctx.builder.insertion_block_is_terminated() {
-                branch_to(ctx, after_block);
+                record_if_arm_exit(ctx, arms);
                 after_reachable = true;
             }
         }
