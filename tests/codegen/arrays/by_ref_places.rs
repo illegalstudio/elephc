@@ -591,7 +591,8 @@ function declared(): array<int, int> {
     return $b;
 }
 function attach(&$y) { $b = [0 => 10, 1 => 20]; $b[0] =& $y; return $b; }
-echo typed(...bound()), "|";
+function split(int $p, int ...$rest): string { return $p . ":" . implode(",", $rest); }
+echo typed(...bound()), "|", split(...bound()), "|";
 $r = bound();
 echo typed(...$r), "|", $r[0], ",", $r[2], "|", typed(...declared()), "|";
 $y = 5;
@@ -600,13 +601,14 @@ $a[0] = 7;
 echo $y;
 "#,
     );
-    assert_eq!(out, "30,5,20,|30,5,20,|5,30|30,5,20,|7");
+    assert_eq!(out, "30,5,20,|30:5,20|30,5,20,|5,30|30,5,20,|7");
 }
 
 /// A values copy converts boxed entries into every scalar variadic type.
 ///
 /// Strings are persisted and floats, bools, and ints are cast from the boxed cell a reference
-/// bind leaves behind; a sorted mixed list converts its raw entries the same way.
+/// bind leaves behind, including a value rewritten through the reference. A sorted mixed list,
+/// whose values the checker does not prove to be `int`, keeps the boxed `iterable` tail.
 #[test]
 fn test_hash_values_copy_converts_boxed_entries_to_each_scalar() {
     let out = compile_and_run_with_heap_debug(
@@ -617,7 +619,7 @@ function flo(float ...$v) { return implode("-", $v); }
 function bo(bool ...$v) { $s = ""; foreach ($v as $b) { $s .= $b ? "T" : "F"; } return $s; }
 $x = "z"; $s = [2 => "c", 0 => "a", 1 => "b"]; $s[0] =& $x; $sc = $s; echo strs(...$sc), "|";
 $f = 2.5; $g = [1 => 1.5, 0 => 0.5]; $g[0] =& $f; $gc = $g; echo flo(...$gc), "|";
-$t = false; $h = [1 => true, 0 => true]; $h[0] =& $t; $hc = $h; echo bo(...$hc), "|";
+$t = true; $h = [1 => true, 0 => true]; $h[0] =& $t; $t = false; $hc = $h; echo bo(...$hc), "|";
 $m = [2 => "7", 0 => 3, 1 => 4]; asort($m); echo typed(...$m), "|";
 for ($i = 0; $i < 3; $i++) { $y = $i; $q = [1 => 9, 0 => 8]; $q[0] =& $y; $qc = $q; echo typed(...$qc); }
 "#,

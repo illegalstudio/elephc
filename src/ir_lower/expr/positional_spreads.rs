@@ -75,7 +75,10 @@ pub(super) fn lower_positional_spread_args_with_signature(
     let prefix_object_checks = super::call_arg_coercion::finish_deferred_object_param_checks(ctx);
 
     let known_spread_type = indexed_spread_source_type(ctx, inner);
+    let converts = spread_scalar_element(sig, spread_idx, regular_param_count)
+        .is_some_and(|element| proven_scalar_hash(ctx, inner, &element));
     if known_spread_type.is_none()
+        && !converts
         && !(sig.variadic.is_some() && spread_idx >= regular_param_count)
     {
         return None;
@@ -338,6 +341,30 @@ fn spread_scalar_element(
         .then_some(element)
 }
 
+/// Reports whether the checker types `expr` as an int-keyed hash of `element` values.
+///
+/// The values copy converts an entry stored with another tag through a PHP cast, which is not
+/// parameter coercion: it would turn `"abc"` into `0` where PHP throws a `TypeError`. It is
+/// therefore only used to recover values the checker already proved to be `element`, such as
+/// the boxed cells a reference bind leaves behind. A local answers from its checked read at
+/// this spread, anything else from its predicted type.
+fn proven_scalar_hash(ctx: &LoweringContext<'_, '_>, expr: &Expr, element: &PhpType) -> bool {
+    let checked = match &expr.kind {
+        ExprKind::Variable(name) => ctx
+            .local_value_read_types
+            .get(&(ctx.loop_storage_scope.clone(), expr.span, name.to_string()))
+            .cloned(),
+        _ => Some(array_literal_element_type_for_ir(ctx, expr)),
+    };
+    checked.is_some_and(|checked| {
+        matches!(
+            checked.codegen_repr(),
+            PhpType::AssocArray { key, value }
+                if key.codegen_repr() == PhpType::Int && value.codegen_repr() == *element
+        )
+    })
+}
+
 /// Emits `array_values()` of an int-keyed hash as a list of `element`.
 ///
 /// The backend copies an entry whose runtime tag is `element` as it is and converts any other,
@@ -361,8 +388,8 @@ fn emit_hash_values_as(
     (values, list)
 }
 
-/// Converts a spread whose lowered value is an int-keyed hash into a list of the scalar the
-/// unpacked parameters take.
+/// Converts a spread whose lowered value is an int-keyed hash of the scalar the unpacked
+/// parameters take into a list of that scalar.
 ///
 /// A returned hash keeps the function's checked value type even when a reference bind boxed
 /// its entries, and the boxed tail slice copies those cells as that type. Reading the values
@@ -376,14 +403,17 @@ fn convert_int_keyed_hash_spread(
     spread_idx: usize,
     regular_param_count: usize,
 ) -> Option<(LoweredValue, PhpType)> {
-    let PhpType::AssocArray { key, .. } = ctx.builder.value_php_type(spread.value).codegen_repr()
+    let PhpType::AssocArray { key, value } =
+        ctx.builder.value_php_type(spread.value).codegen_repr()
     else {
         return None;
     };
-    if key.codegen_repr() != PhpType::Int {
+    let element = spread_scalar_element(sig, spread_idx, regular_param_count)?;
+    // The value type is the callee's checked return type, so a matching one proves the values;
+    // a boxed `mixed` hash proves nothing and keeps the boxed path.
+    if key.codegen_repr() != PhpType::Int || value.codegen_repr() != element {
         return None;
     }
-    let element = spread_scalar_element(sig, spread_idx, regular_param_count)?;
     let hash = root_evaluated_call_argument(ctx, spread, span);
     Some(emit_hash_values_as(ctx, hash, element, span))
 }
@@ -424,6 +454,9 @@ fn lower_converted_hash_values(
         return None;
     }
     let element = spread_scalar_element(sig, spread_idx, regular_param_count)?;
+    if !proven_scalar_hash(ctx, source, &element) {
+        return None;
+    }
     let source = lower_expr(ctx, source);
     Some(emit_hash_values_as(ctx, source, element, spread.span))
 }

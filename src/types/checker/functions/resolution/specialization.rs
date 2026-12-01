@@ -467,9 +467,12 @@ fn function_variadic_tail_needs_iterable(
 
 /// Returns whether a spread source can carry string keys into a variadic function tail.
 ///
-/// A hash keyed only by integers unpacks positionally, like a list, unless an entry of it is
-/// bound by reference somewhere in the body: lowering then holds its values boxed, which the
-/// checked value type does not show, so it keeps the boxed `iterable` tail as before.
+/// A hash keyed only by integers unpacks positionally, like a list, when its values have one
+/// concrete type, so a sorted list still fills a typed variadic. It keeps the boxed `iterable`
+/// tail, as every hash did before, when its values are `mixed` (lowering can only convert
+/// values the checker proved to be the variadic's scalar) or when an entry of it is bound by
+/// reference somewhere in the body (lowering then holds its values boxed, which the checked
+/// value type does not show).
 fn function_spread_source_keeps_runtime_keys(
     expr: &Expr,
     env: &TypeEnv,
@@ -477,8 +480,10 @@ fn function_spread_source_keeps_runtime_keys(
 ) -> bool {
     match &expr.kind {
         ExprKind::Variable(name) => match env.get(name) {
-            Some(PhpType::AssocArray { key, .. }) => {
-                **key != PhpType::Int || reference_entry_locals.contains(name)
+            Some(PhpType::AssocArray { key, value }) => {
+                **key != PhpType::Int
+                    || matches!(value.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+                    || reference_entry_locals.contains(name)
             }
             Some(PhpType::Iterable) => true,
             _ => false,
