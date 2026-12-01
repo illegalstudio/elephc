@@ -36,7 +36,9 @@ pub fn emit_detach_owned_refcounted_payload(emitter: &mut impl Emitter) {
         let payload = super::mixed_unbox::payload_low_result_reg(emitter.arch());
         let result = emitter.int_result_reg();
         emitter.emit_reg_move(result, payload);
+        emitter.emit_push_reg(result);
         emitter.emit_call_label("__rt_incref");
+        emitter.emit_pop_reg(result);
     });
 }
 
