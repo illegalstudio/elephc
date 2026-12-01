@@ -225,7 +225,7 @@ fn lower_unserialize_date_methods_if_needed(
 }
 
 /// Returns whether any lowered function calls the runtime unserializer.
-fn module_uses_unserialize(module: &Module) -> bool {
+pub(in crate::ir_lower) fn module_uses_unserialize(module: &Module) -> bool {
     module
         .functions
         .iter()
