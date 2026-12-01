@@ -353,3 +353,22 @@ fn inhouse_bench() {
         std::hash::Hasher::finish(&digest)
     );
 }
+
+/// The call-site table of the mixed numeric helpers (`.pushsection __DATA,__numsite`) becomes its
+/// own live-support Mach-O section: the linker keeps its pairs only while the code they point at
+/// is live, as it does for `__eh_frame` records, so a dead function takes its table entry with
+/// it under `-dead_strip`. The text continues after `.popsection` where it left off.
+#[test]
+fn call_site_table_is_a_live_support_section_with_a_relocated_pair_per_call() {
+    let text = ".globl _main\n.p2align 2\n_main:\n    bl _helper\nLret:\n.pushsection __DATA,__numsite,regular,live_support\n.p2align 3\n    .quad Lret\n    .quad _record\n.popsection\n    ret\n.data\n_record:\n    .quad 0\n";
+    let object = assemble(text).expect("the in-tree assembler handles the call-site table");
+    let name = b"__numsite\0";
+    let at = object
+        .windows(name.len())
+        .position(|window| window == name)
+        .expect("the object has a __numsite section");
+    let word = |offset: usize| u32::from_le_bytes(object[at + offset..at + offset + 4].try_into().unwrap());
+    assert_eq!(word(40), 16, "one pair of words");
+    assert_eq!(word(60), 2, "both words are relocated");
+    assert_ne!(word(64) & object::macho::S_ATTR_LIVE_SUPPORT, 0, "the section is live-support");
+}

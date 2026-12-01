@@ -49,6 +49,8 @@ fn unsupported<T>(what: &str, line: &str) -> Result<T> {
 enum Sect {
     Text,
     Data,
+    /// `__DATA,__numsite`: the call-site table of the mixed numeric helpers (`.pushsection`).
+    NumSite,
 }
 
 /// `nop`, the padding `as` inserts when it aligns code.
@@ -179,8 +181,9 @@ struct Layout<'a> {
     commons: Vec<(&'a str, u64, u64)>,
     text_align: u64,
     data_align: u64,
+    numsite_align: u64,
     /// Final size of each section, so the second pass allocates it once.
-    sizes: [u64; 2],
+    sizes: [u64; 3],
 }
 
 impl<'a> Layout<'a> {
@@ -315,7 +318,8 @@ fn layout_parts<'a>(parts: &[&'a str], names: Names<'a>) -> Result<Layout<'a>> {
         ..Layout::default()
     };
     let mut sect = Sect::Text;
-    let mut offsets = [0u64; 2];
+    let mut saved_sect = Sect::Text;
+    let mut offsets = [0u64; 3];
     let mut scratch = Vec::new();
     for (index, line) in part_lines(parts).enumerate() {
         let offset = &mut offsets[sect as usize];
@@ -337,6 +341,11 @@ fn layout_parts<'a>(parts: &[&'a str], names: Names<'a>) -> Result<Layout<'a>> {
             Line::Directive(name, rest) => match name {
                 ".text" => sect = Sect::Text,
                 ".data" => sect = Sect::Data,
+                ".pushsection" if rest.starts_with("__DATA,__numsite") => {
+                    saved_sect = sect;
+                    sect = Sect::NumSite;
+                }
+                ".popsection" => sect = saved_sect,
                 ".globl" | ".global" => {
                     layout.exported.entry(names.get(rest)).or_insert(false);
                 }
@@ -352,6 +361,7 @@ fn layout_parts<'a>(parts: &[&'a str], names: Names<'a>) -> Result<Layout<'a>> {
                     let align = match sect {
                         Sect::Text => &mut layout.text_align,
                         Sect::Data => &mut layout.data_align,
+                        Sect::NumSite => &mut layout.numsite_align,
                     };
                     *align = (*align).max(log2);
                 }
@@ -480,7 +490,7 @@ pub(crate) fn assemble_parts<'a>(parts: &[&'a str], names: Names<'a>) -> Result<
 /// relocations it needs, and the section it ended in.
 struct Assembled<'a> {
     layout: Layout<'a>,
-    sections: [Vec<u8>; 2],
+    sections: [Vec<u8>; 3],
     relocs: Vec<PendingReloc<'a>>,
     final_sect: Sect,
 }
@@ -528,12 +538,13 @@ fn assemble_one_pass<'a>(parts: &[&'a str], names: Names<'a>) -> Result<Assemble
     };
     // Code runs about seven source bytes per code byte; reserving that avoids copying a 100 MB
     // section on every doubling.
-    let mut sections: [Vec<u8>; 2] = [Vec::with_capacity(source_len / 6), Vec::new()];
+    let mut sections: [Vec<u8>; 3] = [Vec::with_capacity(source_len / 6), Vec::new(), Vec::new()];
     // (line index, operand position, relocation): sorted back into line order at the end.
     let mut relocs: Vec<(usize, usize, PendingReloc<'a>)> = Vec::new();
     let mut branches: Vec<DeferredBranch<'a>> = Vec::new();
     let mut differences: Vec<DeferredDifference<'a>> = Vec::new();
     let mut sect = Sect::Text;
+    let mut saved_sect = Sect::Text;
     let mut plain_words: HashMap<&str, u32> = HashMap::default();
     for (index, line) in part_lines(parts).enumerate() {
         let bytes = &mut sections[sect as usize];
@@ -631,6 +642,11 @@ fn assemble_one_pass<'a>(parts: &[&'a str], names: Names<'a>) -> Result<Assemble
             Line::Directive(name, rest) => match name {
                 ".text" => sect = Sect::Text,
                 ".data" => sect = Sect::Data,
+                ".pushsection" if rest.starts_with("__DATA,__numsite") => {
+                    saved_sect = sect;
+                    sect = Sect::NumSite;
+                }
+                ".popsection" => sect = saved_sect,
                 ".globl" | ".global" => {
                     layout.exported.entry(names.get(rest)).or_insert(false);
                 }
@@ -662,6 +678,7 @@ fn assemble_one_pass<'a>(parts: &[&'a str], names: Names<'a>) -> Result<Assemble
                     let align = match sect {
                         Sect::Text => &mut layout.text_align,
                         Sect::Data => &mut layout.data_align,
+                        Sect::NumSite => &mut layout.numsite_align,
                     };
                     *align = (*align).max(log2);
                 }
@@ -759,7 +776,7 @@ fn assemble_one_pass<'a>(parts: &[&'a str], names: Names<'a>) -> Result<Assemble
         }
     }
     relocs.sort_by_key(|(index, position, _)| (*index, *position));
-    layout.sizes = [sections[0].len() as u64, sections[1].len() as u64];
+    layout.sizes = [sections[0].len() as u64, sections[1].len() as u64, sections[2].len() as u64];
     Ok(Assembled {
         layout,
         sections,
@@ -806,9 +823,10 @@ pub(crate) fn assemble_parts_two_pass<'a>(parts: &[&'a str], names: Names<'a>) -
     let layout = layout_parts(parts, names)?;
     // Allocated once at the size the first pass measured: growing a 150 MB text section by
     // doubling copied it again on every step.
-    let mut sections: [Vec<u8>; 2] = layout.sizes.map(|size| Vec::with_capacity(size as usize));
+    let mut sections: [Vec<u8>; 3] = layout.sizes.map(|size| Vec::with_capacity(size as usize));
     let mut relocs: Vec<PendingReloc<'_>> = Vec::new();
     let mut sect = Sect::Text;
+    let mut saved_sect = Sect::Text;
     // Generated code repeats the same instruction text endlessly (`ldr x0, [x29, #-16]`), and
     // parsing one is most of this pass: an instruction with no symbolic operand always encodes
     // to the same word, so each distinct text is parsed once per slice.
@@ -879,6 +897,11 @@ pub(crate) fn assemble_parts_two_pass<'a>(parts: &[&'a str], names: Names<'a>) -
             Line::Directive(name, rest) => match name {
                 ".text" => sect = Sect::Text,
                 ".data" => sect = Sect::Data,
+                ".pushsection" if rest.starts_with("__DATA,__numsite") => {
+                    saved_sect = sect;
+                    sect = Sect::NumSite;
+                }
+                ".popsection" => sect = saved_sect,
                 ".globl" | ".global" | ".private_extern" | ".comm" => {}
                 ".p2align" | ".align" => {
                     let log2 = rest.split(',').next().and_then(integer).unwrap_or(0) as u64;
@@ -957,7 +980,7 @@ fn count_name_hashes(count: usize) {
 }
 
 /// Builds the Mach-O object from the placed sections, the labels and the relocations.
-fn write_object(layout: &Layout<'_>, sections: [Vec<u8>; 2], relocs: Vec<PendingReloc<'_>>) -> Result<Vec<u8>> {
+fn write_object(layout: &Layout<'_>, sections: [Vec<u8>; 3], relocs: Vec<PendingReloc<'_>>) -> Result<Vec<u8>> {
     let mut object = Object::new(BinaryFormat::MachO, Architecture::Aarch64, Endianness::Little);
     // The listing already spells Mach-O names (`_main`); the writer must not prefix them again.
     object.set_mangling(object::write::Mangling::None);
@@ -965,7 +988,7 @@ fn write_object(layout: &Layout<'_>, sections: [Vec<u8>; 2], relocs: Vec<Pending
         object.set_macho_build_version(version);
     }
     // Handed over, not appended: `append_section_data` copied each section into the object.
-    let [text_bytes, data_bytes] = sections;
+    let [text_bytes, data_bytes, numsite_bytes] = sections;
     let text = object.section_id(StandardSection::Text);
     object.set_section_data(text, text_bytes, 1 << layout.text_align);
     let data = (!data_bytes.is_empty()).then(|| {
@@ -973,9 +996,20 @@ fn write_object(layout: &Layout<'_>, sections: [Vec<u8>; 2], relocs: Vec<Pending
         object.set_section_data(data, data_bytes, 1 << layout.data_align);
         data
     });
+    // The call-site table is a live-support section (`S_ATTR_LIVE_SUPPORT`): the linker keeps its
+    // contents only while what they reference is live, as it does for `__eh_frame` records.
+    let numsite = (!numsite_bytes.is_empty()).then(|| {
+        let id = object.add_section(b"__DATA".to_vec(), b"__numsite".to_vec(), object::SectionKind::Data);
+        object.set_section_data(id, numsite_bytes, 8);
+        object.section_mut(id).flags = object::SectionFlags::MachO {
+            flags: macho::S_REGULAR | macho::S_ATTR_LIVE_SUPPORT,
+        };
+        id
+    });
     let section_of = |sect: Sect| match sect {
         Sect::Text => Some(text),
         Sect::Data => data,
+        Sect::NumSite => numsite,
     };
 
     // Each distinct relocation target gets a slot, found once per relocation here, so neither the

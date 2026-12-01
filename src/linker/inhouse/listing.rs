@@ -496,13 +496,14 @@ fn slice_input<'a>(plan: &ListingPlan<'a>, slice: usize) -> [&'a str; 2] {
         let sect = plan.start_sections[slice];
         prologue.push_str(match sect {
             Sect::Text => ".text\n",
-            Sect::Data => ".data\n",
+            // A slice never starts inside the call-site table: it is cut at labels of the text.
+            Sect::Data | Sect::NumSite => ".data\n",
         });
         let opening = body.lines().map(str::trim_ascii).find(|line| !line.is_empty()).unwrap_or("");
         if !opening.starts_with(".align") && !opening.starts_with(".p2align") {
             prologue.push_str(match sect {
                 Sect::Text => ".p2align 2\n",
-                Sect::Data => ".p2align 3\n",
+                Sect::Data | Sect::NumSite => ".p2align 3\n",
             });
         }
     }

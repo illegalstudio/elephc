@@ -252,7 +252,7 @@ fn emit_aarch64_entry(emitter: &mut Emitter, label: &str, opcode: i64) {
 pub(crate) fn numeric_site_section(target: crate::codegen_support::platform::Target) -> &'static str {
     use crate::codegen_support::platform::Platform;
     match target.platform {
-        Platform::MacOS => ".section __DATA,__numsite,regular,no_dead_strip",
+        Platform::MacOS => ".section __DATA,__numsite,regular,live_support",
         Platform::Linux | Platform::Windows => ".section numsite,\"aw\",@progbits",
     }
 }
