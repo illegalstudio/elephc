@@ -8,7 +8,7 @@
 //! - Eval and AOT members share filtering, object construction, and missing-member errors.
 
 use super::*;
-use crate::interpreter::builtins::collection_builder::EvalArrayBuilder;
+use crate::interpreter::builtins::collection_builder::{EvalArrayBuilder, with_collection_cells};
 
 /// Handles eval-backed `ReflectionClass::getReflectionConstant()` calls.
 pub(in crate::interpreter) fn eval_reflection_class_get_reflection_constant_result(
@@ -284,10 +284,10 @@ pub(super) fn eval_reflection_aot_constant_names(
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<String>, EvalStatus> {
     let runtime_class_name = reflected_name.trim_start_matches('\\');
-    let names_array = values.reflection_constant_names(runtime_class_name)?;
-    let names = eval_reflection_string_array_to_vec(names_array, values)?;
-    values.release(names_array)?;
-    Ok(names)
+    with_collection_cells(values, |values, owners| {
+        let names_array = owners.stage(values.reflection_constant_names(runtime_class_name)?);
+        eval_reflection_string_array_to_vec(names_array.borrowed(), values)
+    })
 }
 
 /// Returns constant names from eval metadata or generated/AOT runtime metadata.

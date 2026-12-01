@@ -125,36 +125,21 @@ pub(super) fn lower_stream_socket_accept_timeout(
     Ok(())
 }
 
-/// Stores `_accept_peer_*` into a local string slot while preserving the result.
+/// Takes Memoir's accepted-peer owner into a local string slot while preserving the result.
 pub(super) fn store_accept_peer_name(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
     let Some(slot) = source_load_local_slot(ctx, value)? else {
         return Err(CodegenIrError::unsupported(
             "stream_socket_accept peer_name output for non-local arguments",
         ));
     };
-    let offset = ctx.local_offset(slot)?;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_push_reg(ctx.emitter, "x0");
-            abi::emit_symbol_address(ctx.emitter, "x9", "_accept_peer_ptr");
-            ctx.emitter.instruction("ldr x10, [x9]");                           // load the accepted peer address pointer
-            abi::emit_symbol_address(ctx.emitter, "x9", "_accept_peer_len");
-            ctx.emitter.instruction("ldr x11, [x9]");                           // load the accepted peer address byte length
-            abi::store_at_offset(ctx.emitter, "x10", offset);
-            abi::store_at_offset(ctx.emitter, "x11", offset - 8);
-            abi::emit_pop_reg(ctx.emitter, "x0");
-        }
-        Arch::X86_64 => {
-            abi::emit_push_reg(ctx.emitter, "rax");
-            abi::emit_symbol_address(ctx.emitter, "r9", "_accept_peer_ptr");
-            ctx.emitter.instruction("mov r10, QWORD PTR [r9]");                 // load the accepted peer address pointer
-            abi::emit_symbol_address(ctx.emitter, "r9", "_accept_peer_len");
-            ctx.emitter.instruction("mov r11, QWORD PTR [r9]");                 // load the accepted peer address byte length
-            abi::store_at_offset(ctx.emitter, "r10", offset);
-            abi::store_at_offset(ctx.emitter, "r11", offset - 8);
-            abi::emit_pop_reg(ctx.emitter, "rax");
-        }
-    }
+    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    elephc_memoir::strings::owned_handoff::ACCEPT_PEER.emit_take(ctx.emitter);
+    super::super::super::local_stores::publish_current_owned_output(
+        ctx,
+        slot,
+        &PhpType::Str,
+    )?;
+    abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     Ok(())
 }
 
@@ -165,27 +150,26 @@ pub(super) fn store_recvfrom_address(ctx: &mut FunctionContext<'_>, value: Value
             "stream_socket_recvfrom address output for non-local arguments",
         ));
     };
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_push_reg(ctx.emitter, "x0");
-            abi::emit_symbol_address(ctx.emitter, "x9", "_recvfrom_addr_ptr");
-            ctx.emitter.instruction("ldr x10, [x9]");                           // load the stashed sender-address pointer
-            abi::emit_symbol_address(ctx.emitter, "x9", "_recvfrom_addr_len");
-            ctx.emitter.instruction("ldr x11, [x9]");                           // load the stashed sender-address byte length
-            store_string_output_to_local(ctx, slot, "x10", "x11")?;
-            abi::emit_pop_reg(ctx.emitter, "x0");
-        }
-        Arch::X86_64 => {
-            abi::emit_push_reg(ctx.emitter, "rax");
-            abi::emit_symbol_address(ctx.emitter, "r9", "_recvfrom_addr_ptr");
-            ctx.emitter.instruction("mov r10, QWORD PTR [r9]");                 // load the stashed sender-address pointer
-            abi::emit_symbol_address(ctx.emitter, "r9", "_recvfrom_addr_len");
-            ctx.emitter.instruction("mov r11, QWORD PTR [r9]");                 // load the stashed sender-address byte length
-            store_string_output_to_local(ctx, slot, "r10", "r11")?;
-            abi::emit_pop_reg(ctx.emitter, "rax");
-        }
-    }
+    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    elephc_memoir::strings::owned_handoff::RECVFROM_ADDRESS.emit_take(ctx.emitter);
+    super::super::super::local_stores::publish_current_owned_output(
+        ctx,
+        slot,
+        &PhpType::Str,
+    )?;
+    abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     Ok(())
+}
+
+/// Discards one unused socket output owner without changing the builtin result.
+pub(super) fn discard_socket_handoff(
+    ctx: &mut FunctionContext<'_>,
+    handoff: elephc_memoir::strings::owned_handoff::OwnedStringHandoff,
+) {
+    let result = abi::int_result_reg(ctx.emitter);
+    abi::emit_push_reg(ctx.emitter, result);
+    handoff.emit_discard(ctx.emitter);
+    abi::emit_pop_reg(ctx.emitter, result);
 }
 
 /// Stores local `$errno` and `$errstr` outputs for `fsockopen`.

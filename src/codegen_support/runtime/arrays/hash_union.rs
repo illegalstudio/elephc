@@ -61,15 +61,17 @@ pub fn emit_hash_union(emitter: &mut Emitter) {
 
     // -- make the right value owned by the result before insertion --
     emitter.instruction("ldr x5, [sp, #56]");                                   // reload the right value runtime tag
-    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING); // is the right value a string payload?
-    emitter.instruction("b.eq __rt_hash_union_value_string");                   // strings must be persisted for the result hash owner
-    elephc_memoir::emit_compare_value_tag_range(
+    hash_payload::emit_classify_for_copy(
         emitter,
-        "x9",
+        hash_payload::PayloadTagEncoding::Value,
         "x5",
-        elephc_memoir::REFCOUNTED_VALUE_TAGS,
+        "x9",
+        "__rt_hash_union_value_string",
+        "__rt_hash_union_value_refcounted",
+        "__rt_hash_union_value_scalar",
+        true,
     );
-    emitter.instruction("b.hi __rt_hash_union_value_scalar");                   // non-refcounted tags fall back to scalar copying
+    emitter.label("__rt_hash_union_value_refcounted");
     hash_payload::HashPayloadSlots { low: 40, reload_later: false }.emit_retain_preserving_words(emitter);
     emitter.instruction("b __rt_hash_union_insert");                            // insert the retained payload
 
@@ -133,15 +135,17 @@ fn emit_hash_union_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jnz __rt_hash_union_x86_loop");                        // duplicate keys keep the left value and skip insertion
 
     emitter.instruction("mov r10, QWORD PTR [rbp - 64]");                       // reload the right value runtime tag
-    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING); // is the right value a string payload?
-    emitter.instruction("je __rt_hash_union_x86_value_string");                 // strings must be persisted for the result hash owner
-    elephc_memoir::emit_compare_value_tag_range(
+    hash_payload::emit_classify_for_copy(
         emitter,
-        "r11",
+        hash_payload::PayloadTagEncoding::Value,
         "r10",
-        elephc_memoir::REFCOUNTED_VALUE_TAGS,
+        "r11",
+        "__rt_hash_union_x86_value_string",
+        "__rt_hash_union_x86_value_refcounted",
+        "__rt_hash_union_x86_value_scalar",
+        true,
     );
-    emitter.instruction("ja __rt_hash_union_x86_value_scalar");                 // non-refcounted tags fall back to scalar copying
+    emitter.label("__rt_hash_union_x86_value_refcounted");
     hash_payload::HashPayloadSlots { low: 48, reload_later: false }.emit_retain_preserving_words(emitter);
     emitter.instruction("jmp __rt_hash_union_x86_insert");                      // insert the retained payload
 

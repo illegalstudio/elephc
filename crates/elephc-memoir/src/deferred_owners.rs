@@ -26,6 +26,15 @@ pub struct DeferredQueue<'a> {
     pub drain: &'a str,
 }
 
+impl DeferredQueue<'_> {
+    /// Declares the head, tail and reentry guard owned by this queue.
+    pub fn append_storage(self, out: &mut String, target: &impl crate::data::DataTarget) {
+        for symbol in [self.head, self.tail, self.active] {
+            out.push_str(&target.common(symbol, 8));
+        }
+    }
+}
+
 /// Emits allocation, adoption and reentrant drain of one owner queue.
 pub fn emit(emitter: &mut impl Emitter, queue: DeferredQueue<'_>) {
     adopt(emitter, queue);

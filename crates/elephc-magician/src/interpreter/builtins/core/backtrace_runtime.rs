@@ -250,9 +250,11 @@ fn append_rendered_arguments(
             rendered.push_str("Object(SensitiveParameterValue)");
             continue;
         }
-        let value = eval_current_function_arg(position, frame, scope, values)?;
-        rendered.push_str(&render_backtrace_argument(value, context, values)?);
-        values.release(value)?;
+        let argument = with_collection_cells(values, |values, owners| {
+            let value = owners.stage(eval_current_function_arg(position, frame, scope, values)?);
+            render_backtrace_argument(value.borrowed(), context, values)
+        })?;
+        rendered.push_str(&argument);
     }
     Ok(())
 }
