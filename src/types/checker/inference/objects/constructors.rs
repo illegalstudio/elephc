@@ -257,16 +257,74 @@ impl Checker {
                     &constructor_label,
                     class_name.as_str(),
                 )?;
+                let regular_param_count = crate::types::call_args::regular_param_count(&effective_sig);
+                let program_constructor = self.constructor_is_program_defined(class_name.as_str());
                 for (i, arg) in normalized_args.iter().enumerate() {
                     let arg_ty = self.infer_type(arg, env)?;
+                    let param_has_declared_type = declared_flags.get(i).copied().unwrap_or(false);
+                    // The parameter is one storage every `new` site writes: what this call passes
+                    // joins what the others pass instead of standing for all of them.
+                    let arg_ty = if i < regular_param_count
+                        && !param_has_declared_type
+                        && !effective_sig.ref_params.get(i).copied().unwrap_or(false)
+                        && !matches!(arg.kind, ExprKind::Spread(_))
+                    {
+                        self.join_constructor_arg_type(class_name.as_str(), i, &arg_ty)
+                    } else if program_constructor && matches!(arg.kind, ExprKind::Spread(_)) {
+                        // The elements a spread binds are not known one by one: every parameter
+                        // from here on can receive any of them.
+                        for bound in i..regular_param_count {
+                            if !declared_flags.get(bound).copied().unwrap_or(false)
+                                && !effective_sig.ref_params.get(bound).copied().unwrap_or(false)
+                            {
+                                self.join_constructor_arg_type(
+                                    class_name.as_str(),
+                                    bound,
+                                    &PhpType::Mixed,
+                                );
+                            }
+                        }
+                        PhpType::Mixed
+                    } else {
+                        arg_ty
+                    };
                     if param_to_prop.get(i).is_some_and(|mapped| mapped.is_some()) {
-                        let param_has_declared_type =
-                            declared_flags.get(i).copied().unwrap_or(false);
                         self.propagate_constructor_arg_type(
                             class_name.as_str(),
                             i,
                             &arg_ty,
                             param_has_declared_type,
+                        );
+                    }
+                }
+                // A trailing parameter the call leaves out takes its default, which is the value
+                // this call writes to the same storage.
+                for i in normalized_args.len()..regular_param_count {
+                    if !program_constructor {
+                        break;
+                    }
+                    let param_has_declared_type = declared_flags.get(i).copied().unwrap_or(false);
+                    let Some(Some(_)) = effective_sig.defaults.get(i) else {
+                        continue;
+                    };
+                    if param_has_declared_type
+                        || effective_sig.ref_params.get(i).copied().unwrap_or(false)
+                    {
+                        continue;
+                    }
+                    let placeholder = self.constructor_param_placeholder(class_name.as_str(), i);
+                    let default_ty = self.join_constructor_arg_type(class_name.as_str(), i, &placeholder);
+                    // The slot already holds the default's type until a join moves it off that
+                    // type; rewriting it earlier would also clobber a slot a subclass
+                    // redeclared with a default of its own.
+                    if default_ty != placeholder
+                        && param_to_prop.get(i).is_some_and(|mapped| mapped.is_some())
+                    {
+                        self.propagate_constructor_arg_type(
+                            class_name.as_str(),
+                            i,
+                            &default_ty,
+                            false,
                         );
                     }
                 }

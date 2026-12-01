@@ -450,6 +450,173 @@ impl Checker {
             .unwrap_or_default()
     }
 
+    /// Joins what one `new Class(...)` call passes to an untyped constructor parameter into the
+    /// type every call shares, and stores it as the parameter's type for every class that runs
+    /// the same constructor body.
+    ///
+    /// The parameter (and the promoted property slot built from it) is one storage every call
+    /// writes, so the type of the LAST call used to stand for all of them: `new P($argc)` then
+    /// `new P("s", 2.5)` read the integer back as a string. The first call that supplies the
+    /// parameter replaces the placeholder, later calls join into it (agreement keeps the type,
+    /// disagreement is `mixed`), and a constructor that can run with arguments no `new` site
+    /// shows (`new $class`, `new static`, Reflection, interpreted code) is `mixed` from the
+    /// start. A declared parameter type is never changed. Returns the type to store.
+    pub(crate) fn join_constructor_arg_type(
+        &mut self,
+        class_name: &str,
+        param_index: usize,
+        arg_ty: &PhpType,
+    ) -> PhpType {
+        let impl_class = self
+            .classes
+            .get(class_name)
+            .and_then(|info| info.method_impl_classes.get("__construct").cloned())
+            .unwrap_or_else(|| class_name.to_string());
+        // Only the program's own constructors: a builtin or prelude class patches its
+        // parameter types itself (`new Fiber('body')` passes a string where a callable is meant).
+        if self.classes.get(&impl_class).is_none_or(|info| info.is_internal) {
+            return arg_ty.clone();
+        }
+        let Some(current) = self
+            .classes
+            .get(&impl_class)
+            .and_then(|info| info.methods.get("__construct"))
+            .and_then(|sig| sig.params.get(param_index))
+            .map(|(_, ty)| ty.clone())
+        else {
+            return arg_ty.clone();
+        };
+        let key = (format!("{}::__construct", impl_class), param_index);
+        let first = !self.param_specialization_seen.contains(&key);
+        if first {
+            self.ctor_param_placeholders.entry(key.clone()).or_insert_with(|| current.clone());
+        }
+        let joined = if self.constructors_reach_from_unseen_code || self.ctor_param_seed.contains(&key) {
+            PhpType::Mixed
+        } else if first {
+            arg_ty.clone()
+        } else {
+            self.join_constructor_arg_types(&current, arg_ty)
+        };
+        if !first && joined != current {
+            self.ctor_param_widened.insert(key.clone());
+        }
+        self.param_specialization_seen.insert(key);
+        for user in self.method_impl_users(&impl_class, "__construct", false) {
+            if let Some((_, param_ty)) = self
+                .classes
+                .get_mut(&user)
+                .and_then(|info| info.methods.get_mut("__construct"))
+                .and_then(|sig| sig.params.get_mut(param_index))
+            {
+                *param_ty = joined.clone();
+            }
+        }
+        joined
+    }
+
+    /// Makes the promoted property slots of `impl_class`'s constructor follow its parameter types.
+    ///
+    /// A `parent::__construct($x)` call joins its argument into the constructor's parameter like
+    /// a `new` site does, but only the `new` path wrote the property slot built from it, so the
+    /// slot kept the type of the last `new` while the parameter widened. Only parameters without
+    /// a declared type (and properties without one) are touched.
+    pub(crate) fn sync_promoted_slots_with_constructor_params(
+        &mut self,
+        impl_class: &str,
+        param_count: usize,
+    ) {
+        if self.classes.get(impl_class).is_none_or(|info| info.is_internal) {
+            return;
+        }
+        for index in 0..param_count {
+            let Some((prop_name, declaring_class, param_ty)) =
+                self.classes.get(impl_class).and_then(|info| {
+                    let prop_name = info.constructor_param_to_prop.get(index)?.as_ref()?.clone();
+                    let sig = info.methods.get("__construct")?;
+                    if sig.declared_params.get(index).copied().unwrap_or(false)
+                        || sig.ref_params.get(index).copied().unwrap_or(false)
+                    {
+                        return None;
+                    }
+                    let declaring_class = info
+                        .property_declaring_classes
+                        .get(&prop_name)
+                        .cloned()
+                        .unwrap_or_else(|| impl_class.to_string());
+                    Some((prop_name, declaring_class, sig.params.get(index)?.1.clone()))
+                })
+            else {
+                continue;
+            };
+            let slot_ty = crate::types::box_tagged_scalar_array_elements(param_ty);
+            for sharer in self.property_sharers(&prop_name, &declaring_class) {
+                let Some(info) = self.classes.get_mut(&sharer) else {
+                    continue;
+                };
+                if info.visible_property_is_declared(&prop_name) {
+                    continue;
+                }
+                if let Some(slot) = info.visible_property_index(&prop_name) {
+                    if let Some(prop) = info.properties.get_mut(slot) {
+                        prop.1 = slot_ty.clone();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns whether `class_name` runs a constructor the program itself declares, as opposed to
+    /// a builtin or prelude class, which patches its own parameter types.
+    pub(crate) fn constructor_is_program_defined(&self, class_name: &str) -> bool {
+        let impl_class = self
+            .classes
+            .get(class_name)
+            .and_then(|info| info.method_impl_classes.get("__construct").cloned())
+            .unwrap_or_else(|| class_name.to_string());
+        self.classes.get(&impl_class).is_some_and(|info| !info.is_internal)
+    }
+
+    /// The type of the default an untyped constructor parameter was declared with: the type it
+    /// held before the first `new` site replaced it, or its current type when none has yet.
+    pub(crate) fn constructor_param_placeholder(
+        &mut self,
+        class_name: &str,
+        param_index: usize,
+    ) -> PhpType {
+        let impl_class = self
+            .classes
+            .get(class_name)
+            .and_then(|info| info.method_impl_classes.get("__construct").cloned())
+            .unwrap_or_else(|| class_name.to_string());
+        let key = (format!("{}::__construct", impl_class), param_index);
+        if let Some(placeholder) = self.ctor_param_placeholders.get(&key) {
+            return placeholder.clone();
+        }
+        self.classes
+            .get(&impl_class)
+            .and_then(|info| info.methods.get("__construct"))
+            .and_then(|sig| sig.params.get(param_index))
+            .map_or(PhpType::Mixed, |(_, ty)| ty.clone())
+    }
+
+    /// Joins two argument types of one constructor parameter: agreement keeps the type, objects
+    /// join to their common ancestor, arrays join their element types, anything else is `mixed`.
+    fn join_constructor_arg_types(&self, left: &PhpType, right: &PhpType) -> PhpType {
+        match (left, right) {
+            _ if left == right => left.clone(),
+            (PhpType::Never, other) | (other, PhpType::Never) => other.clone(),
+            (PhpType::Object(left), PhpType::Object(right)) => self
+                .common_object_type(left, right)
+                .unwrap_or(PhpType::Mixed),
+            (PhpType::Array(_), PhpType::Array(_))
+            | (PhpType::AssocArray { .. }, PhpType::AssocArray { .. }) => {
+                Self::union_param_type(left, right)
+            }
+            _ => PhpType::Mixed,
+        }
+    }
+
     /// Propagates a resolved constructor argument type into the corresponding constructor
     /// parameter and property slot for all classes that share an inherited property from
     /// `declaring_class`. Used to sharpen types across an inheritance hierarchy after

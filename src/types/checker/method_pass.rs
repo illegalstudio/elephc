@@ -607,7 +607,7 @@ impl Checker {
 
     /// The classes whose `method_key` dispatches to `impl_class`'s body (see
     /// `Checker::method_impl_users_index`).
-    fn method_impl_users(
+    pub(crate) fn method_impl_users(
         &mut self,
         impl_class: &str,
         method_key: &str,

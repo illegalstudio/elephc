@@ -103,16 +103,29 @@ pub(super) fn check_types_impl(
     generics: &crate::generics::GenericContext,
 ) -> Result<(Checker, TypeEnv), CompileError> {
     let mut seed: HashSet<crate::span::Span> = HashSet::new();
+    // The constructor parameters whose `new` sites disagreed in an earlier pass. A constructor's
+    // untyped parameters take the join of every call, but a body walked before the disagreeing
+    // call saw the type the first call had; the next pass starts them `mixed` instead.
+    let mut ctor_seed: HashSet<(String, usize)> = HashSet::new();
     loop {
         // Held across the pass: the summaries are built under it, and the checker also
         // evaluates directly invoked closure bodies through it while it walks a `try`.
         let _installed = crate::optimize::install_scalar_guard_arg_sites(seed.clone());
         let mut checker = Checker::new(target);
+        checker.ctor_param_seed = ctor_seed.clone();
         let result = check_types_pass(&mut checker, program, options, generics);
+        let mut again = false;
         if checker.entered_exception_region
             && !checker.summary_scalar_guard_arg_sites.is_subset(&seed)
         {
             seed.extend(checker.summary_scalar_guard_arg_sites.iter().copied());
+            again = true;
+        }
+        if !checker.ctor_param_widened.is_subset(&ctor_seed) {
+            ctor_seed.extend(checker.ctor_param_widened.iter().cloned());
+            again = true;
+        }
+        if again {
             continue;
         }
         return result.map(|global_env| (checker, global_env));
@@ -152,6 +165,19 @@ fn check_types_pass(
         || (reach_usage.hazards.reflection_callable_class
             && reach_usage.hazards.reflection_invoke_name);
     checker.indirect_function_names = reach_usage.indirect_functions;
+    // A constructor runs with arguments no visible `new Class(...)` shows when a class is named at
+    // run time (`new $class`, `new static`) or Reflection builds an instance from an argument
+    // list; the same interpreted-code hazard as for functions applies.
+    checker.constructors_reach_from_unseen_code = reach_usage.hazards.dynamic_class
+        || reach_usage.hazards.unseen_callers
+        || reach_usage
+            .methods
+            .iter()
+            .any(|(_, method, _)| matches!(method.as_str(), "newinstance" | "newinstanceargs"))
+        || reach_usage
+            .wildcard_methods
+            .iter()
+            .any(|(method, _)| matches!(method.as_str(), "newinstance" | "newinstanceargs"));
     let mut errors = Vec::new();
 
     errors.extend(validate_yield_contexts(program));

@@ -185,6 +185,20 @@ pub(crate) struct Checker {
     /// (a call inside the body does not re-specialize the function being resolved) and applied
     /// by `resolve_function_signature` before it walks the body again.
     pub recursive_param_widenings: HashMap<String, Vec<(String, PhpType)>>,
+    /// Whether a constructor can run with arguments no `new Class(...)` site shows: a class named
+    /// at run time (`new $class`, `new static`), a reflective `newInstance`, interpreted code. The
+    /// types of an untyped constructor parameter are `mixed` from the start then.
+    pub constructors_reach_from_unseen_code: bool,
+    /// Constructor parameters (`(impl class::__construct, index)`) whose call sites disagreed in
+    /// an earlier pass of the whole check: they start `mixed`, so every body is walked against
+    /// the type the last call settled on instead of the one the first call had.
+    pub ctor_param_seed: HashSet<(String, usize)>,
+    /// Constructor parameters a later call widened after an earlier call fixed their type; the
+    /// driver re-runs the check with them in `ctor_param_seed`.
+    pub ctor_param_widened: HashSet<(String, usize)>,
+    /// The type an untyped constructor parameter had before the first `new` site replaced it,
+    /// which for a parameter with a default is the type of that default.
+    pub ctor_param_placeholders: HashMap<(String, usize), PhpType>,
     /// Direct subclasses of every class, keyed by parent name, plus the `classes.len()` it was
     /// built for. Rebuilt whenever a class is registered, so it never answers for a stale table.
     ///
