@@ -199,6 +199,9 @@ fn print_immediate(out: &mut String, data: &DataPool, immediate: &Immediate) {
         Immediate::StringOffsetCast => {
             let _ = write!(out, " string_offset_cast");
         }
+        Immediate::ArithmeticOperand => {
+            let _ = write!(out, " arithmetic_operand");
+        }
         Immediate::ImplicitIntCast => {
             let _ = write!(out, " implicit_int_cast");
         }

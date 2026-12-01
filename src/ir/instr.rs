@@ -289,6 +289,9 @@ pub enum Immediate {
     FloatKeyDiagnostic,
     /// Converts a string offset with runtime cast diagnostics for boxed values.
     StringOffsetCast,
+    /// Marks a `StrToI`/`StrToF` that converts an ARITHMETIC operand (`%`), not a cast: a
+    /// leading-numeric string (`"9a"`) reports php's `A non-numeric value encountered` warning.
+    ArithmeticOperand,
     /// Binds an already validated float-shaped runtime argument to int with precision diagnostics.
     ImplicitIntCast,
     /// Converts a float to int the way php's weak mode does at a declared `int` slot: an integral

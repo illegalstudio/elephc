@@ -263,6 +263,32 @@ pub(super) fn coerce_to_int(ctx: &mut LoweringContext<'_, '_>, value: LoweredVal
     coerce_to_int_at_span(ctx, value, Some(expr.span))
 }
 
+/// Coerces an ARITHMETIC operand (`%`) to integer storage. A string operand converts with php's
+/// `A non-numeric value encountered` warning for a leading-numeric spelling, which a plain cast
+/// does not raise; every other operand shape is the ordinary integer coercion.
+pub(super) fn coerce_arithmetic_operand_to_int(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    expr: &Expr,
+) -> LoweredValue {
+    if value.ir_type != IrType::Str {
+        return coerce_to_int(ctx, value, expr);
+    }
+    let span = Some(expr.span);
+    let result = ctx.emit_value(
+        Op::StrToI,
+        vec![value.value],
+        Some(Immediate::ArithmeticOperand),
+        PhpType::Int,
+        Op::StrToI.default_effects() | Effects::MAY_WARN | Effects::MAY_THROW,
+        span,
+    );
+    if ctx.value_needs_release_after_use(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, span);
+    }
+    result
+}
+
 /// Coerces a value to integer storage using an explicit source span.
 pub(crate) fn coerce_to_int_at_span(
     ctx: &mut LoweringContext<'_, '_>,

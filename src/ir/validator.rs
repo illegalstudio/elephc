@@ -475,6 +475,9 @@ fn validate_instruction_effects_with_operand(
         )
     {
         Op::FToI.default_effects() | Effects::MAY_WARN
+    } else if inst.op == Op::StrToI && matches!(inst.immediate, Some(Immediate::ArithmeticOperand)) {
+        // A leading-numeric operand warns, and a user error handler may throw from the warning.
+        Op::StrToI.default_effects() | Effects::MAY_WARN | Effects::MAY_THROW
     } else if inst.op == Op::EchoValue
         && inst.effects == Op::EchoValue.default_effects() | Effects::MAY_WARN
     {

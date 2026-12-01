@@ -49,6 +49,10 @@ pub fn emit_mixed_numeric_binops(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #0]");                                    // save the boxed left operand pointer for unboxing and casts
     emitter.instruction("str x1, [sp, #8]");                                    // save the boxed right operand pointer for unboxing and casts
     emitter.instruction("str x9, [sp, #16]");                                   // save the selected arithmetic opcode across helper calls
+    emitter.instruction("bl __rt_mixed_numeric_str_warn");                      // a leading-numeric left string warns first, as php converts it first
+    emitter.instruction("ldr x0, [sp, #8]");                                    // the right operand's box
+    emitter.instruction("bl __rt_mixed_numeric_str_warn");                      // a leading-numeric right string warns second
+    emitter.instruction("ldr x0, [sp, #0]");                                    // restore the left box the classification below unboxes
 
     // -- classify operands so float payloads force floating-point arithmetic --
     emitter.instruction("bl __rt_mixed_unbox");                                 // inspect the left boxed payload tag and value words
@@ -184,6 +188,7 @@ pub fn emit_mixed_numeric_binops(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to generated code with boxed Mixed result in x0
 
     emit_str_operand_is_float(emitter);
+    emit_numeric_str_warn(emitter);
 }
 
 /// Emits the ARM64 entry point for one mixed numeric binary operation.
@@ -223,6 +228,10 @@ fn emit_mixed_numeric_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the boxed left operand pointer for unboxing and casts
     emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // save the boxed right operand pointer for unboxing and casts
     emitter.instruction("mov QWORD PTR [rbp - 24], r10");                       // save the selected arithmetic opcode across helper calls
+    emitter.instruction("call __rt_mixed_numeric_str_warn");                    // a leading-numeric left string warns first, as php converts it first
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // the right operand's box
+    emitter.instruction("call __rt_mixed_numeric_str_warn");                    // a leading-numeric right string warns second
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // restore the left box the classification below unboxes
 
     // -- classify operands so float payloads force floating-point arithmetic --
     emitter.instruction("call __rt_mixed_unbox");                               // inspect the left boxed payload tag and value words
@@ -361,6 +370,7 @@ fn emit_mixed_numeric_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to generated code with boxed Mixed result in rax
 
     emit_str_operand_is_float(emitter);
+    emit_numeric_str_warn(emitter);
 }
 
 /// Emits the Linux x86_64 entry point for one mixed numeric binary operation.
@@ -503,6 +513,110 @@ fn emit_str_operand_is_float_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the float-form flag in rax
 }
+
+/// Emits `__rt_mixed_numeric_str_warn`, the one place arithmetic on a boxed string operand reports
+/// php's `Warning: A non-numeric value encountered` for a LEADING-numeric string (`"9a"`).
+///
+/// Input: boxed Mixed pointer in the integer result register (x0 / rax). A non-string payload, a
+/// fully numeric string (`"9"`, `" 9 "`) and a string with no numeric prefix at all stay silent
+/// (the last one is php's `TypeError`, which the operand casts do not raise). The caller asks for
+/// the left operand first, as php-src converts it first. The numeric value itself is still made
+/// by the operation's own casts: this routine only reports.
+fn emit_numeric_str_warn(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: mixed_numeric_str_warn ---");
+    emitter.label_global("__rt_mixed_numeric_str_warn");
+    if emitter.target.arch == Arch::X86_64 {
+        emitter.instruction("push rbp");                                        // keep the stack 16-byte aligned for the nested runtime calls
+        emitter.instruction("mov rbp, rsp");                                    // establish a stable helper frame pointer
+        emitter.instruction("call __rt_mixed_unbox");                           // rax=tag, rdi=string ptr, rdx=string length
+        emitter.instruction("cmp rax, 1");                                      // only a string payload can be leading-numeric
+        emitter.instruction("jne __rt_mixed_numeric_str_warn_done");            // numbers, bools and null never warn
+        emitter.instruction("mov rax, rdi");                                    // move the string pointer into the string-result register
+        emitter.instruction("call __rt_str_arith_warn");                        // report a leading-numeric string through the shared routine
+        emitter.label("__rt_mixed_numeric_str_warn_done");
+        emitter.instruction("pop rbp");                                         // restore the caller frame pointer
+        emitter.instruction("ret");                                             // return to the arithmetic helper
+        emit_str_arith_warn(emitter);
+        return;
+    }
+    emitter.instruction("sub sp, sp, #16");                                     // allocate the helper frame
+    emitter.instruction("stp x29, x30, [sp]");                                  // save frame pointer and return address
+    emitter.instruction("mov x29, sp");                                         // establish a stable helper frame pointer
+    emitter.instruction("bl __rt_mixed_unbox");                                 // x0=tag, x1=string ptr, x2=string length
+    emitter.instruction("cmp x0, #1");                                          // only a string payload can be leading-numeric
+    emitter.instruction("b.ne __rt_mixed_numeric_str_warn_done");               // numbers, bools and null never warn
+    emitter.instruction("bl __rt_str_arith_warn");                              // report a leading-numeric string through the shared routine
+    emitter.label("__rt_mixed_numeric_str_warn_done");
+    emitter.instruction("ldp x29, x30, [sp]");                                  // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #16");                                     // release the helper frame
+    emitter.instruction("ret");                                                 // return to the arithmetic helper
+    emit_str_arith_warn(emitter);
+}
+
+/// Emits `__rt_str_arith_warn`: php's `A non-numeric value encountered` warning for the string in
+/// the string result registers (AArch64 x1/x2, x86_64 rax/rdx) when it is LEADING-numeric, i.e.
+/// has a numeric prefix but is not fully numeric. The registers are preserved, so a caller can
+/// convert the same string right after.
+fn emit_str_arith_warn(emitter: &mut Emitter) {
+    let message_len = NON_NUMERIC_WARNING.len() as i64;
+    emitter.blank();
+    emitter.comment("--- runtime: str_arith_warn ---");
+    emitter.label_global("__rt_str_arith_warn");
+    if emitter.target.arch == Arch::X86_64 {
+        emitter.instruction("push rbp");                                        // keep the stack 16-byte aligned for the nested runtime calls
+        emitter.instruction("mov rbp, rsp");                                    // establish a stable helper frame pointer
+        let site = abi::php_site_symbol(&emitter.target);
+        emitter.instruction("sub rsp, 32");                                     // slots for the string pointer, length and published site
+        emitter.instruction("mov QWORD PTR [rbp - 8], rax");                    // keep the string pointer for the caller
+        emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                   // keep the string length for the caller
+        abi::emit_load_symbol_to_reg(emitter, "r10", &site, 0);
+        emitter.instruction("mov QWORD PTR [rbp - 24], r10");                   // keep the published source site: a user handler republishes its own
+        emitter.instruction("call __rt_cstr");                                  // copy the bounded string into numeric scratch storage
+        emitter.instruction("mov rdi, rax");                                    // pass the scratch pointer to the numeric scanner
+        emitter.instruction("call __rt_php_num_scan");                          // rax=clipped run, rdx=1 when the whole string was numeric
+        emitter.instruction("test rdx, rdx");                                   // was the string fully numeric?
+        emitter.instruction("jnz __rt_str_arith_warn_done");                    // a fully numeric string coerces silently
+        emitter.instruction("cmp BYTE PTR [rax], 0");                           // is there any numeric prefix to coerce?
+        emitter.instruction("je __rt_str_arith_warn_done");                     // no prefix: not a leading-numeric string
+        abi::emit_symbol_address(emitter, "rdi", "_aggregate_leading_numeric");
+        abi::emit_load_int_immediate(emitter, "rsi", message_len);
+        emitter.instruction("call __rt_diag_warning");                          // report through the shared diagnostic channel
+        emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                   // the site the warning was raised at
+        abi::emit_store_reg_to_symbol(emitter, "r10", &site, 0);
+        emitter.label("__rt_str_arith_warn_done");
+        emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                    // restore the string pointer
+        emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                   // restore the string length
+        emitter.instruction("leave");                                           // release the helper frame
+        emitter.instruction("ret");                                             // return with the string registers intact
+        return;
+    }
+    let site = abi::php_site_symbol(&emitter.target);
+    emitter.instruction("sub sp, sp, #48");                                     // allocate the helper frame
+    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
+    emitter.instruction("add x29, sp, #32");                                    // establish a stable helper frame pointer
+    emitter.instruction("stp x1, x2, [sp]");                                    // keep the string registers for the caller
+    abi::emit_load_symbol_to_reg(emitter, "x10", &site, 0);
+    emitter.instruction("str x10, [sp, #16]");                                  // keep the published source site: a user handler republishes its own
+    emitter.instruction("bl __rt_cstr");                                        // copy the bounded string into numeric scratch storage
+    emitter.instruction("bl __rt_php_num_scan");                                // x0=clipped run, x1=1 when the whole string was numeric
+    emitter.instruction("cbnz x1, __rt_str_arith_warn_done");                   // a fully numeric string coerces silently
+    emitter.instruction("ldrb w9, [x0]");                                       // first byte of the numeric run
+    emitter.instruction("cbz w9, __rt_str_arith_warn_done");                    // no prefix: not a leading-numeric string
+    abi::emit_symbol_address(emitter, "x1", "_aggregate_leading_numeric");
+    abi::emit_load_int_immediate(emitter, "x2", message_len);
+    emitter.instruction("bl __rt_diag_warning");                                // report through the shared diagnostic channel
+    emitter.instruction("ldr x10, [sp, #16]");                                  // the site the warning was raised at
+    abi::emit_store_reg_to_symbol(emitter, "x10", &site, 0);
+    emitter.label("__rt_str_arith_warn_done");
+    emitter.instruction("ldp x1, x2, [sp]");                                    // restore the string registers
+    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #48");                                     // release the helper frame
+    emitter.instruction("ret");                                                 // return with the string registers intact
+}
+
+/// The complete diagnostic `_aggregate_leading_numeric` holds (see `ARRAY_AGGREGATE_MESSAGES`).
+const NON_NUMERIC_WARNING: &str = "Warning: A non-numeric value encountered\n";
 
 /// POSIX `ERANGE`, the errno `strtoll` sets when the parsed value leaves the `long` range.
 /// The value is 34 on every platform in the supported target matrix.

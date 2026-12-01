@@ -3008,3 +3008,88 @@ show($e1 <=> $e2);
         "true\n-1\n0\nfalse\nfalse\n1\ntrue\n[[1,\"a\"],[2,\"b\"],[3,\"c\"]]\ntrue\n0\ntrue\nfalse\nfalse\ntrue\n-1\n0\n"
     );
 }
+
+/// Verifies arithmetic on a leading-numeric string (`"9a"`) reports php's `A non-numeric value
+/// encountered` warning at the expression's own line for `+ - * / %`, the compound forms, a
+/// property, a static property and an array element, left operand first, while a fully numeric
+/// string (`" 9 "`) stays silent. Expected output is `php -n` 8.5.
+#[test]
+fn test_leading_numeric_string_arithmetic_warns_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+function t($f){ try { var_dump($f()); } catch (\Throwable $e) { echo get_class($e),": ",$e->getMessage(),"\n"; } }
+set_error_handler(function ($n, $s, $f, $l) { echo "[$l:$s]\n"; return true; });
+$a = $argc > 5 ? "x" : "9a";
+$i = 2; $f = 1.5;
+t(fn() => $a + 1); t(fn() => 1 + $a); t(fn() => $a - 1); t(fn() => $a * 2); t(fn() => $a / 3);
+t(fn() => $a % 4); t(fn() => 10 % $a); t(fn() => $a + $i); t(fn() => $a + $f); t(fn() => $a + $a);
+t(function() use ($a) { $a += 1; return $a; });
+t(function() use ($a) { $a -= 1; return $a; });
+t(function() use ($a) { $a *= 2; return $a; });
+t(function() use ($a) { $a %= 4; return $a; });
+$m = $argc > 5 ? 1 : "9a";
+t(fn() => $m + 1); t(fn() => $m * 2);
+$ok = $argc > 5 ? "x" : " 9 ";
+t(fn() => $ok + 1); t(fn() => $ok % 4);
+t(fn() => $a + "3x");
+t(fn() => array_sum([1, "2x"]));
+class P { public $s = "9a"; public static $q = "7z"; }
+$o = new P;
+t(function() use ($o) { $o->s += 1; return $o->s; });
+t(function() use ($o) { P::$q *= 2; return P::$q; });
+$arr = ["4k"]; t(function() use ($arr) { $arr[0] += 1; return $arr[0]; });
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "[6:A non-numeric value encountered]\n",
+            "int(10)\n",
+            "[6:A non-numeric value encountered]\n",
+            "int(10)\n",
+            "[6:A non-numeric value encountered]\n",
+            "int(8)\n",
+            "[6:A non-numeric value encountered]\n",
+            "int(18)\n",
+            "[6:A non-numeric value encountered]\n",
+            "int(3)\n",
+            "[7:A non-numeric value encountered]\n",
+            "int(1)\n",
+            "[7:A non-numeric value encountered]\n",
+            "int(1)\n",
+            "[7:A non-numeric value encountered]\n",
+            "int(11)\n",
+            "[7:A non-numeric value encountered]\n",
+            "float(10.5)\n",
+            "[7:A non-numeric value encountered]\n",
+            "[7:A non-numeric value encountered]\n",
+            "int(18)\n",
+            "[8:A non-numeric value encountered]\n",
+            "int(10)\n",
+            "[9:A non-numeric value encountered]\n",
+            "int(8)\n",
+            "[10:A non-numeric value encountered]\n",
+            "int(18)\n",
+            "[11:A non-numeric value encountered]\n",
+            "int(1)\n",
+            "[13:A non-numeric value encountered]\n",
+            "int(10)\n",
+            "[13:A non-numeric value encountered]\n",
+            "int(18)\n",
+            "int(10)\n",
+            "int(1)\n",
+            "[16:A non-numeric value encountered]\n",
+            "[16:A non-numeric value encountered]\n",
+            "int(12)\n",
+            "[17:A non-numeric value encountered]\n",
+            "int(3)\n",
+            "[20:A non-numeric value encountered]\n",
+            "int(10)\n",
+            "[21:A non-numeric value encountered]\n",
+            "int(14)\n",
+            "[22:A non-numeric value encountered]\n",
+            "int(5)\n",
+        )
+    );
+}
+

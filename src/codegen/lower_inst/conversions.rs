@@ -38,6 +38,12 @@ pub(super) fn lower_str_to_int(ctx: &mut FunctionContext<'_>, inst: &Instruction
             ty
         )));
     }
+    if matches!(inst.immediate, Some(Immediate::ArithmeticOperand)) {
+        // An arithmetic operand reports a leading-numeric string at its own line; the helper
+        // keeps the string in its result registers for the conversion below.
+        super::core_builtins::publish_warning_site(ctx, inst)?;
+        abi::emit_call_label(ctx.emitter, "__rt_str_arith_warn");
+    }
     abi::emit_call_label(ctx.emitter, "__rt_str_to_int");
     store_if_result(ctx, inst)
 }

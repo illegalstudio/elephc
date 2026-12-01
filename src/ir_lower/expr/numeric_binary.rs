@@ -275,8 +275,8 @@ fn lower_numeric_binary_values(
         );
     }
     if matches!(op, BinOp::Mod) {
-        let lhs = coerce_to_int(ctx, lhs, expr);
-        let rhs = coerce_to_int(ctx, rhs, expr);
+        let lhs = coerce_arithmetic_operand_to_int(ctx, lhs, expr);
+        let rhs = coerce_arithmetic_operand_to_int(ctx, rhs, expr);
         return ctx.emit_value(
             Op::ISMod,
             vec![lhs.value, rhs.value],

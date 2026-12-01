@@ -42,6 +42,10 @@ pub fn emit_mixed_numeric_pow(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #48");                                    // establish a stable helper frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the boxed left operand pointer
     emitter.instruction("str x1, [sp, #8]");                                    // save the boxed right operand pointer
+    emitter.instruction("bl __rt_mixed_numeric_str_warn");                      // a leading-numeric base warns first, as php converts it first
+    emitter.instruction("ldr x0, [sp, #8]");                                    // the exponent's box
+    emitter.instruction("bl __rt_mixed_numeric_str_warn");                      // a leading-numeric exponent warns second
+    emitter.instruction("ldr x0, [sp, #0]");                                    // restore the base box the tag test below unboxes
 
     // -- integer exponentiation only when both payloads are genuine integers --
     emitter.instruction("bl __rt_mixed_unbox");                                 // inspect the left boxed payload tag
@@ -97,6 +101,10 @@ fn emit_mixed_numeric_pow_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 64");                                         // allocate aligned slots for both boxed operands and the saved base
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the boxed left operand pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // save the boxed right operand pointer
+    emitter.instruction("call __rt_mixed_numeric_str_warn");                    // a leading-numeric base warns first, as php converts it first
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // the exponent's box
+    emitter.instruction("call __rt_mixed_numeric_str_warn");                    // a leading-numeric exponent warns second
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // restore the base box the tag test below unboxes
 
     emitter.instruction("call __rt_mixed_unbox");                               // inspect the left boxed payload tag
     emitter.instruction("cmp rax, 0");                                          // runtime tag 0 = integer

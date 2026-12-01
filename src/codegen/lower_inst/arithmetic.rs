@@ -630,6 +630,12 @@ pub(super) fn lower_mixed_numeric_binop(
     let op = expect_mixed_numeric_op(inst)?;
     let lhs_ty = ctx.value_php_type(lhs)?;
     let rhs_ty = ctx.value_php_type(rhs)?;
+    // A string operand can be leading-numeric, which the helper reports as php's `A non-numeric
+    // value encountered` warning at THIS expression's line: publish the site first.
+    let may_hold_string = |ty: &PhpType| matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_) | PhpType::Str);
+    if may_hold_string(&lhs_ty) || may_hold_string(&rhs_ty) {
+        super::core_builtins::publish_warning_site(ctx, inst)?;
+    }
     if matches!(op, MixedNumericOp::Add | MixedNumericOp::Sub | MixedNumericOp::Mul)
         && is_mixed_like(&lhs_ty)
         && ctx.value_ir_type(lhs)? == IrType::Heap(IrHeapKind::Mixed)
