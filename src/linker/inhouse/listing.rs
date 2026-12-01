@@ -485,8 +485,8 @@ fn spill_slice<'a>(assembled: Assembled<'a>) -> Result<ListingSlice<'a>> {
     Ok(ListingSlice { layout, final_sect, names, section_sizes, reloc_count, spill })
 }
 
-/// Assembles slice `slice` of `plan` on its own.
-pub(crate) fn assemble_slice<'a>(plan: &ListingPlan<'a>, slice: usize) -> Result<ListingSlice<'a>> {
+/// The text one slice is assembled from: its restated section prologue and its body.
+fn slice_input<'a>(plan: &ListingPlan<'a>, slice: usize) -> [&'a str; 2] {
     let range = plan.range(slice);
     let body = &plan.body[range];
     let mut prologue = String::new();
@@ -506,7 +506,12 @@ pub(crate) fn assemble_slice<'a>(plan: &ListingPlan<'a>, slice: usize) -> Result
             });
         }
     }
-    let parts: [&'a str; 2] = [leak_str(prologue), body];
+    [leak_str(prologue), body]
+}
+
+/// Assembles slice `slice` of `plan` on its own.
+pub(crate) fn assemble_slice<'a>(plan: &ListingPlan<'a>, slice: usize) -> Result<ListingSlice<'a>> {
+    let parts = slice_input(plan, slice);
     spill_slice(assemble_one_pass(&parts, Names::IDENTITY)?)
 }
 
@@ -660,6 +665,47 @@ mod tests {
         text.push_str(".data\n.p2align 3\nLshared:\n    .quad _f0\n    .quad 7\n");
         text.push_str(&format!("{}\n.private_extern _f1\n", super::super::super::asm_split::VISIBILITY_FOOTER_MARKER));
         text
+    }
+
+    /// Assembles every slice of a real listing (`ELEPHC_TEST_LISTING`) with the in-tree assembler and
+    /// with the system `as`, and reports the slices whose objects differ byte for byte. The objects are
+    /// not expected to be identical: `as` adds an `ltmp0` section-start symbol and rewrites a reference to
+    /// an intra-section `L` label as the enclosing symbol plus an addend, where the in-tree assembler keeps
+    /// the `L` label as a local symbol. Section contents and sizes are identical; compare them with
+    /// `otool -s` / `size -m` on the kept objects. The test therefore reports and does not assert:
+    /// `ELEPHC_TEST_LISTING=<file.s> cargo test --release --lib slices_match_system_as -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn slices_match_system_as() {
+        let Ok(path) = std::env::var("ELEPHC_TEST_LISTING") else { return };
+        let source = std::fs::read_to_string(&path).expect("listing");
+        let plan = plan_listing(&source, 12).expect("the listing is cut");
+        let dir = std::env::temp_dir().join(format!("elephc-slice-vs-as-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut different = Vec::new();
+        for slice in 0..plan.slices() {
+            let parts = slice_input(&plan, slice);
+            let ours = match assemble_one_pass(&parts, Names::IDENTITY) {
+                Ok(assembled) => write_object(&assembled.layout, assembled.sections, assembled.relocs).expect("object"),
+                Err(Unsupported(reason)) => panic!("slice {slice} refused: {reason}"),
+            };
+            let text = dir.join(format!("slice{slice}.s"));
+            std::fs::write(&text, format!("{}{}", parts[0], parts[1])).unwrap();
+            let theirs_path = dir.join(format!("slice{slice}.o"));
+            let status = std::process::Command::new("as").args(["-arch", "arm64", "-o"]).arg(&theirs_path).arg(&text).status().unwrap();
+            assert!(status.success(), "as failed on slice {slice}");
+            let theirs = std::fs::read(&theirs_path).unwrap();
+            let first = ours.iter().zip(&theirs).position(|(a, b)| a != b);
+            eprintln!("slice {slice}: {} bytes ours, {} theirs, first difference {first:?}", ours.len(), theirs.len());
+            if ours != theirs {
+                std::fs::write(dir.join(format!("slice{slice}.ours.o")), &ours).unwrap();
+                different.push(slice);
+            } else {
+                let _ = std::fs::remove_file(&text);
+                let _ = std::fs::remove_file(&theirs_path);
+            }
+        }
+        eprintln!("slices differing from system as: {different:?} (kept in {})", dir.display());
     }
 
     /// A slice that went through the spill file writes the very object it would have written from
