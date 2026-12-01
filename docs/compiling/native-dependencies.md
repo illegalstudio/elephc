@@ -314,13 +314,21 @@ installation, so it does not race publication of the same cache key; the
 currently selected fingerprint is retained. Source archives remain
 content-addressed and reusable.
 
-Downloads use HTTPS and are bounded and hashed before publication. After four
-failed attempts ending in HTTP 502, 503, or 504, a catalogued GitHub release
-source can be fetched through GitHub's release asset API. Elephc resolves the
-exact tag and filename, then verifies the same catalog size and SHA-256. This
-fallback uses no GitHub token and makes at most two API calls; API
-errors, including rate limits, fail the install so it can be retried later.
-Offline installs never contact either endpoint.
+Downloads use HTTPS and are bounded and hashed before publication. A final
+status outside 200–299 is rejected before the body is saved, including the
+non-standard HTTP 618 GitHub returns for an expired release-asset redirect.
+Transient failures are retried from the original catalog URL (four attempts).
+HTTP 618 uses a longer jittered backoff of about 30 seconds so a cached
+redirect can expire; each retry requests that catalog URL again and does not
+reuse the signed redirect. After those attempts still end in HTTP 502, 503,
+504, or 618, a catalogued GitHub release source can be fetched through GitHub's
+release asset API, which issues a fresh redirect. Elephc resolves the exact
+tag and filename, then verifies the same catalog size and SHA-256. A checksum
+or size mismatch retries that whole download twice more and logs the received
+status and size before failing. The API fallback uses no GitHub token and makes
+at most two API calls on each download attempt; API errors, including rate
+limits, fail the install so it can be retried later. Offline installs never
+contact either endpoint.
 
 Sources are gzip- or xz-compressed tarballs; the container format is fixed by the catalog
 URL, and xz sources (libxml2) are inflated by a pure-Rust decoder under the

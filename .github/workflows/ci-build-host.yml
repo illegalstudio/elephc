@@ -288,7 +288,6 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/libxml2
             ~/.cache/elephc/native/artifacts/libmagic
-            ~/.cache/elephc/native/sources
           key: libxml2-native-macos-aarch64-${{ hashFiles('examples/xml/elephc.lock', 'examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libtidy
@@ -302,7 +301,6 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/libtidy
-            ~/.cache/elephc/native/sources
           key: libtidy-native-macos-aarch64-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libzip
@@ -319,7 +317,6 @@ jobs:
             ~/.cache/elephc/native/artifacts/xz
             ~/.cache/elephc/native/artifacts/zlib
             ~/.cache/elephc/native/artifacts/openssl
-            ~/.cache/elephc/native/sources
           key: libzip-native-macos-aarch64-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native gmp
@@ -330,7 +327,6 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/gmp
-            ~/.cache/elephc/native/sources
           key: gmp-native-macos-aarch64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
 
       - name: Cache managed native openssl-crypto/zlib
@@ -342,8 +338,11 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/openssl-crypto
             ~/.cache/elephc/native/artifacts/zlib
-            ~/.cache/elephc/native/sources
           key: openssl-crypto-native-macos-aarch64-${{ hashFiles('examples/openssl-cipher/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/openssl_crypto.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+
+      - name: Cache native source archives
+        if: inputs.scope == 'tests'
+        uses: ./.github/actions/cache-native-sources
 
       - name: Materialize managed native libxml2
         if: inputs.scope == 'tests'
@@ -672,7 +671,6 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/libxml2
             ~/.cache/elephc/native/artifacts/libmagic
-            ~/.cache/elephc/native/sources
           key: libxml2-native-linux-x86_64-${{ hashFiles('examples/xml/elephc.lock', 'examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libtidy
@@ -686,7 +684,6 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/libtidy
-            ~/.cache/elephc/native/sources
           key: libtidy-native-linux-x86_64-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libzip
@@ -703,7 +700,6 @@ jobs:
             ~/.cache/elephc/native/artifacts/xz
             ~/.cache/elephc/native/artifacts/zlib
             ~/.cache/elephc/native/artifacts/openssl
-            ~/.cache/elephc/native/sources
           key: libzip-native-linux-x86_64-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native gmp
@@ -714,7 +710,6 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/gmp
-            ~/.cache/elephc/native/sources
           key: gmp-native-linux-x86_64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
 
       - name: Cache managed native openssl-crypto/zlib
@@ -726,8 +721,11 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/openssl-crypto
             ~/.cache/elephc/native/artifacts/zlib
-            ~/.cache/elephc/native/sources
           key: openssl-crypto-native-linux-x86_64-${{ hashFiles('examples/openssl-cipher/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/openssl_crypto.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+
+      - name: Cache native source archives
+        if: inputs.scope == 'tests'
+        uses: ./.github/actions/cache-native-sources
 
       - name: Materialize managed native libxml2
         if: inputs.scope == 'tests'
@@ -1051,7 +1049,6 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/libxml2
             ~/.cache/elephc/native/artifacts/libmagic
-            ~/.cache/elephc/native/sources
           key: libxml2-native-linux-aarch64-${{ hashFiles('examples/xml/elephc.lock', 'examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libtidy
@@ -1065,7 +1062,6 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/libtidy
-            ~/.cache/elephc/native/sources
           key: libtidy-native-linux-aarch64-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libzip
@@ -1082,7 +1078,6 @@ jobs:
             ~/.cache/elephc/native/artifacts/xz
             ~/.cache/elephc/native/artifacts/zlib
             ~/.cache/elephc/native/artifacts/openssl
-            ~/.cache/elephc/native/sources
           key: libzip-native-linux-aarch64-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native gmp
@@ -1093,7 +1088,6 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/gmp
-            ~/.cache/elephc/native/sources
           key: gmp-native-linux-aarch64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
 
       - name: Cache managed native openssl-crypto/zlib
@@ -1105,8 +1099,11 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/openssl-crypto
             ~/.cache/elephc/native/artifacts/zlib
-            ~/.cache/elephc/native/sources
           key: openssl-crypto-native-linux-aarch64-${{ hashFiles('examples/openssl-cipher/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/openssl_crypto.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+
+      - name: Cache native source archives
+        if: inputs.scope == 'tests'
+        uses: ./.github/actions/cache-native-sources
 
       - name: Materialize managed native libxml2
         if: inputs.scope == 'tests'
