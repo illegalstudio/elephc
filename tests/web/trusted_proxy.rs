@@ -304,7 +304,15 @@ fn trusted_proxy_rejects_malformed_flag() {
 }
 
 /// Without the flag, the sorted `$_SERVER` key set is the request and server keys only: no
-/// process environment (`php -n -S` leaves it out), and the script and time keys php -S sets.
+/// process environment (`php -n -S` leaves it out).
+///
+/// Diffed against `php -n -S` for the same request (`GET /` with `Host` and `Connection: close`):
+/// php lists DOCUMENT_ROOT, HTTP_CONNECTION, HTTP_HOST, PHP_SELF, REMOTE_ADDR, REMOTE_PORT,
+/// REQUEST_METHOD, REQUEST_TIME, REQUEST_TIME_FLOAT, REQUEST_URI, SCRIPT_FILENAME, SCRIPT_NAME,
+/// SERVER_NAME, SERVER_PORT, SERVER_PROTOCOL, SERVER_SOFTWARE. This list is exactly that set plus
+/// four keys the FPM family sets and `docs/beyond-php/web.md` documents (other tests pin them:
+/// trusted-proxy REQUEST_SCHEME, UDS SERVER_ADDR): GATEWAY_INTERFACE, QUERY_STRING (php -S sets
+/// it only when a query exists), REQUEST_SCHEME and SERVER_ADDR.
 #[test]
 fn trusted_proxy_golden_server_keys_without_flag() {
     let fixture = make_test_dir("web_trusted_proxy_golden");
