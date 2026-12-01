@@ -184,6 +184,43 @@ static mut RESPONSE_STATUS: u16 = 200;
 /// Response headers for the current request, as (name, value) pairs in send order.
 static mut RESPONSE_HEADERS: Vec<(String, String)> = Vec::new();
 
+/// Set from the moment a handler calls `exit()`/`die()` until the request's catch-all lands:
+/// the runtime's throw helper reads it to send the unwind past every user `catch` and
+/// `finally` (php does not run them on exit), and the catch-all reads it to tell the end of
+/// the request from an uncaught exception.
+static mut REQUEST_EXITING: bool = false;
+
+/// Marks the current request as exiting. Called by the compiled `exit()`/`die()` sequence just
+/// before it raises the unwind; the status is php's process status, which a web response does
+/// not carry, so it is ignored.
+///
+/// Returns 1 when the request unwinds, 0 when the caller must end the process instead: a
+/// process the handler forked (`pcntl_fork()`) is not the one serving the request, and its
+/// `exit()` ends that child exactly as in php, rather than returning it into the serve loop.
+#[no_mangle]
+pub extern "C" fn elephc_web_exit_begin(_status: i64) -> i64 {
+    // SAFETY: single-threaded per worker; reached only through raw pointers.
+    unsafe {
+        let owner = *core::ptr::addr_of!(REQUEST_PID);
+        if owner != 0 && owner != libc::getpid() {
+            return 0;
+        }
+        core::ptr::write(core::ptr::addr_of_mut!(REQUEST_EXITING), true);
+    }
+    1
+}
+
+/// The process serving the current request, recorded when the request starts; 0 before any.
+static mut REQUEST_PID: libc::pid_t = 0;
+
+/// Returns 1 while an `exit()` is unwinding the request, 0 otherwise; the throw helper's
+/// target selection reads it on every throw of a `--web` binary.
+#[no_mangle]
+pub extern "C" fn elephc_web_exit_pending() -> i64 {
+    // SAFETY: single-threaded per worker; read through a raw pointer.
+    unsafe { i64::from(*core::ptr::addr_of!(REQUEST_EXITING)) }
+}
+
 /// Converts an uncaught web-handler exception into a pre-commit 500 or marks a
 /// committed response incomplete so the worker closes it without an end frame.
 ///
@@ -191,6 +228,12 @@ static mut RESPONSE_HEADERS: Vec<(String, String)> = Vec::new();
 /// Called only by a process executing one web handler at a time.
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_handle_uncaught_exception() {
+    // An `exit()` unwinds through the same catch-all: it is the request ending, not a
+    // failure, so the status and headers the script set stand and the response is sent as is.
+    if *core::ptr::addr_of!(REQUEST_EXITING) {
+        core::ptr::write(core::ptr::addr_of_mut!(REQUEST_EXITING), false);
+        return;
+    }
     if *core::ptr::addr_of!(RESPONSE_COMMITTED) {
         core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_HANDLER_FAILED), true);
     } else {
@@ -312,6 +355,8 @@ pub fn reset_response() {
         core::ptr::write(core::ptr::addr_of_mut!(LATE_HEADER_WARNED), false);
         core::ptr::write(core::ptr::addr_of_mut!(LATE_STATUS_WARNED), false);
         core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_HANDLER_FAILED), false);
+        core::ptr::write(core::ptr::addr_of_mut!(REQUEST_EXITING), false);
+        core::ptr::write(core::ptr::addr_of_mut!(REQUEST_PID), libc::getpid());
     }
 }
 
@@ -787,6 +832,25 @@ pub unsafe extern "C" fn elephc_web_files_group_query(i: i64) -> *const c_char {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An exit in flight is not an uncaught exception: the catch-all keeps the status the script
+    /// set, clears the flag, and a later real failure is a 500 again.
+    #[test]
+    fn exit_keeps_the_status_and_a_later_failure_is_a_500() {
+        reset_response();
+        assert_eq!(elephc_web_exit_pending(), 0);
+        unsafe {
+            elephc_web_set_status(404);
+            elephc_web_exit_begin(3);
+            assert_eq!(elephc_web_exit_pending(), 1);
+            elephc_web_handle_uncaught_exception();
+            assert_eq!(elephc_web_exit_pending(), 0);
+            assert_eq!(take_status(), 404);
+            elephc_web_handle_uncaught_exception();
+            assert_eq!(take_status(), 500);
+        }
+        reset_response();
+    }
 
     /// Verifies set_request round-trips through the C-ABI getters.
     #[test]

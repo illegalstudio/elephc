@@ -54,7 +54,8 @@ pub use request_state::{
 // Re-exported so the compiled `--web` runtime routines (`__rt_header`,
 // `__rt_http_response_code`) can link against the response-control setters.
 pub use request_state::{
-    elephc_web_handle_uncaught_exception, elephc_web_header, elephc_web_set_status,
+    elephc_web_exit_begin, elephc_web_exit_pending, elephc_web_handle_uncaught_exception,
+    elephc_web_header, elephc_web_set_status,
 };
 
 // Re-exported so the compiled `--web` web prelude can link against all session

@@ -1092,6 +1092,13 @@ pub(super) fn emit_web_handler_prologue(ctx: &mut FunctionContext<'_>) {
     }
     emit_opcache_configuration(ctx);
     emit_opcache_restart_boundary(ctx);
+    if ctx.module.required_runtime_features.eval_bridge {
+        // Under `--web` an `exit()` in eval code ends the request: the interpreter returns it
+        // to the status check instead of ending the process.
+        ctx.emitter.comment("eval exit() hands the request-ending unwind back to compiled code");
+        let symbol = ctx.emitter.target.extern_symbol("elephc_eval_exit_unwinds");
+        abi::emit_store_imm_to_symbol(ctx.emitter, &symbol, 0, 1);
+    }
     capture_concat_base(ctx);
     zero_initialize_main_cleanup_locals(ctx);
     initialize_nullable_scalar_locals(ctx);
@@ -1105,6 +1112,103 @@ pub(super) fn emit_web_handler_prologue(ctx: &mut FunctionContext<'_>) {
     register_main_instr(ctx);
     emit_registered_instr_enter(ctx);
     emit_exception_activation_push(ctx, WEB_HANDLER_SYMBOL);
+    emit_web_exit_handler_push(ctx);
+}
+
+/// Label the request-wide exit handler resumes at, in the `--web` handler's epilogue.
+const WEB_EXIT_LANDING_LABEL: &str = "__web_handler_exit_landing";
+
+/// Pushes the request-wide exception handler of a `--web` handler onto the handler chain.
+///
+/// The handler record lives in static storage (`_web_exit_handler`) because only its address
+/// matters to the unwinder. It is the OLDEST handler of the request, older than the catch-all
+/// that wraps the body, so an `exit()` raised after the catch-all has ended (a destructor or an
+/// output callback running at request end) still lands somewhere instead of killing the
+/// process. The throw helper's exit targeting stops one record short of it, so an exit inside
+/// the body still lands in the catch-all and runs the session save.
+fn emit_web_exit_handler_push(ctx: &mut FunctionContext<'_>) {
+    ctx.emitter.comment("push the request-wide exit handler");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(ctx.emitter, "x11", "_web_exit_handler");
+            abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_exc_handler_top", 0);
+            ctx.emitter.instruction("str x10, [x11]");                          // record.next = the handler chain head (empty at request start)
+            abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_exc_call_frame_top", 0);
+            ctx.emitter.instruction("str x10, [x11, #8]");                      // record.activation = this handler's frame survives a landing
+            abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_rt_diag_suppression", 0);
+            ctx.emitter.instruction("str x10, [x11, #16]");                     // record.diag depth = the depth at request start
+            abi::emit_store_reg_to_symbol(ctx.emitter, "x11", "_exc_handler_top", 0);
+            ctx.emitter.instruction("add x0, x11, #24");                        // x0 = the jmp_buf inside the record
+        }
+        Arch::X86_64 => {
+            abi::emit_symbol_address(ctx.emitter, "r11", "_web_exit_handler");
+            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_handler_top", 0);
+            ctx.emitter.instruction("mov QWORD PTR [r11], r10");                // record.next = the handler chain head (empty at request start)
+            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_call_frame_top", 0);
+            ctx.emitter.instruction("mov QWORD PTR [r11 + 8], r10");            // record.activation = this handler's frame survives a landing
+            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_rt_diag_suppression", 0);
+            ctx.emitter.instruction("mov QWORD PTR [r11 + 16], r10");           // record.diag depth = the depth at request start
+            abi::emit_store_reg_to_symbol(ctx.emitter, "r11", "_exc_handler_top", 0);
+            ctx.emitter.instruction("lea rdi, [r11 + 24]");                     // rdi = the jmp_buf inside the record
+        }
+    }
+    ctx.emitter.save_exception_handler();
+    abi::emit_branch_if_int_result_nonzero(ctx.emitter, WEB_EXIT_LANDING_LABEL);
+}
+
+/// Emits the exit landing of a `--web` handler, once, after the body and its epilogues.
+///
+/// The landing is where an `exit()` or an exception that no handler took ends up after the
+/// request's catch-all has ended: it drops the thrown `Error`, lets the bridge tell an exit (the
+/// request ends as it is) from a real failure (a 500), and returns to the bridge the way the
+/// normal epilogue does, minus the local cleanup the abandoned phase may have half done.
+pub(super) fn emit_web_exit_landing(ctx: &mut FunctionContext<'_>) {
+    ctx.emitter.blank();
+    ctx.emitter.comment("web handler exit landing");
+    ctx.emitter.label(WEB_EXIT_LANDING_LABEL);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_load_symbol_to_reg(ctx.emitter, "x0", "_exc_value", 0);
+            ctx.emitter.instruction("cbz x0, 1f");                              // nothing was thrown: nothing to release
+            ctx.emitter.instruction("bl __rt_decref_any");                      // release the Error an exit() raised
+            ctx.emitter.label("1");
+        }
+        Arch::X86_64 => {
+            abi::emit_load_symbol_to_reg(ctx.emitter, "rax", "_exc_value", 0);
+            ctx.emitter.instruction("test rax, rax");                           // was an exception value left behind?
+            ctx.emitter.instruction("jz 1f");                                   // nothing was thrown: nothing to release
+            ctx.emitter.instruction("call __rt_decref_any");                    // release the Error an exit() raised
+            ctx.emitter.label("1");
+        }
+    }
+    abi::emit_store_zero_to_symbol(ctx.emitter, "_exc_value", 0);
+    ctx.emitter.bl_c("elephc_web_handle_uncaught_exception");
+    emit_web_exit_pop(ctx);
+    emit_exception_activation_pop(ctx);
+    emit_callee_saved_restores(ctx);
+    abi::emit_frame_restore(ctx.emitter, ctx.frame_size);
+    abi::emit_return(ctx.emitter);
+}
+
+/// Pops the request-wide exit handler: the chain head and the diagnostic depth go back to what
+/// they were before the handler pushed it.
+fn emit_web_exit_pop(ctx: &mut FunctionContext<'_>) {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(ctx.emitter, "x11", "_web_exit_handler");
+            ctx.emitter.instruction("ldr x10, [x11]");                          // x10 = the handler that was current before the request
+            abi::emit_store_reg_to_symbol(ctx.emitter, "x10", "_exc_handler_top", 0);
+            ctx.emitter.instruction("ldr x10, [x11, #16]");                     // x10 = the diagnostic-suppression depth at request start
+            abi::emit_store_reg_to_symbol(ctx.emitter, "x10", "_rt_diag_suppression", 0);
+        }
+        Arch::X86_64 => {
+            abi::emit_symbol_address(ctx.emitter, "r11", "_web_exit_handler");
+            ctx.emitter.instruction("mov r10, QWORD PTR [r11]");                // r10 = the handler that was current before the request
+            abi::emit_store_reg_to_symbol(ctx.emitter, "r10", "_exc_handler_top", 0);
+            ctx.emitter.instruction("mov r10, QWORD PTR [r11 + 16]");           // r10 = the diagnostic-suppression depth at request start
+            abi::emit_store_reg_to_symbol(ctx.emitter, "r10", "_rt_diag_suppression", 0);
+        }
+    }
 }
 
 /// Installs the compiled OPcache configuration before any of the program's code runs.
@@ -1210,6 +1314,9 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.comment("web handler epilogue + ret");
     emit_main_local_epilogue_cleanup(ctx);
     emit_eval_context_epilogue_cleanup(ctx);
+    // php flushes the buffers still open at request shutdown, after the destructors, so
+    // `ob_start(); echo "x";` and an `exit()` inside a buffer both send what they buffered.
+    abi::emit_call_label(ctx.emitter, "__rt_ob_flush_all");
     // Per-request local teardown may run PHP destructors, so it belongs inside
     // the request's `{main}` frame just like process-exit teardown does.
     emit_instr_exit(ctx);
@@ -1245,6 +1352,7 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
     // opened. Dumping from the epilogue as well wrote a profile for every request
     // including the ones that never started a slice, which is how an unprofiled
     // service filled its log.
+    emit_web_exit_pop(ctx);
     emit_exception_activation_pop(ctx);
     emit_callee_saved_restores(ctx);
     abi::emit_frame_restore(ctx.emitter, ctx.frame_size);

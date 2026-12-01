@@ -660,6 +660,16 @@ pub(crate) fn emit_runtime_data_fixed(
         8,
         target,
     ));
+    // _web_exit_handler: the exception-handler record the --web handler prologue pushes for the
+    // whole request, so an exit() raised after the request's catch-all has ended (a destructor or
+    // output callback that runs at request end) still has a handler to land in.
+    if features.web {
+        out.push_str(&comm_directive(
+            "_web_exit_handler",
+            crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE,
+            target,
+        ));
+    }
     // Heap headers and object-handle side-table indices use 16-byte granules.
     // Keep payload alignment stable when preceding runtime symbols change.
     out.push_str(&comm_directive_aligned("_heap_buf", heap_size, 16, target));

@@ -1196,6 +1196,9 @@ fn emit_main_function(
             frame::emit_main_epilogue(&mut ctx);
         }
     }
+    if web {
+        frame::emit_web_exit_landing(&mut ctx);
+    }
     emit_endfn_marker(ctx.emitter, function.display_name());
     if web {
         frame::emit_web_entry_stub(&mut ctx, web_isolation)?;

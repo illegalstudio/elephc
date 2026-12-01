@@ -53,6 +53,8 @@ pub(crate) use matches::{ABSENT_MESSAGE, ABSENT_MESSAGE_SYMBOL};
 pub use rethrow_current::emit_rethrow_current;
 pub use ref_cell_release::emit_local_ref_cell_release;
 pub use previous::emit_throwable_previous;
+#[cfg(test)]
 pub use throw_current::emit_throw_current;
+pub use throw_current::emit_throw_current_for;
 pub use uncaught_report::emit_report_uncaught_exception;
 pub(crate) use uncaught_report::UNCAUGHT_EXIT_STATUS;
