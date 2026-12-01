@@ -1276,26 +1276,6 @@ fn decl_stmt_bootstrap_35() -> Stmt {
     ])
 }
 
-/// `bootstrap 35a` — mirrors `$_ENV` into `$_SERVER` for every name `$_SERVER` does not already
-/// define, transcribed from the PHP form.
-///
-/// Lettered for the reason `bootstrap 6a` is: it READS the array `bootstrap 35` has just filled
-/// and must not overwrite the request-derived keys `bootstrap 4`–`bootstrap 18` put in
-/// `$_SERVER`, so it sits between the `$_ENV` loop and `__elephc_emit_cookie` exactly as the PHP
-/// form did. The `isset` guard is what makes the direction one-way.
-fn decl_stmt_bootstrap_35a() -> Stmt {
-    s_foreach(e_var("_ENV"), Some("__elephc_env_name"), "__elephc_env_value", vec![
-        s_if(
-            e_not(e_call("isset", vec![e_index(e_var("_SERVER"), e_var("__elephc_env_name"))])),
-            vec![
-                s_array_assign("_SERVER", e_var("__elephc_env_name"), e_var("__elephc_env_value")),
-            ],
-            vec![],
-            None,
-        ),
-    ])
-}
-
 /// `__elephc_emit_cookie` — transcribed from the PHP form.
 fn decl_fn_elephc_emit_cookie() -> Stmt {
     function("__elephc_emit_cookie")
@@ -5505,7 +5485,6 @@ pub(crate) fn web_declarations_with_environment(
             declarations.extend([
                 decl_stmt_bootstrap_34(),
                 decl_stmt_bootstrap_35(),
-                decl_stmt_bootstrap_35a(),
             ]);
         }
         declarations.extend([

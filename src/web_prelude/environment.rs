@@ -15,9 +15,8 @@ use crate::parser::ast::Stmt;
 use crate::prelude_prune::usage::{self, Usage};
 
 /// Retains population for direct storage access and indirect variable-table observers.
-/// `getenv()` reads the process environment independently and needs no PHP array copy.
-/// `$_SERVER` observes it too: like `php -S`, the bootstrap copies every environment name the
-/// request did not set into `$_SERVER` (Symfony reads `$_SERVER['APP_ENV']`).
+/// `getenv()` reads the process environment independently and needs no PHP array copy, and
+/// `$_SERVER` never carries it: `php -S` leaves the environment out of `$_SERVER` (only `$_ENV`).
 ///
 /// The parser rewrites `$GLOBALS['_ENV']` to its global alias and a whole-array `$GLOBALS` read
 /// to the globals snapshot call, so both spellings are checked here as well.
@@ -25,7 +24,7 @@ pub(super) fn is_observable(program: &[Stmt], usage: &Usage) -> bool {
     let observed = |name: &str| {
         usage.variables.contains(name) || usage.storage_variables.contains(name)
     };
-    ["_ENV", "_SERVER", "GLOBALS"].iter().any(|name| {
+    ["_ENV", "GLOBALS"].iter().any(|name| {
         observed(name) || observed(&crate::globals_array::alias_name(name))
     }) || ["eval", "get_defined_vars", "compact", crate::globals_array::SNAPSHOT_FUNCTION]
         .iter()
@@ -63,6 +62,7 @@ mod tests {
         for source in [
             "<?php echo 'ok';",
             "<?php echo getenv('PATH');",
+            "<?php echo $_SERVER['APP_ENV'] ?? '';",
             "<?php $_env = []; echo count($_env);",
             "<?php $fn = 'strlen'; echo $fn('ok');",
             "<?php $fn = 'strlen'; echo $fn('compact');",
@@ -81,7 +81,6 @@ mod tests {
     fn web_environment_population_keeps_observable_values() {
         for source in [
             "<?php echo $_ENV['PATH'];",
-            "<?php echo $_SERVER['APP_ENV'];",
             "<?php function env_value() { return $_ENV['PATH']; } echo env_value();",
             "<?php $fn = fn() => $_ENV['PATH']; echo $fn();",
             "<?php class Config { public string $path { get => $_ENV['PATH']; } }",

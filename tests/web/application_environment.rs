@@ -113,7 +113,7 @@ class Application implements Elephc\Web\WorkerApplication {
     }
     public function shutdown(): void {}
 }
-$config = (string) $_ENV['ELEPHC_WEB_TEST_ENV'] . '/' . (string) $_SERVER['ELEPHC_WEB_TEST_ENV'];
+$config = (string) $_ENV['ELEPHC_WEB_TEST_ENV'] . '/' . (string) ($_SERVER['ELEPHC_WEB_TEST_ENV'] ?? 'absent');
 $_SERVER['bootstrap_local'] = 'bootstrap';
 Elephc\Web\Worker::register(new Application($config, $_ENV));
 "#, "app", &["--web-lifecycle=application", "--strict-php"]);
@@ -125,12 +125,12 @@ Elephc\Web\Worker::register(new Application($config, $_ENV));
             assert!(response.starts_with("HTTP/1.1 500"), "{response}");
         } else {
             assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-            assert_eq!(raw_response_body(&response).trim(), "present/present:present:present:fresh:restored:fresh:present");
+            assert_eq!(raw_response_body(&response).trim(), "present/absent:present:present:fresh:restored:fresh:present");
         }
     }
 }
 
-/// A SERVER-only bootstrap reader retains its process values while request metadata stays fresh.
+/// A `$_SERVER` bootstrap reader does not see the process environment (php -S keeps it out of `$_SERVER`) while request metadata stays fresh.
 #[test]
 fn web_application_environment_server_only_bootstrap_is_preserved() {
     let dir = EnvironmentFixture(make_test_dir("web_application_environment_bootstrap"));
@@ -144,14 +144,14 @@ class Application implements Elephc\Web\WorkerApplication {
     }
     public function shutdown(): void {}
 }
-Elephc\Web\Worker::register(new Application((string) $_SERVER['ELEPHC_WEB_TEST_ENV']));
+Elephc\Web\Worker::register(new Application((string) ($_SERVER['ELEPHC_WEB_TEST_ENV'] ?? 'absent')));
 "#, "app", &["--web-lifecycle=application", "--strict-php"]);
     let addr = format!("127.0.0.1:{}", free_port());
     let _server = environment_server(&binary, &addr, false);
     for _ in 0..3 {
         let response = http_get(&addr, "/");
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-        assert_eq!(raw_response_body(&response).trim(), "present:GET:fresh");
+        assert_eq!(raw_response_body(&response).trim(), "absent:GET:fresh");
     }
 }
 

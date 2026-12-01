@@ -3816,7 +3816,7 @@ fn web_setcookie_emits_header() {
     assert!(resp.ends_with("ok"), "body: {:?}", resp);
 }
 
-/// Verifies $_ENV (A7) is populated from the process environment.
+/// Verifies $_ENV (A7) is populated from the process environment and `$_SERVER` is not (`php -n -S`).
 #[test]
 fn web_env_superglobal_populated() {
     let dir = make_test_dir("web_env");
@@ -3834,8 +3834,8 @@ fn web_env_superglobal_populated() {
     let _ = child.kill();
     let _ = child.wait();
     assert!(
-        resp.ends_with("present|present"),
-        "process environment not mirrored into $_ENV and $_SERVER: {:?}",
+        resp.ends_with("present|?"),
+        "process environment must reach $_ENV and stay out of $_SERVER, like php -S: {:?}",
         resp
     );
 }
