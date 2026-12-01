@@ -1906,6 +1906,70 @@ echo upMixed($m, $n), "\n";
     );
 }
 
+/// Verifies `+=`, `++`, `--` and `$m->$n++` on runtime-named properties of a class with
+/// `__get`/`__set` call both magic methods in php's order, through a subclass, from inside the
+/// class (private slots), on a boxed receiver, and on a stdClass. Expected output is `php -n` 8.5.
+#[test]
+fn test_runtime_named_magic_property_compound_forms_match_php() {
+    let out = compile_and_run(
+        r#"<?php
+class M { private $priv = 1; public $pub = 2; public int $ti = 3; private $d = ['x' => 5];
+  function __get($k) { echo "get $k|"; return $this->d[$k] ?? 10; }
+  function __set($k, $v) { echo "set $k=", var_export($v, true), "|"; $this->d[$k] = $v; }
+  function __isset($k) { echo "isset $k|"; return isset($this->d[$k]); }
+  function inside() { $n = 'priv'; $this->$n += 1; $this->$n++; ++$this->$n; var_dump($this->priv); $q = 'gone'; $this->$q++; $this->$q += 5; echo "\n"; } }
+class D extends M {}
+function g(mixed $m) {
+  $n = 'priv'; $m->$n += 1; echo "-"; $m->$n++; echo "-"; --$m->$n; echo "-\n";
+  $n = 'pub'; $m->$n += 1; $m->$n++; var_dump($m->pub);
+  $n = 'ti'; $m->$n += 1; $m->$n++; var_dump($m->ti);
+  $n = 'nope'; $m->$n += 1; echo "-"; $m->$n++; echo "-\n"; }
+foreach ([new M, new D] as $m) {
+  $n = 'x';
+  $m->$n += 1; echo "\n"; $m->$n++; echo "\n"; ++$m->$n; echo "\n";
+  $r = $m->$n++; var_dump($r); $r = ++$m->$n; var_dump($r); $m->$n--; echo "\n";
+  $m->x += 1; echo "\n"; $m->x++; echo "\n";
+  $m->inside(); g($m);
+}
+$o = new stdClass; $n = 'k'; $o->$n = 1; $o->$n += 1; $o->$n++; ++$o->$n; var_dump($o->k);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "get x|set x=6|\n",
+            "get x|set x=7|\n",
+            "get x|set x=8|\n",
+            "get x|set x=9|int(8)\n",
+            "get x|set x=10|int(10)\n",
+            "get x|set x=9|\n",
+            "get x|set x=10|\n",
+            "get x|set x=11|\n",
+            "int(4)\n",
+            "get gone|set gone=11|get gone|set gone=16|\n",
+            "get priv|set priv=11|-get priv|set priv=12|-get priv|set priv=11|-\n",
+            "int(4)\n",
+            "int(5)\n",
+            "get nope|set nope=11|-get nope|set nope=12|-\n",
+            "get x|set x=6|\n",
+            "get x|set x=7|\n",
+            "get x|set x=8|\n",
+            "get x|set x=9|int(8)\n",
+            "get x|set x=10|int(10)\n",
+            "get x|set x=9|\n",
+            "get x|set x=10|\n",
+            "get x|set x=11|\n",
+            "int(4)\n",
+            "get gone|set gone=11|get gone|set gone=16|\n",
+            "get priv|set priv=11|-get priv|set priv=12|-get priv|set priv=11|-\n",
+            "int(4)\n",
+            "int(5)\n",
+            "get nope|set nope=11|-get nope|set nope=12|-\n",
+            "int(4)\n",
+        )
+    );
+}
+
 /// Verifies `++`/`--` of an `int` or `?int` property at the end of the integer range throws php's
 /// "Cannot increment/decrement property ... past its maximal/minimal value" `TypeError` in the
 /// statement, postfix and prefix forms of instance and static properties, leaves the property
