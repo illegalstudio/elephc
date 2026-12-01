@@ -531,14 +531,14 @@ interface ConcreteContract extends LateBoundContract {
     );
 }
 
-/// Verifies that negating a non-numeric string produces an error.
+/// Verifies that negating a string compiles: php evaluates `-$x` as `$x * -1`, so a numeric string
+/// gives the number and any other string raises the catchable `TypeError: Unsupported operand
+/// types: string * int` when the expression RUNS (pinned by
+/// `test_non_numeric_string_operands_raise_php_type_errors` in the codegen operators tests).
 /// Input: `$x = "hi"; echo -$x;`
 #[test]
-fn test_error_negate_string() {
-    expect_error(
-        "<?php $x = \"hi\"; echo -$x;",
-        "Cannot negate a non-numeric value",
-    );
+fn test_negate_string_compiles() {
+    expect_no_error("<?php $x = \"hi\"; echo -$x;");
 }
 
 /// Verifies that a relational comparison MIXING a string and a number is still rejected.

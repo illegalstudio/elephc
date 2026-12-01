@@ -3232,7 +3232,7 @@ t(fn() => $arr ** 2); t(fn() => 2 ** $arr); t(fn() => $arr + 1); t(fn() => 1 + $
 t(fn() => $arr * $a2); t(fn() => $s * $arr); t(fn() => $arr - $s);
 t(fn() => $arr & 1); t(fn() => 1 | $arr);
 $b = $argc > 5 ? "x" : "abc"; $c = $argc > 5 ? "x" : "ab";
-t(fn() => $b | $c); t(fn() => $b & $c); t(fn() => $b ^ $c);
+t(fn() => bin2hex($b | $c)); t(fn() => bin2hex($b & $c)); t(fn() => bin2hex($b ^ $c));
 $g = fn($x, $y) => $x | $y; var_dump($g("abc", "ab"), $g(5, 3));
 $h = function (string $x, string $y) { return $x ^ $y; }; var_dump($h("ab", "  "));
 "#,
@@ -3259,9 +3259,9 @@ $h = function (string $x, string $y) { return $x ^ $y; }; var_dump($h("ab", "  "
             "TypeError: Unsupported operand types: array - string\n",
             "TypeError: Unsupported operand types: array & int\n",
             "TypeError: Unsupported operand types: array | int\n",
-            "string(3) \"abc\"\n",
-            "string(2) \"ab\"\n",
-            "string(2) \"\n",
+            "string(6) \"616263\"\n",
+            "string(4) \"6162\"\n",
+            "string(4) \"0000\"\n",
             "string(3) \"abc\"\n",
             "int(7)\n",
             "string(2) \"AB\"\n",
