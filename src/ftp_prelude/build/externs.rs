@@ -438,3 +438,12 @@ pub(super) fn decl_extern_elephc_ftp_warnings_clear() -> Stmt {
         .returns(CType::Void)
         .build()
 }
+
+/// Declares the runtime predicate for paths that invoke a PHP stream wrapper.
+pub(super) fn decl_extern_elephc_stream_path_has_user_wrapper() -> Stmt {
+    extern_fn_unbound("elephc_stream_path_has_user_wrapper")
+        .param("path", CType::Str)
+        .param("path_len", CType::Int)
+        .returns(CType::Int)
+        .build()
+}

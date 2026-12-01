@@ -28,7 +28,6 @@ use crate::synthetic_class::*;
 pub(super) fn decl_class_elephc_ftp_session() -> Stmt {
     class("__elephc_ftp_session")
         .final_()
-        .static_prop("warning", TypeExpr::Str, Some(e_str("")))
         .prop("handle", TypeExpr::Int, Some(e_int(0)))
         .prop("stream", t_mixed(), Some(e_null()))
         .prop("direction", TypeExpr::Bool, Some(e_bool(false)))
@@ -43,8 +42,12 @@ pub(super) fn decl_class_elephc_ftp_session() -> Stmt {
         .method(
             method("__destruct")
                 .body(vec![
-                    s_expr(e_method_call(e_this(), "release", vec![])),
-                    s_expr(e_call("elephc_ftp_warnings_clear", vec![])),
+                    s_try(vec![
+                        s_expr(e_method_call(e_this(), "release", vec![])),
+                    ], vec![
+                    ], Some(vec![
+                        s_expr(e_call("elephc_ftp_warnings_clear", vec![])),
+                    ])),
                 ]),
         )
         .method(
@@ -63,15 +66,19 @@ pub(super) fn decl_class_elephc_ftp_session() -> Stmt {
                     s_prop_assign(e_this(), "handle", e_int(0)),
                     s_assign("_stream", e_this_prop("stream")),
                     s_prop_assign(e_this(), "stream", e_null()),
-                    s_if(
-                        e_binop(e_this_prop("closestream"), BinOp::And, e_call("is_resource", vec![e_var("_stream")])),
-                        vec![
-                            s_expr(e_call("__elephc_ftp_close_stream", vec![e_var("_stream")])),
-                        ],
-                        vec![],
-                        None,
-                    ),
-                    s_expr(e_call("elephc_ftp_close", vec![e_var("_handle")])),
+                    s_try(vec![
+                        s_if(
+                            e_binop(e_this_prop("closestream"), BinOp::And, e_call("is_resource", vec![e_var("_stream")])),
+                            vec![
+                                s_expr(e_call("fclose", vec![e_var("_stream")])),
+                            ],
+                            vec![],
+                            None,
+                        ),
+                    ], vec![
+                    ], Some(vec![
+                        s_expr(e_call("elephc_ftp_close", vec![e_var("_handle")])),
+                    ])),
                 ]),
         )
         .build()

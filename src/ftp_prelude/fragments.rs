@@ -77,6 +77,8 @@ extern "elephc_ftp" {
     function elephc_ftp_warnings_clear(): void;
 }
 
+extern function elephc_stream_path_has_user_wrapper(string $path, int $path_len): int;
+
 /**
  * Owns one bridge session and the state php-src keeps beside it in ftpbuf_t.
  *
@@ -86,9 +88,6 @@ extern "elephc_ftp" {
  */
 final class __elephc_ftp_session
 {
-    // The message of the last warning caught while opening a local file.
-    public static string $warning = "";
-
     // The bridge session, 0 once the connection is closed.
     public int $handle = 0;
     // php-src's ftp->stream, ftp->direction and ftp->closestream: the PHP stream of the
@@ -105,8 +104,11 @@ final class __elephc_ftp_session
 
     public function __destruct()
     {
-        $this->release();
-        elephc_ftp_warnings_clear();
+        try {
+            $this->release();
+        } finally {
+            elephc_ftp_warnings_clear();
+        }
     }
 
     // php-src's ftp_close(): closes the data connection, the stream of an unfinished
@@ -120,10 +122,13 @@ final class __elephc_ftp_session
         $this->handle = 0;
         $_stream = $this->stream;
         $this->stream = null;
-        if ($this->closestream && is_resource($_stream)) {
-            __elephc_ftp_close_stream($_stream);
+        try {
+            if ($this->closestream && is_resource($_stream)) {
+                fclose($_stream);
+            }
+        } finally {
+            elephc_ftp_close($_handle);
         }
-        elephc_ftp_close($_handle);
     }
 }
 
@@ -336,53 +341,24 @@ function __elephc_ftp_stream(mixed $stream, string $function, int $argument): vo
 }
 
 /**
- * Closes a stream the extension opened itself, ignoring one the program closed first.
- */
-function __elephc_ftp_close_stream(mixed $stream): void
-{
-    try {
-        fclose($stream);
-    } catch (\Throwable $_ignored) {
-    }
-}
-
-/**
- * Error handler installed while a local file is opened: keeps the stream layer's
- * message instead of displaying it under fopen()'s name.
- */
-function __elephc_ftp_capture_warning(int $code, string $message): bool
-{
-    $_unused = $code;
-    __elephc_ftp_session::$warning = $message;
-    return true;
-}
-
-/**
- * php-src's php_stream_open_wrapper(..., REPORT_ERRORS): opens a local file through
- * the stream wrappers and reports a failure under the ftp function's own name, with
- * the reason PHP gives. The stream layer's own message is used when it carries one;
- * for a plain path the bridge supplies the C library's reason. PHP 8.6 stopped
- * naming the path in the warning.
+ * Opens through PHP streams. Let user wrappers report their own warnings and
+ * emit the outer open failure under the FTP function's name.
  */
 function __elephc_ftp_open_local(string $path, string $mode, string $function): mixed
 {
-    __elephc_ftp_session::$warning = "";
-    set_error_handler("__elephc_ftp_capture_warning");
-    try {
+    if (elephc_stream_path_has_user_wrapper($path, strlen($path)) === 1) {
         $_stream = fopen($path, $mode);
-    } finally {
-        restore_error_handler();
+    } else {
+        // The native opener currently needs the plus immediately after the mode letter.
+        $_native_mode = $mode === "rb+" || $mode === "rt+" ? "r+b" : $mode;
+        $_stream = @fopen($path, $_native_mode);
     }
     if (is_resource($_stream)) {
         return $_stream;
     }
-    $_message = __elephc_ftp_session::$warning;
     $_reason = "operation failed";
-    $_marker = strpos($_message, "Failed to open stream: ");
-    if ($_marker !== false) {
-        $_reason = substr($_message, $_marker + 23);
-    } elseif (strpos($path, "://") === false) {
-        $_length = elephc_ftp_open_error($path, strlen($path), $mode === "rb" ? 0 : 1);
+    if (strpos($path, "://") === false) {
+        $_length = elephc_ftp_open_error($path, strlen($path), $mode === "rb" || $mode === "rt" ? 0 : 1);
         if ($_length >= 0) {
             $_reason = __elephc_ftp_out($_length);
         }
@@ -529,16 +505,17 @@ function __elephc_ftp_seek_upload(int $handle, string $function, mixed $stream, 
  * resumed download it tries to open the existing file for update first, and falls
  * back to creating it. Returns [stream|false, restart position].
  */
-function __elephc_ftp_open_download(int $handle, string $function, string $local, int $offset): array
+function __elephc_ftp_open_download(int $handle, string $function, string $local, int $mode, int $offset): array
 {
     $_autoseek = elephc_ftp_state($handle, 3) === 1;
     if (!$_autoseek && $offset === FTP_AUTORESUME) {
         $offset = 0;
     }
+    $_write_mode = $mode === FTP_ASCII ? "wt" : "wb";
     if ($_autoseek && $offset !== 0) {
-        $_stream = __elephc_ftp_open_local($local, "r+b", $function);
+        $_stream = __elephc_ftp_open_local($local, $mode === FTP_ASCII ? "rt+" : "rb+", $function);
         if (!is_resource($_stream)) {
-            $_stream = __elephc_ftp_open_local($local, "wb", $function);
+            $_stream = __elephc_ftp_open_local($local, $_write_mode, $function);
         }
         if (is_resource($_stream)) {
             if ($offset === FTP_AUTORESUME) {
@@ -551,7 +528,7 @@ function __elephc_ftp_open_download(int $handle, string $function, string $local
         }
         return [$_stream, $offset];
     }
-    return [__elephc_ftp_open_local($local, "wb", $function), $offset];
+    return [__elephc_ftp_open_local($local, $_write_mode, $function), $offset];
 }
 
 /**
@@ -578,11 +555,16 @@ function __elephc_ftp_download(int $handle, string $function, mixed $stream, str
         }
         if ($_length === -1) {
             $_length = elephc_ftp_out_len();
-            if ($_length > 0) {
-                $_tail = __elephc_ftp_out($_length);
-                fwrite($stream, $_tail);
+            try {
+                if ($_length > 0) {
+                    $_tail = __elephc_ftp_out($_length);
+                    fwrite($stream, $_tail);
+                }
+            } finally {
+                $_status = elephc_ftp_get_close($handle);
             }
-            break;
+            __elephc_ftp_warnings($function);
+            return $_status === 1;
         }
         if ($_length === 0) {
             continue;
@@ -602,9 +584,6 @@ function __elephc_ftp_download(int $handle, string $function, mixed $stream, str
             return false;
         }
     }
-    $_status = elephc_ftp_get_close($handle);
-    __elephc_ftp_warnings($function);
-    return $_status === 1;
 }
 
 /**
@@ -618,7 +597,9 @@ function __elephc_ftp_send_stream(int $handle, mixed $stream, int $mode, bool $o
     if ($mode === FTP_ASCII) {
         $_buffer = "";
         while (!feof($stream)) {
-            $_chunk = fread($stream, 4096);
+            // Each input byte may expand to two bytes. Read only what fits so
+            // the next non-blocking step starts at the correct stream position.
+            $_chunk = fread($stream, intdiv(4096 - strlen($_buffer), 2));
             if (!is_string($_chunk) || $_chunk === "") {
                 break;
             }
@@ -722,10 +703,13 @@ function __elephc_ftp_nb_read(\__elephc_ftp_session $session, string $function):
         __elephc_ftp_warnings($function);
         return $_status;
     }
-    if ($_length > 0) {
-        fwrite($_stream, $_chunk);
+    try {
+        if ($_length > 0) {
+            fwrite($_stream, $_chunk);
+        }
+    } finally {
+        $_status = elephc_ftp_nb_read_finish($_handle);
     }
-    $_status = elephc_ftp_nb_read_finish($_handle);
     __elephc_ftp_warnings($function);
     return $_status;
 }
@@ -954,13 +938,9 @@ function ftp_fget(mixed $ftp, $stream, string $remote_filename, int $mode = FTP_
     $_handle = __elephc_ftp_handle($ftp, "ftp_fget");
     __elephc_ftp_mode($mode, "ftp_fget");
     $_offset = __elephc_ftp_seek_download($_handle, $stream, $offset);
-    $_done = false;
-    try {
-        $_done = __elephc_ftp_download($_handle, "ftp_fget", $stream, $remote_filename, $mode, $_offset);
-    } finally {
-        if (!$_done) {
-            __elephc_ftp_reply_warning($_handle, "ftp_fget");
-        }
+    $_done = __elephc_ftp_download($_handle, "ftp_fget", $stream, $remote_filename, $mode, $_offset);
+    if (!$_done) {
+        __elephc_ftp_reply_warning($_handle, "ftp_fget");
     }
     return $_done;
 }
@@ -978,13 +958,9 @@ function ftp_nb_fget(mixed $ftp, $stream, string $remote_filename, int $mode = F
     }
     $_session->direction = false;
     $_session->closestream = false;
-    $_status = FTP_FAILED;
-    try {
-        $_status = __elephc_ftp_nb_download($_session, "ftp_nb_fget", $stream, $remote_filename, $mode, $_offset);
-    } finally {
-        if ($_status === FTP_FAILED) {
-            __elephc_ftp_reply_warning($_handle, "ftp_nb_fget");
-        }
+    $_status = __elephc_ftp_nb_download($_session, "ftp_nb_fget", $stream, $remote_filename, $mode, $_offset);
+    if ($_status === FTP_FAILED) {
+        __elephc_ftp_reply_warning($_handle, "ftp_nb_fget");
     }
     return $_status;
 }
@@ -1004,7 +980,7 @@ function ftp_get(mixed $ftp, string $local_filename, string $remote_filename, in
     __elephc_ftp_path($remote_filename, "ftp_get", 3, "remote_filename");
     $_handle = __elephc_ftp_handle($ftp, "ftp_get");
     __elephc_ftp_mode($mode, "ftp_get");
-    $_opened = __elephc_ftp_open_download($_handle, "ftp_get", $local_filename, $offset);
+    $_opened = __elephc_ftp_open_download($_handle, "ftp_get", $local_filename, $mode, $offset);
     $_stream = $_opened[0];
     $_offset = (int) $_opened[1];
     if (!is_resource($_stream)) {
@@ -1015,11 +991,16 @@ function ftp_get(mixed $ftp, string $local_filename, string $remote_filename, in
     try {
         $_done = __elephc_ftp_download($_handle, "ftp_get", $_stream, $remote_filename, $mode, $_offset);
     } finally {
-        __elephc_ftp_close_stream($_stream);
-        if (!$_done) {
-            elephc_ftp_unlink($local_filename, strlen($local_filename));
-            __elephc_ftp_reply_warning($_handle, "ftp_get");
+        try {
+            fclose($_stream);
+        } finally {
+            if (!$_done) {
+                elephc_ftp_unlink($local_filename, strlen($local_filename));
+            }
         }
+    }
+    if (!$_done) {
+        __elephc_ftp_reply_warning($_handle, "ftp_get");
     }
     return $_done;
 }
@@ -1032,7 +1013,7 @@ function ftp_nb_get(mixed $ftp, string $local_filename, string $remote_filename,
         return false;
     }
     __elephc_ftp_mode($mode, "ftp_nb_get");
-    $_opened = __elephc_ftp_open_download($_handle, "ftp_nb_get", $local_filename, $offset);
+    $_opened = __elephc_ftp_open_download($_handle, "ftp_nb_get", $local_filename, $mode, $offset);
     $_stream = $_opened[0];
     $_offset = (int) $_opened[1];
     if (!is_resource($_stream)) {
@@ -1045,15 +1026,19 @@ function ftp_nb_get(mixed $ftp, string $local_filename, string $remote_filename,
     try {
         $_status = __elephc_ftp_nb_download($_session, "ftp_nb_get", $_stream, $remote_filename, $mode, $_offset);
     } finally {
-        if ($_status === FTP_FAILED) {
+        if ($_status !== FTP_MOREDATA) {
             $_session->stream = null;
-            __elephc_ftp_close_stream($_stream);
-            elephc_ftp_unlink($local_filename, strlen($local_filename));
-            __elephc_ftp_reply_warning($_handle, "ftp_nb_get");
-        } elseif ($_status === FTP_FINISHED) {
-            $_session->stream = null;
-            __elephc_ftp_close_stream($_stream);
+            try {
+                fclose($_stream);
+            } finally {
+                if ($_status === FTP_FAILED) {
+                    elephc_ftp_unlink($local_filename, strlen($local_filename));
+                }
+            }
         }
+    }
+    if ($_status === FTP_FAILED) {
+        __elephc_ftp_reply_warning($_handle, "ftp_nb_get");
     }
     return $_status;
 }
@@ -1078,12 +1063,12 @@ function ftp_nb_continue(mixed $ftp): int
             $_stream = $_session->stream;
             $_session->stream = null;
             if (is_resource($_stream)) {
-                __elephc_ftp_close_stream($_stream);
+                fclose($_stream);
             }
         }
-        if ($_status === FTP_FAILED) {
-            __elephc_builtin_warning("ftp_nb_continue(): " . __elephc_ftp_out(elephc_ftp_response($_handle)));
-        }
+    }
+    if ($_status === FTP_FAILED) {
+        __elephc_builtin_warning("ftp_nb_continue(): " . __elephc_ftp_out(elephc_ftp_response($_handle)));
     }
     return $_status;
 }
@@ -1137,7 +1122,7 @@ function ftp_put(mixed $ftp, string $remote_filename, string $local_filename, in
     __elephc_ftp_path($local_filename, "ftp_put", 3, "local_filename");
     $_handle = __elephc_ftp_handle($ftp, "ftp_put");
     __elephc_ftp_mode($mode, "ftp_put");
-    $_stream = __elephc_ftp_open_local($local_filename, "rb", "ftp_put");
+    $_stream = __elephc_ftp_open_local($local_filename, $mode === FTP_ASCII ? "rt" : "rb", "ftp_put");
     if (!is_resource($_stream)) {
         return false;
     }
@@ -1146,7 +1131,7 @@ function ftp_put(mixed $ftp, string $remote_filename, string $local_filename, in
         $_offset = __elephc_ftp_seek_upload($_handle, "ftp_put", $_stream, $remote_filename, $offset);
         $_done = __elephc_ftp_upload($_handle, "ftp_put", false, $_stream, $remote_filename, $mode, $_offset);
     } finally {
-        __elephc_ftp_close_stream($_stream);
+        fclose($_stream);
         if (!$_done) {
             __elephc_ftp_reply_warning($_handle, "ftp_put");
         }
@@ -1161,7 +1146,7 @@ function ftp_append(mixed $ftp, string $remote_filename, string $local_filename,
     __elephc_ftp_path($local_filename, "ftp_append", 3, "local_filename");
     $_handle = __elephc_ftp_handle($ftp, "ftp_append");
     __elephc_ftp_mode($mode, "ftp_append");
-    $_stream = __elephc_ftp_open_local($local_filename, "rb", "ftp_append");
+    $_stream = __elephc_ftp_open_local($local_filename, $mode === FTP_ASCII ? "rt" : "rb", "ftp_append");
     if (!is_resource($_stream)) {
         return false;
     }
@@ -1169,7 +1154,7 @@ function ftp_append(mixed $ftp, string $remote_filename, string $local_filename,
     try {
         $_done = __elephc_ftp_upload($_handle, "ftp_append", true, $_stream, $remote_filename, $mode, 0);
     } finally {
-        __elephc_ftp_close_stream($_stream);
+        fclose($_stream);
         if (!$_done) {
             __elephc_ftp_reply_warning($_handle, "ftp_append");
         }
@@ -1185,7 +1170,7 @@ function ftp_nb_put(mixed $ftp, string $remote_filename, string $local_filename,
     $_session = __elephc_ftp_live_session($ftp, "ftp_nb_put");
     $_handle = $_session->handle;
     __elephc_ftp_mode($mode, "ftp_nb_put");
-    $_stream = __elephc_ftp_open_local($local_filename, "rb", "ftp_nb_put");
+    $_stream = __elephc_ftp_open_local($local_filename, $mode === FTP_ASCII ? "rt" : "rb", "ftp_nb_put");
     if (!is_resource($_stream)) {
         return false;
     }
@@ -1202,10 +1187,10 @@ function ftp_nb_put(mixed $ftp, string $remote_filename, string $local_filename,
         $_status = __elephc_ftp_nb_upload($_session, "ftp_nb_put", $_stream, $remote_filename, $mode, $_offset);
     } finally {
         if (!$_started) {
-            __elephc_ftp_close_stream($_stream);
+            fclose($_stream);
         } elseif ($_status !== FTP_MOREDATA) {
             $_session->stream = null;
-            __elephc_ftp_close_stream($_stream);
+            fclose($_stream);
             if ($_status === FTP_FAILED) {
                 __elephc_builtin_warning("ftp_nb_put(): " . __elephc_ftp_out(elephc_ftp_response($_handle)));
             }

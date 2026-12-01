@@ -355,47 +355,12 @@ pub(super) fn decl_fn_elephc_ftp_stream() -> Stmt {
         .build()
 }
 
-/// Builds `__elephc_ftp_close_stream`.
-///
-/// Closes a stream the extension opened itself, ignoring one the program closed first.
-pub(super) fn decl_fn_elephc_ftp_close_stream() -> Stmt {
-    function("__elephc_ftp_close_stream")
-        .param("stream", t_mixed())
-        .returns(TypeExpr::Void)
-        .body(vec![
-            s_try(vec![
-                s_expr(e_call("fclose", vec![e_var("stream")])),
-            ], vec![
-                (vec!["\\Throwable"], Some("_ignored"), vec![]),
-            ], None),
-        ])
-        .build()
-}
-
-/// Builds `__elephc_ftp_capture_warning`.
-///
-/// Error handler installed while a local file is opened: keeps the stream layer's
-/// message instead of displaying it under fopen()'s name.
-pub(super) fn decl_fn_elephc_ftp_capture_warning() -> Stmt {
-    function("__elephc_ftp_capture_warning")
-        .param("code", TypeExpr::Int)
-        .param("message", TypeExpr::Str)
-        .returns(TypeExpr::Bool)
-        .body(vec![
-            s_assign("_unused", e_var("code")),
-            s_static_prop_assign("__elephc_ftp_session", "warning", e_var("message")),
-            s_return(e_bool(true)),
-        ])
-        .build()
-}
-
 /// Builds `__elephc_ftp_open_local`.
 ///
 /// php-src's php_stream_open_wrapper(..., REPORT_ERRORS): opens a local file through
-/// the stream wrappers and reports a failure under the ftp function's own name, with
-/// the reason PHP gives. The stream layer's own message is used when it carries one;
-/// for a plain path the bridge supplies the C library's reason. PHP 8.6 stopped
-/// naming the path in the warning.
+/// the stream wrappers and reports a failure under the ftp function's own name.
+/// User wrappers run under the application's error handler. For plain paths, the
+/// bridge supplies the C library's reason. PHP 8.6 stopped naming the path.
 pub(super) fn decl_fn_elephc_ftp_open_local() -> Stmt {
     function("__elephc_ftp_open_local")
         .param("path", TypeExpr::Str)
@@ -403,14 +368,17 @@ pub(super) fn decl_fn_elephc_ftp_open_local() -> Stmt {
         .param("function", TypeExpr::Str)
         .returns(t_mixed())
         .body(vec![
-            s_static_prop_assign("__elephc_ftp_session", "warning", e_str("")),
-            s_expr(e_call("set_error_handler", vec![e_str("__elephc_ftp_capture_warning")])),
-            s_try(vec![
-                s_assign("_stream", e_call("fopen", vec![e_var("path"), e_var("mode")])),
-            ], vec![
-            ], Some(vec![
-                s_expr(e_call("restore_error_handler", vec![])),
-            ])),
+            s_if(
+                e_binop(e_call("elephc_stream_path_has_user_wrapper", vec![e_var("path"), e_call("strlen", vec![e_var("path")])]), BinOp::StrictEq, e_int(1)),
+                vec![
+                    s_assign("_stream", e_call("fopen", vec![e_var("path"), e_var("mode")])),
+                ],
+                vec![],
+                Some(vec![
+                s_assign("_native_mode", e_ternary(e_binop(e_binop(e_var("mode"), BinOp::StrictEq, e_str("rb+")), BinOp::Or, e_binop(e_var("mode"), BinOp::StrictEq, e_str("rt+"))), e_str("r+b"), e_var("mode"))),
+                s_assign("_stream", e_error_suppress(e_call("fopen", vec![e_var("path"), e_var("_native_mode")]))),
+            ]),
+            ),
             s_if(
                 e_call("is_resource", vec![e_var("_stream")]),
                 vec![
@@ -419,27 +387,21 @@ pub(super) fn decl_fn_elephc_ftp_open_local() -> Stmt {
                 vec![],
                 None,
             ),
-            s_assign("_message", e_static_prop("__elephc_ftp_session", "warning")),
             s_assign("_reason", e_str("operation failed")),
-            s_assign("_marker", e_call("strpos", vec![e_var("_message"), e_str("Failed to open stream: ")])),
             s_if(
-                e_binop(e_var("_marker"), BinOp::StrictNotEq, e_bool(false)),
+                e_binop(e_call("strpos", vec![e_var("path"), e_str("://")]), BinOp::StrictEq, e_bool(false)),
                 vec![
-                    s_assign("_reason", e_call("substr", vec![e_var("_message"), e_binop(e_var("_marker"), BinOp::Add, e_int(23))])),
+                    s_assign("_length", e_call("elephc_ftp_open_error", vec![e_var("path"), e_call("strlen", vec![e_var("path")]), e_ternary(e_binop(e_binop(e_var("mode"), BinOp::StrictEq, e_str("rb")), BinOp::Or, e_binop(e_var("mode"), BinOp::StrictEq, e_str("rt"))), e_int(0), e_int(1))])),
+                    s_if(
+                        e_binop(e_var("_length"), BinOp::GtEq, e_int(0)),
+                        vec![
+                            s_assign("_reason", e_call("__elephc_ftp_out", vec![e_var("_length")])),
+                        ],
+                        vec![],
+                        None,
+                    ),
                 ],
-                vec![
-                    (e_binop(e_call("strpos", vec![e_var("path"), e_str("://")]), BinOp::StrictEq, e_bool(false)), vec![
-                        s_assign("_length", e_call("elephc_ftp_open_error", vec![e_var("path"), e_call("strlen", vec![e_var("path")]), e_ternary(e_binop(e_var("mode"), BinOp::StrictEq, e_str("rb")), e_int(0), e_int(1))])),
-                        s_if(
-                            e_binop(e_var("_length"), BinOp::GtEq, e_int(0)),
-                            vec![
-                                s_assign("_reason", e_call("__elephc_ftp_out", vec![e_var("_length")])),
-                            ],
-                            vec![],
-                            None,
-                        ),
-                    ]),
-                ],
+                vec![],
                 None,
             ),
             s_assign("_origin", e_binop(e_binop(e_binop(e_var("function"), BinOp::Concat, e_str("(")), BinOp::Concat, e_var("path")), BinOp::Concat, e_str(")"))),

@@ -31,20 +31,15 @@ pub(super) fn decl_fn_ftp_fget() -> Stmt {
             s_assign("_handle", e_call("__elephc_ftp_handle", vec![e_var("ftp"), e_str("ftp_fget")])),
             s_expr(e_call("__elephc_ftp_mode", vec![e_var("mode"), e_str("ftp_fget")])),
             s_assign("_offset", e_call("__elephc_ftp_seek_download", vec![e_var("_handle"), e_var("stream"), e_var("offset")])),
-            s_assign("_done", e_bool(false)),
-            s_try(vec![
-                s_assign("_done", e_call("__elephc_ftp_download", vec![e_var("_handle"), e_str("ftp_fget"), e_var("stream"), e_var("remote_filename"), e_var("mode"), e_var("_offset")])),
-            ], vec![
-            ], Some(vec![
-                s_if(
-                    e_not(e_var("_done")),
-                    vec![
-                        s_expr(e_call("__elephc_ftp_reply_warning", vec![e_var("_handle"), e_str("ftp_fget")])),
-                    ],
-                    vec![],
-                    None,
-                ),
-            ])),
+            s_assign("_done", e_call("__elephc_ftp_download", vec![e_var("_handle"), e_str("ftp_fget"), e_var("stream"), e_var("remote_filename"), e_var("mode"), e_var("_offset")])),
+            s_if(
+                e_not(e_var("_done")),
+                vec![
+                    s_expr(e_call("__elephc_ftp_reply_warning", vec![e_var("_handle"), e_str("ftp_fget")])),
+                ],
+                vec![],
+                None,
+            ),
             s_return(e_var("_done")),
         ])
         .build()
@@ -76,20 +71,15 @@ pub(super) fn decl_fn_ftp_nb_fget() -> Stmt {
             ),
             s_prop_assign(e_var("_session"), "direction", e_bool(false)),
             s_prop_assign(e_var("_session"), "closestream", e_bool(false)),
-            s_assign("_status", e_const("FTP_FAILED")),
-            s_try(vec![
-                s_assign("_status", e_call("__elephc_ftp_nb_download", vec![e_var("_session"), e_str("ftp_nb_fget"), e_var("stream"), e_var("remote_filename"), e_var("mode"), e_var("_offset")])),
-            ], vec![
-            ], Some(vec![
-                s_if(
-                    e_binop(e_var("_status"), BinOp::StrictEq, e_const("FTP_FAILED")),
-                    vec![
-                        s_expr(e_call("__elephc_ftp_reply_warning", vec![e_var("_handle"), e_str("ftp_nb_fget")])),
-                    ],
-                    vec![],
-                    None,
-                ),
-            ])),
+            s_assign("_status", e_call("__elephc_ftp_nb_download", vec![e_var("_session"), e_str("ftp_nb_fget"), e_var("stream"), e_var("remote_filename"), e_var("mode"), e_var("_offset")])),
+            s_if(
+                e_binop(e_var("_status"), BinOp::StrictEq, e_const("FTP_FAILED")),
+                vec![
+                    s_expr(e_call("__elephc_ftp_reply_warning", vec![e_var("_handle"), e_str("ftp_nb_fget")])),
+                ],
+                vec![],
+                None,
+            ),
             s_return(e_var("_status")),
         ])
         .build()
@@ -110,7 +100,7 @@ pub(super) fn decl_fn_ftp_get() -> Stmt {
             s_expr(e_call("__elephc_ftp_path", vec![e_var("remote_filename"), e_str("ftp_get"), e_int(3), e_str("remote_filename")])),
             s_assign("_handle", e_call("__elephc_ftp_handle", vec![e_var("ftp"), e_str("ftp_get")])),
             s_expr(e_call("__elephc_ftp_mode", vec![e_var("mode"), e_str("ftp_get")])),
-            s_assign("_opened", e_call("__elephc_ftp_open_download", vec![e_var("_handle"), e_str("ftp_get"), e_var("local_filename"), e_var("offset")])),
+            s_assign("_opened", e_call("__elephc_ftp_open_download", vec![e_var("_handle"), e_str("ftp_get"), e_var("local_filename"), e_var("mode"), e_var("offset")])),
             s_assign("_stream", e_index(e_var("_opened"), e_int(0))),
             s_assign("_offset", e_cast(CastType::Int, e_index(e_var("_opened"), e_int(1)))),
             s_if(
@@ -127,17 +117,28 @@ pub(super) fn decl_fn_ftp_get() -> Stmt {
                 s_assign("_done", e_call("__elephc_ftp_download", vec![e_var("_handle"), e_str("ftp_get"), e_var("_stream"), e_var("remote_filename"), e_var("mode"), e_var("_offset")])),
             ], vec![
             ], Some(vec![
-                s_expr(e_call("__elephc_ftp_close_stream", vec![e_var("_stream")])),
-                s_if(
-                    e_not(e_var("_done")),
-                    vec![
-                        s_expr(e_call("elephc_ftp_unlink", vec![e_var("local_filename"), e_call("strlen", vec![e_var("local_filename")])])),
-                        s_expr(e_call("__elephc_ftp_reply_warning", vec![e_var("_handle"), e_str("ftp_get")])),
-                    ],
-                    vec![],
-                    None,
-                ),
+                s_try(vec![
+                    s_expr(e_call("fclose", vec![e_var("_stream")])),
+                ], vec![
+                ], Some(vec![
+                    s_if(
+                        e_not(e_var("_done")),
+                        vec![
+                            s_expr(e_call("elephc_ftp_unlink", vec![e_var("local_filename"), e_call("strlen", vec![e_var("local_filename")])])),
+                        ],
+                        vec![],
+                        None,
+                    ),
+                ])),
             ])),
+            s_if(
+                e_not(e_var("_done")),
+                vec![
+                    s_expr(e_call("__elephc_ftp_reply_warning", vec![e_var("_handle"), e_str("ftp_get")])),
+                ],
+                vec![],
+                None,
+            ),
             s_return(e_var("_done")),
         ])
         .build()
@@ -164,7 +165,7 @@ pub(super) fn decl_fn_ftp_nb_get() -> Stmt {
                 None,
             ),
             s_expr(e_call("__elephc_ftp_mode", vec![e_var("mode"), e_str("ftp_nb_get")])),
-            s_assign("_opened", e_call("__elephc_ftp_open_download", vec![e_var("_handle"), e_str("ftp_nb_get"), e_var("local_filename"), e_var("offset")])),
+            s_assign("_opened", e_call("__elephc_ftp_open_download", vec![e_var("_handle"), e_str("ftp_nb_get"), e_var("local_filename"), e_var("mode"), e_var("offset")])),
             s_assign("_stream", e_index(e_var("_opened"), e_int(0))),
             s_assign("_offset", e_cast(CastType::Int, e_index(e_var("_opened"), e_int(1)))),
             s_if(
@@ -184,22 +185,35 @@ pub(super) fn decl_fn_ftp_nb_get() -> Stmt {
             ], vec![
             ], Some(vec![
                 s_if(
-                    e_binop(e_var("_status"), BinOp::StrictEq, e_const("FTP_FAILED")),
+                    e_binop(e_var("_status"), BinOp::StrictNotEq, e_const("FTP_MOREDATA")),
                     vec![
                         s_prop_assign(e_var("_session"), "stream", e_null()),
-                        s_expr(e_call("__elephc_ftp_close_stream", vec![e_var("_stream")])),
-                        s_expr(e_call("elephc_ftp_unlink", vec![e_var("local_filename"), e_call("strlen", vec![e_var("local_filename")])])),
-                        s_expr(e_call("__elephc_ftp_reply_warning", vec![e_var("_handle"), e_str("ftp_nb_get")])),
+                        s_try(vec![
+                            s_expr(e_call("fclose", vec![e_var("_stream")])),
+                        ], vec![
+                        ], Some(vec![
+                            s_if(
+                                e_binop(e_var("_status"), BinOp::StrictEq, e_const("FTP_FAILED")),
+                                vec![
+                                    s_expr(e_call("elephc_ftp_unlink", vec![e_var("local_filename"), e_call("strlen", vec![e_var("local_filename")])])),
+                                ],
+                                vec![],
+                                None,
+                            ),
+                        ])),
                     ],
-                    vec![
-                    (e_binop(e_var("_status"), BinOp::StrictEq, e_const("FTP_FINISHED")), vec![
-                        s_prop_assign(e_var("_session"), "stream", e_null()),
-                        s_expr(e_call("__elephc_ftp_close_stream", vec![e_var("_stream")])),
-                    ]),
-                ],
+                    vec![],
                     None,
                 ),
             ])),
+            s_if(
+                e_binop(e_var("_status"), BinOp::StrictEq, e_const("FTP_FAILED")),
+                vec![
+                    s_expr(e_call("__elephc_ftp_reply_warning", vec![e_var("_handle"), e_str("ftp_nb_get")])),
+                ],
+                vec![],
+                None,
+            ),
             s_return(e_var("_status")),
         ])
         .build()
@@ -244,7 +258,7 @@ pub(super) fn decl_fn_ftp_nb_continue() -> Stmt {
                         s_if(
                             e_call("is_resource", vec![e_var("_stream")]),
                             vec![
-                                s_expr(e_call("__elephc_ftp_close_stream", vec![e_var("_stream")])),
+                                s_expr(e_call("fclose", vec![e_var("_stream")])),
                             ],
                             vec![],
                             None,
@@ -253,15 +267,15 @@ pub(super) fn decl_fn_ftp_nb_continue() -> Stmt {
                     vec![],
                     None,
                 ),
-                s_if(
-                    e_binop(e_var("_status"), BinOp::StrictEq, e_const("FTP_FAILED")),
-                    vec![
-                        s_expr(e_call("__elephc_builtin_warning", vec![e_binop(e_str("ftp_nb_continue(): "), BinOp::Concat, e_call("__elephc_ftp_out", vec![e_call("elephc_ftp_response", vec![e_var("_handle")])]))])),
-                    ],
-                    vec![],
-                    None,
-                ),
             ])),
+            s_if(
+                e_binop(e_var("_status"), BinOp::StrictEq, e_const("FTP_FAILED")),
+                vec![
+                    s_expr(e_call("__elephc_builtin_warning", vec![e_binop(e_str("ftp_nb_continue(): "), BinOp::Concat, e_call("__elephc_ftp_out", vec![e_call("elephc_ftp_response", vec![e_var("_handle")])]))])),
+                ],
+                vec![],
+                None,
+            ),
             s_return(e_var("_status")),
         ])
         .build()
@@ -361,7 +375,7 @@ pub(super) fn decl_fn_ftp_put() -> Stmt {
             s_expr(e_call("__elephc_ftp_path", vec![e_var("local_filename"), e_str("ftp_put"), e_int(3), e_str("local_filename")])),
             s_assign("_handle", e_call("__elephc_ftp_handle", vec![e_var("ftp"), e_str("ftp_put")])),
             s_expr(e_call("__elephc_ftp_mode", vec![e_var("mode"), e_str("ftp_put")])),
-            s_assign("_stream", e_call("__elephc_ftp_open_local", vec![e_var("local_filename"), e_str("rb"), e_str("ftp_put")])),
+            s_assign("_stream", e_call("__elephc_ftp_open_local", vec![e_var("local_filename"), e_ternary(e_binop(e_var("mode"), BinOp::StrictEq, e_const("FTP_ASCII")), e_str("rt"), e_str("rb")), e_str("ftp_put")])),
             s_if(
                 e_not(e_call("is_resource", vec![e_var("_stream")])),
                 vec![
@@ -376,7 +390,7 @@ pub(super) fn decl_fn_ftp_put() -> Stmt {
                 s_assign("_done", e_call("__elephc_ftp_upload", vec![e_var("_handle"), e_str("ftp_put"), e_bool(false), e_var("_stream"), e_var("remote_filename"), e_var("mode"), e_var("_offset")])),
             ], vec![
             ], Some(vec![
-                s_expr(e_call("__elephc_ftp_close_stream", vec![e_var("_stream")])),
+                s_expr(e_call("fclose", vec![e_var("_stream")])),
                 s_if(
                     e_not(e_var("_done")),
                     vec![
@@ -405,7 +419,7 @@ pub(super) fn decl_fn_ftp_append() -> Stmt {
             s_expr(e_call("__elephc_ftp_path", vec![e_var("local_filename"), e_str("ftp_append"), e_int(3), e_str("local_filename")])),
             s_assign("_handle", e_call("__elephc_ftp_handle", vec![e_var("ftp"), e_str("ftp_append")])),
             s_expr(e_call("__elephc_ftp_mode", vec![e_var("mode"), e_str("ftp_append")])),
-            s_assign("_stream", e_call("__elephc_ftp_open_local", vec![e_var("local_filename"), e_str("rb"), e_str("ftp_append")])),
+            s_assign("_stream", e_call("__elephc_ftp_open_local", vec![e_var("local_filename"), e_ternary(e_binop(e_var("mode"), BinOp::StrictEq, e_const("FTP_ASCII")), e_str("rt"), e_str("rb")), e_str("ftp_append")])),
             s_if(
                 e_not(e_call("is_resource", vec![e_var("_stream")])),
                 vec![
@@ -419,7 +433,7 @@ pub(super) fn decl_fn_ftp_append() -> Stmt {
                 s_assign("_done", e_call("__elephc_ftp_upload", vec![e_var("_handle"), e_str("ftp_append"), e_bool(true), e_var("_stream"), e_var("remote_filename"), e_var("mode"), e_int(0)])),
             ], vec![
             ], Some(vec![
-                s_expr(e_call("__elephc_ftp_close_stream", vec![e_var("_stream")])),
+                s_expr(e_call("fclose", vec![e_var("_stream")])),
                 s_if(
                     e_not(e_var("_done")),
                     vec![
@@ -450,7 +464,7 @@ pub(super) fn decl_fn_ftp_nb_put() -> Stmt {
             s_assign("_session", e_call("__elephc_ftp_live_session", vec![e_var("ftp"), e_str("ftp_nb_put")])),
             s_assign("_handle", e_prop(e_var("_session"), "handle")),
             s_expr(e_call("__elephc_ftp_mode", vec![e_var("mode"), e_str("ftp_nb_put")])),
-            s_assign("_stream", e_call("__elephc_ftp_open_local", vec![e_var("local_filename"), e_str("rb"), e_str("ftp_nb_put")])),
+            s_assign("_stream", e_call("__elephc_ftp_open_local", vec![e_var("local_filename"), e_ternary(e_binop(e_var("mode"), BinOp::StrictEq, e_const("FTP_ASCII")), e_str("rt"), e_str("rb")), e_str("ftp_nb_put")])),
             s_if(
                 e_not(e_call("is_resource", vec![e_var("_stream")])),
                 vec![
@@ -480,12 +494,12 @@ pub(super) fn decl_fn_ftp_nb_put() -> Stmt {
                 s_if(
                     e_not(e_var("_started")),
                     vec![
-                        s_expr(e_call("__elephc_ftp_close_stream", vec![e_var("_stream")])),
+                        s_expr(e_call("fclose", vec![e_var("_stream")])),
                     ],
                     vec![
                     (e_binop(e_var("_status"), BinOp::StrictNotEq, e_const("FTP_MOREDATA")), vec![
                         s_prop_assign(e_var("_session"), "stream", e_null()),
-                        s_expr(e_call("__elephc_ftp_close_stream", vec![e_var("_stream")])),
+                        s_expr(e_call("fclose", vec![e_var("_stream")])),
                         s_if(
                             e_binop(e_var("_status"), BinOp::StrictEq, e_const("FTP_FAILED")),
                             vec![

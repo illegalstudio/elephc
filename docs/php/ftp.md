@@ -160,9 +160,10 @@ selected profile, as they changed in PHP 8.6:
 - TLS is limited to TLS 1.2 and TLS 1.3 with the cipher suites rustls provides.
   PHP uses the system's OpenSSL, which may still be configured to talk to servers
   that only offer older protocol versions or legacy ciphers.
-- An `FTP_ASCII` upload reads the source stream in 4096-byte chunks and converts
-  each line feed to CR LF. PHP reads it line by line. The bytes sent are the
-  same; a user stream wrapper sees larger `stream_read()` requests.
+- An `FTP_ASCII` upload converts each line feed to CR LF and fills a data buffer
+  of up to 4096 bytes per step. The prelude bounds each read to the space
+  available after conversion. PHP reads line by line, so user stream wrappers
+  can observe different read request sizes.
 - The stack trace of an exception raised by an `ftp_*` function lists the internal
   `__elephc_ftp_*` helper frames, with synthetic line numbers, before the frame of
   the function the program called. The exception class, message, file and line

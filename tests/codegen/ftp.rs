@@ -835,3 +835,138 @@ fn test_ftp_constants_alone_do_not_link_the_bridge() {
     assert!(!asm.contains("elephc_ftp_"), "the constants must not pull in the bridge");
     assert!(!asm.contains("ftp_connect"), "the constants must not declare the functions");
 }
+
+/// A throwing write of the final bare CR leaves the control connection usable on both paths.
+#[test]
+fn test_ftp_review_tail_write_exception_finishes_transfer() {
+    let source = r#"<?php
+class FtpTailWriter {
+    public mixed $context;
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened_path): bool {
+        return true;
+    }
+
+    public function stream_write(string $data): int {
+        if (str_ends_with($data, "\r")) {
+            throw new Exception("tail write failed");
+        }
+        return strlen($data);
+    }
+}
+stream_wrapper_register('ftptail', FtpTailWriter::class);
+$ftp = ftp_connect('127.0.0.1', {PORT}, 2);
+ftp_login($ftp, 'user', 'pass');
+$stream = fopen('ftptail://file', 'wb');
+try {
+    if (PHP_VERSION_ID >= 80600) {
+        ftp_fget($ftp, $stream, 'trailing_cr', FTP_ASCII);
+    } else {
+        $status = ftp_nb_fget($ftp, $stream, 'trailing_cr', FTP_ASCII);
+        while ($status === FTP_MOREDATA) {
+            $status = ftp_nb_continue($ftp);
+        }
+    }
+} catch (Exception $error) {
+    echo $error->getMessage(), "\n";
+}
+var_dump(ftp_pwd($ftp), ftp_close($ftp));
+fclose($stream);
+"#;
+    for version in [PhpVersion::Php85, PhpVersion::Php86] {
+        let run = run_ftp_program(source, Some(FtpScenario::default()), version);
+        assert!(run.success, "{}", run.output);
+        assert_expect(&run.output, "tail write failed\nstring(1) \"/\"\nbool(true)");
+        assert_eq!(
+            run.masked_commands(),
+            [
+                "USER user", "PASS pass", "TYPE A", "PORT *", "RETR trailing_cr", "PWD", "QUIT",
+            ]
+        );
+    }
+}
+
+/// Userspace stream wrappers see the text modes and keep their warning and exception behavior.
+#[test]
+fn test_ftp_review_local_wrapper_modes_and_diagnostics() {
+    let run = run_ftp(
+        r#"<?php
+class FtpLocalWrapper {
+    public mixed $context;
+    private bool $throws = false;
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened_path): bool {
+        $this->throws = str_ends_with($path, '/throw');
+        echo $mode, "\n";
+        if ($this->throws) {
+            trigger_error('wrapper warning', E_USER_WARNING);
+        }
+        return true;
+    }
+
+    public function stream_read(int $count): string { return ''; }
+    public function stream_eof(): bool { return true; }
+    public function stream_seek(int $offset, int $whence): bool { return true; }
+    public function stream_tell(): int { return 1; }
+    public function stream_write(string $bytes): int { return strlen($bytes); }
+    public function stream_close(): void {
+        if ($this->throws) {
+            throw new Exception('wrapper close failed');
+        }
+    }
+}
+function ftp_test_warning(int $number, string $message): bool {
+    echo $number, ' ', $message, "\n";
+    return true;
+}
+stream_wrapper_register('ftplocal', FtpLocalWrapper::class);
+set_error_handler('ftp_test_warning');
+$ftp = ftp_connect('127.0.0.1', {PORT});
+ftp_login($ftp, 'user', 'pass');
+try {
+    var_dump(ftp_get($ftp, 'ftplocal://file/throw', 'fget.txt', FTP_ASCII));
+} catch (Exception $error) {
+    echo $error->getMessage(), "\n";
+}
+var_dump(ftp_get($ftp, 'ftplocal://file/ok', 'fgetresume.txt', FTP_ASCII, 1));
+var_dump(ftp_append($ftp, 'new.txt', 'ftplocal://file/ok', FTP_ASCII));
+file_put_contents('resumed.txt', 'Axxx');
+var_dump(ftp_get($ftp, 'resumed.txt', 'fgetresume.txt', FTP_ASCII, 1));
+var_dump(file_get_contents('resumed.txt') === "ABar\n");
+var_dump(ftp_close($ftp));
+"#,
+        FtpScenario::default(),
+    );
+    assert_expect(
+        &run.output,
+        "wt\n512 wrapper warning\nwrapper close failed\nrt+\nbool(true)\nrt\nbool(true)\nbool(true)\nbool(true)\nbool(true)",
+    );
+}
+
+/// The first non-blocking ASCII upload consumes only the input that fits after CRLF expansion.
+#[test]
+fn test_ftp_review_ascii_upload_consumes_one_chunk() {
+    let run = run_ftp(
+        r#"<?php
+$input = str_repeat("x\n", 1500);
+file_put_contents('ascii.txt', $input);
+$stream = fopen('php://memory', 'w+');
+fwrite($stream, $input);
+rewind($stream);
+$ftp = ftp_connect('127.0.0.1', {PORT});
+ftp_login($ftp, 'user', 'pass');
+$status = ftp_nb_fput($ftp, 'ascii.txt', $stream, FTP_ASCII);
+var_dump($status, ftell($stream));
+while ($status === FTP_MOREDATA) {
+    $status = ftp_nb_continue($ftp);
+}
+var_dump($status, ftell($stream), ftp_close($ftp));
+"#,
+        FtpScenario::default(),
+    );
+    assert_expect(&run.output, "int(2)\nint(2730)\nint(1)\nint(3000)\nbool(true)");
+    assert_eq!(
+        run.masked_commands(),
+        ["USER user", "PASS pass", "TYPE A", "PORT *", "STOR ascii.txt", "QUIT"]
+    );
+}

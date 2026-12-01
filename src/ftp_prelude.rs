@@ -237,14 +237,17 @@ mod tests {
         assert_ne!(namespaced[0].span.line, 0, "the class needs a synthetic span");
     }
 
-    /// Every extern the prelude declares belongs to the `elephc_ftp` bridge, and the
-    /// set matches the symbols the bridge crate exports.
+    /// The bridge externs match the exports, and the stream predicate uses the compiler runtime.
     #[test]
     fn extern_block_matches_the_bridge_exports() {
         let mut declared: Vec<String> = ftp_declarations()
             .into_iter()
             .filter_map(|stmt| match stmt.kind {
                 StmtKind::ExternFunctionDecl { name, library, .. } => {
+                    if name == "elephc_stream_path_has_user_wrapper" {
+                        assert!(library.is_none());
+                        return None;
+                    }
                     assert_eq!(library.as_deref(), Some("elephc_ftp"), "{name}");
                     Some(name)
                 }
