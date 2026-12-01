@@ -276,7 +276,10 @@ pub(super) fn emit_mixed_arith_operands_check(
     expr: &Expr,
 ) -> bool {
     let mixed = |value: LoweredValue| value.ir_type == IrType::Heap(IrHeapKind::Mixed);
-    let plain = |value: LoweredValue| matches!(value.ir_type, IrType::I64 | IrType::F64);
+    // A statically string-typed operand is checked too: the gate throws php's TypeError for an
+    // operand that has no numeric prefix on EITHER side, and the string's own conversion still
+    // raises the leading-numeric warning afterwards.
+    let plain = |value: LoweredValue| matches!(value.ir_type, IrType::I64 | IrType::F64 | IrType::Str);
     if !(mixed(lhs) || mixed(rhs)) || !((mixed(lhs) || plain(lhs)) && (mixed(rhs) || plain(rhs))) {
         return false;
     }
@@ -322,6 +325,12 @@ pub(super) fn coerce_arithmetic_operand_to_int(
     expr: &Expr,
 ) -> LoweredValue {
     if value.ir_type != IrType::Str {
+        return coerce_to_int(ctx, value, expr);
+    }
+    // Beside a boxed operand, `%` and the shifts were checked by `MixedArithOperands`, which has
+    // already thrown for an operand without a numeric prefix and warned for a leading-numeric one
+    // on EITHER side: converting the string again would warn twice.
+    if other.ir_type == IrType::Heap(IrHeapKind::Mixed) && matches!(op, "%" | "<<" | ">>") {
         return coerce_to_int(ctx, value, expr);
     }
     let span = Some(expr.span);

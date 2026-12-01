@@ -307,6 +307,8 @@ pub(crate) fn emit_numeric_site_resolve(emitter: &mut Emitter) {
         emitter.instruction("test r8, r8");                                     // end of the chain?
         emitter.instruction("jz __rt_numeric_site_resolve_done");               // nothing named the site
         emitter.instruction("mov r10, QWORD PTR [r8 + 8]");                     // this frame's return address
+        emitter.instruction("test r10, r10");                                   // a zero return address ends the chain
+        emitter.instruction("jz __rt_numeric_site_resolve_done");               // and would match the table seed
         emitter.instruction("mov r8, QWORD PTR [r8]");                          // the next frame up
         abi::emit_symbol_address(emitter, "r11", start);
         abi::emit_symbol_address(emitter, "rdx", end);
@@ -333,6 +335,7 @@ pub(crate) fn emit_numeric_site_resolve(emitter: &mut Emitter) {
         emitter.label("__rt_numeric_site_resolve_frame");
         emitter.instruction("cbz x9, __rt_numeric_site_resolve_done");          // end of the chain: nothing named the site
         emitter.instruction("ldr x10, [x9, #8]");                               // this frame's return address
+        emitter.instruction("cbz x10, __rt_numeric_site_resolve_done");         // a zero return address ends the chain (and would match the table seed)
         emitter.instruction("ldr x9, [x9]");                                    // the next frame up
         abi::emit_symbol_address(emitter, "x11", start);
         abi::emit_symbol_address(emitter, "x12", end);

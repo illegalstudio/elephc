@@ -3359,3 +3359,42 @@ var_dump(bin2hex(g("ab")), g(7));
     );
 }
 
+/// Verifies `%`, `<<` and `>>` between a string operand and a boxed `mixed` one raise php's
+/// `TypeError` for an operand without a numeric prefix on either side, and warn exactly once, at
+/// the expression's line, for a leading-numeric one. Expected output is `php -n` 8.5.
+#[test]
+fn test_modulo_and_shift_of_string_beside_mixed_follow_php() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function ($no, $msg, $file, $line) { echo "[$line:$msg]"; return true; });
+function f($m) { return $m; }
+$m = f("abc"); $n = f("12x"); $k = f(7);
+foreach ([$m, $n, $k] as $b) {
+    try { var_dump("5" % $b); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { var_dump($b % "5"); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { var_dump("5" << $b); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { var_dump($b >> "1"); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+$x = "7x"; var_dump($x % $k);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "TypeError: Unsupported operand types: string % string\n",
+            "TypeError: Unsupported operand types: string % string\n",
+            "TypeError: Unsupported operand types: string << string\n",
+            "TypeError: Unsupported operand types: string >> string\n",
+            "[6:A non-numeric value encountered]int(5)\n",
+            "[7:A non-numeric value encountered]int(2)\n",
+            "[8:A non-numeric value encountered]int(20480)\n",
+            "[9:A non-numeric value encountered]int(6)\n",
+            "int(5)\n",
+            "int(2)\n",
+            "int(640)\n",
+            "int(3)\n",
+            "[11:A non-numeric value encountered]int(0)\n",
+        )
+    );
+}
+
