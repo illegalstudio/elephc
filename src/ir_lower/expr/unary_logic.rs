@@ -58,6 +58,13 @@ pub(super) fn lower_numeric_unary(
             let narrowed = lower_tagged_scalar_to_int(ctx, value, Some(expr.span));
             ctx.emit_value(int_op, vec![narrowed.value], None, PhpType::Int, int_op.default_effects(), Some(expr.span))
         }
+        IrType::Str if int_op == Op::INeg => {
+            // php evaluates `-$s` as `$s * -1`, which is also what the operand-types error names.
+            let factor = lower_int_literal(ctx, -1, expr);
+            let result = lower_mixed_numeric_binary(ctx, value, factor, MixedNumericOp::Mul, expr);
+            release_binary_operand_temporary(ctx, value, expr.span);
+            result
+        }
         _ if int_op == Op::INeg => {
             let zero = lower_int_literal(ctx, 0, expr);
             if let Some(result) = object_operators::lower_dynamic_object_negate(

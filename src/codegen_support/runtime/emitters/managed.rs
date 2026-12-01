@@ -273,6 +273,7 @@ pub(super) fn emit_managed_runtime(emitter: &mut Emitter, features: RuntimeFeatu
     arrays::emit_int_div_checked(emitter);
     arrays::emit_mixed_numeric_div(emitter);
     arrays::emit_mixed_numeric_pow(emitter);
+    arrays::emit_arith_operand_errors(emitter);
     arrays::emit_mixed_strict_eq(emitter);
     arrays::emit_array_strict_eq(emitter);
     arrays::emit_mixed_unbox(emitter);

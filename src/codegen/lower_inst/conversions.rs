@@ -30,7 +30,10 @@ use crate::codegen::{CodegenIrError, Result};
 /// Lowers a string-to-integer conversion through PHP string cast rules.
 pub(super) fn lower_str_to_int(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let value = expect_operand(inst, 0)?;
-    let arithmetic = matches!(inst.immediate, Some(Immediate::ArithmeticOperand));
+    let arithmetic = matches!(
+        inst.immediate,
+        Some(Immediate::ArithmeticOperand | Immediate::ArithmeticOperandChecked(_))
+    );
     if arithmetic {
         // An arithmetic operand reports a leading-numeric string at its own line. The site is
         // published BEFORE the string is loaded: publishing uses the integer result register,
@@ -48,6 +51,27 @@ pub(super) fn lower_str_to_int(ctx: &mut FunctionContext<'_>, inst: &Instruction
     if arithmetic {
         // The helper keeps the string in its result registers for the conversion below.
         abi::emit_call_label(ctx.emitter, "__rt_str_arith_warn");
+        if let Some(Immediate::ArithmeticOperandChecked(data)) = inst.immediate {
+            // The helper answers 1 (AArch64 x0, x86_64 r11) for a string with no numeric prefix:
+            // php throws the operand-types TypeError built from the operands' static types.
+            let message = ctx
+                .module
+                .data
+                .strings
+                .get(data.as_raw() as usize)
+                .ok_or_else(|| CodegenIrError::missing_entry("data string", data.as_raw()))?
+                .clone();
+            let usable = ctx.next_label("str_arith_usable");
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => ctx.emitter.instruction(&format!("cbz x0, {usable}")), // a numeric prefix exists
+                Arch::X86_64 => {
+                    ctx.emitter.instruction("test r11, r11");                   // did the operand have no numeric prefix?
+                    ctx.emitter.instruction(&format!("jz {usable}"));           // a numeric prefix exists
+                }
+            }
+            super::exceptions::emit_type_error(ctx, &message);
+            ctx.emitter.label(&usable);
+        }
     }
     abi::emit_call_label(ctx.emitter, "__rt_str_to_int");
     store_if_result(ctx, inst)

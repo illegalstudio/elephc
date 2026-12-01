@@ -129,6 +129,9 @@ impl Checker {
                     PhpType::Mixed | PhpType::Bool | PhpType::False | PhpType::Void => {
                         Ok(PhpType::Mixed)
                     }
+                    // php negates a string as `$s * -1`: a numeric or leading-numeric string
+                    // (with the warning) gives the number, any other raises `string * int`.
+                    PhpType::Str => Ok(PhpType::Mixed),
                     // Negating a counter is ordinary arithmetic — `$i = 4; $i++; echo -$i;` is
                     // `-5` in php — and the union stays the union: negation cannot turn a float
                     // into an int or the other way round.

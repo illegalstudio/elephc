@@ -269,16 +269,38 @@ pub(super) fn coerce_to_int(ctx: &mut LoweringContext<'_, '_>, value: LoweredVal
 pub(super) fn coerce_arithmetic_operand_to_int(
     ctx: &mut LoweringContext<'_, '_>,
     value: LoweredValue,
+    other: LoweredValue,
+    value_is_left: bool,
+    op: &str,
     expr: &Expr,
 ) -> LoweredValue {
     if value.ir_type != IrType::Str {
         return coerce_to_int(ctx, value, expr);
     }
     let span = Some(expr.span);
+    // php's `Unsupported operand types: <left> % <right>` for a string with no numeric prefix, when
+    // the other operand's type is known here; the left/right order is the source order.
+    let other_name = match ctx.builder.value_php_type(other.value).codegen_repr() {
+        PhpType::Int => Some("int"),
+        PhpType::Float => Some("float"),
+        PhpType::Bool => Some("bool"),
+        PhpType::Str => Some("string"),
+        PhpType::Void => Some("null"),
+        PhpType::Array(_) | PhpType::AssocArray { .. } => Some("array"),
+        _ => None,
+    };
+    let immediate = match other_name {
+        Some(other_name) => {
+            let (left, right) = if value_is_left { ("string", other_name) } else { (other_name, "string") };
+            let data = ctx.intern_string(&format!("Unsupported operand types: {left} {op} {right}"));
+            Immediate::ArithmeticOperandChecked(data)
+        }
+        None => Immediate::ArithmeticOperand,
+    };
     let result = ctx.emit_value(
         Op::StrToI,
         vec![value.value],
-        Some(Immediate::ArithmeticOperand),
+        Some(immediate),
         PhpType::Int,
         Op::StrToI.default_effects() | Effects::MAY_WARN | Effects::MAY_THROW,
         span,

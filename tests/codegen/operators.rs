@@ -3135,3 +3135,70 @@ t(fn() => $n % 4); t(fn() => 10 % $n);
     );
 }
 
+
+/// Verifies a string with no numeric prefix in arithmetic, bitwise and shift operators raises php's
+/// `TypeError: Unsupported operand types: <left> <op> <right>` (the constant operand of `*`, `&`, `|`,
+/// `^` is reported second, `-$s` as `string * int`), while a leading-numeric string only warns and a
+/// numeric one converts silently. Expected output is `php -n` 8.5.
+#[test]
+fn test_non_numeric_string_operands_raise_php_type_errors() {
+    let out = compile_and_run(
+        r#"<?php
+function t($f){ try { var_dump($f()); } catch (\Throwable $e) { echo get_class($e),": ",$e->getMessage(),"\n"; } }
+set_error_handler(function ($n, $s, $f, $l) { echo "[$l:$s]\n"; return true; });
+$b = $argc > 5 ? "x" : "abc";
+$e = $argc > 5 ? "x" : "";
+$a = $argc > 5 ? "x" : "9a";
+$n = $argc > 5 ? "x" : "12";
+$i = 2; $f = 1.5;
+t(fn() => $b + 1); t(fn() => $b - 1); t(fn() => $b * 2); t(fn() => $b / 2); t(fn() => $b % 3); t(fn() => $b ** 2);
+t(fn() => 1 + $b); t(fn() => 1 - $b); t(fn() => 1 * $b); t(fn() => 1 / $b); t(fn() => 1 % $b); t(fn() => 1 ** $b);
+t(fn() => $e + 1); t(fn() => 1.5 + $b); t(fn() => $f * $b); t(fn() => $i + $b); t(fn() => $b + $b);
+t(fn() => $b & 1); t(fn() => 1 & $b); t(fn() => $b | 1); t(fn() => $b ^ 1); t(fn() => $b << 1); t(fn() => 1 >> $b);
+t(fn() => -$b); t(fn() => -$a); t(fn() => -$n);
+t(fn() => $a << 1); t(fn() => $n >> 1); t(fn() => $n & 6); t(fn() => $a | 1);
+t(fn() => "abc" + 1); t(fn() => 2 * "xyz");
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "TypeError: Unsupported operand types: string + int\n",
+            "TypeError: Unsupported operand types: string - int\n",
+            "TypeError: Unsupported operand types: string * int\n",
+            "TypeError: Unsupported operand types: string / int\n",
+            "TypeError: Unsupported operand types: string % int\n",
+            "TypeError: Unsupported operand types: string ** int\n",
+            "TypeError: Unsupported operand types: int + string\n",
+            "TypeError: Unsupported operand types: int - string\n",
+            "TypeError: Unsupported operand types: string * int\n",
+            "TypeError: Unsupported operand types: int / string\n",
+            "TypeError: Unsupported operand types: int % string\n",
+            "TypeError: Unsupported operand types: int ** string\n",
+            "TypeError: Unsupported operand types: string + int\n",
+            "TypeError: Unsupported operand types: float + string\n",
+            "TypeError: Unsupported operand types: float * string\n",
+            "TypeError: Unsupported operand types: int + string\n",
+            "TypeError: Unsupported operand types: string + string\n",
+            "TypeError: Unsupported operand types: string & int\n",
+            "TypeError: Unsupported operand types: string & int\n",
+            "TypeError: Unsupported operand types: string | int\n",
+            "TypeError: Unsupported operand types: string ^ int\n",
+            "TypeError: Unsupported operand types: string << int\n",
+            "TypeError: Unsupported operand types: int >> string\n",
+            "TypeError: Unsupported operand types: string * int\n",
+            "[13:A non-numeric value encountered]\n",
+            "int(-9)\n",
+            "int(-12)\n",
+            "[14:A non-numeric value encountered]\n",
+            "int(18)\n",
+            "int(6)\n",
+            "int(4)\n",
+            "[14:A non-numeric value encountered]\n",
+            "int(9)\n",
+            "TypeError: Unsupported operand types: string + int\n",
+            "TypeError: Unsupported operand types: int * string\n",
+        )
+    );
+}
+

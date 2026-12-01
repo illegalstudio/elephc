@@ -58,8 +58,14 @@ pub fn emit_mixed_numeric_binops(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_php_num_scan");                                // classify integer-like versus decimal/exponent syntax
     emitter.instruction("cbnz x1, __rt_mixed_numeric_left_warn_skip");          // a fully numeric string never warns
     emitter.instruction("ldrb w9, [x0]");                                       // first byte of the numeric run
-    emitter.instruction("cbz w9, __rt_mixed_numeric_left_warn_skip");           // no prefix: not a leading-numeric string
+    emitter.instruction("cbz w9, __rt_mixed_numeric_left_nonnumeric");          // no prefix: php's TypeError
     emitter.instruction("bl __rt_arith_scan_warn");                             // report php's `A non-numeric value encountered`, keeping x0 and x2
+    emitter.instruction("b __rt_mixed_numeric_left_warn_skip");                 // coerce the numeric prefix
+    emitter.label("__rt_mixed_numeric_left_nonnumeric");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // the left box
+    emitter.instruction("ldr x1, [sp, #8]");                                    // the right box
+    emitter.instruction("ldr x2, [sp, #16]");                                   // the operator code (0 add, 1 sub, 2 mul)
+    emitter.instruction("bl __rt_throw_unsupported_operands_by_code");          // throws, never returns
     emitter.label("__rt_mixed_numeric_left_warn_skip");
     emitter.instruction("cbz x2, __rt_mixed_numeric_left_string_int");           // integer-like strings stay on the checked integer path
     emitter.instruction("mov x0, #2");                                          // decimal/exponent strings force floating-point arithmetic
@@ -76,8 +82,14 @@ pub fn emit_mixed_numeric_binops(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_php_num_scan");                                // classify integer-like versus decimal/exponent syntax
     emitter.instruction("cbnz x1, __rt_mixed_numeric_right_warn_skip");         // a fully numeric string never warns
     emitter.instruction("ldrb w9, [x0]");                                       // first byte of the numeric run
-    emitter.instruction("cbz w9, __rt_mixed_numeric_right_warn_skip");          // no prefix: not a leading-numeric string
+    emitter.instruction("cbz w9, __rt_mixed_numeric_right_nonnumeric");         // no prefix: php's TypeError
     emitter.instruction("bl __rt_arith_scan_warn");                             // report php's `A non-numeric value encountered`, keeping x0 and x2
+    emitter.instruction("b __rt_mixed_numeric_right_warn_skip");                // coerce the numeric prefix
+    emitter.label("__rt_mixed_numeric_right_nonnumeric");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // the left box
+    emitter.instruction("ldr x1, [sp, #8]");                                    // the right box
+    emitter.instruction("ldr x2, [sp, #16]");                                   // the operator code (0 add, 1 sub, 2 mul)
+    emitter.instruction("bl __rt_throw_unsupported_operands_by_code");          // throws, never returns
     emitter.label("__rt_mixed_numeric_right_warn_skip");
     emitter.instruction("cbz x2, __rt_mixed_numeric_right_string_int");          // integer-like strings stay on the checked integer path
     emitter.instruction("mov x0, #2");                                          // decimal/exponent strings force floating-point arithmetic
@@ -246,8 +258,14 @@ fn emit_mixed_numeric_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rdx, rdx");                                       // was the string fully numeric?
     emitter.instruction("jnz __rt_mixed_numeric_left_warn_skip_linux_x86_64");  // a fully numeric string never warns
     emitter.instruction("cmp BYTE PTR [rax], 0");                               // is there any numeric prefix to coerce?
-    emitter.instruction("je __rt_mixed_numeric_left_warn_skip_linux_x86_64");   // no prefix: not a leading-numeric string
+    emitter.instruction("je __rt_mixed_numeric_left_nonnumeric_linux_x86_64");  // no prefix: php's TypeError
     emitter.instruction("call __rt_arith_scan_warn");                           // report php's `A non-numeric value encountered`, keeping rax and rdi
+    emitter.instruction("jmp __rt_mixed_numeric_left_warn_skip_linux_x86_64");  // coerce the numeric prefix
+    emitter.label("__rt_mixed_numeric_left_nonnumeric_linux_x86_64");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // the left box
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // the right box
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // the operator code (0 add, 1 sub, 2 mul)
+    emitter.instruction("call __rt_throw_unsupported_operands_by_code");        // throws, never returns
     emitter.label("__rt_mixed_numeric_left_warn_skip_linux_x86_64");
     emitter.instruction("test rdi, rdi");                                       // did the string use decimal or exponent syntax?
     emitter.instruction("jz __rt_mixed_numeric_left_string_int_linux_x86_64");   // integer-like strings stay on the checked integer path
@@ -268,8 +286,14 @@ fn emit_mixed_numeric_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rdx, rdx");                                       // was the string fully numeric?
     emitter.instruction("jnz __rt_mixed_numeric_right_warn_skip_linux_x86_64"); // a fully numeric string never warns
     emitter.instruction("cmp BYTE PTR [rax], 0");                               // is there any numeric prefix to coerce?
-    emitter.instruction("je __rt_mixed_numeric_right_warn_skip_linux_x86_64");  // no prefix: not a leading-numeric string
+    emitter.instruction("je __rt_mixed_numeric_right_nonnumeric_linux_x86_64"); // no prefix: php's TypeError
     emitter.instruction("call __rt_arith_scan_warn");                           // report php's `A non-numeric value encountered`, keeping rax and rdi
+    emitter.instruction("jmp __rt_mixed_numeric_right_warn_skip_linux_x86_64"); // coerce the numeric prefix
+    emitter.label("__rt_mixed_numeric_right_nonnumeric_linux_x86_64");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // the left box
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // the right box
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // the operator code (0 add, 1 sub, 2 mul)
+    emitter.instruction("call __rt_throw_unsupported_operands_by_code");        // throws, never returns
     emitter.label("__rt_mixed_numeric_right_warn_skip_linux_x86_64");
     emitter.instruction("test rdi, rdi");                                       // did the string use decimal or exponent syntax?
     emitter.instruction("jz __rt_mixed_numeric_right_string_int_linux_x86_64");  // integer-like strings stay on the checked integer path
@@ -595,10 +619,15 @@ fn emit_numeric_str_warn(emitter: &mut Emitter) {
         emitter.instruction("mov rdi, rax");                                    // pass the scratch pointer to the numeric scanner
         emitter.instruction("call __rt_php_num_scan");                          // rax=clipped run, rdx=1 when the whole string was numeric
         emitter.instruction("test rdx, rdx");                                   // was the string fully numeric?
-        emitter.instruction("jnz __rt_str_arith_warn_done");                    // a fully numeric string coerces silently
+        emitter.instruction("jnz __rt_str_arith_warn_ok");                      // a fully numeric string coerces silently
         emitter.instruction("cmp BYTE PTR [rax], 0");                           // is there any numeric prefix to coerce?
-        emitter.instruction("je __rt_str_arith_warn_done");                     // no prefix: not a leading-numeric string
+        emitter.instruction("je __rt_str_arith_warn_none");                     // no prefix: not a numeric string at all
         emitter.instruction("call __rt_arith_scan_warn");                       // report the leading-numeric string
+        emitter.label("__rt_str_arith_warn_ok");
+        emitter.instruction("xor r11d, r11d");                                  // answer: usable as a number
+        emitter.instruction("jmp __rt_str_arith_warn_done");                    // restore and return
+        emitter.label("__rt_str_arith_warn_none");
+        emitter.instruction("mov r11d, 1");                                     // answer: no numeric prefix, php's TypeError
         emitter.label("__rt_str_arith_warn_done");
         emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                    // restore the string pointer
         emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                   // restore the string length
@@ -611,72 +640,20 @@ fn emit_numeric_str_warn(emitter: &mut Emitter) {
         emitter.instruction("stp x1, x2, [sp]");                                // keep the string registers for the caller
         emitter.instruction("bl __rt_cstr");                                    // copy the bounded string into numeric scratch storage
         emitter.instruction("bl __rt_php_num_scan");                            // x0=clipped run, x1=1 when the whole string was numeric
-        emitter.instruction("cbnz x1, __rt_str_arith_warn_done");               // a fully numeric string coerces silently
+        emitter.instruction("cbnz x1, __rt_str_arith_warn_ok");                 // a fully numeric string coerces silently
         emitter.instruction("ldrb w9, [x0]");                                   // first byte of the numeric run
-        emitter.instruction("cbz w9, __rt_str_arith_warn_done");                // no prefix: not a leading-numeric string
+        emitter.instruction("cbz w9, __rt_str_arith_warn_none");                // no prefix: not a numeric string at all
         emitter.instruction("bl __rt_arith_scan_warn");                         // report the leading-numeric string
+        emitter.label("__rt_str_arith_warn_ok");
+        emitter.instruction("mov x0, #0");                                      // answer: usable as a number
+        emitter.instruction("b __rt_str_arith_warn_done");                      // restore and return
+        emitter.label("__rt_str_arith_warn_none");
+        emitter.instruction("mov x0, #1");                                      // answer: no numeric prefix, php's TypeError
         emitter.label("__rt_str_arith_warn_done");
         emitter.instruction("ldp x1, x2, [sp]");                                // restore the string registers
         emitter.instruction("ldp x29, x30, [sp, #16]");                         // restore frame pointer and return address
         emitter.instruction("add sp, sp, #32");                                 // release the helper frame
         emitter.instruction("ret");                                             // return with the string registers intact
-    }
-
-    emitter.blank();
-    emitter.label_global("__rt_mixed_numeric_str_warn");
-    if emitter.target.arch == Arch::X86_64 {
-        emitter.instruction("push rbp");                                        // keep the stack 16-byte aligned for the nested runtime calls
-        emitter.instruction("mov rbp, rsp");                                    // establish a stable helper frame pointer
-        emitter.instruction("call __rt_mixed_unbox");                           // rax=tag, rdi=string ptr, rdx=string length
-        emitter.instruction("cmp rax, 1");                                      // only a string payload can be leading-numeric
-        emitter.instruction("jne __rt_mixed_numeric_str_warn_done");            // numbers, bools and null never warn
-        emitter.instruction("mov rax, rdi");                                    // move the string pointer into the string-result register
-        emitter.instruction("call __rt_str_arith_warn");                        // report a leading-numeric string through the shared routine
-        emitter.label("__rt_mixed_numeric_str_warn_done");
-        emitter.instruction("pop rbp");                                         // restore the caller frame pointer
-        emitter.instruction("ret");                                             // return to the arithmetic helper
-    } else {
-        emitter.instruction("sub sp, sp, #16");                                 // allocate the helper frame
-        emitter.instruction("stp x29, x30, [sp]");                              // save frame pointer and return address
-        emitter.instruction("mov x29, sp");                                     // establish a stable helper frame pointer
-        emitter.instruction("bl __rt_mixed_unbox");                             // x0=tag, x1=string ptr, x2=string length
-        emitter.instruction("cmp x0, #1");                                      // only a string payload can be leading-numeric
-        emitter.instruction("b.ne __rt_mixed_numeric_str_warn_done");           // numbers, bools and null never warn
-        emitter.instruction("bl __rt_str_arith_warn");                          // report a leading-numeric string through the shared routine
-        emitter.label("__rt_mixed_numeric_str_warn_done");
-        emitter.instruction("ldp x29, x30, [sp]");                              // restore frame pointer and return address
-        emitter.instruction("add sp, sp, #16");                                 // release the helper frame
-        emitter.instruction("ret");                                             // return to the arithmetic helper
-    }
-}
-
-/// Emits the inline gate in front of a call to `__rt_mixed_numeric_str_warn` for the boxed operand
-/// in the integer result register: the call is made only when the box holds a string (tag 1) or a
-/// nested box (tag 7), so an int, a float or a bool pays three instructions and no call.
-pub(super) fn emit_warn_if_string_operand(emitter: &mut Emitter, id: &str) {
-    let skip = format!("__rt_numwarn_skip_{id}");
-    let slow = format!("__rt_numwarn_slow_{id}");
-    if emitter.target.arch == Arch::X86_64 {
-        emitter.instruction("test rax, rax");                                   // a null box is not a string
-        emitter.instruction(&format!("jz {skip}"));                             // nothing to report for null
-        emitter.instruction("mov r11, QWORD PTR [rax]");                        // the box's payload tag
-        emitter.instruction("cmp r11, 1");                                      // a string payload
-        emitter.instruction(&format!("je {slow}"));                             // may be leading-numeric
-        emitter.instruction("cmp r11, 7");                                      // a nested box hides its own tag
-        emitter.instruction(&format!("jne {skip}"));                            // every other payload never warns
-        emitter.label(&slow);
-        emitter.instruction("call __rt_mixed_numeric_str_warn");                // report a leading-numeric string
-        emitter.label(&skip);
-    } else {
-        emitter.instruction(&format!("cbz x0, {skip}"));                        // a null box is not a string
-        emitter.instruction("ldr x9, [x0]");                                    // the box's payload tag
-        emitter.instruction("cmp x9, #1");                                      // a string payload
-        emitter.instruction(&format!("b.eq {slow}"));                           // may be leading-numeric
-        emitter.instruction("cmp x9, #7");                                      // a nested box hides its own tag
-        emitter.instruction(&format!("b.ne {skip}"));                           // every other payload never warns
-        emitter.label(&slow);
-        emitter.instruction("bl __rt_mixed_numeric_str_warn");                  // report a leading-numeric string
-        emitter.label(&skip);
     }
 }
 

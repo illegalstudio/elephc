@@ -418,20 +418,13 @@ fn test_error_type_mismatch_reassign() {
     expect_error_strict("<?php $x = 42; $x = \"hello\";", "cannot reassign $x");
 }
 
-/// Verifies that arithmetic on a *fully non-numeric* string literal is rejected at compile
-/// time, matching PHP 8's `TypeError: Unsupported operand types` for `"hi" + 1`.
-///
-/// PHP 8 accepts numeric and leading-numeric strings in arithmetic (see the
-/// `codegen::operators` numeric-string tests, issue #362) but raises a `TypeError` for a
-/// string with no numeric prefix. elephc reproduces that as a compile error for the constant
-/// case; a string operand whose value is only known at runtime is coerced by the runtime
-/// numeric-string rules instead, so this uses a literal to pin the constant-form contract.
+/// Verifies that arithmetic on a *fully non-numeric* string literal compiles: php raises
+/// `TypeError: Unsupported operand types: string + int` for `"hi" + 1` when the expression RUNS,
+/// catchably, so the program is valid and the runtime throws (the output is pinned by
+/// `test_non_numeric_string_operands_raise_php_type_errors` in the codegen operators tests).
 #[test]
-fn test_error_arithmetic_on_string() {
-    expect_error(
-        "<?php echo \"hi\" + 1;",
-        "Arithmetic operators require numeric operands",
-    );
+fn test_arithmetic_on_non_numeric_string_literal_compiles() {
+    expect_no_error("<?php echo \"hi\" + 1;");
 }
 
 /// Verifies a leading-numeric string literal in arithmetic compiles with PHP's

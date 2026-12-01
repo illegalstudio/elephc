@@ -166,6 +166,20 @@ fn lower_numeric_binary_values(
     ctx: &mut LoweringContext<'_, '_>, mut lhs: LoweredValue, op: &BinOp, mut rhs: LoweredValue,
     left: &Expr, right: &Expr, expr: &Expr,
 ) -> LoweredValue {
+    // php's compiler puts the constant operand of `*`, `&`, `|` and `^` second (not of `+`, whose
+    // array union is order-sensitive), which decides the operand order an "Unsupported operand
+    // types" error names: `1 * "abc"` reports `string * int`. Both operands are already evaluated.
+    let is_literal = |e: &Expr| {
+        matches!(e.kind, ExprKind::IntLiteral(_) | ExprKind::FloatLiteral(_) | ExprKind::StringLiteral(_))
+    };
+    let (left, right) = if matches!(op, BinOp::Mul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor)
+        && is_literal(left) && !is_literal(right)
+    {
+        std::mem::swap(&mut lhs, &mut rhs);
+        (right, left)
+    } else {
+        (left, right)
+    };
     if lhs.ir_type == IrType::Str
         && rhs.ir_type == IrType::Str
         && matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor)
@@ -275,8 +289,9 @@ fn lower_numeric_binary_values(
         );
     }
     if matches!(op, BinOp::Mod) {
-        let lhs = coerce_arithmetic_operand_to_int(ctx, lhs, expr);
-        let rhs = coerce_arithmetic_operand_to_int(ctx, rhs, expr);
+        let (lhs_raw, rhs_raw) = (lhs, rhs);
+        let lhs = coerce_arithmetic_operand_to_int(ctx, lhs_raw, rhs_raw, true, "%", expr);
+        let rhs = coerce_arithmetic_operand_to_int(ctx, rhs_raw, lhs_raw, false, "%", expr);
         return ctx.emit_value(
             Op::ISMod,
             vec![lhs.value, rhs.value],
@@ -310,7 +325,7 @@ fn lower_numeric_binary_values(
         op,
         BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::ShiftLeft | BinOp::ShiftRight
     ) {
-        let (lhs, rhs) = coerce_bitwise_operands(ctx, lhs, rhs, left, right, expr);
+        let (lhs, rhs) = coerce_bitwise_operands(ctx, lhs, rhs, left, right, bitwise_op_text(op), expr);
         let iop = match op {
             BinOp::BitAnd => Op::IBitAnd,
             BinOp::BitOr => Op::IBitOr,
@@ -506,7 +521,7 @@ fn lower_string_guarded_bitwise(
     let strings_initialized = ctx.initialized_slots_snapshot();
     ctx.builder.position_at_end(integers);
     ctx.restore_initialized_slots(initialized.clone());
-    let (ilhs, irhs) = coerce_bitwise_operands(ctx, lhs, rhs, left, right, expr);
+    let (ilhs, irhs) = coerce_bitwise_operands(ctx, lhs, rhs, left, right, bitwise_op_text(op), expr);
     let iop = match op {
         BinOp::BitAnd => Op::IBitAnd,
         BinOp::BitOr => Op::IBitOr,
@@ -631,10 +646,21 @@ fn indexed_union_via_hash(
     convert_gradual_array_union_operand(ctx, boxed, span)
 }
 
+/// The operator spelling php's "Unsupported operand types" message uses.
+fn bitwise_op_text(op: &BinOp) -> &'static str {
+    match op {
+        BinOp::BitAnd => "&",
+        BinOp::BitOr => "|",
+        BinOp::BitXor => "^",
+        BinOp::ShiftLeft => "<<",
+        _ => ">>",
+    }
+}
+
 /// Keeps both operands rooted until native integer adapters have finished borrowing them.
 fn coerce_bitwise_operands(
     ctx: &mut LoweringContext<'_, '_>, lhs: LoweredValue, rhs: LoweredValue,
-    left: &Expr, right: &Expr, expr: &Expr,
+    left: &Expr, right: &Expr, op_text: &str, expr: &Expr,
 ) -> (LoweredValue, LoweredValue) {
     // Publishing scalar checked boxes changes their producer chain and blocks numeric
     // fusion. A program without native integer casts keeps its ordinary coercion path.
@@ -642,7 +668,10 @@ fn coerce_bitwise_operands(
     let possible_object = object_operators::can_contain_object(&ctx.builder.value_php_type(lhs.value))
         || object_operators::can_contain_object(&ctx.builder.value_php_type(rhs.value));
     if !native_casts || !possible_object {
-        return (coerce_to_int(ctx, lhs, left), coerce_to_int(ctx, rhs, right));
+        let (lhs_raw, rhs_raw) = (lhs, rhs);
+        let lhs = coerce_arithmetic_operand_to_int(ctx, lhs_raw, rhs_raw, true, op_text, left);
+        let rhs = coerce_arithmetic_operand_to_int(ctx, rhs_raw, lhs_raw, false, op_text, right);
+        return (lhs, rhs);
     }
     let pins = pin_in_flight_owners(ctx, &[lhs.value, rhs.value], expr.span);
     let left_cast = object_operators::lower_object_numeric_cast(ctx, lhs, &CastType::Int, Some(left.span));

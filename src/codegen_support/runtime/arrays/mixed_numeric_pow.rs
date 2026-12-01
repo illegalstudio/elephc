@@ -42,9 +42,8 @@ pub fn emit_mixed_numeric_pow(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #48");                                    // establish a stable helper frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the boxed left operand pointer
     emitter.instruction("str x1, [sp, #8]");                                    // save the boxed right operand pointer
-    super::mixed_numeric_binops::emit_warn_if_string_operand(emitter, "pow_l");  // a leading-numeric base warns first, as php converts it first
-    emitter.instruction("ldr x0, [sp, #8]");                                    // the exponent's box
-    super::mixed_numeric_binops::emit_warn_if_string_operand(emitter, "pow_r");  // a leading-numeric exponent warns second
+    super::arith_operand_error::emit_string_operand_check(emitter, "pow_l", "[sp, #0]", "[sp, #0]", "[sp, #8]", 5);  // a non-numeric base throws (leading-numeric: warns) first, as php converts it first
+    super::arith_operand_error::emit_string_operand_check(emitter, "pow_r", "[sp, #8]", "[sp, #0]", "[sp, #8]", 5);  // then the exponent
     emitter.instruction("ldr x0, [sp, #0]");                                    // restore the base box the tag test below unboxes
 
     // -- integer exponentiation only when both payloads are genuine integers --
@@ -113,9 +112,8 @@ fn emit_mixed_numeric_pow_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 64");                                         // allocate aligned slots for both boxed operands and the saved base
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the boxed left operand pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // save the boxed right operand pointer
-    super::mixed_numeric_binops::emit_warn_if_string_operand(emitter, "pow_l_x86");  // a leading-numeric base warns first, as php converts it first
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // the exponent's box
-    super::mixed_numeric_binops::emit_warn_if_string_operand(emitter, "pow_r_x86");  // a leading-numeric exponent warns second
+    super::arith_operand_error::emit_string_operand_check(emitter, "pow_l_x86", "QWORD PTR [rbp - 8]", "QWORD PTR [rbp - 8]", "QWORD PTR [rbp - 16]", 5);  // a non-numeric base throws (leading-numeric: warns) first, as php converts it first
+    super::arith_operand_error::emit_string_operand_check(emitter, "pow_r_x86", "QWORD PTR [rbp - 16]", "QWORD PTR [rbp - 8]", "QWORD PTR [rbp - 16]", 5);  // then the exponent
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // restore the base box the tag test below unboxes
 
     emitter.instruction("call __rt_mixed_unbox");                               // inspect the left boxed payload tag

@@ -230,8 +230,11 @@ impl Checker {
                 }
             }
             BinOp::ShiftLeft | BinOp::ShiftRight => {
-                let lt_ok = is_integer_operand_type(self, &lt);
-                let rt_ok = is_integer_operand_type(self, &rt);
+                // A string operand converts like any arithmetic operand: numeric (or
+                // leading-numeric, with a warning) strings give the number, any other string
+                // raises php's `Unsupported operand types` TypeError.
+                let lt_ok = is_integer_operand_type(self, &lt) || lt == PhpType::Str;
+                let rt_ok = is_integer_operand_type(self, &rt) || rt == PhpType::Str;
                 if !lt_ok || !rt_ok {
                     return Err(CompileError::new(
                         expr.span,
@@ -301,10 +304,9 @@ impl Checker {
                 self.push_arithmetic_warning(operand.span, "A non-numeric value encountered");
                 Ok(())
             }
-            NumericStringClass::NonNumeric => Err(CompileError::new(
-                expr.span,
-                "Arithmetic operators require numeric operands",
-            )),
+            // php raises a catchable `TypeError` ("Unsupported operand types: string + int") when
+            // the expression runs, so the program compiles and the runtime throws it.
+            NumericStringClass::NonNumeric => Ok(()),
         }
     }
 

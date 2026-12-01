@@ -258,6 +258,7 @@ mod int_div_checked;
 mod mixed_numeric_div;
 mod int_pow_checked;
 mod mixed_numeric_pow;
+mod arith_operand_error;
 mod mixed_strict_eq;
 mod in_array_boxed;
 mod mixed_unbox;
@@ -673,6 +674,7 @@ pub use mixed_bitwise::emit_mixed_bitwise;
 pub use int_checked_binops::emit_int_checked_binops;
 pub use int_div_checked::emit_int_div_checked;
 pub use mixed_numeric_div::emit_mixed_numeric_div;
+pub use arith_operand_error::emit_arith_operand_errors;
 pub use int_pow_checked::emit_int_pow_checked;
 pub use mixed_numeric_pow::emit_mixed_numeric_pow;
 /// Emit checked integer add/sub/mul helpers with overflow-to-float promotion.
