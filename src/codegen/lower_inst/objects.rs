@@ -455,9 +455,21 @@ fn emit_property_uninitialized_marker(
     ctx: &mut FunctionContext<'_>,
     slot: &PropertySlot,
     base_reg: &str,
+    explicit_unset: bool,
 ) {
     let marker_reg = abi::secondary_scratch_reg(ctx.emitter);
-    abi::emit_store_zero_to_address(ctx.emitter, base_reg, slot.offset);
+    if explicit_unset && slot.is_declared {
+        // A typed slot emptied by `unset()` keeps a distinct payload beside the marker, so php's
+        // `__get`/`__set` fallback tells it from a slot nothing initialized yet.
+        abi::emit_load_int_immediate(
+            ctx.emitter,
+            marker_reg,
+            known_property_reads::UNSET_TYPED_PROPERTY_PAYLOAD,
+        );
+        abi::emit_store_to_address(ctx.emitter, marker_reg, base_reg, slot.offset);
+    } else {
+        abi::emit_store_zero_to_address(ctx.emitter, base_reg, slot.offset);
+    }
     abi::emit_load_int_immediate(
         ctx.emitter,
         marker_reg,

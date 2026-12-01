@@ -801,11 +801,13 @@ fn validate_instruction_immediate(
         | PackedFieldMixedToBool
         | ReturnBoundaryMixedToInt
         | PropertyBoundaryCheckedToInt
-        | PropInitialized
         | StaticPropInitialized
         | ReflectionStaticPropertyInitialized => {
             require_immediate(inst_id, inst, "data id", |imm| matches!(imm, Imm::Data(_)))
         }
+        PropInitialized => require_immediate(inst_id, inst, "data id or not-unset probe", |imm| {
+            matches!(imm, Imm::Data(_) | Imm::PropNotUnset(_))
+        }),
         MethodLookup => match inst.immediate {
             Some(Imm::Data(_)) | None => Ok(()),
             _ => Err(ValidationError::UnexpectedImmediate(inst_id)),

@@ -199,6 +199,9 @@ fn print_immediate(out: &mut String, data: &DataPool, immediate: &Immediate) {
         Immediate::StringOffsetCast => {
             let _ = write!(out, " string_offset_cast");
         }
+        Immediate::PropNotUnset(data) => {
+            let _ = write!(out, " prop_not_unset data[{}]", data.as_raw());
+        }
         Immediate::MagicSetUnsetSlot => {
             let _ = write!(out, " magic_set_unset_slot");
         }

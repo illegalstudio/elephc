@@ -36,6 +36,34 @@ fn lazy_property_get_class(ctx: &FunctionContext<'_>, slot: &PropertySlot) -> Op
     .then(|| class_name.to_string())
 }
 
+/// Materializes in the integer result register whether the slot is NOT in the explicitly-unset
+/// state (`1`: it holds a value, or a typed slot nothing initialized yet; `0`: `unset()` emptied
+/// it). A typed slot tells the two uninitialized shapes by the payload word `unset()` leaves.
+fn emit_property_not_unset_bool(ctx: &mut FunctionContext<'_>, slot: &PropertySlot, object_reg: &str) {
+    if !slot.is_declared {
+        emit_typed_property_initialized_bool(ctx, slot, object_reg);
+        return;
+    }
+    let marker_reg = abi::secondary_scratch_reg(ctx.emitter);
+    let sentinel_reg = abi::tertiary_scratch_reg(ctx.emitter);
+    let present = ctx.next_label("lazy_not_unset_present");
+    let done = ctx.next_label("lazy_not_unset_done");
+    let x86 = ctx.emitter.target.arch == Arch::X86_64;
+    let result = abi::int_result_reg(ctx.emitter);
+    abi::emit_load_from_address(ctx.emitter, marker_reg, object_reg, slot.offset + 8);
+    abi::emit_load_int_immediate(ctx.emitter, sentinel_reg, UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
+    ctx.emitter.instruction(&format!("cmp {marker_reg}, {sentinel_reg}"));     // marked uninitialized or unset?
+    ctx.emitter.instruction(&if x86 { format!("jne {present}") } else { format!("b.ne {present}") }); // it holds a value
+    abi::emit_load_from_address(ctx.emitter, marker_reg, object_reg, slot.offset);
+    let payload = super::known_property_reads::UNSET_TYPED_PROPERTY_PAYLOAD;
+    ctx.emitter.instruction(&if x86 { format!("cmp {marker_reg}, {payload}") } else { format!("cmp {marker_reg}, #{payload}") }); // the explicit-unset payload?
+    abi::emit_load_int_immediate(ctx.emitter, result, 0);
+    ctx.emitter.instruction(&if x86 { format!("je {done}") } else { format!("b.eq {done}") }); // emptied by unset()
+    ctx.emitter.label(&present);
+    abi::emit_load_int_immediate(ctx.emitter, result, 1);
+    ctx.emitter.label(&done);
+}
+
 /// Reads an emptied slot through `__get`; the returned label follows the slot read.
 fn emit_lazy_property_get(
     ctx: &mut FunctionContext<'_>,
@@ -52,7 +80,7 @@ fn emit_lazy_property_get(
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("mov x0, {}", object_reg));        // keep the receiver across the marker probe
             ctx.emitter.instruction("str x0, [sp, #-16]!");                     // spill the receiver for the magic call
-            emit_typed_property_initialized_bool(ctx, slot, object_reg);
+            emit_property_not_unset_bool(ctx, slot, object_reg);
             ctx.emitter.instruction("mov x1, x0");                              // hold the initialized flag
             ctx.emitter.instruction("ldr x0, [sp], #16");                       // restore the receiver
             ctx.emitter.instruction(&format!("cbnz x1, {}", initialized_label)); // read the slot once it holds a value
@@ -61,7 +89,7 @@ fn emit_lazy_property_get(
         }
         Arch::X86_64 => {
             ctx.emitter.instruction(&format!("mov rdi, {}", object_reg));       // keep the receiver across the marker probe
-            emit_typed_property_initialized_bool(ctx, slot, object_reg);
+            emit_property_not_unset_bool(ctx, slot, object_reg);
             ctx.emitter.instruction("test rax, rax");                           // test the initialized flag
             ctx.emitter.instruction(&format!("jne {}", initialized_label));     // read the slot once it holds a value
             abi::emit_symbol_address(ctx.emitter, "rsi", &label);
@@ -106,10 +134,14 @@ pub(super) fn emit_property_read_state_guard(
     missing_result: PropertyReadMissingResult<'_>,
 ) -> Result<Option<String>> {
     if slot.is_declared && mode.is_read() {
-        if let Some(class_name) = lazy_property_get_class(ctx, slot) {
-            return emit_lazy_property_get(ctx, slot, object_reg, &class_name, missing_result)
-                .map(Some);
-        }
+        // A slot `unset()` emptied is `__get`'s; a typed slot nothing initialized yet still raises
+        // php's "must not be accessed before initialization" below.
+        let lazy_done = match lazy_property_get_class(ctx, slot) {
+            Some(class_name) => {
+                Some(emit_lazy_property_get(ctx, slot, object_reg, &class_name, missing_result)?)
+            }
+            None => None,
+        };
         if slot.is_reference {
             let cell_reg = reference_pointer_reg(ctx, object_reg);
             abi::emit_load_from_address(ctx.emitter, cell_reg, object_reg, slot.offset);
@@ -117,7 +149,7 @@ pub(super) fn emit_property_read_state_guard(
         } else {
             emit_uninitialized_typed_property_guard(ctx, slot, object_reg);
         }
-        return Ok(None);
+        return Ok(lazy_done);
     }
     if !slot.is_declared && !slot_supports_untyped_unset_marker(slot) {
         return Ok(None);

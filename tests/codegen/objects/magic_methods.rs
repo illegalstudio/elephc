@@ -1055,3 +1055,73 @@ $y = new M; unset($y->pub); $r = ($y->pub = 8); var_dump($r);
     );
 }
 
+
+/// Verifies a TYPED property emptied by `unset()` is answered by `__get`/`__set`/`__isset` for a read,
+/// a write, `++`, `+=` and `isset()`, while a typed property nothing initialized yet keeps php's
+/// "must not be accessed before initialization" Error and takes its first write ordinarily.
+/// Expected output is `php -n` 8.5.
+#[test]
+fn test_write_read_and_isset_of_unset_typed_property_call_magic_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+class T {
+  public int $a = 1; public ?string $s = "x"; public int $n; public array $arr = [1];
+  private array $d = [];
+  function __construct() { $this->n = 5; }
+  function __get($k) { echo "get($k)\n"; return $k === "s" ? "q" : ($this->d[$k] ?? 7); }
+  function __set($k, $v) { echo "set($k=", var_export($v, true), ")\n"; $this->d[$k] = $v; }
+  function __isset($k) { echo "isset($k)\n"; return isset($this->d[$k]); }
+}
+$t = new T;
+var_dump($t->a, $t->n);
+$t->a = 2; var_dump($t->a);          // initialized: ordinary store
+unset($t->a);
+var_dump($t->a);                      // __get
+$t->a = 9;                            // __set
+var_dump($t->a);                      // __get again (still unset)
+$t->a++;                              // get + set
+$t->a += 3;                           // get + set
+var_dump(isset($t->a));               // __isset
+unset($t->s); var_dump($t->s); $t->s = "y"; var_dump($t->s);
+// a never-initialized typed property: ordinary Error / first write
+class U { public int $v; function __get($k) { echo "U::get\n"; return 1; } function __set($k, $x) { echo "U::set\n"; } }
+$u = new U;
+try { var_dump($u->v); } catch (\Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+$u->v = 4; var_dump($u->v);
+unset($u->v); var_dump($u->v); $u->v = 6;
+$w = new U; unset($w->v);  var_dump($w->v);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "int(1)\n",
+            "int(5)\n",
+            "int(2)\n",
+            "get(a)\n",
+            "int(7)\n",
+            "set(a=9)\n",
+            "get(a)\n",
+            "int(9)\n",
+            "get(a)\n",
+            "set(a=10)\n",
+            "get(a)\n",
+            "set(a=13)\n",
+            "isset(a)\n",
+            "bool(true)\n",
+            "get(s)\n",
+            "string(1) \"q\"\n",
+            "set(s='y')\n",
+            "get(s)\n",
+            "string(1) \"q\"\n",
+            "Error: Typed property U::$v must not be accessed before initialization\n",
+            "int(4)\n",
+            "U::get\n",
+            "int(1)\n",
+            "U::set\n",
+            "U::get\n",
+            "int(1)\n",
+        )
+    );
+}
+

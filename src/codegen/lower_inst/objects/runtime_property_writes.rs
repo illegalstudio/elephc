@@ -3720,7 +3720,7 @@ pub(in crate::codegen::lower_inst) fn lower_prop_unset(ctx: &mut FunctionContext
                     "uninitialized marker on an unsupported untyped property slot",
                 ));
             }
-            emit_property_uninitialized_marker(ctx, &slot, base_reg);
+            emit_property_uninitialized_marker(ctx, &slot, base_reg, false);
         }
         return Ok(());
     }
@@ -4486,7 +4486,7 @@ fn detach_and_release_unset_property_value(
     let releases_value =
         matches!(prop_ty, PhpType::Str | PhpType::Callable) || prop_ty.is_refcounted();
     if !releases_value {
-        emit_property_uninitialized_marker(ctx, slot, base_reg);
+        emit_property_uninitialized_marker(ctx, slot, base_reg, true);
         return;
     }
 
@@ -4497,7 +4497,7 @@ fn detach_and_release_unset_property_value(
         base_reg,
         slot.offset,
     );
-    emit_property_uninitialized_marker(ctx, slot, base_reg);
+    emit_property_uninitialized_marker(ctx, slot, base_reg, true);
     match prop_ty {
         PhpType::Str => abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe"),
         PhpType::Callable => callable_descriptor::emit_release_current_descriptor(ctx.emitter),

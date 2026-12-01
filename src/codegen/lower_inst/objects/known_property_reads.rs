@@ -858,11 +858,74 @@ pub(super) fn lower_mixed_load_prop_ref_cell(
     store_ref_cell_pointer_result(ctx, inst)
 }
 
+/// The payload word an explicit `unset()` leaves in a typed property slot beside the uninitialized
+/// marker. A never-initialized slot keeps payload zero, so the two states differ in this word
+/// alone: every consumer that reads only the marker is unaffected, and a small non-heap value is
+/// skipped by every release helper.
+pub(super) const UNSET_TYPED_PROPERTY_PAYLOAD: i64 = 1;
+
+/// Lowers `PropNotUnset`: false only when the slot was emptied by `unset()`, true for a slot that
+/// holds a value and for a typed slot nothing initialized yet.
+fn lower_prop_not_unset(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    property: &str,
+) -> Result<()> {
+    let object = expect_operand(inst, 0)?;
+    let result = abi::int_result_reg(ctx.emitter);
+    let slot = match ctx.value_php_type(object)?.codegen_repr() {
+        PhpType::Object(_) => resolve_property_slot(ctx, object, property, inst).ok(),
+        _ => None,
+    };
+    let Some(slot) = slot.filter(|slot| !slot.is_packed && !slot.is_reference) else {
+        abi::emit_load_int_immediate(ctx.emitter, result, 1);
+        return store_if_result(ctx, inst);
+    };
+    let present = ctx.next_label("prop_not_unset_present");
+    let done = ctx.next_label("prop_not_unset_done");
+    let base_reg = abi::symbol_scratch_reg(ctx.emitter);
+    ctx.load_value_to_reg(object, base_reg)?;
+    let marker_reg = abi::secondary_scratch_reg(ctx.emitter);
+    let sentinel_reg = abi::tertiary_scratch_reg(ctx.emitter);
+    abi::emit_load_from_address(ctx.emitter, marker_reg, base_reg, slot.offset + 8);
+    abi::emit_load_int_immediate(ctx.emitter, sentinel_reg, UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
+    let x86 = ctx.emitter.target.arch == Arch::X86_64;
+    ctx.emitter.instruction(&format!("cmp {marker_reg}, {sentinel_reg}"));     // is the slot marked uninitialized or unset?
+    ctx.emitter.instruction(&if x86 { format!("jne {present}") } else { format!("b.ne {present}") }); // it holds a value
+    if slot.is_declared {
+        // A typed slot is unset only when the explicit-unset payload sits beside the marker.
+        abi::emit_load_from_address(ctx.emitter, marker_reg, base_reg, slot.offset);
+        ctx.emitter.instruction(&format!("cmp {marker_reg}, #{UNSET_TYPED_PROPERTY_PAYLOAD}").replace('#', if x86 { "" } else { "#" })); // the explicit-unset payload?
+        abi::emit_load_int_immediate(ctx.emitter, result, 0);
+        ctx.emitter.instruction(&if x86 { format!("je {done}") } else { format!("b.eq {done}") }); // unset by unset()
+        abi::emit_load_int_immediate(ctx.emitter, result, 1);
+        abi::emit_jump(ctx.emitter, &done);
+    } else {
+        // An untyped slot carries the marker only after `unset()`.
+        abi::emit_load_int_immediate(ctx.emitter, result, 0);
+        abi::emit_jump(ctx.emitter, &done);
+    }
+    ctx.emitter.label(&present);
+    abi::emit_load_int_immediate(ctx.emitter, result, 1);
+    ctx.emitter.label(&done);
+    store_if_result(ctx, inst)
+}
+
 /// Lowers a declared object-property initialization probe.
 pub(in crate::codegen::lower_inst) fn lower_prop_initialized(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
+    if let Some(Immediate::PropNotUnset(data)) = inst.immediate {
+        let property = ctx
+            .module
+            .data
+            .strings
+            .get(data.as_raw() as usize)
+            .ok_or_else(|| CodegenIrError::missing_entry("data string", data.as_raw()))?
+            .clone();
+        return lower_prop_not_unset(ctx, inst, &property);
+    }
     let object = expect_operand(inst, 0)?;
     let property = property_name_immediate(ctx, inst)?.to_string();
     // A raw scalar or array receiver (`int $value` read as `$value->x ?? 'd'`) holds no object

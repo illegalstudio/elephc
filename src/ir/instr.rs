@@ -295,6 +295,11 @@ pub enum Immediate {
     /// Marks a `DynamicPropSet` whose declared untyped slot `unset()` emptied: the class's
     /// `__set` takes the write instead of the slot.
     MagicSetUnsetSlot,
+    /// A `PropInitialized` that answers "is this slot NOT in the explicitly-unset state": the
+    /// slot holds a value, or it was never initialized (a typed property no constructor set yet).
+    /// php sends a write or read of an `unset()` property to `__set`/`__get` and of a never
+    /// initialized typed one to the ordinary path. Carries the property name.
+    PropNotUnset(DataId),
     /// `ArithmeticOperand` plus the `TypeError` message php raises when the string has no numeric
     /// prefix at all (`Unsupported operand types: string % int`), built at lowering from the
     /// operands' static types.

@@ -550,7 +550,6 @@ fn unset_untyped_slot_answers_to_set(
     ctx.classes.get(class_name.trim_start_matches('\\')).is_some_and(|info| {
         info.lazily_unset_properties.contains(property)
             && info.methods.contains_key(&php_symbol_key("__set"))
-            && !info.visible_property_is_declared(property)
     }) && !ctx.builder.function().name.to_ascii_lowercase().ends_with("__set")
 }
 
@@ -570,7 +569,7 @@ fn lower_property_assign_guarding_unset_slot(
     let initialized = ctx.emit_value(
         Op::PropInitialized,
         vec![object.value],
-        Some(Immediate::Data(data)),
+        Some(Immediate::PropNotUnset(data)),
         PhpType::Bool,
         Op::PropInitialized.default_effects(),
         Some(span),

@@ -3324,3 +3324,38 @@ t(fn() => $arr % $b);
     );
 }
 
+
+/// Verifies `~` over a string complements its bytes (also through a closure return and a `mixed`
+/// operand) and over an int complements its bits. Expected output is `php -n` 8.5.
+#[test]
+fn test_bitwise_not_complements_string_bytes_in_closures_and_mixed() {
+    let out = compile_and_run(
+        r#"<?php
+function t($f){ try { var_dump(bin2hex($f())); } catch (\Throwable $e) { echo get_class($e),": ",$e->getMessage(),"\n"; } }
+$n = $argc > 5 ? "x" : "12";
+$m = $argc > 5 ? 1 : "ab";
+$k = $argc > 5 ? 1 : 5;
+t(fn() => ~$n); t(fn() => ~$m); t(fn() => ~$k);
+var_dump(bin2hex(~$n), bin2hex(~$m), ~$k);
+function f(string $s) { return bin2hex(~$s); }
+echo f("abc"), "\n";
+function g($x) { return ~$x; }
+var_dump(bin2hex(g("ab")), g(7));
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "string(4) \"cecd\"\n",
+            "string(4) \"9e9d\"\n",
+            "string(4) \"2d36\"\n",
+            "string(4) \"cecd\"\n",
+            "string(4) \"9e9d\"\n",
+            "int(-6)\n",
+            "9e9d9c\n",
+            "string(4) \"9e9d\"\n",
+            "int(-8)\n",
+        )
+    );
+}
+

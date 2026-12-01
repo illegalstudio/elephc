@@ -3407,6 +3407,18 @@ fn direct_closure_return_expr_type(
             return PhpType::Mixed;
         }
     }
+    // `~` complements the bytes of a string and the bits of a number: a string operand keeps the
+    // string, a boxed one decides at run time.
+    if let ExprKind::BitNot(inner) = &expr.kind {
+        match direct_closure_return_expr_type(inner, captures, params, ctx) {
+            PhpType::Str => return PhpType::Str,
+            PhpType::Mixed => return PhpType::Mixed,
+            PhpType::Union(members) if members.iter().any(|m| matches!(m, PhpType::Str | PhpType::Mixed)) => {
+                return PhpType::Mixed;
+            }
+            _ => {}
+        }
+    }
     // A conditional's arms are typed the way a whole return is, so a local assigned in the
     // condition reaches the arm as the `Mixed` above rather than as the syntactic `int`.
     let arms = match &expr.kind {
