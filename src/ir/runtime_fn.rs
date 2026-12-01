@@ -150,6 +150,10 @@ pub enum RuntimeFnId {
     /// CALLABLE DESCRIPTOR (`[$object, 'method']` written as a `callable`), which the
     /// plain unbox would read as array metadata.
     MixedSpreadArray,
+    /// Lowering-owned: checks the two boxed operands of `%`, `<<` or `>>` the way php converts them
+    /// (warns for a leading-numeric string, throws "Unsupported operand types" for an array or a
+    /// string with no numeric prefix); operands: left box, right box, constant operator code.
+    MixedArithOperands,
     ArraySplice,
     ArraySum,
     /// Allocation-free `array_sum()` observed only through an `(int)` cast.
@@ -1041,6 +1045,7 @@ impl RuntimeFnId {
             RuntimeFnId::ArrayPtrSeek => Some((3, Some(3))),
             // Lowering-owned: injected by the spread narrowing, never written in PHP.
             RuntimeFnId::MixedSpreadArray => Some((1, Some(1))),
+            RuntimeFnId::MixedArithOperands => Some((3, Some(3))),
             RuntimeFnId::ArrayPtrKey | RuntimeFnId::ArrayPtrValue => Some((2, Some(2))),
             RuntimeFnId::ArrayMapSumAdd | RuntimeFnId::ArrayMapSumAddInt | RuntimeFnId::ArrayMapSumProbeInt | RuntimeFnId::ArrayFilterCountMod => Some((2, Some(2))),
             RuntimeFnId::ArrayMapSumAddIntCached => Some((3, Some(3))),
@@ -3765,6 +3770,7 @@ impl RuntimeFnId {
             RuntimeFnId::ArrayShift => "array_shift",
             RuntimeFnId::ArraySlice => "array_slice",
             RuntimeFnId::MixedSpreadArray => "mixed_spread_array",
+            RuntimeFnId::MixedArithOperands => "mixed_arith_operands",
             RuntimeFnId::ArraySplice => "array_splice",
             RuntimeFnId::ArraySum => "array_sum",
             RuntimeFnId::ArraySumInt => "array_sum_int_value",

@@ -31,7 +31,7 @@ use super::context::FunctionContext;
 use super::function_variants;
 use super::{CodegenIrError, Result};
 
-mod arithmetic;
+pub(in crate::codegen) mod arithmetic;
 mod immediate_operands;
 mod arrays;
 mod buffers;

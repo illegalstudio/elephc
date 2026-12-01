@@ -290,6 +290,7 @@ fn lower_numeric_binary_values(
     }
     if matches!(op, BinOp::Mod) {
         let (lhs_raw, rhs_raw) = (lhs, rhs);
+        emit_mixed_arith_operands_check(ctx, lhs_raw, rhs_raw, 4, expr);
         let lhs = coerce_arithmetic_operand_to_int(ctx, lhs_raw, rhs_raw, true, "%", expr);
         let rhs = coerce_arithmetic_operand_to_int(ctx, rhs_raw, lhs_raw, false, "%", expr);
         return ctx.emit_value(
@@ -325,6 +326,10 @@ fn lower_numeric_binary_values(
         op,
         BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::ShiftLeft | BinOp::ShiftRight
     ) {
+        if matches!(op, BinOp::ShiftLeft | BinOp::ShiftRight) {
+            let code = if matches!(op, BinOp::ShiftLeft) { 9 } else { 10 };
+            emit_mixed_arith_operands_check(ctx, lhs, rhs, code, expr);
+        }
         let (lhs, rhs) = coerce_bitwise_operands(ctx, lhs, rhs, left, right, bitwise_op_text(op), expr);
         let iop = match op {
             BinOp::BitAnd => Op::IBitAnd,

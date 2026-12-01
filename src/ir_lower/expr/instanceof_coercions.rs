@@ -263,6 +263,53 @@ pub(super) fn coerce_to_int(ctx: &mut LoweringContext<'_, '_>, value: LoweredVal
     coerce_to_int_at_span(ctx, value, Some(expr.span))
 }
 
+/// Checks the operands of `%`, `<<` or `>>` the way php converts them when one is a boxed `mixed`:
+/// a leading-numeric string warns, an array or a string with no numeric prefix raises the
+/// operand-types TypeError, before the integer casts run. The other operand may be a raw int,
+/// float or bool (boxed for the check) or another boxed value; a string-typed other operand keeps
+/// its own conversion. Returns whether the check was emitted.
+pub(super) fn emit_mixed_arith_operands_check(
+    ctx: &mut LoweringContext<'_, '_>,
+    lhs: LoweredValue,
+    rhs: LoweredValue,
+    code: i64,
+    expr: &Expr,
+) -> bool {
+    let mixed = |value: LoweredValue| value.ir_type == IrType::Heap(IrHeapKind::Mixed);
+    let plain = |value: LoweredValue| matches!(value.ir_type, IrType::I64 | IrType::F64);
+    if !(mixed(lhs) || mixed(rhs)) || !((mixed(lhs) || plain(lhs)) && (mixed(rhs) || plain(rhs))) {
+        return false;
+    }
+    let span = Some(expr.span);
+    let mut boxes = Vec::new();
+    let mut operand = |ctx: &mut LoweringContext<'_, '_>, value: LoweredValue| {
+        if mixed(value) {
+            return value;
+        }
+        // A raw scalar boxes under its own php type, so the message names `bool` as php does.
+        let boxed = ctx.box_value_as_mixed(value, PhpType::Mixed, span);
+        boxes.push(boxed);
+        boxed
+    };
+    let left = operand(ctx, lhs);
+    let right = operand(ctx, rhs);
+    let code = ctx.emit_value(Op::ConstI64, Vec::new(), Some(Immediate::I64(code)), PhpType::Int,
+        Op::ConstI64.default_effects(), span);
+    ctx.emit_void(
+        Op::RuntimeCall,
+        vec![left.value, right.value, code.value],
+        Some(Immediate::RuntimeCall(
+            crate::ir::RuntimeCallTarget::Function(crate::ir::RuntimeFnId::MixedArithOperands),
+        )),
+        crate::ir::RuntimeFnId::MixedArithOperands.effects(),
+        span,
+    );
+    for boxed in boxes {
+        crate::ir_lower::ownership::release_if_owned(ctx, boxed, span);
+    }
+    true
+}
+
 /// Coerces an ARITHMETIC operand (`%`) to integer storage. A string operand converts with php's
 /// `A non-numeric value encountered` warning for a leading-numeric spelling, which a plain cast
 /// does not raise; every other operand shape is the ordinary integer coercion.

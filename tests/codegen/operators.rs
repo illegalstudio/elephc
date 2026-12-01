@@ -3035,12 +3035,8 @@ t(function() use ($a) { $a += 1; return $a; });
 t(function() use ($a) { $a -= 1; return $a; });
 t(function() use ($a) { $a *= 2; return $a; });
 t(function() use ($a) { $a %= 4; return $a; });
-// A string reaching the helper through a `mixed` operand warns at the last published site, so
-// these cases print the message alone.
-set_error_handler(function ($n, $s) { echo "[mixed:$s]\n"; return true; });
 $m = $argc > 5 ? 1 : "9a";
-t(fn() => $m + 1); t(fn() => $m * 2);
-set_error_handler(function ($n, $s, $f, $l) { echo "[$l:$s]\n"; return true; });
+t(fn() => $m + 1); t(fn() => $m * 2); t(fn() => $m - 1); t(fn() => $m / 2); t(fn() => $m ** 2); t(fn() => $m % 4);
 $ok = $argc > 5 ? "x" : " 9 ";
 t(fn() => $ok + 1); t(fn() => $ok % 4);
 t(fn() => $a + "3x");
@@ -3048,7 +3044,6 @@ t(fn() => array_sum([1, "2x"]));
 class P { public $s = "9a"; public static $q = "7z"; }
 $o = new P;
 t(function() use ($o) { $o->s += 1; return $o->s; });
-set_error_handler(function ($n, $s) { echo "[mixed:$s]\n"; return true; });
 t(function() use ($o) { P::$q *= 2; return P::$q; });
 $arr = ["4k"]; t(function() use ($arr) { $arr[0] += 1; return $arr[0]; });
 "#,
@@ -3085,22 +3080,30 @@ $arr = ["4k"]; t(function() use ($arr) { $arr[0] += 1; return $arr[0]; });
             "int(18)\n",
             "[11:A non-numeric value encountered]\n",
             "int(1)\n",
-            "[mixed:A non-numeric value encountered]\n",
+            "[13:A non-numeric value encountered]\n",
             "int(10)\n",
-            "[mixed:A non-numeric value encountered]\n",
+            "[13:A non-numeric value encountered]\n",
             "int(18)\n",
+            "[13:A non-numeric value encountered]\n",
+            "int(8)\n",
+            "[13:A non-numeric value encountered]\n",
+            "float(4.5)\n",
+            "[13:A non-numeric value encountered]\n",
+            "int(81)\n",
+            "[13:A non-numeric value encountered]\n",
+            "int(1)\n",
             "int(10)\n",
             "int(1)\n",
-            "[20:A non-numeric value encountered]\n",
-            "[20:A non-numeric value encountered]\n",
+            "[16:A non-numeric value encountered]\n",
+            "[16:A non-numeric value encountered]\n",
             "int(12)\n",
-            "[21:A non-numeric value encountered]\n",
+            "[17:A non-numeric value encountered]\n",
             "int(3)\n",
-            "[24:A non-numeric value encountered]\n",
+            "[20:A non-numeric value encountered]\n",
             "int(10)\n",
-            "[mixed:A non-numeric value encountered]\n",
+            "[21:A non-numeric value encountered]\n",
             "int(14)\n",
-            "[mixed:A non-numeric value encountered]\n",
+            "[22:A non-numeric value encountered]\n",
             "int(5)\n",
         )
     );
@@ -3265,6 +3268,58 @@ $h = function (string $x, string $y) { return $x ^ $y; }; var_dump($h("ab", "  "
             "string(3) \"abc\"\n",
             "int(7)\n",
             "string(2) \"AB\"\n",
+        )
+    );
+}
+
+
+/// Verifies `%`, `<<` and `>>` over a boxed `mixed` operand: a leading-numeric string warns at the
+/// expression's line, an array or a string with no numeric prefix raises php's "Unsupported operand
+/// types" TypeError, and a numeric string converts silently. Expected output is `php -n` 8.5.
+#[test]
+fn test_mixed_modulo_and_shift_operands_follow_php() {
+    let out = compile_and_run(
+        r#"<?php
+function t($f){ try { var_dump($f()); } catch (\Throwable $e) { echo get_class($e),": ",$e->getMessage(),"\n"; } }
+set_error_handler(function ($n, $s, $f, $l) { echo "[$l:$s]\n"; return true; });
+$arr = $argc > 5 ? 1 : [1];
+$b = $argc > 5 ? 1 : "abc";
+$m = $argc > 5 ? 1 : "9a";
+$n = $argc > 5 ? 1 : "12";
+$i = 3;
+t(fn() => $arr % 2); t(fn() => 2 % $arr); t(fn() => $arr << 1); t(fn() => 1 >> $arr);
+t(fn() => $b % 3); t(fn() => 3 % $b); t(fn() => $b << 1); t(fn() => $i >> $b);
+t(fn() => $m % 4); t(fn() => 10 % $m); t(fn() => $m << 1); t(fn() => $m >> 1); t(fn() => $i << $m);
+t(fn() => $n % 5); t(fn() => $n << 2); t(fn() => $n % $m);
+t(fn() => $arr % $b);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "TypeError: Unsupported operand types: array % int\n",
+            "TypeError: Unsupported operand types: int % array\n",
+            "TypeError: Unsupported operand types: array << int\n",
+            "TypeError: Unsupported operand types: int >> array\n",
+            "TypeError: Unsupported operand types: string % int\n",
+            "TypeError: Unsupported operand types: int % string\n",
+            "TypeError: Unsupported operand types: string << int\n",
+            "TypeError: Unsupported operand types: int >> string\n",
+            "[11:A non-numeric value encountered]\n",
+            "int(1)\n",
+            "[11:A non-numeric value encountered]\n",
+            "int(1)\n",
+            "[11:A non-numeric value encountered]\n",
+            "int(18)\n",
+            "[11:A non-numeric value encountered]\n",
+            "int(4)\n",
+            "[11:A non-numeric value encountered]\n",
+            "int(1536)\n",
+            "int(2)\n",
+            "int(48)\n",
+            "[12:A non-numeric value encountered]\n",
+            "int(3)\n",
+            "TypeError: Unsupported operand types: array % string\n",
         )
     );
 }

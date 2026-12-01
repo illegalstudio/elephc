@@ -57,6 +57,8 @@ pub const ARRAY_AGGREGATE_MESSAGES: &[(&str, &str)] = &[
     ("_unsupported_op_and", "&"),
     ("_unsupported_op_or", "|"),
     ("_unsupported_op_xor", "^"),
+    ("_unsupported_op_shl", "<<"),
+    ("_unsupported_op_shr", ">>"),
 ];
 
 /// Emits numeric aggregation entries taking a borrowed C ABI source cell and a warning-profile flag.

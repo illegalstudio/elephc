@@ -41,6 +41,8 @@ const OPERATORS: &[(&str, usize)] = &[
     ("_unsupported_op_and", 1),
     ("_unsupported_op_or", 1),
     ("_unsupported_op_xor", 1),
+    ("_unsupported_op_shl", 2),
+    ("_unsupported_op_shr", 2),
 ];
 
 /// Emits `__rt_arith_type_name`, `__rt_throw_unsupported_operands`,
@@ -50,6 +52,53 @@ pub fn emit_arith_operand_errors(emitter: &mut Emitter) {
     emit_throw(emitter);
     emit_by_code(emitter);
     emit_str_check(emitter);
+    emit_arith_operands(emitter);
+}
+
+/// `__rt_mixed_arith_operands`: AArch64 x0/x1 = left/right boxes, x2 = operator code; x86_64
+/// rax/rdi/rsi. Checks both operands in order (the left one first, as php converts it first):
+/// warns for a leading-numeric string, throws the operand-types TypeError for an array or a
+/// string with no numeric prefix; returns nothing.
+fn emit_arith_operands(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: mixed_arith_operands ---");
+    emitter.label_global("__rt_mixed_arith_operands");
+    if emitter.target.arch == Arch::X86_64 {
+        emitter.instruction("push rbp");                                        // keep the stack 16-byte aligned for the nested calls
+        emitter.instruction("mov rbp, rsp");                                    // establish a stable helper frame pointer
+        emitter.instruction("sub rsp, 32");                                     // slots for the boxes and the operator code
+        emitter.instruction("mov QWORD PTR [rbp - 8], rax");                    // keep the left box
+        emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                   // keep the right box
+        emitter.instruction("mov QWORD PTR [rbp - 24], rsi");                   // keep the operator code
+        emitter.instruction("mov rdx, rsi");                                    // the check's operator code
+        emitter.instruction("mov rsi, rdi");                                    // the check's right box
+        emitter.instruction("mov rdi, rax");                                    // the check's left box (rax = the operand itself)
+        emitter.instruction("call __rt_mixed_numeric_str_check");               // the left operand
+        emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                   // the right operand
+        emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                    // the left box
+        emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                   // the right box
+        emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                   // the operator code
+        emitter.instruction("call __rt_mixed_numeric_str_check");               // the right operand
+        emitter.instruction("leave");                                           // release the helper frame
+        emitter.instruction("ret");                                             // return to the lowering
+        return;
+    }
+    emitter.instruction("sub sp, sp, #48");                                     // allocate the helper frame
+    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
+    emitter.instruction("add x29, sp, #32");                                    // establish a stable helper frame pointer
+    emitter.instruction("stp x0, x1, [sp]");                                    // keep the two boxes
+    emitter.instruction("str x2, [sp, #16]");                                   // keep the operator code
+    emitter.instruction("mov x3, x2");                                          // the check's operator code
+    emitter.instruction("mov x2, x1");                                          // the check's right box
+    emitter.instruction("mov x1, x0");                                          // the check's left box (x0 = the operand itself)
+    emitter.instruction("bl __rt_mixed_numeric_str_check");                     // the left operand
+    emitter.instruction("ldp x1, x2, [sp]");                                    // left and right boxes
+    emitter.instruction("mov x0, x2");                                          // the right operand
+    emitter.instruction("ldr x3, [sp, #16]");                                   // the operator code
+    emitter.instruction("bl __rt_mixed_numeric_str_check");                     // the right operand
+    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #48");                                     // release the helper frame
+    emitter.instruction("ret");                                                 // return to the lowering
 }
 
 /// `__rt_arith_type_name`: AArch64 x0 = boxed Mixed, out x3/x4 = name; x86_64 rax = boxed Mixed,

@@ -19,6 +19,9 @@ pub(super) fn lower(
     target: RuntimeFnId,
 ) -> Option<Result<()>> {
     match target {
+        RuntimeFnId::MixedArithOperands => Some({
+            crate::codegen::lower_inst::arithmetic::lower_mixed_arith_operands(ctx, inst)
+        }),
         RuntimeFnId::MixedSpreadArray => Some({
             crate::codegen::lower_inst::mixed_array_runtime::lower_mixed_spread_array(ctx, inst)
         }),
