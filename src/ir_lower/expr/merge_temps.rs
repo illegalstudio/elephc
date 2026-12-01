@@ -184,7 +184,21 @@ pub(super) fn branch_merge_result_type(
     {
         return branch_ty;
     }
+    merge_with_syntactic_fallback(expr, &branch_ty)
+}
+
+/// Widens an arm-derived merge type with the syntactic type of the whole merge expression.
+///
+/// The syntactic join answers `mixed` as soon as two arms disagree, and it types a user call
+/// as `int` and a loop binding as `int`, so a ternary of such a call beside a string, or a
+/// literal `[]` beside a populated literal, reads as `mixed` there even though every arm is
+/// typed exactly. A `mixed` syntactic answer is a lack of knowledge, not a fact about the
+/// arms, so it never widens a merge the arms already typed: the arm types are the merge.
+fn merge_with_syntactic_fallback(expr: &Expr, branch_ty: &PhpType) -> PhpType {
     let fallback_ty = fallback_expr_type(expr).codegen_repr();
+    if fallback_ty == PhpType::Mixed {
+        return branch_ty.codegen_repr();
+    }
     wider_type_for_merge(&fallback_ty, &branch_ty.codegen_repr())
 }
 
@@ -226,8 +240,7 @@ pub(super) fn match_merge_result_type(
     {
         return merged;
     }
-    let fallback_ty = fallback_expr_type(expr).codegen_repr();
-    wider_type_for_merge(&fallback_ty, &merged.codegen_repr())
+    merge_with_syntactic_fallback(expr, &merged)
 }
 
 /// Chooses a short-ternary hidden-temp type without reintroducing the
