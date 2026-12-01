@@ -15,6 +15,7 @@
 //!   leaves them; only readiness is bounded by the session timeout.
 
 use std::ffi::{CStr, CString};
+use std::mem::MaybeUninit;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, TcpStream};
 use std::os::fd::RawFd;
 use std::sync::OnceLock;
@@ -140,9 +141,10 @@ fn resolve(host: &[u8], port: u16, warnings: &mut Vec<Vec<u8>>) -> Option<Vec<So
         libc::AF_INET
     };
     hints.ai_socktype = libc::SOCK_STREAM;
-    let mut list: *mut libc::addrinfo = std::ptr::null_mut();
-    let status =
-        unsafe { libc::getaddrinfo(c_host.as_ptr(), std::ptr::null(), &hints, &mut list) };
+    let mut result = MaybeUninit::<*mut libc::addrinfo>::uninit();
+    let status = unsafe {
+        libc::getaddrinfo(c_host.as_ptr(), std::ptr::null(), &hints, result.as_mut_ptr())
+    };
     if status != 0 {
         let reason = unsafe { CStr::from_ptr(libc::gai_strerror(status)) }.to_bytes();
         let mut message = b"php_network_getaddresses: getaddrinfo for ".to_vec();
@@ -152,6 +154,8 @@ fn resolve(host: &[u8], port: u16, warnings: &mut Vec<Vec<u8>>) -> Option<Vec<So
         warnings.push(message);
         return None;
     }
+    // SAFETY: On success, getaddrinfo initializes its output argument with the list head.
+    let list = unsafe { result.assume_init() };
     if list.is_null() {
         warnings.push(
             format!(
@@ -164,8 +168,8 @@ fn resolve(host: &[u8], port: u16, warnings: &mut Vec<Vec<u8>>) -> Option<Vec<So
     }
     let mut addresses = Vec::new();
     let mut cursor = list;
-    while !cursor.is_null() {
-        let entry = unsafe { &*cursor };
+    // SAFETY: Each non-null link belongs to the libc list, which stays live until freeaddrinfo.
+    while let Some(entry) = unsafe { cursor.as_ref() } {
         if !entry.ai_addr.is_null() {
             match entry.ai_family {
                 libc::AF_INET => {
