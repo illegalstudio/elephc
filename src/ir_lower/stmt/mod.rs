@@ -125,7 +125,7 @@ pub(crate) use exceptions::{begin_unwind_cleanup, end_unwind_cleanup};
 // for `__unset` that the write path needs for `__set`.
 pub(crate) use instance_property_writes::{
     borrow_receiver_as_runtime_class, emit_receiver_instanceof, magic_accessor_subclasses,
-    lower_native_dynamic_property_set,
+    lower_native_dynamic_property_set, begin_runtime_name_unset_guard,
 };
 pub(super) use typed_foreach::coerce_typed_assign_value;
 pub(crate) use typed_foreach::promote_by_ref_foreach_source;

@@ -12,6 +12,78 @@ use super::*;
 mod native_xml;
 mod runtime_set_hooks;
 
+/// Sends a RUNTIME-NAME write to `__set` when the name is a property `unset()` emptied.
+///
+/// The names are the receiver class's properties the program unsets (the checker records them), so
+/// the guard is one name comparison and one slot probe per such name, ahead of the ordinary store.
+/// The magic arm borrows `value` and `property`: the caller retires both once, after the merge.
+/// Returns the merge block the caller branches to after its ordinary store, or `None` when the
+/// receiver has nothing to guard.
+pub(crate) fn begin_runtime_name_unset_guard(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: LoweredValue,
+    property: LoweredValue,
+    value: LoweredValue,
+    span: Span,
+) -> Option<crate::ir::BlockId> {
+    let PhpType::Object(class_name) = ctx.builder.value_php_type(object.value).codegen_repr() else {
+        return None;
+    };
+    if ctx.builder.value_php_type(property.value).codegen_repr() != PhpType::Str
+        || ctx.builder.function().name.to_ascii_lowercase().ends_with("__set")
+    {
+        return None;
+    }
+    let info = ctx.classes.get(class_name.trim_start_matches('\\'))?;
+    if !info.methods.contains_key(&php_symbol_key("__set")) {
+        return None;
+    }
+    let mut names = info
+        .lazily_unset_properties
+        .iter()
+        .filter(|name| info.visible_property(name).is_some())
+        .cloned()
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        return None;
+    }
+    names.sort();
+    let merge = ctx.builder.create_named_block("prop_assign.name.merge", Vec::new());
+    for name in names {
+        let candidate = ctx.builder.create_named_block("prop_assign.name.candidate", Vec::new());
+        let magic = ctx.builder.create_named_block("prop_assign.name.magic", Vec::new());
+        let next = ctx.builder.create_named_block("prop_assign.name.next", Vec::new());
+        let literal = ctx.intern_string(&name);
+        let name_value = ctx.emit_value(Op::ConstStr, Vec::new(), Some(Immediate::Data(literal)), PhpType::Str,
+            Op::ConstStr.default_effects(), Some(span));
+        let same = ctx.emit_value(Op::StrictEq, vec![property.value, name_value.value], None, PhpType::Bool,
+            Op::StrictEq.default_effects(), Some(span));
+        ctx.builder.terminate(Terminator::CondBr {
+            cond: same.value, then_target: candidate, then_args: Vec::new(),
+            else_target: next, else_args: Vec::new(),
+        });
+        ctx.builder.position_at_end(candidate);
+        let data = ctx.intern_string(&name);
+        let not_unset = ctx.emit_value(Op::PropInitialized, vec![object.value], Some(Immediate::PropNotUnset(data)),
+            PhpType::Bool, Op::PropInitialized.default_effects(), Some(span));
+        ctx.builder.terminate(Terminator::CondBr {
+            cond: not_unset.value, then_target: next, then_args: Vec::new(),
+            else_target: magic, else_args: Vec::new(),
+        });
+        ctx.builder.position_at_end(magic);
+        ctx.emit_void(
+            Op::DynamicPropSet,
+            vec![object.value, name_value.value, value.value],
+            Some(Immediate::MagicSetUnsetSlot),
+            Op::DynamicPropSet.default_effects(),
+            Some(span),
+        );
+        branch_to(ctx, merge);
+        ctx.builder.position_at_end(next);
+    }
+    Some(merge)
+}
+
 /// Routes a runtime-name XML write while preserving the caller's common operand owners.
 pub(crate) fn lower_native_dynamic_property_set(
     ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: LoweredValue,

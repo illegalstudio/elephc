@@ -1125,3 +1125,48 @@ $w = new U; unset($w->v);  var_dump($w->v);
     );
 }
 
+
+/// Verifies a RUNTIME-named write (`$o->$n = v`, `++`, `+=`) to a property `unset()` emptied, typed or
+/// untyped, goes to `__set`, while a property that was never unset stores directly.
+/// Expected output is `php -n` 8.5.
+#[test]
+fn test_runtime_named_write_to_unset_property_calls_set_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+class M { public $pub = 2; public int $ti = 3; public $keep = 4; private $d = [];
+  function __get($n) { echo "get($n)\n"; return $this->d[$n] ?? 10; }
+  function __set($n, $v) { echo "set($n=", var_export($v, true), ")\n"; $this->d[$n] = $v; } }
+$m = new M;
+$n = 'pub'; $k = 'ti'; $q = 'keep';
+$m->$n = 5; var_dump($m->pub);          // initialized: ordinary store
+unset($m->pub, $m->ti);
+$m->$n = 6; var_dump($m->$n);
+$m->$n++; $m->$n += 2;
+$m->$k = 8; var_dump($m->$k);
+$m->$k++; $m->$k += 1;
+$m->$q = 9; var_dump($m->keep);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "int(5)\n",
+            "set(pub=6)\n",
+            "get(pub)\n",
+            "int(6)\n",
+            "get(pub)\n",
+            "set(pub=7)\n",
+            "get(pub)\n",
+            "set(pub=9)\n",
+            "set(ti=8)\n",
+            "get(ti)\n",
+            "int(8)\n",
+            "get(ti)\n",
+            "set(ti=9)\n",
+            "get(ti)\n",
+            "set(ti=10)\n",
+            "int(9)\n",
+        )
+    );
+}
+

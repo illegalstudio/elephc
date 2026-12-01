@@ -941,6 +941,8 @@ fn lower_dynamic_property_assign_with_values(
         ctx.builder.set_value_ownership(borrowed.value, Ownership::Borrowed);
         borrowed
     } else { value };
+    // A name `unset()` emptied on a class with `__set` goes to `__set`, as for a literal name.
+    let unset_guard = crate::ir_lower::stmt::begin_runtime_name_unset_guard(ctx, object, property, store_value, span);
     if !crate::ir_lower::stmt::lower_native_dynamic_property_set(ctx, object, property, store_value, span) {
         ctx.emit_void(
             Op::DynamicPropSet,
@@ -949,6 +951,10 @@ fn lower_dynamic_property_assign_with_values(
             Op::DynamicPropSet.default_effects(),
             Some(span),
         );
+    }
+    if let Some(merge) = unset_guard {
+        branch_to(ctx, merge);
+        ctx.builder.position_at_end(merge);
     }
     crate::ir_lower::expr::unpin_in_flight_owners(ctx, pins, span);
     if owns_value { crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span)); }
