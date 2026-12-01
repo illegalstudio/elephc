@@ -41,9 +41,9 @@ pub fn emit_mixed_numeric_div(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #32");                                    // establish a stable helper frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the boxed dividend
     emitter.instruction("str x1, [sp, #8]");                                    // save the boxed divisor
-    emitter.instruction("bl __rt_mixed_numeric_str_warn");                      // a leading-numeric dividend warns first, as php converts it first
+    super::mixed_numeric_binops::emit_warn_if_string_operand(emitter, "div_l");  // a leading-numeric dividend warns first, as php converts it first
     emitter.instruction("ldr x0, [sp, #8]");                                    // the divisor's box
-    emitter.instruction("bl __rt_mixed_numeric_str_warn");                      // a leading-numeric divisor warns second
+    super::mixed_numeric_binops::emit_warn_if_string_operand(emitter, "div_r");  // a leading-numeric divisor warns second
     emitter.instruction("ldr x1, [sp, #8]");                                    // restore the divisor box the zero test below reads
 
     // -- a zero divisor (0, 0.0, "0", false, null) is php's DivisionByZeroError --
@@ -110,8 +110,9 @@ pub fn emit_mixed_numeric_div(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the boxed quotient (or null) in x0
 }
 
-/// Emits the Linux x86_64 variant of `__rt_mixed_numeric_div`: `rdi` = boxed dividend, `rsi` =
-/// boxed divisor; the internal Mixed helpers take their box in `rax`.
+/// Emits the Linux x86_64 variant of `__rt_mixed_numeric_div`: `rax` = boxed dividend, `rdi` =
+/// boxed divisor (the convention `load_mixed_binary_operands` and add/sub/mul use); the internal
+/// Mixed helpers take their box in `rax`.
 fn emit_mixed_numeric_div_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: mixed_numeric_div ---");
@@ -121,15 +122,13 @@ fn emit_mixed_numeric_div_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push rbp");                                            // save the caller frame pointer before nested runtime calls
     emitter.instruction("mov rbp, rsp");                                        // establish a stable helper frame pointer
     emitter.instruction("sub rsp, 32");                                         // allocate aligned operand slots
-    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the boxed dividend
-    emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the boxed divisor
-    emitter.instruction("mov rax, rdi");                                        // the dividend's box
-    emitter.instruction("call __rt_mixed_numeric_str_warn");                    // a leading-numeric dividend warns first, as php converts it first
+    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the boxed dividend (the caller passes rax = left, rdi = right, as for add/sub/mul)
+    emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // save the boxed divisor
+    super::mixed_numeric_binops::emit_warn_if_string_operand(emitter, "div_l_x86");  // a leading-numeric dividend warns first, as php converts it first
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // the divisor's box
-    emitter.instruction("call __rt_mixed_numeric_str_warn");                    // a leading-numeric divisor warns second
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // restore the divisor box the zero test below reads
+    super::mixed_numeric_binops::emit_warn_if_string_operand(emitter, "div_r_x86");  // a leading-numeric divisor warns second
 
-    emitter.instruction("mov rax, rsi");                                        // cast the divisor first: its zero test decides everything
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // cast the divisor first: its zero test decides everything
     emitter.instruction("call __rt_mixed_cast_float");                          // xmm0 = (double) divisor
     emitter.instruction("xorpd xmm1, xmm1");                                    // xmm1 = 0.0
     emitter.instruction("ucomisd xmm0, xmm1");                                  // is the divisor zero?
