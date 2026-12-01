@@ -487,6 +487,20 @@ impl<'a> FunctionContext<'a> {
         result
     }
 
+    /// [`Self::emit_keyed_helper`] unless a parallel pass already merged a copy of this helper:
+    /// the module defines it once, and the merged copy's symbols are the ones `key` names, so a
+    /// serial body that reaches it again only references it. `None` means it was skipped.
+    pub(super) fn emit_keyed_helper_once<R>(
+        &mut self,
+        key: &str,
+        emit: impl FnOnce(&mut Self) -> R,
+    ) -> Option<R> {
+        if self.shared.keyed_helper_already_merged(key) {
+            return None;
+        }
+        Some(self.emit_keyed_helper(key, emit))
+    }
+
     /// The body's eval-context local, scanned for once.
     pub(crate) fn eval_context_local(&self) -> Option<LocalSlotId> {
         *self.eval_context_slot.get_or_init(|| {

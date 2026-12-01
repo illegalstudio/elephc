@@ -1551,6 +1551,14 @@ impl SharedCodegenState {
         self.emitted_keyed_helpers.insert(key.to_string())
     }
 
+    /// Whether a parallel pass's merged text already defines the keyed helper `key`.
+    pub(super) fn keyed_helper_already_merged(&self, key: &str) -> bool {
+        !self.merged_helper_scopes.is_empty()
+            && self
+                .merged_helper_scopes
+                .contains(&format!("{:012x}", crate::codegen::context::body_label_scope(key)))
+    }
+
     /// Records the helper scopes a parallel pass's merged text already defines.
     pub(super) fn mark_merged_helper_scopes<'a>(&mut self, scopes: impl IntoIterator<Item = &'a String>) {
         self.merged_helper_scopes.extend(scopes.into_iter().cloned());

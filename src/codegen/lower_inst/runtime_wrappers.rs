@@ -179,7 +179,7 @@ fn emit_internal_arity_invoker(
         defaults: &defaults,
     };
     let scope = ctx.emitter.begin_out_of_line();
-    ctx.emit_keyed_helper(&key, |ctx| {
+    let _ = ctx.emit_keyed_helper_once(&key, |ctx| {
         super::super::runtime_callable_invoker::emit_runtime_callable_invoker(
             ctx.emitter,
             ctx.data,
@@ -311,7 +311,7 @@ fn emit_runtime_callable_invoker_inline_impl(
             &invoker,
         );
     } else {
-        ctx.emit_keyed_helper(&key, |ctx| {
+        let _ = ctx.emit_keyed_helper_once(&key, |ctx| {
             super::super::runtime_callable_invoker::emit_runtime_callable_invoker(
                 ctx.emitter,
                 ctx.data,
@@ -535,7 +535,7 @@ fn emit_runtime_call_wrapper_body(
     // `Emitter::begin_out_of_line` for the branch-range failure that splicing caused. Keyed, so
     // the parallel merge keeps one copy of the wrapper across workers.
     let scope = ctx.emitter.begin_out_of_line();
-    let emitted = ctx.emit_keyed_helper(&key, |ctx| {
+    let emitted = ctx.emit_keyed_helper_once(&key, |ctx| {
         super::super::block_emit::emit_synthetic_function_with_label(
             wrapper_module,
             &wrapper,
@@ -545,7 +545,8 @@ fn emit_runtime_call_wrapper_body(
             ctx.shared,
             false,
         )
-    });
+    })
+    .unwrap_or(Ok(()));
     // Closed on the error path too: the scope holds the caller's text, and returning early with
     // it would drop everything the caller had emitted so far.
     ctx.emitter.end_out_of_line(scope);
