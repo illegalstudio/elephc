@@ -74,7 +74,7 @@ pub(super) fn emit_managed_runtime(emitter: &mut Emitter, features: RuntimeFeatu
     arrays::emit_hash_write_guards(emitter);
     arrays::emit_hash_new(emitter);
     arrays::emit_hash_grow(emitter);
-    arrays::emit_hash_may_have_cyclic_values(emitter);
+    elephc_memoir::hash_may_have_cyclic_values::emit_hash_may_have_cyclic_values(emitter);
     arrays::emit_hash_set(emitter);
     arrays::emit_hash_unset(emitter);
     arrays::emit_hash_append(emitter);

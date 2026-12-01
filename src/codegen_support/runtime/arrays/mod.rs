@@ -169,7 +169,6 @@ mod hash_pin;
 mod hash_write_guard;
 mod hash_array_union;
 mod hash_normalize_key;
-mod hash_may_have_cyclic_values;
 mod hash_ensure_unique;
 mod hash_set_reference_layout;
 mod hash_entry_reference;
@@ -514,7 +513,6 @@ pub use elephc_memoir::values::hash_key_hash::emit_hash_key_hash;
 /// Emit hash key hash computation.
 pub use hash_normalize_key::emit_hash_normalize_key;
 /// Emit hash key normalization helper.
-pub use hash_may_have_cyclic_values::emit_hash_may_have_cyclic_values;
 /// Emit cyclic value detection helper.
 pub use hash_ensure_unique::emit_hash_ensure_unique;
 /// Emit hash uniqueness enforcement helper.

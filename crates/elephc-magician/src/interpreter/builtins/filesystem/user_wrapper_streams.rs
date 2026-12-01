@@ -12,6 +12,7 @@
 //!   accepts writes to it, but currently keeps the original URL as the stream URI.
 
 use super::super::super::*;
+use super::super::collection_builder::with_collection_cells;
 
 /// Opens a registered eval userspace stream wrapper, or reports no match.
 pub(in crate::interpreter) fn eval_user_wrapper_fopen_result(
@@ -295,8 +296,10 @@ pub(in crate::interpreter) fn eval_user_wrapper_read_bytes(
         context,
         values,
     )?;
-    let bytes = values.string_bytes(result)?;
-    values.release(result)?;
+    let bytes = with_collection_cells(values, |values, owners| {
+        let result = owners.stage(result);
+        values.string_bytes(result.borrowed())
+    })?;
     context
         .stream_resources_mut()
         .set_user_wrapper_eof(id, bytes.is_empty());
@@ -328,8 +331,10 @@ fn eval_user_wrapper_write_bytes(
         context,
         values,
     )?;
-    let written = eval_int_value(result, values)?;
-    values.release(result)?;
+    let written = with_collection_cells(values, |values, owners| {
+        let result = owners.stage(result);
+        eval_int_value(result.borrowed(), values)
+    })?;
     context.stream_resources_mut().set_user_wrapper_eof(id, false);
     Ok(Some(written))
 }
@@ -397,8 +402,10 @@ pub(in crate::interpreter) fn eval_user_wrapper_eof_bool(
         context,
         values,
     )?;
-    let eof = values.truthy(result)?;
-    values.release(result)?;
+    let eof = with_collection_cells(values, |values, owners| {
+        let result = owners.stage(result);
+        values.truthy(result.borrowed())
+    })?;
     context.stream_resources_mut().set_user_wrapper_eof(id, eof);
     Ok(eof)
 }
@@ -430,8 +437,10 @@ fn eval_user_wrapper_seek_bool(
         context,
         values,
     )?;
-    let ok = values.truthy(result)?;
-    values.release(result)?;
+    let ok = with_collection_cells(values, |values, owners| {
+        let result = owners.stage(result);
+        values.truthy(result.borrowed())
+    })?;
     if ok {
         context.stream_resources_mut().set_user_wrapper_eof(id, false);
     }

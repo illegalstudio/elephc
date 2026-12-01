@@ -788,6 +788,8 @@ fn emit_object_default(
     data: &mut DataSection,
 ) -> PhpType {
     let object_ty = PhpType::Object(class_name.to_string());
+    let allocation_fail_label = ctx.next_label("invoker_object_default_allocation_fail");
+    let constructor_fail_label = ctx.next_label("invoker_object_default_constructor_fail");
     let fail_label = ctx.next_label("invoker_object_default_fail");
     let done_label = ctx.next_label("invoker_object_default_done");
     let (name_label, name_len) = data.add_string(class_name.as_bytes());
@@ -804,7 +806,7 @@ fn emit_object_default(
             abi::emit_symbol_address(emitter, "x1", &name_label);
             abi::emit_load_int_immediate(emitter, "x2", name_len as i64);
             abi::emit_call_label(emitter, "__rt_new_by_name");
-            emitter.instruction(&format!("cbz x0, {}", fail_label));            // an unregistered class cannot be constructed
+            emitter.instruction(&format!("cbz x0, {}", allocation_fail_label)); // release the staged argument container when allocation fails
             emit_box_current_owned_value_as_mixed(emitter, &object_ty);
             abi::emit_push_reg(emitter, "x0");
             abi::emit_pop_reg(emitter, "x0");                                   // boxed receiver
@@ -820,23 +822,13 @@ fn emit_object_default(
             abi::emit_push_reg(emitter, "x1");
             abi::emit_push_reg(emitter, "x0");                                  // constructor status
             emitter.instruction("mov x0, x2");                                  // release the argument container box
-            abi::emit_call_label(emitter, "__rt_decref_mixed");
+            elephc_memoir::values::mixed_transfer::emit_discard_owned_box(emitter);
             abi::emit_pop_reg(emitter, "x0");                                   // constructor status
             abi::emit_pop_reg(emitter, "x1");                                   // boxed receiver
             abi::emit_push_reg(emitter, "x1");
-            emitter.instruction(&format!("cbz x0, {}", fail_label));            // a failed constructor must not yield a half-built object
+            emitter.instruction(&format!("cbz x0, {}", constructor_fail_label)); // retire a failed constructor's receiver box
             abi::emit_pop_reg(emitter, "x0");                                   // boxed receiver
-            abi::emit_push_reg(emitter, "x0");
-            abi::emit_call_label(emitter, "__rt_mixed_unbox");
-            emitter.instruction("mov x0, x1");                                  // the unboxed object pointer is still owned by the box
-            abi::emit_call_label(emitter, "__rt_incref");
-            abi::emit_push_reg(emitter, "x0");                                  // the invoker's own object owner
-            abi::emit_pop_reg(emitter, "x0");
-            abi::emit_pop_reg(emitter, "x1");                                   // boxed receiver
-            abi::emit_push_reg(emitter, "x0");
-            emitter.instruction("mov x0, x1");                                  // release the receiver box, leaving one object owner
-            abi::emit_call_label(emitter, "__rt_decref_mixed");
-            abi::emit_pop_reg(emitter, "x0");
+            elephc_memoir::values::mixed_transfer::emit_detach_owned_refcounted_payload(emitter);
             abi::emit_jump(emitter, &done_label);
         }
         Arch::X86_64 => {
@@ -844,7 +836,7 @@ fn emit_object_default(
             abi::emit_load_int_immediate(emitter, "rdx", name_len as i64);
             abi::emit_call_label(emitter, "__rt_new_by_name");
             emitter.instruction("test rax, rax");                               // did the class registry allocate the object?
-            emitter.instruction(&format!("jz {}", fail_label));                 // an unregistered class cannot be constructed
+            emitter.instruction(&format!("jz {}", allocation_fail_label));      // release the staged argument container when allocation fails
             emit_box_current_owned_value_as_mixed(emitter, &object_ty);
             abi::emit_push_reg(emitter, "rax");
             abi::emit_pop_reg(emitter, "rdi");                                  // boxed receiver
@@ -860,27 +852,27 @@ fn emit_object_default(
             abi::emit_push_reg(emitter, "rdi");
             abi::emit_push_reg(emitter, "rax");                                 // constructor status
             emitter.instruction("mov rax, rsi");                                // release the argument container box
-            abi::emit_call_label(emitter, "__rt_decref_mixed");
+            elephc_memoir::values::mixed_transfer::emit_discard_owned_box(emitter);
             abi::emit_pop_reg(emitter, "rax");                                  // constructor status
             abi::emit_pop_reg(emitter, "rdi");                                  // boxed receiver
             abi::emit_push_reg(emitter, "rdi");
             emitter.instruction("test rax, rax");                               // did the constructor bridge report success?
-            emitter.instruction(&format!("jz {}", fail_label));                 // a failed constructor must not yield a half-built object
+            emitter.instruction(&format!("jz {}", constructor_fail_label));      // retire a failed constructor's receiver box
             abi::emit_pop_reg(emitter, "rax");                                  // boxed receiver
-            abi::emit_push_reg(emitter, "rax");
-            abi::emit_call_label(emitter, "__rt_mixed_unbox");
-            emitter.instruction("mov rax, rdi");                                // the unboxed object pointer is still owned by the box
-            abi::emit_call_label(emitter, "__rt_incref");
-            abi::emit_push_reg(emitter, "rax");                                 // the invoker's own object owner
-            abi::emit_pop_reg(emitter, "rax");
-            abi::emit_pop_reg(emitter, "rdi");                                  // boxed receiver
-            abi::emit_push_reg(emitter, "rax");
-            emitter.instruction("mov rax, rdi");                                // release the receiver box, leaving one object owner
-            abi::emit_call_label(emitter, "__rt_decref_mixed");
-            abi::emit_pop_reg(emitter, "rax");
+            elephc_memoir::values::mixed_transfer::emit_detach_owned_refcounted_payload(emitter);
             abi::emit_jump(emitter, &done_label);
         }
     }
+
+    emitter.label(&allocation_fail_label);
+    abi::emit_pop_reg(emitter, abi::int_result_reg(emitter));                    // recover the sole argument-container box
+    elephc_memoir::values::mixed_transfer::emit_discard_owned_box(emitter);
+    abi::emit_jump(emitter, &fail_label);
+
+    emitter.label(&constructor_fail_label);
+    abi::emit_pop_reg(emitter, abi::int_result_reg(emitter));                    // recover the sole half-built receiver box
+    elephc_memoir::values::mixed_transfer::emit_discard_owned_box(emitter);
+    abi::emit_jump(emitter, &fail_label);
 
     emitter.label(&fail_label);
     emit_object_default_failure(emitter, data, ctx);

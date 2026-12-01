@@ -82,8 +82,13 @@ pub(crate) use value_boxing::{
     emit_box_current_php_return_as_mixed,
     emit_box_current_owned_value_as_mixed, emit_box_current_value_as_mixed,
     emit_box_runtime_payload_as_mixed, emit_release_pushed_refcounted_temp_after_array_push,
-    container_value_tag, mixed_unbox_payload_reg, runtime_value_tag,
+    container_value_tag, runtime_value_tag,
 };
+
+/// Adapts the compiler target descriptor to Memoir's canonical Mixed unbox ABI.
+pub(crate) fn mixed_unbox_payload_reg(target: platform::Target) -> &'static str {
+    elephc_memoir::values::mixed_unbox::payload_low_result_reg(target.arch)
+}
 pub(crate) use wrappers::{
     emit_callback_wrapper, emit_extern_callback_trampoline, emit_fiber_wrapper,
     DeferredCallbackWrapper, DeferredExternCallbackTrampoline, DeferredFiberWrapper,

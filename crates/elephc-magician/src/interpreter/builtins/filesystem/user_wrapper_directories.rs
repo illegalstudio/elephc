@@ -10,6 +10,7 @@
 //!   `dir_closedir()` releases it, while `readdir()`/`rewinddir()` reuse it.
 
 use super::super::super::*;
+use super::super::collection_builder::with_collection_result;
 use super::user_wrapper_streams::eval_user_wrapper_method;
 
 /// Dispatches `opendir($path)` to a wrapper object's `dir_opendir()` method.
@@ -111,20 +112,29 @@ pub(in crate::interpreter) fn eval_user_wrapper_readdir_result(
     else {
         return values.bool_value(false).map(Some);
     };
-    let result = eval_dynamic_method_with_owned_values(
-        &declaring_class,
-        &info.class_name,
-        &dir_readdir,
-        info.object,
-        Vec::new(),
-        context,
-        values,
-    )?;
-    if values.type_tag(result)? == EVAL_TAG_STRING && values.string_bytes(result)?.is_empty() {
-        values.release(result)?;
-        return values.bool_value(false).map(Some);
-    }
-    Ok(Some(result))
+    with_collection_result(values, |values, result| {
+        let value = eval_dynamic_method_with_owned_values(
+            &declaring_class,
+            &info.class_name,
+            &dir_readdir,
+            info.object,
+            Vec::new(),
+            context,
+            values,
+        )?;
+        debug_assert!(result.replace(Some(value)).is_none());
+        if values.type_tag(result.borrowed())? == EVAL_TAG_STRING
+            && values.string_bytes(result.borrowed())?.is_empty()
+        {
+            let empty = values.bool_value(false)?;
+            let previous = result
+                .replace(Some(empty))
+                .expect("the directory result owner must still be published");
+            values.release(previous)?;
+        }
+        Ok(())
+    })
+    .map(Some)
 }
 
 /// Dispatches `rewinddir($handle)` to a wrapper object's `dir_rewinddir()` method.

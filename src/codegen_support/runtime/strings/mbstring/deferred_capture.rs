@@ -19,9 +19,18 @@ const ACTIVE: &str = "_mbstring_deferred_capture_draining";
 const ADOPT: &str = "__rt_mbstring_defer_capture";
 const DRAIN: &str = "__rt_mbstring_release_deferred_captures";
 
+/// Describes the queue's storage and native ownership entry points.
+pub(super) const QUEUE: DeferredQueue<'static> = DeferredQueue {
+    head: HEAD,
+    tail: TAIL,
+    active: ACTIVE,
+    adopt: ADOPT,
+    drain: DRAIN,
+};
+
 /// Emits native unary ownership adoption and a resumable request-end drain returning a pending flag.
 pub(super) fn emit(emitter: &mut Emitter) {
-    deferred_owners::emit(emitter, DeferredQueue { head: HEAD, tail: TAIL, active: ACTIVE, adopt: ADOPT, drain: DRAIN });
+    deferred_owners::emit(emitter, QUEUE);
 }
 
 #[cfg(test)]

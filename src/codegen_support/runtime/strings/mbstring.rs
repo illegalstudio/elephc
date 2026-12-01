@@ -50,6 +50,14 @@ mod variables;
 mod regex;
 mod callback;
 
+/// Declares the ownership queue used by deferred mbstring captures.
+pub(crate) fn append_deferred_capture_storage(
+    out: &mut String,
+    target: &impl elephc_memoir::data::DataTarget,
+) {
+    deferred_capture::QUEUE.append_storage(out, target);
+}
+
 /// Emits the leaf UTF-8 validator/counter `__rt_mb_strlen_utf8`.
 ///
 /// Emitted for every program, outside [`emit_mbstring`]: a native `mb_check_encoding()`
