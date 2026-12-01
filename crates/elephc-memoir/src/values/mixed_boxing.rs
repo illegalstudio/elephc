@@ -7,6 +7,7 @@
 //! Key details:
 //! - The compiler chooses semantic tags; Memoir owns register placement and owner retirement.
 //! - Dynamic containers are classified before boxing without exposing their physical shuffle.
+//! - Owner preservation follows the value shape: AArch64 strings own `x1`, not integer result `x0`.
 
 use crate::{Arch, Emitter, HeapKind, ValueTag};
 
@@ -160,7 +161,18 @@ pub fn emit_box_then_retire_original<E: Emitter>(
     retire_original: impl FnOnce(&mut E),
 ) {
     let result = emitter.int_result_reg();
-    emitter.emit_push_reg(result);
+    emit_box_then_retire_register(emitter, result, box_value, retire_original);
+}
+
+/// Boxes a value while preserving and retiring the owner held in `owner`.
+fn emit_box_then_retire_register<E: Emitter>(
+    emitter: &mut E,
+    owner: &str,
+    box_value: impl FnOnce(&mut E),
+    retire_original: impl FnOnce(&mut E),
+) {
+    let result = emitter.int_result_reg();
+    emitter.emit_push_reg(owner);
     box_value(emitter);
     emitter.emit_push_reg(result);
     emitter.emit_load_temporary_stack_slot(result, 16);
@@ -175,8 +187,10 @@ pub fn emit_claimed_string_box_then_retire<E: Emitter>(
     box_value: impl FnOnce(&mut E),
 ) {
     emitter.emit_call_label(CLAIM_STRING_OWNER_HELPER);
-    emit_box_then_retire_original(
+    let (pointer, _) = emitter.string_result_regs();
+    emit_box_then_retire_register(
         emitter,
+        pointer,
         box_value,
         |emitter| emitter.emit_call_label(RETIRE_STRING_OWNER_HELPER),
     );

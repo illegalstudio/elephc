@@ -247,7 +247,7 @@ mod tests {
         }
     }
 
-    /// Memoir preserves the produced result while retiring claimed and stacked source owners.
+    /// Memoir preserves the value-shape owner while retiring claimed and stacked sources.
     #[test]
     fn boxing_owner_retirement_transactions_are_target_complete() {
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
@@ -270,6 +270,12 @@ mod tests {
                     < owned.find(elephc_memoir::values::mixed_boxing::RETIRE_STRING_OWNER_HELPER).unwrap(),
                 "{name}"
             );
+            let preserved_owner = if name == "linux-x86_64" {
+                "sub rsp, 16\n    mov QWORD PTR [rsp], rax"
+            } else {
+                "str x1, [sp, #-16]!"
+            };
+            assert!(owned.contains(preserved_owner), "{name}: {owned}");
 
             let mut stacked = Emitter::new(Target::parse(name).unwrap());
             emit_release_pushed_refcounted_temp_after_array_push(&mut stacked, &PhpType::Mixed);
