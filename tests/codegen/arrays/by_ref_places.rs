@@ -540,6 +540,93 @@ poke($y);
     assert_eq!(out, "30,5,20,|30,5,20,|30:5,20,|30,4,20,|");
 }
 
+/// A hash with a reference entry unpacks its values through a copy, an alias, a capture, or a
+/// literal.
+///
+/// Each name holds boxed entries the checker still types `int`, so a spread into `int ...`
+/// converts every entry by its runtime tag instead of reading the boxed cell as an integer.
+#[test]
+fn test_reference_entry_hash_unpacks_through_copies_aliases_and_closures() {
+    let out = compile_and_run(
+        r#"<?php
+function typed(int ...$values) { $s = ""; foreach ($values as $v) { $s .= $v . ","; } return $s; }
+function listed(...$values) { $s = ""; foreach ($values as $v) { $s .= $v . ","; } return $s; }
+$x = 5;
+$b = [2 => 30, 0 => 10, 1 => 20];
+$b[0] =& $x;
+$c = $b;
+echo typed(...$c), "|", listed(...$c), "|";
+$d = [2 => 30, 0 => 10, 1 => 20];
+$e =& $d;
+$e[0] =& $x;
+echo typed(...$d), "|", typed(...$e), "|";
+$byValue = function () use ($b) { return typed(...$b); };
+$byRef = function () use (&$b) { return typed(...$b); };
+$arrow = fn() => typed(...$b);
+echo $byValue(), "|", $byRef(), "|", $arrow(), "|";
+$lit = [2 => 30, 0 => &$x, 1 => 20];
+echo listed(...$lit), "|", typed(...$lit);
+"#,
+    );
+    assert_eq!(
+        out,
+        "30,5,20,|30,5,20,|30,5,20,|30,5,20,|30,5,20,|30,5,20,|30,5,20,|30,5,20,|30,5,20,"
+    );
+}
+
+/// A returned hash with a reference entry unpacks its values and keeps the caller's reference.
+///
+/// The return keeps the function's checked `int` values while its entries are boxed cells, so
+/// a spread of the call or of the local it is stored in converts each entry by its tag.
+#[test]
+fn test_returned_reference_entry_hash_unpacks_into_a_typed_variadic() {
+    let out = compile_and_run(
+        r#"<?php
+function typed(int ...$values) { $s = ""; foreach ($values as $v) { $s .= $v . ","; } return $s; }
+function bound() { $x = 5; $b = [2 => 30, 0 => 10, 1 => 20]; $b[0] =& $x; return $b; }
+function declared(): array<int, int> {
+    $x = 5;
+    $b = [2 => 30, 0 => 10, 1 => 20];
+    $b[0] =& $x;
+    return $b;
+}
+function attach(&$y) { $b = [0 => 10, 1 => 20]; $b[0] =& $y; return $b; }
+echo typed(...bound()), "|";
+$r = bound();
+echo typed(...$r), "|", $r[0], ",", $r[2], "|", typed(...declared()), "|";
+$y = 5;
+$a = attach($y);
+$a[0] = 7;
+echo $y;
+"#,
+    );
+    assert_eq!(out, "30,5,20,|30,5,20,|5,30|30,5,20,|7");
+}
+
+/// A values copy converts boxed entries into every scalar variadic type.
+///
+/// Strings are persisted and floats, bools, and ints are cast from the boxed cell a reference
+/// bind leaves behind; a sorted mixed list converts its raw entries the same way.
+#[test]
+fn test_hash_values_copy_converts_boxed_entries_to_each_scalar() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function typed(int ...$values) { $s = ""; foreach ($values as $v) { $s .= $v . ","; } return $s; }
+function strs(string ...$v) { return implode("-", $v); }
+function flo(float ...$v) { return implode("-", $v); }
+function bo(bool ...$v) { $s = ""; foreach ($v as $b) { $s .= $b ? "T" : "F"; } return $s; }
+$x = "z"; $s = [2 => "c", 0 => "a", 1 => "b"]; $s[0] =& $x; $sc = $s; echo strs(...$sc), "|";
+$f = 2.5; $g = [1 => 1.5, 0 => 0.5]; $g[0] =& $f; $gc = $g; echo flo(...$gc), "|";
+$t = false; $h = [1 => true, 0 => true]; $h[0] =& $t; $hc = $h; echo bo(...$hc), "|";
+$m = [2 => "7", 0 => 3, 1 => 4]; asort($m); echo typed(...$m), "|";
+for ($i = 0; $i < 3; $i++) { $y = $i; $q = [1 => 9, 0 => 8]; $q[0] =& $y; $qc = $q; echo typed(...$qc); }
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "c-z-b|1.5-2.5|TF|3,4,7,|9,0,9,1,9,2,");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Binding an entry by reference keeps the hash's declared element type at a typed return.
 ///
 /// The checked value type stays the source's, so a return declared `array<int, int>` still

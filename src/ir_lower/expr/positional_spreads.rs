@@ -80,7 +80,19 @@ pub(super) fn lower_positional_spread_args_with_signature(
     {
         return None;
     }
-    let spread = lower_expr(ctx, inner);
+    let (spread, known_spread_type) =
+        match lower_converted_hash_values(ctx, sig, inner, spread_idx, regular_param_count) {
+            Some((spread, list)) => (spread, Some(list)),
+            None => {
+                let spread = lower_expr(ctx, inner);
+                match convert_int_keyed_hash_spread(
+                    ctx, sig, spread, inner.span, spread_idx, regular_param_count,
+                ) {
+                    Some((values, list)) => (values, Some(list)),
+                    None => (spread, known_spread_type),
+                }
+            }
+        };
     let spread = root_evaluated_call_argument(ctx, spread, inner.span);
     let spread_type = spread_temp_type(ctx, known_spread_type, spread.value);
     let temp_name = ctx.declare_hidden_temp(spread_type.clone());
@@ -301,6 +313,119 @@ pub(super) fn emit_builtin_spread_arity_guard(
         ctx.builder.terminate(Terminator::Throw { value: exception.value });
         ctx.builder.position_at_end(ok);
     }
+}
+
+/// Returns the one scalar every parameter a spread fills takes, when there is one.
+///
+/// The spread fills the regular parameters from `spread_idx` on and the variadic. Converting
+/// its elements to that scalar changes no element bound to a parameter of another type.
+fn spread_scalar_element(
+    sig: &FunctionSig,
+    spread_idx: usize,
+    regular_param_count: usize,
+) -> Option<PhpType> {
+    sig.variadic.as_ref()?;
+    let PhpType::Array(element) = super::variadic_args::variadic_array_type(sig) else {
+        return None;
+    };
+    let element = element.codegen_repr();
+    if !matches!(element, PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str) {
+        return None;
+    }
+    sig.params[spread_idx.min(regular_param_count)..regular_param_count]
+        .iter()
+        .all(|(_, ty)| ty.codegen_repr() == element)
+        .then_some(element)
+}
+
+/// Emits `array_values()` of an int-keyed hash as a list of `element`.
+///
+/// The backend copies an entry whose runtime tag is `element` as it is and converts any other,
+/// such as the boxed cell a reference bind leaves behind, through the matching cast helper.
+fn emit_hash_values_as(
+    ctx: &mut LoweringContext<'_, '_>,
+    hash: LoweredValue,
+    element: PhpType,
+    span: crate::span::Span,
+) -> (LoweredValue, PhpType) {
+    let list = PhpType::Array(Box::new(element));
+    let target = crate::ir::RuntimeFnId::ArrayValues;
+    let values = ctx.emit_value(
+        Op::RuntimeCall,
+        vec![hash.value],
+        Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::Function(target))),
+        list.clone(),
+        target.effects(),
+        Some(span),
+    );
+    (values, list)
+}
+
+/// Converts a spread whose lowered value is an int-keyed hash into a list of the scalar the
+/// unpacked parameters take.
+///
+/// A returned hash keeps the function's checked value type even when a reference bind boxed
+/// its entries, and the boxed tail slice copies those cells as that type. Reading the values
+/// through the tag-aware copy binds what PHP binds. The hash is rooted as a call operand, so
+/// it is released after the call like the spread value it replaces.
+fn convert_int_keyed_hash_spread(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    spread: LoweredValue,
+    span: crate::span::Span,
+    spread_idx: usize,
+    regular_param_count: usize,
+) -> Option<(LoweredValue, PhpType)> {
+    let PhpType::AssocArray { key, .. } = ctx.builder.value_php_type(spread.value).codegen_repr()
+    else {
+        return None;
+    };
+    if key.codegen_repr() != PhpType::Int {
+        return None;
+    }
+    let element = spread_scalar_element(sig, spread_idx, regular_param_count)?;
+    let hash = root_evaluated_call_argument(ctx, spread, span);
+    Some(emit_hash_values_as(ctx, hash, element, span))
+}
+
+/// Lowers `array_values($hash)` of a `mixed`-valued int-keyed hash as a list of the scalar the
+/// unpacked parameters take.
+///
+/// A reference bind boxes a hash's values while the checker keeps their concrete type, so a
+/// variadic typed from that type expects `int` slots the hash does not hold. The values copy
+/// converts each entry by its runtime tag into that scalar, which the tail slice then copies as
+/// it is. Every parameter the spread fills (the remaining regular ones and the variadic) must
+/// take that one scalar, so no element is converted for a parameter of another type.
+fn lower_converted_hash_values(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    spread: &Expr,
+    spread_idx: usize,
+    regular_param_count: usize,
+) -> Option<(LoweredValue, PhpType)> {
+    let ExprKind::FunctionCall { name, args } = &spread.kind else {
+        return None;
+    };
+    if crate::names::php_symbol_key(name.as_str().trim_start_matches('\\')) != "array_values" {
+        return None;
+    }
+    let [source] = args.as_slice() else {
+        return None;
+    };
+    let ExprKind::Variable(local) = &source.kind else {
+        return None;
+    };
+    let PhpType::AssocArray { key, value } = ctx.local_type(local).codegen_repr() else {
+        return None;
+    };
+    if key.codegen_repr() != PhpType::Int
+        || !matches!(value.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+    {
+        return None;
+    }
+    let element = spread_scalar_element(sig, spread_idx, regular_param_count)?;
+    let source = lower_expr(ctx, source);
+    Some(emit_hash_values_as(ctx, source, element, spread.span))
 }
 
 /// Lowers a compiler-generated spread tail with the variadic slot's concrete element layout.
