@@ -490,6 +490,53 @@ echo $data["a"], "|", implode(",", array_keys($data));
     assert_eq!(out, "5|7|a,b");
 }
 
+/// A typed by-reference parameter bound into an int-keyed hash leaves every value readable.
+///
+/// Joining the entry's cell boxes the hash's values, so the local reads as a `mixed` hash.
+/// With its old `int` value type, `array_values()` and a copied array printed cell pointers.
+#[test]
+fn test_typed_reference_parameter_bound_into_an_int_hash_keeps_values() {
+    let out = compile_and_run(
+        r#"<?php
+function poke(int &$src) {
+    $a = [1 => 10, 2 => 20, 0 => 30];
+    $a[0] =& $src;
+    echo implode(",", array_values($a)), "|";
+    $b = $a;
+    echo implode(",", $b), "|", json_encode($a), "|", array_sum($a);
+}
+$y = 4;
+poke($y);
+"#,
+    );
+    assert_eq!(out, r#"10,20,4|10,20,4|{"1":10,"2":20,"0":4}|34"#);
+}
+
+/// An int-keyed hash holding a reference entry unpacks its values into an untyped variadic.
+///
+/// The checker types the hash's values as `mixed` once an entry is bound by reference, as
+/// lowering stores them, so the variadic is not specialized to the old `int` value type.
+#[test]
+fn test_int_hash_with_a_reference_entry_unpacks_into_a_variadic() {
+    let out = compile_and_run(
+        r#"<?php
+function listed(...$values) { $s = ""; foreach ($values as $v) { $s .= $v . ","; } return $s; }
+function poke(int &$src) {
+    $a = [2 => 30, 0 => 10, 1 => 20];
+    $a[0] =& $src;
+    echo listed(...$a), "|";
+}
+$x = 5;
+$b = [2 => 30, 0 => 10, 1 => 20];
+$b[0] =& $x;
+echo listed(...$b), "|";
+$y = 4;
+poke($y);
+"#,
+    );
+    assert_eq!(out, "30,5,20,|30,4,20,|");
+}
+
 /// `var_dump` prints PHP's `&` only while the reference cell has another owner.
 #[test]
 fn test_var_dump_marks_shared_references_only() {

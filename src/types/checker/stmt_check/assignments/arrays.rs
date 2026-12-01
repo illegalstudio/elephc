@@ -233,7 +233,14 @@ pub(super) fn check_array_assign(
             *key.clone(),
             normalized_array_key_type(index, idx_ty),
         );
-        let merged_value = if **existing_value == val_ty {
+        // Binding an entry by reference makes lowering box every value of the hash
+        // (`HashToMixed`), since a reference entry is a boxed cell. An undeclared hash says
+        // so here too, or a spread or a by-type copy would read those cells as its old type.
+        let reference_entry = matches!(value.kind, ExprKind::Reference(_))
+            && !checker.typed_local_names.contains_key(array);
+        let merged_value = if reference_entry {
+            PhpType::Mixed
+        } else if **existing_value == val_ty {
             *existing_value.clone()
         } else {
             // Pointers and `null` share the pointer word (`?ptr<T>` values).

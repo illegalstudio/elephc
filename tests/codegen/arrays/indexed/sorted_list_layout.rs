@@ -121,6 +121,32 @@ echo call_user_func_array($c ? "joined" : "bumpf", $refs), $y, "\n";
     );
 }
 
+/// Verifies a typed by-reference parameter bound into a sorted list reads as its value.
+///
+/// The bind turns the hash's entries into boxed cells, so the local must read as a `mixed`
+/// hash. Value-list readers then copy the values instead of the cell pointers.
+#[test]
+fn test_typed_reference_entry_in_a_sorted_list_reads_its_value() {
+    let out = compile_and_run(
+        r#"<?php
+function listed(...$values) { $s = ""; foreach ($values as $v) { $s .= $v . ","; } return $s; }
+function poke(int &$src) {
+    $a = [30, 10, 20];
+    asort($a);
+    $a[0] =& $src;
+    vprintf("%d,%d,%d\n", $a);
+    echo vsprintf("%d-%d-%d", $a), "\n";
+    echo call_user_func_array(fn($x, $y, $z) => "$x,$y,$z", $a), "\n";
+    echo implode(",", array_values($a)), "\n";
+    echo listed(...$a), "\n";
+}
+$y = 4;
+poke($y);
+"#,
+    );
+    assert_eq!(out, "10,20,4\n10-20-4\n10,20,4\n10,20,4\n10,20,4,\n");
+}
+
 /// Verifies a sorted list keeps its keys when a function returns it.
 #[test]
 fn test_sorted_list_keeps_its_keys_through_a_return() {
