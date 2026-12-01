@@ -3035,8 +3035,12 @@ t(function() use ($a) { $a += 1; return $a; });
 t(function() use ($a) { $a -= 1; return $a; });
 t(function() use ($a) { $a *= 2; return $a; });
 t(function() use ($a) { $a %= 4; return $a; });
+// A string reaching the helper through a `mixed` operand warns at the last published site, so
+// these cases print the message alone.
+set_error_handler(function ($n, $s) { echo "[mixed:$s]\n"; return true; });
 $m = $argc > 5 ? 1 : "9a";
 t(fn() => $m + 1); t(fn() => $m * 2);
+set_error_handler(function ($n, $s, $f, $l) { echo "[$l:$s]\n"; return true; });
 $ok = $argc > 5 ? "x" : " 9 ";
 t(fn() => $ok + 1); t(fn() => $ok % 4);
 t(fn() => $a + "3x");
@@ -3044,6 +3048,7 @@ t(fn() => array_sum([1, "2x"]));
 class P { public $s = "9a"; public static $q = "7z"; }
 $o = new P;
 t(function() use ($o) { $o->s += 1; return $o->s; });
+set_error_handler(function ($n, $s) { echo "[mixed:$s]\n"; return true; });
 t(function() use ($o) { P::$q *= 2; return P::$q; });
 $arr = ["4k"]; t(function() use ($arr) { $arr[0] += 1; return $arr[0]; });
 "#,
@@ -3080,22 +3085,22 @@ $arr = ["4k"]; t(function() use ($arr) { $arr[0] += 1; return $arr[0]; });
             "int(18)\n",
             "[11:A non-numeric value encountered]\n",
             "int(1)\n",
-            "[13:A non-numeric value encountered]\n",
+            "[mixed:A non-numeric value encountered]\n",
             "int(10)\n",
-            "[13:A non-numeric value encountered]\n",
+            "[mixed:A non-numeric value encountered]\n",
             "int(18)\n",
             "int(10)\n",
             "int(1)\n",
-            "[16:A non-numeric value encountered]\n",
-            "[16:A non-numeric value encountered]\n",
-            "int(12)\n",
-            "[17:A non-numeric value encountered]\n",
-            "int(3)\n",
             "[20:A non-numeric value encountered]\n",
-            "int(10)\n",
+            "[20:A non-numeric value encountered]\n",
+            "int(12)\n",
             "[21:A non-numeric value encountered]\n",
+            "int(3)\n",
+            "[24:A non-numeric value encountered]\n",
+            "int(10)\n",
+            "[mixed:A non-numeric value encountered]\n",
             "int(14)\n",
-            "[22:A non-numeric value encountered]\n",
+            "[mixed:A non-numeric value encountered]\n",
             "int(5)\n",
         )
     );

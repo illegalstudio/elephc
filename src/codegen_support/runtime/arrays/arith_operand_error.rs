@@ -60,6 +60,8 @@ fn emit_type_name(emitter: &mut Emitter) {
     emitter.label_global("__rt_arith_type_name");
     let x86 = emitter.target.arch == Arch::X86_64;
     if x86 {
+        emitter.instruction("push rbp");                                        // re-align the stack to 16 bytes for the unbox call
+        emitter.instruction("mov rbp, rsp");                                    // establish a stable helper frame pointer
         emitter.instruction("call __rt_mixed_unbox");                           // rax = the runtime tag of the operand
     } else {
         emitter.instruction("stp x29, x30, [sp, #-16]!");                       // keep the return address across the unbox
@@ -88,7 +90,9 @@ fn emit_type_name(emitter: &mut Emitter) {
         emitter.instruction(if x86 { "jmp __rt_arith_type_name_done" } else { "b __rt_arith_type_name_done" }); // the name is ready
     }
     emitter.label("__rt_arith_type_name_done");
-    if !x86 {
+    if x86 {
+        emitter.instruction("pop rbp");                                         // restore the caller frame pointer
+    } else {
         emitter.instruction("ldp x29, x30, [sp], #16");                         // restore the return address
     }
     emitter.instruction("ret");                                                 // return the type name

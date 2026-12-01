@@ -631,8 +631,16 @@ pub(super) fn lower_mixed_numeric_binop(
     let lhs_ty = ctx.value_php_type(lhs)?;
     let rhs_ty = ctx.value_php_type(rhs)?;
     // A string operand can be leading-numeric, which the helper reports as php's `A non-numeric
-    // value encountered` warning at THIS expression's line: publish the site first.
-    let may_hold_string = |ty: &PhpType| matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_) | PhpType::Str);
+    // value encountered` warning at THIS expression's line: publish the site first. Only an
+    // operand statically typed as a string (or a union naming `string`) pays for the store: a
+    // boxed `mixed` operand is mostly a checked int/float accumulator, and a numeric hot path
+    // must not republish a diagnostic site on every iteration. A string that reaches the helper
+    // through a `mixed` operand therefore warns at the last site the program published.
+    let may_hold_string = |ty: &PhpType| match ty.codegen_repr() {
+        PhpType::Str => true,
+        PhpType::Union(members) => members.iter().any(|member| matches!(member, PhpType::Str)),
+        _ => false,
+    };
     if may_hold_string(&lhs_ty) || may_hold_string(&rhs_ty) {
         super::core_builtins::publish_warning_site(ctx, inst)?;
     }
