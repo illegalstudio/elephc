@@ -512,15 +512,18 @@ poke($y);
     assert_eq!(out, r#"10,20,4|10,20,4|{"1":10,"2":20,"0":4}|34"#);
 }
 
-/// An int-keyed hash holding a reference entry unpacks its values into an untyped variadic.
+/// An int-keyed hash holding a reference entry unpacks its values into a variadic.
 ///
-/// The checker types the hash's values as `mixed` once an entry is bound by reference, as
-/// lowering stores them, so the variadic is not specialized to the old `int` value type.
+/// Lowering boxes the hash's values once an entry is bound by reference, while its checked
+/// value type stays `int`. An untyped variadic therefore collects `mixed` values, and a later
+/// call keeps the boxed `iterable` tail, instead of slicing boxed cells as integers.
 #[test]
 fn test_int_hash_with_a_reference_entry_unpacks_into_a_variadic() {
     let out = compile_and_run(
         r#"<?php
 function listed(...$values) { $s = ""; foreach ($values as $v) { $s .= $v . ","; } return $s; }
+function typed(int ...$values) { $s = ""; foreach ($values as $v) { $s .= $v . ","; } return $s; }
+function split(int $p, int ...$rest) { $s = $p . ":"; foreach ($rest as $v) { $s .= $v . ","; } return $s; }
 function poke(int &$src) {
     $a = [2 => 30, 0 => 10, 1 => 20];
     $a[0] =& $src;
@@ -529,12 +532,40 @@ function poke(int &$src) {
 $x = 5;
 $b = [2 => 30, 0 => 10, 1 => 20];
 $b[0] =& $x;
-echo listed(...$b), "|";
+echo listed(...$b), "|", typed(...$b), "|", split(...$b), "|";
 $y = 4;
 poke($y);
 "#,
     );
-    assert_eq!(out, "30,5,20,|30,4,20,|");
+    assert_eq!(out, "30,5,20,|30,5,20,|30:5,20,|30,4,20,|");
+}
+
+/// Binding an entry by reference keeps the hash's declared element type at a typed return.
+///
+/// The checked value type stays the source's, so a return declared `array<int, int>` still
+/// accepts the hash, whether the bind ran or was skipped.
+#[test]
+fn test_reference_entry_keeps_a_declared_hash_return() {
+    let out = compile_and_run(
+        r#"<?php
+function bound(): array<int, int> {
+    $x = 5;
+    $b = [0 => 10, 1 => 20];
+    $b[0] =& $x;
+    return $b;
+}
+function maybe(bool $c): array<int, int> {
+    $x = 5;
+    $b = [0 => 10, 1 => 20];
+    if ($c) { $b[0] =& $x; }
+    return $b;
+}
+$r = bound();
+echo $r[0], ",", $r[1], "|";
+echo maybe(false)[0], ",", maybe(false)[1], "|", maybe(true)[0];
+"#,
+    );
+    assert_eq!(out, "5,20|10,20|5");
 }
 
 /// `var_dump` prints PHP's `&` only while the reference cell has another owner.

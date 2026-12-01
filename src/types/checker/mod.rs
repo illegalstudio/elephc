@@ -781,6 +781,14 @@ pub(crate) struct Checker {
     /// yet") and therefore cannot answer this question: an `unset` above the body's only `eval`
     /// sees no barrier at all. Per-body, like every other field in [`SavedLocalBindingScope`].
     pub body_contains_eval: bool,
+    /// Locals of the body being checked that receive `$local[$key] = &$source` ANYWHERE in it.
+    ///
+    /// Recorded by `mixed_storage_scan::run_mixed_storage_scan` before the body's first statement
+    /// is checked. Binding an entry by reference makes lowering box every value of a hash, while
+    /// the checked type keeps the source's value type, so a spread of such a hash keeps PHP's
+    /// boxed `iterable` variadic tail instead of specializing it from that type. Per-body, like
+    /// every other field in [`SavedLocalBindingScope`].
+    pub reference_entry_locals: HashSet<String>,
     /// Whether any checked body contains eval. Runtime fragments can write missing names on AOT
     /// objects even when no equivalent property mutation is visible in the source AST.
     pub program_contains_eval: bool,
@@ -902,6 +910,7 @@ pub(crate) struct SavedLocalBindingScope {
     guarded_unions: HashMap<String, GuardedLocalStorage>,
     pending_ref_captures: HashSet<String>,
     contains_eval: bool,
+    reference_entry_locals: HashSet<String>,
     numeric_regions: HashMap<Span, HashSet<String>>,
     numeric_region_retypes: HashSet<(Span, String)>,
     numeric_region_dependents: HashMap<String, HashSet<String>>,
@@ -1129,6 +1138,7 @@ impl Checker {
             guarded_unions: std::mem::take(&mut self.guarded_union_types),
             pending_ref_captures: std::mem::take(&mut self.pending_ref_capture_invalidations),
             contains_eval: self.body_contains_eval,
+            reference_entry_locals: std::mem::take(&mut self.reference_entry_locals),
             numeric_regions: std::mem::take(&mut self.numeric_region_sites),
             numeric_region_retypes: std::mem::take(&mut self.numeric_region_retypes),
             numeric_region_dependents: std::mem::take(&mut self.numeric_region_dependents),
@@ -1170,6 +1180,7 @@ impl Checker {
         self.guarded_union_types = saved.guarded_unions;
         self.pending_ref_capture_invalidations = saved.pending_ref_captures;
         self.body_contains_eval = saved.contains_eval;
+        self.reference_entry_locals = saved.reference_entry_locals;
         self.numeric_region_sites = saved.numeric_regions;
         self.numeric_region_retypes = saved.numeric_region_retypes;
         self.numeric_region_dependents = saved.numeric_region_dependents;

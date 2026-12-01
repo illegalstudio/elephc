@@ -11,6 +11,7 @@
 use crate::errors::CompileError;
 use crate::parser::ast::{Expr, ExprKind};
 use crate::types::{FunctionSig, PhpType, TypeEnv};
+use std::collections::HashSet;
 
 use super::super::super::{Checker, FnDecl};
 
@@ -379,6 +380,7 @@ impl Checker {
             stored_sig,
             regular_param_count,
             caller_env,
+            &self.reference_entry_locals,
         )
         {
             if let Some(variadic_name) = stored_sig.variadic.as_deref() {
@@ -436,6 +438,7 @@ fn function_variadic_tail_needs_iterable(
     sig: &FunctionSig,
     regular_param_count: usize,
     env: &TypeEnv,
+    reference_entry_locals: &HashSet<String>,
 ) -> bool {
     if sig.variadic.is_none() {
         return false;
@@ -443,7 +446,8 @@ fn function_variadic_tail_needs_iterable(
     if args.iter().any(|arg| {
         matches!(
             &arg.kind,
-            ExprKind::Spread(inner) if function_spread_source_keeps_runtime_keys(inner, env)
+            ExprKind::Spread(inner)
+                if function_spread_source_keeps_runtime_keys(inner, env, reference_entry_locals)
         )
     }) {
         return true;
@@ -462,11 +466,20 @@ fn function_variadic_tail_needs_iterable(
 }
 
 /// Returns whether a spread source can carry string keys into a variadic function tail.
-fn function_spread_source_keeps_runtime_keys(expr: &Expr, env: &TypeEnv) -> bool {
+///
+/// A hash keyed only by integers unpacks positionally, like a list, unless an entry of it is
+/// bound by reference somewhere in the body: lowering then holds its values boxed, which the
+/// checked value type does not show, so it keeps the boxed `iterable` tail as before.
+fn function_spread_source_keeps_runtime_keys(
+    expr: &Expr,
+    env: &TypeEnv,
+    reference_entry_locals: &HashSet<String>,
+) -> bool {
     match &expr.kind {
-        // A hash keyed only by integers unpacks positionally, like a list.
         ExprKind::Variable(name) => match env.get(name) {
-            Some(PhpType::AssocArray { key, .. }) => **key != PhpType::Int,
+            Some(PhpType::AssocArray { key, .. }) => {
+                **key != PhpType::Int || reference_entry_locals.contains(name)
+            }
             Some(PhpType::Iterable) => true,
             _ => false,
         },
