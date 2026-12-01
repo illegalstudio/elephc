@@ -385,19 +385,22 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
             return_type,
             library,
         } => {
-            let library = library
-                .as_ref()
-                .expect("an extern without a library is not modelled");
             let rendered: Vec<String> = params
                 .iter()
                 .map(|param| format!("{} ${}", c_type(&param.c_type), param.name))
                 .collect();
-            format!(
-                "{indent}extern \"{library}\" {{\n{}function {name}({}): {};\n{indent}}}",
-                pad(depth + 1),
+            let signature = format!(
+                "function {name}({}): {};",
                 rendered.join(", "),
                 c_type(return_type)
-            )
+            );
+            match library {
+                Some(library) => format!(
+                    "{indent}extern \"{library}\" {{\n{}{signature}\n{indent}}}",
+                    pad(depth + 1),
+                ),
+                None => format!("{indent}extern {signature}"),
+            }
         }
         StmtKind::ConstDecl { name, value } => {
             format!("{indent}const {name} = {};", expression(value))
@@ -1435,6 +1438,20 @@ class Node {
         let rendered = print_program(&program);
         assert!(rendered.contains("return @file_get_contents($path);"), "{rendered}");
         round_trip("error suppression", &program);
+    }
+
+    /// Round-trips extern calls to runtime symbols that have no linked library name.
+    #[test]
+    fn printing_round_trips_an_extern_without_a_library() {
+        let program = vec![
+            crate::synthetic_class::extern_fn_unbound("elephc_runtime_probe")
+                .param("path", CType::Str)
+                .returns(CType::Int)
+                .build(),
+        ];
+        let rendered = print_program(&program);
+        assert!(rendered.contains("extern function elephc_runtime_probe(string $path): int;"));
+        round_trip("extern without library", &program);
     }
 
     /// A string/expression callee prints as a grouped call so the parser rebuilds `ExprCall`.
