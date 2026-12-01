@@ -14,6 +14,11 @@
 //!   body can return and every caller can read.
 //! - A body that cannot return (it always throws or exits) and an abstract declaration take no
 //!   part in the agreement, and a body with a declared return type keeps its declaration.
+//! - A declared type is also a representation: when the declarations and bodies of a group return
+//!   in different representations (`int` beside `int|string`, `?int` beside `int`, `?A` beside
+//!   `A`), every declared signature that is not already a boxed cell returns the boxed `mixed`
+//!   cell, whose representation a caller through any of them can read. Two classes, or two
+//!   declarations of one representation, agree and keep their declared types.
 
 use std::collections::HashMap;
 
@@ -164,6 +169,25 @@ pub(super) fn join_dispatch_return_types(types: &[PhpType]) -> PhpType {
     PhpType::Mixed
 }
 
+/// Names the register-level representation a value of `ty` is returned in, so two bodies that
+/// return different types in one representation (two classes, an `int` beside an `int`) agree
+/// while a scalar and a boxed cell, `?int` and `int`, or two array layouts do not.
+fn return_abi(ty: &PhpType) -> String {
+    match ty.codegen_repr() {
+        PhpType::Object(_) => "object".to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// Returns whether every body of a dispatch group returns in one representation.
+pub(super) fn return_abis_agree(types: &[PhpType]) -> bool {
+    let Some(first) = types.first() else {
+        return true;
+    };
+    let first = return_abi(first);
+    types.iter().all(|ty| return_abi(ty) == first)
+}
+
 impl Checker {
     /// Records the return type a method body was inferred to have, for the dispatch groups.
     ///
@@ -204,6 +228,10 @@ impl Checker {
         };
         let group = &index.groups[group_id];
         let mut types = Vec::with_capacity(group.impls.len());
+        // The representations the members return in: the votes above plus the declaration of an
+        // abstract method and of a body that never returns, which a caller through the parent
+        // still reads the result of.
+        let mut abi_types = Vec::with_capacity(group.impls.len());
         for impl_class in &group.impls {
             let Some(info) = self.classes.get(impl_class) else {
                 return;
@@ -213,18 +241,31 @@ impl Checker {
             } else {
                 info.abstract_methods.contains(key)
             };
+            let declared_sig = method_tables(info, is_static)
+                .0
+                .get(key)
+                .filter(|sig| sig.declared_return);
             if is_abstract {
+                abi_types.extend(declared_sig.map(|sig| sig.return_type.clone()));
                 continue;
             }
             match self
                 .method_body_returns
                 .get(&(impl_class.clone(), key.to_string(), is_static))
             {
-                Some(PhpType::Never) => {}
-                Some(ty) => types.push(ty.clone()),
-                None => match method_tables(info, is_static).0.get(key) {
-                    Some(sig) if sig.declared_return => types.push(sig.return_type.clone()),
-                    _ => return,
+                Some(PhpType::Never) => {
+                    abi_types.extend(declared_sig.map(|sig| sig.return_type.clone()));
+                }
+                Some(ty) => {
+                    types.push(ty.clone());
+                    abi_types.push(ty.clone());
+                }
+                None => match declared_sig {
+                    Some(sig) => {
+                        types.push(sig.return_type.clone());
+                        abi_types.push(sig.return_type.clone());
+                    }
+                    None => return,
                 },
             }
         }
@@ -232,6 +273,11 @@ impl Checker {
             return;
         }
         let joined = join_dispatch_return_types(&types);
+        // A declared body keeps its declaration, but a call through the parent still reads the
+        // parent's representation: when the bodies return in different representations (a
+        // scalar beside a boxed union, `?int` beside `int`), every declared signature that is
+        // not already boxed returns the boxed `mixed` cell, so the one vtable slot has one ABI.
+        let split = !return_abis_agree(&abi_types);
         let members = group.members.clone();
         for member in members {
             let Some(info) = self.classes.get_mut(&member) else {
@@ -239,8 +285,12 @@ impl Checker {
             };
             let table = if is_static { &mut info.static_methods } else { &mut info.methods };
             if let Some(sig) = table.get_mut(key) {
-                if !sig.declared_return && sig.return_type != joined {
-                    sig.return_type = joined.clone();
+                if !sig.declared_return {
+                    if sig.return_type != joined {
+                        sig.return_type = joined.clone();
+                    }
+                } else if split && sig.return_type.codegen_repr() != PhpType::Mixed {
+                    sig.return_type = PhpType::Mixed;
                 }
             }
         }
