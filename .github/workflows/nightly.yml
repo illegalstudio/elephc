@@ -358,10 +358,15 @@ jobs:
           path: ${{ runner.temp }}/verify-native/artifacts
           key: verify-native-${{ matrix.target }}-${{ hashFiles('examples/curl-get/elephc.lock', 'examples/xml/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/**') }}
 
-      - name: Cache native source archives
-        uses: ./.github/actions/cache-native-sources
+      - name: Restore native source archives
+        # Read-only. schedule and workflow_dispatch run with the default-branch
+        # cache scope, and this job then checks out needs.gate.outputs.sha.
+        # Saving here would publish that commit's files into the cache main restores.
+        # The key matches .github/actions/cache-native-sources.
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/verify-native/sources
+          key: native-sources-${{ hashFiles('src/native_deps/catalog.rs') }}
 
       - name: Ensure cmake for the managed libzip probe
         if: runner.os == 'Linux'
