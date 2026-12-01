@@ -73,6 +73,54 @@ echo $second, "\n";
     assert_eq!(out, "1|3|x\n13x\n2\nac\n");
 }
 
+/// Verifies every callee form the descriptor invoker resolves keeps a sorted mixed list's order.
+///
+/// A by-value callable array, `"Class::method"`, first-class callable, invokable object,
+/// tracked closure local, or ternary of by-value callees reads the values in iteration order.
+/// The by-reference forms keep the hash, so their writes still reach the referenced variable.
+#[test]
+fn test_call_user_func_array_resolved_callees_read_a_sorted_mixed_list_in_order() {
+    let out = compile_and_run(
+        r#"<?php
+function joined($p, $q, $r) { return "$p$q$r"; }
+function bumpf(&$p, $q, $r) { $p = 9; return "f"; }
+class Box {
+    public function show($p, $q, $r) { return "$p|$q|$r"; }
+    public function bump(&$p, $q, $r) { $p = 2; return "b"; }
+    public static function stat($p, $q, $r) { return "$p/$q/$r"; }
+    public static function sbump(&$p, $q, $r) { $p = 4; return "s"; }
+    public function __invoke($p, $q, $r) { return "$p~$q~$r"; }
+}
+$obj = new Box();
+$m = [3, "x", 1];
+asort($m);
+echo call_user_func_array(joined(...), $m), "\n";
+echo call_user_func_array([$obj, "show"], $m), "\n";
+echo call_user_func_array([Box::class, "stat"], $m), "\n";
+echo call_user_func_array("Box::stat", $m), "\n";
+echo call_user_func_array(Box::stat(...), $m), "\n";
+echo call_user_func_array($obj->show(...), $m), "\n";
+echo call_user_func_array($obj, $m), "\n";
+$c = count($m) > 1;
+echo call_user_func_array($c ? "joined" : fn($p, $q, $r) => "$p|$q|$r", $m), "\n";
+$f = fn($p, $q, $r) => "$p:$q:$r";
+echo call_user_func_array($f, $m), "\n";
+$y = 1;
+$refs = [&$y, 5, 6];
+echo call_user_func_array([$obj, "bump"], $refs), $y, "\n";
+echo call_user_func_array([Box::class, "sbump"], $refs), $y, "\n";
+echo call_user_func_array("Box::sbump", $refs), $y, "\n";
+echo call_user_func_array($obj->bump(...), $refs), $y, "\n";
+echo call_user_func_array("bumpf", $refs), $y, "\n";
+echo call_user_func_array($c ? "joined" : "bumpf", $refs), $y, "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "13x\n1|3|x\n1/3/x\n1/3/x\n1/3/x\n1|3|x\n1~3~x\n13x\n1:3:x\nb2\ns4\ns4\nb2\nf9\n9569\n"
+    );
+}
+
 /// Verifies a sorted list keeps its keys when a function returns it.
 #[test]
 fn test_sorted_list_keeps_its_keys_through_a_return() {

@@ -20,7 +20,8 @@
 //!   `call_user_func_array` and `...$a` unpacked into a call do the same for integer keys. In
 //!   those cases the argument is exactly `array_values`, rewritten before the call is lowered.
 //!   `array_values` copies a reference entry as its value, so a `mixed` hash, the only one
-//!   that can hold references, is rewritten only for a callee that binds nothing by reference.
+//!   that can hold references, is rewritten only for a callee known to bind nothing by
+//!   reference. Another callee binds the hash by key (issue #2577).
 //! - `array_diff`, `array_intersect`, and `array_pad` (non-integer values) run on the value
 //!   list. The checker types their result as the int-keyed hash, so the packed result is
 //!   copied into a hash under keys `0..n-1`. The keys of the kept entries are renumbered, as
@@ -173,25 +174,62 @@ fn value_list_arguments(
 /// `array_values` copies a reference entry as its current value, so a by-reference parameter
 /// would no longer write back into the referenced variable. Only a `mixed` hash holds
 /// references, so any other hash is safe. A `mixed` one is safe only when the callee is known
-/// here, as a function name or a closure literal, and takes nothing by reference.
+/// here to take nothing by reference.
 fn values_keep_bindings(
     ctx: &LoweringContext<'_, '_>,
     hash: &PhpType,
     callee: Option<&crate::parser::ast::Expr>,
 ) -> bool {
-    use crate::parser::ast::ExprKind;
     let PhpType::AssocArray { value, .. } = hash.codegen_repr() else {
         return false;
     };
     if !matches!(value.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
         return true;
     }
-    match callee.map(|callee| &callee.kind) {
-        Some(ExprKind::StringLiteral(name)) => callee_binds_no_reference(ctx, name),
-        Some(ExprKind::Closure { params, variadic_by_ref, .. }) => {
+    callee.is_some_and(|callee| callee_takes_nothing_by_reference(ctx, callee))
+}
+
+/// Reports whether a `call_user_func_array` callee is known here to bind nothing by reference.
+///
+/// A function name and a closure literal answer from their declaration. Every other callee
+/// the descriptor invoker resolves (a callable array, `"Class::method"`, a first-class
+/// callable, a tracked callable local) or an invokable object answers from that signature, and
+/// a ternary only when both arms do. An extern function's descriptor signature marks no
+/// parameter by reference whatever it declares, and an unresolved callee may bind anything,
+/// so both answer `false`.
+fn callee_takes_nothing_by_reference(
+    ctx: &LoweringContext<'_, '_>,
+    callee: &crate::parser::ast::Expr,
+) -> bool {
+    use crate::parser::ast::ExprKind;
+    match &callee.kind {
+        ExprKind::Ternary { then_expr, else_expr, .. } => {
+            callee_takes_nothing_by_reference(ctx, then_expr)
+                && callee_takes_nothing_by_reference(ctx, else_expr)
+        }
+        ExprKind::ShortTernary { value, default } => {
+            callee_takes_nothing_by_reference(ctx, value)
+                && callee_takes_nothing_by_reference(ctx, default)
+        }
+        ExprKind::StringLiteral(name) if callee_binds_no_reference(ctx, name) => true,
+        ExprKind::Closure { params, variadic_by_ref, .. } => {
             !*variadic_by_ref && params.iter().all(|(_, _, _, by_ref)| !by_ref)
         }
-        _ => false,
+        _ => {
+            use crate::ir_lower::context::StaticCallableBinding;
+            let binding = super::callable_tracking::static_callable_binding_for_expr(ctx, callee);
+            if matches!(binding, Some(StaticCallableBinding::ExternFunction(_))) {
+                return false;
+            }
+            // The descriptor lookup answers a variable from its tracked callable only, so an
+            // invokable object held in a variable is resolved through its `__invoke`.
+            use super::descriptor_invoke::{
+                callable_descriptor_signature_for_expr, invokable_object_signature_for_expr,
+            };
+            callable_descriptor_signature_for_expr(ctx, callee)
+                .or_else(|| invokable_object_signature_for_expr(ctx, callee))
+                .is_some_and(|sig| !sig.ref_params.iter().any(|by_ref| *by_ref))
+        }
     }
 }
 
