@@ -1170,3 +1170,31 @@ $m->$q = 9; var_dump($m->keep);
     );
 }
 
+/// Verifies the value `__get` returns for an `unset()` typed property is bound to the property's type
+/// like php: coerced when the declaration allows it, a `TypeError` naming the property otherwise.
+/// Expected output is `php -n` 8.5.
+#[test]
+fn test_get_result_for_unset_typed_property_is_coerced_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public ?string $s; public int $i; public ?float $f; public bool $b;
+  function __construct() { unset($this->s, $this->i, $this->f, $this->b); }
+  function __get($n) { return match($n) { "s" => 7, "i" => "12", "f" => "3", "b" => 1 }; } }
+$a = new A;
+var_dump($a->s, $a->i, $a->f, $a->b);
+class B { public int $i; function __construct() { unset($this->i); } function __get($n) { return "abc"; } }
+try { var_dump((new B)->i); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "string(1) \"7\"\n",
+            "int(12)\n",
+            "float(3)\n",
+            "bool(true)\n",
+            "Value of type string returned from B::__get() must be compatible with unset property B::$i of type int\n",
+        )
+    );
+}
+

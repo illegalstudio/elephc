@@ -45,6 +45,7 @@ mod outlined;
 
 pub(in crate::codegen) use outlined::emit_pending_property_guard_helpers;
 pub(in crate::codegen) use outlined::lower_argument_mixed_to_union;
+pub(in crate::codegen::lower_inst) use outlined::emit_lazy_get_result_binding;
 
 use super::*;
 use crate::codegen::lower_inst::runtime_class_messages;

@@ -335,6 +335,76 @@ pub(in crate::codegen) fn lower_argument_mixed_to_union(
     store_if_result(ctx, inst)
 }
 
+/// Binds the boxed `Mixed` a `__get` returned in the integer result register to the declared type
+/// of the unset property it stands in for, the way php does: the value is coerced like an
+/// assignment would (`"7"`/`7` into `?string`, `"3"` into `?float`) or refused with
+/// `Value of type X returned from C::__get() must be compatible with unset property C::$p of type
+/// T`. It shares the type's guard helper with typed-property stores and parameter binding.
+///
+/// In: the owned box in the result register. Out: the result register holds an owned box (the
+/// original when the declaration takes it as it stands, otherwise the one the arms built). A
+/// declaration whose slot is not boxed (`int`, `string`...) only judges: the read's own cast
+/// converts an accepted value afterwards.
+pub(in crate::codegen::lower_inst) fn emit_lazy_get_result_binding(
+    ctx: &mut FunctionContext<'_>,
+    slot: &PropertySlot,
+    receiver_class: &str,
+) -> Result<()> {
+    let Some(actions) = plan_tag_actions(ctx, slot)? else { return Ok(()) };
+    if actions.iter().all(|action| matches!(action, TagAction::Accept)) {
+        return Ok(());
+    }
+    let boxed_slot = matches!(slot.php_type.codegen_repr(), PhpType::Mixed);
+    let coerces = boxed_slot && actions.iter().any(produces_value);
+    let (key, key_prefix) = if coerces {
+        (coerce_helper_key(&slot.php_type, true), COERCE_PREFIX)
+    } else {
+        (helper_key(&slot.php_type, false), HELPER_PREFIX)
+    };
+    let label = ctx.keyed_global_label(&key, key_prefix);
+    ctx.shared.request_property_guard_helper(&key, &label, &slot.php_type, false);
+    let suffix = format!(
+        " returned from {}::__get() must be compatible with unset property {}::${} of type {}",
+        receiver_class,
+        slot.class_name,
+        slot.property,
+        php_type_name(&slot.php_type)
+    );
+    let (message_label, message_len) = ctx.data.add_string(suffix.as_bytes());
+    let (prefix_label, prefix_len) = ctx.data.add_string(b"Value of type ");
+    let descriptor = ctx.data.add_words(vec![
+        DataWord::Symbol(message_label),
+        DataWord::U64(message_len as u64),
+        DataWord::Symbol(prefix_label),
+        DataWord::U64(prefix_len as u64),
+    ]);
+    let result = abi::int_result_reg(ctx.emitter);
+    let first = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    abi::emit_push_reg(ctx.emitter, result);
+    if first != result {
+        ctx.emitter.instruction(&format!("mov {first}, {result}"));             // the helper reads the box from the first argument register
+    }
+    let descriptor_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
+    abi::emit_symbol_address(ctx.emitter, descriptor_reg, &descriptor);
+    abi::emit_call_label(ctx.emitter, &label);
+    let accept_label = ctx.next_label("lazy_get_accept");
+    let done_label = ctx.next_label("lazy_get_bound");
+    if coerces {
+        emit_branch_if_coerce_verdict_is_accept(ctx, &accept_label);
+        // The arms built a replacement box: it replaces the original, which is released.
+        abi::emit_push_reg(ctx.emitter, result);
+        abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
+        abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+        abi::emit_pop_reg(ctx.emitter, result);
+        abi::emit_release_temporary_stack(ctx.emitter, 16);
+        abi::emit_jump(ctx.emitter, &done_label);
+    }
+    ctx.emitter.label(&accept_label);
+    abi::emit_pop_reg(ctx.emitter, result);
+    ctx.emitter.label(&done_label);
+    Ok(())
+}
+
 /// Branches to `accept_label` when the coercion helper answered "accept as it stands".
 ///
 /// The helper leaves its verdict in the symbol scratch register because the result registers hold

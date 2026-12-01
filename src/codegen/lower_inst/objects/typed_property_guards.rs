@@ -99,6 +99,7 @@ fn emit_lazy_property_get(
     super::super::emit_resolved_method_call(ctx, &target)?;
     // The read hands back a boxed Mixed whatever `__get` declares or infers as its return.
     box_method_result_as_mixed(ctx, &target.return_ty);
+    super::mixed_property_type_guard::emit_lazy_get_result_binding(ctx, slot, class_name)?;
     if let PropertyReadMissingResult::Instruction(inst) = missing_result {
         cast_loaded_mixed_pointer_to_result(ctx, &inst.result_php_type.codegen_repr())?;
     }
