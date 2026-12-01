@@ -315,6 +315,7 @@ pub use crc32::{emit_crc32, CRC32_TABLE, CRC32_TABLE8};
 /// Emits the optional shared mbstring bridge result adapters.
 pub use iconv::emit_iconv;
 pub use mbstring::{emit_mb_strlen_utf8, emit_mbstring};
+pub(crate) use mbstring::append_deferred_capture_storage;
 /// Emit SHA1 hash helper.
 pub use hash::emit_hash;
 /// Emit generic hash helper.

@@ -88,9 +88,10 @@ pub(crate) fn emit_runtime_data_fixed(
 
     elephc_memoir::strings::format_windows::append_spill_rings(&mut out, &target);
     out.push_str(&comm_directive("_mbstring_catalog_array", 8, target));
-    out.push_str(&comm_directive("_mbstring_deferred_capture_head", 8, target));
-    out.push_str(&comm_directive("_mbstring_deferred_capture_tail", 8, target));
-    out.push_str(&comm_directive("_mbstring_deferred_capture_draining", 8, target));
+    crate::codegen_support::runtime::strings::append_deferred_capture_storage(
+        &mut out,
+        &target,
+    );
     out.push_str(&comm_directive("_mbstring_ini_native_active", 8, target));
     out.push_str(&format!(
         ".globl _serialize_return_array_msg\n_serialize_return_array_msg:\n    .ascii \"{}\"\n",
@@ -107,7 +108,7 @@ pub(crate) fn emit_runtime_data_fixed(
             message.replace('\n', "\\n"),
         ));
     }
-    out.push_str(&comm_directive("_unser_depth", 8, target));
+    elephc_memoir::scoped_owners::append_unserialize_storage(&mut out, &target);
     for (symbol, message) in [
         ("_sleep_warning_prefix", super::SLEEP_WARNING_PREFIX),
         ("_sleep_warning_suffix", super::SLEEP_WARNING_SUFFIX),
@@ -118,12 +119,6 @@ pub(crate) fn emit_runtime_data_fixed(
         ));
     }
     out.push_str(".globl _unser_depth_msg\n_unser_depth_msg:\n    .ascii \"Fatal error: maximum unserialize depth exceeded\\n\"\n");
-    out.push_str(&comm_directive("_unser_allowed_mode", 8, target));
-    out.push_str(&comm_directive("_unser_allowed_list", 8, target));
-    out.push_str(&comm_directive("_unser_allowed_list_mixed", 8, target));
-    out.push_str(&comm_directive("_unser_active", 8, target));
-    out.push_str(&comm_directive("_unser_context", 8, target));
-    out.push_str(&comm_directive("_unser_temporaries", 8, target));
     out.push_str(".globl _unser_allowed_classes_key\n_unser_allowed_classes_key:\n    .ascii \"allowed_classes\"\n");
     out.push_str(&format!(
         ".globl _unser_options_type_prefix\n_unser_options_type_prefix:\n    .ascii {UNSER_OPTIONS_TYPE_PREFIX:?}\n"
@@ -454,7 +449,7 @@ pub(crate) fn emit_runtime_data_fixed(
     for (kind, prefix) in crate::codegen_support::runtime::strings::ctype::PREFIXES.iter().enumerate() {
         out.push_str(&format!("    .quad _ctype_prefix_{kind}\n    .quad {}\n", prefix.len()));
     }
-    out.push_str(&comm_directive("_exc_value", 8, target));
+    elephc_memoir::cleanup_preserve::append_storage(&mut out, &target);
     out.push_str(&comm_directive("_fiber_current", 8, target));
     out.push_str(&comm_directive("_magic_set_guard_head", 8, target));
     for symbol in elephc_memoir::coroutine_storage::main_context_symbols() {
@@ -651,25 +646,7 @@ pub(crate) fn emit_runtime_data_fixed(
     // one normalized callable descriptor. Replacements move the previous state
     // into an unbounded heap-backed linked stack so restore_*_handler() can unwind
     // arbitrarily nested registrations without a fixed runtime limit.
-    out.push_str(&comm_directive("_php_error_handler_value", 8, target));
-    out.push_str(&comm_directive("_php_error_handler_callable", 8, target));
-    out.push_str(&comm_directive("_php_error_handler_mask", 8, target));
-    out.push_str(&comm_directive("_php_error_handler_context", 8, target));
-    out.push_str(&comm_directive(
-        "_php_error_handler_context_release",
-        8,
-        target,
-    ));
-    out.push_str(&comm_directive("_php_error_handler_stack", 8, target));
-    out.push_str(&comm_directive("_php_exception_handler_value", 8, target));
-    out.push_str(&comm_directive("_php_exception_handler_callable", 8, target));
-    out.push_str(&comm_directive("_php_exception_handler_context", 8, target));
-    out.push_str(&comm_directive(
-        "_php_exception_handler_context_release",
-        8,
-        target,
-    ));
-    out.push_str(&comm_directive("_php_exception_handler_stack", 8, target));
+    elephc_memoir::handler_owners::append_storage(&mut out, &target);
     out.push_str(&comm_directive("_json_last_error", 8, target));
     out.push_str(&comm_directive("_preg_last_error", 8, target));
     out.push_str(&comm_directive("_preg_exec_error", 8, target));
@@ -1677,10 +1654,7 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _ftp_auth_tls_cmd\n_ftp_auth_tls_cmd:\n    .ascii \"AUTH TLS\\x0d\\n\"\n");
     out.push_str(".globl _ftp_pbsz_cmd\n_ftp_pbsz_cmd:\n    .ascii \"PBSZ 0\\x0d\\n\"\n");
     out.push_str(".globl _ftp_prot_p_cmd\n_ftp_prot_p_cmd:\n    .ascii \"PROT P\\x0d\\n\"\n");
-    out.push_str(&comm_directive("_recvfrom_addr_ptr", 8, target));
-    out.push_str(&comm_directive("_recvfrom_addr_len", 8, target));
-    out.push_str(&comm_directive("_accept_peer_ptr", 8, target));
-    out.push_str(&comm_directive("_accept_peer_len", 8, target));
+    elephc_memoir::strings::owned_handoff::append_socket_storage(&mut out, &target);
     io_scratch::PROTOCOLS.append(&mut out, &target);
     out.push_str(".globl _etc_protocols_path\n_etc_protocols_path:\n    .asciz \"/etc/protocols\"\n");
     io_scratch::SERVICES.append(&mut out, &target);

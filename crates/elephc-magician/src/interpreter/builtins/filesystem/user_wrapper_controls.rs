@@ -11,6 +11,7 @@
 
 use super::super::super::*;
 use super::user_wrapper_streams::eval_user_wrapper_method;
+use super::super::collection_builder::with_collection_cells;
 
 /// Dispatches `fflush()` to a wrapper object's `stream_flush()`.
 pub(in crate::interpreter) fn eval_user_wrapper_fflush_result(
@@ -25,8 +26,10 @@ pub(in crate::interpreter) fn eval_user_wrapper_fflush_result(
     else {
         return values.bool_value(false).map(Some);
     };
-    let ok = values.truthy(result)?;
-    values.release(result)?;
+    let ok = with_collection_cells(values, |values, owners| {
+        let result = owners.stage(result);
+        values.truthy(result.borrowed())
+    })?;
     values.bool_value(ok).map(Some)
 }
 
@@ -43,12 +46,18 @@ pub(in crate::interpreter) fn eval_user_wrapper_ftell_result(
     else {
         return values.bool_value(false).map(Some);
     };
-    if values.type_tag(result)? == EVAL_TAG_BOOL && !values.truthy(result)? {
-        values.release(result)?;
+    let position = with_collection_cells(values, |values, owners| {
+        let result = owners.stage(result);
+        if values.type_tag(result.borrowed())? == EVAL_TAG_BOOL
+            && !values.truthy(result.borrowed())?
+        {
+            return Ok(None);
+        }
+        eval_int_value(result.borrowed(), values).map(Some)
+    })?;
+    let Some(position) = position else {
         return values.bool_value(false).map(Some);
-    }
-    let position = eval_int_value(result, values)?;
-    values.release(result)?;
+    };
     values.int(position).map(Some)
 }
 
@@ -77,8 +86,10 @@ pub(in crate::interpreter) fn eval_user_wrapper_ftruncate_result(
         context,
         values,
     )?;
-    let ok = values.truthy(result)?;
-    values.release(result)?;
+    let ok = with_collection_cells(values, |values, owners| {
+        let result = owners.stage(result);
+        values.truthy(result.borrowed())
+    })?;
     values.bool_value(ok).map(Some)
 }
 
@@ -107,8 +118,10 @@ pub(in crate::interpreter) fn eval_user_wrapper_flock_result(
         context,
         values,
     )?;
-    let ok = values.truthy(result)?;
-    values.release(result)?;
+    let ok = with_collection_cells(values, |values, owners| {
+        let result = owners.stage(result);
+        values.truthy(result.borrowed())
+    })?;
     Ok(Some(ok))
 }
 
