@@ -419,6 +419,9 @@ pub(crate) fn emit_runtime_data_fixed(
     // Default-timezone state: the "TZ=<id>" env buffer (kept alive for putenv), the stored
     // identifier length (0 = none set → date_default_timezone_get returns "UTC"), and the
     // "UTC" literal returned in that default case.
+    // Static broken-down time written by `__rt_tm_fill`: libc's `struct tm` layout (56 bytes)
+    // plus the full signed 64-bit year at offset 56.
+    out.push_str(&comm_directive("_date_tm_buf", 64, target));
     out.push_str(&comm_directive("_php_tz_env", 264, target));
     out.push_str(&comm_directive("_php_default_tz_len", 8, target));
     out.push_str(&comm_directive("_php_tz_save", 264, target));
