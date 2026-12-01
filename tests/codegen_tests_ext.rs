@@ -54,6 +54,8 @@ mod codegen {
     mod tokenizer;
     mod calendar;
     mod system;
+    mod date_range;
+    mod spl_unserialize_internal;
     mod json;
     mod preg_errors_grep;
     mod preg_runtime_parity;

@@ -416,21 +416,74 @@ fn dll_debug_info_body() -> Vec<Stmt> {
 
 /// Builds the synthetic method body for dll unserialize.
 fn dll_unserialize_body() -> Vec<Stmt> {
+    let missing = |index: i64| {
+        not_expr(function_call("array_key_exists", vec![int_expr(index), var_expr("data")]))
+    };
     vec![
-        expr_stmt(method_call(
-            this_expr(),
-            "setIteratorMode",
-            vec![array_access(var_expr("data"), int_expr(0))],
-        )),
-        while_stmt(
-            not_expr(method_call(this_expr(), "isEmpty", Vec::new())),
-            vec![expr_stmt(method_call(this_expr(), "pop", Vec::new()))],
+        // PHP's `SplDoublyLinkedList::__unserialize()` requires `[int flags, array elements, array members]`.
+        if_stmt(
+            binary_expr(
+                binary_expr(missing(0), BinOp::Or, missing(1)),
+                BinOp::Or,
+                binary_expr(
+                    binary_expr(
+                        missing(2),
+                        BinOp::Or,
+                        not_expr(function_call("is_int", vec![array_access(var_expr("data"), int_expr(0))])),
+                    ),
+                    BinOp::Or,
+                    binary_expr(
+                        not_expr(function_call("is_array", vec![array_access(var_expr("data"), int_expr(1))])),
+                        BinOp::Or,
+                        not_expr(function_call("is_array", vec![array_access(var_expr("data"), int_expr(2))])),
+                    ),
+                ),
+            ),
+            vec![throw_stmt(new_object_expr(
+                "UnexpectedValueException",
+                vec![string_expr("Incomplete or ill-typed serialization data")],
+            ))],
+            None,
+        ),
+        // Rebuild the list through the runtime's own legacy parser (`i:<flags>;:<item>:<item>`),
+        // which stores cells it owns. Calling `push()` from here with the payload's `foreach`
+        // value stored borrowed cells that were released with `$data`, so the elements read back
+        // as null or as each other.
+        assign_stmt(
+            "text",
+            binary_expr(
+                binary_expr(string_expr("i:"), BinOp::Concat, array_access(var_expr("data"), int_expr(0))),
+                BinOp::Concat,
+                string_expr(";"),
+            ),
         ),
         foreach_stmt(
             array_access(var_expr("data"), int_expr(1)),
             None,
             "value",
-            vec![expr_stmt(method_call(this_expr(), "push", vec![var_expr("value")]))],
+            vec![assign_stmt(
+                "text",
+                binary_expr(
+                    binary_expr(var_expr("text"), BinOp::Concat, string_expr(":")),
+                    BinOp::Concat,
+                    function_call("serialize", vec![var_expr("value")]),
+                ),
+            )],
+        ),
+        expr_stmt(method_call(this_expr(), "unserialize", vec![var_expr("text")])),
+        // The legacy parser keeps scalars only: an element it could not rebuild (an array or an
+        // object) shortens the list, which is refused instead of silently dropping data.
+        if_stmt(
+            binary_expr(
+                method_call(this_expr(), "count", Vec::new()),
+                BinOp::NotEq,
+                count_expr(array_access(var_expr("data"), int_expr(1))),
+            ),
+            vec![throw_stmt(new_object_expr(
+                "UnexpectedValueException",
+                vec![string_expr("Incomplete or ill-typed serialization data")],
+            ))],
+            None,
         ),
     ]
 }

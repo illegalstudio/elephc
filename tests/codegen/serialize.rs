@@ -602,7 +602,7 @@ echo 'survived';
     assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
     assert_eq!(
         out.stdout,
-        "count=count=EX|iter=EX|it=EX|append=EX|a=a=EX|typed=rejected|Exception||survived",
+        "count=0|iter=ok|it=ok|append=ok|a=a=EX|typed=rejected|Exception||survived",
         "{}",
         out.stderr
     );
