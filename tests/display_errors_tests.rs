@@ -339,22 +339,32 @@ echo \"x\\n\";
 $f = $argv[1] ?? 'nope_fn';
 $f();
 ";
-    // The trace block is not compared: elephc lists its internal callback frame, php lists none.
-    let head = "Fatal error: Uncaught Error: Call to undefined function nope_fn() in FILE:4\nStack trace:\n";
-    let tail = "  thrown in FILE on line 4\n";
+    let report = "Fatal error: Uncaught Error: Call to undefined function nope_fn() in FILE:4\nStack trace:\n#0 {main}\n  thrown in FILE on line 4\n";
     let (stdout, stderr, code) = compile_and_run_fatal("display_errors_undef_default", source, &[]);
-    assert!(stdout.starts_with(&format!("x\n\n{head}")) && stdout.ends_with(tail), "{stdout}");
+    assert_eq!(stdout, format!("x\n\n{report}"));
     assert_eq!((stderr.as_str(), code), ("", 255));
     let (stdout, stderr, code) = compile_and_run_fatal(
         "display_errors_undef_stderr",
         source,
         &["--ini", "display_errors=stderr"],
     );
-    assert!(stderr.starts_with(head) && stderr.ends_with(tail), "{stderr}");
-    assert_eq!((stdout.as_str(), code), ("x\n", 255));
+    assert_eq!((stdout.as_str(), stderr.as_str(), code), ("x\n", report, 255));
     let (stdout, stderr, code) =
         compile_and_run_fatal("display_errors_undef_off", source, &["--ini", "display_errors=0"]);
     assert_eq!((stdout.as_str(), stderr.as_str(), code), ("x\n", "", 255));
+}
+
+/// The compiler's internal helper frame never shows in `getTraceAsString()` / `getTrace()`.
+#[test]
+fn internal_helper_frames_are_hidden_from_exception_traces() {
+    let source = "<?php
+$f = $argv[1] ?? 'nope_fn';
+try { $f(); } catch (Error $e) {
+    echo $e->getTraceAsString(), \"\\n\", count($e->getTrace()), \"\\n\";
+}
+";
+    let (stdout, stderr, code) = compile_and_run_fatal("display_errors_hidden_frames", source, &[]);
+    assert_eq!((stdout.as_str(), stderr.as_str(), code), ("#0 {main}\n0\n", "", 0));
 }
 
 /// The malformed-unserialize warning names its location once, as php prints it: the warning text
