@@ -181,6 +181,10 @@ pub(crate) struct Checker {
     /// widen the parameter to `Mixed` (so e.g. a parameter called with both an int
     /// and a string is `Mixed`, not collapsed to one type).
     pub param_specialization_seen: HashSet<(String, usize)>,
+    /// The parameter types a function's calls to ITSELF need, recorded while its body is walked
+    /// (a call inside the body does not re-specialize the function being resolved) and applied
+    /// by `resolve_function_signature` before it walks the body again.
+    pub recursive_param_widenings: HashMap<String, Vec<(String, PhpType)>>,
     /// Direct subclasses of every class, keyed by parent name, plus the `classes.len()` it was
     /// built for. Rebuilt whenever a class is registered, so it never answers for a stale table.
     ///

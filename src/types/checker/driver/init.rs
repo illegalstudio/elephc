@@ -73,6 +73,7 @@ impl Checker {
             allow_undefined_method_calls: false,
             internal_callback_binding: false,
             param_specialization_seen: HashSet::new(),
+            recursive_param_widenings: HashMap::new(),
             class_children_index: None,
             method_impl_users_index: None,
             method_body_returns: HashMap::new(),

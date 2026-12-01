@@ -38,9 +38,20 @@ impl Checker {
         decl: &FnDecl,
         param_types: Vec<(String, PhpType)>,
     ) -> Result<PhpType, CompileError> {
+        let mut param_types = param_types;
         loop {
             let denials = self.promotable_view_denials_within(name);
+            self.recursive_param_widenings.remove(name);
             let result = self.resolve_function_signature_walk(name, decl, param_types.clone());
+            // The body called the function itself with argument types its parameters do not
+            // hold: they join those types and the body is walked against the wider contract.
+            // The join only grows, so the repetition ends.
+            if let Some(widened) = self.recursive_param_widenings.remove(name) {
+                if result.is_ok() && widened.len() == param_types.len() && widened != param_types {
+                    param_types = widened;
+                    continue;
+                }
+            }
             if self.promotable_view_denials_within(name) == denials {
                 return result;
             }

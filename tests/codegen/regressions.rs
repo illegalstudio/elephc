@@ -61,6 +61,8 @@ mod large_runtime_outputs;
 mod closure_suppressed_returns;
 #[path = "regressions/soundness_dispatch_returns.rs"]
 mod soundness_dispatch_returns;
+#[path = "regressions/soundness_recursive_params.rs"]
+mod soundness_recursive_params;
 #[path = "regressions/soundness_redeclared_slots.rs"]
 mod soundness_redeclared_slots;
 #[path = "regressions/soundness_return_joins.rs"]

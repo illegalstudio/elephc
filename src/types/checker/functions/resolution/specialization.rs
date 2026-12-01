@@ -66,6 +66,11 @@ impl Checker {
                     .any(|variant| self.resolving_functions.contains(variant))
             });
         if self.resolving_functions.contains(name) || resolving_variant_group {
+            // A call to the function from inside its own body binds its parameters too: what it
+            // passes is recorded and joined into the parameters before the body is walked again.
+            if self.resolving_functions.contains(name) {
+                self.record_recursive_call_widening(name, &stored_sig, args, caller_env)?;
+            }
             return Ok(false);
         }
 
@@ -140,6 +145,62 @@ impl Checker {
         }
         self.publish_function_signature(name.to_string(), first_sig);
         Ok(true)
+    }
+
+    /// Records the parameter types a call to the function being resolved needs.
+    ///
+    /// The call sits inside the body, so it cannot re-specialize the signature the body is being
+    /// walked against; it used to be ignored, which left a parameter typed by the outer caller
+    /// alone (`function f($a) { foreach ($a as $v) f($v); }` called with a list of ints kept
+    /// `array<int>` while the recursive call passes an int, and the call read the int back as an
+    /// array). Every undeclared parameter joins the type of the argument it receives; a spread
+    /// makes the parameters it can bind `mixed`.
+    /// `resolve_function_signature` applies the record and walks the body again.
+    fn record_recursive_call_widening(
+        &mut self,
+        name: &str,
+        stored_sig: &FunctionSig,
+        args: &[Expr],
+        caller_env: &TypeEnv,
+    ) -> Result<(), CompileError> {
+        let regular_param_count = crate::types::call_args::regular_param_count(stored_sig);
+        let mut widened = self
+            .recursive_param_widenings
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| stored_sig.params.clone());
+        let mut bound = 0usize;
+        for arg in args {
+            let is_spread = matches!(arg.kind, ExprKind::Spread(_));
+            let actual_ty = if is_spread {
+                PhpType::Mixed
+            } else {
+                self.infer_type(arg, caller_env)?
+            };
+            let first = bound;
+            // A spread binds every remaining regular parameter; any other argument binds one.
+            let last = if is_spread { regular_param_count } else { bound + 1 };
+            for index in first..last.min(regular_param_count) {
+                let declared = stored_sig.declared_params.get(index).copied().unwrap_or(false);
+                // A declared type is a contract the argument is checked against (a declared
+                // `array` is then kept at the layout the outer callers gave it), not a guess.
+                if declared {
+                    continue;
+                }
+                if matches!(actual_ty, PhpType::Never)
+                    || (matches!(actual_ty, PhpType::Void)
+                        && !crate::codegen::sentinels::null_repr_is_tagged())
+                {
+                    continue;
+                }
+                if let Some((_, param_ty)) = widened.get_mut(index) {
+                    *param_ty = Self::union_param_type(param_ty, &actual_ty);
+                }
+            }
+            bound = last;
+        }
+        self.recursive_param_widenings.insert(name.to_string(), widened);
+        Ok(())
     }
 
     /// Specializes an untyped user-defined function's signature from the actual argument
