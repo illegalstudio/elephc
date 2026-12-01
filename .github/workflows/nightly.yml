@@ -355,8 +355,13 @@ jobs:
       - name: Cache managed native dependencies
         uses: actions/cache@v6
         with:
-          path: ${{ runner.temp }}/verify-native
+          path: ${{ runner.temp }}/verify-native/artifacts
           key: verify-native-${{ matrix.target }}-${{ hashFiles('examples/curl-get/elephc.lock', 'examples/xml/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/**') }}
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
+        with:
+          path: ${{ runner.temp }}/verify-native/sources
 
       - name: Ensure cmake for the managed libzip probe
         if: runner.os == 'Linux'

@@ -68,9 +68,18 @@ jobs:
           attempt: ${{ inputs.artifact-attempt }}
 
 
-      - name: Verify isolated native cache starts empty
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
+        with:
+          path: ${{ runner.temp }}/elephc-managed-native-cache/sources
+
+      - name: Verify isolated native cache has no artifacts yet
+        # Source tarballs may be restored above. Artifacts and locks must still
+        # be absent so this job builds and publishes them itself.
         shell: elephc-ci-shell {0}
-        run: test ! -e "$ELEPHC_NATIVE_CACHE"
+        run: |
+          test ! -e "$ELEPHC_NATIVE_CACHE/artifacts"
+          test ! -e "$ELEPHC_NATIVE_CACHE/locks"
 
       - name: Ensure cmake for the managed libzip build
         # The pinned CI image predates the Dockerfile's cmake entry, and the
