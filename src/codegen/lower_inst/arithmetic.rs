@@ -670,19 +670,18 @@ fn emit_site_unless_numeric_box(
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cbz x0, {skip}"));                // a null box never warns
             ctx.emitter.instruction("ldr x9, [x0]");                            // the box's payload tag
-            ctx.emitter.instruction("cmp x9, #1");                              // a string payload
-            ctx.emitter.instruction(&format!("b.eq {slow}"));                   // may warn or throw
-            ctx.emitter.instruction("cmp x9, #4");                              // int, float and bool sit below the array tags
-            ctx.emitter.instruction(&format!("b.lo {skip}"));                   // numeric operands skip the site
+            ctx.emitter.instruction("mov x10, #13");                            // bit mask of the numeric tags: int 0, float 2, bool 3
+            ctx.emitter.instruction("lsr x10, x10, x9");                        // bit 0 now says whether this tag is numeric
+            ctx.emitter.instruction(&format!("tbnz x10, #0, {skip}"));          // numeric operands skip the site
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("test rax, rax");                           // a null box never warns
             ctx.emitter.instruction(&format!("jz {skip}"));                     // nothing to report for null
-            ctx.emitter.instruction("mov r11, QWORD PTR [rax]");                // the box's payload tag
-            ctx.emitter.instruction("cmp r11, 1");                              // a string payload
-            ctx.emitter.instruction(&format!("je {slow}"));                     // may warn or throw
-            ctx.emitter.instruction("cmp r11, 4");                              // int, float and bool sit below the array tags
-            ctx.emitter.instruction(&format!("jb {skip}"));                     // numeric operands skip the site
+            ctx.emitter.instruction("mov rcx, QWORD PTR [rax]");                // the box's payload tag
+            ctx.emitter.instruction("mov r11d, 13");                            // bit mask of the numeric tags: int 0, float 2, bool 3
+            ctx.emitter.instruction("shr r11, cl");                             // bit 0 now says whether this tag is numeric
+            ctx.emitter.instruction("test r11b, 1");                            // numeric?
+            ctx.emitter.instruction(&format!("jnz {skip}"));                    // numeric operands skip the site
         }
     }
     ctx.emitter.label(&slow);
