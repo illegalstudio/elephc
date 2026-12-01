@@ -303,7 +303,8 @@ fn trusted_proxy_rejects_malformed_flag() {
     let _ = fs::remove_dir_all(fixture);
 }
 
-/// Without the flag, the sorted `$_SERVER` key set matches the base-SHA list.
+/// Without the flag, the sorted `$_SERVER` key set is the request and server keys only: no
+/// process environment (`php -n -S` leaves it out), and the script and time keys php -S sets.
 #[test]
 fn trusted_proxy_golden_server_keys_without_flag() {
     let fixture = make_test_dir("web_trusted_proxy_golden");
@@ -320,9 +321,10 @@ echo implode(",", $keys);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert_eq!(
         raw_response_body(&response).trim(),
-        "GATEWAY_INTERFACE,HTTP_CONNECTION,HTTP_HOST,QUERY_STRING,REMOTE_ADDR,\
-         REMOTE_PORT,REQUEST_METHOD,REQUEST_SCHEME,REQUEST_TIME,REQUEST_URI,\
-         SERVER_ADDR,SERVER_NAME,SERVER_PORT,SERVER_PROTOCOL,SERVER_SOFTWARE"
+        "DOCUMENT_ROOT,GATEWAY_INTERFACE,HTTP_CONNECTION,HTTP_HOST,PHP_SELF,QUERY_STRING,\
+         REMOTE_ADDR,REMOTE_PORT,REQUEST_METHOD,REQUEST_SCHEME,REQUEST_TIME,REQUEST_TIME_FLOAT,\
+         REQUEST_URI,SCRIPT_FILENAME,SCRIPT_NAME,SERVER_ADDR,SERVER_NAME,SERVER_PORT,\
+         SERVER_PROTOCOL,SERVER_SOFTWARE"
             .replace(' ', "")
     );
     drop(server);

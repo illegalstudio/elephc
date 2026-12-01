@@ -1040,6 +1040,12 @@ fn decl_stmt_bootstrap_15() -> Stmt {
     s_array_assign("_SERVER", e_str("REQUEST_TIME"), e_call("elephc_web_request_time", vec![]))
 }
 
+/// `bootstrap 15a` — `$_SERVER['REQUEST_TIME_FLOAT'] = microtime(true);`, the float twin of
+/// `REQUEST_TIME` that php's SAPIs set (`php -S` lists it), transcribed from the PHP form.
+fn decl_stmt_bootstrap_15a() -> Stmt {
+    s_array_assign("_SERVER", e_str("REQUEST_TIME_FLOAT"), e_call("microtime", vec![e_bool(true)]))
+}
+
 /// `bootstrap 16` — transcribed from the PHP form.
 fn decl_stmt_bootstrap_16() -> Stmt {
     s_array_assign(
@@ -5461,6 +5467,7 @@ pub(crate) fn web_declarations_with_environment(
             decl_stmt_bootstrap_13(),
             decl_stmt_bootstrap_14(),
             decl_stmt_bootstrap_15(),
+            decl_stmt_bootstrap_15a(),
             decl_stmt_bootstrap_16(),
             decl_stmt_bootstrap_17(),
             decl_stmt_bootstrap_18(),

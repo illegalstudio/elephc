@@ -49,7 +49,7 @@ class Application implements Elephc\Web\WorkerApplication {
         file_put_contents('__LOG__', 'stop:' . EndValue::$destroyed);
     }
 }
-if (count($_ENV) === 0) { throw new RuntimeException('missing process environment'); }
+if (count($_ENV) === 0 || count($_SERVER) === 0) { throw new RuntimeException('missing process environment'); }
 $_SERVER['APP_BOOT'] = 'boot';
 $_ENV['APP_BOOT'] = 'boot';
 Elephc\Web\Worker::register(new Application($_ENV['APP_BOOT']));
