@@ -105,6 +105,9 @@ $c = count($m) > 1;
 echo call_user_func_array($c ? "joined" : fn($p, $q, $r) => "$p|$q|$r", $m), "\n";
 $f = fn($p, $q, $r) => "$p:$q:$r";
 echo call_user_func_array($f, $m), "\n";
+echo call_user_func_array("joined" ?? fn($p, $q, $r) => "$p|$q|$r", $m), "\n";
+$k = 1;
+echo call_user_func_array(match ($k) { 1 => "joined", default => $f }, $m), "\n";
 $y = 1;
 $refs = [&$y, 5, 6];
 echo call_user_func_array([$obj, "bump"], $refs), $y, "\n";
@@ -113,11 +116,18 @@ echo call_user_func_array("Box::sbump", $refs), $y, "\n";
 echo call_user_func_array($obj->bump(...), $refs), $y, "\n";
 echo call_user_func_array("bumpf", $refs), $y, "\n";
 echo call_user_func_array($c ? "joined" : "bumpf", $refs), $y, "\n";
+$y = 1;
+echo call_user_func_array("bumpf" ?? "joined", $refs), $y, "\n";
+$y = 1;
+echo call_user_func_array(match ($k) { 1 => "bumpf", default => "joined" }, $refs), $y, "\n";
 "#,
     );
     assert_eq!(
         out,
-        "13x\n1|3|x\n1/3/x\n1/3/x\n1/3/x\n1|3|x\n1~3~x\n13x\n1:3:x\nb2\ns4\ns4\nb2\nf9\n9569\n"
+        concat!(
+            "13x\n1|3|x\n1/3/x\n1/3/x\n1/3/x\n1|3|x\n1~3~x\n13x\n1:3:x\n13x\n13x\n",
+            "b2\ns4\ns4\nb2\nf9\n9569\nf9\nf9\n",
+        )
     );
 }
 

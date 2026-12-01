@@ -193,10 +193,10 @@ fn values_keep_bindings(
 ///
 /// A function name and a closure literal answer from their declaration. Every other callee
 /// the descriptor invoker resolves (a callable array, `"Class::method"`, a first-class
-/// callable, a tracked callable local) or an invokable object answers from that signature, and
-/// a ternary only when both arms do. An extern function's descriptor signature marks no
-/// parameter by reference whatever it declares, and an unresolved callee may bind anything,
-/// so both answer `false`.
+/// callable, a tracked callable local) or an invokable object answers from that signature. A
+/// ternary, `?:`, `??`, or `match` answers only when every arm does. An extern function's
+/// descriptor signature marks no parameter by reference whatever it declares, and an
+/// unresolved callee may bind anything, so both answer `false`.
 fn callee_takes_nothing_by_reference(
     ctx: &LoweringContext<'_, '_>,
     callee: &crate::parser::ast::Expr,
@@ -207,9 +207,13 @@ fn callee_takes_nothing_by_reference(
             callee_takes_nothing_by_reference(ctx, then_expr)
                 && callee_takes_nothing_by_reference(ctx, else_expr)
         }
-        ExprKind::ShortTernary { value, default } => {
+        ExprKind::ShortTernary { value, default } | ExprKind::NullCoalesce { value, default } => {
             callee_takes_nothing_by_reference(ctx, value)
                 && callee_takes_nothing_by_reference(ctx, default)
+        }
+        ExprKind::Match { arms, default, .. } => {
+            arms.iter().all(|(_, arm)| callee_takes_nothing_by_reference(ctx, arm))
+                && default.as_deref().is_none_or(|arm| callee_takes_nothing_by_reference(ctx, arm))
         }
         ExprKind::StringLiteral(name) if callee_binds_no_reference(ctx, name) => true,
         ExprKind::Closure { params, variadic_by_ref, .. } => {
