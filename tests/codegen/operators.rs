@@ -3093,3 +3093,45 @@ $arr = ["4k"]; t(function() use ($arr) { $arr[0] += 1; return $arr[0]; });
     );
 }
 
+
+/// Verifies mixed `**` keeps an integer-form numeric string an int (`"9a" ** 2` is `int(81)` with the
+/// leading-numeric warning), and mixed `/` and `%` read their operands correctly, on every target.
+/// Expected output is `php -n` 8.5.
+#[test]
+fn test_mixed_pow_div_mod_with_numeric_strings_follow_php() {
+    let out = compile_and_run(
+        r#"<?php
+function t($f){ try { var_dump($f()); } catch (\Throwable $e) { echo get_class($e),": ",$e->getMessage(),"\n"; } }
+set_error_handler(function ($n, $s, $f, $l) { echo "[$l:$s]\n"; return true; });
+$a = $argc > 5 ? "x" : "9a";
+$n = $argc > 5 ? "x" : "9";
+$b = $argc > 5 ? "x" : 3;
+$c = $argc > 5 ? "x" : 12;
+t(fn() => $a ** 2); t(fn() => 2 ** $a); t(fn() => $a ** 0.5); t(fn() => $n ** 2); t(fn() => $n ** $b);
+t(fn() => $a / 3); t(fn() => $n / 3); t(fn() => $c / $b); t(fn() => $n / $b); t(fn() => $c / 0);
+t(fn() => $n % 4); t(fn() => 10 % $n);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "[8:A non-numeric value encountered]\n",
+            "int(81)\n",
+            "[8:A non-numeric value encountered]\n",
+            "int(512)\n",
+            "[8:A non-numeric value encountered]\n",
+            "float(3)\n",
+            "int(81)\n",
+            "int(729)\n",
+            "[9:A non-numeric value encountered]\n",
+            "int(3)\n",
+            "int(3)\n",
+            "int(4)\n",
+            "int(3)\n",
+            "DivisionByZeroError: Division by zero\n",
+            "int(1)\n",
+            "int(1)\n",
+        )
+    );
+}
+
