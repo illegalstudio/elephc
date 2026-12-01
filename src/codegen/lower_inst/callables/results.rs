@@ -149,6 +149,12 @@ mod tests {
                 asm.find("__rt_incref").unwrap() < asm.find("__rt_decref_mixed").unwrap(),
                 "{name}",
             );
+            let preserved_retain = if name == "linux-x86_64" {
+                "mov rax, rdi\n    sub rsp, 16\n    mov QWORD PTR [rsp], rax\n    call __rt_incref\n    mov rax, QWORD PTR [rsp]\n    add rsp, 16"
+            } else {
+                "mov x0, x1\n    str x0, [sp, #-16]!\n    bl __rt_incref\n    ldr x0, [sp], #16"
+            };
+            assert!(asm.contains(preserved_retain), "{name}: {asm}");
         }
     }
 
