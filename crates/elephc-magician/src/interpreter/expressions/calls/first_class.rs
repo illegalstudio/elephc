@@ -159,9 +159,8 @@ fn eval_method_callable_target(
                 values,
             );
         }
-        if validate_eval_member_access(&declaring_class, method.visibility(), context).is_err()
-            && !eval_instance_magic_callable_for_class(&called_class_name, context)
-        {
+        let accessible = validate_eval_member_access(&declaring_class, method.visibility(), context).is_ok();
+        if !accessible && !eval_instance_magic_callable_for_class(&called_class_name, context) {
             return eval_first_class_method_access_error(
                 &declaring_class,
                 method.name(),
@@ -170,8 +169,10 @@ fn eval_method_callable_target(
                 values,
             );
         }
-        // The Closure keeps the scope it was created in: access was checked above, and a later
-        // call from outside the class (compiled `($this->factory)(...)` on a container's
+        // A method this scope cannot reach, on a class with `__call`, is php's magic callable:
+        // the Closure must dispatch to `__call`, so it does not borrow the declaring scope.
+        // Otherwise the Closure keeps the scope it was created in: access was checked above, and
+        // a later call from outside the class (compiled `($this->factory)(...)` on a container's
         // `$this->getService(...)`) must reach the protected method all the same. Dispatch runs
         // the call under this class scope (`with_closure_method_scope`).
         return Ok(EvalClosureObjectTarget::ObjectMethod {
@@ -179,7 +180,7 @@ fn eval_method_callable_target(
             method: method_name,
             called_class: Some(called_class_name),
             native_class: None,
-            bridge_scope: Some(declaring_class),
+            bridge_scope: accessible.then_some(declaring_class),
         });
     }
     if let Some(parent) = context.class_native_parent_name(&called_class_name) {
