@@ -213,6 +213,7 @@ fn spawn_worker(
                     std::process::exit(BOOTSTRAP_FAILURE_EXIT_CODE);
                 }
                 APPLICATION_PHASE.store(2, Ordering::Relaxed);
+                source.announce_ready();
                 worker::serve_application(source, callbacks.request, args.worker_config());
                 crate::request_state::set_capture(false);
                 APPLICATION_PHASE.store(3, Ordering::Relaxed);
@@ -404,7 +405,7 @@ fn run_server(
     // another thread. A bind failure is a master startup error, not a worker
     // crash loop.
     let (master_unix, shared_tcp) = match &args.listen {
-        ListenAddr::Tcp(addr) => match listener::install_shared(*addr, args.workers) {
+        ListenAddr::Tcp(addr) => match listener::install_shared_with(*addr, args.workers, application.is_none()) {
             Ok(shared) => (None, shared),
             Err(error) => {
                 eprintln!("elephc-web: failed to bind {addr}: {error}");
