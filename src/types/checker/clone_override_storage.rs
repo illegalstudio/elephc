@@ -333,7 +333,10 @@ pub(super) fn widen_property_unset_storage(checker: &mut Checker) {
                 continue;
             };
             // Past this `unset()` a read of a declared slot is `__get`'s, not php's `Error`.
-            if let Some(name) = property.as_ref().filter(|_| info.methods.contains_key("__get")) {
+            if let Some(name) = property
+                .as_ref()
+                .filter(|_| info.methods.contains_key("__get") || info.methods.contains_key("__set"))
+            {
                 if info.properties.iter().any(|(slot_name, _)| slot_name == name) {
                     info.lazily_unset_properties.insert(name.clone());
                 }

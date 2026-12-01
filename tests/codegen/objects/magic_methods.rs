@@ -1010,3 +1010,48 @@ $t = new T; unset($t->t); var_dump($t->t);
     );
 }
 
+
+/// Verifies a write (`=`, `++`, `+=`, and as an expression) to an untyped declared property after
+/// `unset()` is answered by `__set` (reads by `__get`), while a never-unset property stores directly.
+/// Expected output is `php -n` 8.5.
+#[test]
+fn test_write_to_unset_declared_property_calls_set_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+class M { public $pub = 2; public $keep = 3; private $d = [];
+  function __get($n) { echo "get($n)\n"; return $this->d[$n] ?? 10; }
+  function __set($n, $v) { echo "set($n=", var_export($v, true), ")\n"; $this->d[$n] = $v; } }
+$m = new M;
+$m->pub = 1;
+var_dump($m->pub);
+unset($m->pub);
+$m->pub = 5;
+var_dump($m->pub);
+$m->pub++;
+$m->pub += 2;
+$m->keep = 9; var_dump($m->keep);
+$m->pub = 7; var_dump($m->pub);
+$y = new M; unset($y->pub); $r = ($y->pub = 8); var_dump($r);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "int(1)\n",
+            "set(pub=5)\n",
+            "get(pub)\n",
+            "int(5)\n",
+            "get(pub)\n",
+            "set(pub=6)\n",
+            "get(pub)\n",
+            "set(pub=8)\n",
+            "int(9)\n",
+            "set(pub=7)\n",
+            "get(pub)\n",
+            "int(7)\n",
+            "set(pub=8)\n",
+            "int(8)\n",
+        )
+    );
+}
+

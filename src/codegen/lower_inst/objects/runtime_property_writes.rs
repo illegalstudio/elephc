@@ -184,6 +184,25 @@ fn lower_const_dynamic_prop_set_unpacked(
     property: &str,
     inst: &Instruction,
 ) -> Result<()> {
+    // A declared untyped slot `unset()` emptied hands the write to the class's `__set`; the IR
+    // guard only emits this on the slot-absent arm, for a receiver whose static class has `__set`.
+    if matches!(inst.immediate, Some(Immediate::MagicSetUnsetSlot)) {
+        if let PhpType::Object(class_name) = ctx.value_php_type(object)?.codegen_repr() {
+            let class_name = class_name.trim_start_matches('\\').to_string();
+            let hash_offset = dynamic_property_hash_offset_for_class(ctx, &class_name, "")?;
+            let recursive_refusal = magic_set_recursive_refusal(ctx, &class_name, property);
+            return lower_direct_magic_set(
+                ctx,
+                object,
+                property_value,
+                value,
+                &class_name,
+                hash_offset,
+                recursive_refusal.as_deref(),
+                inst.span.map_or(0, |span| span.line),
+            );
+        }
+    }
     if matches!(
         ctx.value_php_type(object)?.codegen_repr(),
         PhpType::Mixed | PhpType::Union(_)

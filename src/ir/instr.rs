@@ -292,6 +292,9 @@ pub enum Immediate {
     /// Marks a `StrToI`/`StrToF` that converts an ARITHMETIC operand (`%`), not a cast: a
     /// leading-numeric string (`"9a"`) reports php's `A non-numeric value encountered` warning.
     ArithmeticOperand,
+    /// Marks a `DynamicPropSet` whose declared untyped slot `unset()` emptied: the class's
+    /// `__set` takes the write instead of the slot.
+    MagicSetUnsetSlot,
     /// `ArithmeticOperand` plus the `TypeError` message php raises when the string has no numeric
     /// prefix at all (`Unsupported operand types: string % int`), built at lowering from the
     /// operands' static types.

@@ -174,7 +174,8 @@ pub(super) fn lower_property_assign(
         }
     }
     receiver.narrow_for_assignment(ctx, property, lowered_value, span);
-    if plain_write {
+    let unset_slot_guard = plain_write && unset_untyped_slot_answers_to_set(ctx, receiver.value.value, property);
+    if plain_write && !unset_slot_guard {
         use crate::ir_lower::erased_writes::{self as erased, Form};
         if erased::eligible(ctx, receiver.value, &Form::Assign, property, None, Some(lowered_value)) {
             erased::call(ctx, receiver.value, Form::Assign, None, property, None, Some(lowered_value), span);
@@ -210,6 +211,8 @@ pub(super) fn lower_property_assign(
             &magic_classes,
             span,
         );
+    } else if unset_slot_guard {
+        lower_property_assign_guarding_unset_slot(ctx, object, property, value_expr, lowered_value, span);
     } else {
         lower_property_assign_value(ctx, object, property, value_expr, lowered_value, false, span);
     }
@@ -525,6 +528,69 @@ fn lower_property_assign_guarding_magic_subclasses(
     // Preserve the literal as an operand on the ordinary arm too. The backend still materializes
     // every runtime-class arm, including the accessor subclasses peeled off above, and their
     // deferred magic call needs the name even though control flow cannot reach it on this arm.
+    lower_property_assign_value(ctx, object, property, value_expr, lowered_value, true, span);
+    branch_to(ctx, merge);
+    ctx.builder.position_at_end(merge);
+}
+
+/// Whether a write to this untyped declared property must ask `__set` once `unset()` emptied it.
+///
+/// php answers a write to a removed declared property with the class's `__set`, as it answers a
+/// read with `__get`. Only a property the program unsets is checked (the checker records it), only
+/// an untyped one (a typed slot cannot tell "unset" from "not yet initialized", and the latter is
+/// an ordinary first write), and never inside `__set` itself, where php's recursion guard stores.
+fn unset_untyped_slot_answers_to_set(
+    ctx: &LoweringContext<'_, '_>,
+    object: crate::ir::ValueId,
+    property: &str,
+) -> bool {
+    let PhpType::Object(class_name) = ctx.builder.value_php_type(object).codegen_repr() else {
+        return false;
+    };
+    ctx.classes.get(class_name.trim_start_matches('\\')).is_some_and(|info| {
+        info.lazily_unset_properties.contains(property)
+            && info.methods.contains_key(&php_symbol_key("__set"))
+            && !info.visible_property_is_declared(property)
+    }) && !ctx.builder.function().name.to_ascii_lowercase().ends_with("__set")
+}
+
+/// Writes the slot when it holds a value, and calls `__set` when `unset()` emptied it.
+///
+/// Both arms see the same already-evaluated receiver and value, so ownership is retired once by
+/// the caller, as for the magic-subclass guard.
+fn lower_property_assign_guarding_unset_slot(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: LoweredValue,
+    property: &str,
+    value_expr: &Expr,
+    lowered_value: LoweredValue,
+    span: Span,
+) {
+    let data = ctx.intern_string(property);
+    let initialized = ctx.emit_value(
+        Op::PropInitialized,
+        vec![object.value],
+        Some(Immediate::Data(data)),
+        PhpType::Bool,
+        Op::PropInitialized.default_effects(),
+        Some(span),
+    );
+    let ordinary = ctx.builder.create_named_block("prop_assign.unset.ordinary", Vec::new());
+    let magic = ctx.builder.create_named_block("prop_assign.unset.magic", Vec::new());
+    let merge = ctx.builder.create_named_block("prop_assign.unset.merge", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: initialized.value,
+        then_target: ordinary,
+        then_args: Vec::new(),
+        else_target: magic,
+        else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(magic);
+    lower_magic_property_set_with(
+        ctx, object.value, property, lowered_value, Some(Immediate::MagicSetUnsetSlot), span,
+    );
+    branch_to(ctx, merge);
+    ctx.builder.position_at_end(ordinary);
     lower_property_assign_value(ctx, object, property, value_expr, lowered_value, true, span);
     branch_to(ctx, merge);
     ctx.builder.position_at_end(merge);
@@ -1237,6 +1303,18 @@ pub(super) fn lower_magic_property_set(
     value: LoweredValue,
     span: Span,
 ) {
+    lower_magic_property_set_with(ctx, object, property, value, None, span);
+}
+
+/// Same, with an immediate telling the backend this is a DECLARED slot `unset()` emptied.
+pub(super) fn lower_magic_property_set_with(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: crate::ir::ValueId,
+    property: &str,
+    value: LoweredValue,
+    immediate: Option<Immediate>,
+    span: Span,
+) {
     let property_data = ctx.intern_string(property);
     let property_name = ctx.emit_value(
         Op::ConstStr,
@@ -1257,7 +1335,7 @@ pub(super) fn lower_magic_property_set(
     ctx.emit_void(
         Op::DynamicPropSet,
         vec![object, property_name.value, value.value],
-        None,
+        immediate,
         Op::DynamicPropSet.default_effects(),
         Some(span),
     );
