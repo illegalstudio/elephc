@@ -9,7 +9,7 @@
 //! - I/O helpers bridge PHP strings, resources, descriptors, and libc calls while returning runtime arrays or pointer/length strings.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
-use crate::codegen_support::abi;
+use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// Emits the `__rt_feof` runtime helper.
 /// Dispatches to the target-specific implementation based on `emitter.target`.
@@ -33,9 +33,9 @@ pub fn emit_feof(emitter: &mut Emitter) {
     emitter.instruction("b __rt_user_wrapper_feof");                            // wrapper fd: tail-call stream_eof (uncond → cross-atom safe)
     emitter.label("__rt_feof_local_fd");
 
-    // -- load eof flag for this fd from _eof_flags array --
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_eof_flags");
-    emitter.instruction("ldrb w0, [x9, x0]");                                   // load _eof_flags[fd] into return register
+    // -- load eof flag for this fd from the growable _eof_flags table --
+    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "x0", "x9", "x10");
+    emitter.instruction("ldrb w0, [x9]");                                       // load _eof_flags[fd] (0 past the table) into the return register
     emitter.instruction("ret");                                                 // return to caller
 }
 
@@ -53,7 +53,7 @@ fn emit_feof_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rdi, r9");                                         // is this a synthetic user-wrapper fd?
     emitter.instruction("jge __rt_user_wrapper_feof");                          // dispatch into the wrapper's stream_eof instead of reading the eof-flag table
 
-    abi::emit_symbol_address(emitter, "r10", "_eof_flags");                     // materialize the eof-flag table base address for the queried file descriptor
-    emitter.instruction("movzx eax, BYTE PTR [r10 + rdi]");                     // load the tracked eof flag byte for the requested file descriptor into the integer result register
+    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "rdi", "r10", "r11");
+    emitter.instruction("movzx eax, BYTE PTR [r10]");                           // load the tracked eof flag byte (0 past the table) into the integer result register
     emitter.instruction("ret");                                                 // return the eof flag to the caller using the standard x86_64 integer result register
 }
