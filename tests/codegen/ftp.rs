@@ -863,6 +863,41 @@ var_dump(extension_loaded("ftp"), probe({port}));
     assert_eq!(commands, ["USER user", "PASS pass", "SYST", "QUIT"]);
 }
 
+/// Native PHP and opaque eval expose only the public surface of a live connection.
+#[test]
+fn test_ftp_session_implementation_is_not_visible_to_php() {
+    let run = run_ftp(
+        r#"<?php
+function elephc_ftp_user_probe(): bool { return true; }
+$ftp = ftp_connect('127.0.0.1', {PORT});
+ftp_login($ftp, 'user', 'pass');
+$name = $argc > 0 ? 'elephc_ftp_warnings_clear' : 'elephc_ftp_out_len';
+$member = $argc > 0 ? '__elephc_session' : '__elephc_minting';
+var_dump(function_exists($name), is_callable($name), function_exists('__elephc_ftp_out'));
+var_dump(is_callable('elephc_ftp_user_probe'), elephc_ftp_user_probe());
+var_dump(property_exists($ftp, '__elephc_session'), isset($ftp->{$member}));
+var_dump(is_callable(['FTP\Connection', '__elephc_create']));
+$code = 'return [
+    function_exists($name),
+    is_callable($name),
+    isset($ftp->{$member}),
+    is_callable(["FTP\\\\Connection", "__elephc_create"]),
+];';
+foreach (eval($argc > 0 ? $code : '') as $visible) {
+    var_dump($visible);
+}
+var_dump(ftp_pwd($ftp), ftp_close($ftp));
+"#,
+        FtpScenario::default(),
+    );
+    assert_expect(
+        &run.output,
+        "bool(false)\nbool(false)\nbool(false)\nbool(true)\nbool(true)\nbool(false)\nbool(false)\nbool(false)\n\
+         bool(false)\nbool(false)\nbool(false)\nbool(false)\nstring(1) \"/\"\nbool(true)",
+    );
+    assert_eq!(run.commands, ["USER user", "PASS pass", "PWD", "QUIT"]);
+}
+
 /// The `FTP_*` constants are predefined: a program that only reads them declares no
 /// ftp function and never references the bridge.
 #[test]

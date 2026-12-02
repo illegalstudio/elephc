@@ -66,6 +66,9 @@ pub(in crate::codegen::lower_inst) fn literal_function_exists(
     bare_name: &str,
     strict_php: bool,
 ) -> bool {
+    if crate::ftp_prelude::hides_function(&ctx.module.class_infos, bare_name) {
+        return false;
+    }
     ctx.function_by_name(bare_name).is_some_and(|function|
         function.has_source_identity() && function.source_name.is_none())
         || ctx.has_extern_function(bare_name)
@@ -199,6 +202,9 @@ fn dynamic_function_exists_candidates(
         let Some(bare) = function_exists_needle(name) else {
             return;
         };
+        if crate::ftp_prelude::hides_function(&ctx.module.class_infos, bare) {
+            return;
+        }
         if !seen.insert(php_symbol_key(bare)) {
             return;
         }

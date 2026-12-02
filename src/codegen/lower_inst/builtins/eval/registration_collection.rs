@@ -63,6 +63,9 @@ pub(super) fn eval_native_constructor_registrations(
     let mut classes = ctx.module.class_infos.iter().collect::<Vec<_>>();
     classes.sort_by_key(|(_, class_info)| class_info.class_id);
     for (class_name, class_info) in classes {
+        if crate::ftp_prelude::is_session_class(class_name, class_info) {
+            continue;
+        }
         let Some(signature) = class_info.methods.get(&method_key) else {
             continue;
         };
@@ -85,6 +88,9 @@ pub(super) fn eval_native_property_type_registrations(
     let mut classes = ctx.module.class_infos.iter().collect::<Vec<_>>();
     classes.sort_by_key(|(_, class_info)| class_info.class_id);
     for (class_name, class_info) in classes {
+        if class_info.is_internal && crate::ftp_prelude::owns_private_members(class_name) {
+            continue;
+        }
         collect_eval_native_instance_property_types(class_name, class_info, &mut registrations);
         collect_eval_native_static_property_types(class_name, class_info, &mut registrations);
     }
@@ -215,6 +221,9 @@ pub(super) fn eval_native_property_default_registrations(
     let mut classes = ctx.module.class_infos.iter().collect::<Vec<_>>();
     classes.sort_by_key(|(_, class_info)| class_info.class_id);
     for (class_name, class_info) in classes {
+        if class_info.is_internal && crate::ftp_prelude::owns_private_members(class_name) {
+            continue;
+        }
         let default_context = EvalNativeDefaultContext::for_class(ctx.module, class_name);
         collect_eval_native_instance_property_defaults(
             class_name,

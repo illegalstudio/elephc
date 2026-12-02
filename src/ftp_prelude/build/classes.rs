@@ -28,12 +28,13 @@ use crate::synthetic_class::*;
 pub(super) fn decl_class_elephc_ftp_session() -> Stmt {
     class("__elephc_ftp_session")
         .final_()
-        .prop("handle", TypeExpr::Int, Some(e_int(0)))
-        .prop("stream", t_mixed(), Some(e_null()))
-        .prop("direction", TypeExpr::Bool, Some(e_bool(false)))
-        .prop("closestream", TypeExpr::Bool, Some(e_bool(false)))
+        .private_prop("handle", TypeExpr::Int, Some(e_int(0)))
+        .private_prop("stream", t_mixed(), Some(e_null()))
+        .private_prop("direction", TypeExpr::Bool, Some(e_bool(false)))
+        .private_prop("closestream", TypeExpr::Bool, Some(e_bool(false)))
         .method(
             method("__construct")
+                .private()
                 .param("handle", TypeExpr::Int)
                 .body(vec![
                     s_prop_assign(e_this(), "handle", e_var("handle")),
@@ -52,6 +53,7 @@ pub(super) fn decl_class_elephc_ftp_session() -> Stmt {
         )
         .method(
             method("release")
+                .private()
                 .returns(TypeExpr::Void)
                 .body(vec![
                     s_assign("_handle", e_this_prop("handle")),
@@ -92,7 +94,7 @@ pub(super) fn decl_namespace_ftp() -> Stmt {
         class("Connection")
             .final_()
             .private_static_prop("__elephc_minting", TypeExpr::Bool, Some(e_bool(false)))
-            .prop("__elephc_session", t_class("\\__elephc_ftp_session"), None)
+            .private_prop("__elephc_session", t_class("\\__elephc_ftp_session"), None)
             .method(
                 method("__construct")
                     .body(vec![
@@ -125,6 +127,7 @@ pub(super) fn decl_namespace_ftp() -> Stmt {
             )
             .method(
                 method("__elephc_create")
+                    .private()
                     .static_()
                     .param("handle", TypeExpr::Int)
                     .returns(t_class("Connection"))

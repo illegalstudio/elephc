@@ -90,6 +90,20 @@ fn test_ftp_class_and_unknown_function_errors() {
     expect_error("<?php ftp_connect('h'); ftp_nope();", "Undefined function: ftp_nope");
 }
 
+/// Direct source cannot name the prelude's session factory or native entry points.
+#[test]
+fn test_ftp_private_implementation_is_unavailable_to_user_source() {
+    for (source, expected) in [
+        ("<?php ftp_connect('h'); FTP\\Connection::__elephc_create(0);", "private"),
+        ("<?php ftp_connect('h'); new __elephc_ftp_session(0);", "private constructor"),
+        ("<?php ftp_connect('h'); elephc_ftp_warnings_clear();", "Undefined function"),
+        ("<?php ftp_connect('h'); $f = elephc_ftp_warnings_clear(...);", "Undefined function"),
+        ("<?php ftp_connect('h'); __elephc_ftp_out(0);", "Undefined function"),
+    ] {
+        expect_error(source, expected);
+    }
+}
+
 /// Valid programs type-check: defaults, named arguments, the class as a type, and a
 /// connection passed on without narrowing.
 #[test]

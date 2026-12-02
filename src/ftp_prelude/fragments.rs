@@ -90,15 +90,15 @@ extern function elephc_runtime_has_warning_handler(): int;
 final class __elephc_ftp_session
 {
     // The bridge session, 0 once the connection is closed.
-    public int $handle = 0;
+    private int $handle = 0;
     // php-src's ftp->stream, ftp->direction and ftp->closestream: the PHP stream of the
     // non-blocking transfer in progress, whether it is an upload, and whether the
     // extension opened the stream itself and must close it.
-    public mixed $stream = null;
-    public bool $direction = false;
-    public bool $closestream = false;
+    private mixed $stream = null;
+    private bool $direction = false;
+    private bool $closestream = false;
 
-    public function __construct(int $handle)
+    private function __construct(int $handle)
     {
         $this->handle = $handle;
     }
@@ -114,7 +114,7 @@ final class __elephc_ftp_session
 
     // php-src's ftp_close(): closes the data connection, the stream of an unfinished
     // non-blocking transfer the extension opened itself, and the control connection.
-    public function release(): void
+    private function release(): void
     {
         $_handle = $this->handle;
         if ($_handle === 0) {
@@ -143,7 +143,7 @@ namespace FTP {
     {
         private static bool $__elephc_minting = false;
 
-        public \__elephc_ftp_session $__elephc_session;
+        private \__elephc_ftp_session $__elephc_session;
 
         public function __construct()
         {
@@ -163,7 +163,7 @@ namespace FTP {
             throw new \Error("Cannot create dynamic property FTP\\Connection::$" . $name);
         }
 
-        public static function __elephc_create(int $handle): Connection
+        private static function __elephc_create(int $handle): Connection
         {
             self::$__elephc_minting = true;
             $_connection = new self();

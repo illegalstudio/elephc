@@ -34,6 +34,65 @@ pub(crate) fn ftp_declarations() -> Program {
     build::ftp_declarations()
 }
 
+/// Identifies the two classes whose private storage is shared by the FTP prelude.
+pub(crate) fn owns_private_members(class: &str) -> bool {
+    matches!(class, "FTP\\Connection" | "__elephc_ftp_session")
+}
+
+/// Matches the private owner class that never participates in PHP dispatch.
+pub(crate) fn is_session_class(class: &str, info: &crate::types::ClassInfo) -> bool {
+    class == "__elephc_ftp_session" && info.is_internal
+}
+
+/// Matches the connection minting method, which only direct prelude calls may reach.
+pub(crate) fn is_connection_factory(class: &str, method: &str, info: &crate::types::ClassInfo) -> bool {
+    class == "FTP\\Connection" && method == "__elephc_create" && info.is_internal
+}
+
+/// Hides implementation names whenever the compiler injected the FTP prelude.
+pub(crate) fn hides_function(
+    classes: &std::collections::HashMap<String, crate::types::ClassInfo>,
+    name: &str,
+) -> bool {
+    classes.get("FTP\\Connection").is_some_and(|class| class.is_internal)
+        && is_private_function(name)
+}
+
+/// Identifies the internal PHP helpers and C ABI names reserved by the FTP prelude.
+pub(crate) fn is_private_function(name: &str) -> bool {
+    use std::{collections::HashSet, sync::OnceLock};
+    use crate::parser::ast::StmtKind;
+
+    static PRIVATE_NAMES: OnceLock<HashSet<String>> = OnceLock::new();
+    let name = crate::names::php_symbol_key(name.trim_start_matches('\\'));
+    if !name.starts_with("__elephc_ftp_") && !name.starts_with("elephc_ftp_") {
+        return false;
+    }
+    PRIVATE_NAMES
+        .get_or_init(|| {
+            ftp_declarations()
+                .into_iter()
+                .filter_map(|stmt| match stmt.kind {
+                    StmtKind::FunctionDecl { name, .. } if name.starts_with("__elephc_ftp_") => {
+                        Some(name)
+                    }
+                    StmtKind::ExternFunctionDecl { name, .. } if name.starts_with("elephc_ftp_") => {
+                        Some(name)
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .contains(&name)
+}
+
+/// Identifies the free functions of the compiler-injected FTP prelude.
+///
+/// The caller must also establish that the declaration came from internal source.
+pub(crate) fn is_prelude_function(name: &str) -> bool {
+    name.starts_with("ftp_") || name.starts_with("__elephc_ftp_")
+}
+
 /// Parses the PHP form of the prelude; the oracle's reference side.
 #[cfg(test)]
 pub(crate) fn parsed_prelude() -> Program {
