@@ -88,6 +88,8 @@ fn pcntl_dispatch_queue_error_is_false_without_reading_siginfo() {
 #include <stdio.h>
 #include <stdlib.h>
 uint64_t dispatching __asm__("__rt_pcntl_dispatching") = 0;
+uint64_t dispatch_handler __asm__("__rt_pcntl_dispatch_handler") = 0;
+uint64_t exc_handler_top __asm__("_exc_handler_top") = 0;
 unsigned char mask[256] __asm__("__rt_pcntl_dispatch_mask");
 uint64_t kinds[128] __asm__("__rt_pcntl_handler_kind");
 uint64_t descriptors[128] __asm__("__rt_pcntl_handler_descriptor");

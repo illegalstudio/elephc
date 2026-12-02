@@ -30,9 +30,21 @@ pub(crate) fn runtime_state_stubs(emitter: &mut Emitter) {
     emitter.raw(".text");
     for symbol in [
         "__rt_hash_debug_validate_chain", "__rt_heap_debug_fail", "__rt_ref_marker_store",
+        "__rt_fatal_write_raw",
     ] {
         emitter.label_global(symbol);
         emitter.instruction(if emitter.target.arch == Arch::X86_64 { "ud2" } else { "brk #0" }); // reject debug and reference-slot paths outside this fixture
+    }
+}
+
+/// Defines the entry points the Mixed unboxer reaches for a value it cannot unbox (a packed record,
+/// a buffer, a cast), for the fixtures that link `__rt_mixed_unbox` against C: they trap, because a
+/// fixture that reaches one left the path it was written to exercise.
+pub(crate) fn unbox_refusal_stubs(emitter: &mut Emitter) {
+    emitter.raw(".text");
+    for symbol in ["__rt_mixed_cast_int", "__rt_throw_buffer_as_value", "__rt_throw_packed_as_value"] {
+        emitter.label_global(symbol);
+        emitter.instruction(if emitter.target.arch == Arch::X86_64 { "ud2" } else { "brk #0" }); // reject the refusal paths outside this fixture
     }
 }
 

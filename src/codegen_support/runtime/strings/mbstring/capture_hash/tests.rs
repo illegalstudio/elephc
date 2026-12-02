@@ -102,6 +102,7 @@ pub(in crate::codegen_support::runtime::strings::mbstring) fn adapters(emitter: 
     emitter.instruction("ret");                                                 // return the borrowed entry or a miss
     persist_adapter(emitter);
     crate::codegen_support::runtime::arrays::hash_layout::tests::runtime_state_stubs(emitter);
+    crate::codegen_support::runtime::arrays::hash_layout::tests::unbox_refusal_stubs(emitter);
     arrays::emit_ref_copy_slot(emitter);
 }
 
