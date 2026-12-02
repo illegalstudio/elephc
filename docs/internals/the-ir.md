@@ -1524,7 +1524,7 @@ Example:
 module target=macos-aarch64 {
   data str[0] = "hello\n"
 
-  function main() -> Void flags(main) {
+  function {main}() -> Void flags(main) {
     entry:
       v0: Str php=string own=persistent = const_str str[0]
       echo v0                              ; effects: output

@@ -27,7 +27,7 @@ repeat_eval('echo "n=$n\\n";');
 
 /// Emits only the main function's textual EIR for one PHP program.
 fn main_ir(source: &str, optimized: bool) -> String {
-    function_ir(source, optimized, "main")
+    function_ir(source, optimized, "{main}")
 }
 
 /// Emits one named function's textual EIR without including other function bodies.

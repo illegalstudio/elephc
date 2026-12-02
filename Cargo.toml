@@ -224,7 +224,7 @@ pdo-cubrid = ["elephc-pdo/cubrid"]
 # compiled PHP program's final link).
 #
 # Both edges are deliberate, and neither is redundant:
-#  - `elephc-magician/curl` compiles Magician's thirty-four `ext/curl` eval homes
+#  - `elephc-magician/curl` compiles Magician's thirty-five `ext/curl` eval homes
 #    (and transitively turns on the contract crate's own `curl` feature), which is
 #    what makes the eval half of the surface observable in-process.
 #  - `elephc-builtin-contract/curl` is the ROOT package's own direct edge. Magician

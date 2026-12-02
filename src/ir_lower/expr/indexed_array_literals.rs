@@ -1197,6 +1197,11 @@ pub(super) fn spread_source_storage_type_for_ir(
         if let Some(sig) = ctx.extern_functions.get(canonical) {
             return ir_array_storage_type(sig.return_type.clone());
         }
+        // `array_values()` of a sorted list stays the list it unpacks, rather than the broad
+        // declared result that the operand-free builtin lookup below answers.
+        if let Some(list) = super::positional_spreads::int_keyed_hash_values_type(ctx, canonical, args) {
+            return list;
+        }
         if let Some(result) = super::function_calls::resolve_registry_builtin_result_type(
             ctx,
             canonical,

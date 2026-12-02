@@ -162,7 +162,7 @@ echo $text, $number, $weight, $maybe;
 "#;
     let module = super::lower_source_at_for_target(source, std::path::Path::new("main.php"),
         std::path::Path::new("."), crate::codegen::platform::Target::parse(target).unwrap());
-    let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+    let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
     for (name, ty) in [("text", crate::types::PhpType::Str),
         ("number", crate::types::PhpType::Int), ("weight", crate::types::PhpType::Float),
         ("maybe", crate::types::PhpType::Union(vec![crate::types::PhpType::Int, crate::types::PhpType::Void]).codegen_repr())] {
@@ -202,7 +202,7 @@ unset($number, $box, $source);
     let main = module
         .functions
         .iter()
-        .find(|function| function.name == "main")
+        .find(|function| function.flags.is_main)
         .unwrap();
     let number = main
         .locals

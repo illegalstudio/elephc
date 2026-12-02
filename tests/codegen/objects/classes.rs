@@ -1717,3 +1717,141 @@ var_dump(readonly_probe_make()->missing ?? "default");
         "receiver|bool(true)\nreceiver|string(7) \"default\"\n"
     );
 }
+
+/// A subclass override satisfies a method statically missing on the base class, and the
+/// runtime class id picks the correct implementation for each descendant.
+#[test]
+fn test_subclass_override_dispatches_from_base_method() {
+    let out = compile_and_run(
+        r#"<?php
+class Base { public function run(): void { $this->hook(); } }
+class Child extends Base { public function hook(): void { echo "child\n"; } }
+class Other extends Base { public function hook(): void { echo "other\n"; } }
+(new Child())->run();
+(new Other())->run();
+try { (new Base())->run(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "child\nother\nCall to undefined method Base::hook()\n"
+    );
+}
+
+/// `instanceof` narrows an interface receiver to the implementing class in the checker, but
+/// lowering still sees the declared interface type. A method missing from the interface must
+/// dispatch on the runtime class instead of raising "undefined method".
+#[test]
+fn test_instanceof_interface_narrowing_dispatches_on_runtime_class() {
+    let out = compile_and_run(
+        r#"<?php
+interface Shape {}
+final class Square implements Shape {
+    public function area(): int { return 16; }
+}
+final class Circle implements Shape {
+    public function area(): int { return 12; }
+}
+function area(Shape $shape): int {
+    if ($shape instanceof Square) { return $shape->area(); }
+    if ($shape instanceof Circle) { return $shape->area(); }
+    return 0;
+}
+echo area(new Square()), "\n", area(new Circle()), "\n";
+"#,
+    );
+    assert_eq!(out, "16\n12\n");
+}
+
+/// A private descendant method is not reachable from an ancestor's scope: PHP routes the
+/// call to `__call` when one exists and raises a catchable `Error` otherwise.
+#[test]
+fn test_private_descendant_method_is_not_dispatched_from_base() {
+    let out = compile_and_run(
+        r#"<?php
+class Base { public function run(): void { $this->hook(); } }
+class Child extends Base { private function hook(): void { echo "child-private\n"; } }
+try {
+    (new Child())->run();
+} catch (Error $error) {
+    echo get_class($error), ":", str_contains($error->getMessage(), "hook") ? "hook" : "other", "\n";
+}
+"#,
+    );
+    assert_eq!(out, "Error:hook\n");
+}
+
+/// A private-method `Error` names the calling class in PHP's `from scope` suffix, both for a
+/// hidden descendant method and for a statically recorded inaccessible access.
+#[test]
+fn test_private_method_error_names_the_calling_scope() {
+    let out = compile_and_run(
+        r#"<?php
+class Base { public function run(): void { $this->hook(); } }
+class Child extends Base { private function hook(): void {} }
+try { (new Child())->run(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+class A { private function m(): void {} }
+class B extends A { public function call(A $a): void { $a->m(); } }
+try { (new B())->call(new A()); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "Call to private method Child::hook() from scope Base\n\
+         Call to private method A::m() from scope B\n"
+    );
+}
+
+/// With two descendants declaring the same hidden method, the compile-time error names the
+/// alphabetically first descendant deterministically; PHP would name the runtime class.
+#[test]
+fn test_hidden_descendant_error_is_deterministic() {
+    let out = compile_and_run(
+        r#"<?php
+class Base {}
+class D2 extends Base { private function hook(): void {} }
+class D1 extends Base { private function hook(): void {} }
+function call_it(Base $b): void { $b->hook(); }
+try { call_it(new D1()); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(out, "Call to private method D1::hook() from global scope\n");
+}
+
+/// A descendant `__call` receives the original method name and arguments for a method
+/// statically missing on the base class.
+#[test]
+fn test_descendant_call_dispatches_from_base_method() {
+    let out = compile_and_run(
+        r#"<?php
+class Base { public function run(): void { $this->hook(1, "x"); $this->named(a: 2, b: "y"); } }
+class Child extends Base {
+    public function __call(string $name, array $args): mixed {
+        if ($name === "named") {
+            echo $name, ":", $args["a"], $args["b"], "\n";
+        } else {
+            echo $name, ":", count($args), ":", $args[0], $args[1], "\n";
+        }
+        return null;
+    }
+}
+(new Child())->run();
+"#,
+    );
+    assert_eq!(out, "hook:2:1x\nnamed:2y\n");
+}
+
+/// A descendant `__call` does not intercept an inherited method that actually exists.
+#[test]
+fn test_inherited_method_ignores_descendant_call() {
+    let out = compile_and_run(
+        r#"<?php
+class Base { public function run(): void { echo "run\n"; } }
+class Child extends Base {
+    public function __call(string $name, array $args): mixed { echo "call:", $name, "\n"; return null; }
+}
+(new Child())->run();
+"#,
+    );
+    assert_eq!(out, "run\n");
+}

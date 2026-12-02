@@ -81,6 +81,7 @@ impl Checker {
         let mut candidates = super::super::promotable_arrays::find_candidates(self, program);
         candidates.disqualify(self.program_global_names.iter());
         self.promotable_array_candidates = candidates;
+        self.install_key_sort_alias_sites(program);
         let mut all_errors = Vec::with_capacity(program.len());
         // `(statement index, name, span)` for every null probe this pass tolerated, so the
         // deferred diagnostic lands on the statement that contains the probe.

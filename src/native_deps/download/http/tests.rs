@@ -6,6 +6,7 @@
 //!
 //! Key details:
 //! - Runs production request, streaming and cache publication code without external network access.
+//! - Scripted responses cover HTTP 618, other non-2xx statuses, and checksum retries.
 
 use super::*;
 use std::cell::RefCell;
@@ -19,6 +20,7 @@ use crate::native_deps::util::unique_sibling;
 const SOURCE_URL: &str = "https://github.com/kkos/oniguruma/releases/download/v6.9.10/onig-6.9.10.tar.gz";
 const RELEASE_URL: &str = "https://api.github.com/repos/kkos/oniguruma/releases/tags/v6.9.10";
 const ASSET_URL: &str = "https://api.github.com/repos/kkos/oniguruma/releases/assets/217074598";
+const EXPIRED_ASSET_URL: &str = "https://release-assets.githubusercontent.com/github-production-release-asset/expired";
 
 /// Records each production request and provides the next scripted transport result.
 struct ScriptedDownloader {
@@ -74,9 +76,30 @@ fn source() -> SourceArchive {
     }
 }
 
-/// Builds a response whose final URI can represent a followed HTTPS CDN redirect.
+/// Builds a 200 response whose final URI can represent a followed HTTPS CDN redirect.
 fn response(uri: &str, bytes: impl Into<Vec<u8>>) -> Result<HttpResponse, UreqError> {
-    Ok(HttpResponse { uri: uri.parse().unwrap(), content_length: None, body: Body::builder().data(bytes) })
+    response_status(200, uri, bytes)
+}
+
+/// Builds a response with an explicit final status, including non-2xx CDN replies.
+fn response_status(status: u16, uri: &str, bytes: impl Into<Vec<u8>>) -> Result<HttpResponse, UreqError> {
+    Ok(HttpResponse { status, uri: uri.parse().unwrap(), content_length: None, body: Body::builder().data(bytes) })
+}
+
+/// Builds one expired-redirect page. Its bytes must never be published as the archive.
+fn expired_page() -> Result<HttpResponse, UreqError> {
+    response_status(618, EXPIRED_ASSET_URL, b"<html>jwt:expired</html>")
+}
+
+/// Checks one HTTP 618 delay against the half-to-full window of its base.
+fn assert_expired_redirect_delay(delay: Duration, attempt: u32) {
+    let base_ms = expired_redirect_base(attempt).as_millis();
+    let delay_ms = delay.as_millis();
+    assert!(
+        delay_ms >= base_ms / 2 && delay_ms <= base_ms,
+        "attempt {attempt}: {delay_ms}ms not in {}..={base_ms}",
+        base_ms / 2,
+    );
 }
 
 /// Describes the exact pinned release asset while including an unrelated asset first.
@@ -255,14 +278,34 @@ fn github_fallback_api_failures_are_bounded() {
     }
 }
 
+/// Repeats an exhausted gateway failure and one asset body for each checksum attempt.
+fn gateway_asset_script(bytes: &[u8], times: u32) -> ScriptedDownloader {
+    let mut script = Vec::new();
+    for _ in 0..times {
+        script.extend((0..4).map(|_| Err(UreqError::StatusCode(504))));
+        script.push(response(RELEASE_URL, metadata()));
+        script.push(response(ASSET_URL, bytes.to_vec()));
+    }
+    ScriptedDownloader::new(script)
+}
+
 /// Fallback bodies keep the exact checksum, exact size, streaming cap and HTTPS requirements.
 #[test]
 fn github_fallback_rejects_invalid_archive_bodies() {
     let mut oversized_header = response(ASSET_URL, b"fixture").unwrap();
     oversized_header.content_length = Some(source().body_limit + 1);
+    let mut expected_sleeps = Vec::new();
+    for _ in 0..CHECKSUM_ATTEMPTS {
+        expected_sleeps.extend([Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)]);
+    }
+    for bytes in [b"altered".as_slice(), b"fixtur".as_slice()] {
+        let downloader = gateway_asset_script(bytes, CHECKSUM_ATTEMPTS);
+        let error = assert_rejected(&downloader, "checksum/size mismatch");
+        assert!(error.to_string().contains("(HTTP 200)"), "{error}");
+        assert_eq!(downloader.requests.borrow().len(), 6 * CHECKSUM_ATTEMPTS as usize);
+        assert_eq!(*downloader.sleeps.borrow(), expected_sleeps);
+    }
     for (body, expected) in [
-        (response(ASSET_URL, b"altered"), "checksum/size mismatch"),
-        (response(ASSET_URL, b"fixtur"), "checksum/size mismatch"),
         (response(ASSET_URL, vec![b'x'; 1025]), "exceeds 1024 byte limit"),
         (Ok(oversized_header), "exceeds 1024 byte limit"),
         (response("http://example.invalid/source", b"fixture"), "non-HTTPS"),
@@ -271,6 +314,144 @@ fn github_fallback_rejects_invalid_archive_bodies() {
         assert_rejected(&downloader, expected);
         assert_eq!(downloader.requests.borrow().len(), 6);
     }
+}
+
+/// Classifies final HTTP statuses before a body can be treated as a source archive.
+#[test]
+fn non_success_status_becomes_retryable_status_error() {
+    let Err(expired) = accept_http_status(expired_page()) else {
+        panic!("HTTP 618 was accepted as a source response");
+    };
+    assert!(matches!(expired, UreqError::StatusCode(618)));
+    assert!(retryable_download_error(&expired));
+    assert!(github_asset_fallback(&expired));
+    let Err(missing) = accept_http_status(response_status(404, SOURCE_URL, b"missing")) else {
+        panic!("HTTP 404 was accepted as a source response");
+    };
+    assert!(matches!(missing, UreqError::StatusCode(404)));
+    assert!(!retryable_download_error(&missing));
+    assert!(!github_asset_fallback(&missing));
+    assert!(accept_http_status(response_status(201, SOURCE_URL, b"fixture")).is_ok());
+    assert!(github_asset_fallback(&UreqError::StatusCode(502)));
+    assert!(!github_asset_fallback(&UreqError::StatusCode(500)));
+}
+
+/// HTTP 618 waits on the 6s/10s/14s bases, scaled down to half, and other statuses keep 1s/2s/4s.
+#[test]
+fn retry_delays_distinguish_expired_redirects_from_ordinary_failures() {
+    let total = expired_redirect_base(1) + expired_redirect_base(2) + expired_redirect_base(3);
+    assert_eq!(total, Duration::from_secs(30));
+    assert_eq!(apply_jitter(Duration::from_secs(6), 500), Duration::from_secs(3));
+    assert_eq!(apply_jitter(Duration::from_secs(6), 1000), Duration::from_secs(6));
+    for seed in [0_u64, 500, 1000, u64::MAX] {
+        let scale = jitter_permille(seed);
+        assert!((500..=1000).contains(&scale), "{scale}");
+    }
+    for attempt in 1..=3 {
+        for _ in 0..32 {
+            assert_expired_redirect_delay(retry_delay(attempt, &UreqError::StatusCode(618)), attempt);
+        }
+        assert_eq!(retry_delay(attempt, &UreqError::StatusCode(504)), Duration::from_secs(1_u64 << (attempt - 1)));
+    }
+    let warning = checksum_mismatch_warning(SOURCE_URL, 1, 200, 430);
+    assert!(warning.contains("HTTP 200"), "{warning}");
+    assert!(warning.contains("430 bytes"), "{warning}");
+    assert!(warning.contains(SOURCE_URL), "{warning}");
+}
+
+/// A 618 page is not saved, and the retry requests the catalog URL rather than the signed redirect.
+#[test]
+fn expired_redirect_retries_catalog_url_and_discards_error_page() {
+    let fixture = CacheFixture::new();
+    let downloader = ScriptedDownloader::new(vec![expired_page(), response(SOURCE_URL, b"fixture")]);
+    ensure_source(&fixture.cached(), &source(), false, &downloader).unwrap();
+    assert_eq!(fs::read(fixture.cached()).unwrap(), b"fixture");
+    let requests = downloader.requests.borrow();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|request| request == &(SOURCE_URL.to_owned(), None)));
+    assert!(!requests.iter().any(|request| request.0 == EXPIRED_ASSET_URL));
+    let sleeps = downloader.sleeps.borrow();
+    assert_eq!(sleeps.len(), 1);
+    assert_expired_redirect_delay(sleeps[0], 1);
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
+}
+
+/// Four expired redirects fall through to the release-asset API and still publish the verified archive.
+#[test]
+fn expired_redirect_uses_github_asset_api() {
+    let fixture = CacheFixture::new();
+    let mut responses = (0..TRANSPORT_ATTEMPTS).map(|_| expired_page()).collect::<Vec<_>>();
+    responses.push(response(RELEASE_URL, metadata()));
+    responses.push(response(ASSET_URL, b"fixture"));
+    let downloader = ScriptedDownloader::new(responses);
+    ensure_source(&fixture.cached(), &source(), false, &downloader).unwrap();
+    assert_eq!(fs::read(fixture.cached()).unwrap(), b"fixture");
+    let requests = downloader.requests.borrow();
+    assert_eq!(requests.len(), 6);
+    assert!(requests[..TRANSPORT_ATTEMPTS as usize].iter().all(|request| request == &(SOURCE_URL.to_owned(), None)));
+    assert_eq!(requests[4], (RELEASE_URL.into(), Some("application/vnd.github+json".into())));
+    assert_eq!(requests[5], (ASSET_URL.into(), Some("application/octet-stream".into())));
+    let sleeps = downloader.sleeps.borrow();
+    assert_eq!(sleeps.len(), 3);
+    for (attempt, delay) in sleeps.iter().enumerate() {
+        assert_expired_redirect_delay(*delay, (attempt as u32) + 1);
+    }
+}
+
+/// An expired redirect for a non-release URL is retried and then dropped without writing the page.
+#[test]
+fn expired_redirect_without_asset_api_is_not_saved() {
+    let fixture = CacheFixture::new();
+    let downloader = ScriptedDownloader::new((0..TRANSPORT_ATTEMPTS).map(|_| expired_page()).collect());
+    let source = SourceArchive { https_url: "https://example.invalid/archive.tar.gz", ..source() };
+    let error = ensure_source(&fixture.cached(), &source, false, &downloader).unwrap_err();
+    assert!(error.to_string().contains("http status: 618"), "{error}");
+    assert_eq!(downloader.requests.borrow().len(), TRANSPORT_ATTEMPTS as usize);
+    assert_eq!(downloader.sleeps.borrow().len(), (TRANSPORT_ATTEMPTS - 1) as usize);
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
+}
+
+/// A non-retryable final status is rejected once, even when the transport reports it as success.
+#[test]
+fn final_client_error_is_not_saved_or_retried() {
+    let downloader = ScriptedDownloader::new(vec![response_status(404, SOURCE_URL, b"missing")]);
+    let error = assert_rejected(&downloader, "http status: 404");
+    assert!(error.to_string().contains(SOURCE_URL), "{error}");
+    assert_eq!(downloader.requests.borrow().len(), 1);
+    assert!(downloader.sleeps.borrow().is_empty());
+}
+
+/// Ordinary server failures keep the short backoff and do not gain the GitHub asset fallback.
+#[test]
+fn successful_transport_of_http_500_keeps_ordinary_retries() {
+    let downloader = ScriptedDownloader::new((0..TRANSPORT_ATTEMPTS).map(|_| response_status(500, SOURCE_URL, b"unavailable")).collect());
+    assert_rejected(&downloader, "http status: 500");
+    assert_eq!(downloader.requests.borrow().len(), TRANSPORT_ATTEMPTS as usize);
+    assert!(downloader.requests.borrow().iter().all(|request| request == &(SOURCE_URL.to_owned(), None)));
+    assert_eq!(*downloader.sleeps.borrow(), [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)]);
+}
+
+/// A wrong 200 body is discarded and the catalog URL is downloaded again before the failure sticks.
+#[test]
+fn checksum_mismatch_retries_whole_download_then_fails() {
+    let downloader = ScriptedDownloader::new((0..CHECKSUM_ATTEMPTS).map(|_| response(SOURCE_URL, b"nope")).collect());
+    let error = assert_rejected(&downloader, "checksum/size mismatch");
+    assert!(error.to_string().contains("(HTTP 200)"), "{error}");
+    assert!(error.to_string().contains("got 4 bytes"), "{error}");
+    assert_eq!(downloader.requests.borrow().len(), CHECKSUM_ATTEMPTS as usize);
+    assert!(downloader.requests.borrow().iter().all(|request| request == &(SOURCE_URL.to_owned(), None)));
+    assert!(downloader.sleeps.borrow().is_empty());
+}
+
+/// One mismatched body does not fail the install when a later attempt matches the catalog.
+#[test]
+fn checksum_mismatch_accepts_a_later_matching_body() {
+    let fixture = CacheFixture::new();
+    let downloader = ScriptedDownloader::new(vec![response(SOURCE_URL, b"nope"), response(SOURCE_URL, b"fixture")]);
+    ensure_source(&fixture.cached(), &source(), false, &downloader).unwrap();
+    assert_eq!(fs::read(fixture.cached()).unwrap(), b"fixture");
+    assert_eq!(downloader.requests.borrow().len(), 2);
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
 }
 
 /// Offline misses and verified cache hits cannot reach either network endpoint.

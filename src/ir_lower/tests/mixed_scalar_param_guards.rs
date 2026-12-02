@@ -92,7 +92,7 @@ fn asm_with_raw_guard_operand(source: &str, raw_op: Op, target: &str) -> String 
         std::path::Path::new("."),
         crate::codegen::platform::Target::parse(target).unwrap(),
     );
-    let main = module.functions.iter_mut().find(|function| function.name == "main").unwrap();
+    let main = module.functions.iter_mut().find(|function| function.flags.is_main).unwrap();
     let raw = main.instructions.iter().find(|inst| inst.op == raw_op)
         .and_then(|inst| inst.result).expect("raw constant operand");
     let mut rewired = 0;

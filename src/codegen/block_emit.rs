@@ -1207,8 +1207,11 @@ fn emit_main_function(
 }
 
 /// Returns true when a function is the process entry function.
+///
+/// Only the flag identifies it, never the name: a user `function main()` is an ordinary
+/// function that must still be emitted as `_fn_main` beside the script body.
 fn is_main(function: &Function) -> bool {
-    function.flags.is_main || function.name == "main"
+    function.flags.is_main
 }
 
 /// Initializes static-property storage before user code runs.

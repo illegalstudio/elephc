@@ -937,10 +937,13 @@ jobs:
         # four concurrent ones in the shards.
         uses: actions/cache@v6
         with:
-          path: ~/.cache/elephc/native
+          path: ~/.cache/elephc/native/artifacts
           key: curl-native-macos-aarch64-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
             curl-native-macos-aarch64-
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
 
       - name: Materialize managed native curl
         run: |
@@ -1007,10 +1010,13 @@ jobs:
         # four concurrent ones in the shards.
         uses: actions/cache@v6
         with:
-          path: ~/.cache/elephc/native
+          path: ~/.cache/elephc/native/artifacts
           key: curl-native-linux-x86_64-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
             curl-native-linux-x86_64-
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
 
       - name: Materialize managed native curl
         run: |
@@ -1077,10 +1083,13 @@ jobs:
         # four concurrent ones in the shards.
         uses: actions/cache@v6
         with:
-          path: ~/.cache/elephc/native
+          path: ~/.cache/elephc/native/artifacts
           key: curl-native-linux-aarch64-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
             curl-native-linux-aarch64-
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
 
       - name: Materialize managed native curl
         run: |
@@ -1241,10 +1250,15 @@ jobs:
       - name: Cache managed native curl for iOS
         uses: actions/cache@v6
         with:
-          path: ${{ runner.temp }}/elephc-native
+          path: ${{ runner.temp }}/elephc-native/artifacts
           key: curl-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
             curl-native-${{ matrix.elephc_target }}-
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
+        with:
+          path: ${{ runner.temp }}/elephc-native/sources
 
       - name: Build and link curl with native iOS trust
         env:
@@ -1311,8 +1325,12 @@ jobs:
         with:
           path: |
             ${{ runner.temp }}/elephc-native/artifacts/libxml2
-            ${{ runner.temp }}/elephc-native/sources
           key: xml-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/xml/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
+        with:
+          path: ${{ runner.temp }}/elephc-native/sources
 
       - name: Build and link xml with the managed libxml2
         env:
@@ -1369,10 +1387,15 @@ jobs:
       - name: Cache managed native libzip for iOS
         uses: actions/cache@v6
         with:
-          path: ${{ runner.temp }}/elephc-native
+          path: ${{ runner.temp }}/elephc-native/artifacts
           key: zip-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
             zip-native-${{ matrix.elephc_target }}-
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
+        with:
+          path: ${{ runner.temp }}/elephc-native/sources
 
       - name: Build and link zip with the managed libzip
         env:
@@ -1384,6 +1407,67 @@ jobs:
             "${{ matrix.sdk }}" \
             "${{ matrix.clang_target }}"
 
+      - name: Audit consumer compilation
+        if: always()
+        uses: ./.github/actions/assert-consumer-builds
+
+  fileinfo-php-src-corpus:
+    name: Fileinfo php-src corpus
+    needs: [plan, build-archive-linux-x86_64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ELEPHC_CI_IMAGE: ${{ needs.plan.outputs.ci-image }}
+    container:
+      image: ${{ needs.plan.outputs.ci-image }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache managed native libmagic and pcre2
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/elephc/native/artifacts/libmagic
+            ~/.cache/elephc/native/artifacts/pcre2
+          key: fileinfo-native-linux-x86_64-${{ hashFiles('examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/pcre2.rs', 'src/native_deps/recipe.rs') }}
+          restore-keys: |
+            fileinfo-native-linux-x86_64-
+      - name: Restore shared compiler
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: linux-x86_64
+          kind: compiler
+          attempt: ${{ needs.build-archive-linux-x86_64.outputs.artifact-attempt }}
+      - name: Restore shared bridges
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: linux-x86_64
+          kind: bridges
+          attempt: ${{ needs.build-archive-linux-x86_64.outputs.artifact-attempt }}
+      - name: Restore shared tests
+        uses: ./.github/actions/restore-test-build
+        with:
+          target: linux-x86_64
+          attempt: ${{ needs.build-archive-linux-x86_64.outputs.artifact-attempt }}
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
+
+      - name: Materialize managed libmagic
+        run: |
+          ./target/debug/elephc native install --locked \
+            --manifest-path examples/fileinfo/elephc.toml
+      - name: Run the ext/fileinfo php-src corpus
+        env:
+          ELEPHC_TEST_REQUIRE_FILEINFO_NATIVE: "1"
+          # php-src's SKIPIF marks the cve-2014-3538 variants performance-sensitive; their
+          # two-second timing assertion is load-sensitive under parallel test runs.
+          SKIP_PERF_SENSITIVE: "1"
+        run: |
+          export ELEPHC_FILEINFO_LIBMAGIC_LIB_DIR="$(sh scripts/ci/libmagic_lib_dir.sh linux-x86_64)"
+          bash scripts/ci/run_prebuilt_tests.sh \
+            'binary(/^codegen_tests_/) and test(fileinfo)' --nocapture
       - name: Audit consumer compilation
         if: always()
         uses: ./.github/actions/assert-consumer-builds
@@ -1429,10 +1513,15 @@ jobs:
       - name: Cache managed native libmagic for iOS
         uses: actions/cache@v6
         with:
-          path: ${{ runner.temp }}/elephc-native
+          path: ${{ runner.temp }}/elephc-native/artifacts
           key: fileinfo-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
             fileinfo-native-${{ matrix.elephc_target }}-
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
+        with:
+          path: ${{ runner.temp }}/elephc-native/sources
 
       - name: Build and link fileinfo with managed libmagic
         env:
@@ -1473,7 +1562,6 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/gmp
-            ~/.cache/elephc/native/sources
           key: gmp-native-linux-x86_64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
           restore-keys: |
             gmp-native-linux-x86_64-
@@ -1501,6 +1589,9 @@ jobs:
         with:
           target: linux-x86_64
           attempt: ${{ needs.build-archive-linux-x86_64.outputs.artifact-attempt }}
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
 
       - name: Materialize managed GMP
         run: |
@@ -1559,10 +1650,15 @@ jobs:
       - name: Cache managed native GMP for iOS
         uses: actions/cache@v6
         with:
-          path: ${{ runner.temp }}/elephc-native
+          path: ${{ runner.temp }}/elephc-native/artifacts
           key: gmp-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
             gmp-native-${{ matrix.elephc_target }}-
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
+        with:
+          path: ${{ runner.temp }}/elephc-native/sources
 
       - name: Build and link gmp with the managed libgmp
         env:
@@ -1618,8 +1714,12 @@ jobs:
         with:
           path: |
             ${{ runner.temp }}/elephc-native/artifacts/libtidy
-            ${{ runner.temp }}/elephc-native/sources
           key: libtidy-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
+        with:
+          path: ${{ runner.temp }}/elephc-native/sources
 
       - name: Build and link tidy with the managed libtidy
         env:
@@ -2287,6 +2387,7 @@ jobs:
       - gmp-ios-compile-link
       - tidy-ios-compile-link
       - gmp-phpt-corpus
+      - fileinfo-php-src-corpus
       - uri-ios-compile-link
       - eval-codegen-tests-macos-aarch64
       - eval-codegen-tests-linux-x86_64
@@ -2342,7 +2443,7 @@ jobs:
             pdo-codegen-tests-linux-x86_64 pdo-codegen-tests-linux-aarch64
             curl-native-linux-x86_64 curl-native-linux-aarch64 curl-codegen-tests-linux-x86_64
             curl-codegen-tests-linux-aarch64 eval-codegen-tests-linux-x86_64
-            eval-codegen-tests-linux-aarch64 managed-native-smoke-macos-aarch64 managed-native-smoke-linux-x86_64 managed-native-smoke-linux-aarch64"
+            eval-codegen-tests-linux-aarch64 managed-native-smoke-macos-aarch64 managed-native-smoke-linux-x86_64 managed-native-smoke-linux-aarch64 fileinfo-php-src-corpus"
           extended_tier="non-codegen-tests-macos-aarch64 cli-tests-macos-aarch64
             web-tests-macos-aarch64 codegen-tests-macos-aarch64 pdo-codegen-tests-macos-aarch64
             curl-native-macos-aarch64 curl-codegen-tests-macos-aarch64

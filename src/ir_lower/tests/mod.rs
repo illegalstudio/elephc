@@ -398,7 +398,7 @@ while (time()) {
     );
     let text = print_module(&module);
     assert!(text.contains("function inc"), "missing lowered function: {text}");
-    assert!(text.contains("function main"), "missing lowered main: {text}");
+    assert!(text.contains("function {main}"), "missing lowered main: {text}");
     assert!(text.contains("array_new"), "missing array construction: {text}");
     assert!(text.contains("iter_start"), "missing foreach iterator: {text}");
 }

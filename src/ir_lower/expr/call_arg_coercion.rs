@@ -958,9 +958,11 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
     // A by-reference parameter must receive the caller's storage, not a converted temporary,
     // so declared-parameter scalar binding never applies to one. The checker keeps those on
     // the strict path for the same reason.
+    let value = guard_union_argument(ctx, sig, index, value, arg);
     let bindable = sig.declared_params.get(index).copied().unwrap_or(false)
         && !sig.ref_params.get(index).copied().unwrap_or(false);
-    let param_ty = param_ty.codegen_repr();
+    let declared_param_ty = param_ty.clone();
+    let param_ty = declared_param_ty.codegen_repr();
     if value.ir_type == IrType::I64 && param_ty == PhpType::Float {
         return coerce_to_float(ctx, value, arg);
     }
@@ -987,8 +989,8 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
         return coerce_to_string(ctx, value, arg);
     }
     if bindable {
-        if let Some(cast) = crate::types::param_binding::scalar_param_cast(&param_ty, &source_ty) {
-            return apply_scalar_param_cast(ctx, cast, value, Some(arg.span));
+        if let Some(casted) = apply_declared_scalar_cast(ctx, &declared_param_ty, value, Some(arg.span)) {
+            return casted;
         }
     }
     value
@@ -1395,6 +1397,28 @@ fn argument_static_type(
     }
 }
 
+/// Applies a declared-parameter scalar cast and restores the storage shape the callee expects.
+///
+/// A union parameter lowers to a boxed `Mixed` slot, so the casted scalar must be boxed again
+/// before it crosses the ABI boundary.
+fn apply_declared_scalar_cast(
+    ctx: &mut LoweringContext<'_, '_>,
+    declared: &PhpType,
+    value: LoweredValue,
+    span: Option<crate::span::Span>,
+) -> Option<LoweredValue> {
+    // Preserve the logical type: `False` and `Bool` share `codegen_repr`, but a `false`
+    // literal is already an exact member of a `string|false` union and must not be cast.
+    let source = ctx.builder.value_php_type(value.value);
+    let cast = crate::types::param_binding::scalar_param_cast(declared, &source)?;
+    let casted = apply_scalar_param_cast(ctx, cast, value, span);
+    if declared.codegen_repr() == PhpType::Mixed {
+        Some(coerce_value_for_temp(ctx, casted, &PhpType::Mixed, span.unwrap_or_else(crate::span::Span::dummy)))
+    } else {
+        Some(casted)
+    }
+}
+
 /// Extracts a statically checked array whose source storage is a boxed Mixed cell.
 ///
 /// A parameter compiled for RAW array storage — `array: Heap(Array)`, which is what the SPL and
@@ -1691,6 +1715,356 @@ fn emit_object_param_check(
     value
 }
 
+/// Reports whether the callee owns PHP's internal argument coercion, including the weak-mode
+/// `null` deprecation, so the caller-side union guard must not preempt it.
+///
+/// Compiler-injected classes implement that coercion in their bodies; an `extern` function has
+/// its own nullable-string rejection path in the FFI lowering.
+fn internal_callee_handles_coercion(ctx: &LoweringContext<'_, '_>) -> bool {
+    let Some(description) = ctx.call_description.as_deref() else {
+        return false;
+    };
+    if ctx
+        .extern_functions
+        .keys()
+        .any(|name| name.eq_ignore_ascii_case(description.trim_start_matches('\\')))
+    {
+        return true;
+    }
+    description
+        .rsplit_once("::")
+        .is_some_and(|(class, _)| {
+            ctx.classes
+                .get(class.trim_start_matches('\\'))
+                .is_some_and(|info| info.is_internal)
+        })
+}
+
+/// Guards a union-typed argument bound to a scalar parameter.
+///
+/// PHP accepts the call when a union member can satisfy the declaration and raises `TypeError`
+/// only if the runtime value is one of the rejected members. The checker therefore accepts a
+/// partially-compatible union; this guard is the runtime half, throwing before the weak-mode
+/// cast below would silently turn the rejected member into a scalar.
+///
+/// Under `strict_types` only an exact member passes. In coercive mode every scalar is accepted
+/// (its conversion remains a documented divergence), while a container or a `null` no member
+/// accepts is still rejected, as PHP does.
+fn guard_union_argument(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    value: LoweredValue,
+    arg: &Expr,
+) -> LoweredValue {
+    let strict = crate::source::current_strict_types();
+    if !sig.declared_params.get(index).copied().unwrap_or(false)
+        || sig.ref_params.get(index).copied().unwrap_or(false)
+    {
+        return value;
+    }
+    // Compiler-injected classes implement PHP's internal argument coercion (including the
+    // weak-mode `null` deprecation) in their own bodies; the caller-side union guard would
+    // otherwise reject a value PHP accepts. Strict mode still checks them exactly.
+    if !strict && internal_callee_handles_coercion(ctx) {
+        return value;
+    }
+    let Some((param_name, runtime_declared)) = sig.params.get(index) else {
+        return value;
+    };
+    // A prelude function widens a declared scalar to `Mixed` so its body can raise PHP's own
+    // TypeError. The declaration is still authoritative for the caller-side strict guard, and
+    // it survives in `param_type_exprs`.
+    let widened = *runtime_declared == PhpType::Mixed;
+    let declared = if widened {
+        let Some(annotation) = sig.param_type_exprs.get(index).and_then(|expr| expr.as_ref()) else {
+            return value;
+        };
+        let Some(declared) = declared_scalar_from_type_expr(annotation) else {
+            return value;
+        };
+        declared
+    } else {
+        runtime_declared.clone()
+    };
+    // An ordinary single scalar declaration keeps the scalar guard (which also implements
+    // strict mode's int-to-float widening). A widened prelude slot and a declared union use
+    // this multi-member guard instead.
+    if (!widened && !matches!(declared, PhpType::Union(_)))
+        || !crate::types::param_binding::strict_scalar_declaration(&declared)
+    {
+        return value;
+    }
+    // Coercive mode delegates a plain scalar to the single-scalar guard above, which converts;
+    // only a union reaches this multi-member path.
+    if !strict && !matches!(declared, PhpType::Union(_)) {
+        return value;
+    }
+    let source = ctx.builder.value_php_type(value.value);
+    let accepted = match source {
+        PhpType::Union(members) => {
+            let accepted: Vec<PhpType> = members
+                .iter()
+                .filter(|member| {
+                    if strict {
+                        crate::types::param_binding::strict_member_accepts(&declared, member)
+                    } else {
+                        weak_source_member_accepts(&declared, member)
+                    }
+                })
+                .cloned()
+                .collect();
+            // A fully accepted union needs no guard, and one with no accepted member is a
+            // definite compile-time error the checker already reported before lowering.
+            if accepted.is_empty() || accepted.len() == members.len() {
+                return value;
+            }
+            accepted
+        }
+        // A `mixed` source fixes no runtime shape: the declaration still decides which
+        // values the call accepts, so the guard must run for every scalar union, not only a
+        // widened prelude slot.
+        PhpType::Mixed => {
+            let mut accepted = strict_accepted_scalar_members(&declared);
+            if !strict {
+                // Coercive mode accepts every scalar; only a container or a disallowed `null`
+                // reaches the rejected block.
+                for scalar in [PhpType::Int, PhpType::Float, PhpType::Str, PhpType::Bool] {
+                    if !accepted.contains(&scalar) {
+                        accepted.push(scalar);
+                    }
+                }
+            }
+            if accepted.is_empty() {
+                return value;
+            }
+            accepted
+        }
+        _ => return value,
+    };
+    let accepted_block = ctx.builder.create_named_block("union.arg.accepted", Vec::new());
+    let rejected_block = ctx.builder.create_named_block("union.arg.rejected", Vec::new());
+    let mut predicates: Vec<crate::ir::ValueId> = accepted
+        .iter()
+        .map(|member| strict_member_predicate(ctx, value.value, member, arg.span))
+        .collect();
+    // PHP's coercive `string` members also accept a `Stringable` object through
+    // `__toString()`. The object itself stays boxed (the documented conversion gap), but a
+    // string context such as concatenation consumes it exactly as PHP does.
+    if !strict && declared_has_string_member(&declared) {
+        predicates.push(stringable_object_predicate(ctx, value.value, arg.span));
+    }
+    let predicate_count = predicates.len();
+    for (position, test) in predicates.into_iter().enumerate() {
+        let next = if position + 1 == predicate_count {
+            rejected_block
+        } else {
+            ctx.builder.create_named_block("union.arg.next", Vec::new())
+        };
+        ctx.builder.terminate(Terminator::CondBr {
+            cond: test,
+            then_target: accepted_block,
+            then_args: Vec::new(),
+            else_target: next,
+            else_args: Vec::new(),
+        });
+        if position + 1 < predicate_count {
+            ctx.builder.position_at_end(next);
+        }
+    }
+    ctx.builder.position_at_end(rejected_block);
+    let callable = ctx.call_description.as_deref().unwrap_or("call");
+    let expected_name = crate::types::diagnostic_names::php_type_name(&declared);
+    let prefix = Expr::new(
+        ExprKind::StringLiteral(format!(
+            "{}(): Argument #{} (${}) must be of type {}, ",
+            callable,
+            index + 1,
+            param_name,
+            expected_name,
+        )),
+        arg.span,
+    );
+    let suffix = format!(
+        " given, called in {} on line {}",
+        ctx.source_path().unwrap_or("unknown"),
+        arg.span.line
+    );
+    // The message names the value's runtime type, not a statically guessed union member.
+    crate::ir_lower::object_boundary_checks::throw_object_boundary_error(
+        ctx,
+        value,
+        prefix,
+        &suffix,
+        true,
+        arg.span,
+    );
+    // The boundary helper emits the catchable `ThrowException` op; the rejected path still
+    // needs a block terminator after it so the EIR verifier accepts the unreachable tail.
+    if !ctx.builder.insertion_block_is_terminated() {
+        ctx.builder.terminate(Terminator::Unreachable);
+    }
+    ctx.builder.position_at_end(accepted_block);
+    value
+}
+
+/// Reports whether one member of a coercive-mode source union can bind to `declared`.
+///
+/// Every scalar is accepted because PHP's coercive mode can convert it to some scalar member;
+/// the conversion itself stays the documented divergence. A container or `null` binds only when
+/// the declaration names the same type.
+fn weak_source_member_accepts(declared: &PhpType, member: &PhpType) -> bool {
+    match member {
+        PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::False => true,
+        _ => crate::types::param_binding::strict_member_accepts(declared, member),
+    }
+}
+
+/// Flattens a scalar declaration into the runtime members its guard accepts.
+fn strict_accepted_scalar_members(declared: &PhpType) -> Vec<PhpType> {
+    match declared {
+        PhpType::Union(members) => members
+            .iter()
+            .flat_map(strict_accepted_scalar_members)
+            .fold(Vec::new(), |mut unique, member| {
+                if !unique.contains(&member) {
+                    unique.push(member);
+                }
+                unique
+            }),
+        other => vec![other.clone()],
+    }
+}
+
+/// Recovers a scalar declaration from a prelude parameter's preserved type annotation.
+///
+/// Only the shapes PHP uses for scalar parameters are accepted; `mixed`, classes, arrays, and
+/// callables answer `None` so their ordinary runtime guards stay in charge.
+fn declared_scalar_from_type_expr(annotation: &crate::parser::ast::TypeExpr) -> Option<PhpType> {
+    use crate::parser::ast::TypeExpr;
+    Some(match annotation {
+        TypeExpr::Int => PhpType::Int,
+        TypeExpr::Float => PhpType::Float,
+        TypeExpr::Str => PhpType::Str,
+        TypeExpr::Bool => PhpType::Bool,
+        TypeExpr::False => PhpType::False,
+        TypeExpr::Void => PhpType::Void,
+        TypeExpr::Nullable(inner) => {
+            PhpType::Union(vec![declared_scalar_from_type_expr(inner)?, PhpType::Void])
+        }
+        TypeExpr::Union(members) => PhpType::Union(
+            members
+                .iter()
+                .map(declared_scalar_from_type_expr)
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        TypeExpr::Named(name)
+            if matches!(
+                name.as_str().trim_start_matches('\\').to_ascii_lowercase().as_str(),
+                "int" | "float" | "string" | "bool" | "false" | "null"
+            ) =>
+        {
+            match name.as_str().trim_start_matches('\\').to_ascii_lowercase().as_str() {
+                "int" => PhpType::Int,
+                "float" => PhpType::Float,
+                "string" => PhpType::Str,
+                "bool" => PhpType::Bool,
+                "false" => PhpType::False,
+                _ => PhpType::Void,
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// Reports whether a scalar declaration contains a `string` member.
+fn declared_has_string_member(declared: &PhpType) -> bool {
+    match declared {
+        PhpType::Str => true,
+        PhpType::Union(members) => members.iter().any(declared_has_string_member),
+        _ => false,
+    }
+}
+
+/// Builds the coercive-mode `instanceof Stringable` predicate for a `string` member.
+fn stringable_object_predicate(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: crate::ir::ValueId,
+    span: Span,
+) -> crate::ir::ValueId {
+    let class = ctx.intern_class_name("Stringable");
+    ctx.emit_value(
+        Op::InstanceOf,
+        vec![value],
+        Some(Immediate::Data(class)),
+        PhpType::Bool,
+        Op::InstanceOf.default_effects(),
+        Some(span),
+    )
+    .value
+}
+
+/// Builds the runtime predicate for one accepted scalar union member.
+///
+/// `false` needs an identity test because `TypePredicate::Bool` would also accept `true`.
+fn strict_member_predicate(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: crate::ir::ValueId,
+    member: &PhpType,
+    span: Span,
+) -> crate::ir::ValueId {
+    let predicate = match member {
+        PhpType::Int => Some(crate::ir::PhpTypePredicate::Int),
+        PhpType::Float => Some(crate::ir::PhpTypePredicate::Float),
+        PhpType::Str => Some(crate::ir::PhpTypePredicate::String),
+        PhpType::Bool => Some(crate::ir::PhpTypePredicate::Bool),
+        _ => None,
+    };
+    if let Some(predicate) = predicate {
+        return ctx
+            .emit_value(
+                Op::TypePredicate,
+                vec![value],
+                Some(Immediate::TypePredicate(predicate)),
+                PhpType::Bool,
+                Op::TypePredicate.default_effects(),
+                Some(span),
+            )
+            .value;
+    }
+    if matches!(member, PhpType::Void | PhpType::Never) {
+        return ctx
+            .emit_value(
+                Op::IsNull,
+                vec![value],
+                None,
+                PhpType::Bool,
+                Op::IsNull.default_effects(),
+                Some(span),
+            )
+            .value;
+    }
+    // The remaining scalar identity is the literal `false`; strict equality distinguishes it
+    // from `true` without a dedicated predicate.
+    let false_value = ctx.emit_value(
+        Op::ConstBool,
+        Vec::new(),
+        Some(Immediate::Bool(false)),
+        PhpType::Bool,
+        Op::ConstBool.default_effects(),
+        Some(span),
+    );
+    ctx.emit_value(
+        Op::StrictEq,
+        vec![value, false_value.value],
+        None,
+        PhpType::Bool,
+        Op::StrictEq.default_effects(),
+        Some(span),
+    )
+    .value
+}
+
 /// Applies a declared-parameter scalar binding to an already-lowered argument value.
 ///
 /// The conversion is the one elephc emits for the equivalent explicit cast, which is why the
@@ -1705,8 +2079,10 @@ fn apply_scalar_param_cast(
     match cast {
         CastType::String => coerce_to_string_at_span(ctx, value, span),
         CastType::Bool => lower_truthy_bool(ctx, value, span),
-        // `param_binding::scalar_param_cast` only ever reports the two total scalar casts.
-        CastType::Int | CastType::Float | CastType::Array | CastType::Object => value,
+        CastType::Int => coerce_to_int_at_span(ctx, value, span),
+        CastType::Float => coerce_to_float_at_span(ctx, value, span),
+        // Array/object casts are never reported by the parameter-binding classifier.
+        CastType::Array | CastType::Object => value,
     }
 }
 
@@ -1890,6 +2266,18 @@ pub(super) fn coerce_operands_to_params_with_checks(
             continue;
         };
         let value = operands[index];
+        let guarded = guard_union_argument(
+            ctx,
+            sig,
+            index,
+            LoweredValue {
+                value,
+                ir_type: ctx.builder.value_type(value),
+            },
+            &Expr::new(ExprKind::Null, guard_span),
+        );
+        operands[index] = guarded.value;
+        let value = guarded.value;
         if let Some(check) = object_checks.iter().find(|check| check.index == index
             && (!check.callable || check_callables))
         {
@@ -1934,7 +2322,8 @@ pub(super) fn coerce_operands_to_params_with_checks(
             }
         }
         let operand_ty = ctx.builder.value_php_type(value).codegen_repr();
-        let param_ty = param_ty.codegen_repr();
+        let declared_param_ty = param_ty.clone();
+        let param_ty = declared_param_ty.codegen_repr();
         if param_ty == PhpType::Float && matches!(operand_ty, PhpType::Int | PhpType::Bool) {
             let lowered = LoweredValue {
                 value,
@@ -2005,14 +2394,11 @@ pub(super) fn coerce_operands_to_params_with_checks(
             // Same declared-parameter scalar binding the positional path applies, run here in
             // parameter order because named and spread arguments are lowered in source order
             // and only reordered afterwards.
-            if let Some(cast) =
-                crate::types::param_binding::scalar_param_cast(&param_ty, &operand_ty)
-            {
-                let lowered = LoweredValue {
-                    value,
-                    ir_type: ctx.builder.value_type(value),
-                };
-                let coerced = apply_scalar_param_cast(ctx, cast, lowered, None);
+            let lowered = LoweredValue {
+                value,
+                ir_type: ctx.builder.value_type(value),
+            };
+            if let Some(coerced) = apply_declared_scalar_cast(ctx, &declared_param_ty, lowered, None) {
                 operands[index] =
                     root_evaluated_call_argument(ctx, coerced, Span::dummy()).value;
             }
@@ -2071,7 +2457,11 @@ fn operand_needs_param_coercion(
             && matches!(operand_ty, PhpType::Mixed | PhpType::Union(_)))
         || packed_argument_param_storage(ctx, sig, index, operands[index]).is_some()
         || (sig.declared_params.get(index).copied().unwrap_or(false)
-            && crate::types::param_binding::scalar_param_cast(&param_ty, &operand_ty).is_some())
+            && crate::types::param_binding::scalar_param_cast(
+                sig.params.get(index).map(|(_, ty)| ty).unwrap_or(&param_ty),
+                &operand_ty,
+            )
+            .is_some())
 }
 
 /// Returns the hash a packed list operand is rebuilt into for a declared by-value hash
@@ -2490,6 +2880,9 @@ pub(super) fn lower_args_with_signature_options_for_capture(
     };
     let literal_bound = rewrite_literal_param_bindings(sig, args);
     let args = literal_bound.as_deref().unwrap_or(args);
+    // A sorted list stored as an int-keyed hash unpacks its values, as the packed list did.
+    let spread_bound = super::int_keyed_hash_adapters::spread_values_for_signature(ctx, sig, args);
+    let args = spread_bound.as_deref().unwrap_or(args);
     if crate::func_args::sig_collects_surplus_args(sig) {
         if let Some(operands) = dynamic_spreads::lower_boxed_spread_args(ctx, sig, args, "", false) {
             return operands;

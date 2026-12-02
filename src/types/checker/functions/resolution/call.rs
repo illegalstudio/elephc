@@ -27,6 +27,32 @@ impl Checker {
         }
     }
 
+    /// Reports whether `arg` unpacks an int-keyed hash local whose checked value type may not
+    /// describe its storage.
+    ///
+    /// Lowering holds every value of a hash with an entry bound by reference boxed, while its
+    /// checked value type is still the source's. A by-reference parameter or capture can hold
+    /// values stored by code outside the body. An untyped variadic either fills first must
+    /// collect `mixed` values.
+    pub(super) fn spreads_reference_entry_hash(
+        &self,
+        arg: &Expr,
+        env: &crate::types::TypeEnv,
+    ) -> bool {
+        let ExprKind::Spread(inner) = &arg.kind else {
+            return false;
+        };
+        let ExprKind::Variable(name) = &inner.kind else {
+            return false;
+        };
+        (self.reference_entry_locals.contains(name)
+            || self.active_external_ref_bindings.contains(name))
+            && matches!(
+                env.get(name),
+                Some(PhpType::AssocArray { key, .. }) if **key == PhpType::Int
+            )
+    }
+
     /// Returns true if any named argument in `args` does not correspond to a
     /// declared regular (non-variadic) parameter in `regular_params`.
     ///
@@ -420,6 +446,25 @@ impl Checker {
                             &format!("Function '{}' parameter ${}", name, decl.params[i]),
                             decl.ref_params.get(i).copied().unwrap_or(false),
                         )?;
+                        // The fileinfo prelude widens its ABI slot so its body can raise PHP's
+                        // own TypeError. The CALL still binds against the declaration, which is
+                        // what `declare(strict_types=1)` compares.
+                        self.require_strict_types_param_binding(
+                            &declared_ty,
+                            &ty,
+                            arg.span,
+                            &format!("Function '{}' parameter ${}", name, decl.params[i]),
+                        )?;
+                        let declared_ty = if self
+                            .fn_decls
+                            .get(name)
+                            .is_some_and(|decl| decl.internal_prelude)
+                        {
+                            crate::fileinfo_prelude::abi::widened_function_param(name, i)
+                                .unwrap_or(declared_ty)
+                        } else {
+                            declared_ty
+                        };
                         // `validate_callable_spread_elements` above has already established that
                         // this spread is eligible for runtime descriptor validation. Only that
                         // projected Mixed value may be unboxed into a declared Callable slot, and
@@ -518,6 +563,29 @@ impl Checker {
                         )
                     })
                     .transpose()?;
+                // The fileinfo prelude widens its ABI slot so its body can raise PHP's own
+                // TypeError. The CALL still binds against the declaration, which is what
+                // `declare(strict_types=1)` compares.
+                if let Some(declared) = declared_ty.as_ref() {
+                    self.require_strict_types_param_binding(
+                        declared,
+                        &ty,
+                        arg.span,
+                        &format!("Function '{}' parameter ${}", name, param_name),
+                    )?;
+                }
+                let declared_ty = if self
+                    .fn_decls
+                    .get(name)
+                    .is_some_and(|decl| decl.internal_prelude)
+                {
+                    declared_ty.map(|ty| {
+                        crate::fileinfo_prelude::abi::widened_function_param(name, arg_idx)
+                            .unwrap_or(ty)
+                    })
+                } else {
+                    declared_ty
+                };
                 if supplied_reference {
                     // The callee holds a reference to this local from here on, and it can
                     // escape, so the local is never kill/retype eligible in this body.
@@ -783,8 +851,12 @@ impl Checker {
                 param_types.push((vp.clone(), PhpType::Iterable));
             } else {
                 let variadic_elem_ty = if args.len() > decl.params.len() {
-                    self.infer_type(&args[decl.params.len()], caller_env)
-                        .unwrap_or(PhpType::Int)
+                    let first = &args[decl.params.len()];
+                    if self.spreads_reference_entry_hash(first, caller_env) {
+                        PhpType::Mixed
+                    } else {
+                        self.infer_type(first, caller_env).unwrap_or(PhpType::Int)
+                    }
                 } else {
                     PhpType::Int
                 };

@@ -65,7 +65,7 @@ const WHILE_TRUE_LOOP: &str =
 #[test]
 fn test_branch_simplification_folds_constant_loop_condition() {
     let unoptimized = emit_ir(WHILE_TRUE_LOOP, false);
-    let unoptimized_main = function_ir(&unoptimized, "main()");
+    let unoptimized_main = function_ir(&unoptimized, "{main}()");
     assert!(
         unoptimized_main.contains("const_bool true"),
         "--no-ir-opt should show the while(true) condition:\n{}",
@@ -78,7 +78,7 @@ fn test_branch_simplification_folds_constant_loop_condition() {
     );
 
     let optimized = emit_ir(WHILE_TRUE_LOOP, true);
-    let optimized_main = function_ir(&optimized, "main()");
+    let optimized_main = function_ir(&optimized, "{main}()");
     assert!(
         !optimized_main.contains("const_bool true"),
         "the constant loop condition should be folded away:\n{}",
@@ -94,7 +94,7 @@ fn test_branch_simplification_folds_constant_loop_condition() {
 #[test]
 fn test_branch_simplification_neutralizes_unreachable_blocks() {
     let unoptimized = emit_ir(WHILE_TRUE_LOOP, false);
-    let unoptimized_main = function_ir(&unoptimized, "main()");
+    let unoptimized_main = function_ir(&unoptimized, "{main}()");
     assert!(
         !unoptimized_main.contains("unreachable"),
         "--no-ir-opt main should have no unreachable terminators:\n{}",
@@ -102,7 +102,7 @@ fn test_branch_simplification_neutralizes_unreachable_blocks() {
     );
 
     let optimized = emit_ir(WHILE_TRUE_LOOP, true);
-    let optimized_main = function_ir(&optimized, "main()");
+    let optimized_main = function_ir(&optimized, "{main}()");
     assert!(
         optimized_main.contains("unreachable"),
         "branch simplification should neutralize the never-taken blocks:\n{}",

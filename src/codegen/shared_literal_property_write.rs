@@ -284,7 +284,8 @@ mod tests {
             let expected = if key.adopt { Ownership::Owned } else { Ownership::Borrowed };
             assert_eq!(function.value(value).unwrap().ownership, expected, "{target}: adopt={}", key.adopt);
         }
-        let mut main = Function::new("main".into(), IrType::Void, PhpType::Void);
+        let mut main = Function::new(crate::ir::MAIN_FUNCTION_NAME.into(), IrType::Void, PhpType::Void);
+        main.flags.is_main = true;
         let mut builder = Builder::new(&mut main);
         let entry = builder.create_named_block("entry", vec![]);
         builder.set_entry(entry);

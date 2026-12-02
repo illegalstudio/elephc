@@ -298,7 +298,7 @@ while ($i <= 200) {
 echo $sum, "\n";
 "#;
     let ir = optimized_ir(source);
-    let body = function_body(&ir, "main");
+    let body = function_body(&ir, "{main}");
     assert_eq!(
         op_lines(body, "mixed_numeric_binop").len(),
         1,

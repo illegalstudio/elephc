@@ -92,7 +92,7 @@ pub(super) fn lower_get_defined_functions(
         .module
         .functions
         .iter()
-        .filter(|function| !function.flags.is_synthetic)
+        .filter(|function| !function.flags.is_synthetic && !function.flags.is_main)
         .filter(|function| {
             let key = php_symbol_key(function.name.trim_start_matches('\\'));
             !internal_keys.contains(&key)

@@ -77,7 +77,7 @@ fn test_cse_collapses_constant_operand_subexpression() {
         let out = cmd.output().expect("emit-ir");
         assert!(out.status.success(), "emit-ir failed");
         let text = String::from_utf8_lossy(&out.stdout);
-        let main_body = text.split("function main(").nth(1).expect("main present");
+        let main_body = text.split("function {main}(").nth(1).expect("main present");
         let main_body = main_body.split("\n  function ").next().unwrap_or(main_body);
         // Count both iadd (constant) and ichecked_add (non-constant) forms.
         main_body.matches("= iadd ").count() + main_body.matches("= ichecked_add ").count()

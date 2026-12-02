@@ -182,6 +182,7 @@ pub(in crate::ir_lower) fn lower_builtin_callable_body(
         &Default::default(),
         &Default::default(),
         &Default::default(), // sparse key write sites
+        &Default::default(), // key-sort promotion sites
         &Default::default(), // promotable arrays
         label.to_string(),
         &module.global_constants,
