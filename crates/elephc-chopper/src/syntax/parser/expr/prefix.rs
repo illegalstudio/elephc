@@ -771,8 +771,8 @@ fn parse_group_or_cast(
 ) -> Result<Expr, CompileError> {
     if let Some(cast_ty) = peek_cast(tokens, *pos) {
         *pos += 3;
-        // The interpreter's existing casts consume a full concatenation expression.
-        let binding_power = if crate::syntax::parser::runtime_fragment() { 27 } else { 35 };
+
+        let binding_power = 35;
         let inner = parse_expr_bp(tokens, pos, binding_power)?;
         return Ok(Expr::new(
             ExprKind::Cast {

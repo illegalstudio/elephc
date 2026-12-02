@@ -72,7 +72,7 @@ pub(super) fn lower_expression(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr
                 CastType::Float => EvalCastType::Float,
                 CastType::String => EvalCastType::String,
                 CastType::Bool => EvalCastType::Bool,
-                CastType::Object => return None,
+                CastType::Object => EvalCastType::Object,
             },
             expr: Box::new(lower_expression(scope, *expr)?),
         },
