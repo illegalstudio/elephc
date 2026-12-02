@@ -1057,7 +1057,7 @@ foreach (['routes', 'dbal'] as $name) {
 #[test]
 fn closed_world_demotes_every_match_condition_in_one_round() {
     let log = compile_match_rounds_fixture("cw_match_rounds", None);
-    let checks = log.matches("[elephc-typecheck] top_level_final").count();
+    let checks = log.matches("[elephc-typecheck] round").count();
     assert_eq!(checks, 1, "the round that meets the faults also types their demotion");
 }
 
@@ -1066,7 +1066,7 @@ fn closed_world_demotes_every_match_condition_in_one_round() {
 #[test]
 fn closed_world_demotes_every_match_condition_in_one_refusing_round() {
     let log = compile_match_rounds_fixture("cw_match_rounds_untolerated", Some("0"));
-    let checks = log.matches("[elephc-typecheck] top_level_final").count();
+    let checks = log.matches("[elephc-typecheck] round").count();
     assert_eq!(checks, 2, "one check that refuses, one that passes");
 }
 

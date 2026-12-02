@@ -1879,12 +1879,18 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
             // has become an ordinary monomorphic declaration before anything downstream sees the
             // program. The program is moved in and comes back with the result; a refusal hands it
             // back too, so the deferral below can remove the refused file and check again.
-            None => match crate::generics::monomorphize_recovering(
+            None => match {
+                // One line per check round, whatever number of checker passes the round takes
+                // (the scalar-guard seed pass reruns a program that has a `try`).
+                if std::env::var_os("ELEPHC_TYPECHECK_TIMES").is_some() {
+                    eprintln!("[elephc-typecheck] round");
+                }
+                crate::generics::monomorphize_recovering(
                 std::mem::take(&mut ast),
                 |program, bounds| {
                     types::check_with_target_and_options(program, target, check_options, bounds)
                 },
-            ) {
+            )} {
                 Ok((checked, mut result)) => {
                     ast = checked;
                     if result.tolerated_runtime_faults.is_empty() {
