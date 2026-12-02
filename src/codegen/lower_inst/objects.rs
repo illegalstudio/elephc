@@ -163,6 +163,20 @@ struct ConstructorCallTarget {
     padding_thunk: Option<String>,
 }
 
+impl ConstructorCallTarget {
+    /// Returns the site arguments this constructor's frame actually receives.
+    ///
+    /// A non-variadic constructor called through `new $class(...)` with MORE arguments than it
+    /// declares takes only the declared prefix, as in PHP: the surplus operands were already
+    /// evaluated in source order and the IR releases them after the dynamic `new`. Every other
+    /// shape materializes exactly one operand per parameter type, so the slice is unchanged.
+    fn declared_args<'a>(&self, constructor_args: &'a [ValueId]) -> &'a [ValueId] {
+        constructor_args
+            .get(..self.param_types.len())
+            .unwrap_or(constructor_args)
+    }
+}
+
 
 mod fixed_new;
 mod clone_and_spl;

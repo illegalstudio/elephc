@@ -310,7 +310,7 @@ interfaces have no parent class scope, so `ReflectionParameter::getDefaultValue(
 raises the same catchable missing-parent `Error`. Implementations may supply
 their own valid default without evaluating the interface's default.
 
-Property default values are applied both for the normal `new ClassName()` form and for dynamic `new $variable()` instantiation (and therefore for runtime-instantiated stream wrappers and stream filters). When the class name resolves to a known class, dynamic instantiation follows the same allocation path as direct construction, so constructor arguments are evaluated and `__construct` runs normally.
+Property default values are applied both for the normal `new ClassName()` form and for dynamic `new $variable()` instantiation (and therefore for runtime-instantiated stream wrappers and stream filters). When the class name resolves to a known class, dynamic instantiation follows the same allocation path as direct construction, so constructor arguments are evaluated and `__construct` runs normally. As in PHP, a dynamic `new $variable(...)` that passes more positional arguments than a non-variadic constructor declares still evaluates every argument in source order and runs `__construct` with the declared ones; the surplus is ignored (and remains visible to `func_get_args()`). A static `new ClassName(...)` with surplus arguments is still rejected at compile time.
 
 An `array`-typed (or untyped) property may take an associative literal default such as `['a' => 1]`. The property is then stored as an associative array, so string-key reads and writes (`$this->data['a']`, `$this->data[$key]`) type-check and run like any other associative array. A positional literal default (`[1, 2, 3]`) keeps integer-keyed list storage.
 
