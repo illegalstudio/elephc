@@ -283,3 +283,92 @@ foreach ($pad as $p) { fclose($p); }
     assert_eq!(output.stdout, "ABC|8192\nhi\n");
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// fclose must retire the fd's chunk size and EOF flag: the next stream PHP hands the same
+/// descriptor number starts fresh. Above fd 255 the chunk size used to leak (4096 instead of
+/// PHP's 8192); at any fd an exhausted file's EOF leaked into the next popen().
+#[test]
+fn test_fclose_retires_chunk_size_and_eof_for_reused_fd() {
+    if !ensure_fd_headroom("test_fclose_retires_chunk_size_and_eof_for_reused_fd") {
+        return;
+    }
+    let source = format!(
+        "{PAD_FDS}{}",
+        r#"
+$f = fopen("/dev/null", "r");
+var_dump(stream_set_chunk_size($f, 4096));
+fclose($f);
+$g = fopen("/dev/null", "r");
+var_dump(stream_set_chunk_size($g, 100));
+fclose($g);
+file_put_contents("a.txt", "x");
+$h = fopen("a.txt", "r");
+while (!feof($h)) { fread($h, 10); }
+var_dump(feof($h));
+fclose($h);
+$p = popen("echo hi", "r");
+var_dump(feof($p));
+echo fgets($p);
+pclose($p);
+foreach ($pad as $q) { fclose($q); }
+"#
+    );
+    let (out, dir) = compile_and_run_in_dir(&source);
+    assert_eq!(out, "int(8192)\nint(8192)\nbool(true)\nbool(false)\nhi\n");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The same EOF reuse at low descriptor numbers, with no padding (pre-existing bug).
+#[test]
+fn test_fclose_retires_eof_before_popen_reuses_low_fd() {
+    let (out, dir) = compile_and_run_in_dir(
+        r#"<?php
+file_put_contents("a.txt", "x");
+$f = fopen("a.txt", "r");
+while (!feof($f)) { fread($f, 10); }
+fclose($f);
+$p = popen("echo hi", "r");
+var_dump(feof($p));
+echo fgets($p);
+pclose($p);
+"#,
+    );
+    assert_eq!(out, "bool(false)\nhi\n");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Filters on user-wrapper streams (synthetic descriptors) have no per-fd entry yet. PHP
+/// applies them (`closed:ABC[DEF]` then `onClose`); elephc reports `false` instead of
+/// claiming success while dropping the filter, and never leaks a user filter instance.
+#[test]
+fn test_filters_on_user_wrapper_streams_are_refused_without_leaking() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+class MemW {
+    public $context;
+    private string $d = "";
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened): bool { return true; }
+    public function stream_write(string $data): int { $this->d .= $data; return strlen($data); }
+    public function stream_eof(): bool { return true; }
+    public function stream_close(): void { echo "closed:", $this->d, "\n"; }
+}
+class Brk extends php_user_filter {
+    public function filter($in, $out, &$consumed, bool $closing): int {
+        while ($b = stream_bucket_make_writeable($in)) { $consumed += $b->datalen; stream_bucket_append($out, $b); }
+        return PSFS_PASS_ON;
+    }
+    public function onClose(): void { echo "onClose\n"; }
+}
+stream_wrapper_register("memw", "MemW");
+stream_filter_register("brk", "Brk");
+$h = fopen("memw://x", "w+");
+var_dump(stream_filter_append($h, "string.toupper", STREAM_FILTER_WRITE));
+var_dump(stream_filter_append($h, "brk", STREAM_FILTER_WRITE));
+fwrite($h, "abc");
+fclose($h);
+"#,
+    );
+    assert!(output.success, "{:?}\n{}", output.status, output.stderr);
+    assert_eq!(output.stdout, "bool(false)\nbool(false)\nclosed:abc\n");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

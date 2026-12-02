@@ -73,6 +73,10 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("strb wzr, [x9]");                          // clear any read filter before the descriptor can be reused
             fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::WriteFilters, "x0", "x9", "x10");
             ctx.emitter.instruction("strb wzr, [x9]");                          // clear any write filter before the descriptor can be reused
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::EofFlags, "x0", "x9", "x10");
+            ctx.emitter.instruction("strb wzr, [x9]");                          // the next stream on this fd number must not inherit EOF
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ChunkSize, "x0", "x9", "x10");
+            ctx.emitter.instruction("str xzr, [x9]");                           // nor this stream's configured chunk size
             ctx.emitter.label(&native_close_label);
             ctx.emitter.syscall(6);
             ctx.emitter.instruction("cmp x0, #0");                              // test whether close() reported success
@@ -87,6 +91,10 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // clear any read filter before the descriptor can be reused
             fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::WriteFilters, "rax", "r9", "r10");
             ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // clear any write filter before the descriptor can be reused
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::EofFlags, "rax", "r9", "r10");
+            ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // the next stream on this fd number must not inherit EOF
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ChunkSize, "rax", "r9", "r10");
+            ctx.emitter.instruction("mov QWORD PTR [r9], 0");                   // nor this stream's configured chunk size
             ctx.emitter.label(&native_close_label);
             ctx.emitter.instruction("mov rdi, rax");                            // pass the stream fd to libc close()
             ctx.emitter.instruction("call close");                              // close the requested stream descriptor

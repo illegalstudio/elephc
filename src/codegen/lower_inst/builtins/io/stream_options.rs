@@ -102,7 +102,7 @@ pub(crate) fn lower_stream_set_chunk_size(
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x1, x0");                              // keep the new chunk size while restoring the stream fd
             abi::emit_pop_reg(ctx.emitter, "x2");
-            ctx.emitter.instruction("mov x9, #0x40000000");                     // first synthetic (wrapper) descriptor number
+            ctx.emitter.instruction(&format!("mov x9, #{}", fd_tables::MAX_FD)); // first synthetic (wrapper) descriptor number
             ctx.emitter.instruction("cmp x2, x9");                              // negative or synthetic descriptor (unsigned compare)?
             ctx.emitter.instruction(&format!("b.hs {}", default_label));        // such descriptors have no table entry and report the default
             fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::ChunkSize, "x2", "x9");
@@ -120,7 +120,7 @@ pub(crate) fn lower_stream_set_chunk_size(
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rsi, rax");                            // keep the new chunk size while restoring the stream fd
             abi::emit_pop_reg(ctx.emitter, "rdi");
-            ctx.emitter.instruction("cmp rdi, 0x40000000");                     // negative or synthetic descriptor (unsigned compare)?
+            ctx.emitter.instruction(&format!("cmp rdi, {}", fd_tables::MAX_FD)); // negative or synthetic descriptor (unsigned compare)?
             ctx.emitter.instruction(&format!("jae {}", default_label));         // such descriptors have no table entry and report the default
             fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::ChunkSize, "rdi", "r9");
             ctx.emitter.instruction("mov rax, QWORD PTR [r9]");                 // load the previous per-fd chunk size

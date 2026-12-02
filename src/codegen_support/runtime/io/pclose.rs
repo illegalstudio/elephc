@@ -30,6 +30,12 @@ pub fn emit_pclose(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
 
+    // -- the next stream on this fd number must not inherit EOF or a chunk size --
+    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "x0", "x9", "x10");
+    emitter.instruction("strb wzr, [x9]");                                      // clear this descriptor's EOF flag
+    fd_tables::emit_fd_slot_address(emitter, FdTable::ChunkSize, "x0", "x9", "x10");
+    emitter.instruction("str xzr, [x9]");                                       // clear this descriptor's chunk size
+
     // -- look up the FILE* recorded for this descriptor --
     fd_tables::emit_fd_slot_address(emitter, FdTable::PopenFiles, "x0", "x9", "x10");
     emitter.instruction("ldr x10, [x9]");                                       // FILE* = _popen_files[fd] (NULL past the table)
@@ -57,6 +63,12 @@ fn emit_pclose_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
+
+    // -- the next stream on this fd number must not inherit EOF or a chunk size --
+    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "rdi", "r9", "r10");
+    emitter.instruction("mov BYTE PTR [r9], 0");                                // clear this descriptor's EOF flag
+    fd_tables::emit_fd_slot_address(emitter, FdTable::ChunkSize, "rdi", "r9", "r10");
+    emitter.instruction("mov QWORD PTR [r9], 0");                               // clear this descriptor's chunk size
 
     // -- look up the FILE* recorded for this descriptor --
     fd_tables::emit_fd_slot_address(emitter, FdTable::PopenFiles, "rdi", "r9", "r10");

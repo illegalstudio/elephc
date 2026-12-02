@@ -51,6 +51,10 @@ pub fn emit_stream_filter_attach_user(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #0]");                                    // save fd
     emitter.instruction("str x3, [sp, #8]");                                    // save mode
     emitter.instruction("str x4, [sp, #16]");                                   // save boxed filter params
+    // -- wrapper/phar descriptors have no per-fd instance entry: fail before instantiating --
+    emitter.instruction(&format!("mov x9, #{}", fd_tables::MAX_FD));            // first synthetic (wrapper) descriptor number
+    emitter.instruction("cmp x0, x9");                                          // negative or synthetic descriptor (unsigned compare)?
+    emitter.instruction("b.hs __rt_sfau_fail_release_params");                  // fail (releasing params) instead of leaking the instance
 
     // -- resolve filter name → id --
     emitter.instruction("mov x0, x1");                                          // move name_ptr into the resolver's first arg
@@ -186,6 +190,9 @@ fn emit_stream_filter_attach_user_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save fd
     emitter.instruction("mov QWORD PTR [rbp - 16], rcx");                       // save mode
     emitter.instruction("mov QWORD PTR [rbp - 24], r8");                        // save boxed filter params
+    // -- wrapper/phar descriptors have no per-fd instance entry: fail before instantiating --
+    emitter.instruction(&format!("cmp rdi, {}", fd_tables::MAX_FD));            // negative or synthetic descriptor (unsigned compare)?
+    emitter.instruction("jae __rt_sfau_fail_release_params_x86");               // fail (releasing params) instead of leaking the instance
 
     // -- resolve filter name → id --
     emitter.instruction("mov rdi, rsi");                                        // move name_ptr into the resolver's first arg

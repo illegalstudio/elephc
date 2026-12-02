@@ -89,9 +89,15 @@ pub(super) fn finish_builtin_stream_filter_attach(
     materialize_stream_filter_mode(ctx, inst)?;
     let skip_read = ctx.next_label("sf_skip_read");
     let skip_write = ctx.next_label("sf_skip_write");
+    let refuse = ctx.next_label("sf_refuse_synthetic");
+    let done = ctx.next_label("sf_attach_done");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_pop_reg(ctx.emitter, "x1");
+            // -- wrapper/phar descriptors have no per-fd filter entry: report false, not success --
+            ctx.emitter.instruction(&format!("mov x9, #{}", fd_tables::MAX_FD)); // first synthetic (wrapper) descriptor number
+            ctx.emitter.instruction("cmp x1, x9");                              // negative or synthetic descriptor (unsigned compare)?
+            ctx.emitter.instruction(&format!("b.hs {}", refuse));               // refuse instead of silently dropping the filter
             ctx.emitter.instruction("tst x0, #1");                              // test whether STREAM_FILTER_READ is enabled
             ctx.emitter.instruction(&format!("b.eq {}", skip_read));            // skip the read-filter table when the read bit is clear
             fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::ReadFilters, "x1", "x9");
@@ -108,6 +114,9 @@ pub(super) fn finish_builtin_stream_filter_attach(
         }
         Arch::X86_64 => {
             abi::emit_pop_reg(ctx.emitter, "rcx");
+            // -- wrapper/phar descriptors have no per-fd filter entry: report false, not success --
+            ctx.emitter.instruction(&format!("cmp rcx, {}", fd_tables::MAX_FD)); // negative or synthetic descriptor (unsigned compare)?
+            ctx.emitter.instruction(&format!("jae {}", refuse));                // refuse instead of silently dropping the filter
             ctx.emitter.instruction("test rax, 1");                             // test whether STREAM_FILTER_READ is enabled
             ctx.emitter.instruction(&format!("jz {}", skip_read));              // skip the read-filter table when the read bit is clear
             fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::ReadFilters, "rcx", "r9");
@@ -122,6 +131,10 @@ pub(super) fn finish_builtin_stream_filter_attach(
         }
     }
     emit_boxed_stream_resource(ctx);
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&refuse);
+    emit_boxed_bool(ctx, false);
+    ctx.emitter.label(&done);
     store_if_result(ctx, inst)
 }
 

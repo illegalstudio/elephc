@@ -34,8 +34,9 @@ const DESC_ZERO: usize = 16;
 const DESC_STRIDE: usize = 32;
 /// Smallest capacity a table grows to (keeps tiny fds from reallocating one by one).
 const MIN_CAPACITY_MASK: u32 = 63;
-/// Exclusive upper bound for a table index: synthetic user-wrapper/phar fds start here.
-const MAX_FD: i64 = 0x4000_0000;
+/// Exclusive upper bound for a table index: synthetic user-wrapper/phar fds start here
+/// (`USER_WRAPPER_FD_BASE`). Callers that must refuse such descriptors compare against it.
+pub(crate) const MAX_FD: i64 = 0x4000_0000;
 /// Scratch entry that absorbs writes the grow helper could not place.
 const SINK: &str = "_fd_slot_sink";
 
@@ -326,6 +327,10 @@ fn emit_fd_slot_grow_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x9");                                          // descriptor for the shared in-range path
     emitter.instruction("b __rt_fd_slot_grow_restore");                         // restore the preserved registers
     emitter.label("__rt_fd_slot_grow_failed");
+    emitter.instruction(&format!("ldr x9, [sp, #{ARM_DESC_SLOT}]"));            // reload the descriptor for the fatal's request size
+    emitter.instruction(&format!("ldr x10, [x9, #{DESC_STRIDE}]"));             // entry stride in bytes
+    emitter.instruction(&format!("ldr x0, [sp, #{ARM_CAP_SLOT}]"));             // requested capacity in descriptors
+    emitter.instruction("mul x0, x0, x10");                                     // x0 = the byte size realloc refused, reported by the fatal
     emitter.instruction("b __rt_heap_allocation_failed");                       // unconditional cross-atom branch to the shared out-of-memory fatal
     emitter.label("__rt_fd_slot_grow_restore");
     for (index, pair) in ARM_SAVED_GPRS.chunks(2).enumerate() {
@@ -414,6 +419,9 @@ fn emit_fd_slot_grow_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rcx + {DESC_CAP}], rax"));     // publish the new capacity once the tail is zeroed
     emitter.instruction("jmp __rt_fd_slot_grow_restore");                       // restore the preserved registers
     emitter.label("__rt_fd_slot_grow_failed");
+    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {X86_DESC_SLOT}]")); // reload the descriptor for the fatal's request size
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {X86_CAP_SLOT}]")); // requested capacity in descriptors
+    emitter.instruction(&format!("imul rax, QWORD PTR [rcx + {DESC_STRIDE}]")); // rax = the byte size realloc refused, reported by the fatal
     emitter.instruction("jmp __rt_heap_allocation_failed");                     // unconditional cross-atom branch to the shared out-of-memory fatal
     emitter.label("__rt_fd_slot_grow_restore");
     for (index, reg) in X86_SAVED_GPRS.iter().enumerate() {

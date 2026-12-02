@@ -308,20 +308,10 @@ fn emit_extension_request_state_reset(emitter: &mut Emitter) {
         emit_zero_symbol_bytes(emitter, symbol, byte_len);
     }
     // Growable per-fd tables: zero every allocated entry, keeping the block for reuse.
-    for table in [
-        FdTable::UserFilterInstances,
-        FdTable::DirHandles,
-        FdTable::GlobHandles,
-        FdTable::PopenFiles,
-        FdTable::IconvHandles,
-        FdTable::BzstreamHandles,
-        FdTable::ZstreamHandles,
-        FdTable::ReadFilters,
-        FdTable::WriteFilters,
-        FdTable::EofFlags,
-        FdTable::ChunkSize,
-        FdTable::ConnectHost,
-    ] {
+    for table in FdTable::ALL {
+        if !table.exists_on(emitter.target) {
+            continue;
+        }
         let arg = abi::int_arg_reg_name(emitter.target, 0);
         abi::emit_symbol_address(emitter, arg, table.symbol());
         abi::emit_call_label(emitter, "__rt_fd_table_clear");
@@ -618,9 +608,14 @@ mod handler_reset_tests {
                 asm.matches("memset").count() >= 3,
                 "{target:?}: fixed request-scoped tables must be cleared with memset"
             );
-            assert!(
-                asm.matches("__rt_fd_table_clear").count() >= 12,
-                "{target:?}: every growable per-fd table must be cleared each request"
+            let fd_tables = crate::codegen_support::fd_tables::FdTable::ALL
+                .iter()
+                .filter(|table| table.exists_on(target))
+                .count();
+            assert_eq!(
+                asm.matches("__rt_fd_table_clear").count(),
+                fd_tables,
+                "{target:?}: the request reset must clear every growable per-fd table on this target"
             );
             let first_fd_clear = asm.find("__rt_fd_table_clear").unwrap();
             assert!(
