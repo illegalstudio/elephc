@@ -194,6 +194,8 @@ pub struct OutOfLine {
     log_floor_before: usize,
     /// How many log entries existed when the scope opened; later ones were written in its buffer.
     log_len_at_begin: usize,
+    /// The text section the caller had open: the scope's own `label_global` moves the tracker.
+    caller_section: Option<String>,
 }
 
 /// Buffer size past which `spill_completed_text` moves the text to disk.
@@ -516,6 +518,7 @@ impl Emitter {
             caller: std::mem::take(&mut self.buf),
             log_floor_before,
             log_len_at_begin,
+            caller_section: self.current_text_section.clone(),
         }
     }
 
@@ -532,6 +535,7 @@ impl Emitter {
             self.out_of_line_keys.push((out_of_line_before, key));
         }
         self.push_out_of_line(&body);
+        self.current_text_section = scope.caller_section;
         // The shared bodies written in the scope live in `out_of_line`, which a rollback of the
         // caller's text keeps: their keys stay in the set but leave the rollback log, whose
         // offsets index a buffer that no longer exists (see `out_of_line_keys`).
@@ -552,6 +556,7 @@ impl Emitter {
     /// SAME function (keeping its branches intra-function and its section intact).
     pub fn end_detached(&mut self, scope: OutOfLine) -> String {
         let text = std::mem::replace(&mut self.buf, scope.caller);
+        self.current_text_section = scope.caller_section;
         // The text returns to the caller's buffer, ahead of any later checkpoint: re-anchor the
         // scope's entries at the current end so a rollback past it forgets them with the text.
         let end = self.buf.len();
