@@ -304,7 +304,17 @@ pub(super) fn reflection_parameter_default_from_constant_value(
         ReflectionConstantValue::Null => Some(ReflectionParameterDefaultValue::Null),
         // No static default to hand out: the value only exists as php's `Error`.
         ReflectionConstantValue::Undefined(_) => None,
-        ReflectionConstantValue::EnumCase { .. } => None,
+        // An enum case inside a constant array default (`array $values = self::VALUES`): the
+        // singleton is read when the default is materialized, like a bare `Enum::Case` default.
+        ReflectionConstantValue::EnumCase { enum_name, case_name } => {
+            Some(ReflectionParameterDefaultValue::EnumCase(
+                crate::codegen::const_default_values::EnumCaseDefault {
+                    evaluated: vec![(enum_name.clone(), case_name.clone())],
+                    enum_name,
+                    case_name,
+                },
+            ))
+        }
         ReflectionConstantValue::Evaluated { value, enum_cases } => {
             Some(ReflectionParameterDefaultValue::Evaluated {
                 value: Box::new(reflection_parameter_default_from_constant_value(*value)?),

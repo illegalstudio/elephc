@@ -1052,6 +1052,16 @@ fn wrap_reference_element(span: Option<Span>, expr: Expr) -> Result<Expr, Compil
         ExprKind::Variable(name) if crate::syntax::superglobals::is_superglobal(name) => Ok(
             Expr::new(ExprKind::ArrayReference(Box::new(expr)), reference_span),
         ),
+        // `$GLOBALS` read as a whole is the snapshot call: php refuses to reference it.
+        ExprKind::FunctionCall { name, args }
+            if args.is_empty()
+                && name.last_segment() == Some(crate::syntax::globals_array::SNAPSHOT_FUNCTION) =>
+        {
+            Err(CompileError::new(
+                expr.span,
+                "$GLOBALS can only be modified using the $GLOBALS[$name] = $value syntax",
+            ))
+        }
         ExprKind::Variable(_) => Ok(Expr::new(
             ExprKind::Reference(Box::new(expr)),
             reference_span,

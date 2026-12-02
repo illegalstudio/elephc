@@ -12,7 +12,7 @@
 use crate::errors::CompileError;
 use crate::names::php_symbol_key;
 use crate::parser::ast::{ClassMethod, Visibility};
-use crate::types::checker::builtin_types::is_tentative_late_static_return;
+use crate::types::checker::builtin_types::{is_hard_late_static_return, is_tentative_late_static_return};
 use crate::types::traits::FlattenedClass;
 use crate::types::FunctionSig;
 
@@ -313,8 +313,10 @@ fn apply_instance_method(
     if let Some(parent_sig) = state.method_sigs.get(&method_key).cloned() {
         if !internal_exception_override {
             let parent_owner = state.method_declaring_classes.get(&method_key);
+            // A builtin method whose return php-src declares outright is validated like source.
             let parent_is_source = parent_owner
-                .is_none_or(|owner| method_contract_is_source(checker, owner, &method_key, false));
+                .is_none_or(|owner| method_contract_is_source(checker, owner, &method_key, false))
+                || parent_owner.is_some_and(|owner| is_hard_late_static_return(owner, &method.name));
             // php-src types the DateTime fluent methods as the class only tentatively, so an
             // override may return the concrete class: check it covariantly, not as `static`.
             let tentative_static = !parent_is_source

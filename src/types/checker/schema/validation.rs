@@ -553,11 +553,18 @@ pub(crate) fn validate_signature_compatibility(
     let child_required = required_param_count(child_sig);
     let parent_required = required_param_count(parent_sig);
     if child_required > parent_required {
+        // A required parameter past the inherited positions changes the parameter count; one
+        // inside them turns an inherited optional parameter into a required one.
+        let what = if child_required > parent_fixed_count {
+            "parameter count"
+        } else {
+            "optional parameter layout"
+        };
         return Err(CompileError::new(
             span,
             &format!(
-                "Cannot change required parameter count when {} {}: {}::{}",
-                context, kind, owner_name, method_name
+                "Cannot change {} when {} {}: {}::{}",
+                what, context, kind, owner_name, method_name
             ),
         ));
     }

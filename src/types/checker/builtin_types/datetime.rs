@@ -97,7 +97,7 @@ use timezone::*;
 
 pub(crate) use gate::program_may_reference_datetime;
 pub(crate) use injection::inject_builtin_datetime;
-pub(crate) use static_returns::is_tentative_late_static_return;
+pub(crate) use static_returns::{is_hard_late_static_return, is_tentative_late_static_return};
 
 #[cfg(test)]
 mod bodies_oracle {

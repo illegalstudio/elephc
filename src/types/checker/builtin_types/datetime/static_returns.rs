@@ -46,3 +46,12 @@ pub(crate) fn is_tentative_late_static_return(owner: &str, method: &str) -> bool
     (owner.eq_ignore_ascii_case("DateTime") || owner.eq_ignore_ascii_case("DateTimeImmutable"))
         && TENTATIVE_LATE_STATIC_METHODS.contains(&method.to_ascii_lowercase().as_str())
 }
+
+/// Returns whether `owner::method` is a compiler-injected DateTime method whose `static` return
+/// php-src declares outright (`setMicrosecond()`), so an override that narrows it to the concrete
+/// class, or omits it, is php's compile-time fatal rather than a tentative-type deprecation.
+pub(crate) fn is_hard_late_static_return(owner: &str, method: &str) -> bool {
+    let owner = owner.trim_start_matches('\\');
+    (owner.eq_ignore_ascii_case("DateTime") || owner.eq_ignore_ascii_case("DateTimeImmutable"))
+        && method.eq_ignore_ascii_case("setMicrosecond")
+}
