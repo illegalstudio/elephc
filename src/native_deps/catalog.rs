@@ -522,6 +522,7 @@ const SODIUM_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349",
         exact_size: 2_008_529,
         body_limit: 16 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 1,
     dependencies: &[],
