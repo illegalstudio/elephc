@@ -762,3 +762,24 @@ bind($p, "a", $x);
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A variadic is an array in the body, whatever the call spreads into it: `array_sum($values)`
+/// works when the spread source is an array that holds a reference entry, and the entry's
+/// current value is the one summed. The output is `php -n` 8.5's.
+#[test]
+fn test_a_variadic_filled_from_a_reference_entry_hash_is_an_array() {
+    let out = compile_and_run(
+        r#"<?php
+function typed(int ...$values) { return array_sum($values); }
+echo typed(1, 2, 3), "\n";
+$x = 5;
+$b = [2 => 30, 0 => 10, 1 => 20];
+$b[0] =& $x;
+$c = $b;
+echo typed(...$c), "\n";
+$x = 7;
+echo typed(...$b), "\n";
+"#,
+    );
+    assert_eq!(out, "6\n55\n57\n");
+}

@@ -899,7 +899,7 @@ fn collect_stmt_in_current_source_mode(checker: &Checker, stmt: &Stmt, depth: u3
         }
         StmtKind::ArrayAssign { array, index, value } => {
             disqualify(facts, array);
-            if matches!(value.kind, ExprKind::Reference(_)) {
+            if matches!(value.kind, ExprKind::Reference(_) | ExprKind::ArrayReference(_)) {
                 facts.reference_entry_receivers.insert(array.clone());
             }
             collect_expr(checker, index, depth, facts);

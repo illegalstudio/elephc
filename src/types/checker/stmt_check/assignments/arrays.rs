@@ -26,7 +26,7 @@ use super::super::super::{Checker, GuardedLocalStorage};
 /// retyped independently of the other. This mirrors what `$target = &$source` records,
 /// because both spellings create the same managed reference cell.
 fn record_reference_element_source(checker: &mut Checker, value: &Expr) {
-    let ExprKind::Reference(inner) = &value.kind else {
+    let (ExprKind::Reference(inner) | ExprKind::ArrayReference(inner)) = &value.kind else {
         return;
     };
     let ExprKind::Variable(name) = &inner.kind else {
@@ -35,6 +35,25 @@ fn record_reference_element_source(checker: &mut Checker, value: &Expr) {
     checker.record_reference_alias_root(inner);
     checker.record_ref_assign_alias_root(inner);
     checker.active_ref_params.insert(name.clone());
+}
+
+/// Types the value of `$array[$index] = $value` the way `&$source` is typed in its statement form.
+///
+/// The parser's `ArrayReference` marker stands for the element sharing the source's cell, which
+/// the array literal reads as `mixed` storage. An element assignment keeps the source's own
+/// checked type, as the `Reference` spelling does: lowering holds the boxed cell, and the
+/// checked value type is what a later read of the element is proven against.
+fn element_value_type(
+    checker: &mut Checker,
+    value: &Expr,
+    env: &mut TypeEnv,
+) -> Result<PhpType, CompileError> {
+    match &value.kind {
+        ExprKind::ArrayReference(inner) if matches!(inner.kind, ExprKind::Variable(_)) => {
+            checker.infer_type_with_assignment_effects(inner, env)
+        }
+        _ => checker.infer_type_with_assignment_effects(value, env),
+    }
 }
 
 /// Validates and updates the type environment for `$array[$index] = $value` assignments.
@@ -62,7 +81,7 @@ pub(super) fn check_array_assign(
     // A write to a `$GLOBALS`-aliased name has no local binding; it reads as mixed storage.
     if !env.contains_key(array) && !crate::globals_array::is_alias(array) {
         let idx_ty = checker.infer_type_with_assignment_effects(index, env)?;
-        let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
+        let val_ty = element_value_type(checker, value, env)?;
         checker.record_element_value_view(value, &val_ty, env);
         record_reference_element_source(checker, value);
         let val_ty = checker.element_storage_type(value, val_ty);
@@ -79,7 +98,7 @@ pub(super) fn check_array_assign(
         return Ok(());
     }
     let idx_ty = checker.infer_type_with_assignment_effects(index, env)?;
-    let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
+    let val_ty = element_value_type(checker, value, env)?;
     checker.record_element_value_view(value, &val_ty, env);
     record_reference_element_source(checker, value);
     super::locals::update_callable_assignment_metadata(checker, array, value, &val_ty, env)?;
@@ -98,7 +117,7 @@ pub(super) fn check_array_assign(
     // program actually wrote rather than the representation it is carried in.
     let element_val_ty = checker.stored_element_type(value, val_ty.clone());
     if arr_ty == PhpType::Str {
-        if matches!(value.kind, ExprKind::Reference(_)) {
+        if matches!(value.kind, ExprKind::Reference(_) | ExprKind::ArrayReference(_)) {
             return Err(CompileError::new(
                 span,
                 "Cannot create references to/from string offsets",
