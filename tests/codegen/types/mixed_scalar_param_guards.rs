@@ -74,7 +74,7 @@ echo str($one), " ", num($one), " ", real($one), " ", flag($one), "\n";
 }
 
 /// Coercive mode still rejects a container or a disallowed `null` at a scalar-union boundary;
-/// scalars keep passing without the union's preferred conversion (documented divergence).
+/// the scalar conversions are covered by `nullable_scalar_arg_binding`.
 #[test]
 fn test_weak_mixed_container_to_scalar_union_raises_type_error() {
     let out = compile_and_run(

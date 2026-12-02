@@ -2512,7 +2512,10 @@ pub(super) fn coerce_operands_to_params_with_checks(
         };
         let already_checked = sources.and_then(|sources| sources.get(index))
             .is_some_and(|source| matches!(source, GuardSource::Checked));
-        if !already_checked {
+        // A scalar union the binding below converts needs no separate acceptance guard.
+        let bound_below = needs_guard[index].is_some()
+            && super::scalar_param_binding::scalar_union_param_declaration(param_ty);
+        if !already_checked && !bound_below {
             let lowered = lowered_value_from_id(ctx, operands[index]);
             operands[index] = guard_union_argument(
                 ctx, sig, index, lowered, &Expr::new(ExprKind::Null, guard_span),
@@ -2533,9 +2536,20 @@ pub(super) fn coerce_operands_to_params_with_checks(
             if let Some(converted) = super::scalar_param_guards::guard_scalar_param(
                 ctx, sig, index, lowered, source, guard_span, false, &[],
             ) {
-                // The guard already produced the `int`/`float` PHP binds; the published box
-                // retires with the call's operands.
-                operands[index] = converted.value;
+                // The guard already produced the `int`/`float` (or, for a scalar union, the
+                // owned box) PHP binds; the published box retires with the call's operands. An
+                // owned box is rooted while a later check can still throw, like a converted
+                // string below.
+                let later_check_can_throw = last_throwing_operand != Some(index)
+                    || ctx.call_argument_evaluation_scopes.last().is_some_and(|scope| {
+                        scope.expression_depth == ctx.expression_depth
+                            && !scope.pending_property_type_guards.is_empty()
+                    });
+                operands[index] = if later_check_can_throw && ctx.value_is_owning_temporary(converted) {
+                    root_evaluated_call_argument(ctx, converted, Span::dummy()).value
+                } else {
+                    converted.value
+                };
                 continue;
             }
             if deferred_positional[index] && param_ty.codegen_repr() == PhpType::Str {
