@@ -53,7 +53,11 @@ fn fetch_mode(inst: &Instruction) -> PropertyFetchMode {
 
 /// Finds only literal value reads with the helper's borrowed-input and owned-result ABI.
 fn literal_site(function: &Function, inst: &Instruction) -> Option<DataId> {
+    // Any shared helper body is exempt, not only this pass's own: the keyed named-property getter
+    // (`_eir_shared_named_prop_get_*`) reads the literal property itself, and routing that read
+    // back through this pass made the two helpers call each other until the stack guard fired.
     if function.name.starts_with(PREFIX)
+        || function.name.starts_with("_eir_shared_")
         || function.name.contains("::__propget_") || function.name.contains("::__propset_")
         || fetch_mode(inst) == PropertyFetchMode::QuietRead
         || inst.result_php_type.codegen_repr() != PhpType::Mixed
