@@ -308,3 +308,24 @@ fn call_site_table_is_a_live_support_section_with_a_relocated_pair_per_call() {
     assert_eq!(word(60), 2, "both words are relocated");
     assert_ne!(word(64) & object::macho::S_ATTR_LIVE_SUPPORT, 0, "the section is live-support");
 }
+
+/// Trailing `;` and `//` comments are dropped from instruction and label lines, and left alone in
+/// directives, whose string operands may contain either marker.
+#[test]
+fn trailing_comments_are_stripped_except_in_directives() {
+    assert_eq!(strip_trailing_comment("mov x0, #1    ; why"), "mov x0, #1");
+    assert_eq!(strip_trailing_comment("_f: // entry"), "_f:");
+    assert_eq!(strip_trailing_comment("bl _f"), "bl _f");
+    assert_eq!(strip_trailing_comment("; only a comment"), "");
+    assert_eq!(strip_trailing_comment(".ascii \"a;b//c\""), ".ascii \"a;b//c\"");
+    let object = assemble(".globl _f\n_f:\n    ret   ; done\n").expect("comment after an instruction");
+    assert_eq!(object, assemble(".globl _f\n_f:\n    ret\n").expect("without the comment"));
+}
+
+/// A `.comm` symbol is an undefined external carrying its size and alignment, the way `as` writes
+/// it, not a symbol defined in a zero-fill section.
+#[test]
+fn common_symbols_are_undefined_externals_with_size_and_alignment() {
+    let object = assemble(".globl _f\n_f:\n    ret\n.comm _c, 24, 3\n").expect("assembles");
+    assert!(!object.windows(8).any(|window| window == b"__common"), "no __common section");
+}

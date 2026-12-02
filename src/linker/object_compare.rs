@@ -8,13 +8,19 @@
 //!
 //! Key details:
 //! - Exact equality is always tried first and reported as [`Comparison::Identical`].
-//! - The normalization ([`Comparison::Equivalent`]) ignores exactly two things Apple's `as` does
-//!   and the in-tree writer does not reproduce: (1) the `ltmpN` section-start symbols, which are
-//!   local, private to the object and dropped by the linker, and (2) the order of the symbol
-//!   table (and with it the string table and the symbol numbers in relocations). Symbols are
-//!   compared as a set of `(name, type, section, description, value)`; relocations are compared
-//!   by their target symbol NAME, not its index; everything else (header, load commands,
-//!   section headers, section contents, `LC_BUILD_VERSION`) must be byte-equal.
+//! - The normalization ([`Comparison::Equivalent`]) ignores exactly what Apple's `as` and the
+//!   in-tree writer choose differently without changing the program:
+//!   1. the `ltmpN` section-start symbols `as` adds and the writer does not;
+//!   2. the order of the symbol table (and with it the string table and the symbol numbers
+//!      inside relocations): symbols are compared as a set of
+//!      `(name, type, section, description, value)`;
+//!   3. the `L` assembler-local labels the writer keeps as local symbols where `as` addresses
+//!      the same place as an offset from a neighbouring symbol: every relocation is resolved to
+//!      `(kind, target, addend)`, where a target defined in this object is the place
+//!      (section, offset) it names and an undefined one is its name, so a relocation against
+//!      `Lfoo` and one against `ltmp1 + offset` are the same relocation.
+//!   Everything else (header, load commands, section headers, section contents outside the
+//!   fields a relocation fills, `LC_BUILD_VERSION`) must be byte-equal.
 //! - Anything else is [`Comparison::Different`], with the first difference described.
 //! - The parser reads only what the compiler's own objects use: one `LC_SEGMENT_64`, `LC_SYMTAB`,
 //!   `LC_DYSYMTAB` and `LC_BUILD_VERSION`, no scattered relocations. Anything it cannot read makes
@@ -27,38 +33,42 @@ use std::collections::BTreeMap;
 pub enum Comparison {
     /// The bytes are equal.
     Identical,
-    /// The bytes differ only by the `ltmpN` symbols and the symbol-table order.
+    /// The bytes differ only by what the module documentation lists.
     Equivalent,
     /// The objects differ in something that matters; the message names the first difference.
     Different(String),
 }
 
+/// A relocation resolved for comparison: address, `r_type`, pc-relative, length, target, addend.
+type Resolved = (i32, u8, bool, u8, String, i64);
+
 /// One section of an object, canonicalized.
 #[derive(Debug, PartialEq, Eq)]
 struct Section {
-    /// `segname,sectname` and the header fields that are not file offsets.
+    /// The section header without its file offsets.
     header: Vec<u8>,
-    /// The section's contents.
+    /// The section's contents, with the fields an unsigned relocation fills zeroed.
     data: Vec<u8>,
-    /// Relocations as `(address, packed flags, target)`, where the target is a symbol name or a
-    /// section ordinal, sorted.
-    relocations: Vec<(i32, u32, String)>,
+    /// The section's relocations, resolved and sorted.
+    relocations: Vec<Resolved>,
 }
+
+/// One symbol: name, `n_type`, `n_sect`, `n_desc`, `n_value`.
+type SymbolRecord = (String, u8, u8, u16, u64);
 
 /// An object reduced to what survives the normalization.
 #[derive(Debug, PartialEq, Eq)]
 struct Canonical {
-    /// The 32-byte header with its size-of-commands field cleared (it depends on nothing else
-    /// that is compared, but is kept out of the way of a different command count).
+    /// The 32-byte header with its size-of-commands field cleared.
     header: Vec<u8>,
-    /// The load commands other than the symbol tables and the segment, in order, as raw bytes.
+    /// The load commands other than the segment and the symbol tables, as raw bytes.
     other_commands: Vec<Vec<u8>>,
-    /// The segment's own fields except its file offsets and size.
+    /// The segment command's fields except its file offsets.
     segment: Vec<u8>,
     /// The sections in order.
     sections: Vec<Section>,
-    /// The symbols, `(name, n_type, n_sect, n_desc, n_value)`, ltmp symbols removed, sorted.
-    symbols: Vec<(String, u8, u8, u16, u64)>,
+    /// The symbols that survive the normalization, sorted.
+    symbols: Vec<SymbolRecord>,
 }
 
 /// Reads a little-endian `u32` at `at`.
@@ -78,6 +88,76 @@ fn string_at(strtab: &[u8], at: usize) -> Option<String> {
     Some(String::from_utf8_lossy(&tail[..end]).into_owned())
 }
 
+/// A section as read from its header: stable header bytes, contents, relocation offset and count.
+type RawSection = (Vec<u8>, Vec<u8>, u32, u32);
+
+/// Resolves the relocations of one section (see the module documentation), zeroing the data
+/// fields that unsigned relocations fill so that only the resolved value is compared.
+fn resolve_relocations(
+    bytes: &[u8],
+    data: &mut [u8],
+    reloff: u32,
+    nreloc: u32,
+    table: &[SymbolRecord],
+    section_addresses: &[u64],
+) -> Option<Vec<Resolved>> {
+    let mut raw = Vec::new();
+    for index in 0..nreloc as usize {
+        let at = reloff as usize + index * 8;
+        raw.push((u32_at(bytes, at)? as i32, u32_at(bytes, at + 4)?));
+    }
+    // `ARM64_RELOC_ADDEND` (type 10) carries the addend of the relocation at the same address.
+    let mut explicit_addend: BTreeMap<i32, i64> = BTreeMap::new();
+    for &(address, word) in &raw {
+        if word >> 28 == 10 {
+            let value = (word & 0x00ff_ffff) as i64;
+            explicit_addend.insert(address, (value << 40) >> 40);
+        }
+    }
+    let mut relocations = Vec::new();
+    for (address, word) in raw {
+        let r_type = (word >> 28) as u8;
+        if r_type == 10 {
+            continue;
+        }
+        let length = ((word >> 25) & 3) as u8;
+        let pcrel = (word >> 24) & 1 == 1;
+        let is_extern = (word >> 27) & 1 == 1;
+        let number = (word & 0x00ff_ffff) as usize;
+        let mut addend = explicit_addend.get(&address).copied().unwrap_or(0);
+        // An unsigned data relocation keeps its addend in the field it relocates.
+        if r_type == 0 {
+            let width = 1usize << length;
+            let field = data.get_mut(address as usize..address as usize + width)?;
+            let mut value = [0u8; 8];
+            value[..width].copy_from_slice(field);
+            addend += i64::from_le_bytes(value);
+            field.fill(0);
+        }
+        let target = if is_extern {
+            let symbol = table.get(number)?;
+            if symbol.2 != 0 {
+                // Defined here: the place it names, not the label that names it.
+                let base = *section_addresses.get(symbol.2 as usize - 1)?;
+                addend += symbol.4 as i64 - base as i64;
+                format!("section#{}", symbol.2)
+            } else {
+                symbol.0.clone()
+            }
+        } else {
+            // A section-relative relocation: the field held an address.
+            let base = *section_addresses.get(number.checked_sub(1)?)?;
+            if r_type == 0 {
+                addend -= base as i64;
+            }
+            format!("section#{number}")
+        };
+        relocations.push((address, r_type, pcrel, length, target, addend));
+    }
+    relocations.sort();
+    Some(relocations)
+}
+
 /// Parses `bytes` into its canonical form, or `None` when it is not an object this reader
 /// understands.
 fn canonicalize(bytes: &[u8]) -> Option<Canonical> {
@@ -90,7 +170,7 @@ fn canonicalize(bytes: &[u8]) -> Option<Canonical> {
     let mut at = 32usize;
     let mut other_commands = Vec::new();
     let mut segment = Vec::new();
-    let mut raw_sections: Vec<(Vec<u8>, Vec<u8>, u32, u32)> = Vec::new();
+    let mut raw_sections: Vec<RawSection> = Vec::new();
     let mut symtab = None;
     for _ in 0..ncmds {
         let (cmd, size) = (u32_at(bytes, at)?, u32_at(bytes, at + 4)? as usize);
@@ -114,7 +194,14 @@ fn canonicalize(bytes: &[u8]) -> Option<Canonical> {
                     raw_sections.push((stable, data, reloff, nreloc));
                 }
             }
-            0x2 => symtab = Some((u32_at(body, 8)? as usize, u32_at(body, 12)? as usize, u32_at(body, 16)? as usize, u32_at(body, 20)? as usize)),
+            0x2 => {
+                symtab = Some((
+                    u32_at(body, 8)? as usize,
+                    u32_at(body, 12)? as usize,
+                    u32_at(body, 16)? as usize,
+                    u32_at(body, 20)? as usize,
+                ))
+            }
             0xb => {}
             _ => other_commands.push(body.to_vec()),
         }
@@ -122,39 +209,31 @@ fn canonicalize(bytes: &[u8]) -> Option<Canonical> {
     }
     let (symoff, nsyms, stroff, strsize) = symtab?;
     let strtab = bytes.get(stroff..stroff + strsize)?;
-    // Symbol index -> name, for relocations.
-    let mut names = Vec::with_capacity(nsyms);
-    let mut symbols = Vec::new();
+    let mut table: Vec<SymbolRecord> = Vec::with_capacity(nsyms);
     for index in 0..nsyms {
         let entry = bytes.get(symoff + index * 16..symoff + (index + 1) * 16)?;
-        let name = string_at(strtab, u32_at(entry, 0)? as usize)?;
-        let (n_type, n_sect) = (entry[4], entry[5]);
-        let n_desc = u16::from_le_bytes([entry[6], entry[7]]);
-        let n_value = u64_at(entry, 8)?;
-        if !name.starts_with("ltmp") {
-            symbols.push((name.clone(), n_type, n_sect, n_desc, n_value));
-        }
-        names.push(name);
+        table.push((
+            string_at(strtab, u32_at(entry, 0)? as usize)?,
+            entry[4],
+            entry[5],
+            u16::from_le_bytes([entry[6], entry[7]]),
+            u64_at(entry, 8)?,
+        ));
     }
+    let mut symbols: Vec<SymbolRecord> = table
+        .iter()
+        .filter(|symbol| !symbol.0.starts_with("ltmp") && !symbol.0.starts_with('L'))
+        .cloned()
+        .collect();
     symbols.sort();
+    let section_addresses: Vec<u64> = raw_sections
+        .iter()
+        .map(|(header, ..)| u64_at(header, 32))
+        .collect::<Option<_>>()?;
     let mut sections = Vec::new();
-    for (header, data, reloff, nreloc) in raw_sections {
-        let mut relocations = Vec::new();
-        for index in 0..nreloc as usize {
-            let at = reloff as usize + index * 8;
-            let address = u32_at(bytes, at)? as i32;
-            let word = u32_at(bytes, at + 4)?;
-            let is_extern = word >> 27 & 1 == 1;
-            let number = (word & 0x00ff_ffff) as usize;
-            let target = if is_extern {
-                names.get(number)?.clone()
-            } else {
-                format!("section#{number}")
-            };
-            // The symbol number is replaced by the name; the other flag bits stay.
-            relocations.push((address, word & 0xff00_0000, target));
-        }
-        relocations.sort();
+    for (header, mut data, reloff, nreloc) in raw_sections {
+        let relocations =
+            resolve_relocations(bytes, &mut data, reloff, nreloc, &table, &section_addresses)?;
         sections.push(Section { header, data, relocations });
     }
     Some(Canonical { header, other_commands, segment, sections, symbols })
@@ -171,6 +250,9 @@ fn describe(left: &Canonical, right: &Canonical) -> String {
     if left.segment != right.segment {
         return "segment commands differ".to_string();
     }
+    if left.sections.len() != right.sections.len() {
+        return "section counts differ".to_string();
+    }
     for (index, (a, b)) in left.sections.iter().zip(&right.sections).enumerate() {
         if a.header != b.header {
             return format!("section {index} header differs");
@@ -181,11 +263,12 @@ fn describe(left: &Canonical, right: &Canonical) -> String {
         }
         if a.relocations != b.relocations {
             let first = a.relocations.iter().zip(&b.relocations).find(|(x, y)| x != y);
-            return format!("section {index} relocations differ: {first:?}");
+            return format!(
+                "section {index} relocations differ ({} against {}): {first:?}",
+                a.relocations.len(),
+                b.relocations.len()
+            );
         }
-    }
-    if left.sections.len() != right.sections.len() {
-        return "section counts differ".to_string();
     }
     let ours: BTreeMap<_, _> = left.symbols.iter().map(|s| (&s.0, s)).collect();
     let theirs: BTreeMap<_, _> = right.symbols.iter().map(|s| (&s.0, s)).collect();
@@ -257,9 +340,7 @@ mod tests {
         assert!(matches!(compare(&one, &two), Comparison::Different(_)));
     }
 
-    /// The same listing assembled twice is identical, and an object with its `ltmp` symbols
-    /// stripped of the table (here: an object whose only difference is its string table order)
-    /// is never mistaken for a different program.
+    /// The same listing assembled twice is identical and parses.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
     fn the_same_listing_twice_is_identical() {
@@ -268,5 +349,20 @@ mod tests {
         let again = system_object(listing, "ord2").unwrap();
         assert_eq!(compare(&one, &again), Comparison::Identical);
         assert!(canonicalize(&one).is_some());
+    }
+
+    /// A relocation against an `L` label and the same place spelled as an offset from the
+    /// section's first symbol resolve to the same relocation, and a different place does not.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn a_relocation_is_resolved_to_the_place_it_names() {
+        let by_label = ".globl _f\n_f:\n    ret\nLhere:\n    ret\n.data\n_d:\n    .quad Lhere\n";
+        let by_offset = ".globl _f\n_f:\n    ret\n    ret\n.data\n_d:\n    .quad _f+4\n";
+        let elsewhere = ".globl _f\n_f:\n    ret\n    ret\n.data\n_d:\n    .quad _f+8\n";
+        let a = canonicalize(&system_object(by_label, "r1").unwrap()).unwrap();
+        let b = canonicalize(&system_object(by_offset, "r2").unwrap()).unwrap();
+        let c = canonicalize(&system_object(elsewhere, "r3").unwrap()).unwrap();
+        assert_eq!(a.sections[1].relocations, b.sections[1].relocations);
+        assert_ne!(a.sections[1].relocations, c.sections[1].relocations);
     }
 }

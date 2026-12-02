@@ -102,7 +102,29 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
             line
         })
         .map(str::trim_ascii)
+        .map(strip_trailing_comment)
         .filter(|line| !matches!(line.as_bytes(), [] | [b'/', b'/', ..] | [b';' | b'#', ..]))
+}
+
+/// `line` without a trailing `;` or `//` comment.
+///
+/// The code generator writes explanatory comments after instructions and labels
+/// (`str x0, [sp]    ; keep the cleanup base`). A line that starts with `.` is a directive and
+/// is returned whole: its string operands may legitimately contain either marker.
+fn strip_trailing_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    if bytes.first() == Some(&b'.') {
+        return line;
+    }
+    let mut from = 0usize;
+    while let Some(found) = memchr::memchr2(b';', b'/', &bytes[from..]) {
+        let at = from + found;
+        if bytes[at] == b';' || bytes.get(at + 1) == Some(&b'/') {
+            return line[..at].trim_ascii_end();
+        }
+        from = at + 1;
+    }
+    line
 }
 
 /// The lines of a listing given as consecutive parts, each ending at a line boundary.
@@ -1068,7 +1090,40 @@ fn write_object(layout: &Layout<'_>, sections: [Vec<u8>; 3], relocs: Vec<Pending
     defined.sort_by(|(left_name, left, ..), (right_name, right, ..)| {
         (left.sect as u8, left.offset, *left_name).cmp(&(right.sect as u8, right.offset, *right_name))
     });
-    for (name, place, exported, slot) in defined {
+    // `as` lists the exported symbols and the undefined ones sorted by name, and the local ones in
+    // the order it first met them; it also starts each section with a local `ltmpN` symbol.
+    let (mut exported_symbols, defined): (Vec<_>, Vec<_>) =
+        defined.into_iter().partition(|symbol| symbol.2.is_some());
+    exported_symbols.sort_by(|left, right| left.0.cmp(right.0));
+    let present: Vec<(Sect, object::write::SectionId)> =
+        [Sect::Text, Sect::Data, Sect::NumSite]
+            .into_iter()
+            .filter_map(|sect| section_of(sect).map(|id| (sect, id)))
+            .collect();
+    let mut section_symbols = 0usize;
+    let mut add_section_symbols_through =
+        |object: &mut Object<'_>, sect: Option<Sect>| {
+            while let Some(&(candidate, id)) = present.get(section_symbols) {
+                if sect.is_some_and(|wanted| (wanted as u8) < (candidate as u8)) {
+                    break;
+                }
+                object.add_symbol(Symbol {
+                    name: format!("ltmp{section_symbols}").into_bytes(),
+                    value: 0,
+                    size: 0,
+                    kind: SymbolKind::Unknown,
+                    scope: SymbolScope::Compilation,
+                    weak: false,
+                    section: SymbolSection::Section(id),
+                    flags: SymbolFlags::None,
+                });
+                section_symbols += 1;
+            }
+        };
+    for (name, place, exported, slot) in defined.into_iter().chain(exported_symbols) {
+        // A local symbol is preceded by the `ltmp` symbols of its section and the ones before;
+        // the first exported symbol is preceded by all of them.
+        add_section_symbols_through(&mut object, exported.is_none().then_some(place.sect));
         let Some(section) = section_of(place.sect) else {
             return unsupported("label in an empty section", name);
         };
@@ -1093,47 +1148,52 @@ fn write_object(layout: &Layout<'_>, sections: [Vec<u8>; 3], relocs: Vec<Pending
             slot_symbols[slot as usize] = Some(id);
         }
     }
+    add_section_symbols_through(&mut object, None);
+    // The undefined symbols, sorted by name as `as` lists them: the relocation targets nothing in
+    // this object defines, and the common symbols, which `as` writes as undefined externals whose
+    // value is the size and whose description holds the alignment (`log2 << 8`). The object
+    // crate's own common support would add a zero-fill section and define them there instead.
+    let mut undefined: Vec<(&str, u64, u16, SymbolScope, Option<u32>)> = Vec::new();
+    let mut common_slot = vec![false; slot_symbols.len()];
     for (name, size, align_log2) in &layout.commons {
         let scope = match layout.exported.get(name) {
             Some(true) => SymbolScope::Linkage,
             _ => SymbolScope::Dynamic,
         };
-        let symbol = Symbol {
+        let slot = slot_of.get(name).copied();
+        if let Some(slot) = slot {
+            common_slot[slot as usize] = true;
+        }
+        undefined.push((name, *size, (*align_log2 as u16) << 8, scope, slot));
+    }
+    count_name_hashes(2 * layout.commons.len());
+    for (&name, &slot) in &slot_of {
+        if slot_symbols[slot as usize].is_none() && !common_slot[slot as usize] {
+            if !is_symbol(name) {
+                return unsupported("relocation target", name);
+            }
+            undefined.push((name, 0, 0, SymbolScope::Dynamic, Some(slot)));
+        }
+    }
+    undefined.sort_by(|left, right| left.0.cmp(right.0));
+    for (name, value, description, scope, slot) in undefined {
+        let id = object.add_symbol(Symbol {
             name: name.as_bytes().to_vec(),
-            value: 0,
+            value,
             size: 0,
-            kind: SymbolKind::Data,
+            kind: SymbolKind::Unknown,
             scope,
             weak: false,
             section: SymbolSection::Undefined,
-            flags: SymbolFlags::None,
-        };
-        let id = object.add_common_symbol(symbol, *size, 1 << align_log2);
-        if let Some(slot) = slot_of.get(name) {
-            slot_symbols[*slot as usize] = Some(id);
+            flags: SymbolFlags::MachO { n_desc: description },
+        });
+        if let Some(slot) = slot {
+            slot_symbols[slot as usize] = Some(id);
         }
     }
-    count_name_hashes(2 * layout.commons.len());
     for (reloc, slot) in relocs.into_iter().zip(reloc_slots) {
-        let symbol = match slot_symbols[slot as usize] {
-            Some(id) => id,
-            None => {
-                if !is_symbol(reloc.target) {
-                    return unsupported("relocation target", reloc.target);
-                }
-                let id = object.add_symbol(Symbol {
-                    name: reloc.target.as_bytes().to_vec(),
-                    value: 0,
-                    size: 0,
-                    kind: SymbolKind::Unknown,
-                    scope: SymbolScope::Dynamic,
-                    weak: false,
-                    section: SymbolSection::Undefined,
-                    flags: SymbolFlags::None,
-                });
-                slot_symbols[slot as usize] = Some(id);
-                id
-            }
+        let Some(symbol) = slot_symbols[slot as usize] else {
+            return unsupported("relocation target", reloc.target);
         };
         let Some(section) = section_of(reloc.sect) else {
             return unsupported("relocation in an empty section", reloc.target);

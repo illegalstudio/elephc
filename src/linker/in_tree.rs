@@ -399,6 +399,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The forms main's emitter writes that the branch's did not: trailing `;` and `//`
+    /// comments on instructions and labels, `.comm` symbols (undefined externals carrying their
+    /// size in the object, as `as` writes them), forward references to local labels, and several
+    /// undefined and exported symbols whose table order `as` decides.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn comments_commons_and_symbol_order_match_the_system_assembler() {
+        let _guard = LOCK.lock().unwrap();
+        let dir = scratch("forms");
+        let object = dir.join("out.o");
+        let listing = "\
+.text
+.globl _main
+.p2align 2
+_main:
+    bl _helper                     ; forward reference to a local symbol
+    adrp x0, _counter@PAGE         // a common symbol
+    add x0, x0, _counter@PAGEOFF
+    bl _undefined_b
+    bl _undefined_a
+    ret
+_helper: ; a label with a comment
+    ret
+.globl _zed
+_zed:
+    ret
+.globl _alpha
+_alpha:
+    ret
+.data
+.p2align 3
+_table:
+    .quad _helper
+    .quad _undefined_a
+.comm _counter, 8, 3
+";
+        let before = counters();
+        let outcome = assemble_text(mac_arm(), listing, &object, AsmMode::Verify)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let after = counters();
+        assert!(outcome.in_tree, "fell back: {:?}", outcome.fallback_reason);
+        assert!(
+            after.verified_exact + after.verified_normalized
+                > before.verified_exact + before.verified_normalized
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Verify mode reports a difference loudly: with a reference closure that writes other
     /// bytes, the call fails, names both objects and keeps them for inspection.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
