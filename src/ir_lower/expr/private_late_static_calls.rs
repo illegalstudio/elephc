@@ -86,6 +86,81 @@ pub(super) fn try_lower_private_late_static_call(
     Some(lower_private_late_static_dispatch(ctx, receiver, method, args, expr, &scope, arms))
 }
 
+/// Lowers `static::m()` for a non-private static method when a redeclaration in a subclass
+/// binds the arguments differently from the scope's method (other parameter types or
+/// representations, or other defaults for omitted parameters, #2467).
+///
+/// Each such redeclaration gets an arm that calls it directly, forwarding `static`, so its own
+/// signature binds the arguments; every other called class keeps the ordinary late-bound call.
+/// Returns `None` when every redeclaration binds alike, which lowers exactly as before.
+pub(super) fn try_lower_override_late_static_call(
+    ctx: &mut LoweringContext<'_, '_>,
+    receiver: &StaticReceiver,
+    method: &str,
+    args: &[Expr],
+    expr: &Expr,
+    object_receiver: Option<crate::ir::ValueId>,
+) -> Option<LoweredValue> {
+    if object_receiver.is_some() || !matches!(receiver, StaticReceiver::Static) {
+        return None;
+    }
+    let reference_assignment = ctx.reference_call_context.as_ref()
+        .is_some_and(|context| context.depth == ctx.expression_depth);
+    let dynamic_unpack = args.iter().any(is_spread_arg)
+        && crate::types::call_args::expand_planned_positional_spreads(args).is_none();
+    if reference_assignment || dynamic_unpack {
+        return None;
+    }
+    let scope = ctx.current_class.clone()?;
+    let key = php_symbol_key(method);
+    let scope_info = ctx.classes.get(&scope)?;
+    if !scope_info.static_methods.contains_key(&key)
+        || scope_info.static_method_visibilities.get(&key) == Some(&Visibility::Private)
+    {
+        return None;
+    }
+    let scope_implementation = scope_info.static_method_impl_classes.get(&key).cloned()
+        .unwrap_or_else(|| scope.clone());
+    let named = static_method_implementation_signature(ctx, receiver, method)?.clone();
+    let mut names = ctx.classes.keys().cloned().collect::<Vec<_>>();
+    names.sort();
+    // Once one redeclaration needs its own binding, the fallback below calls the scope's method
+    // directly, so every redeclaration gets an arm: each then binds, and names itself in its
+    // `TypeError`, exactly as a direct call to it.
+    let mut diverges = false;
+    let mut arms: Vec<(PrivateLateStaticArm, Vec<u64>)> = Vec::new();
+    for name in names {
+        if name == scope || !super::property_access::class_extends_class(ctx, &name, &scope) {
+            continue;
+        }
+        let info = &ctx.classes[&name];
+        let Some(selected) = info.static_methods.get(&key) else { continue; };
+        let implementation = info.static_method_impl_classes.get(&key).cloned()
+            .unwrap_or_else(|| name.clone());
+        if implementation == scope_implementation {
+            continue;
+        }
+        diverges |= !super::selected_override_dispatch::binds_alike(&named, selected, args);
+        // A by-reference parameter of another type would write that type back into the
+        // caller's variable: keep the ordinary call for the whole site.
+        if selected.ref_params.iter().enumerate().any(|(index, by_ref)| *by_ref
+            && selected.params.get(index).map(|param| &param.1) != named.params.get(index).map(|param| &param.1))
+        {
+            return None;
+        }
+        let arm = PrivateLateStaticArm::Call(implementation);
+        let class_id = info.class_id;
+        match arms.iter_mut().find(|(existing, _)| *existing == arm) {
+            Some((_, ids)) => ids.push(class_id),
+            None => arms.push((arm, vec![class_id])),
+        }
+    }
+    if !diverges {
+        return None;
+    }
+    Some(lower_private_late_static_dispatch(ctx, receiver, method, args, expr, &scope, arms))
+}
+
 /// Encodes the arms of a dispatch codegen can run inside one call, as `Class=id,id;Class=id`,
 /// when every arm calls a static redeclaration whose signature is the scope method's.
 ///

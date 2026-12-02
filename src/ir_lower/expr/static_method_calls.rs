@@ -84,6 +84,11 @@ pub(super) fn lower_static_method_call_bound(
         ) {
             return call;
         }
+        if let Some(call) = super::private_late_static_calls::try_lower_override_late_static_call(
+            ctx, receiver, method, args, expr, object_receiver,
+        ) {
+            return call;
+        }
     }
     // PHP 8.5 deprecates the static `FFI::new()`, `FFI::cast()`, and `FFI::type()` spellings.
     // The deprecation is emitted after the argument expressions run, like php-src's method
