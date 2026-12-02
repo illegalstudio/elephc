@@ -265,6 +265,8 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
     emitter.label("__rt_fopen_opened");
     abi::emit_symbol_address(emitter, "x9", "_eof_flags");
     emitter.instruction("strb wzr, [x9, x0]");                                  // clear stale EOF state for the newly opened descriptor
+    abi::emit_symbol_address(emitter, "x9", "_stream_origin");
+    emitter.instruction("strb wzr, [x9, x0]");                                  // a plain file open carries no php:// origin
     emitter.label("__rt_fopen_return");
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // deallocate stack frame
@@ -522,6 +524,8 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
     emitter.instruction("cdqe");                                                // normalize the successful C int fd into the runtime's 64-bit descriptor value
     abi::emit_symbol_address(emitter, "r10", "_eof_flags");                     // materialize the eof-flag table for the newly opened descriptor
     emitter.instruction("mov BYTE PTR [r10 + rax], 0");                         // clear stale EOF state before returning the descriptor
+    abi::emit_symbol_address(emitter, "r10", "_stream_origin");                 // materialize the php:// origin table for the newly opened descriptor
+    emitter.instruction("mov BYTE PTR [r10 + rax], 0");                         // a plain file open carries no php:// origin
     emitter.label("__rt_fopen_return_x86");
 
     emitter.instruction("add rsp, 32");                                         // release the temporary pathname and mode spill slots before returning the file descriptor

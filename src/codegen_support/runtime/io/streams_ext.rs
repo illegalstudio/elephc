@@ -277,6 +277,8 @@ pub fn emit_streams_ext(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload fd as the return value
     abi::emit_symbol_address(emitter, "x9", "_eof_flags");
     emitter.instruction("strb wzr, [x9, x0]");                                  // clear stale EOF state for the temporary descriptor
+    abi::emit_symbol_address(emitter, "x9", "_stream_origin");
+    emitter.instruction("strb wzr, [x9, x0]");                                  // plain tmpfile() streams carry no php:// origin
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", tmpl_save));        // restore frame pointer and return address
     emitter.instruction(&format!("add sp, sp, #{}", tmpl_frame));               // deallocate frame
     emitter.instruction("ret");                                                 // return fd
@@ -455,6 +457,8 @@ fn emit_streams_ext_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // return fd
     abi::emit_symbol_address(emitter, "r10", "_eof_flags");                     // materialize the eof-flag table for the temporary descriptor
     emitter.instruction("mov BYTE PTR [r10 + rax], 0");                         // clear stale EOF state before returning the descriptor
+    abi::emit_symbol_address(emitter, "r10", "_stream_origin");                 // materialize the php:// origin table for the temporary descriptor
+    emitter.instruction("mov BYTE PTR [r10 + rax], 0");                         // plain tmpfile() streams carry no php:// origin
     emitter.instruction("add rsp, 48");                                         // release frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return fd

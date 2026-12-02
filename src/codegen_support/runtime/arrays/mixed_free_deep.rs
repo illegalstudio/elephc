@@ -174,6 +174,12 @@ pub fn emit_mixed_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
 
     emitter.instruction("b.hs __rt_mixed_free_deep_box");                       // skip close for synthetic/already-closed handles
 
+    // -- forget a php://memory / php://temp origin before the fd number can be reused --
+    emitter.instruction("cmp x0, #256");                                        // the origin table covers descriptors 0..255
+    emitter.instruction("b.hs __rt_mixed_free_deep_resource_stream_close");     // larger descriptors carry no origin stamp
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_stream_origin");
+    emitter.instruction("strb wzr, [x9, x0]");                                  // clear the php:// origin stamp for this descriptor
+    emitter.label("__rt_mixed_free_deep_resource_stream_close");
     emitter.syscall(6);                                                         // close(fd) — AArch64 macOS x16=6/svc #0x80, Linux remapped to x8=57/svc #0
     emitter.instruction("b __rt_mixed_free_deep_box");                          // free the mixed box after closing the native fd
 
@@ -391,6 +397,12 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFea
 
     emitter.instruction("jae __rt_mixed_free_deep_box");                        // skip synthetic/already-closed handles
 
+    // -- forget a php://memory / php://temp origin before the fd number can be reused --
+    emitter.instruction("cmp rdi, 256");                                        // the origin table covers descriptors 0..255
+    emitter.instruction("jae __rt_mixed_free_deep_resource_stream_close");      // larger descriptors carry no origin stamp
+    crate::codegen_support::abi::emit_symbol_address(emitter, "r9", "_stream_origin");
+    emitter.instruction("mov BYTE PTR [r9 + rdi], 0");                          // clear the php:// origin stamp for this descriptor
+    emitter.label("__rt_mixed_free_deep_resource_stream_close");
     emitter.instruction("call close");                                          // close(fd) via the C library on x86_64 Linux
 
     emitter.instruction("jmp __rt_mixed_free_deep_box");                        // free the mixed box after closing the native fd

@@ -7801,6 +7801,55 @@ fclose($f);
     );
 }
 
+/// Verifies `stream_get_meta_data()` reports php-src's shapes for php:// and dir streams.
+///
+/// Expected stdout is PHP 8.5's verbatim output for this program. elephc used to report
+/// every seekable descriptor as a `plainfile`/`STDIO` stream, so `php://memory`,
+/// `php://temp` (literal or runtime URL) and `opendir()` handles showed the wrong
+/// `wrapper_type`, `stream_type`, `mode`, `uri` and key set, in a non-PHP key order. The
+/// trailing `tmpfile()` reuses the closed temp stream's descriptor and must not inherit
+/// its php:// origin.
+#[test]
+fn test_stream_get_meta_data_reports_php_memory_temp_and_dir_streams() {
+    let out = compile_and_run(
+        r#"<?php
+$m = fopen('php://memory', 'w+');
+var_dump(stream_get_meta_data($m));
+fclose($m);
+$u = $argc > 0 ? 'php://temp' : 'php://memory';
+$t = fopen($u, 'r');
+var_dump(stream_get_meta_data($t));
+fclose($t);
+$a = fopen('php://temp/maxmemory:64', 'a');
+$am = stream_get_meta_data($a);
+echo $am['stream_type'], '|', $am['mode'], "\n";
+fclose($a);
+$d = opendir('.');
+var_dump(stream_get_meta_data($d));
+closedir($d);
+$f = tmpfile();
+$fm = stream_get_meta_data($f);
+echo $fm['wrapper_type'], '|', $fm['stream_type'], '|', implode(',', array_keys($fm)), "\n";
+fclose($f);
+"#,
+    );
+    assert_eq!(
+        out,
+        "array(9) {\n  [\"timed_out\"]=>\n  bool(false)\n  [\"blocked\"]=>\n  bool(true)\n  [\"eof\"]=>\n  bool(false)\n  \
+         [\"wrapper_type\"]=>\n  string(3) \"PHP\"\n  [\"stream_type\"]=>\n  string(6) \"MEMORY\"\n  [\"mode\"]=>\n  \
+         string(3) \"w+b\"\n  [\"unread_bytes\"]=>\n  int(0)\n  [\"seekable\"]=>\n  bool(true)\n  [\"uri\"]=>\n  \
+         string(12) \"php://memory\"\n}\n\
+         array(6) {\n  [\"wrapper_type\"]=>\n  string(3) \"PHP\"\n  [\"stream_type\"]=>\n  string(4) \"TEMP\"\n  \
+         [\"mode\"]=>\n  string(2) \"rb\"\n  [\"unread_bytes\"]=>\n  int(0)\n  [\"seekable\"]=>\n  bool(true)\n  \
+         [\"uri\"]=>\n  string(10) \"php://temp\"\n}\n\
+         TEMP|a+b\n\
+         array(8) {\n  [\"timed_out\"]=>\n  bool(false)\n  [\"blocked\"]=>\n  bool(true)\n  [\"eof\"]=>\n  bool(false)\n  \
+         [\"wrapper_type\"]=>\n  string(9) \"plainfile\"\n  [\"stream_type\"]=>\n  string(3) \"dir\"\n  [\"mode\"]=>\n  \
+         string(1) \"r\"\n  [\"unread_bytes\"]=>\n  int(0)\n  [\"seekable\"]=>\n  bool(true)\n}\n\
+         plainfile|STDIO|timed_out,blocked,eof,wrapper_type,stream_type,mode,unread_bytes,seekable,uri\n"
+    );
+}
+
 /// Verifies a throwing wrapper read closes its hidden file_get_contents() handle.
 ///
 /// Without exceptional cleanup, repeated caught failures fill all 256 wrapper handle
