@@ -1031,8 +1031,6 @@ pub fn inject_if_used(
     // And so is `array_fill_keys()` over gradual keys.
     let needs_array_fill_keys_mixed =
         usage.references(crate::array_fill_keys_prelude::ARRAY_FILL_KEYS_MIXED_NAME);
-    // And so is `addcslashes()`, which has no backend implementation either.
-    let needs_addcslashes = usage.references("addcslashes");
     // And so are the ext/standard functions with no other implementation (`uniqid()`, ...).
     let standard_gaps: Vec<&str> = crate::standard_gap_prelude::FUNCTIONS
         .iter()
@@ -1091,7 +1089,6 @@ pub fn inject_if_used(
         && !needs_csv_long_forms
         && !needs_array_find
         && !needs_array_splice
-        && !needs_addcslashes
         && !needs_standard_gaps
         && !needs_strtok
         && !needs_proc
@@ -1231,11 +1228,6 @@ pub fn inject_if_used(
     }
     if needs_array_fill_keys_mixed {
         let declarations = crate::array_fill_keys_prelude::declarations();
-        inventory.record_program(BACKEND_GAP_GROUP, &declarations);
-        combined.extend(declarations);
-    }
-    if needs_addcslashes {
-        let declarations = crate::addcslashes_prelude::declarations();
         inventory.record_program(BACKEND_GAP_GROUP, &declarations);
         combined.extend(declarations);
     }

@@ -1184,7 +1184,9 @@ mod tests {
         physical.defaults[0] = Some(crate::parser::ast::Expr::new(
             crate::parser::ast::ExprKind::StringLiteral("default".into()), crate::span::Span::dummy(),
         ));
-        assert!(plan_method_abi(&source, &physical).is_err());
+        // php lets an implementation add a default to a parameter the interface requires: every
+        // caller still passes it, so the adapter boxes it like the default-free declaration.
+        assert_eq!(plan_method_abi(&source, &physical), Ok(MethodAbiPlan::BoxArguments));
     }
 
     /// Every target forwards an existing collector while boxing fixed values and a void result.

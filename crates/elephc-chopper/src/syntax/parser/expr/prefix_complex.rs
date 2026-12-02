@@ -881,13 +881,6 @@ fn parse_closure_params(
         } else {
             None
         };
-        // `T $x = null` is implicitly `?T` (see `parse_params`).
-        let type_ann = match (type_ann, &default) {
-            (Some(ty), Some(default)) if matches!(default.kind, ExprKind::Null) => {
-                Some(crate::syntax::parser::stmt::implicitly_nullable_type(ty))
-            }
-            (ty, _) => ty,
-        };
         params.push((name.to_owned(), type_ann, default, is_ref));
     }
     if *pos >= tokens.len() || tokens[*pos].0 != Token::RParen {

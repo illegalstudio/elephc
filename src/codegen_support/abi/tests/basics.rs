@@ -167,11 +167,13 @@ fn test_emit_preserve_and_restore_return_value_for_strings() {
 fn test_web_exit_tells_the_hook_the_exit_status() {
     for (target, stash, argument, hook_call) in [
         (Target::new(Platform::MacOS, Arch::AArch64), "mov x19, x0", "mov x0, x19", "bl _elephc_probe_apm_flush"),
-        (Target::new(Platform::Linux, Arch::X86_64), "mov rbx, rax", "mov edi, ebx", "call elephc_probe_apm_flush"),
+        (Target::new(Platform::Linux, Arch::X86_64), "mov rbx, rdi", "mov edi, ebx", "call elephc_probe_apm_flush"),
     ] {
         let mut emitter = Emitter::new(target);
         emitter.exit_hook = Some(hook_call.split_whitespace().last().unwrap().to_string());
+        // The exit sequence lives in the shared `__rt_exit_code` tail the web entry branches to.
         emit_exit_with_result_reg(&mut emitter);
+        emit_exit_code_helper(&mut emitter);
         let asm = emitter.output();
         let lines: Vec<&str> = asm.lines().map(str::trim).collect();
         let hook = lines.iter().position(|line| line.starts_with(hook_call)).expect("the hook is called");

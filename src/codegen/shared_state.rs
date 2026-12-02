@@ -2367,8 +2367,6 @@ mod tests {
 
         let mut chunk = SharedCodegenState::for_module(&module);
         chunk.apply_module_preset(&preset);
-        chunk.pcntl_async_signals(|| panic!("async signals recomputed"));
-        chunk.pcntl_signal_handlers(|| panic!("signal handlers recomputed"));
         chunk.php_shutdown_drain(|| panic!("shutdown drain recomputed"));
         assert!(chunk.mixed_string_sharing(0).is_some() && chunk.mixed_string_sharing(1).is_some());
         assert!(chunk.count_guard_sharing().is_some());

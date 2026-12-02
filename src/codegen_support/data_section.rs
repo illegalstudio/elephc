@@ -758,6 +758,9 @@ impl DataSection {
             let _ = write!(out, ".p2align 3\n{}:\n", label);
             write_words(&mut out, &words);
         }
+        // What is left (the float and comm tables, the maps' empty shells) is freed with the
+        // process when it exits right after the build.
+        crate::teardown::release(self);
         out
     }
 }

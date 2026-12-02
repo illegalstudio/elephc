@@ -34,7 +34,7 @@ pub use blocks::{parse_block, parse_body};
 pub(crate) use blocks::parse_executable_block;
 pub use oop::parse_anonymous_class;
 pub use params::{
-    implicitly_nullable_type, looks_like_typed_param, parse_inherited_name, parse_inherited_name_at,
+    looks_like_typed_param, parse_inherited_name, parse_inherited_name_at,
     parse_type_arguments_only, parse_type_expr, type_arguments_end,
 };
 pub(crate) use params::parameter_error_span;

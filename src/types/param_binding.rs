@@ -1470,9 +1470,10 @@ mod tests {
             ParamBinding::Cast(CastType::String)
         );
         let numeric_union = PhpType::Union(vec![PhpType::Int, PhpType::Str]);
+        // php -n: `f(int|string $x)` called with `true` binds int(1), so the bool is cast, not refused.
         assert_eq!(
             classify_param_binding(&numeric_union, &PhpType::Bool, &arg),
-            ParamBinding::Rejected
+            ParamBinding::Cast(CastType::Int)
         );
         let nullable_scalar = PhpType::Union(vec![PhpType::Int, PhpType::Void]);
         assert_eq!(

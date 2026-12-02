@@ -20,7 +20,6 @@ pub mod mem_stats;
 
 pub mod autoload;
 /// Gradual and associative `array_merge()` compatibility prelude.
-mod addcslashes_prelude;
 /// The by-reference `$count` form of `str_replace()` as an AST-built prelude declaration.
 mod str_replace_count_prelude;
 /// `natsort()`/`natcasesort()` over gradual arrays, rewritten into `uasort()` at the call site.

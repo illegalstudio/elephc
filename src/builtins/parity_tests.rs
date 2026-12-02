@@ -136,7 +136,6 @@ fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program
         ),
         ("web_prelude(wrap)", vec![crate::web_prelude::web_wrap_stmt()]),
         ("web_application", crate::web_prelude::application::declarations()),
-        ("addcslashes_prelude", crate::addcslashes_prelude::declarations()),
         ("strtok_prelude", crate::strtok_prelude::declarations()),
         (
             "proc_prelude",

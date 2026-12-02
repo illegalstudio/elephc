@@ -572,7 +572,6 @@ PRELUDE_SOURCES: dict[str, tuple[tuple[tuple[str, ...], ...], str]] = {
             ("hash_prelude.rs", "hash"),
             ("backend_gap_prelude.rs", "backend-gap"),
             ("parse_str_prelude.rs", "parse_str"),
-            ("addcslashes_prelude.rs", "addcslashes"),
             ("strtok_prelude.rs", "strtok"),
             ("sodium_prelude.rs", "sodium"),
             ("hash_pbkdf2_prelude.rs", "hash_pbkdf2"),

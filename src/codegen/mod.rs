@@ -1015,7 +1015,9 @@ fn finalize_user_asm(
     // The shared state (the wrapper module copy and every per-class cache) is read for one fact,
     // then freed for the same reason.
     let generated_runtime_features = shared.generated_runtime_features();
-    drop(shared);
+    // A CLI build forgets the state: the process exits right after, and tearing it down cost
+    // seconds of the Symfony demo's single-core build (`teardown`).
+    crate::teardown::release(shared);
     crate::mem_stats::purge_freed_pages();
     crate::mem_stats::mark("codegen: module released");
     // The late passes read the spilled prefix through a clean, file-backed mapping.

@@ -98,7 +98,10 @@ fn rust_called_export_stack_words(target: Target, name: &str) -> Option<usize> {
         return None;
     }
     Some(match name {
-        "__elephc_eval_value_method_call" | "__elephc_eval_value_static_property_set" => 1,
+        "__elephc_eval_value_method_call"
+        | "__elephc_eval_value_static_property_set"
+        | "__elephc_eval_value_property_set"
+        | "__elephc_eval_value_construct_object" => 1,
         "__elephc_eval_value_static_method_call" => 2,
         "__elephc_eval_reflection_owner_new" => 11,
         _ => 0,
