@@ -79,6 +79,7 @@ pub(super) fn lower_runtime_expression(scope: &Scope<'_>, expression: RuntimeExp
             }
         },
         RuntimeExpr::Write { target, operation } => super::writes::lower_write_expression(scope, target, operation)?,
+        RuntimeExpr::VariableVariable(name) => EvalExpr::DynamicVar(Box::new(lower_expression(scope, name)?)),
     })
 }
 

@@ -298,6 +298,7 @@ fn lower_unset(scope: &Scope<'_>, args: Vec<Expr>, statements: &mut Vec<EvalStmt
             EvalExpr::DynamicStaticPropertyNameGet { class_name, property } => EvalStmt::UnsetDynamicStaticPropertyName {
                 class_name: *class_name, property: *property,
             },
+            EvalExpr::DynamicVar(name) => EvalStmt::UnsetDynamicVar { name: *name },
             _ => return None,
         });
     }

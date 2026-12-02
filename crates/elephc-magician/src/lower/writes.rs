@@ -20,12 +20,22 @@ use super::{Scope, lower_bin_op, lower_expression};
 pub(super) fn lower_write(scope: &Scope<'_>, target: Expr, write: RuntimeWrite) -> Option<EvalStmt> {
     let target = lower_expression(scope, target)?;
     match write {
+        RuntimeWrite::NullCoalesce(default) => Some(EvalStmt::Expr(EvalExpr::NullCoalesceAssign {
+            target: Box::new(target),
+            default: Box::new(lower_expression(scope, default)?),
+        })),
         RuntimeWrite::Assign { op, value } => {
             let op = match op {
                 Some(op) => Some(lower_bin_op(op)?),
                 None => None,
             };
             let value = lower_expression(scope, value)?;
+            if matches!(target, EvalExpr::DynamicVar(_)) {
+                return Some(EvalStmt::Expr(match op {
+                    None => EvalExpr::Assign { target: Box::new(target), value: Box::new(value) },
+                    Some(op) => EvalExpr::CompoundAssign { target: Box::new(target), op, value: Box::new(value) },
+                }));
+            }
             if let EvalExpr::ArrayGet { array, index } = &target {
                 if let (EvalExpr::LoadVar(name), None) = (array.as_ref(), op) {
                     return Some(EvalStmt::ArraySetVar { name: name.clone(), index: *index.clone(), value });
@@ -51,6 +61,12 @@ pub(super) fn lower_write_expression(
     target: Expr,
     write: RuntimeWrite,
 ) -> Option<EvalExpr> {
+    if let RuntimeWrite::NullCoalesce(default) = write {
+        return Some(EvalExpr::NullCoalesceAssign {
+            target: Box::new(lower_expression(scope, target)?),
+            default: Box::new(lower_expression(scope, default)?),
+        });
+    }
     let (object, property, dynamic) = match lower_expression(scope, target)? {
         EvalExpr::PropertyGet { object, property } => {
             (object, Box::new(EvalExpr::Const(EvalConst::String(property))), false)

@@ -69,6 +69,7 @@ pub(in crate::syntax::parser::stmt) fn try_parse_runtime_write(
                 op: None,
                 value: parse_expr(tokens, &mut cursor)?,
             },
+            (AssignmentOperator::NullCoalesce, false) => RuntimeWrite::NullCoalesce(parse_expr(tokens, &mut cursor)?),
             (AssignmentOperator::Compound(op), false) => {
                 let value = if matches!(target.kind, ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }) {
                     let value = crate::syntax::parser::expr::parse_assignment_value_expr(tokens, &mut cursor)?;

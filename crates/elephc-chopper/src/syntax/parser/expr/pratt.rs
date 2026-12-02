@@ -939,6 +939,13 @@ fn parse_expr_bp_inner(
             // Widen only the END so the span covers through the value expression;
             // the start stays on the operator token, keeping diagnostics anchored.
             let span = span.merge(rhs.span);
+            if crate::syntax::parser::runtime_fragment() && matches!(op, AssignmentOperator::NullCoalesce)
+                && !super::append_writes::is_null_append_property(&lhs)
+            {
+                lhs = super::runtime_members::property_update(
+                    lhs, crate::syntax::parser::ast::RuntimeWrite::NullCoalesce(rhs), span);
+                continue;
+            }
             if crate::syntax::parser::runtime_fragment() && matches!(
                 lhs.kind, ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }
             ) {

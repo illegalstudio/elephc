@@ -20,7 +20,7 @@
 use crate::syntax::errors::CompileError;
 use crate::syntax::lexer::{SpannedToken, Token};
 use crate::syntax::names::Name;
-use crate::syntax::parser::ast::{Expr, ExprKind, Stmt, StmtKind};
+use crate::syntax::parser::ast::{Expr, ExprKind, RuntimeExpr, Stmt, StmtKind};
 use crate::syntax::span::Span;
 
 /// Parses the name operand after a bare `$`: `$$name` names the value of `$name`, `${expr}`
@@ -54,7 +54,13 @@ pub(crate) fn parse_name_operand(
 }
 
 /// Builds the read of the local named by `name`: `get_defined_vars()[$name] ?? null`.
+///
+/// A runtime fragment keeps the variable variable itself instead: the interpreter reads, writes
+/// and unsets the named local directly, with php's own undefined-variable warning.
 pub(crate) fn read(name: Expr, span: Span) -> Expr {
+    if crate::syntax::parser::runtime_fragment() {
+        return Expr::new(ExprKind::Runtime(Box::new(RuntimeExpr::VariableVariable(name))), span);
+    }
     let defined = Expr::new(
         ExprKind::FunctionCall { name: Name::unqualified("get_defined_vars"), args: Vec::new() },
         span,
@@ -79,6 +85,9 @@ pub(crate) fn parse_assignment_statement(
     span: Span,
 ) -> Result<Stmt, CompileError> {
     let name = parse_name_operand(tokens, pos, span)?;
+    if crate::syntax::parser::runtime_fragment() {
+        return parse_runtime_write(tokens, pos, span, name);
+    }
     if !matches!(tokens.get(*pos).map(|(token, _)| token), Some(Token::Assign)) {
         return Err(CompileError::new(
             span,
@@ -96,4 +105,50 @@ pub(crate) fn parse_assignment_statement(
         span,
     );
     Ok(Stmt::new(StmtKind::ExprStmt(extract), span))
+}
+
+/// Parses `$$name op= value;` in a runtime fragment into a write the interpreter applies to the
+/// named local, covering plain, compound and `??=` assignment.
+fn parse_runtime_write(
+    tokens: &[SpannedToken],
+    pos: &mut usize,
+    span: Span,
+    name: Expr,
+) -> Result<Stmt, CompileError> {
+    use crate::syntax::parser::ast::{BinOp, RuntimeWrite};
+    let operation = match tokens.get(*pos).map(|(token, _)| token) {
+        Some(Token::Assign) => None,
+        Some(Token::PlusAssign) => Some(BinOp::Add),
+        Some(Token::MinusAssign) => Some(BinOp::Sub),
+        Some(Token::StarAssign) => Some(BinOp::Mul),
+        Some(Token::StarStarAssign) => Some(BinOp::Pow),
+        Some(Token::SlashAssign) => Some(BinOp::Div),
+        Some(Token::PercentAssign) => Some(BinOp::Mod),
+        Some(Token::DotAssign) => Some(BinOp::Concat),
+        Some(Token::AmpAssign) => Some(BinOp::BitAnd),
+        Some(Token::PipeAssign) => Some(BinOp::BitOr),
+        Some(Token::CaretAssign) => Some(BinOp::BitXor),
+        Some(Token::LessLessAssign) => Some(BinOp::ShiftLeft),
+        Some(Token::GreaterGreaterAssign) => Some(BinOp::ShiftRight),
+        Some(Token::QuestionQuestionAssign) => {
+            *pos += 1;
+            let value = crate::syntax::parser::expr::parse_expr(tokens, pos)?;
+            crate::syntax::parser::stmt::expect_semicolon(tokens, pos)?;
+            return Ok(write_statement(name, RuntimeWrite::NullCoalesce(value), span));
+        }
+        _ => {
+            return Err(CompileError::new(span, "Expected an assignment after a variable variable"));
+        }
+    };
+    *pos += 1;
+    let value = crate::syntax::parser::expr::parse_expr(tokens, pos)?;
+    crate::syntax::parser::stmt::expect_semicolon(tokens, pos)?;
+    Ok(write_statement(name, RuntimeWrite::Assign { op: operation, value }, span))
+}
+
+/// Wraps a write to the variable named by `name` as an expression statement.
+fn write_statement(name: Expr, operation: crate::syntax::parser::ast::RuntimeWrite, span: Span) -> Stmt {
+    let target = Expr::new(ExprKind::Runtime(Box::new(RuntimeExpr::VariableVariable(name))), span);
+    let write = Expr::new(ExprKind::Runtime(Box::new(RuntimeExpr::Write { target, operation })), span);
+    Stmt::new(StmtKind::ExprStmt(write), span)
 }
