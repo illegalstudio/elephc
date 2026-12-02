@@ -6,11 +6,18 @@
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` via `crate::codegen_support::runtime::io`.
 //!
 //! Key details:
-//! - Returns a `{string => mixed}` hash with the nine documented keys. `eof`
-//!   comes from the `_eof_flags` table; `seekable`/`stream_type` are derived
-//!   from `lseek`; `blocked`/`mode` from `fcntl(F_GETFL)`.
-//! - `wrapper_type` is reported as `"plainfile"` and `uri` as the empty string:
-//!   elephc does not track per-resource open paths.
+//! - Returns a `{string => mixed}` hash in php-src's key order. For ordinary
+//!   descriptors `eof` comes from the `_eof_flags` table; `seekable`/`stream_type`
+//!   are derived from `lseek`; `blocked`/`mode` from `fcntl(F_GETFL)`;
+//!   `wrapper_type` is `"plainfile"` and `uri` the empty string, because elephc
+//!   does not track per-resource open paths.
+//! - `opendir()` handles (`_dir_handles` / `_glob_handles`) report php-src's
+//!   eight-key directory shape (`plainfile`/`dir` or `glob`/`glob`, no `uri`).
+//! - `php://memory` / `php://temp` descriptors are recognised through the
+//!   `_stream_origin` stamp written by `__rt_fopen_php_url`: wrapper `PHP`,
+//!   stream type `MEMORY` / `TEMP`, PHP's normalized `rb` / `w+b` / `a+b` mode,
+//!   and the canonical `php://memory` / `php://temp` URI; `TEMP` omits the
+//!   `timed_out` / `blocked` / `eof` keys exactly like php-src.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::abi;
@@ -101,6 +108,21 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
     }
 
     emitter.label("__rt_sgmd_regular");
+    // -- directory handles and php://memory / php://temp report their own shapes --
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the stream descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::GlobHandles, "x0", "x9", "x10");
+    emitter.instruction("ldr x10, [x9]");                                       // glob_state* = _glob_handles[fd] (0 past the table)
+    emitter.instruction("cbnz x10, __rt_sgmd_glob");                            // opendir(glob://...) handle
+    fd_tables::emit_fd_slot_address(emitter, FdTable::DirHandles, "x0", "x9", "x10");
+    emitter.instruction("ldr x10, [x9]");                                       // DIR* = _dir_handles[fd] (0 past the table)
+    emitter.instruction("cbnz x10, __rt_sgmd_dir");                             // opendir() handle
+    emitter.instruction("cmp x0, #256");                                        // the origin table covers descriptors 0..255
+    emitter.instruction("b.hs __rt_sgmd_probe");                                // larger descriptors are ordinary streams
+    abi::emit_symbol_address(emitter, "x9", "_stream_origin");
+    emitter.instruction("ldrb w10, [x9, x0]");                                  // php:// origin stamp for this descriptor
+    emitter.instruction("cbnz w10, __rt_sgmd_php");                             // php://memory or php://temp stream
+
+    emitter.label("__rt_sgmd_probe");
     // -- seekability: lseek(fd, 0, SEEK_CUR) --
     emitter.instruction("mov x1, #0");                                          // offset 0
     emitter.instruction("mov x2, #1");                                          // SEEK_CUR
@@ -171,21 +193,103 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
     emitter.instruction("bl __rt_hash_new");                                    // allocate the hash; x0 = hash pointer
     emitter.instruction("str x0, [sp, #8]");                                    // save the hash pointer
 
+    // -- keys in php-src's insertion order --
     emit_set_bool_const(emitter, "_meta_key_timed_out", 9, 0);
     emit_set_bool_slot(emitter, "_meta_key_blocked", 7, 24);
     emit_set_bool_slot(emitter, "_meta_key_eof", 3, 32);
-    emit_set_int_const(emitter, "_meta_key_unread_bytes", 12);
-    emit_set_str_slots(emitter, "_meta_key_stream_type", 11, 56, 64);
     emit_set_str_const(emitter, "_meta_key_wrapper_type", 12, "_meta_wrapper_plainfile", 9);
+    emit_set_str_slots(emitter, "_meta_key_stream_type", 11, 56, 64);
     emit_set_str_slots(emitter, "_meta_key_mode", 4, 40, 48);
+    emit_set_int_const(emitter, "_meta_key_unread_bytes", 12);
     emit_set_bool_slot(emitter, "_meta_key_seekable", 8, 16);
     emit_set_str_const(emitter, "_meta_key_uri", 3, "_meta_wrapper_plainfile", 0);
+    emitter.instruction("b __rt_sgmd_return");                                  // return the completed hash
+
+    // -- opendir() handles: php-src's dir stream shape, which has no uri key --
+    emitter.label("__rt_sgmd_dir");
+    emit_dir_shape_aarch64(emitter, "_meta_wrapper_plainfile", 9, "_meta_stype_dir", 3);
+    emitter.instruction("b __rt_sgmd_return");                                  // return the completed hash
+    emitter.label("__rt_sgmd_glob");
+    emit_dir_shape_aarch64(emitter, "_meta_glob", 4, "_meta_glob", 4);
+    emitter.instruction("b __rt_sgmd_return");                                  // return the completed hash
+
+    // -- php://memory and php://temp: kind in bits 0-1, mode class in bits 2-3 --
+    emitter.label("__rt_sgmd_php");
+    emitter.instruction("str x10, [sp, #72]");                                  // save the origin stamp
+    emitter.instruction("lsr x11, x10, #2");                                    // isolate the normalized mode class
+    emitter.instruction("cmp x11, #1");                                         // class 1 = read-write?
+    emitter.instruction("b.eq __rt_sgmd_php_mode_rw");                          // report "w+b"
+    emitter.instruction("cmp x11, #2");                                         // class 2 = append?
+    emitter.instruction("b.eq __rt_sgmd_php_mode_append");                      // report "a+b"
+    abi::emit_symbol_address(emitter, "x9", "_meta_mode_rb");
+    emitter.instruction("mov x11, #2");                                         // length of "rb"
+    emitter.instruction("b __rt_sgmd_php_mode_done");                           // mode resolved
+    emitter.label("__rt_sgmd_php_mode_rw");
+    abi::emit_symbol_address(emitter, "x9", "_meta_mode_wpb");
+    emitter.instruction("mov x11, #3");                                         // length of "w+b"
+    emitter.instruction("b __rt_sgmd_php_mode_done");                           // mode resolved
+    emitter.label("__rt_sgmd_php_mode_append");
+    abi::emit_symbol_address(emitter, "x9", "_meta_mode_apb");
+    emitter.instruction("mov x11, #3");                                         // length of "a+b"
+    emitter.label("__rt_sgmd_php_mode_done");
+    emitter.instruction("str x9, [sp, #40]");                                   // save the mode pointer
+    emitter.instruction("str x11, [sp, #48]");                                  // save the mode length
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the stream descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "x0", "x9", "x10");
+    emitter.instruction("ldrb w10, [x9]");                                      // load _eof_flags[fd] (0 past the table)
+    emitter.instruction("cmp w10, #0");                                         // has end-of-file been observed?
+    emitter.instruction("cset x10, ne");                                        // eof = 1 when the flag byte is set
+    emitter.instruction("str x10, [sp, #32]");                                  // save the eof flag
+    emitter.instruction("mov x0, #16");                                         // initial capacity
+    emitter.instruction("mov x1, #7");                                          // value type = mixed
+    emitter.instruction("bl __rt_hash_new");                                    // allocate the metadata hash
+    emitter.instruction("str x0, [sp, #8]");                                    // save the hash pointer
+    emitter.instruction("ldr x10, [sp, #72]");                                  // reload the origin stamp
+    emitter.instruction("and x10, x10, #3");                                    // isolate the stream kind
+    emitter.instruction("cmp x10, #2");                                         // php://temp omits the stdio status keys
+    emitter.instruction("b.eq __rt_sgmd_temp");                                 // build the TEMP shape
+    emit_set_bool_const(emitter, "_meta_key_timed_out", 9, 0);
+    emit_set_bool_const(emitter, "_meta_key_blocked", 7, 1);
+    emit_set_bool_slot(emitter, "_meta_key_eof", 3, 32);
+    emit_set_str_const(emitter, "_meta_key_wrapper_type", 12, "_meta_wrapper_php", 3);
+    emit_set_str_const(emitter, "_meta_key_stream_type", 11, "_meta_stype_memory", 6);
+    emit_set_str_slots(emitter, "_meta_key_mode", 4, 40, 48);
+    emit_set_int_const(emitter, "_meta_key_unread_bytes", 12);
+    emit_set_bool_const(emitter, "_meta_key_seekable", 8, 1);
+    emit_set_str_const(emitter, "_meta_key_uri", 3, "_meta_uri_memory", 12);
+    emitter.instruction("b __rt_sgmd_return");                                  // return the completed hash
+    emitter.label("__rt_sgmd_temp");
+    emit_set_str_const(emitter, "_meta_key_wrapper_type", 12, "_meta_wrapper_php", 3);
+    emit_set_str_const(emitter, "_meta_key_stream_type", 11, "_meta_stype_temp", 4);
+    emit_set_str_slots(emitter, "_meta_key_mode", 4, 40, 48);
+    emit_set_int_const(emitter, "_meta_key_unread_bytes", 12);
+    emit_set_bool_const(emitter, "_meta_key_seekable", 8, 1);
+    emit_set_str_const(emitter, "_meta_key_uri", 3, "_meta_uri_temp", 10);
 
     // -- return the completed hash --
+    emitter.label("__rt_sgmd_return");
     emitter.instruction("ldr x0, [sp, #8]");                                    // load the final hash pointer
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #96");                                     // release the metadata frame
     emitter.instruction("ret");                                                 // return the metadata hash pointer
+}
+
+/// Builds php-src's directory-stream metadata (no `uri` key) into a fresh hash at `[sp, #8]`.
+///
+/// PHP reports `eof` as false for directory streams even after `readdir()` is exhausted.
+fn emit_dir_shape_aarch64(emitter: &mut Emitter, wrapper_sym: &str, wrapper_len: i64, stype_sym: &str, stype_len: i64) {
+    emitter.instruction("mov x0, #16");                                         // initial capacity
+    emitter.instruction("mov x1, #7");                                          // value type = mixed
+    emitter.instruction("bl __rt_hash_new");                                    // allocate the metadata hash
+    emitter.instruction("str x0, [sp, #8]");                                    // save the hash pointer
+    emit_set_bool_const(emitter, "_meta_key_timed_out", 9, 0);
+    emit_set_bool_const(emitter, "_meta_key_blocked", 7, 1);
+    emit_set_bool_const(emitter, "_meta_key_eof", 3, 0);
+    emit_set_str_const(emitter, "_meta_key_wrapper_type", 12, wrapper_sym, wrapper_len);
+    emit_set_str_const(emitter, "_meta_key_stream_type", 11, stype_sym, stype_len);
+    emit_set_str_const(emitter, "_meta_key_mode", 4, "_meta_mode_r", 1);
+    emit_set_int_const(emitter, "_meta_key_unread_bytes", 12);
+    emit_set_bool_const(emitter, "_meta_key_seekable", 8, 1);
 }
 
 /// Stores one synthetic-wrapper string (mode or URI) as an owned hash value.
@@ -334,6 +438,22 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
     }
 
     emitter.label("__rt_sgmd_regular_x86");
+    // -- directory handles and php://memory / php://temp report their own shapes --
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the stream descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::GlobHandles, "rdi", "r10", "r11");
+    emitter.instruction("cmp QWORD PTR [r10], 0");                              // glob_state* = _glob_handles[fd] (0 past the table)
+    emitter.instruction("jne __rt_sgmd_glob_x86");                              // opendir(glob://...) handle
+    fd_tables::emit_fd_slot_address(emitter, FdTable::DirHandles, "rdi", "r10", "r11");
+    emitter.instruction("cmp QWORD PTR [r10], 0");                              // DIR* = _dir_handles[fd] (0 past the table)
+    emitter.instruction("jne __rt_sgmd_dir_x86");                               // opendir() handle
+    emitter.instruction("cmp rdi, 256");                                        // the origin table covers descriptors 0..255
+    emitter.instruction("jae __rt_sgmd_probe_x86");                             // larger descriptors are ordinary streams
+    abi::emit_symbol_address(emitter, "r10", "_stream_origin");
+    emitter.instruction("movzx r11d, BYTE PTR [r10 + rdi]");                    // php:// origin stamp for this descriptor
+    emitter.instruction("test r11d, r11d");                                     // is this a php://memory or php://temp stream?
+    emitter.instruction("jnz __rt_sgmd_php_x86");                               // build the php:// shape
+
+    emitter.label("__rt_sgmd_probe_x86");
     // -- seekability: lseek(fd, 0, SEEK_CUR) --
     emitter.instruction("xor esi, esi");                                        // offset 0
     emitter.instruction("mov edx, 1");                                          // SEEK_CUR
@@ -402,21 +522,102 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
     emitter.instruction("call __rt_hash_new");                                  // allocate the hash; rax = hash pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the hash pointer
 
+    // -- keys in php-src's insertion order --
     emit_set_bool_const_x86(emitter, "_meta_key_timed_out", 9, 0);
     emit_set_bool_slot_x86(emitter, "_meta_key_blocked", 7, 32);
     emit_set_bool_slot_x86(emitter, "_meta_key_eof", 3, 40);
-    emit_set_int_const_x86(emitter, "_meta_key_unread_bytes", 12);
-    emit_set_str_slots_x86(emitter, "_meta_key_stream_type", 11, 64, 72);
     emit_set_str_const_x86(emitter, "_meta_key_wrapper_type", 12, "_meta_wrapper_plainfile", 9);
+    emit_set_str_slots_x86(emitter, "_meta_key_stream_type", 11, 64, 72);
     emit_set_str_slots_x86(emitter, "_meta_key_mode", 4, 48, 56);
+    emit_set_int_const_x86(emitter, "_meta_key_unread_bytes", 12);
     emit_set_bool_slot_x86(emitter, "_meta_key_seekable", 8, 24);
     emit_set_str_const_x86(emitter, "_meta_key_uri", 3, "_meta_wrapper_plainfile", 0);
+    emitter.instruction("jmp __rt_sgmd_return_x86");                            // return the completed hash
+
+    // -- opendir() handles: php-src's dir stream shape, which has no uri key --
+    emitter.label("__rt_sgmd_dir_x86");
+    emit_dir_shape_x86(emitter, "_meta_wrapper_plainfile", 9, "_meta_stype_dir", 3);
+    emitter.instruction("jmp __rt_sgmd_return_x86");                            // return the completed hash
+    emitter.label("__rt_sgmd_glob_x86");
+    emit_dir_shape_x86(emitter, "_meta_glob", 4, "_meta_glob", 4);
+    emitter.instruction("jmp __rt_sgmd_return_x86");                            // return the completed hash
+
+    // -- php://memory and php://temp: kind in bits 0-1, mode class in bits 2-3 --
+    emitter.label("__rt_sgmd_php_x86");
+    emitter.instruction("mov QWORD PTR [rbp - 88], r11");                       // save the origin stamp
+    emitter.instruction("shr r11, 2");                                          // isolate the normalized mode class
+    emitter.instruction("cmp r11, 1");                                          // class 1 = read-write?
+    emitter.instruction("je __rt_sgmd_php_mode_rw_x86");                        // report "w+b"
+    emitter.instruction("cmp r11, 2");                                          // class 2 = append?
+    emitter.instruction("je __rt_sgmd_php_mode_append_x86");                    // report "a+b"
+    abi::emit_symbol_address(emitter, "r10", "_meta_mode_rb");
+    emitter.instruction("mov r11, 2");                                          // length of "rb"
+    emitter.instruction("jmp __rt_sgmd_php_mode_done_x86");                     // mode resolved
+    emitter.label("__rt_sgmd_php_mode_rw_x86");
+    abi::emit_symbol_address(emitter, "r10", "_meta_mode_wpb");
+    emitter.instruction("mov r11, 3");                                          // length of "w+b"
+    emitter.instruction("jmp __rt_sgmd_php_mode_done_x86");                     // mode resolved
+    emitter.label("__rt_sgmd_php_mode_append_x86");
+    abi::emit_symbol_address(emitter, "r10", "_meta_mode_apb");
+    emitter.instruction("mov r11, 3");                                          // length of "a+b"
+    emitter.label("__rt_sgmd_php_mode_done_x86");
+    emitter.instruction("mov QWORD PTR [rbp - 48], r10");                       // save the mode pointer
+    emitter.instruction("mov QWORD PTR [rbp - 56], r11");                       // save the mode length
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the stream descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "rdi", "r10", "r11");
+    emitter.instruction("movzx r11, BYTE PTR [r10]");                           // load _eof_flags[fd] (0 past the table)
+    emitter.instruction("test r11, r11");                                       // has end-of-file been observed?
+    emitter.instruction("setne r11b");                                          // eof = 1 when the flag byte is set
+    emitter.instruction("movzx r11, r11b");                                     // widen the eof flag to a full word
+    emitter.instruction("mov QWORD PTR [rbp - 40], r11");                       // save the eof flag
+    emitter.instruction("mov rdi, 16");                                         // initial capacity
+    emitter.instruction("mov rsi, 7");                                          // value type = mixed
+    emitter.instruction("call __rt_hash_new");                                  // allocate the metadata hash
+    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the hash pointer
+    emitter.instruction("mov r10, QWORD PTR [rbp - 88]");                       // reload the origin stamp
+    emitter.instruction("and r10, 3");                                          // isolate the stream kind
+    emitter.instruction("cmp r10, 2");                                          // php://temp omits the stdio status keys
+    emitter.instruction("je __rt_sgmd_temp_x86");                               // build the TEMP shape
+    emit_set_bool_const_x86(emitter, "_meta_key_timed_out", 9, 0);
+    emit_set_bool_const_x86(emitter, "_meta_key_blocked", 7, 1);
+    emit_set_bool_slot_x86(emitter, "_meta_key_eof", 3, 40);
+    emit_set_str_const_x86(emitter, "_meta_key_wrapper_type", 12, "_meta_wrapper_php", 3);
+    emit_set_str_const_x86(emitter, "_meta_key_stream_type", 11, "_meta_stype_memory", 6);
+    emit_set_str_slots_x86(emitter, "_meta_key_mode", 4, 48, 56);
+    emit_set_int_const_x86(emitter, "_meta_key_unread_bytes", 12);
+    emit_set_bool_const_x86(emitter, "_meta_key_seekable", 8, 1);
+    emit_set_str_const_x86(emitter, "_meta_key_uri", 3, "_meta_uri_memory", 12);
+    emitter.instruction("jmp __rt_sgmd_return_x86");                            // return the completed hash
+    emitter.label("__rt_sgmd_temp_x86");
+    emit_set_str_const_x86(emitter, "_meta_key_wrapper_type", 12, "_meta_wrapper_php", 3);
+    emit_set_str_const_x86(emitter, "_meta_key_stream_type", 11, "_meta_stype_temp", 4);
+    emit_set_str_slots_x86(emitter, "_meta_key_mode", 4, 48, 56);
+    emit_set_int_const_x86(emitter, "_meta_key_unread_bytes", 12);
+    emit_set_bool_const_x86(emitter, "_meta_key_seekable", 8, 1);
+    emit_set_str_const_x86(emitter, "_meta_key_uri", 3, "_meta_uri_temp", 10);
 
     // -- return the completed hash --
+    emitter.label("__rt_sgmd_return_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // load the final hash pointer
     emitter.instruction("add rsp, 96");                                         // release the metadata spill slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the metadata hash pointer
+}
+
+/// Builds php-src's directory-stream metadata (no `uri` key) into a fresh hash at `[rbp - 16]`.
+fn emit_dir_shape_x86(emitter: &mut Emitter, wrapper_sym: &str, wrapper_len: i64, stype_sym: &str, stype_len: i64) {
+    emitter.instruction("mov rdi, 16");                                         // initial capacity
+    emitter.instruction("mov rsi, 7");                                          // value type = mixed
+    emitter.instruction("call __rt_hash_new");                                  // allocate the metadata hash
+    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the hash pointer
+    emit_set_bool_const_x86(emitter, "_meta_key_timed_out", 9, 0);
+    emit_set_bool_const_x86(emitter, "_meta_key_blocked", 7, 1);
+    emit_set_bool_const_x86(emitter, "_meta_key_eof", 3, 0);
+    emit_set_str_const_x86(emitter, "_meta_key_wrapper_type", 12, wrapper_sym, wrapper_len);
+    emit_set_str_const_x86(emitter, "_meta_key_stream_type", 11, stype_sym, stype_len);
+    emit_set_str_const_x86(emitter, "_meta_key_mode", 4, "_meta_mode_r", 1);
+    emit_set_int_const_x86(emitter, "_meta_key_unread_bytes", 12);
+    emit_set_bool_const_x86(emitter, "_meta_key_seekable", 8, 1);
 }
 
 /// Stores one synthetic-wrapper string as an owned hash value on x86_64.

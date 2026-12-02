@@ -26,8 +26,8 @@ pub(crate) fn lower_fopen(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
             return store_if_result(ctx, inst);
         }
         if is_php_memory_stream(path) {
-            abi::emit_call_label(ctx.emitter, "__rt_tmpfile");
-            box_stream_fd_or_false_result(ctx, "fopen");
+            // The runtime opener stamps the MEMORY/TEMP origin and mode class.
+            emit_runtime_fopen_literal_result(ctx, path, mode)?;
             return store_if_result(ctx, inst);
         }
         if path.starts_with("data://") {
@@ -121,9 +121,8 @@ pub(super) fn emit_literal_fopen_result(
         return Ok(());
     }
     if is_php_memory_stream(path) {
-        abi::emit_call_label(ctx.emitter, "__rt_tmpfile");
-        box_stream_fd_or_false_result(ctx, "fopen");
-        return Ok(());
+        // The runtime opener stamps the MEMORY/TEMP origin and mode class.
+        return emit_runtime_fopen_literal_result(ctx, path, mode);
     }
     if path.starts_with("data://") {
         return emit_literal_data_fopen_result(ctx, path);
