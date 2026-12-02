@@ -920,6 +920,53 @@ fn parse_expr_bp_inner(
                     lhs = Expr::new(ExprKind::Null, span);
                     continue;
                 }
+                // `f()[0] = &$x`: php evaluates the call, then throws, because a call result is a
+                // temporary with no storage to bind.
+                if let ExprKind::ArrayAccess { array, .. } = &lhs.kind {
+                    if matches!(
+                        &array.kind,
+                        ExprKind::FunctionCall { .. }
+                            | ExprKind::MethodCall { .. }
+                            | ExprKind::StaticMethodCall { .. }
+                            | ExprKind::NullsafeMethodCall { .. }
+                            | ExprKind::ExprCall { .. }
+                            | ExprKind::ClosureCall { .. }
+                    ) {
+                        *pos += 1;
+                        let source = parse_expr_bp(tokens, pos, r_bp)?;
+                        let span = span.merge(source.span);
+                        let error = Expr::new(
+                            ExprKind::NewObject {
+                                class_name: crate::syntax::names::Name::from_parts(
+                                    crate::syntax::names::NameKind::FullyQualified,
+                                    vec!["Error".to_string()],
+                                ),
+                                args: vec![Expr::new(
+                                    ExprKind::StringLiteral(
+                                        "Cannot assign by reference to an array dimension of an object"
+                                            .to_string(),
+                                    ),
+                                    span,
+                                )],
+                            },
+                            span,
+                        );
+                        lhs = Expr::new(
+                            ExprKind::Assignment {
+                                target: Box::new(Expr::new(ExprKind::Variable(crate::syntax::names::generated_local_name("__elephc_ref_call_dim")), span)),
+                                value: Box::new(Expr::new(ExprKind::Variable(crate::syntax::names::generated_local_name("__elephc_ref_call_dim")), span)),
+                                result_target: None,
+                                prelude: vec![
+                                    Stmt::new(StmtKind::ExprStmt((**array).clone()), span),
+                                    Stmt::new(StmtKind::Throw(error), span),
+                                ],
+                                conditional_value_temp: None,
+                            },
+                            span,
+                        );
+                        continue;
+                    }
+                }
                 let ExprKind::Variable(target_name) = &lhs.kind else {
                     return Err(CompileError::new(
                         lhs.span,

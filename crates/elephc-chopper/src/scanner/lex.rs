@@ -607,8 +607,9 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
         if C::ACTIVE {
             let tail = &self.source[self.i..];
             // TOKEN_PARSE validation sees the source as PHP's tokenizer does; a compile keeps doc
-            // comments, ends line comments at `?>` and turns inline HTML into output.
-            let inline_aware = self.number_profile != NumberProfile::Validation;
+            // comments, ends line comments at `?>` and turns inline HTML into output. An .lfc source has
+            // no tags, so its comments keep `?>` as text.
+            let inline_aware = self.number_profile != NumberProfile::Validation && !self.forbid_tags;
             let trivia = if inline_aware { compiler_inline_trivia_len(tail) } else { compiler_trivia_len(tail) };
             if trivia != 0 {
                 self.i += trivia;

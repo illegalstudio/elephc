@@ -327,24 +327,28 @@ fn test_parse_static_property_post_increment_expression() {
     ));
 }
 
-/// Verifies that a static-property element alias preserves both lvalue indexes in its AST node.
+/// A static-property element alias binds a hidden local to the source element, then stores a
+/// reference marker over that local into the target element, so both lvalue indexes survive.
 #[test]
 fn test_parse_static_property_element_reference_assignment() {
     let stmts = parse_source("<?php C::$a[$target] = &C::$a[$source];");
-    match &stmts[0].kind {
-        StmtKind::StaticPropertyElementRefAssign {
-            receiver,
-            property,
-            index,
-            source,
-        } => {
-            assert!(matches!(receiver, StaticReceiver::Named(name) if name.as_str() == "C"));
-            assert_eq!(property, "a");
-            assert!(matches!(&index.kind, ExprKind::Variable(name) if name == "target"));
-            assert!(matches!(&source.kind, ExprKind::ArrayAccess { .. }));
-        }
-        other => panic!("expected StaticPropertyElementRefAssign, got {:?}", other),
-    }
+    let StmtKind::Synthetic(parts) = &stmts[0].kind else {
+        panic!("expected a synthetic bind/store/unbind sequence, got {:?}", stmts[0].kind);
+    };
+    assert_eq!(parts.len(), 3);
+    let StmtKind::RefAssign { target: temp, source } = &parts[0].kind else {
+        panic!("expected the hidden local bound to the source element, got {:?}", parts[0].kind);
+    };
+    assert!(matches!(&source.kind, ExprKind::ArrayAccess { index, .. }
+        if matches!(&index.kind, ExprKind::Variable(name) if name == "source")));
+    let StmtKind::StaticPropertyArrayAssign { receiver, property, index, value } = &parts[1].kind else {
+        panic!("expected the element store, got {:?}", parts[1].kind);
+    };
+    assert!(matches!(receiver, StaticReceiver::Named(name) if name.as_str() == "C"));
+    assert_eq!(property, "a");
+    assert!(matches!(&index.kind, ExprKind::Variable(name) if name == "target"));
+    assert!(matches!(&value.kind, ExprKind::ArrayReference(inner)
+        if matches!(&inner.kind, ExprKind::Variable(name) if name == temp)));
 }
 
 /// Static properties remain legal alias sources.

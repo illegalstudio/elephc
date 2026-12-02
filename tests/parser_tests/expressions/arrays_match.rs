@@ -285,7 +285,7 @@ fn test_parse_keyed_and_legacy_reference_array_elements() {
     }
 }
 
-/// `$data['k'] = &$value` keeps the reference marker in the element value.
+/// `$data['k'] = &$value` keeps the array reference marker in the element value.
 #[test]
 fn test_parse_array_element_reference_assignment() {
     let stmts = parse_source("<?php $data['k'] = &$value;");
@@ -300,16 +300,17 @@ fn test_parse_array_element_reference_assignment() {
     assert_eq!(array, "data");
     assert!(matches!(
         &value.kind,
-        ExprKind::Reference(inner)
+        ExprKind::ArrayReference(inner)
             if matches!(&inner.kind, ExprKind::Variable(name) if name == "value")
     ));
 }
 
-/// Non-variable reference elements are rejected instead of silently copying.
+/// A temporary is rejected as a reference element instead of silently copying; an element of an
+/// array is accepted, because php creates it as a reference.
 #[test]
 fn test_parse_rejects_non_variable_reference_array_element() {
     assert!(parse_fails("<?php $refs = [&1];"));
-    assert!(parse_fails("<?php $refs = [&$items[0]];"));
+    assert!(!parse_fails("<?php $refs = [&$items[0]];"));
 }
 
 /// A bare reference after a spread needs a runtime key and is rejected explicitly.

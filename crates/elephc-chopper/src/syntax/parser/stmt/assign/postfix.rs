@@ -515,6 +515,17 @@ fn complex_ref_store(
     source: Expr,
     span: Span,
 ) -> Result<Stmt, CompileError> {
+    // `$GLOBALS['k'] = &$value`: the expression parser rewrote the literal-key element to its
+    // global-storage alias; rebinding a global's own cell needs a storage primitive the backend
+    // lacks, and a plain local rebind would leave the global unset, so it is refused.
+    if let ExprKind::Variable(name) = &target.kind {
+        if crate::syntax::globals_array::is_alias(name) {
+            return Err(CompileError::new(
+                span,
+                "Reference assignment to a $GLOBALS element is not supported",
+            ));
+        }
+    }
     let element_target = is_append || matches!(&target.kind, ExprKind::ArrayAccess { .. });
     let source_is_variable = matches!(&source.kind, ExprKind::Variable(_));
     // `$this->data['forms'][$n] = &$this->build(...)` (Symfony's `FormDataCollector`),
