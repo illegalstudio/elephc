@@ -816,3 +816,20 @@ var_dump($p);
         out.stderr
     );
 }
+
+/// Descriptor keys and redirect targets truncate to a C `int` like php-src: `4294967297`
+/// is descriptor 1, both as a spec key (and `$pipes` key) and as a redirect target.
+#[test]
+fn test_proc_open_truncates_descriptor_numbers_to_c_int() {
+    let out = compile_and_run(
+        r#"<?php
+$p = proc_open('echo hi', [4294967297 => ['pipe', 'w']], $pipes);
+echo implode(',', array_keys($pipes)), ":", stream_get_contents($pipes[1]);
+proc_close($p);
+$p = proc_open('echo err >&2', [1 => ['pipe', 'w'], 2 => ['redirect', 4294967297]], $pipes);
+echo stream_get_contents($pipes[1]);
+echo proc_close($p);
+"#,
+    );
+    assert_eq!(out, "1:hi\nerr\n0");
+}

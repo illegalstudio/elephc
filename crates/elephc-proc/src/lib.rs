@@ -190,6 +190,12 @@ pub unsafe extern "C" fn elephc_proc_builder_env(builder: i64, entry: *const c_c
     })
 }
 
+/// Truncates a descriptor-spec key or redirect target to a C `int`, as php-src's
+/// `(int)nindex` and `(int)Z_LVAL_P(ztarget)` casts do (`4294967297` names descriptor 1).
+fn c_index(value: i64) -> i64 {
+    i64::from(value as std::os::raw::c_int)
+}
+
 /// Stages `['pipe', $mode]` for child descriptor `index`.
 ///
 /// # Safety
@@ -197,7 +203,7 @@ pub unsafe extern "C" fn elephc_proc_builder_env(builder: i64, entry: *const c_c
 #[no_mangle]
 pub unsafe extern "C" fn elephc_proc_builder_pipe(builder: i64, index: i64, mode: *const c_char) -> i64 {
     let child_writes = owned(mode).as_bytes().first() == Some(&b'w');
-    with_builder(builder, |builder| builder.pipe(index, child_writes))
+    with_builder(builder, |builder| builder.pipe(c_index(index), child_writes))
 }
 
 /// Stages `['file', $path, $mode]` for child descriptor `index`.
@@ -219,7 +225,7 @@ pub unsafe extern "C" fn elephc_proc_builder_file(
     let mode = owned(mode).to_string_lossy().into_owned();
     let mut warning = None;
     let staged = with_builder(builder, |builder| {
-        warning = builder.file(index, &path, &mode)?;
+        warning = builder.file(c_index(index), &path, &mode)?;
         Ok(())
     });
     match warning {
@@ -235,25 +241,25 @@ pub unsafe extern "C" fn elephc_proc_builder_file(
 #[no_mangle]
 pub extern "C" fn elephc_proc_builder_fd(builder: i64, index: i64, fd: i64) -> i64 {
     let fd = std::os::raw::c_int::try_from(fd).unwrap_or(-1);
-    with_builder(builder, |builder| builder.inherit(index, fd))
+    with_builder(builder, |builder| builder.inherit(c_index(index), fd))
 }
 
 /// Stages `['null']` for child descriptor `index`.
 #[no_mangle]
 pub extern "C" fn elephc_proc_builder_null(builder: i64, index: i64) -> i64 {
-    with_builder(builder, |builder| builder.null(index))
+    with_builder(builder, |builder| builder.null(c_index(index)))
 }
 
 /// Stages `['socket']` for child descriptor `index`.
 #[no_mangle]
 pub extern "C" fn elephc_proc_builder_socket(builder: i64, index: i64) -> i64 {
-    with_builder(builder, |builder| builder.socket(index))
+    with_builder(builder, |builder| builder.socket(c_index(index)))
 }
 
 /// Stages `['redirect', $target]` for child descriptor `index`.
 #[no_mangle]
 pub extern "C" fn elephc_proc_builder_redirect(builder: i64, index: i64, target: i64) -> i64 {
-    with_builder(builder, |builder| builder.redirect(index, target))
+    with_builder(builder, |builder| builder.redirect(c_index(index), c_index(target)))
 }
 
 /// Spawns a staged builder (always consuming it) and returns the new process id, or 0

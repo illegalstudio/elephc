@@ -177,6 +177,23 @@ fn invalid_file_mode_reports_php_src_text() {
     }
 }
 
+/// Descriptor keys and redirect targets truncate to a C `int` like php-src's casts:
+/// `4294967297` names descriptor 1.
+#[test]
+fn descriptor_keys_and_redirect_targets_truncate_to_c_int() {
+    let builder = elephc_proc_builder_new();
+    unsafe {
+        assert_eq!(elephc_proc_builder_shell(builder, c"echo out; echo err >&2".as_ptr()), 1);
+        assert_eq!(elephc_proc_builder_pipe(builder, 4_294_967_297, c"w".as_ptr()), 1);
+    }
+    assert_eq!(elephc_proc_builder_redirect(builder, 2, 4_294_967_297), 1);
+    let process = elephc_proc_spawn(builder);
+    assert!(process >= PROCESS_ID_BASE, "{}", last_error());
+    assert_eq!(elephc_proc_pipe_index(process, 0), 1);
+    assert_eq!(read_all(elephc_proc_pipe_fd(process, 0)), "out\nerr\n");
+    assert_eq!(elephc_proc_close(process), 0);
+}
+
 /// A normal exit is cached by the first observation and reported again afterwards.
 #[test]
 fn normal_exit_is_cached() {

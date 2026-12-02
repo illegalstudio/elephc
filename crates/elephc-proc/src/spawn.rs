@@ -234,8 +234,8 @@ impl Builder {
             .map(|descriptor| descriptor.index)
             .filter(|index| *index >= 0)
             .max()
-            // Saturate: a PHP_INT_MAX key must not overflow here (a panic in this
-            // `extern "C"` path aborts); the oversized floor then fails dup() as a warning.
+            // Keys arrive truncated to a C `int` (`c_index` in lib.rs); saturating keeps
+            // this `extern "C"` path panic-free (a panic aborts) for any direct caller.
             .map_or(3, |max| max.saturating_add(1).max(3));
         let floor = c_int::try_from(floor).unwrap_or(c_int::MAX);
         // Every child end must sit above the target numbers before the dup2 actions run:
