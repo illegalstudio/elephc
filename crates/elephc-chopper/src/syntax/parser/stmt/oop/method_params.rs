@@ -349,7 +349,7 @@ fn promoted_property_assignment(name: &str, by_ref: bool, span: Span) -> Stmt {
         }, span);
         let write = Expr::new(ExprKind::Runtime(Box::new(RuntimeExpr::Write {
             target,
-            operation: RuntimeWrite::BindReference(name.to_owned()),
+            operation: RuntimeWrite::BindReference(Expr::new(ExprKind::Variable(name.to_owned()), span)),
         })), span);
         return Stmt::new(StmtKind::ExprStmt(write), span);
     }

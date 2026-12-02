@@ -105,8 +105,11 @@ fn parse_ref_assign(
     span: Span,
 ) -> Result<Stmt, CompileError> {
     *pos += 1;
-    if let Some(stmt) = try_parse_reference_append_source(tokens, pos, &target, span)? {
-        return Ok(stmt);
+    // The runtime keeps `&$base[]` as an append-slot source instead of a temporary.
+    if !crate::syntax::parser::runtime_fragment() {
+        if let Some(stmt) = try_parse_reference_append_source(tokens, pos, &target, span)? {
+            return Ok(stmt);
+        }
     }
     let source = parse_expr(tokens, pos)?;
     if !is_valid_reference_source(&source.kind) {
@@ -294,7 +297,10 @@ pub(crate) fn is_valid_reference_source(kind: &ExprKind) -> bool {
             | ExprKind::StaticMethodCall { .. }
             | ExprKind::ClosureCall { .. }
             | ExprKind::ExprCall { .. }
-    )
+    ) || matches!(kind, ExprKind::Runtime(runtime) if matches!(runtime.as_ref(),
+        crate::syntax::parser::ast::RuntimeExpr::AppendSlot(_)
+            | crate::syntax::parser::ast::RuntimeExpr::ObjectMemberCall { .. }
+            | crate::syntax::parser::ast::RuntimeExpr::StaticMember { .. }))
 }
 
 /// Converts a lexer `Token` into an `AssignmentOperator` variant.

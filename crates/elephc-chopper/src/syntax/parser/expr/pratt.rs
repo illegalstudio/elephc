@@ -194,9 +194,7 @@ fn parse_expr_bp_inner(
                 }
                 let span = tokens[*pos].1.span;
                 let increment = tokens[*pos].0 == Token::PlusPlus;
-                if crate::syntax::parser::runtime_fragment() && matches!(
-                    lhs.kind, ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }
-                ) {
+                if crate::syntax::parser::runtime_fragment() && is_runtime_write_target(&lhs) {
                     *pos += 1;
                     lhs = super::runtime_members::property_update(lhs,
                         crate::syntax::parser::ast::RuntimeWrite::IncDec { increment, prefix: false }, span);
@@ -281,6 +279,16 @@ fn parse_expr_bp_inner(
                     continue;
                 }
                 *pos += 1;
+                if crate::syntax::parser::runtime_fragment() && !validating && prefix_increment.is_none()
+                    && matches!(tokens.get(*pos).map(|(token, _)| token), Some(Token::RBracket))
+                {
+                    // The runtime keeps the element an append would create as written; the
+                    // consumer decides whether it is a write target or a reference source.
+                    *pos += 1;
+                    lhs = Expr::new(ExprKind::Runtime(Box::new(
+                        crate::syntax::parser::ast::RuntimeExpr::AppendSlot(lhs))), span);
+                    continue;
+                }
                 if matches!(tokens.get(*pos).map(|(token, _)| token), Some(Token::RBracket)) {
                     lhs = super::append_writes::parse_append_write(
                         lhs, tokens, pos, span, prefix_increment.is_some(),
@@ -967,6 +975,20 @@ fn parse_expr_bp_inner(
                         continue;
                     }
                 }
+                if crate::syntax::parser::runtime_fragment() {
+                    *pos += 1;
+                    let source = parse_expr_bp(tokens, pos, r_bp)?;
+                    if !is_valid_reference_source(&source.kind) {
+                        return Err(CompileError::new(
+                            source.span,
+                            "Reference assignment source must be a variable, array/property element, or a by-reference call",
+                        ));
+                    }
+                    let span = span.merge(source.span);
+                    lhs = super::runtime_members::property_update(
+                        lhs, crate::syntax::parser::ast::RuntimeWrite::BindReference(source), span);
+                    continue;
+                }
                 let ExprKind::Variable(target_name) = &lhs.kind else {
                     return Err(CompileError::new(
                         lhs.span,
@@ -1006,6 +1028,17 @@ fn parse_expr_bp_inner(
             // Widen only the END so the span covers through the value expression;
             // the start stays on the operator token, keeping diagnostics anchored.
             let span = span.merge(rhs.span);
+            if crate::syntax::parser::runtime_fragment() && !validating && is_runtime_write_target(&lhs) {
+                let operation = match op {
+                    AssignmentOperator::Assign => crate::syntax::parser::ast::RuntimeWrite::Assign { op: None, value: rhs },
+                    AssignmentOperator::Compound(op) => {
+                        crate::syntax::parser::ast::RuntimeWrite::Assign { op: Some(op), value: rhs }
+                    }
+                    AssignmentOperator::NullCoalesce => crate::syntax::parser::ast::RuntimeWrite::NullCoalesce(rhs),
+                };
+                lhs = super::runtime_members::property_update(lhs, operation, span);
+                continue;
+            }
             if crate::syntax::parser::runtime_fragment() && matches!(op, AssignmentOperator::NullCoalesce)
                 && !super::append_writes::is_null_append_property(&lhs)
             {
@@ -1188,6 +1221,22 @@ fn parse_expr_bp_inner(
         return Err(CompileError::new(lhs.span, "Cannot use [] for reading"));
     }
     Ok(lhs)
+}
+
+/// Targets the runtime keeps as a source-level write: everything but a plain variable.
+pub(super) fn is_runtime_write_target(target: &Expr) -> bool {
+    matches!(
+        target.kind,
+        ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }
+            | ExprKind::StaticPropertyAccess { .. } | ExprKind::ArrayAccess { .. }
+    ) || matches!(&target.kind, ExprKind::Runtime(runtime) if matches!(runtime.as_ref(),
+        crate::syntax::parser::ast::RuntimeExpr::AppendSlot(_)
+            | crate::syntax::parser::ast::RuntimeExpr::VariableVariable(_)
+            | crate::syntax::parser::ast::RuntimeExpr::StaticMember {
+                member: crate::syntax::parser::ast::RuntimeClassMember::Property(_)
+                    | crate::syntax::parser::ast::RuntimeClassMember::ComputedProperty(_),
+                ..
+            }))
 }
 
 /// Returns whether the expression at `start` begins with a numeric literal token.

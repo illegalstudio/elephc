@@ -267,7 +267,8 @@ fn lower_statement(scope: &Scope<'_>, stmt: Stmt, statements: &mut Vec<EvalStmt>
             StmtKind::ExprStmt(value) => match value.kind {
                 ExprKind::Runtime(write) if matches!(write.as_ref(), RuntimeExpr::Write { .. }) => {
                     let RuntimeExpr::Write { target, operation } = *write else { unreachable!() };
-                    writes::lower_write(scope, target, operation)?
+                    writes::lower_write(scope, target, operation, statements)?;
+                    return Some(());
                 }
                 ExprKind::Closure { .. } => return None,
                 ExprKind::PreIncrement(name) | ExprKind::PostIncrement(name) => EvalStmt::IncDecVar {

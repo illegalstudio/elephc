@@ -609,9 +609,7 @@ fn parse_prefix_inc_dec(
         }
     }
     if let Ok((target, append_kind)) = operand {
-        if crate::syntax::parser::runtime_fragment() && matches!(
-            target.kind, ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }
-        ) {
+        if crate::syntax::parser::runtime_fragment() && super::pratt::is_runtime_write_target(&target) {
             return Ok(super::runtime_members::property_update(
                 target, crate::syntax::parser::ast::RuntimeWrite::IncDec { increment, prefix: true }, span,
             ));

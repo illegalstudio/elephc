@@ -27,6 +27,9 @@ pub enum RuntimeExpr {
     },
     /// `$$name` / `${expr}`: the local whose name the operand evaluates to.
     VariableVariable(Expr),
+    /// `base[]`: the element an append would create, valid only as a write target or as the
+    /// source of a reference bind (`$x = &$base[];`).
+    AppendSlot(Expr),
     GenericFunction {
         name: Name,
         type_args: Vec<TypeExpr>,
@@ -50,7 +53,9 @@ pub enum RuntimeExpr {
 pub enum RuntimeWrite {
     Assign { op: Option<BinOp>, value: Expr },
     Append(Expr),
-    BindReference(String),
+    /// `target = &source`: the source is any storage PHP can alias, including a by-reference
+    /// call and an `AppendSlot`.
+    BindReference(Expr),
     /// `target ??= value`: assigns only when the target is unset or null.
     NullCoalesce(Expr),
     IncDec { increment: bool, prefix: bool },
@@ -92,7 +97,7 @@ impl RuntimeExpr {
                 operands.push(object);
                 Some(arguments)
             }
-            Self::UnaryPlus(value) | Self::VariableVariable(value) => {
+            Self::UnaryPlus(value) | Self::VariableVariable(value) | Self::AppendSlot(value) => {
                 operands.push(value);
                 None
             }
@@ -119,7 +124,7 @@ impl RuntimeExpr {
             }
             Self::Write { target, operation } => {
                 operands.push(target);
-                if let RuntimeWrite::Assign { value, .. } | RuntimeWrite::Append(value) | RuntimeWrite::NullCoalesce(value) = operation {
+                if let RuntimeWrite::Assign { value, .. } | RuntimeWrite::Append(value) | RuntimeWrite::NullCoalesce(value) | RuntimeWrite::BindReference(value) = operation {
                     operands.push(value);
                 }
                 None
@@ -140,7 +145,7 @@ impl RuntimeExpr {
                 operands.push(object);
                 Some(arguments)
             }
-            Self::UnaryPlus(value) | Self::VariableVariable(value) => {
+            Self::UnaryPlus(value) | Self::VariableVariable(value) | Self::AppendSlot(value) => {
                 operands.push(value);
                 None
             }
@@ -167,7 +172,7 @@ impl RuntimeExpr {
             }
             Self::Write { target, operation } => {
                 operands.push(target);
-                if let RuntimeWrite::Assign { value, .. } | RuntimeWrite::Append(value) | RuntimeWrite::NullCoalesce(value) = operation {
+                if let RuntimeWrite::Assign { value, .. } | RuntimeWrite::Append(value) | RuntimeWrite::NullCoalesce(value) | RuntimeWrite::BindReference(value) = operation {
                     operands.push(value);
                 }
                 None
