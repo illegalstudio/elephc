@@ -7956,6 +7956,32 @@ var_dump(fopen('php://fd/-1', 'w'));
     }
 }
 
+/// Verifies `fclose()` bounds its filter-table clears to descriptors 0..255 in a CLI build.
+///
+/// `_stream_read_filters` and `_stream_write_filters` hold 256 bytes, but the descriptor
+/// bound check before the clears was only emitted for web applications, so closing a
+/// descriptor >= 256 zeroed bytes past both tables. A wrong byte in adjacent `.bss` has
+/// no reliable PHP-visible symptom, so this checks the emitted assembly on both
+/// architectures: the bound check must sit between the user-filter teardown call and the
+/// read-filter clear.
+#[test]
+fn test_fclose_bounds_filter_table_clears_on_every_build() {
+    for (target, bound) in [("macos-aarch64", "cmp x0, #256"), ("linux-x86_64", "cmp rax, 256")] {
+        let dir = make_cli_test_dir("elephc_fclose_bound");
+        let php = dir.join("main.php");
+        std::fs::write(&php, "<?php $f = fopen('php://memory', 'r'); fclose($f);\n").unwrap();
+        let mut command = elephc_cli_command(&dir);
+        command.args(["--emit-asm", "--target", target]);
+        let output = command.arg(&php).output().unwrap();
+        assert!(output.status.success(), "{target}: {}", String::from_utf8_lossy(&output.stderr));
+        let assembly = std::fs::read_to_string(php.with_extension("s")).unwrap();
+        let teardown = assembly.find("__rt_user_filter_close_fd").expect("fclose lowering");
+        let clear = teardown + assembly[teardown..].find("_stream_read_filters").expect("read-filter clear");
+        assert!(assembly[teardown..clear].contains(bound), "{target}: unbounded filter clear");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// Verifies a throwing wrapper read closes its hidden file_get_contents() handle.
 ///
 /// Without exceptional cleanup, repeated caught failures fill all 256 wrapper handle
