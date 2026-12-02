@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from run_test_shard import run
+from run_test_shard import artifact_dirs, check_native_reuse, native_cache_root, run
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -97,6 +97,71 @@ class ShardExecution(unittest.TestCase):
                  patch("run_test_shard.shutil.which", side_effect=lambda name: None if name == tool else "/tool"):
                 with self.assertRaisesRegex(ValueError, f"missing preinstalled {tool}"):
                     run("codegen", "linux-x86_64", "2", "32", self.root, {})
+
+
+class NativeArtifactReuse(unittest.TestCase):
+    """Detect restored native artifacts that a shard rebuilt under another fingerprint."""
+
+    def setUp(self):
+        """Point the native cache at an empty temporary root."""
+        tmp = tempfile.TemporaryDirectory(prefix=".native-cache.", dir=ROOT)
+        self.addCleanup(tmp.cleanup)
+        self.env = {"ELEPHC_NATIVE_CACHE": tmp.name, "PATH": "/guard:/bin", "TMPDIR": "/t"}
+
+    def artifact(self, package, fingerprint, target="linux-x86_64"):
+        """Create one fingerprint-level artifact directory and return its path parts."""
+        parts = (package, "1.0", "r1", "a" * 64, target, "abi", fingerprint * 64)
+        (Path(self.env["ELEPHC_NATIVE_CACHE"]) / "artifacts" / Path(*parts)).mkdir(parents=True)
+        return parts
+
+    def check(self, before):
+        """Run the production comparison against the cache as it is now."""
+        check_native_reuse(before, artifact_dirs(self.env, "linux-x86_64"), self.env)
+
+    def test_restored_and_reused_artifacts_pass(self):
+        self.artifact("gmp", "b")
+        before = artifact_dirs(self.env, "linux-x86_64")
+        self.check(before)
+
+    def test_codegen_prints_the_fingerprint_environment_lines(self):
+        env = {"PATH": "/guard:/bin", "TMPDIR": "/t", "RUST_MIN_STACK": "1"}
+        with patch("run_test_shard.execute"), patch("run_test_shard.shutil.which", return_value="/t"), \
+             patch("builtins.print") as printed, tempfile.TemporaryDirectory(dir=ROOT) as root:
+            run("codegen", "linux-x86_64", "1", "4", root, env)
+        self.assertIn("PATH=/guard:/bin\nTMPDIR=/t\nTMP=\nTEMP=", [call[0][0] for call in printed.call_args_list])
+
+    def test_restored_and_rebuilt_artifact_fails_naming_the_package(self):
+        self.artifact("gmp", "b")
+        self.artifact("zlib", "b")
+        before = artifact_dirs(self.env, "linux-x86_64")
+        self.artifact("gmp", "c")
+        with self.assertRaises(ValueError) as caught:
+            self.check(before)
+        message = str(caught.exception)
+        self.assertIn("gmp", message)
+        self.assertNotIn("zlib", message)
+        self.assertIn("/guard:/bin", message)
+        self.assertIn("forbid-consumer-builds", message)
+
+    def test_cold_cache_builds_without_failing(self):
+        before = artifact_dirs(self.env, "linux-x86_64")
+        self.artifact("gmp", "b")
+        with patch("builtins.print") as printed:
+            self.check(before)
+        self.assertIn("gmp", printed.call_args[0][0])
+
+    def test_other_targets_are_ignored(self):
+        self.artifact("gmp", "b", target="linux-aarch64")
+        before = artifact_dirs(self.env, "linux-x86_64")
+        self.assertEqual(before, set())
+        self.artifact("gmp", "c", target="linux-aarch64")
+        self.check(before)
+
+    def test_cache_root_follows_the_compiler_precedence(self):
+        self.assertEqual(native_cache_root({"XDG_CACHE_HOME": "/x", "HOME": "/h"}), Path("/x/elephc/native"))
+        self.assertEqual(native_cache_root({"HOME": "/h"}), Path("/h/.cache/elephc/native"))
+        self.assertEqual(native_cache_root({"ELEPHC_NATIVE_CACHE": "/n", "HOME": "/h"}), Path("/n"))
+        self.assertIsNone(native_cache_root({}))
 
 
 if __name__ == "__main__":

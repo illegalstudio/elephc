@@ -1585,9 +1585,9 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/gmp
-          key: gmp-native-linux-x86_64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: gmp-native-v2-linux-x86_64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
           restore-keys: |
-            gmp-native-linux-x86_64-
+            gmp-native-v2-linux-x86_64-
 
       - name: Ensure GMP configure dependency
         # The image contract includes m4; provisioning belongs to its build.
@@ -1653,9 +1653,9 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/libsodium
             ~/.cache/elephc/native/sources
-          key: libsodium-native-linux-x86_64-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: libsodium-native-v2-linux-x86_64-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
           restore-keys: |
-            libsodium-native-linux-x86_64-
+            libsodium-native-v2-linux-x86_64-
 
       - name: Restore shared compiler
         uses: ./.github/actions/restore-build-artifact
