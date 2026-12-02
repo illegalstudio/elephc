@@ -84,6 +84,11 @@ pub(super) fn lower_static_method_call_bound(
         ) {
             return call;
         }
+        if let Some(call) = super::private_late_static_calls::try_lower_override_late_static_call(
+            ctx, receiver, method, args, expr, object_receiver,
+        ) {
+            return call;
+        }
     }
     let magic_args;
     let (dispatch_method, call_args) = if let Some(args) = (binding
