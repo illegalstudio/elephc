@@ -45,12 +45,16 @@ def prepare(archive, curl, family):
     return "ready"
 
 
-def attempt_status(prepared, tests):
-    """A skipped test phase is valid only when a transfer recovery is required."""
-    if prepared == "retryable-transfer" and tests == "skipped":
+def attempt_status(prepared, tests, stalled=""):
+    """A skipped test phase is valid only when a transfer recovery is required.
+
+    A shard that stalled before its first test finishes its step successfully but names
+    the stalled step; that is never `passed`, only a request for the recovery runner.
+    """
+    if prepared == "retryable-transfer" and tests == "skipped" and not stalled:
         return "retryable-transfer"
     if prepared == "ready" and tests == "success":
-        return "passed"
+        return "retryable-stall" if stalled else "passed"
     raise ValueError("Shard has no successful test execution")
 
 
@@ -69,7 +73,8 @@ def main():
     elif action == "prepare":
         output(prepare(os.environ["ARCHIVE_STATUS"], os.environ["CURL_STATUS"], os.environ["FAMILY"]))
     elif action == "attempt":
-        output(attempt_status(os.environ["PREPARED"], os.environ["TESTS_OUTCOME"]))
+        output(attempt_status(os.environ["PREPARED"], os.environ["TESTS_OUTCOME"],
+                              os.environ.get("STALLED", "")))
     else:
         raise ValueError("Unknown shard recovery operation")
 

@@ -30,7 +30,7 @@ inputs:
     required: true
 outputs:
   status:
-    description: passed or retryable-transfer; all other outcomes fail this action
+    description: passed, retryable-transfer or retryable-stall (no test had started); all other outcomes fail this action
     value: ${{ steps.result.outputs.status }}
 runs:
   using: composite
@@ -120,6 +120,8 @@ runs:
       env:
         PREPARED: ${{ steps.prepare.outputs.status }}
         TESTS_OUTCOME: ${{ steps.tests.outcome }}
+        # Set by run_test_shard.py when a command stalled before the first test started.
+        STALLED: ${{ steps.tests.outputs.stalled }}
       run: python3 -B scripts/ci/shard_recovery.py attempt
     - name: Upload JUnit report
       if: always()
