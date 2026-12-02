@@ -570,14 +570,12 @@ fn parse_optional_property_type(
     // Excluding these tokens here made `public false $v;` parse
     // as an untyped property whose NAME is a keyword — an immediate statement-level error.
     // A type may also open with a keyword member: `null|string`, `false|int` (phpunit's
-    // `WithEnvironmentVariable`), or a class-relative `self`/`parent`; a parenthesized
-    // `(A&B)|null` DNF type opens with `(`.
+    // `WithEnvironmentVariable`), or a class-relative `self`/`parent`.
     let starts_type = matches!(
         tokens.get(*pos).map(|(t, _)| t),
         Some(Token::Identifier(_))
             | Some(Token::Question)
             | Some(Token::Backslash)
-            | Some(Token::LParen)
             | Some(Token::False)
             | Some(Token::True)
             | Some(Token::Null)

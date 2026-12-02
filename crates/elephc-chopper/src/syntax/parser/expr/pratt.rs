@@ -896,7 +896,27 @@ fn parse_expr_bp_inner(
                 if validating {
                     // TOKEN_PARSE only needs the grammar of the reference source.
                     *pos += 1;
-                    let _source = parse_expr_bp(tokens, pos, r_bp)?;
+                    let source = parse_expr_bp(tokens, pos, r_bp)?;
+                    // PHP's grammar takes `variable` after the ampersand, so a literal or a
+                    // `new` expression is a syntax error, as it is for the statement form.
+                    if matches!(
+                        source.kind,
+                        ExprKind::IntLiteral(_)
+                            | ExprKind::FloatLiteral(_)
+                            | ExprKind::StringLiteral(_)
+                            | ExprKind::BoolLiteral(_)
+                            | ExprKind::Null
+                            | ExprKind::NewObject { .. }
+                            | ExprKind::NewGeneric { .. }
+                            | ExprKind::NewDynamic { .. }
+                            | ExprKind::NewDynamicObject { .. }
+                            | ExprKind::NewScopedObject { .. }
+                    ) {
+                        return Err(CompileError::new(
+                            source.span,
+                            "Reference assignment source must be a variable, array/property element, or a by-reference call",
+                        ));
+                    }
                     lhs = Expr::new(ExprKind::Null, span);
                     continue;
                 }

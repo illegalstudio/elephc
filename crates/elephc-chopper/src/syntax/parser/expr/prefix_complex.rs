@@ -881,6 +881,7 @@ fn parse_closure_params(
         } else {
             None
         };
+        let type_ann = crate::syntax::parser::stmt::params::runtime_implicit_nullable(type_ann, &default, is_ref);
         params.push((name.to_owned(), type_ann, default, is_ref));
     }
     if *pos >= tokens.len() || tokens[*pos].0 != Token::RParen {

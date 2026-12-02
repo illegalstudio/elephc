@@ -52,6 +52,22 @@ int(5)\n"
     );
 }
 
+/// Verifies code run through `eval` widens a `T $p = null` function, method and closure
+/// parameter the same way: the default and an explicit null arrive as null. The output is
+/// `php -n` 8.5's with the deprecations switched off, since eval code reports none here.
+#[test]
+fn test_implicitly_nullable_params_in_eval_code_hold_null() {
+    let out = compile_and_run(
+        r#"<?php
+error_reporting(E_ALL & ~E_DEPRECATED);
+eval('function f(int $x = null) { var_dump($x); } f(); f(null); f(3);');
+eval('class Q { function m(string $s = null) { var_dump($s); } } (new Q)->m(); (new Q)->m(null);');
+eval('$c = function (array $a = null) { var_dump($a); }; $c(); $c(null);');
+"#,
+    );
+    assert_eq!(out, "NULL\nNULL\nint(3)\nNULL\nNULL\nNULL\nNULL\n");
+}
+
 /// Verifies methods, static methods, constructors, interface and trait methods, closures and
 /// arrow functions widen the same way.
 #[test]
@@ -260,6 +276,10 @@ p(); t(); p(ptr_null());
 
 /// Verifies a deprecation from a class file autoloaded while checking is still reported when
 /// the checker then rejects the program, ahead of the error, as php prints it first.
+///
+/// The rejected construct is a bare `return;` in a function with a return type, which php itself
+/// refuses at compile time; `f([1])` against `int $i` is a run-time TypeError in php, so it
+/// compiles, and the checker no longer refuses it.
 #[test]
 fn test_implicitly_nullable_param_deprecation_from_autoload_precedes_check_error() {
     let dir = make_cli_test_dir("elephc_cli_test_implicit_nullable_autoload");
@@ -273,7 +293,7 @@ fn test_implicitly_nullable_param_deprecation_from_autoload_precedes_check_error
     let main = dir.join("main.php");
     fs::write(
         &main,
-        "<?php\n(new App\\K())->m();\nfunction f(int $i): int { return $i; }\necho f([1]);\n",
+        "<?php\n(new App\\K())->m();\nfunction f(int $i): int { return; }\necho f(1);\n",
     )
     .unwrap();
     let output = elephc_cli_command(&dir).arg("--check").arg(&main).output().unwrap();

@@ -1947,6 +1947,10 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
                     );
                     crate::progress::clear();
                     if !crate::docblock::erasure::report_original_instead() {
+                        // A file autoloaded while checking compiled before the error, as in php.
+                        for warning in errors::take_deferred_warnings() {
+                            errors::report_warning(&warning);
+                        }
                         errors::report(&e);
                     }
                     process::exit(1);
@@ -2149,6 +2153,10 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
             declaration_paths.entry(name.clone()).or_insert_with(|| path.clone());
         }
         if !crate::docblock::erasure::report_original_instead() {
+            // A file autoloaded while checking compiled before the error, as in php.
+            for warning in errors::take_deferred_warnings() {
+                errors::report_warning(&warning);
+            }
             errors::report(&e.resolve_declaration_files(&declaration_paths));
         }
         process::exit(1);
