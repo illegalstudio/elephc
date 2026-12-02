@@ -351,3 +351,64 @@ echo f(new P), f(new C), "\n";
 PC
 "#);
 }
+
+/// An override that implements a declared `int` interface method is read through the interface as an `int`, so its slot is not boxed.
+#[test]
+fn test_override_return_slots_interface_typed_slot_keeps_interface_abi() {
+    assert_clean(compile_and_run_with_heap_debug(r#"<?php
+interface J { function w(): int; }
+class E { function w() { return "e"; } }
+class F extends E implements J { function w(): int { return 7; } }
+function j(J $j) { $x = $j->w(); var_dump($x + 1); }
+j(new F);
+function e(E $e) { var_dump($e->w()); }
+e(new E);
+"#), r#"int(8)
+string(1) "e"
+"#);
+}
+
+/// A `: static` override of an untyped `int` parent keeps the object its call sites rebind to the receiver.
+#[test]
+fn test_override_return_slots_late_static_override_keeps_its_object() {
+    assert_clean(compile_and_run_with_heap_debug(r#"<?php
+class P0 { function make() { return 1; } }
+class P1 extends P0 { function make(): static { return $this; } }
+$p = new P1; echo get_class($p->make()), "\n";
+function m(P0 $p) { var_dump($p->make()); } m(new P0);
+"#), r#"P1
+int(1)
+"#);
+}
+
+/// Function bodies checked before method inference read an untyped abstract slot whose overrides return properties as `mixed`, not as the syntactic `int` guess.
+#[test]
+fn test_override_return_slots_untyped_abstract_slot_is_mixed_before_method_inference() {
+    assert_clean(compile_and_run_with_heap_debug(r#"<?php
+abstract class B { abstract function v(); }
+class C extends B { public $s = "x"; function v() { return $this->s; } }
+class D extends B { public $t = "y"; function v() { return $this->t; } }
+function f(B $b) { return $b->v(); }
+var_dump(f(new C)); var_dump(f(new D));
+function g(B $b) { $v = $b->v(); return $v . "!"; }
+echo g(new C), g(new D), "\n";
+"#), r#"string(1) "x"
+string(1) "y"
+x!y!
+"#);
+}
+
+/// Sibling `return $this` overrides of an untyped abstract method chain through the abstract class without boxing.
+#[test]
+fn test_override_return_slots_sibling_fluent_overrides_share_the_common_class() {
+    assert_clean(compile_and_run_with_heap_debug(r#"<?php
+abstract class B { public $n = 0; abstract function bump(); function get() { return $this->n; } }
+class C extends B { function bump() { $this->n++; return $this; } function onlyC() { return "c" . $this->n; } }
+class D extends B { function bump() { $this->n += 10; return $this; } }
+function twice(B $b) { return $b->bump()->bump()->get(); }
+echo twice(new C), " ", twice(new D), "\n";
+$c = new C; echo $c->bump()->onlyC(), "\n";
+"#), r#"2 20
+c1
+"#);
+}

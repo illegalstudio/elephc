@@ -11,14 +11,18 @@
 //! - A slot is a method key plus the topmost non-private ancestor declaring it; private
 //!   methods never join an inherited slot.
 //! - Agreeing members are left alone (object returns may narrow to a subclass). An abstract
-//!   untyped member has no body to infer from and takes the agreed type.
+//!   untyped member has no body to infer from and takes the agreed type, or the nearest
+//!   common class of sibling object returns.
+//! - `static` returns and members implementing a declared interface method are left alone:
+//!   late-static rebinding and interface wrappers read the member's own type.
 //! - Disagreeing members all return the root's declared type, or `Mixed` when the root is
 //!   untyped. Declared members keep their own type in `ClassInfo::override_return_guards`
 //!   so EIR lowering still verifies it before converting to the shared representation.
 //! - Widening is recorded in `Checker::override_return_slot_types` and never undone, which
 //!   keeps the surrounding fixed point monotone.
 //! - A provisional pass on syntactic signatures runs before function bodies are checked,
-//!   because those bodies are not walked again after the method pass.
+//!   because those bodies are not walked again after the method pass. It reads untyped
+//!   abstract members as `Mixed` unless every override declares its return type.
 
 use std::collections::BTreeMap;
 
@@ -137,9 +141,16 @@ impl Checker {
         match agreed {
             Some(agreed) => {
                 // Only an untyped abstract member has no type of its own to keep.
-                let Some(agreed) = agreed else {
+                let Some(mut agreed) = agreed else {
                     return false;
                 };
+                // A syntactic signature is a guess for any untyped body (`return $this->s`
+                // reads as `int`), and the function bodies this provisional pass serves are
+                // never walked again. An untyped abstract member therefore reads as `Mixed`
+                // until the method pass has inferred every override.
+                if !permanent && members.iter().any(|member| !member.declared) {
+                    agreed = PhpType::Mixed;
+                }
                 for member in members.iter().filter(|member| member.own_type.is_none()) {
                     changed |= self.set_override_return(&member.class_name, key, is_static, &agreed);
                 }
@@ -217,6 +228,8 @@ impl Checker {
         let owner = impl_class.as_deref().unwrap_or(class_name);
         let owner_info = self.classes.get(owner)?;
         if !override_return_is_plain_value(sig)
+            || self.override_return_is_late_static(info, key, is_static)
+            || self.override_return_is_interface_typed(info, key, is_static)
             || owner_info.is_internal
             || info.is_internal
             || owner.contains('<')
@@ -243,10 +256,38 @@ impl Checker {
         })
     }
 
+    /// Whether `info`'s `key` declares a late-static (`static`) return, which call sites rebind
+    /// to the receiver's class from the return syntax rather than from the signature.
+    fn override_return_is_late_static(&self, info: &ClassInfo, key: &str, is_static: bool) -> bool {
+        if is_static {
+            info.late_static_static_method_returns.contains_key(key)
+        } else {
+            info.late_static_method_returns.contains_key(key)
+        }
+    }
+
+    /// Whether an interface `info` implements declares `key` with a non-boxed return. Calls
+    /// through that interface read the implementation's result with the interface's type, and
+    /// its method-table wrapper only boxes narrower results into `Mixed`, never unboxes.
+    fn override_return_is_interface_typed(
+        &self,
+        info: &ClassInfo,
+        key: &str,
+        is_static: bool,
+    ) -> bool {
+        !is_static
+            && info.interfaces.iter().any(|name| {
+                self.interfaces.get(name).and_then(|iface| iface.methods.get(key)).is_some_and(
+                    |sig| !matches!(sig.return_type.codegen_repr(), PhpType::Mixed),
+                )
+            })
+    }
+
     /// Returns `Some(agreed)` when every member already returns a representation its
-    /// ancestors' callers read correctly; the inner value is the single known type an untyped
-    /// abstract member should take, or `None` when no member has one to offer or the known
-    /// types differ only by object narrowing. Returns `None` when the slot must widen.
+    /// ancestors' callers read correctly; the inner value is the type an untyped abstract
+    /// member should take (the members' single known type, or the nearest common class or
+    /// interface of their object returns), or `None` when no member has one to offer.
+    /// Returns `None` when the slot must widen.
     fn agreed_override_return(&self, members: &[SlotMember]) -> Option<Option<PhpType>> {
         let by_class: BTreeMap<&str, &SlotMember> = members
             .iter()
@@ -289,11 +330,19 @@ impl Checker {
         let Some(first) = known.next() else {
             return Some(None);
         };
-        if known.all(|ty| ty == first) {
-            Some(Some(first.clone()))
-        } else {
-            None
+        let mut agreed = first.clone();
+        for ty in known {
+            agreed = match (&agreed, ty) {
+                _ if agreed == *ty => agreed,
+                // Sibling `return $this` overrides keep one object representation; the
+                // abstract member reads them as their nearest common class or interface.
+                (PhpType::Object(left), PhpType::Object(right)) => {
+                    self.common_object_type(left, right)?
+                }
+                _ => return None,
+            };
         }
+        Some(Some(agreed))
     }
 
     /// Whether a caller expecting `ancestor` reads a `child` return correctly: the same type,
@@ -310,8 +359,13 @@ impl Checker {
             (PhpType::Union(child_members), PhpType::Union(ancestor_members))
                 if child_members.len() == ancestor_members.len() =>
             {
-                child_members.iter().zip(ancestor_members).all(|(child, ancestor)| {
-                    child == ancestor || self.override_return_fits(child, ancestor)
+                // Members pair up one-to-one in any order (`Kind|null` under `?UnitEnum`).
+                let mut unused: Vec<&PhpType> = ancestor_members.iter().collect();
+                child_members.iter().all(|child| {
+                    let found = unused.iter().position(|ancestor| {
+                        child == *ancestor || self.override_return_fits(child, ancestor)
+                    });
+                    found.map(|index| unused.swap_remove(index)).is_some()
                 })
             }
             _ => false,
