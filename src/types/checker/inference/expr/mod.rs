@@ -18,8 +18,7 @@ mod basic;
 mod buffer_merges;
 mod class_refs;
 mod conditional_flow;
-mod conditional_operands;
-pub(in crate::types::checker) use conditional_flow::{ConditionalFlow, FlowSnapshot};
+mod conditional_operands;pub(in crate::types::checker) use conditional_flow::{ConditionalFlow, FlowSnapshot};
 mod effects;
 mod eager_operands;
 mod calls_objects;
@@ -316,6 +315,30 @@ fn merge_array_branch_types(acc: &PhpType, next: &PhpType) -> Option<PhpType> {
         }),
         _ => None,
     }
+}
+
+/// Joins two array-typed arms of a syntactic merge (ternary, `match`, a function's returns).
+///
+/// The syntactic merge has no checker to ask, but two arrays must stay an array: pairs of one
+/// shape join elementwise through [`merge_array_branch_types`], a list beside a hash joins into
+/// the hash that holds both (`join_list_with_hash`, the checker's branch join), and any other
+/// pair of arrays is PHP's unrestricted array contract. Returns `None` unless both arms are
+/// arrays.
+pub(in crate::types::checker::inference) fn join_array_branch_pair(
+    a: &PhpType,
+    b: &PhpType,
+) -> Option<PhpType> {
+    let array_like = |ty: &PhpType| {
+        matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. }) || ty.is_php_array()
+    };
+    if !array_like(a) || !array_like(b) {
+        return None;
+    }
+    Some(
+        merge_array_branch_types(a, b)
+            .or_else(|| conditional_flow::join_list_with_hash(a, b))
+            .unwrap_or_else(PhpType::php_array),
+    )
 }
 
 /// Joins the non-null value and default types of `??`.

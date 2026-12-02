@@ -145,6 +145,10 @@ pub(crate) fn wider_type_syntactic(a: &PhpType, b: &PhpType) -> PhpType {
     if *b == PhpType::Void {
         return a.clone();
     }
+    // Two arrays stay an array, joined element-wise like the checker's own branch merges.
+    if let Some(array) = super::expr::join_array_branch_pair(a, b) {
+        return array;
+    }
     // A value keeps its type: `Str` or `Float` absorbing an `Int` or an array stored one arm in
     // the other's slot (an int returned beside a string printed as `"1"`). Two arms that
     // disagree have no single scalar representation, so the join is `mixed`.

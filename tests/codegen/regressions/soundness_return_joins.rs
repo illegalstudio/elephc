@@ -179,3 +179,22 @@ echo same($argc), same_s($argc), flt($argc), pick($argc), ie($argc), "\n";
     assert_eq!(declared_return(&ir, "function pick("), "Heap(Mixed)");
     assert_eq!(declared_return(&ir, "function ie("), "Heap(Mixed)");
 }
+
+/// A default whose untaken ternary arm is a lazy `parent::A` error is typed syntactically, and two
+/// array arms of different shapes (a hash, a list, a list of another element type) join to an
+/// array there instead of `mixed`, which an `array` parameter refuses.
+#[test]
+fn test_arrays_of_different_shapes_join_to_an_array() {
+    let out = compile_and_run(
+        r#"<?php
+class D {
+    const ON = true;
+    public static function a(array $i = (self::ON ? [5 => 'max', ...['item']] : [parent::A])): array { return $i; }
+    public static function b(array $i = (self::ON ? ['a' => 1] : [parent::A])): array { return $i; }
+    public static function c(array $i = (self::ON ? [1, 2] : [parent::A])): array { return $i; }
+}
+echo json_encode(D::a()), json_encode(D::b()), json_encode(D::c()), "\n";
+"#,
+    );
+    assert_eq!(out, "{\"5\":\"max\",\"6\":\"item\"}{\"a\":1}[1,2]\n");
+}
