@@ -8,7 +8,8 @@
 //! Key details:
 //! - Every expected stdout is verbatim php 8.5 output with its compile-time `Deprecated:` lines
 //!   removed; elephc reports those as compiler deprecations, pinned by the CLI test below.
-//! - By-reference parameters keep their declared type (see `ScopePass::transform_param_type`).
+//! - By-reference parameters widen like any other (`int &$x = null` is `?int &$x`); only an
+//!   `#[Export]` signature keeps its declared type (see `ScopePass::transform_param_type`).
 
 use crate::support::*;
 
@@ -66,6 +67,46 @@ eval('$c = function (array $a = null) { var_dump($a); }; $c(); $c(null);');
 "#,
     );
     assert_eq!(out, "NULL\nNULL\nint(3)\nNULL\nNULL\nNULL\nNULL\n");
+}
+
+/// Verifies a by-reference parameter with a `null` default is `?T &$x`: an omitted argument is
+/// NULL (not the int null sentinel), an unset or int variable binds, and a write is visible to
+/// the caller. Output is `php -n` 8.5 with deprecations suppressed.
+#[test]
+fn test_implicitly_nullable_by_reference_params_hold_null() {
+    let out = compile_and_run(
+        r#"<?php
+error_reporting(E_ALL & ~E_DEPRECATED);
+function h(int &$x = null) { var_dump($x); $x = 5; }
+h();
+$v = 1; h($v); var_dump($v);
+h($u); var_dump($u);
+$n = null; h($n); var_dump($n);
+class K { function m(array &$a = null) { var_dump($a); $a = [1]; } }
+$k = new K; $k->m(); $arr = [9]; $k->m($arr); var_dump($arr);
+$f = function (int &$y = null) { var_dump($y); }; $f();
+"#,
+    );
+    assert_eq!(
+        out,
+        "NULL\nint(1)\nint(5)\nNULL\nint(5)\nNULL\nint(5)\nNULL\narray(1) {\n  [0]=>\n  int(9)\n}\narray(1) {\n  [0]=>\n  int(1)\n}\nNULL\n"
+    );
+}
+
+/// Verifies eval code reports php 8.4's implicit-nullable deprecation for every parameter shape,
+/// at each evaluation, and still gives a union its null member.
+#[test]
+fn test_implicitly_nullable_params_in_eval_code_report_the_deprecation() {
+    let out = compile_and_run(
+        r#"<?php
+ini_set('display_errors', '1');
+eval('function ev(int|string $v = null) { var_dump($v); } ev();');
+eval('function eh(int &$x = null) { var_dump($x); } eh();');
+"#,
+    );
+    assert!(out.contains("Deprecated: ev(): Implicitly marking parameter $v as nullable is deprecated, the explicit nullable type must be used instead in "), "{out}");
+    assert!(out.contains("Deprecated: eh(): Implicitly marking parameter $x as nullable"), "{out}");
+    assert!(out.contains("eval()'d code on line 1\nNULL\n"), "{out}");
 }
 
 /// Verifies methods, static methods, constructors, interface and trait methods, closures and

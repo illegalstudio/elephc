@@ -628,29 +628,6 @@ fn type_starts_at(tokens: &[SpannedToken], index: usize) -> bool {
     ) || crate::syntax::parser::relative_name_starts_at(tokens, index)
 }
 
-/// Gives a parameter of eval code the nullable type php gives `T $p = null`.
-///
-/// A compiled file gets this from the scope pass, which also reports the 8.4 deprecation; the
-/// interpreter parses its fragment here at run time, past that pass, so the widening happens in
-/// the parser for a runtime fragment only. A by-reference parameter keeps its declared type, as
-/// the scope pass keeps it.
-pub(crate) fn runtime_implicit_nullable(
-    type_ann: Option<TypeExpr>,
-    default: &Option<crate::syntax::parser::ast::Expr>,
-    is_ref: bool,
-) -> Option<TypeExpr> {
-    if is_ref
-        || !crate::syntax::parser::runtime_fragment()
-        || !default.as_ref().is_some_and(|default| matches!(default.kind, ExprKind::Null))
-    {
-        return type_ann;
-    }
-    match type_ann {
-        Some(ty) => Some(ty.implicitly_nullable().unwrap_or(ty)),
-        None => None,
-    }
-}
-
 /// Collapses a parsed union member list into its canonical `TypeExpr`.
 ///
 /// A lone member is unwrapped. A `null` member (lowered to `TypeExpr::Void`) reproduces the
@@ -1072,7 +1049,6 @@ pub(super) fn parse_params(
         } else {
             None
         };
-        let type_ann = runtime_implicit_nullable(type_ann, &default, is_ref);
         param_attributes.push(attributes);
         params.push((name.to_owned(), type_ann, default, is_ref));
     }

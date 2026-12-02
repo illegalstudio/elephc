@@ -28,6 +28,7 @@ mod constant_expressions;
 mod constant_folding;
 mod members;
 mod signatures;
+pub(crate) mod implicit_nullable;
 mod closures;
 mod expressions;
 mod switch;
@@ -50,6 +51,7 @@ pub(crate) fn lower_fragment_in_scope(
     strict_types: bool,
     track_lines: bool,
 ) -> Result<(Vec<EvalStmt>, bool, bool), SharedParseFailure> {
+    implicit_nullable::reset();
     let input = tokens::adapt_fragment(tokens, lines).ok_or(SharedParseFailure::Tokens)?;
     let (ast, strict_types, syntax) = parser::parse_runtime_fragment_in_scope(&input, namespace, strict_types)
         .map_err(SharedParseFailure::Syntax)?;

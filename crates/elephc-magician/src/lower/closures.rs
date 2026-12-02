@@ -32,7 +32,16 @@ pub(super) fn lower_closure(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr> {
         return None;
     };
 
-    let signature = lower_signature(scope, params, variadic, variadic_by_ref, variadic_type, return_type, scope.in_class)?;
+    let signature = lower_signature(
+        scope,
+        super::implicit_nullable::SignatureOwner::Closure(i64::from(expr.span.line)),
+        params,
+        variadic,
+        variadic_by_ref,
+        variadic_type,
+        return_type,
+        scope.in_class,
+    )?;
     let mut lowered_captures: Vec<EvalClosureCapture> = Vec::with_capacity(captures.len());
     // The shared parser leaves an arrow function's captures empty; they come from the body.
     for name in captures.into_iter().filter(|_| !is_arrow) {

@@ -82,6 +82,7 @@ pub(crate) use core::eval_serialize_object_fragment;
 pub(crate) use core::eval_throwable_trace_value;
 pub(in crate::interpreter) use core::eval_throwable_string;
 pub(crate) use symbols::eval_class_name_is_a_bridge;
+pub(crate) use core::eval_report_implicit_nullable_deprecations;
 pub(crate) use symbols::eval_spl_autoload_class;
 pub(in crate::interpreter) use symbols::eval_autoload_target_exists;
 pub(crate) use symbols::eval_spl_autoload_classlike_definition;

@@ -89,6 +89,7 @@ pub(in crate::interpreter) use debug_backtrace::*;
 pub(in crate::interpreter) use define::*;
 pub(in crate::interpreter) use defined::*;
 pub(in crate::interpreter) use runtime_introspection::*;
+pub(crate) use runtime_introspection::eval_report_implicit_nullable_deprecations;
 pub(in crate::interpreter) use die::*;
 pub(in crate::interpreter) use error_log::*;
 pub(in crate::interpreter) use exit::*;

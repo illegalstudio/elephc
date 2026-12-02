@@ -190,18 +190,18 @@ impl Pass for ScopePass {
     /// Done per physical file, where the lexical owner is still known; every later pass then
     /// sees an ordinary `?T` parameter, so a passed or defaulted null arrives as null.
     ///
-    /// A by-reference parameter keeps its declared type and only gets the deprecation: a `?T`
-    /// reference parameter needs nullable storage in every caller variable, so widening it
-    /// would refuse `int &$r = null` called with an `int` local, which compiles today.
+    /// A by-reference parameter is widened like any other: `int &$x = null` is `?int &$x` in php,
+    /// and keeping `int` made the omitted argument arrive as the int null sentinel, which
+    /// `var_dump($x)` printed as 9223372036854775806 instead of NULL.
     ///
-    /// An `#[Export]` function also keeps its declared type: its signature is the host-visible
+    /// An `#[Export]` function keeps its declared type: its signature is the host-visible
     /// contract, so `--emit phpext` still rejects the implicit form and asks for an explicit `?T`.
     fn transform_param_type(
         &mut self,
         name: &str,
         ty: TypeExpr,
         default: Option<&Expr>,
-        by_ref: bool,
+        _by_ref: bool,
         exported: bool,
         span: Span,
     ) -> TypeExpr {
@@ -225,7 +225,7 @@ impl Pass for ScopePass {
                 ),
             ));
         }
-        if by_ref || exported {
+        if exported {
             ty
         } else {
             widened

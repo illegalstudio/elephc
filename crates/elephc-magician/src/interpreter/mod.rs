@@ -105,6 +105,7 @@ pub use runtime_ops::{
     NativeCallableSignatureMetadata, RuntimeValueOps,
 };
 pub(crate) use builtins::eval_class_name_is_a_bridge;
+pub(crate) use builtins::eval_report_implicit_nullable_deprecations;
 pub(crate) use builtins::eval_highlight_render;
 pub(crate) use dynamic_functions::current_native_call_context;
 pub(crate) use builtins::eval_spl_autoload_class as eval_spl_autoload_class_bridge;

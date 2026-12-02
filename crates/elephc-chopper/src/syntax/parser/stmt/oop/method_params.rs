@@ -223,8 +223,6 @@ pub(super) fn parse_method_params(
                     });
                     promoted_assignments.push(promoted_property_assignment(&n, is_ref, param_span));
                 }
-                let type_ann =
-                    super::super::params::runtime_implicit_nullable(type_ann, &default, is_ref);
                 param_attributes.push(attributes);
                 params.push((n, type_ann, default, is_ref));
             }

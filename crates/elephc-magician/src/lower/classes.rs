@@ -52,7 +52,14 @@ pub(super) fn lower_class(scope: &Scope<'_>, stmt: Stmt) -> Option<EvalClass> {
     }) {
         return None;
     }
-    let (properties, methods) = lower_members(scope, properties, methods)?;
+    let owner_name = if elephc_chopper::syntax::parser::is_anonymous_class_name(&name) {
+        "class@anonymous".to_owned()
+    } else {
+        scope.qualify(&name)
+    };
+    let (properties, methods) = super::implicit_nullable::with_class(owner_name, || {
+        lower_members(scope, properties, methods)
+    })?;
     let constants = constants.into_iter().map(|constant| lower_constant(scope, constant)).collect::<Option<_>>()?;
     let anonymous = elephc_chopper::syntax::parser::is_anonymous_class_name(&name);
     let name = if anonymous { crate::parser::state::next_anonymous_class_name() } else { scope.qualify(&name) };
@@ -268,6 +275,7 @@ fn lower_method_body(scope: &Scope<'_>, method: ClassMethod) -> Option<EvalClass
     let scope = &class_scope;
     let signature = lower_signature(
         scope,
+        super::implicit_nullable::SignatureOwner::Method(&method.name),
         method.params,
         method.variadic,
         method.variadic_by_ref,
