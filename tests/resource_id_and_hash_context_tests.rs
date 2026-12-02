@@ -871,6 +871,39 @@ echo "\n";
     );
 }
 
+/// Verifies `print_r()` renders a resource as `Resource id #N` everywhere it can appear.
+///
+/// Captured from PHP 8.5 (`php -d xdebug.mode=off`) running this exact program. The
+/// `print_r` value renderer (`__rt_print_r_value`) had no tag-9 arm, so a resource at top
+/// level, nested in an array, held by an object property, or captured with
+/// `print_r($r, true)` rendered as the EMPTY string. A closed resource keeps its id.
+#[test]
+fn print_r_renders_open_and_closed_resources_like_php() {
+    let source = r#"<?php
+class Holder { public $h; }
+$r = fopen("first.txt", "r");
+print_r($r);
+echo "\n";
+print_r([1, $r, 'x' => [$r]]);
+var_dump(print_r($r, true));
+var_dump(print_r(['a' => $r], true));
+$o = new Holder();
+$o->h = $r;
+print_r($o);
+fclose($r);
+print_r($r);
+echo "\n";
+print_r(['k' => $r]);
+"#;
+    assert_program_output(
+        "elephc_res_print_r",
+        source,
+        "Resource id #5\nArray\n(\n    [0] => 1\n    [1] => Resource id #5\n    [x] => Array\n        (\n            [0] => Resource id #5\n        )\n\n)\n\
+         string(14) \"Resource id #5\"\nstring(36) \"Array\n(\n    [a] => Resource id #5\n)\n\"\n\
+         Holder Object\n(\n    [h] => Resource id #5\n)\nResource id #5\nArray\n(\n    [k] => Resource id #5\n)\n",
+    );
+}
+
 /// Verifies a CLOSED resource keeps rendering its ORIGINAL id, and keeps it out of the
 /// next `fopen()`'s way.
 ///
