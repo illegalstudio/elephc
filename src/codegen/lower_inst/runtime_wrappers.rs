@@ -1038,6 +1038,15 @@ fn wrapper_result_ownership(
             // so aliasing and fresh scratch paths share one borrowed EIR convention.
             Ok(Ownership::Borrowed)
         }
+        BuiltinResultOwnership::MayAliasArguments
+            if matches!(return_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) =>
+        {
+            // `max('a', 'b')` over boxed operands may hand back one of the argument cells or a
+            // cell it built. Borrowed is the convention that is safe on both paths, as for the
+            // string result above: the wrapper's caller retains what it keeps, and a cell nothing
+            // else owns is the only thing that can stay unreleased.
+            Ok(Ownership::Borrowed)
+        }
         BuiltinResultOwnership::MayAliasArguments => {
             Err(CodegenIrError::invalid_module(format!(
                 "callable wrapper {} needs a runtime marker for path-dependent ownership of {:?}",
