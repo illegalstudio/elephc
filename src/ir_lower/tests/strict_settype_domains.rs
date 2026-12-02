@@ -354,7 +354,7 @@ $property->setValue(null, new StaticRetirementText());
         for optimize in [false, true] {
             let mut module = module.clone();
             if optimize { crate::ir_passes::optimize_module(&mut module); }
-            let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+            let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
             let counts = main.instructions.iter().filter(|inst| inst.op == crate::ir::Op::StoreReflectionStaticProperty)
                 .map(|inst| inst.operands.len()).collect::<Vec<_>>();
             assert_eq!(counts, vec![4, 3], "{name}, opt={optimize}");

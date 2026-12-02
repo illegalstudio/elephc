@@ -180,7 +180,7 @@ mod tests {
                 let mut checked = crate::types::check_with_target(&program, target).unwrap();
                 checked.semantic_profile = SemanticProfile::PERMISSIVE.with(StrictFeature::Overflow, true);
                 let module = crate::ir_lower::lower_program(&program, &checked, target, false).unwrap();
-                let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+                let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
                 let count = main.instructions.iter().filter(|inst| matches!(inst.immediate,
                     Some(crate::ir::Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::WriteDiagnostic)))).count();
                 assert_eq!(count, usize::from(warns), "{name}, {version:?}");

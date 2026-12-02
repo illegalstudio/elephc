@@ -135,7 +135,7 @@ fn verify_array_element_predicate_eval_view_cleanup(target: &str) {
     let source = "<?php $items = [2.0, 'kept']; echo is_float($items[0]); $code = $argc > 0 ? 'echo 1;' : ''; eval($code);";
     let module = super::lower_source_at_for_target(source, std::path::Path::new("main.php"),
         std::path::Path::new("."), crate::codegen::platform::Target::parse(target).unwrap());
-    let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+    let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
     let call = main.instructions.iter().find(|inst| matches!(inst.immediate,
         Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(RuntimeFnId::ArrayElementTypeCheck))))).unwrap();
     let receiver = call.operands[0];

@@ -21,7 +21,7 @@ fn global_publication_sources_emit_on_every_target() {
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
             let module = super::semantic_sources::lower(SOURCE, Target::parse(name).unwrap(), profile, false, SourceMode::Php);
             crate::ir::validate_module(&module).unwrap();
-            let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+            let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
             assert!(main.instructions.iter().any(|inst| inst.op == crate::ir::Op::StoreGlobal));
             crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
         }
@@ -63,7 +63,7 @@ fn main_binding_origins_declare_the_global_scope_on_every_target() {
     let profile = SemanticProfile::PERMISSIVE.with(StrictFeature::Locals, true);
     for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
         let module = super::semantic_sources::lower(source, Target::parse(name).unwrap(), profile, false, SourceMode::Php);
-        let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+        let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
         assert!(main.locals.iter().any(|local| local.kind == crate::ir::LocalKind::EvalGlobalScope));
         crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
     }
