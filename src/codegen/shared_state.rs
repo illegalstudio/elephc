@@ -1138,6 +1138,10 @@ impl SharedCodegenState {
         &mut self,
         key: &crate::codegen::lower_inst::callables::SharedCallableSelectorKey,
     ) -> String {
+        // The label is the key's index in this state's list, so two workers would hand different
+        // keys the same `_eir_callable_selector_0` and the merge would leave it undefined: a body
+        // that asks for a selector is emitted by the compiling thread, where the list is one.
+        self.touch_cache();
         // A selector expands the module's runtime-callable inventory, which can include the
         // `addcslashes()` builtin wrapper even when no direct EIR call names it.
         self.generated_runtime_features.addcslashes = true;
