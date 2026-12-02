@@ -131,7 +131,14 @@ pub(super) fn dynamic_new_candidate(
             // thunk either: PHP evaluates the surplus and ignores it, so the call takes the
             // declared prefix and the IR releases the rest after the dynamic `new`. Refusing the
             // class here sent the site to the by-name allocator, which never runs a constructor.
-            let surplus = arg_count > constructor.params.len() && constructor.variadic.is_none();
+            // A builtin constructor refuses surplus arguments with php's ArgumentCountError
+            // (`dynamic_new_mixed_refusals`), so only a user-declared one takes this path.
+            let builtin_owner = super::dynamic_mixed_candidates::constructor_is_builtin(
+                &ctx.module.class_infos, owner_name,
+            );
+            let surplus = arg_count > constructor.params.len()
+                && constructor.variadic.is_none()
+                && !builtin_owner;
             if (constructor.params.len() != arg_count && !surplus)
                 || constructor.variadic.is_some()
             {

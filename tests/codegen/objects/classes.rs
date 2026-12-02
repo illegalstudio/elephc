@@ -1908,3 +1908,25 @@ class Child extends Base {
     );
     assert_eq!(out, "run\n");
 }
+
+/// A builtin constructor counts its arguments like any internal function: `new $c(...)` with
+/// surplus arguments throws php's `ArgumentCountError`, also for a user subclass that inherits
+/// it, while a user-declared constructor ignores the surplus (php 8.5 output).
+#[test]
+fn test_dynamic_new_surplus_arguments_to_a_builtin_constructor_throw() {
+    let out = compile_and_run(
+        r#"<?php
+class MyEx extends Exception {}
+class MyInfo extends SplFileInfo {}
+class U { function __construct(string $s) { echo "U $s\n"; } }
+function t(callable $f) { try { $o = $f(); echo get_class($o), " ok\n"; } catch (Throwable $t) { echo get_class($t), ": ", $t->getMessage(), "\n"; } }
+function e4(string $c) { return new $c("m", 3, null, "extra"); }
+function s2(string $c) { return new $c("/tmp", 2); }
+t(fn() => e4("Exception")); t(fn() => e4("MyEx")); t(fn() => s2("MyInfo")); t(fn() => s2("U"));
+"#,
+    );
+    assert_eq!(
+        out,
+        "ArgumentCountError: Exception::__construct() expects at most 3 arguments, 4 given\nArgumentCountError: Exception::__construct() expects at most 3 arguments, 4 given\nArgumentCountError: SplFileInfo::__construct() expects exactly 1 argument, 2 given\nU /tmp\nU ok\n"
+    );
+}
