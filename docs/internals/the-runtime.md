@@ -1950,7 +1950,7 @@ they are internal assembly interfaces.
 | `__rt_eval_owner_frame_noop` | `eval_bridge/owner_frames.rs` | No-op cleanup entry for a Rust-owned temporary visitor record. |
 | `__rt_debuginfo_fatal` | `exceptions/uncaught_report.rs` | Report a fatal error when `__debugInfo()` fails to return the required array. |
 | `__rt_cleanup_print_r_capture` | `io/print_r_buffer.rs` | Release abandoned growable print_r capture storage during unwinding. |
-| `__rt_print_r_hash`, `__rt_print_r_indexed`, `__rt_print_r_int_key`, `__rt_print_r_spaces`, `__rt_print_r_str_key`, `__rt_print_r_value` | `io/print_r_walk.rs` | Render associative and indexed arrays, indentation, keys, and individual values for `print_r()`. |
+| `__rt_print_r_hash`, `__rt_print_r_indexed`, `__rt_print_r_int_key`, `__rt_print_r_spaces`, `__rt_print_r_str_key`, `__rt_print_r_value` | `io/print_r_walk.rs` | Render associative and indexed arrays, indentation, keys, and individual values for `print_r()`; `__rt_print_r_value` renders a tag-9 resource as `Resource id #N` through the capture-aware `__rt_pr_write`. |
 | `__rt_simplexml_wrapper_failure` | `io/simplexml_wrapper_failure.rs` | Raise the chained TypeError produced by a SimpleXML stream-wrapper context assignment. |
 | `__rt_abs_int` | `numeric.rs` | Compute the raw integer absolute-value fast path. |
 | `__rt_obj_debuginfo_fetch`, `__rt_pr_debuginfo_object`, `__rt_vd_debuginfo_object` | `objects/debug_info.rs` | Fetch user `__debugInfo()` projections and render them through `var_dump()` and `print_r()`. |
