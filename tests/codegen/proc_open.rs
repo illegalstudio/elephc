@@ -796,3 +796,23 @@ echo proc_close($p);
     );
     assert_eq!(out, "1|1|1|0");
 }
+
+/// A directory handle cannot be a child descriptor: php-src warns and returns false
+/// (instead of the closed-resource TypeError).
+#[test]
+fn test_proc_open_refuses_a_directory_handle_descriptor() {
+    let out = compile_and_run_capture(
+        r#"<?php
+$d = opendir('.');
+$p = proc_open('true', [0 => $d], $pipes);
+var_dump($p);
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "bool(false)\n");
+    assert!(
+        out.stderr.contains("proc_open(): Cannot represent a stream of type dir as a File Descriptor"),
+        "{}",
+        out.stderr
+    );
+}

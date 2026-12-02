@@ -90,7 +90,13 @@ pub(super) fn decl_fn_elephc_proc_descriptor() -> Stmt {
             s_if(
                 e_binop(e_call("is_resource", vec![e_var("spec")]), BinOp::Or, e_binop(e_call("__elephc_resource_kind", vec![e_var("spec")]), BinOp::StrictNotEq, e_neg(e_int(1)))),
                 vec![
-                    s_return(e_neg(e_int(1))),
+                    // An open directory handle (kind 4) is a stream php-src cannot cast to a
+                    // descriptor: it warns and proc_open() returns false.
+                    s_if(
+                        e_binop(e_call("is_resource", vec![e_var("spec")]), BinOp::And, e_binop(e_call("__elephc_resource_kind", vec![e_var("spec")]), BinOp::StrictEq, e_int(4))),
+                        vec![
+                            s_expr(e_call("__elephc_builtin_warning", vec![e_str("proc_open(): Cannot represent a stream of type dir as a File Descriptor")])),
+                            s_return(e_neg(e_int(1))),
                         ],
                         vec![],
                         None,
