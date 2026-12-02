@@ -290,7 +290,10 @@ impl<'a> FunctionContext<'a> {
             .and_then(|id| self.function.instruction(id))
             .filter(|inst| inst.op == Op::CallableDescriptorInvoke)
             .is_some_and(|inst| {
+                // A descriptor call that names its builtin (`call_user_func*`, the only callers
+                // that do) is the by-value family by definition; it carries no profile word.
                 matches!(inst.immediate, Some(Immediate::I64(profile)) if profile & 2 != 0)
+                    || matches!(inst.immediate, Some(Immediate::ProfiledData { .. }))
             });
         let scope = self.lexical_class_id();
         let profile = if strict { -scope - 3 } else { scope };
