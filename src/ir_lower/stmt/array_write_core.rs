@@ -311,6 +311,14 @@ fn lower_array_assign_selected(
     span: Span, key_already_diagnosed: bool, incdec: Option<bool>,
 ) {
     if string_offset_writes::local_is_string_offset_target(ctx, array) {
+        // `$text[0] = &$value`: php compiles it and throws when it runs, since a string offset
+        // is not reference storage (the checker lets the statement through for this reason).
+        if matches!(value.kind, ExprKind::Reference(_) | ExprKind::ArrayReference(_)) {
+            crate::ir_lower::stmt::lower_throw_access_error(
+                ctx, "Cannot create references to/from string offsets", span,
+            );
+            return;
+        }
         string_offset_writes::lower_string_offset_assign(ctx, array, index, value, span);
         return;
     }

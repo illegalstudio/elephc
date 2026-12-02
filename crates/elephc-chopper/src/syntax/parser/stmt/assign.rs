@@ -41,7 +41,7 @@ pub(crate) use postfix::{
     update_dimension_base_is_snapshotted,
     update_index_needs_snapshot,
 };
-pub(crate) use compound::is_valid_reference_source;
+pub(crate) use compound::{is_valid_reference_source, vivify_reference_root};
 pub(super) use postfix::{
     try_parse_computed_property_element_postfix_incdec,
     try_parse_postfix_assignment,

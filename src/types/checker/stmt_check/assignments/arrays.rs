@@ -117,11 +117,10 @@ pub(super) fn check_array_assign(
     // program actually wrote rather than the representation it is carried in.
     let element_val_ty = checker.stored_element_type(value, val_ty.clone());
     if arr_ty == PhpType::Str {
+        // php accepts `$text[0] = &$value` and throws "Cannot create references to/from string
+        // offsets" when it runs; lowering compiles that throw.
         if matches!(value.kind, ExprKind::Reference(_) | ExprKind::ArrayReference(_)) {
-            return Err(CompileError::new(
-                span,
-                "Cannot create references to/from string offsets",
-            ));
+            return Ok(());
         }
         return check_string_offset_assign(array, index, &idx_ty, value, span);
     }

@@ -820,7 +820,45 @@ fn parse_array_literal(
     pos: &mut usize,
     span: Span,
 ) -> Result<Expr, CompileError> {
-    parse_array_literal_with_terminator(tokens, pos, span, &Token::RBracket, "']'")
+    let literal = parse_array_literal_with_terminator(tokens, pos, span, &Token::RBracket, "']'")?;
+    Ok(vivify_literal_reference_roots(literal))
+}
+
+/// `[&$items[0]]` on a null or undefined `$items`: php creates the array and the element, so the
+/// literal runs the same `$items = $items ?? [];` a reference statement does first.
+fn vivify_literal_reference_roots(literal: Expr) -> Expr {
+    let span = literal.span;
+    let values: Vec<&Expr> = match &literal.kind {
+        ExprKind::ArrayLiteral(elems) => elems.iter().collect(),
+        ExprKind::ArrayLiteralAssoc(pairs) => pairs.iter().map(|(_, value)| value).collect(),
+        _ => return literal,
+    };
+    let mut prelude = Vec::new();
+    for value in values {
+        if let ExprKind::ArrayReference(inner) = &value.kind {
+            if let Some(vivify) =
+                crate::syntax::parser::stmt::vivify_reference_root(inner, span)
+            {
+                prelude.push(vivify);
+            }
+        }
+    }
+    if prelude.is_empty() {
+        return literal;
+    }
+    let holder = crate::syntax::names::generated_local_name(&format!(
+        "__elephc_ref_literal_{}_{}", span.line, span.col
+    ));
+    Expr::new(
+        ExprKind::Assignment {
+            target: Box::new(Expr::new(ExprKind::Variable(holder), span)),
+            value: Box::new(literal),
+            result_target: None,
+            prelude,
+            conditional_value_temp: None,
+        },
+        span,
+    )
 }
 
 /// Parses the legacy `array(...)` literal form after its opening parenthesis.

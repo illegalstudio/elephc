@@ -42,7 +42,7 @@ pub(in crate::syntax::parser) use params::parse_type_param_list;
 pub use assign::assignment_target_store_stmt;
 pub(crate) use assign::{
     assignment_target_append_stmt, lower_nested_append_assignment,
-    can_replay_assignment_target, is_valid_reference_source, lower_postfix_incdec_assignment,
+    can_replay_assignment_target, is_valid_reference_source, vivify_reference_root, lower_postfix_incdec_assignment,
     lower_scoped_instance_dimension_incdec,
     update_dimension_base_is_snapshotted, update_index_needs_snapshot,
 };

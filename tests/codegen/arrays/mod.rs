@@ -16,6 +16,7 @@ mod assoc_push;
 mod append_history;
 mod append_receivers;
 mod append_writes;
+mod reference_vivify;
 mod append_cancellation_review;
 mod closure_literal_returns;
 mod by_ref_params;
