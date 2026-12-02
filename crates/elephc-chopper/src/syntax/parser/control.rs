@@ -1116,7 +1116,7 @@ pub fn parse_switch(
         }
         // `?>` in a template and an explicit empty statement both become a lone `;` here, and
         // PHP accepts either before a case label.
-        if validation_only() {
+        if validation_only() || crate::syntax::parser::runtime_fragment() {
             while tokens.get(*pos).is_some_and(|(token, _)| *token == Token::Semicolon) {
                 *pos += 1;
             }
