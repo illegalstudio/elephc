@@ -1706,6 +1706,73 @@ fclose($t);
     assert_eq!(out, "456|7");
 }
 
+/// Verifies `fopen()` opens `php://` URLs whose text is only known at run time.
+///
+/// Expected stdout is PHP 8.5's verbatim output for this program. The `php://` dispatch
+/// used to exist only in the compile-time literal lowering, so every URL taken from an
+/// array went to `open("php://memory")` and returned false with a warning. Covers
+/// php-src's ASCII case-insensitive names, the `temp/maxmemory:N` prefix, the owned
+/// standard-stream duplicates, and the malformed names that must still fail.
+#[test]
+fn test_fopen_dynamic_php_urls_open_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+$urls = ['php://memory', 'php://temp', 'php://temp/maxmemory:1024', 'PHP://MEMORY', 'php://Temp',
+    'php://stdout', 'php://output', 'PHP://STDOUT', 'php://fd/1', 'php://nope', 'php://fd/abc'];
+foreach ($urls as $u) {
+    $m = @fopen($u, 'w+');
+    echo $u, ' ';
+    var_dump($m !== false);
+    if ($m === false) {
+        continue;
+    }
+    if (stripos($u, 'mem') !== false || stripos($u, 'temp') !== false) {
+        fwrite($m, "hello");
+        rewind($m);
+        var_dump(fread($m, 10));
+    } else {
+        fwrite($m, "[$u]\n");
+    }
+    fclose($m);
+}
+$e = fopen('php://stderr', 'w');
+fclose($e);
+echo "stdout still open\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "php://memory bool(true)\nstring(5) \"hello\"\nphp://temp bool(true)\nstring(5) \"hello\"\n\
+         php://temp/maxmemory:1024 bool(true)\nstring(5) \"hello\"\nPHP://MEMORY bool(true)\n\
+         string(5) \"hello\"\nphp://Temp bool(true)\nstring(5) \"hello\"\nphp://stdout bool(true)\n\
+         [php://stdout]\nphp://output bool(true)\n[php://output]\nPHP://STDOUT bool(true)\n\
+         [PHP://STDOUT]\nphp://fd/1 bool(true)\n[php://fd/1]\nphp://nope bool(false)\n\
+         php://fd/abc bool(false)\nstdout still open\n"
+    );
+}
+
+/// Verifies an unknown runtime `php://` name warns like php-src and returns false.
+///
+/// PHP 8.5 prints `Warning: fopen(): Invalid php:// URL specified` followed by the
+/// generic open failure; elephc's generic failure line is its usual shortened form.
+#[test]
+fn test_fopen_dynamic_invalid_php_url_warns() {
+    let out = compile_and_run_capture(
+        r#"<?php
+$u = $argc > 0 ? 'php://nope' : 'php://memory';
+var_dump(fopen($u, 'r'));
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "bool(false)\n");
+    let invalid = out
+        .stderr
+        .find("Warning: fopen(): Invalid php:// URL specified")
+        .expect(&out.stderr);
+    let failed = out.stderr.find("Warning: fopen(): Failed to open stream").expect(&out.stderr);
+    assert!(invalid < failed, "{}", out.stderr);
+}
+
 /// Verifies compiled PHP output for fopen data uri base64.
 #[test]
 fn test_fopen_data_uri_base64() {

@@ -1116,6 +1116,21 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _diag_fgc_wrapper_prefix\n_diag_fgc_wrapper_prefix:\n    .ascii \"Warning: file_get_contents(\"\n");
     out.push_str(".globl _diag_fgc_wrapper_suffix\n_diag_fgc_wrapper_suffix:\n    .ascii \"): Failed to open stream: operation failed\\n\"\n");
     out.push_str(".globl _diag_fopen_failed_msg\n_diag_fopen_failed_msg:\n    .ascii \"Warning: fopen(): Failed to open stream\\n\"\n");
+    out.push_str(".globl _diag_fopen_invalid_php_url_msg\n_diag_fopen_invalid_php_url_msg:\n    .ascii \"Warning: fopen(): Invalid php:// URL specified\\n\"\n");
+    // `php://` stream names matched by `__rt_fopen_php_url`, in php-src dispatch order.
+    for (symbol, name) in [
+        ("_php_url_kw_temp", "temp"),
+        ("_php_url_kw_memory", "memory"),
+        ("_php_url_kw_output", "output"),
+        ("_php_url_kw_input", "input"),
+        ("_php_url_kw_stdin", "stdin"),
+        ("_php_url_kw_stdout", "stdout"),
+        ("_php_url_kw_stderr", "stderr"),
+        ("_php_url_kw_fd", "fd/"),
+        ("_php_url_kw_filter", "filter/"),
+    ] {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{name}\"\n"));
+    }
     out.push_str(".globl _simplexml_wrapper_init_message\n_simplexml_wrapper_init_message:\n    .ascii \"SimpleXMLElement is not properly initialized\"\n");
     out.push_str(".globl _simplexml_wrapper_context_message\n_simplexml_wrapper_context_message:\n    .ascii \"It's not possible to assign a complex type to properties, resource given\"\n");
     out.push_str(".globl _swr_bad_proto_msg\n_swr_bad_proto_msg:\n    .ascii \"Warning: stream_wrapper_register(): Invalid protocol scheme specified.\\n\"\n");

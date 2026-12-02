@@ -79,6 +79,14 @@ streams are unbuffered, so the accepted buffer size does not change behavior.
 | `compress.bzip2://` | Read-only wrapper that opens the underlying file and decompresses it through libbz2. |
 | `glob://` | Directory-style wrapper for iterating paths matching a glob pattern through `opendir()` / `readdir()`. |
 
+The `php://stdin` … `php://temp` names above also work when the URL is a runtime
+string (for example taken from an array or a variable), and, like PHP, the
+`php://` scheme and the stream name are matched ASCII case-insensitively
+(`PHP://MEMORY` works). An unknown name such as `php://nope` warns
+`fopen(): Invalid php:// URL specified` and returns `false`. `php://filter` and
+`php://fd/N` failures are reported with the generic `fopen()` warning, and
+`php://filter` still requires a literal URL.
+
 `phar://` write streams buffer one uncompressed entry in memory. `fclose()` and
 `file_put_contents("phar://archive.phar/entry", $data)` insert or replace that
 entry in a signed PHAR archive while preserving existing entries. New archives

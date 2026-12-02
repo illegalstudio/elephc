@@ -1661,7 +1661,8 @@ A `convert.iconv.*` write filter keeps its libc `iconv_t` open across writes. Ap
 
 | Routine | What it does |
 |---|---|
-| `__rt_fopen_maybe_phar` / `__rt_file_get_contents_maybe_phar` | Route dynamic `phar://` read paths to archive entry reads and write-mode `fopen()` paths to PHAR write streams, falling through to plain file I/O otherwise |
+| `__rt_fopen_maybe_phar` / `__rt_file_get_contents_maybe_phar` | Route dynamic `fopen()` `php://` URLs to `__rt_fopen_php_url`, dynamic `phar://` read paths to archive entry reads and write-mode `fopen()` paths to PHAR write streams, falling through to plain file I/O otherwise |
+| `__rt_fopen_php_url` | Open a runtime `php://` URL with php-src's ASCII case-insensitive names: `memory` / `temp[/...]` through `__rt_tmpfile`, `stdin` / `input` / `stdout` / `output` / `stderr` / `fd/N` as an owned `dup()`; an unknown name warns `Invalid php:// URL specified` and returns `-1`, and `filter/...` falls through to `__rt_fopen` |
 | `__rt_phar_read_entry` | Locate and read one entry from a PHAR URL through the `elephc-phar` bridge, which handles native PHAR, tar, and ZIP containers and authenticates OpenSSL signatures with `<archive>.pubkey`; missing/invalid keys and a missing bridge fail closed rather than entering the legacy unauthenticated assembly parser |
 | `__rt_phar_write_open` / `__rt_phar_write_open_url` / `__rt_phar_write_append` / `__rt_phar_write_finalize` / `__rt_file_put_contents_maybe_phar` | Buffer `phar://` write entries in bridge-owned descriptor slots, then finalize each through the `elephc-phar` bridge so native PHAR, tar, and ZIP archives preserve existing entries; runtime-built `file_put_contents()` and `fopen()` write URLs call a bridge variant that splits the full `phar://` URL; the assembly fallback still emits a single-entry SHA1-signed native archive |
 
