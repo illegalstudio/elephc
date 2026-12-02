@@ -140,7 +140,7 @@ pub(in crate::codegen::lower_inst) fn closure_php_source(
         .or_else(|| ctx.module.source_path.clone())
         .unwrap_or_default();
     let owner = outermost.owner.trim_start_matches('\\');
-    let mut name = if owner == "main" || owner.is_empty() {
+    let mut name = if owner == crate::ir::MAIN_FUNCTION_NAME || owner.is_empty() {
         outer_file
     } else {
         format!("{}()", owner)
