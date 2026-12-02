@@ -385,6 +385,19 @@ MIGRATED_SOURCE_CONTRACTS = {
             "pub const STREAM_INITIAL_CAPACITY",
         ),
     },
+    "crates/elephc-memoir/src/strings/str_persist.rs": {
+        "required": (
+            "pub fn emit_str_zero(emitter: &mut impl Emitter)",
+            "fn emit_str_zero_linux_x86_64(emitter: &mut impl Emitter)",
+        ),
+    },
+    "src/codegen_support/runtime/strings/str_persist.rs": {
+        "required": ("pub use elephc_memoir::strings::str_persist::*;",),
+        "forbidden": (
+            "pub fn emit_str_zero(",
+            "fn emit_str_zero_linux_x86_64(",
+        ),
+    },
     "src/codegen_support/runtime/io/fgets.rs": {
         "required": ("LINE_INITIAL_CAPACITY",),
         "forbidden": ("const INITIAL_LINE_CAPACITY",),
