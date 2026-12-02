@@ -11,6 +11,10 @@
 - [ ] Follow-up PR: `STDIN`/`STDOUT`/`STDERR` inside a heterogeneous array literal lose
       their resource type (pre-existing); homogeneous `[STDIN, STDOUT, STDERR]` works.
 - [ ] Follow-up PR: `get_resources('process')`.
+- [ ] Follow-up PR: track `php://memory` vs `php://temp` so a memory stream descriptor
+      warns like php-src (both are temp files today).
+- [ ] Follow-up PR: ignore `SIGPIPE` in the runtime like the PHP CLI (affects `popen()`
+      and `fwrite()` to a closed pipe too), so children inherit `SIG_IGN`.
 
 ## Shape
 

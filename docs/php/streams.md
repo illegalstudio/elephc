@@ -433,6 +433,16 @@ Differences from PHP:
   arrays (`[0 => ['pipe', 'r'], 2 => STDERR]`) currently lose their resource type, so
   pass them through a variable there (`$err = STDERR;`). A spec made only of streams
   (`[STDIN, STDOUT, STDERR]`) works as written.
+- An open `php://memory` stream passed as a descriptor reaches the child with its
+  contents, where PHP warns `Cannot represent a stream of type MEMORY as a File Descriptor`
+  and returns `false`: elephc backs `php://memory` and `php://temp` with the same temp
+  file. A directory handle gets PHP's `type dir` warning and `false`.
+- Resource ids keep PHP's creation order (the `$pipes` streams, then the process), but
+  a process opened before the program's first `fopen()` reports an id one higher than
+  PHP's, because elephc's ids always start after the default stream context's.
+- elephc programs do not ignore `SIGPIPE`, so children inherit its default action: a
+  child writing to a closed pipe dies of `SIGPIPE` (and `proc_close()` reports it), where
+  under the PHP CLI it inherits `SIG_IGN` and gets `EPIPE`. `popen()` behaves the same.
 - `get_resources('process')` does not list process resources yet.
 - The family is not available inside `eval()` yet, and process spawning is refused at
   compile time on the iOS targets.
