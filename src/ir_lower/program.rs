@@ -194,8 +194,12 @@ fn lower_on_compiler_stack(
     // A program that runs dynamic `eval()` code can define constants after schema creation.
     // Declared initializers must ask the eval runtime for those names instead of reading native
     // global storage, which never receives them.
+    // A closed-world build links no interpreter (see above): an `eval()` there defines nothing at
+    // run time, so a constant only a compiled `define()` declares reads through native storage.
     let _program_eval = crate::ir_lower::program_eval::install(
-        check_result.program_contains_eval || crate::ir_lower::body_contains_eval_call(program),
+        !closed_world
+            && (check_result.program_contains_eval
+                || crate::ir_lower::body_contains_eval_call(program)),
         &check_result.native_defined_constants,
     );
     let mut module = match source_catalog {
