@@ -42,4 +42,4 @@ pub mod value;
 
 pub use interpreter::builtin_metadata;
 pub use ffi::*;
-pub use regex_provider::__elephc_eval_register_regex_provider;
+pub use regex_provider::{__elephc_eval_register_regex_last_error_slot, __elephc_eval_register_regex_provider};

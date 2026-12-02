@@ -315,10 +315,10 @@ mod test_provider {
     const REG_UTF: u32 = 0x0040;
     const REG_UNGREEDY: u32 = 0x0200;
     const REG_UCP: u32 = 0x0400;
-    const ELEPHC_PCRE2_CFLAG_ANCHORED: u32 = 0x2000;
-    const ELEPHC_PCRE2_CFLAG_EXTENDED: u32 = 0x4000;
+    const ELEPHC_PCRE2_CFLAG_ANCHORED: u32 = 0x4000;
+    const ELEPHC_PCRE2_CFLAG_EXTENDED: u32 = 0x2000;
     const ELEPHC_PCRE2_CFLAG_DOLLAR_ENDONLY: u32 = 0x8000;
-    const ELEPHC_PCRE2_CFLAG_DUPNAMES: u32 = 0x10000;
+    const ELEPHC_PCRE2_CFLAG_DUPNAMES: u32 = 0x40000;
     const ELEPHC_PCRE2_CFLAG_NO_AUTO_CAPTURE: u32 = 0x20000;
 
     // Native PCRE2 compile options (from pcre2.h), used directly since the

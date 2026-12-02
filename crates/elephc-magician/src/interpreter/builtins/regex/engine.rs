@@ -32,7 +32,7 @@ const ELEPHC_PCRE2_GLOBAL_NEXT: u32 = 1 << 16;
 const REG_UNGREEDY: c_int = 0x0200;
 const REG_UCP: c_int = 0x0400;
 const REG_UTF: c_int = 0x0040;
-const ELEPHC_PCRE2_CFLAG_ANCHORED: c_int = 0x2000;
+const ELEPHC_PCRE2_CFLAG_ANCHORED: c_int = 0x4000;
 // Elephc-owned bits above POSIX's own range: pcre2posix.h has no REG_* bit
 // for PCRE2_EXTENDED, PCRE2_DOLLAR_ENDONLY, PCRE2_DUPNAMES, or
 // PCRE2_NO_AUTO_CAPTURE, so `elephc_pcre2_v1_compile()` translates these
@@ -40,9 +40,9 @@ const ELEPHC_PCRE2_CFLAG_ANCHORED: c_int = 0x2000;
 // stay numerically identical to the shim in
 // `src/native_deps/recipes/pcre2_shim.c` and to the `#[cfg(test)]` provider
 // in `crate::regex_provider`.
-const ELEPHC_PCRE2_CFLAG_EXTENDED: c_int = 0x4000;
+const ELEPHC_PCRE2_CFLAG_EXTENDED: c_int = 0x2000;
 const ELEPHC_PCRE2_CFLAG_DOLLAR_ENDONLY: c_int = 0x8000;
-const ELEPHC_PCRE2_CFLAG_DUPNAMES: c_int = 0x10000;
+const ELEPHC_PCRE2_CFLAG_DUPNAMES: c_int = 0x40000;
 const ELEPHC_PCRE2_CFLAG_NO_AUTO_CAPTURE: c_int = 0x20000;
 const REG_NOMATCH: c_int = elephc_builtin_contract::pcre_errors::PCRE2_SHIM_NOMATCH;
 /// `PREG_INTERNAL_ERROR`, recorded for an invalid pattern or an unexpected match status.
