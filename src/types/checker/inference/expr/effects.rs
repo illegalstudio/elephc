@@ -393,7 +393,7 @@ impl Checker {
                         }
                         if preg_output_type(builtin_name, arg, idx, preg_extended).is_some()
                             || pcntl_output_type(builtin_name, arg, idx).is_some()
-                            || xml_struct_output_type(builtin_name, arg, idx).is_some()
+                            || prelude_output_type(builtin_name, arg, idx).is_some()
                             || (builtin_name.eq_ignore_ascii_case("openssl_encrypt")
                                 && is_openssl_encrypt_tag_arg(arg, idx))
                         {
@@ -446,7 +446,7 @@ impl Checker {
                             env.insert(name.clone(), output_ty);
                         }
                     }
-                    if let Some(output_ty) = xml_struct_output_type(builtin_name, arg, idx) {
+                    if let Some(output_ty) = prelude_output_type(builtin_name, arg, idx) {
                         if let Some(name) = output_variable(arg) {
                             self.record_local_storage_effect(name, &output_ty);
                             self.definitely_bound_locals.insert(name.clone());
@@ -931,7 +931,7 @@ fn pcntl_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType>
 /// `xml_parse_into_struct()`'s `$values` (the tag structures) and `$index` (positions by
 /// tag name), and `proc_open()`'s `$pipes`, are boxed values handed over by their
 /// prelude helpers, so each is `mixed` after the call.
-fn xml_struct_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType> {
+fn prelude_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType> {
     let (parameters, outputs): (&[&str], &[&str]) = match php_symbol_key(builtin).as_str() {
         "xml_parse_into_struct" => (&["parser", "data", "values", "index"], &["values", "index"]),
         "proc_open" => (&["command", "descriptor_spec", "pipes"], &["pipes"]),
