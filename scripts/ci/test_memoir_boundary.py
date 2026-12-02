@@ -9,11 +9,13 @@ from scripts.audit_memoir_boundary import (
     audit_class_name_table_access,
     audit_canonical_value_tags,
     audit_centralized_memory_access,
+    audit_mutable_storage_declarations,
     audit_metadata,
     audit_migrated_owner_fields,
     audit_migrated_source_contract,
     audit_raw_runtime_identities,
     audit_source,
+    discover_centralized_memory_symbols,
     rust_tokens,
 )
 
@@ -360,6 +362,47 @@ class MigratedSourceContractTests(unittest.TestCase):
         self.assertEqual([finding.code for finding in findings],
                          ["physical-memory-access"])
 
+    def test_new_static_storage_symbols_are_discovered_without_a_gate_list_edit(self):
+        """Reject direct access to a symbol derived from a new typed Memoir declaration."""
+        memoir = 'pub const SLOT: StaticStorage = StaticStorage { symbol: "_new_owner_slot", bytes: 8 };'
+        symbols = discover_centralized_memory_symbols([memoir])
+        source = (
+            'abi::emit_symbol_address(\n'
+            '    emitter,\n'
+            '    "x9",\n'
+            '    "_new_owner_slot",\n'
+            ');'
+        )
+        findings = audit_centralized_memory_access("consumer.rs", source, symbols)
+        self.assertEqual([finding.code for finding in findings],
+                         ["physical-memory-access"])
+
+    def test_static_owner_constant_symbols_are_discovered(self):
+        """Follow named string constants used by typed static owner declarations."""
+        memoir = (
+            'pub const HEAD: &str = "_named_owner_slot";\n'
+            'pub const STORAGE: StaticStorage = StaticStorage { symbol: HEAD, bytes: 8 };'
+        )
+        symbols = discover_centralized_memory_symbols([memoir])
+        self.assertIn("_named_owner_slot", symbols)
+
+    def test_program_storage_cannot_return_to_raw_common_declarations(self):
+        """Require compiler-selected mutable owner storage to use Memoir shapes."""
+        source = 'out.push_str(&comm_directive("_gvar_x", 16, target));'
+        findings = audit_mutable_storage_declarations(
+            "src/codegen_support/runtime/data/user.rs",
+            source,
+        )
+        self.assertEqual([finding.code for finding in findings],
+                         ["untyped-memory-storage"])
+
+    def test_stack_sized_owner_storage_cannot_use_add_comm(self):
+        """Reject dynamic PHP value slots that bypass DataSection's typed storage methods."""
+        source = 'data.add_comm(symbol, ty.codegen_repr().stack_size().max(8));'
+        findings = audit_mutable_storage_declarations("src/codegen/helper.rs", source)
+        self.assertEqual([finding.code for finding in findings],
+                         ["untyped-memory-storage"])
+
     def test_direct_heap_control_access_is_rejected(self):
         """Keep allocator validation switches behind Memoir's typed controls."""
         for symbol in ("_heap_debug_enabled", "_web_heap_guard_enabled"):
@@ -468,7 +511,7 @@ class MigratedSourceContractTests(unittest.TestCase):
             "src/codegen/web/application/shutdown.rs": "scope.allow_collection(",
             "src/codegen_support/runtime/emitters/managed.rs": "arrays::emit_published_graph_destructors(",
             "src/codegen/lower_inst/builtins/system.rs": "__rt_exception_cleanup_frames",
-            "src/codegen_support/runtime/system/pcntl.rs": "symbol_owners::emit_replace_owner_record(",
+            "src/codegen_support/runtime/system/pcntl.rs": "pcntl_handlers::emit_take_record(",
             "src/codegen/lower_inst/local_stores.rs": "cleanup_fast_paths::scalar_mixed::emit_local_retirement_gate(",
             "crates/elephc-magician/src/interpreter/builtins/core/runtime_introspection.rs": "StagedRuntimeOwners",
             "crates/elephc-magician/src/interpreter/dynamic_functions/argument_owners.rs": "RuntimeOwnerBatch",

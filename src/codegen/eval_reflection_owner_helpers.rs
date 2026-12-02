@@ -1847,6 +1847,50 @@ fn emit_set_owner_parameter_property_aarch64(
     abi::emit_store_zero_to_address(emitter, "x9", is_callable_type_hi);
 }
 
+/// Publishes one retained ARM64 owner from a stable Reflection helper stack slot.
+fn emit_publish_retained_owner_aarch64(
+    emitter: &mut Emitter,
+    value_offset: usize,
+    low_offset: usize,
+    high_offset: usize,
+    high_word: elephc_memoir::reference_cells::property::RetainedPropertyHighWord,
+) {
+    elephc_memoir::reference_cells::property::emit_publish_retained_owner_property(
+        emitter,
+        low_offset,
+        high_offset,
+        high_word,
+        |emitter, value| {
+            emitter.instruction(&format!("ldr {value}, [sp, #{value_offset}]")); // reload the owner from stable helper storage
+        },
+        |emitter, object| {
+            emitter.instruction(&format!("ldr {object}, [sp, #32]"));           // reload the Reflection owner object pointer
+        },
+    );
+}
+
+/// Publishes one retained x86_64 owner from a stable Reflection helper frame slot.
+fn emit_publish_retained_owner_x86_64(
+    emitter: &mut Emitter,
+    value_offset: isize,
+    low_offset: usize,
+    high_offset: usize,
+    high_word: elephc_memoir::reference_cells::property::RetainedPropertyHighWord,
+) {
+    elephc_memoir::reference_cells::property::emit_publish_retained_owner_property(
+        emitter,
+        low_offset,
+        high_offset,
+        high_word,
+        |emitter, value| {
+            emitter.instruction(&format!("mov {value}, QWORD PTR [rbp {value_offset:+}]")); // reload the owner from stable helper storage
+        },
+        |emitter, object| {
+            emitter.instruction(&format!("mov {object}, QWORD PTR [rbp - 40]")); // reload the Reflection owner object pointer
+        },
+    );
+}
+
 /// Stores incoming ARM64 ReflectionParameter type metadata.
 fn emit_set_owner_parameter_type_property_aarch64(
     emitter: &mut Emitter,
@@ -1859,12 +1903,13 @@ fn emit_set_owner_parameter_type_property_aarch64(
     };
     emitter.instruction("ldr x0, [sp, #120]");                                  // reload the boxed ReflectionParameter type value
     emitter.instruction(&format!("cbz x0, {}", fail_label));                    // reject malformed null type metadata
-    emitter.instruction("str x0, [sp, #40]");                                   // save the boxed type value across incref
-    emitter.instruction("bl __rt_incref");                                      // retain the boxed type value for ReflectionParameter storage
-    emitter.instruction("ldr x1, [sp, #40]");                                   // reload the retained boxed type value
-    emitter.instruction("ldr x9, [sp, #32]");                                   // reload the ReflectionParameter object pointer
-    abi::emit_store_to_address(emitter, "x1", "x9", type_lo);
-    abi::emit_store_zero_to_address(emitter, "x9", type_hi);
+    emit_publish_retained_owner_aarch64(
+        emitter,
+        120,
+        type_lo,
+        type_hi,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Empty,
+    );
 }
 
 /// Stores incoming ARM64 ReflectionParameter class-type metadata.
@@ -1880,12 +1925,13 @@ fn emit_set_owner_parameter_class_property_aarch64(
     };
     emitter.instruction("ldr x0, [sp, #64]");                                   // reload the boxed ReflectionParameter class value
     emitter.instruction(&format!("cbz x0, {}", fail_label));                    // reject malformed null class metadata
-    emitter.instruction("str x0, [sp, #40]");                                   // save the boxed class value across incref
-    emitter.instruction("bl __rt_incref");                                      // retain the boxed class value for ReflectionParameter storage
-    emitter.instruction("ldr x1, [sp, #40]");                                   // reload the retained boxed class value
-    emitter.instruction("ldr x9, [sp, #32]");                                   // reload the ReflectionParameter object pointer
-    abi::emit_store_to_address(emitter, "x1", "x9", class_lo);
-    abi::emit_store_zero_to_address(emitter, "x9", class_hi);
+    emit_publish_retained_owner_aarch64(
+        emitter,
+        64,
+        class_lo,
+        class_hi,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Empty,
+    );
 }
 
 /// Stores incoming ARM64 ReflectionParameter default-value metadata.
@@ -1900,12 +1946,13 @@ fn emit_set_owner_parameter_default_property_aarch64(
     };
     emitter.instruction("ldr x0, [sp, #128]");                                  // reload the boxed ReflectionParameter default value
     emitter.instruction(&format!("cbz x0, {}", fail_label));                    // reject malformed null default metadata
-    emitter.instruction("str x0, [sp, #40]");                                   // save the boxed default value across incref
-    emitter.instruction("bl __rt_incref");                                      // retain the boxed default value for ReflectionParameter storage
-    emitter.instruction("ldr x1, [sp, #40]");                                   // reload the retained boxed default value
-    emitter.instruction("ldr x9, [sp, #32]");                                   // reload the ReflectionParameter object pointer
-    abi::emit_store_to_address(emitter, "x1", "x9", default_lo);
-    abi::emit_store_zero_to_address(emitter, "x9", default_hi);
+    emit_publish_retained_owner_aarch64(
+        emitter,
+        128,
+        default_lo,
+        default_hi,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Empty,
+    );
 }
 
 /// Stores incoming ARM64 ReflectionParameter default-constant-name metadata.
@@ -2083,12 +2130,13 @@ fn emit_set_owner_parameter_type_property_x86_64(
     emitter.instruction("mov rax, QWORD PTR [rbp - 128]");                      // reload the boxed ReflectionParameter type value
     emitter.instruction("test rax, rax");                                       // check whether the boxed type value is null
     emitter.instruction(&format!("jz {}", fail_label));                         // reject malformed null type metadata
-    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the boxed type value across incref
-    emitter.instruction("call __rt_incref");                                    // retain the boxed type value for ReflectionParameter storage
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // reload the retained boxed type value
-    emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the ReflectionParameter object pointer
-    abi::emit_store_to_address(emitter, "rdi", "r10", type_lo);
-    abi::emit_store_zero_to_address(emitter, "r10", type_hi);
+    emit_publish_retained_owner_x86_64(
+        emitter,
+        -128,
+        type_lo,
+        type_hi,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Empty,
+    );
 }
 
 /// Stores incoming x86_64 ReflectionParameter class-type metadata.
@@ -2105,12 +2153,13 @@ fn emit_set_owner_parameter_class_property_x86_64(
     emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // reload the boxed ReflectionParameter class value
     emitter.instruction("test rax, rax");                                       // check whether the boxed class value is null
     emitter.instruction(&format!("jz {}", fail_label));                         // reject malformed null class metadata
-    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the boxed class value across incref
-    emitter.instruction("call __rt_incref");                                    // retain the boxed class value for ReflectionParameter storage
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // reload the retained boxed class value
-    emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the ReflectionParameter object pointer
-    abi::emit_store_to_address(emitter, "rdi", "r10", class_lo);
-    abi::emit_store_zero_to_address(emitter, "r10", class_hi);
+    emit_publish_retained_owner_x86_64(
+        emitter,
+        -72,
+        class_lo,
+        class_hi,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Empty,
+    );
 }
 
 /// Stores incoming x86_64 ReflectionParameter default-value metadata.
@@ -2126,12 +2175,13 @@ fn emit_set_owner_parameter_default_property_x86_64(
     emitter.instruction("mov rax, QWORD PTR [rbp - 136]");                      // reload the boxed ReflectionParameter default value
     emitter.instruction("test rax, rax");                                       // check whether the boxed default value is null
     emitter.instruction(&format!("jz {}", fail_label));                         // reject malformed null default metadata
-    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the boxed default value across incref
-    emitter.instruction("call __rt_incref");                                    // retain the boxed default value for ReflectionParameter storage
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // reload the retained boxed default value
-    emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the ReflectionParameter object pointer
-    abi::emit_store_to_address(emitter, "rdi", "r10", default_lo);
-    abi::emit_store_zero_to_address(emitter, "r10", default_hi);
+    emit_publish_retained_owner_x86_64(
+        emitter,
+        -136,
+        default_lo,
+        default_hi,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Empty,
+    );
 }
 
 /// Stores incoming x86_64 ReflectionParameter default-constant-name metadata.
@@ -2232,13 +2282,15 @@ fn emit_set_owner_metadata_array_slot_aarch64(
     elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means indexed array
     emitter.instruction(&format!("b.ne {}", fail_label));                       // reject non-array metadata-name metadata
     emitter.instruction("str x1, [sp, #40]");                                   // save the unboxed metadata-name array across incref
-    emitter.instruction("mov x0, x1");                                          // move the array payload into the incref argument register
-    emitter.instruction("bl __rt_incref");                                      // retain the metadata-name array for ReflectionClass storage
-    emitter.instruction("ldr x1, [sp, #40]");                                   // reload the retained metadata-name array payload
-    emitter.instruction("ldr x9, [sp, #32]");                                   // reload the Reflection owner object pointer
-    abi::emit_store_to_address(emitter, "x1", "x9", low_offset);
-    abi::emit_load_int_immediate(emitter, "x10", 4);
-    abi::emit_store_to_address(emitter, "x10", "x9", high_offset);
+    emit_publish_retained_owner_aarch64(
+        emitter,
+        40,
+        low_offset,
+        high_offset,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Tag(
+            elephc_memoir::ValueTag::INDEXED_ARRAY,
+        ),
+    );
 }
 
 /// Stores incoming x86_64 ReflectionClass metadata name arrays.
@@ -2287,13 +2339,15 @@ fn emit_set_owner_metadata_array_slot_x86_64(
     elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means indexed array
     emitter.instruction(&format!("jne {}", fail_label));                        // reject non-array metadata-name metadata
     emitter.instruction("mov QWORD PTR [rbp - 48], rdi");                       // save the unboxed metadata-name array across incref
-    emitter.instruction("mov rax, rdi");                                        // move the array payload into the incref argument register
-    emitter.instruction("call __rt_incref");                                    // retain the metadata-name array for ReflectionClass storage
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // reload the retained metadata-name array payload
-    emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the Reflection owner object pointer
-    abi::emit_store_to_address(emitter, "rdi", "r10", low_offset);
-    abi::emit_load_int_immediate(emitter, "r11", 4);
-    abi::emit_store_to_address(emitter, "r11", "r10", high_offset);
+    emit_publish_retained_owner_x86_64(
+        emitter,
+        -48,
+        low_offset,
+        high_offset,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Tag(
+            elephc_memoir::ValueTag::INDEXED_ARRAY,
+        ),
+    );
 }
 
 /// Stores a retained ARM64 boxed ReflectionMethod-or-null constructor cell.
@@ -2307,12 +2361,13 @@ fn emit_set_owner_constructor_property_aarch64(
     };
     emitter.instruction("ldr x0, [sp, #224]");                                  // reload the boxed ReflectionClass constructor value
     emitter.instruction(&format!("cbz x0, {}", fail_label));                    // reject malformed null constructor metadata
-    emitter.instruction("str x0, [sp, #40]");                                   // save the boxed constructor value across incref
-    emitter.instruction("bl __rt_incref");                                      // retain the boxed constructor value for ReflectionClass storage
-    emitter.instruction("ldr x1, [sp, #40]");                                   // reload the retained boxed constructor value
-    emitter.instruction("ldr x9, [sp, #32]");                                   // reload the Reflection owner object pointer
-    abi::emit_store_to_address(emitter, "x1", "x9", low);
-    abi::emit_store_zero_to_address(emitter, "x9", high);
+    emit_publish_retained_owner_aarch64(
+        emitter,
+        224,
+        low,
+        high,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Empty,
+    );
 }
 
 /// Stores a retained x86_64 boxed ReflectionMethod-or-null constructor cell.
@@ -2327,12 +2382,13 @@ fn emit_set_owner_constructor_property_x86_64(
     emitter.instruction("mov rax, QWORD PTR [rbp + 96]");                       // reload the boxed ReflectionClass constructor value
     emitter.instruction("test rax, rax");                                       // check whether the boxed constructor value is null
     emitter.instruction(&format!("jz {}", fail_label));                         // reject malformed null constructor metadata
-    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the boxed constructor value across incref
-    emitter.instruction("call __rt_incref");                                    // retain the boxed constructor value for ReflectionClass storage
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // reload the retained boxed constructor value
-    emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the Reflection owner object pointer
-    abi::emit_store_to_address(emitter, "rdi", "r10", low);
-    abi::emit_store_zero_to_address(emitter, "r10", high);
+    emit_publish_retained_owner_x86_64(
+        emitter,
+        96,
+        low,
+        high,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Empty,
+    );
 }
 
 /// Stores a retained ARM64 boxed parent or declaring-class cell.
@@ -2349,12 +2405,13 @@ fn emit_set_owner_parent_class_property_aarch64(
     };
     emitter.instruction("ldr x0, [sp, #136]");                                  // reload the boxed ReflectionClass parent value
     emitter.instruction(&format!("cbz x0, {}", fail_label));                    // reject malformed null parent metadata
-    emitter.instruction("str x0, [sp, #40]");                                   // save the boxed parent value across incref
-    emitter.instruction("bl __rt_incref");                                      // retain the boxed parent value for ReflectionClass storage
-    emitter.instruction("ldr x1, [sp, #40]");                                   // reload the retained boxed parent value
-    emitter.instruction("ldr x9, [sp, #32]");                                   // reload the Reflection owner object pointer
-    abi::emit_store_to_address(emitter, "x1", "x9", low);
-    abi::emit_store_zero_to_address(emitter, "x9", high);
+    emit_publish_retained_owner_aarch64(
+        emitter,
+        136,
+        low,
+        high,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Empty,
+    );
     let Some(public_low) = layout.public_class_lo else {
         return;
     };
@@ -2389,12 +2446,13 @@ fn emit_set_owner_parent_class_property_x86_64(
     emitter.instruction("mov rax, QWORD PTR [rbp - 144]");                      // reload the boxed ReflectionClass parent value
     emitter.instruction("test rax, rax");                                       // check whether the boxed parent value is null
     emitter.instruction(&format!("jz {}", fail_label));                         // reject malformed null parent metadata
-    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the boxed parent value across incref
-    emitter.instruction("call __rt_incref");                                    // retain the boxed parent value for ReflectionClass storage
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // reload the retained boxed parent value
-    emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the Reflection owner object pointer
-    abi::emit_store_to_address(emitter, "rdi", "r10", low);
-    abi::emit_store_zero_to_address(emitter, "r10", high);
+    emit_publish_retained_owner_x86_64(
+        emitter,
+        -144,
+        low,
+        high,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Empty,
+    );
     let Some(public_low) = layout.public_class_lo else {
         return;
     };
@@ -2427,12 +2485,13 @@ fn emit_set_owner_declaring_function_property_aarch64(
     };
     emitter.instruction("ldr x0, [sp, #80]");                                   // reload the boxed ReflectionParameter declaring function
     emitter.instruction(&format!("cbz x0, {}", fail_label));                    // reject malformed null declaring-function metadata
-    emitter.instruction("str x0, [sp, #40]");                                   // save the boxed declaring function across incref
-    emitter.instruction("bl __rt_incref");                                      // retain the declaring function for ReflectionParameter storage
-    emitter.instruction("ldr x1, [sp, #40]");                                   // reload the retained declaring function value
-    emitter.instruction("ldr x9, [sp, #32]");                                   // reload the Reflection owner object pointer
-    abi::emit_store_to_address(emitter, "x1", "x9", low);
-    abi::emit_store_zero_to_address(emitter, "x9", high);
+    emit_publish_retained_owner_aarch64(
+        emitter,
+        80,
+        low,
+        high,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Empty,
+    );
 }
 
 /// Stores a retained x86_64 boxed declaring ReflectionFunction/Method cell.
@@ -2448,12 +2507,13 @@ fn emit_set_owner_declaring_function_property_x86_64(
     emitter.instruction("mov rax, QWORD PTR [rbp - 88]");                       // reload the boxed ReflectionParameter declaring function
     emitter.instruction("test rax, rax");                                       // check whether the declaring-function value is null
     emitter.instruction(&format!("jz {}", fail_label));                         // reject malformed null declaring-function metadata
-    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the boxed declaring function across incref
-    emitter.instruction("call __rt_incref");                                    // retain the declaring function for ReflectionParameter storage
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // reload the retained declaring function value
-    emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the Reflection owner object pointer
-    abi::emit_store_to_address(emitter, "rdi", "r10", low);
-    abi::emit_store_zero_to_address(emitter, "r10", high);
+    emit_publish_retained_owner_x86_64(
+        emitter,
+        -88,
+        low,
+        high,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Empty,
+    );
 }
 
 /// Stores a retained ARM64 boxed ReflectionClassConstant value cell.
@@ -2467,12 +2527,13 @@ fn emit_set_owner_constant_value_property_aarch64(
     };
     emitter.instruction("ldr x0, [sp, #56]");                                   // reload the boxed ReflectionClassConstant value
     emitter.instruction(&format!("cbz x0, {}", fail_label));                    // reject malformed null constant-value metadata
-    emitter.instruction("str x0, [sp, #40]");                                   // save the boxed constant value across incref
-    emitter.instruction("bl __rt_incref");                                      // retain the boxed constant value for ReflectionClassConstant storage
-    emitter.instruction("ldr x1, [sp, #40]");                                   // reload the retained boxed constant value
-    emitter.instruction("ldr x9, [sp, #32]");                                   // reload the ReflectionClassConstant object pointer
-    abi::emit_store_to_address(emitter, "x1", "x9", low);
-    abi::emit_store_zero_to_address(emitter, "x9", high);
+    emit_publish_retained_owner_aarch64(
+        emitter,
+        56,
+        low,
+        high,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Empty,
+    );
 }
 
 /// Stores a retained ARM64 boxed ReflectionProperty settable-type cell.
@@ -2486,12 +2547,13 @@ fn emit_set_owner_settable_type_property_aarch64(
     let skip_label = "__elephc_eval_reflection_owner_new_skip_settable_type";
     emitter.instruction("ldr x0, [sp, #56]");                                   // reload the boxed ReflectionProperty settable type
     emitter.instruction(&format!("cbz x0, {}", skip_label));                    // leave null when no settable type is retained
-    emitter.instruction("str x0, [sp, #40]");                                   // save the boxed settable type across incref
-    emitter.instruction("bl __rt_incref");                                      // retain the boxed settable type for ReflectionProperty storage
-    emitter.instruction("ldr x1, [sp, #40]");                                   // reload the retained boxed settable type
-    emitter.instruction("ldr x9, [sp, #32]");                                   // reload the ReflectionProperty object pointer
-    abi::emit_store_to_address(emitter, "x1", "x9", low);
-    abi::emit_store_zero_to_address(emitter, "x9", high);
+    emit_publish_retained_owner_aarch64(
+        emitter,
+        56,
+        low,
+        high,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Empty,
+    );
     emitter.label(skip_label);
 }
 
@@ -2507,12 +2569,13 @@ fn emit_set_owner_constant_value_property_x86_64(
     emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // reload the boxed ReflectionClassConstant value
     emitter.instruction("test rax, rax");                                       // check whether the boxed constant value is null
     emitter.instruction(&format!("jz {}", fail_label));                         // reject malformed null constant-value metadata
-    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the boxed constant value across incref
-    emitter.instruction("call __rt_incref");                                    // retain the boxed constant value for ReflectionClassConstant storage
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // reload the retained boxed constant value
-    emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the ReflectionClassConstant object pointer
-    abi::emit_store_to_address(emitter, "rdi", "r10", low);
-    abi::emit_store_zero_to_address(emitter, "r10", high);
+    emit_publish_retained_owner_x86_64(
+        emitter,
+        -64,
+        low,
+        high,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Empty,
+    );
 }
 
 /// Stores a retained x86_64 boxed ReflectionProperty settable-type cell.
@@ -2527,12 +2590,13 @@ fn emit_set_owner_settable_type_property_x86_64(
     emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // reload the boxed ReflectionProperty settable type
     emitter.instruction("test rax, rax");                                       // check whether a settable type was provided
     emitter.instruction(&format!("jz {}", skip_label));                         // leave null when no settable type is retained
-    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the boxed settable type across incref
-    emitter.instruction("call __rt_incref");                                    // retain the boxed settable type for ReflectionProperty storage
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // reload the retained boxed settable type
-    emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the ReflectionProperty object pointer
-    abi::emit_store_to_address(emitter, "rdi", "r10", low);
-    abi::emit_store_zero_to_address(emitter, "r10", high);
+    emit_publish_retained_owner_x86_64(
+        emitter,
+        -64,
+        low,
+        high,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Empty,
+    );
     emitter.label(skip_label);
 }
 
@@ -2547,12 +2611,13 @@ fn emit_set_owner_backing_value_property_aarch64(
     };
     emitter.instruction("ldr x0, [sp, #64]");                                   // reload the boxed ReflectionEnumBackedCase backing value
     emitter.instruction(&format!("cbz x0, {}", fail_label));                    // reject malformed null backing-value metadata
-    emitter.instruction("str x0, [sp, #40]");                                   // save the boxed backing value across incref
-    emitter.instruction("bl __rt_incref");                                      // retain the boxed backing value for ReflectionEnumBackedCase storage
-    emitter.instruction("ldr x1, [sp, #40]");                                   // reload the retained boxed backing value
-    emitter.instruction("ldr x9, [sp, #32]");                                   // reload the ReflectionEnumBackedCase object pointer
-    abi::emit_store_to_address(emitter, "x1", "x9", low);
-    abi::emit_store_zero_to_address(emitter, "x9", high);
+    emit_publish_retained_owner_aarch64(
+        emitter,
+        64,
+        low,
+        high,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Empty,
+    );
 }
 
 /// Stores a retained x86_64 boxed ReflectionEnumBackedCase backing-value cell.
@@ -2567,12 +2632,13 @@ fn emit_set_owner_backing_value_property_x86_64(
     emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // reload the boxed ReflectionEnumBackedCase backing value
     emitter.instruction("test rax, rax");                                       // check whether the boxed backing value is null
     emitter.instruction(&format!("jz {}", fail_label));                         // reject malformed null backing-value metadata
-    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the boxed backing value across incref
-    emitter.instruction("call __rt_incref");                                    // retain the boxed backing value for ReflectionEnumBackedCase storage
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // reload the retained boxed backing value
-    emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the ReflectionEnumBackedCase object pointer
-    abi::emit_store_to_address(emitter, "rdi", "r10", low);
-    abi::emit_store_zero_to_address(emitter, "r10", high);
+    emit_publish_retained_owner_x86_64(
+        emitter,
+        -72,
+        low,
+        high,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Empty,
+    );
 }
 
 /// Stores a retained ARM64 boxed attribute array into the owner private slot.
@@ -2586,12 +2652,13 @@ fn emit_set_owner_attrs_property_aarch64(
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the attribute array tag and payload pointer
     elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means indexed array
     emitter.instruction(&format!("b.ne {}", fail_label));                       // reject non-array attribute metadata
-    emitter.instruction("ldr x0, [sp, #24]");                                   // reload the boxed attribute array for object ownership
-    emitter.instruction("bl __rt_incref");                                      // retain the boxed array for Reflection owner storage
-    emitter.instruction("ldr x1, [sp, #24]");                                   // reload the retained boxed attribute array
-    emitter.instruction("ldr x9, [sp, #32]");                                   // reload the Reflection owner object pointer
-    abi::emit_store_to_address(emitter, "x1", "x9", layout.attrs_lo);
-    abi::emit_store_zero_to_address(emitter, "x9", layout.attrs_hi);
+    emit_publish_retained_owner_aarch64(
+        emitter,
+        24,
+        layout.attrs_lo,
+        layout.attrs_hi,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Empty,
+    );
 }
 
 /// Stores a retained x86_64 boxed attribute array into the owner private slot.
@@ -2606,12 +2673,13 @@ fn emit_set_owner_attrs_property_x86_64(
     emitter.instruction("call __rt_mixed_unbox");                               // expose the attribute array tag and payload pointer
     elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // runtime tag 4 means indexed array
     emitter.instruction(&format!("jne {}", fail_label));                        // reject non-array attribute metadata
-    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the boxed attribute array for object ownership
-    emitter.instruction("call __rt_incref");                                    // retain the boxed array for Reflection owner storage
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // reload the retained boxed attribute array
-    emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the Reflection owner object pointer
-    abi::emit_store_to_address(emitter, "rdi", "r10", layout.attrs_lo);
-    abi::emit_store_zero_to_address(emitter, "r10", layout.attrs_hi);
+    emit_publish_retained_owner_x86_64(
+        emitter,
+        -32,
+        layout.attrs_lo,
+        layout.attrs_hi,
+        elephc_memoir::reference_cells::property::RetainedPropertyHighWord::Empty,
+    );
 }
 
 /// Emits a C-visible global label with target-specific symbol mangling.

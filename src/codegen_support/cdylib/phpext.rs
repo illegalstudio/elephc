@@ -25,11 +25,17 @@ pub(crate) fn emit_phpext_exports(
     reserve_boundary_data(data);
     data.add_comm("_elephc_phpext_pack_depth".into(), 8);
     data.add_comm("_elephc_phpext_root_scan".into(), 8);
-    data.add_comm(PHPEXT_REPLACEMENT_OWNER_COUNT.into(), 8);
-    data.add_comm(PHPEXT_REPLACEMENT_OWNER_BASE.into(), 8);
-    data.add_comm(
+    data.add_dynamic_storage(
+        PHPEXT_REPLACEMENT_OWNER_COUNT.into(),
+        elephc_memoir::data::DynamicStorage::WORD,
+    );
+    data.add_dynamic_storage(
+        PHPEXT_REPLACEMENT_OWNER_BASE.into(),
+        elephc_memoir::data::DynamicStorage::WORD,
+    );
+    data.add_dynamic_storage(
         PHPEXT_REPLACEMENT_OWNERS.into(),
-        PHPEXT_REPLACEMENT_OWNER_LIMIT * 8,
+        elephc_memoir::data::DynamicStorage::words(PHPEXT_REPLACEMENT_OWNER_LIMIT),
     );
     let error = data.add_string(b"elephc PHP extension runtime failure");
     emit_error_helpers(emitter, target);

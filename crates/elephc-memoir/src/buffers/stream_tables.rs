@@ -205,10 +205,10 @@ pub fn emit_load_user_wrapper_method_slot(
     match emitter.arch() {
         Arch::AArch64 => emitter.instruction(&format!(
             "ldr {destination}, [{vtable}, {slot}, lsl #3]"
-        )),
+        )),                                                                     // load the selected wrapper method word
         Arch::X86_64 => emitter.instruction(&format!(
             "mov {destination}, QWORD PTR [{vtable} + {slot} * 8]"
-        )),
+        )),                                                                     // load the selected wrapper method word
     }
 }
 
@@ -387,8 +387,10 @@ pub const DIR_HANDLES: StaticStorage = table("_dir_handles", FD_CAPACITY, WORD);
 pub const GLOB_HANDLES: StaticStorage = table("_glob_handles", FD_CAPACITY, WORD);
 pub const POPEN_FILES: StaticStorage = table("_popen_files", FD_CAPACITY, WORD);
 pub const ICONV_HANDLES: StaticStorage = table("_iconv_handles", FD_CAPACITY, WORD);
+pub const ICONV_WRITE_OPTIONS: StaticStorage = table("_iconv_write_options", FD_CAPACITY, 1);
 pub const BZIP2_HANDLES: StaticStorage = table("_bzstream_handles", FD_CAPACITY, WORD);
 pub const ZLIB_HANDLES: StaticStorage = table("_zstream_handles", FD_CAPACITY, WORD);
+pub const TLS_SESSIONS: StaticStorage = table("_tls_sessions", FD_CAPACITY, WORD);
 pub const READ_FILTERS: StaticStorage = table("_stream_read_filters", FD_CAPACITY, 1);
 pub const WRITE_FILTERS: StaticStorage = table("_stream_write_filters", FD_CAPACITY, 1);
 pub const EOF_FLAGS: StaticStorage = table("_eof_flags", FD_CAPACITY, 1);
@@ -399,6 +401,51 @@ pub const ZIP_STREAM_URI_LENGTHS: StaticStorage = table("_zip_stream_uri_len", W
 pub const ZIP_STREAM_URIS: StaticStorage = table("_zip_stream_uri", WRAPPER_HANDLE_CAPACITY, ZIP_URI_SLOT_BYTES);
 pub const ZIP_STREAM_MODE_LENGTHS: StaticStorage = table("_zip_stream_mode_len", WRAPPER_HANDLE_CAPACITY, WORD);
 pub const ZIP_STREAM_MODES: StaticStorage = table("_zip_stream_mode", WRAPPER_HANDLE_CAPACITY, ZIP_MODE_SLOT_BYTES);
+
+/// Loads the TLS session handle selected by a checked file descriptor.
+pub fn emit_load_tls_session(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    fd: &str,
+    base: &str,
+) {
+    TLS_SESSIONS.emit_load_indexed_word(emitter, destination, fd, base);
+}
+
+/// Stores a TLS session handle selected by a checked file descriptor.
+pub fn emit_store_tls_session(
+    emitter: &mut impl Emitter,
+    source: &str,
+    fd: &str,
+    base: &str,
+) {
+    TLS_SESSIONS.emit_store_indexed_word(emitter, source, fd, base);
+}
+
+/// Clears the TLS session handle selected by a checked file descriptor.
+pub fn emit_clear_tls_session(emitter: &mut impl Emitter, fd: &str, base: &str) {
+    TLS_SESSIONS.emit_clear_indexed_word(emitter, fd, base);
+}
+
+/// Loads the Apple iconv option byte selected by a checked file descriptor.
+pub fn emit_load_iconv_write_options(
+    emitter: &mut impl Emitter,
+    destination: &str,
+    fd: &str,
+    base: &str,
+) {
+    ICONV_WRITE_OPTIONS.emit_load_indexed_byte(emitter, destination, fd, base);
+}
+
+/// Stores the Apple iconv option byte selected by a checked file descriptor.
+pub fn emit_store_iconv_write_options(
+    emitter: &mut impl Emitter,
+    source: &str,
+    fd: &str,
+    base: &str,
+) {
+    ICONV_WRITE_OPTIONS.emit_store_indexed_byte(emitter, source, fd, base);
+}
 
 /// Declares all per-handle synthetic stream metadata tables.
 pub fn append_zip_metadata(out: &mut String, target: &impl crate::data::DataTarget) {
@@ -446,11 +493,11 @@ pub fn emit_zip_string_slot_address(
         Arch::AArch64 => emitter.instruction(&format!(
             "add {destination}, {destination}, {index}, lsl #{}",
             field.shift()
-        )),
+        )),                                                                     // project the selected fixed-width metadata slot
         Arch::X86_64 => {
             emitter.emit_reg_move(scratch, index);
-            emitter.instruction(&format!("shl {scratch}, {}", field.shift()));
-            emitter.instruction(&format!("add {destination}, {scratch}"));
+            emitter.instruction(&format!("shl {scratch}, {}", field.shift()));  // scale the metadata index by its slot width
+            emitter.instruction(&format!("add {destination}, {scratch}"));      // project the selected metadata slot
         }
     }
 }
@@ -506,11 +553,11 @@ pub fn emit_registration_entry_address(
     match emitter.arch() {
         Arch::AArch64 => emitter.instruction(&format!(
             "add {destination}, {base}, {index}, lsl #{REGISTRATION_SHIFT}"
-        )),
+        )),                                                                     // project the selected registration record
         Arch::X86_64 => {
-            emitter.instruction(&format!("mov {destination}, {index}"));
-            emitter.instruction(&format!("shl {destination}, {REGISTRATION_SHIFT}"));
-            emitter.instruction(&format!("add {destination}, {base}"));
+            emitter.instruction(&format!("mov {destination}, {index}"));        // copy the registration index for scaling
+            emitter.instruction(&format!("shl {destination}, {REGISTRATION_SHIFT}")); // scale by the registration record width
+            emitter.instruction(&format!("add {destination}, {base}"));         // project the selected registration record
         }
     }
 }
@@ -705,17 +752,17 @@ pub fn emit_load_filter_instance_pair_presence(
     USER_FILTER_INSTANCES.emit_address(emitter, base);
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction(&format!("add {base}, {base}, {first_index}, lsl #3"));
-            emitter.instruction(&format!("ldp {destination}, {second}, [{base}]"));
-            emitter.instruction(&format!("orr {destination}, {destination}, {second}"));
+            emitter.instruction(&format!("add {base}, {base}, {first_index}, lsl #3")); // project the selected filter pair
+            emitter.instruction(&format!("ldp {destination}, {second}, [{base}]")); // load both filter instance owners
+            emitter.instruction(&format!("orr {destination}, {destination}, {second}")); // combine pair presence into one predicate
         }
         Arch::X86_64 => {
             emitter.instruction(&format!(
                 "mov {destination}, QWORD PTR [{base} + {first_index} * 8]"
-            ));
+            ));                                                                 // load the first filter instance owner
             emitter.instruction(&format!(
                 "or {destination}, QWORD PTR [{base} + {first_index} * 8 + 8]"
-            ));
+            ));                                                                 // combine the second filter instance owner
         }
     }
 }

@@ -62,7 +62,7 @@ fn aarch64(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.instruction("stp x1, x2, [x10, #16]");                              // preserve bytes and length while leaving scalar payload zero
     emitter.instruction("b __rt_mbstring_input_done");                          // borrowed strings require no metadata owner
     emitter.label("__rt_mbstring_input_array");
-    abi::emit_load_symbol_to_reg(emitter, "x9", "_mbstring_catalog_array", 0);
+    elephc_memoir::strings::mbstring_catalog::emit_load(emitter, "x9");
     emitter.instruction("cbz x9, __rt_mbstring_input_done");                    // no array qualifies before catalog initialization
     emitter.instruction("cmp x1, x9");                                          // compare the retained payload with the request's catalog
     emitter.instruction("cset x9, eq");                                         // encode the kind-specific catalog identity capability
@@ -145,7 +145,7 @@ fn x86_64(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.instruction("mov QWORD PTR [r10 + 24], rdx");                       // retain its complete byte length
     emitter.instruction("jmp __rt_mbstring_input_done");                        // strings require no additional metadata owner
     emitter.label("__rt_mbstring_input_array");
-    abi::emit_load_symbol_to_reg(emitter, "r11", "_mbstring_catalog_array", 0);
+    elephc_memoir::strings::mbstring_catalog::emit_load(emitter, "r11");
     emitter.instruction("test r11, r11");                                       // reject catalog identity while the request cache is empty
     emitter.instruction("jz __rt_mbstring_input_done");                         // preserve the zero capability flags
     emitter.instruction("cmp rdi, r11");                                        // compare exact native array payload identities

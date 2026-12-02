@@ -11,6 +11,7 @@
 //! - Retirement detaches the binding and its weak source before PHP cleanup can reenter.
 
 use crate::codegen_support::{abi, emit::Emitter};
+#[cfg(test)]
 pub(crate) use elephc_memoir::reference_cells::static_cells::BINDING_BYTES;
 use elephc_memoir::reference_cells::static_cells::{emit_payload, emit_promote};
 

@@ -236,7 +236,7 @@ pub(super) fn store_mixed_scope_cell_to_global(
 ) -> Result<()> {
     let symbol = ir_global_symbol(&global.name);
     let ty = global.ty.codegen_repr();
-    ctx.data.add_comm(symbol.clone(), ty.stack_size().max(8));
+    ctx.data.add_value_storage(symbol.clone(), &ty);
     let rejected = ctx.next_label("eval_global_reload_rejected");
     scope_reload_checks::guard_heap_replacement(ctx, &ty, &global.name, pending_throw, &rejected);
     match &ty {
@@ -458,7 +458,7 @@ pub(super) fn store_missing_scope_entry_to_global(
 ) -> Result<()> {
     let symbol = ir_global_symbol(&global.name);
     let ty = global.ty.codegen_repr();
-    ctx.data.add_comm(symbol.clone(), ty.stack_size().max(8));
+    ctx.data.add_value_storage(symbol.clone(), &ty);
     match &ty {
         PhpType::Mixed | PhpType::Union(_) => {
             let symbol_name = ctx.emitter.target.extern_symbol("__elephc_eval_value_null");
