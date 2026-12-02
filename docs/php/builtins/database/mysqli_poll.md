@@ -6,7 +6,7 @@ description: "Polls connections for completed async queries."
 ## mysqli_poll()
 
 ```php
-function mysqli_poll(?array $read, ?array $error, array $reject, int $seconds, int $microseconds = 0): mixed
+function mysqli_poll(?array &$read, ?array &$error, array &$reject, int $seconds, int $microseconds = 0): mixed
 ```
 
 Polls connections for completed async queries.

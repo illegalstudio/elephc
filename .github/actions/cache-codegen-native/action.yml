@@ -30,6 +30,13 @@ runs:
           ~/.cache/elephc/native/artifacts/zlib
           ~/.cache/elephc/native/artifacts/openssl
         key: libzip-native-${{ inputs.target }}-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+    - name: Cache managed native libsodium
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.cache/elephc/native/artifacts/libsodium
+          ~/.cache/elephc/native/sources
+        key: libsodium-native-${{ inputs.target }}-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
     - name: Cache managed native gmp
       uses: actions/cache@v6
       with:

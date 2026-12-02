@@ -81,6 +81,9 @@ pub(crate) struct Usage {
     /// The program contains a `yield` or `yield from`, which makes its enclosing function a
     /// generator and materializes a `Generator` object no source line names.
     pub(crate) uses_yield: bool,
+    /// A `password_hash()`/`password_needs_rehash()` call selects Argon2 with PHP's integer
+    /// algorithm selector (2 = argon2i, 3 = argon2id), which needs the sodium prelude.
+    pub(crate) password_integer_argon2: bool,
     /// A `new $c` whose class name this walk cannot resolve to a literal.
     ///
     /// `codegen_support::dynamic_new::supported_dynamic_new_builtin_class_names` lists the
@@ -1150,6 +1153,14 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
         ExprKind::FunctionCall { name, args } => {
             let name = php_symbol_key(name.as_str().trim_start_matches('\\'));
             record_name(usage, &name);
+            if matches!(name.as_str(), "password_hash" | "password_needs_rehash")
+                && matches!(
+                    args.get(1).map(|arg| &arg.kind),
+                    Some(ExprKind::IntLiteral(2 | 3))
+                )
+            {
+                usage.password_integer_argon2 = true;
+            }
             if callable_taking_builtin(&name) && !args.is_empty() {
                 usage.callable_names.unknown_call();
             }

@@ -383,6 +383,8 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         (with_crates.contains("zip"), "zip"),
         (with_crates.contains("bcmath"), "bcmath"),
         (with_crates.contains("gmp"), "gmp"),
+        (with_crates.contains("sodium"), "sodium"),
+        (with_crates.contains("password"), "password"),
         (with_crates.contains("random"), "random"),
         (with_crates.contains("uri"), "uri"),
         (with_crates.contains("filter"), "filter"),
@@ -639,6 +641,16 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     let ast = crate::gmp_prelude::inject_if_used(
         ast,
         with_crates.contains("gmp") || autoloaded("gmp"),
+        &mut prelude_inventory,
+    );
+    let ast = crate::sodium_prelude::inject_if_used(
+        ast,
+        with_crates.contains("sodium") || autoloaded("sodium"),
+        &mut prelude_inventory,
+    );
+    let ast = crate::password_prelude::inject_if_used(
+        ast,
+        with_crates.contains("password") || autoloaded("password"),
         &mut prelude_inventory,
     );
     let ast = crate::random_prelude::inject_if_used(

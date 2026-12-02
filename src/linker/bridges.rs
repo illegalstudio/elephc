@@ -205,6 +205,33 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
         monitoring: MonitoringPolicy::GenericTiming,
     },
     BridgeStaticlib {
+        lib_name: "elephc_sodium",
+        env_var: "ELEPHC_SODIUM_LIB_DIR",
+        crate_name: "elephc-sodium",
+        flag_name: "sodium",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        // The bridge is a thin adapter over libsodium (the managed `libsodium`
+        // catalog package) and owns PHP's procedural `sodium` extension surface.
+        php_extensions: &["sodium"],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
+        lib_name: "elephc_password",
+        env_var: "ELEPHC_PASSWORD_LIB_DIR",
+        crate_name: "elephc-password",
+        flag_name: "password",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        // Core `password_*` bcrypt provider; no managed native package.
+        php_extensions: &[],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
         lib_name: "elephc_mbstring",
         env_var: "ELEPHC_MBSTRING_LIB_DIR",
         crate_name: "elephc-mbstring",

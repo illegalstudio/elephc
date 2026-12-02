@@ -1,10 +1,10 @@
 {
   "baseline": {
     "classes": 329,
-    "constants": 3181,
+    "constants": 3189,
     "extensions": 68,
-    "functions": 2169,
-    "generated_at": "2026-09-04",
+    "functions": 2175,
+    "generated_at": "2026-12-02",
     "php_version": "8.5.10"
   },
   "beyond_php": {
@@ -187,16 +187,16 @@
   ],
   "coverage": {
     "classes": {
-      "have": 205,
+      "have": 206,
       "total": 329
     },
     "constants": {
-      "have": 1673,
-      "total": 3181
+      "have": 1784,
+      "total": 3189
     },
     "functions": {
-      "have": 1143,
-      "total": 2169
+      "have": 1258,
+      "total": 2175
     }
   },
   "dynamic_constants": [
@@ -1451,21 +1451,21 @@
     },
     {
       "classes": {
-        "eval": 0,
-        "have": 0,
+        "eval": 1,
+        "have": 1,
         "total": 1
       },
       "constants": {
         "eval": 0,
-        "have": 0,
-        "total": 94
+        "have": 102,
+        "total": 102
       },
       "docs": null,
       "extension": "sodium",
       "functions": {
-        "eval": 0,
-        "have": 0,
-        "total": 104
+        "eval": 110,
+        "have": 110,
+        "total": 110
       },
       "name": "sodium",
       "tier": "optional"
@@ -1512,14 +1512,14 @@
       },
       "constants": {
         "eval": 153,
-        "have": 174,
+        "have": 183,
         "total": 400
       },
       "docs": null,
       "extension": "standard",
       "functions": {
         "eval": 355,
-        "have": 396,
+        "have": 401,
         "total": 545
       },
       "name": "standard",

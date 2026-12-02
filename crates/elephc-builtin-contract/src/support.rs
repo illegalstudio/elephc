@@ -157,8 +157,13 @@ pub fn eval_support(contract: &BuiltinContract) -> BackendSupport {
     // Prelude-declared and name-resolver-rewritten functions exist in eval only where
     // Magician binds them: the whole `ext/curl` surface, the hash prelude, and the xml
     // and tidy preludes (whose eval homes forward to the compiled declarations through the
-    // native-function bridge). The rest (mysqli, PDO, sessions, image, date/calendar
-    // procedural families) is an explicit, auditable absence rather than a missing binding.
+    // native-function bridge). The sodium mutators are native prelude functions, not registry
+    // bindings. The rest (mysqli, PDO, sessions, image, date/calendar procedural families,
+    // and the core password provider) is an explicit, auditable absence rather than a missing
+    // binding.
+    if NATIVE_EVAL_PRELUDE_SURFACES.contains(&contract.name) {
+        return BackendSupport::Implemented(BackendImplementation::Prelude);
+    }
     if matches!(
         contract.kind,
         BuiltinKind::PreludeProvided | BuiltinKind::NameResolverRewrite
@@ -171,6 +176,21 @@ pub fn eval_support(contract: &BuiltinContract) -> BackendSupport {
 }
 
 /// Prelude-provided surfaces outside `ext/curl` that Magician binds with its own eval homes.
+/// Prelude-provided sodium mutators resolved by eval as native prelude functions.
+///
+/// They are not Magician registry bindings: eval calls the same synthetic PHP function the
+/// AOT program calls, so named and dynamic calls keep the shared by-reference machinery.
+const NATIVE_EVAL_PRELUDE_SURFACES: &[&str] = &[
+    "sodium_add",
+    "sodium_crypto_generichash_final",
+    "sodium_crypto_generichash_update",
+    "sodium_crypto_secretstream_xchacha20poly1305_pull",
+    "sodium_crypto_secretstream_xchacha20poly1305_push",
+    "sodium_crypto_secretstream_xchacha20poly1305_rekey",
+    "sodium_increment",
+    "sodium_memzero",
+];
+
 const EVAL_IMPLEMENTED_PRELUDE_SURFACES: &[&str] =
     &["hash_copy", "hash_final", "hash_init", "hash_update", "token_get_all", "token_name", "zend_version", "preg_grep", "finfo_open", "finfo_close", "finfo_set_flags", "finfo_file", "finfo_buffer", "mime_content_type", "setlocale", "nl_langinfo"];
 
@@ -178,7 +198,9 @@ const EVAL_IMPLEMENTED_PRELUDE_SURFACES: &[&str] =
 pub fn eval_execution(contract: &BuiltinContract) -> Option<EvalExecution> {
     if !matches!(
         eval_support(contract),
-        BackendSupport::Implemented(BackendImplementation::Registry)
+        BackendSupport::Implemented(
+            BackendImplementation::Registry | BackendImplementation::Prelude
+        )
     ) {
         return None;
     }
@@ -339,6 +361,7 @@ mod tests {
     #[test]
     fn every_contract_has_a_backend_support_record() {
         let mut eval_registry = 0;
+        let mut eval_native_prelude = 0;
         let mut eval_internal = 0;
         let mut eval_pending = 0;
         let mut aot_registry = 0;
@@ -348,6 +371,9 @@ mod tests {
             match eval_support(contract) {
                 BackendSupport::Implemented(BackendImplementation::Registry) => {
                     eval_registry += 1;
+                }
+                BackendSupport::Implemented(BackendImplementation::Prelude) => {
+                    eval_native_prelude += 1;
                 }
                 BackendSupport::Unsupported(UnsupportedReason::InternalCompilerSurface) => {
                     eval_internal += 1;
@@ -383,7 +409,9 @@ mod tests {
         // `preg_grep`, `preg_last_error`, and `preg_last_error_msg` have eval homes,
         // the filter surface adds its seven forwarding homes, and seven ext/posix bindings
         // run through the PCNTL interpreter adapter.
-        assert_eq!(eval_registry, 811 + curl_surface);
+        assert_eq!(eval_registry, 913 + curl_surface);
+        // Includes the sodium mutators, which eval resolves as native prelude declarations.
+        assert_eq!(eval_native_prelude, 8);
         // 83 compiler-internal registry helpers plus the 17 `_`-prefixed helper functions the
         // image prelude declares for its own use, plus the ELEVEN
         // `__elephc_opcache_rt_*` runtime script-cache helpers this branch adds.
@@ -409,13 +437,15 @@ mod tests {
         // random prelude's `__elephc_call_strict_types` reader and the tokenizer prelude's
         // two line-aware diagnostic helpers, the internal memory limit setter, the
         // three compiled-pattern helpers the `preg_grep()` prelude calls, the internal
-        // `parse_str()` query parser, and the internal unserialize property store and
-        // PHAR validity probe.
-        assert_eq!(eval_internal, 155);
+        // `parse_str()` query parser, the internal unserialize property store, the PHAR
+        // validity probe, and the internal `__elephc_str_zero` payload-wipe helper.
+        assert_eq!(eval_internal, 156);
         // 30 registry builtins awaiting eval homes, plus the PHP-visible prelude-provided
         // and name-resolver-rewritten functions eval does not reach (see `eval_support`);
-        // the ten deprecated `zip_*` procedures and `pack` are part of that latter group.
-        assert_eq!(eval_pending, 393);
+        // the ten deprecated `zip_*` procedures, `pack`, the sodium procedures outside the
+        // eight by-reference mutators, and the five password provider functions are part of
+        // that latter group.
+        assert_eq!(eval_pending, 398);
         // The shared mbstring catalog adds sixty-four registry contracts, including
         // its internal INI helper, to the prior compiler registry surface; the eleven
         // `__elephc_opcache_rt_*` runtime script-cache helpers rolled through above add the rest.
@@ -431,14 +461,14 @@ mod tests {
         // with two line-aware tokenizer helpers, two PCRE error readers,
         // `__elephc_set_memory_limit`, the `preg_grep()` prelude's three internal
         // compiled-pattern helpers, the internal `parse_str()` query parser, the internal
-        // unserialize property store and PHAR validity probe, and the seven ext/posix bridge
-        // builtins as ordinary PCNTL registry operations.
-        assert_eq!(aot_registry, 863);
+        // unserialize property store and PHAR validity probe, the seven ext/posix bridge
+        // builtins as ordinary PCNTL registry operations, and `__elephc_str_zero`.
+        assert_eq!(aot_registry, 966);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
-        // `preg_grep`, the filter surface, `pack`, and the ten deprecated `zip_*` procedures),
-        // and name-resolver rewrites remain outside the ordinary AOT registry. The two
-        // PHP-visible locale functions are prelude-provided.
-        assert_eq!(aot_external, 496 + curl_surface);
+        // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces, and the
+        // ten deprecated `zip_*` procedures), and name-resolver rewrites remain outside the
+        // ordinary AOT registry. The two PHP-visible locale functions are prelude-provided.
+        assert_eq!(aot_external, 509 + curl_surface);
     }
 
     /// Verifies representative exceptional routes are attached to their contracts.
@@ -492,17 +522,18 @@ mod tests {
         // interpreter adapters, plus the GMP, SimpleXML, tidy, ctype, locale, and filter
         // forwarding homes, plus the `preg_grep` / `preg_last_error*` eval homes.
         // The seven ext/posix bridge builtins are served by the PCNTL adapter.
-        assert_eq!(interpreter_adapter, 716 + curl_surface);
+        assert_eq!(interpreter_adapter, 826 + curl_surface);
         // Includes the eleven `__elephc_opcache_rt_*` helpers: they lower to an eval-bridge
         // call from AOT code and have no eval execution route of their own. So do the four
         // internal aliases the extension-hosting prelude calls, the two setlocale helpers,
         // the internal nl_langinfo helper, the random prelude's
         // `__elephc_call_strict_types` reader, the tokenizer prelude's two line-aware
         // diagnostic helpers, `__elephc_set_memory_limit`, the `preg_grep()` prelude's
-        // three internal compiled-pattern helpers, the internal `parse_str()` parser, and
-        // the internal unserialize property store and PHAR validity probe, plus the ten
-        // deprecated `zip_*` procedures and `pack`, whose eval implementations do not exist.
-        assert_eq!(unsupported, 548);
+        // three internal compiled-pattern helpers, the internal `parse_str()` parser, the
+        // internal unserialize property store and PHAR validity probe, the ten deprecated
+        // `zip_*` procedures and `pack`, whose eval implementations do not exist, the sodium
+        // procedures outside the eight mutators, and the five password provider functions.
+        assert_eq!(unsupported, 554);
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
             Some(EvalExecution::Adapter {

@@ -82,7 +82,7 @@ pub(in crate::interpreter) fn eval_extension_is_loaded_in(
     if name.eq_ignore_ascii_case("xml") || name.eq_ignore_ascii_case("xmlwriter") || name.eq_ignore_ascii_case("simplexml") {
         return context.native_function("xml_parser_create").is_some();
     }
-    if eval_gmp_bridge_extension(name, context) {
+    if eval_gmp_bridge_extension(name, context) || eval_sodium_bridge_extension(name, context) {
         return true;
     }
     if let Some(probe) = eval_prelude_surface_probe(name) {
