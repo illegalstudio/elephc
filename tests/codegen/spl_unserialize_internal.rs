@@ -133,6 +133,47 @@ array count: false
     );
 }
 
+/// A list, queue or stack holding arrays and objects is accepted like php does: the elements read
+/// back in order, re-serialize to the same payload and survive a second round trip.
+#[test]
+fn test_unserialize_spl_list_family_keeps_array_and_object_elements() {
+    let out = compile_and_run(
+        r##"<?php
+class P { public $a = 0; }
+$cases = [
+ 'dll mixed' => 'O:19:"SplDoublyLinkedList":3:{i:0;i:0;i:1;a:4:{i:0;i:1;i:1;a:2:{i:0;i:7;i:1;i:8;}i:2;s:2:"hi";i:3;O:1:"P":1:{s:1:"a";i:5;}}i:2;a:0:{}}',
+ 'queue mixed' => 'O:8:"SplQueue":3:{i:0;i:4;i:1;a:3:{i:0;a:1:{i:0;s:1:"x";}i:1;O:1:"P":1:{s:1:"a";i:6;}i:2;d:1.5;}i:2;a:0:{}}',
+ 'stack mixed' => 'O:8:"SplStack":3:{i:0;i:6;i:1;a:3:{i:0;a:0:{}i:1;O:1:"P":1:{s:1:"a";i:7;}i:2;N;}i:2;a:0:{}}',
+ 'dll nested' => 'O:19:"SplDoublyLinkedList":3:{i:0;i:0;i:1;a:2:{i:0;a:1:{i:0;a:1:{i:0;i:9;}}i:1;b:1;}i:2;a:0:{}}',
+];
+foreach ($cases as $name => $payload) {
+  echo $name, ": ";
+  try {
+    $r = unserialize($payload);
+    echo get_class($r), " count=", count($r), " items=";
+    foreach ($r as $k => $v) { echo $k, "=>", json_encode($v), ","; }
+    $s = serialize($r);
+    echo " reserialize=", $s === $payload ? "same" : $s;
+    $r2 = unserialize($s);
+    echo " again=", count($r2);
+    $r = null;
+    echo "\n";
+  } catch (Throwable $e) {
+    echo get_class($e), ": ", $e->getMessage(), "\n";
+  }
+}
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"dll mixed: SplDoublyLinkedList count=4 items=0=>1,1=>[7,8],2=>"hi",3=>{"a":5}, reserialize=same again=4
+queue mixed: SplQueue count=3 items=0=>["x"],1=>{"a":6},2=>1.5, reserialize=same again=3
+stack mixed: SplStack count=3 items=2=>null,1=>{"a":7},0=>[], reserialize=same again=3
+dll nested: SplDoublyLinkedList count=2 items=0=>[[9]],1=>true, reserialize=same again=2
+"##
+    );
+}
+
 /// A container the program unserializes without ever naming it must be fully usable: the very
 /// payload of the audit report, `O:13:"SplFixedArray":0:{}` followed by `foreach`, used to jump
 /// through a null `getIterator()` slot, and a valid list payload lost its elements.
