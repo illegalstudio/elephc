@@ -237,3 +237,42 @@ echo callz(new B), " ", callz(new C), " ", callz(new A), "\n";
     assert_eq!(out, r#"B:-0.0 C:0.0 A:0.0
 "#);
 }
+
+/// An argument evaluated before the override arms is released when the call returns, as in
+/// PHP: its destructor runs before the caller's next statement, not at the caller's exit.
+#[test]
+fn test_override_arguments_are_released_when_the_call_returns() {
+    let out = compile_and_run(
+        r#"<?php
+class D { function __construct(public string $n) {} function __destruct() { echo "~", $this->n, "\n"; } }
+class A { function m(string $s, ?D $d = null) { return "A"; } }
+class B extends A { function m(?string $s, ?D $d = null) { return "B"; } }
+function f(A $o) { echo $o->m("x", new D("1")), "\n"; echo "after\n"; }
+f(new B); f(new A);
+"#,
+    );
+    assert_eq!(out, r#"~1
+B
+after
+~1
+A
+after
+"#);
+}
+
+/// An `eval()` that declares no class keeps the late-static arms: `Q::s(mixed)` still receives
+/// the array (an eval-declared redeclaration keeps the ordinary late-bound call).
+#[test]
+fn test_late_static_override_binding_survives_an_unrelated_eval() {
+    let out = compile_and_run(
+        r#"<?php
+abstract class P { static function s(string $v) { return "P:$v"; } static function go(mixed $v) { return static::s($v); } }
+class Q extends P { static function s(mixed $v) { return "Q:" . gettype($v); } }
+eval('echo "e\n";');
+echo Q::go([1]), " ", Q::go(null), "\n";
+"#,
+    );
+    assert_eq!(out, r#"e
+Q:array Q:NULL
+"#);
+}
