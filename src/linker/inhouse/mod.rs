@@ -110,7 +110,8 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
 ///
 /// The code generator writes explanatory comments after instructions and labels
 /// (`str x0, [sp]    ; keep the cleanup base`). A line that starts with `.` is a directive and
-/// is returned whole: its string operands may legitimately contain either marker.
+/// is returned whole: its string operands may legitimately contain either marker. So is any line
+/// with a double quote before the marker, since the marker may then be inside a string.
 fn strip_trailing_comment(line: &str) -> &str {
     let bytes = line.as_bytes();
     if bytes.first() == Some(&b'.') {
@@ -122,6 +123,12 @@ fn strip_trailing_comment(line: &str) -> &str {
         // `#';'` is a character literal, not the start of a comment.
         let quoted = at > 0 && bytes[at - 1] == b'\'' && bytes.get(at + 1) == Some(&b'\'');
         if !quoted && (bytes[at] == b';' || bytes.get(at + 1) == Some(&b'/')) {
+            // A double quote before the marker may open a string the marker sits inside
+            // (`Lstr: .ascii "a;b"`): cutting there would silently assemble a different
+            // object, so the line stays whole and the parser handles or refuses it.
+            if memchr::memchr(b'"', &bytes[..at]).is_some() {
+                return line;
+            }
             return line[..at].trim_ascii_end();
         }
         from = at + 1;

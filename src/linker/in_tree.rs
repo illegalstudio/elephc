@@ -474,6 +474,31 @@ _table:
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A label and a directive on one line, with a comment marker inside the string, is never
+    /// assembled into a different object: in `Verify` mode the call either yields an object equal
+    /// to `as`'s or falls back to `as`.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn a_label_and_string_directive_on_one_line_never_differs_from_the_system_assembler() {
+        let _guard = LOCK.lock().unwrap();
+        let dir = scratch("label_string");
+        for (name, line) in [
+            ("semi", "Lstr: .ascii \"a;b\""),
+            ("slashes", "Lstr: .ascii \"a//b\""),
+            ("comment", "Lstr: .ascii \"ab\" ; note"),
+        ] {
+            let object = dir.join(format!("{name}.o"));
+            let listing = format!(".globl _main\n.p2align 2\n_main:\n    ret\n.data\n{line}\n");
+            let outcome = assemble_text(mac_arm(), &listing, &object, AsmMode::Verify)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert!(
+                outcome.in_tree || outcome.fallback_reason.is_some(),
+                "{name}: neither verified nor refused"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Verify mode reports a difference loudly: with a reference closure that writes other
     /// bytes, the call fails, names both objects and keeps them for inspection.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

@@ -324,6 +324,28 @@ fn trailing_comments_are_stripped_except_in_directives() {
     assert_eq!(object, assemble(".globl _f\n_f:\n    ret\n").expect("without the comment"));
 }
 
+/// A double quote before a comment marker keeps the line whole, so a marker inside a string is
+/// never cut; the parser then handles or refuses the line, and never assembles a different one.
+#[test]
+fn a_line_with_a_quote_before_the_marker_is_not_cut() {
+    let semi = "Lstr: .ascii \"a;b\"";
+    let slashes = "Lstr: .ascii \"a//b\"";
+    assert_eq!(lines(semi).collect::<Vec<_>>(), vec![semi]);
+    assert_eq!(lines(slashes).collect::<Vec<_>>(), vec![slashes]);
+    // A string followed by a real comment is kept whole too (the safe direction).
+    let commented = "Lstr: .ascii \"ab\" ; note";
+    assert_eq!(lines(commented).collect::<Vec<_>>(), vec![commented]);
+    // Character literals followed by a comment still lose only the comment.
+    assert_eq!(lines("cmp w9, #';'   ; semicolon").collect::<Vec<_>>(), vec!["cmp w9, #';'"]);
+    assert_eq!(lines("cmp w9, #'/'   // slash").collect::<Vec<_>>(), vec!["cmp w9, #'/'"]);
+    assert_eq!(lines("cmp w9, #'/'   ; slash").collect::<Vec<_>>(), vec!["cmp w9, #'/'"]);
+    // The whole listing is refused, never assembled into something else.
+    for line in [semi, slashes, commented] {
+        let listing = format!(".globl _f\n_f:\n    ret\n.data\n{line}\n");
+        assert!(assemble(&listing).is_err(), "refused so the system assembler decides: {line}");
+    }
+}
+
 /// A `.comm` symbol is an undefined external carrying its size and alignment, the way `as` writes
 /// it, not a symbol defined in a zero-fill section.
 #[test]

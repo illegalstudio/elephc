@@ -45,9 +45,15 @@ fn elephc_bin() -> String {
 /// Builds `<?php echo "in-tree\n";` with the given environment and returns the trace lines and
 /// the program's stdout.
 fn build_and_run(prefix: &str, env: &[(&str, &str)]) -> (Vec<String>, String) {
+    build_source_and_run(prefix, "<?php echo \"in-tree\\n\";\n", env)
+}
+
+/// Builds `php_source` as `hello.php` with the given environment and returns the trace lines
+/// and the program's stdout.
+fn build_source_and_run(prefix: &str, php_source: &str, env: &[(&str, &str)]) -> (Vec<String>, String) {
     let dir = make_test_dir(prefix);
     let source = dir.join("hello.php");
-    fs::write(&source, "<?php echo \"in-tree\\n\";\n").unwrap();
+    fs::write(&source, php_source).unwrap();
     let trace = dir.join("trace.tsv");
     let mut command = Command::new(elephc_bin());
     command
@@ -105,6 +111,30 @@ fn elephc_asm_system_bypasses_the_in_tree_assembler() {
 fn verify_mode_compares_the_user_object_with_the_system_assembler() {
     let (trace, stdout) = build_and_run("asm_verify", &[("ELEPHC_ASM_VERIFY", "1")]);
     assert_eq!(stdout, "in-tree\n");
+    assert!(
+        trace.iter().any(|line| line.starts_with("verified-") && line.ends_with("hello.s")),
+        "the user object was not verified: {trace:?}"
+    );
+    assert!(!trace.iter().any(|line| line.starts_with("MISMATCH")), "{trace:?}");
+}
+
+/// Strings holding `;` and `//` (plain, heredoc, `printf` format, single-quoted) are not cut like
+/// comments: with `ELEPHC_ASM_VERIFY=1` the user object matches `as` and the output is what php
+/// prints for the same program.
+#[test]
+fn comment_markers_inside_strings_survive_verification() {
+    let source = "<?php\n\
+$a = \"a;b//c\";\n\
+echo $a, \"\\n\";\n\
+$h = <<<TXT\n\
+mix ';' \"//\" end\n\
+TXT;\n\
+echo $h, \"\\n\";\n\
+printf(\"%s;%d//\\n\", \"x\", 7);\n\
+echo 'single ; // \\'q\\'', \"\\n\";\n\
+echo strlen($a) . \";\" . \"//\" . \"\\n\";\n";
+    let (trace, stdout) = build_source_and_run("asm_markers", source, &[("ELEPHC_ASM_VERIFY", "1")]);
+    assert_eq!(stdout, "a;b//c\nmix ';' \"//\" end\nx;7//\nsingle ; // 'q'\n6;//\n");
     assert!(
         trace.iter().any(|line| line.starts_with("verified-") && line.ends_with("hello.s")),
         "the user object was not verified: {trace:?}"
