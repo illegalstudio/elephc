@@ -268,6 +268,8 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
     emitter.instruction("strb wzr, [x9]");                                      // clear stale EOF state for the newly opened descriptor
     fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "x0", "x9", "x10");
     emitter.instruction("strb wzr, [x9]");                                      // a plain file is never a php:// wrapper stream
+    emitter.instruction("cmp x0, #256");                                        // the origin table covers descriptors 0..255
+    emitter.instruction("b.hs __rt_fopen_return");                              // larger descriptors carry no origin stamp
     abi::emit_symbol_address(emitter, "x9", "_stream_origin");
     emitter.instruction("strb wzr, [x9, x0]");                                  // a plain file open carries no php:// origin
     emitter.label("__rt_fopen_return");
@@ -529,6 +531,8 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
     emitter.instruction("mov BYTE PTR [r10], 0");                               // clear stale EOF state before returning the descriptor
     fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "rax", "r10", "r11");
     emitter.instruction("mov BYTE PTR [r10], 0");                               // a plain file is never a php:// wrapper stream
+    emitter.instruction("cmp rax, 256");                                        // the origin table covers descriptors 0..255
+    emitter.instruction("jae __rt_fopen_return_x86");                           // larger descriptors carry no origin stamp
     abi::emit_symbol_address(emitter, "r10", "_stream_origin");                 // materialize the php:// origin table for the newly opened descriptor
     emitter.instruction("mov BYTE PTR [r10 + rax], 0");                         // a plain file open carries no php:// origin
     emitter.label("__rt_fopen_return_x86");
