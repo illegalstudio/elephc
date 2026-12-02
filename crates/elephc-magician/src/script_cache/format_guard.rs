@@ -123,7 +123,8 @@ mod tests {
     /// BUMPED TO 38: origin/main merged a second time into the closed-world Symfony branch (see
     /// `FORMAT_VERSION`). The fingerprint below must be RE-RECORDED once the merged tree
     /// compiles: the guard test prints the new value. It still holds main's value at 36.
-    const RECORDED_FINGERPRINT: u64 = 16966885063142493403;
+    /// BUMPED TO 39: re-recorded after the second merge; eval fragments and files carry SourceLine markers again.
+    const RECORDED_FINGERPRINT: u64 = 2447065986601565188;
 
     /// Returns a stable fingerprint of every source the stored format depends on.
     ///

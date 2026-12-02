@@ -68,7 +68,7 @@ pub(crate) fn segment_script(bytes: &[u8], mode: ParseMode) -> Vec<ScriptSegment
 
 /// Parses a whole PHP file, which starts in HTML mode, into one program.
 pub(crate) fn parse_script(bytes: &[u8]) -> Result<EvalProgram, EvalParseError> {
-    parser::parse_tokens(tokenize_script(bytes)?, bytes.len())
+    parser::parse_tokens_tracked(tokenize_script(bytes)?, bytes.len()).map_err(|diagnostic| diagnostic.error())
 }
 
 /// Whether `byte` may follow `<?php` for the tag to open code: the Zend scanner accepts a

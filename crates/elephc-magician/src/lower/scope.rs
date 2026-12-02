@@ -147,7 +147,7 @@ pub(super) fn lower_program(
 pub(super) fn lower_type(ty: elephc_chopper::syntax::parser::ast::TypeExpr) -> Option<elephc_generics::Type> {
     let source = super::templates::TemplateSource {
         tokens: &[], lines: &[], phpdoc: &[], syntax: &Default::default(), uses_native_generics: false.into(),
-        invalid_jump: false.into(),
+        invalid_jump: false.into(), track_lines: false, last_line: 0.into(),
     };
     let scope = Scope {
         namespace: String::new(),

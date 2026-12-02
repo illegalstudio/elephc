@@ -35,6 +35,10 @@ pub(super) struct TemplateSource<'a> {
     pub syntax: &'a RuntimeTemplateSyntax,
     pub uses_native_generics: Cell<bool>,
     pub invalid_jump: Cell<bool>,
+    /// Emit an `EvalStmt::SourceLine` marker whenever a statement starts on a new line.
+    pub track_lines: bool,
+    /// Line of the last marker emitted (or suppressed), in source order.
+    pub last_line: Cell<i64>,
 }
 
 /// Lowers a class-like prototype in its declared type scope and retains its header.

@@ -41,6 +41,8 @@ pub(super) struct FragmentInput {
     pub(super) source_len: usize,
     pub(super) namespace: String,
     pub(super) imports: NamespaceImports,
+    /// Whether statements carry `EvalStmt::SourceLine` markers (a file or an eval'd fragment).
+    pub(super) track_lines: bool,
 }
 
 /// Import alias tables active for the current namespace declaration region.
@@ -117,7 +119,29 @@ impl FragmentInput {
             source_len,
             namespace: String::new(),
             imports: NamespaceImports::default(),
+            track_lines: false,
         }
+    }
+
+    /// Turns on `EvalStmt::SourceLine` markers for a file or an eval'd fragment.
+    pub(super) const fn tracking_source_lines(mut self) -> Self {
+        self.track_lines = true;
+        self
+    }
+
+    /// Names the token a failure stopped on, the way php words `unexpected ...`.
+    pub(super) fn diagnostic(
+        &self,
+        error: crate::errors::EvalParseError,
+        ordinal: Option<usize>,
+    ) -> crate::errors::EvalParseDiagnostic {
+        let last = self.tokens.len().saturating_sub(1);
+        let pos = ordinal.map_or(last, |ordinal| ordinal.saturating_sub(1).min(last));
+        crate::errors::EvalParseDiagnostic::new(
+            error,
+            self.token_lines.get(pos).copied().unwrap_or(1),
+            self.tokens.get(pos).map_or_else(String::new, TokenKind::php_description),
+        )
     }
 
     /// Preserves token-based metadata for EvalIR produced by Chopper.

@@ -47,6 +47,7 @@ pub(crate) fn lower_fragment_in_scope(
     namespace: &str,
     imports: &crate::parser::state::NamespaceImports,
     strict_types: bool,
+    track_lines: bool,
 ) -> Result<(Vec<EvalStmt>, bool, bool), SharedParseFailure> {
     let input = tokens::adapt_fragment(tokens, lines).ok_or(SharedParseFailure::Tokens)?;
     let (ast, strict_types, syntax) = parser::parse_runtime_fragment_in_scope(&input, namespace, strict_types)
@@ -57,7 +58,7 @@ pub(crate) fn lower_fragment_in_scope(
     });
     let source = templates::TemplateSource {
         tokens, lines, phpdoc, syntax: &syntax, uses_native_generics: uses_native_generics.into(),
-        invalid_jump: false.into(),
+        invalid_jump: false.into(), track_lines, last_line: 0.into(),
     };
     let statements = scope::lower_program(ast, strict_types, namespace, imports, &source).ok_or_else(|| {
         if source.invalid_jump.get() {
@@ -99,8 +100,34 @@ pub(crate) fn type_parameter_names(
 }
 
 /// Lowers statements in source order and expands multi-argument echo sequences.
+///
+/// A file or an eval'd fragment carries its own lines, which php reports; with line tracking on,
+/// every statement that starts on a line other than the previous one is prefixed by an
+/// `EvalStmt::SourceLine` marker, and a statement that lowers to nothing leaves the line alone.
 fn lower_statements(scope: &Scope<'_>, ast: impl IntoIterator<Item = Stmt>, statements: &mut Vec<EvalStmt>) -> Option<()> {
+    if !scope.source.track_lines {
+        for stmt in ast {
+            lower_statement(scope, stmt, statements)?;
+        }
+        return Some(());
+    }
     for stmt in ast {
+        let line = i64::from(stmt.span.line);
+        let previous = scope.source.last_line.replace(line);
+        let start = statements.len();
+        lower_statement(scope, stmt, statements)?;
+        if statements.len() == start {
+            scope.source.last_line.set(previous);
+        } else if line != previous {
+            statements.insert(start, EvalStmt::SourceLine(line));
+        }
+    }
+    Some(())
+}
+
+/// Lowers one statement, appending its EvalIR.
+fn lower_statement(scope: &Scope<'_>, stmt: Stmt, statements: &mut Vec<EvalStmt>) -> Option<()> {
+    {
         let stmt = match stmt.kind {
             StmtKind::Echo(value) => EvalStmt::Echo(lower_expression(scope, value)?),
             StmtKind::Return(Some(value)) => EvalStmt::Return(Some(lower_expression(scope, value)?)),
@@ -144,19 +171,18 @@ fn lower_statements(scope: &Scope<'_>, ast: impl IntoIterator<Item = Stmt>, stat
                 EvalStmt::ReferenceAssign { target: local_name(target)?, source: local_name(source)? }
             }
             StmtKind::If { condition, then_body, elseif_clauses, else_body } => {
+                // Lowered in source order so line markers follow the written lines.
+                let condition = lower_expression(scope, condition)?;
+                let then_branch = lower_branch(scope, then_body)?;
+                let mut clauses = Vec::with_capacity(elseif_clauses.len());
+                for (condition, body) in elseif_clauses {
+                    clauses.push((lower_expression(scope, condition)?, lower_branch(scope, body)?));
+                }
                 let mut else_branch = lower_branch(scope, else_body.unwrap_or_default())?;
-                for (condition, body) in elseif_clauses.into_iter().rev() {
-                    else_branch = vec![EvalStmt::If {
-                        condition: lower_expression(scope, condition)?,
-                        then_branch: lower_branch(scope, body)?,
-                        else_branch,
-                    }];
+                for (condition, then_branch) in clauses.into_iter().rev() {
+                    else_branch = vec![EvalStmt::If { condition, then_branch, else_branch }];
                 }
-                EvalStmt::If {
-                    condition: lower_expression(scope, condition)?,
-                    then_branch: lower_branch(scope, then_body)?,
-                    else_branch,
-                }
+                EvalStmt::If { condition, then_branch, else_branch }
             }
             StmtKind::While { condition, body } => EvalStmt::While {
                 condition: lower_expression(scope, condition)?,
@@ -242,13 +268,13 @@ fn lower_statements(scope: &Scope<'_>, ast: impl IntoIterator<Item = Stmt>, stat
                 },
                 ExprKind::FunctionCall { name, args } if is_unset_construct(&name) => {
                     lower_unset(scope, args, statements)?;
-                    continue;
+                    return Some(());
                 }
                 _ => EvalStmt::Expr(lower_expression(scope, value)?),
             },
             StmtKind::Synthetic(group) => {
                 lower_statements(scope, group, statements)?;
-                continue;
+                return Some(());
             }
             _ => return None,
         };

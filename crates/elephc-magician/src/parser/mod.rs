@@ -88,7 +88,7 @@ impl SharedParseFailure {
 pub fn parse_fragment(code: &[u8]) -> Result<EvalProgram, EvalParseError> {
     with_parser_stack(|| {
         let source = crate::lexer::normalize_binary_source(code);
-        parse_runtime_tokens(tokenize(&source)?, code.len())
+        parse_runtime_tokens(tokenize(&source)?, code.len(), false).map_err(|diagnostic| diagnostic.error())
     })
 }
 
@@ -96,7 +96,7 @@ pub fn parse_fragment(code: &[u8]) -> Result<EvalProgram, EvalParseError> {
 fn lower_shared_program(parser: &FragmentInput) -> Result<EvalProgram, SharedParseFailure> {
     let (statements, strict_types, native_generics) = crate::lower::lower_fragment_in_scope(
         &parser.tokens, &parser.token_lines, &parser.token_phpdoc,
-        &parser.namespace, &parser.imports, parser.strict_types,
+        &parser.namespace, &parser.imports, parser.strict_types, parser.track_lines,
     )?;
     if parser.tokens.iter().any(|token| {
         matches!(token, TokenKind::Colon)
@@ -116,16 +116,34 @@ pub(crate) fn parse_tokens(
     tokens: Vec<crate::lexer::Token>,
     source_len: usize,
 ) -> Result<EvalProgram, EvalParseError> {
-    with_parser_stack(|| parse_runtime_tokens(tokens, source_len))
+    with_parser_stack(|| parse_runtime_tokens(tokens, source_len, true)).map_err(|diagnostic| diagnostic.error())
+}
+
+/// Like `parse_tokens`, with source-line markers and a positioned diagnostic.
+pub(crate) fn parse_tokens_tracked(
+    tokens: Vec<crate::lexer::Token>,
+    source_len: usize,
+) -> Result<EvalProgram, crate::errors::EvalParseDiagnostic> {
+    with_parser_stack(|| parse_runtime_tokens(tokens, source_len, true))
 }
 
 /// Uses the shared AST pipeline for both fragments and tokenized script segments.
 fn parse_runtime_tokens(
     tokens: Vec<crate::lexer::Token>,
     source_len: usize,
-) -> Result<EvalProgram, EvalParseError> {
-    let parser = FragmentInput::new(tokens, source_len);
-    lower_shared_program(&parser).map_err(|failure| failure.eval_error(&parser.tokens))
+    track_lines: bool,
+) -> Result<EvalProgram, crate::errors::EvalParseDiagnostic> {
+    let mut parser = FragmentInput::new(tokens, source_len);
+    if track_lines {
+        parser = parser.tracking_source_lines();
+    }
+    lower_shared_program(&parser).map_err(|failure| {
+        let ordinal = match &failure {
+            SharedParseFailure::Syntax(error) => usize::try_from(error.span.col).ok(),
+            _ => None,
+        };
+        parser.diagnostic(failure.eval_error(&parser.tokens), ordinal)
+    })
 }
 
 /// Uses an explicit stack because native coroutine switches do not update OS-thread stack bounds.
@@ -134,18 +152,17 @@ fn with_parser_stack<R>(parse: impl FnOnce() -> R) -> R {
     stacker::grow(PARSER_STACK_BYTES, parse)
 }
 
-/// Parses an eval fragment the interpreter will run.
-///
-/// MERGE NOTE (batch 02): the branch tracked fragment lines with `SourceLine` markers and built
-/// a positioned diagnostic; main's shared Chopper path has neither yet. See notes-02.md.
+/// Parses an eval fragment the interpreter will run: statements carry their source lines and a
+/// refusal names the line and token it stopped on.
 pub fn parse_eval_fragment(code: &[u8]) -> Result<EvalProgram, crate::errors::EvalParseDiagnostic> {
-    parse_fragment(code).map_err(|error| crate::errors::EvalParseDiagnostic::new(error, 1, ""))
+    let source = crate::lexer::normalize_binary_source(code);
+    let tokens = tokenize(&source).map_err(|error| crate::errors::EvalParseDiagnostic::new(error, 1, ""))?;
+    parse_tokens_tracked(tokens, code.len())
 }
 
 /// Parses a whole PHP source file, inline HTML and every `<?php … ?>` block, into one program.
 pub fn parse_source_file(code: &[u8]) -> Result<EvalProgram, crate::errors::EvalParseDiagnostic> {
     let tokens = crate::lexer::tokenize_script(code)
         .map_err(|error| crate::errors::EvalParseDiagnostic::new(error, 1, ""))?;
-    parse_tokens(tokens, code.len())
-        .map_err(|error| crate::errors::EvalParseDiagnostic::new(error, 1, ""))
+    parse_tokens_tracked(tokens, code.len())
 }
