@@ -13,16 +13,28 @@
 //!   buffer that is retired after the write while preserving its result.
 //! - A payload larger than the 64 KiB scratch is written unfiltered; v1 stream
 //!   filters target the common small-write case.
+//! - The raw `write` result is normalized to `-errno` on failure (macOS reports
+//!   errno through the carry flag), and the errno plus attempted length are
+//!   recorded for PHP's "Write of N bytes failed" notice. Wrapper, filter, and
+//!   TLS paths leave the record cleared.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::fd_tables::{self, FdTable};
 
 const FILTER_BUF_SIZE: i64 = 65536;
 
+/// Runtime word holding the errno of the last failed raw descriptor write (0 = none).
+pub(crate) const WRITE_ERRNO_SYMBOL: &str = "_rt_stream_write_errno";
+
+/// Runtime word holding the byte count the last failed raw descriptor write attempted.
+pub(crate) const WRITE_LEN_SYMBOL: &str = "_rt_stream_write_len";
+
 /// fwrite: write a payload to a descriptor, applying a write filter if present.
 /// Input:  AArch64 x0 = fd, x1 = pointer, x2 = length
 ///         x86_64  rdi = fd, rsi = pointer, rdx = length
-/// Output: the number of bytes written.
+/// Output: the number of bytes written, or a negative value on failure. A failed raw
+///         `write` returns `-errno` on every target and records errno/length in
+///         `_rt_stream_write_errno` / `_rt_stream_write_len` for `__rt_stream_write_notice`.
 pub fn emit_fwrite(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_fwrite_linux_x86_64(emitter);
@@ -32,6 +44,9 @@ pub fn emit_fwrite(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: fwrite ---");
     emitter.label_global("__rt_fwrite");
+
+    // -- forget any earlier failure: only this call's raw write may publish an errno --
+    abi::emit_store_zero_to_symbol(emitter, WRITE_ERRNO_SYMBOL, 0);
 
     // -- phar:// write stream synthetic fd range (0x50000000..0x50000020) --
     emitter.instruction("mov w10, #0x5000");                                    // low half of the phar-write descriptor base
@@ -164,6 +179,18 @@ pub fn emit_fwrite(emitter: &mut Emitter) {
     emitter.instruction("b __rt_fwrite_return");                                // continue at target label
     emitter.label("__rt_fwrite_syscall");
     emitter.syscall(4);
+    if emitter.platform.needs_cmp_before_error_branch() {
+        emitter.instruction("cmp x0, #0");                                      // Linux: a negative result is -errno
+        emitter.instruction("b.ge __rt_fwrite_return");                         // success: x0 is the byte count
+        emitter.instruction("neg x0, x0");                                      // turn -errno into errno for the failure record
+    } else {
+        emitter.instruction("b.cc __rt_fwrite_return");                         // macOS: carry clear means x0 is the byte count
+    }
+    // -- failed raw write: x0 = errno; record it for the PHP notice, return -errno --
+    abi::emit_store_reg_to_symbol(emitter, "x0", WRITE_ERRNO_SYMBOL, 0);
+    emitter.instruction("ldr x10, [sp, #16]");                                  // byte count the failed write tried to deliver
+    abi::emit_store_reg_to_symbol(emitter, "x10", WRITE_LEN_SYMBOL, 0);
+    emitter.instruction("neg x0, x0");                                          // report the failure as a negative result on every target
     emitter.label("__rt_fwrite_return");
     emitter.instruction("str x0, [sp, #16]");                                   // preserve the byte count or failure across output retirement
     emitter.instruction("ldr x0, [sp, #24]");                                   // load the independent user-filter output owner
@@ -181,6 +208,9 @@ fn emit_fwrite_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: fwrite ---");
     emitter.label_global("__rt_fwrite");
+
+    // -- forget any earlier failure: only this call's raw write may publish an errno --
+    abi::emit_store_zero_to_symbol(emitter, WRITE_ERRNO_SYMBOL, 0);
 
     // -- phar:// write stream synthetic fd range (0x50000000..0x50000020) --
     emitter.instruction("mov r10d, 0x50000000");                                // the phar-write synthetic descriptor base
@@ -302,7 +332,16 @@ fn emit_fwrite_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call r9");                                             // rax = bytes written or -1
     emitter.instruction("jmp __rt_fwrite_return_x86");                          // continue at target label
     emitter.label("__rt_fwrite_syscall_x86");
-    emitter.instruction("call write");                                          // write the payload through libc write()
+    emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 = write (returns -errno, unlike libc write)
+    emitter.instruction("syscall");                                             // write the payload to the descriptor
+    emitter.instruction("test rax, rax");                                       // negative = -errno
+    emitter.instruction("jns __rt_fwrite_return_x86");                          // success: rax is the byte count
+    // -- failed raw write: rax = -errno; record errno and length for the PHP notice --
+    emitter.instruction("mov r10, rax");                                        // copy the negative result before forming errno
+    emitter.instruction("neg r10");                                             // r10 = errno
+    abi::emit_store_reg_to_symbol(emitter, "r10", WRITE_ERRNO_SYMBOL, 0);
+    emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // byte count the failed write tried to deliver
+    abi::emit_store_reg_to_symbol(emitter, "r10", WRITE_LEN_SYMBOL, 0);
     emitter.label("__rt_fwrite_return_x86");
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve the byte count or failure across output retirement
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // load the independent user-filter output owner
