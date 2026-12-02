@@ -802,9 +802,14 @@ pub(in crate::codegen) fn emit_invoker_numeric_param_helpers(ctx: &mut FunctionC
         return;
     }
     ctx.shared.invoker_numeric_param_helpers = true;
+    // A parallel emission worker has its own flag, so every worker that reaches an invoker
+    // emits these fixed global symbols. Bracketing them as one keyed helper lets the merge keep
+    // one copy and drop the rest, as it does for the other shared helpers.
     let scope = ctx.emitter.begin_out_of_line();
-    emit_invoker_numeric_param_helper(ctx, Numeric::Int, INVOKER_INT_PARAM_HELPER);
-    emit_invoker_numeric_param_helper(ctx, Numeric::Float, INVOKER_FLOAT_PARAM_HELPER);
+    let _ = ctx.emit_keyed_helper_once("invoker_numeric_param_helpers", |ctx| {
+        emit_invoker_numeric_param_helper(ctx, Numeric::Int, INVOKER_INT_PARAM_HELPER);
+        emit_invoker_numeric_param_helper(ctx, Numeric::Float, INVOKER_FLOAT_PARAM_HELPER);
+    });
     ctx.emitter.end_out_of_line(scope);
 }
 
