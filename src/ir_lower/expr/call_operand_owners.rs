@@ -69,7 +69,7 @@ pub(super) fn publish_scoped_ref_receiver_alias(
             temp_name: alias.to_string(),
             slot,
             span,
-            ref_cell_payload: Some(PhpType::Mixed),
+            ref_cell_payload: Some(ctx.builder.local_php_type(slot)),
             scoped_receiver_alias: true,
             pins_borrowed_source: false,
         });

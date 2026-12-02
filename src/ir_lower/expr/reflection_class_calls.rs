@@ -8,6 +8,7 @@
 //! - Preserves source-order evaluation, EIR typing, effects, and ownership contracts.
 
 use super::*;
+use crate::parser::ast::ArrayEntry;
 
 /// Lowers `ReflectionClass::newInstance()` by constructing the reflected class name.
 pub(super) fn lower_reflection_class_new_instance(
@@ -266,6 +267,15 @@ pub(super) fn lower_reflection_function_invoke_call(
         Some(name) => name,
         None => return refuse_unresolved_reflection_call(ctx, reflector, "ReflectionFunction", &method_key, expr),
     };
+    if method_key == "invokeargs" {
+        if let Some((receiver, name, forwarded)) =
+            reflected_positional_mutator_args(ctx, &function_name, args)
+        {
+            return Some(super::reflection_array_calls::lower_reflected_positional_array_mutation(
+                ctx, reflector, &Name::from(function_name), receiver, name, forwarded, expr,
+            ));
+        }
+    }
     let mut array_call = None;
     let Some(forwarded_args) = (match method_key.as_str() {
         "invoke" => Some(reflection_function_invoke_args(args, ctx.semantic_profile)),
@@ -305,6 +315,53 @@ pub(super) fn lower_reflection_function_invoke_call(
         super::call_operand_owners::retire_owned_call_operand_preserving_result(ctx, owner, result, expr.span);
     }
     Some(result)
+}
+
+/// Projects an inline positional argument array when its first element aliases a typed local.
+///
+/// The typed array mutators need the referent's layout. Explicit non-sequential keys and
+/// spreads stay on the ordinary argument-array path, where their order is computed at runtime.
+fn reflected_positional_mutator_args<'a>(
+    ctx: &LoweringContext<'_, '_>,
+    function: &str,
+    args: &'a [Expr],
+) -> Option<(&'a Expr, &'a str, Vec<Expr>)> {
+    if !matches!(function, "usort" | "array_unshift") || ctx.functions.contains_key(function) {
+        return None;
+    }
+    let [arg] = args else { return None; };
+    let array = match &arg.kind {
+        ExprKind::NamedArg { name, value } if name == "args" => value.as_ref(),
+        _ => arg,
+    };
+    let values = match &array.kind {
+        ExprKind::ArrayLiteralAssoc(entries) => entries.iter().enumerate()
+            .map(|(index, (key, value))| {
+                matches!(key.kind, ExprKind::IntLiteral(key) if key == index as i64)
+                    .then_some(value)
+            }).collect::<Option<Vec<_>>>()?,
+        ExprKind::ArrayLiteralMixed(entries) => entries.iter().enumerate()
+            .map(|(index, entry)| match entry {
+                ArrayEntry::Keyed(key, value)
+                    if matches!(key.kind, ExprKind::IntLiteral(key) if key == index as i64) =>
+                    Some(value),
+                ArrayEntry::Value(value) => Some(value),
+                _ => None,
+            }).collect::<Option<Vec<_>>>()?,
+        _ => return None,
+    };
+    let (first, tail) = values.split_first()?;
+    let ExprKind::Reference(receiver) = &first.kind else { return None; };
+    let ExprKind::Variable(name) = &receiver.kind else { return None; };
+    if (function == "usort" && tail.len() != 1)
+        || !ctx.local_is_promotable_to_ref_cell(name)
+        || !matches!(ctx.local_type(name).codegen_repr(),
+            PhpType::AssocArray { key, .. } if key.codegen_repr() == PhpType::Int)
+        || tail.iter().any(|value| matches!(value.kind, ExprKind::Reference(_) | ExprKind::Spread(_)))
+    {
+        return None;
+    }
+    Some((receiver, name, values.into_iter().cloned().collect()))
 }
 
 /// Lowers reflected invocation of a supported callable builtin.

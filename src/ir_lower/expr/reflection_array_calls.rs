@@ -47,6 +47,20 @@ pub(super) struct ReflectionArrayCall {
 }
 
 impl ReflectionArrayCall {
+    /// Roots the receiver and reserves the boxed result before evaluating any arguments.
+    pub(super) fn begin(ctx: &mut LoweringContext<'_, '_>, reflector: LoweredValue, span: Span) -> Self {
+        let result = prepublish_call_result(ctx, &PhpType::Mixed, span);
+        let (reflector, reflector_owner) = root_method_receiver(ctx, reflector, span);
+        Self {
+            reflector,
+            arguments: Vec::new(),
+            owners: Vec::new(),
+            intermediates: Vec::new(),
+            reflector_owner,
+            result,
+        }
+    }
+
     /// Borrows the original receiver without transferring its published cleanup owner.
     pub(super) fn reflector(&self, ctx: &mut LoweringContext<'_, '_>, span: Span) -> LoweredValue {
         match self.reflector_owner {
@@ -93,15 +107,11 @@ pub(super) fn begin_reflection_array_call(
     for (_, ty) in &mut signature.params { *ty = PhpType::Mixed; }
     signature.param_type_exprs.fill(None);
     signature.declared_params.fill(false);
-    let result = prepublish_call_result(ctx, &PhpType::Mixed, expr.span);
-    let (reflector, reflector_owner) = root_method_receiver(ctx, reflector, expr.span);
+    let mut call = ReflectionArrayCall::begin(ctx, reflector, expr.span);
     begin_call_argument_evaluation(ctx);
     let mut values = lower_args_with_signature(ctx, Some(&signature), args);
-    let intermediates = finish_call_argument_evaluation(ctx, &mut values);
-    let mut call = ReflectionArrayCall {
-        reflector, arguments: Vec::with_capacity(values.len()), owners: Vec::new(),
-        intermediates, reflector_owner, result,
-    };
+    call.intermediates = finish_call_argument_evaluation(ctx, &mut values);
+    call.arguments.reserve(values.len());
     for value in values {
         let value = lowered_value_from_id(ctx, value);
         let argument = call.root_value(ctx, value, expr.span);
@@ -114,6 +124,27 @@ pub(super) fn begin_reflection_array_call(
     crate::ir_lower::semantic_guards::require(ctx, accepted, Op::ThrowTypeError,
         &format!("{class}::{method}(): argument $args must be of type array"), Some(expr.span));
     Some(call)
+}
+
+/// Retains the first argument's original cell while later positional values are evaluated.
+pub(super) fn lower_reflected_positional_array_mutation(
+    ctx: &mut LoweringContext<'_, '_>,
+    reflector: LoweredValue,
+    function: &Name,
+    receiver: &Expr,
+    name: &str,
+    mut arguments: Vec<Expr>,
+    expr: &Expr,
+) -> LoweredValue {
+    let mut call = ReflectionArrayCall::begin(ctx, reflector, expr.span);
+    let alias = ctx.declare_synthetic_php_local(ctx.local_type(name));
+    begin_call_argument_evaluation(ctx);
+    ctx.alias_local_ref_cell(&alias, name, Some(receiver.span));
+    publish_scoped_ref_receiver_alias(ctx, &alias, receiver.span);
+    call.intermediates = finish_call_argument_evaluation(ctx, &mut []);
+    arguments[0] = Expr::new(ExprKind::Variable(alias), receiver.span);
+    let result = lower_function_call(ctx, function, &arguments, expr);
+    finish_reflection_array_call(ctx, call, result, expr.span)
 }
 
 /// Gives the Reflection result an independent value before retiring its array and receiver.
