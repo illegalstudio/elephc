@@ -712,7 +712,9 @@ fn parse_variable(
     // `$GLOBALS` is supported only as a literal-key element access. The Pratt postfix `[` arm
     // rewrites that shape to an internal alias before later passes see it; every whole-array use
     // is refused loudly instead of reading an unrelated local named `GLOBALS`.
-    if name == "GLOBALS" {
+    // The interpreter resolves `$GLOBALS[...]` against the real global scope itself, so a runtime
+    // fragment keeps the plain variable.
+    if name == "GLOBALS" && !crate::syntax::parser::runtime_fragment() {
         if let Some(probe) = globals_key_exists_operand(tokens, *pos, span) {
             return Ok(probe);
         }

@@ -16,6 +16,7 @@ pub(super) fn fake_runtime_exception_like_class(class_name: &str) -> bool {
         "ReflectionException",
         "RuntimeException",
         "LogicException",
+        "BadMethodCallException",
         "Error",
         "ArithmeticError",
         "DivisionByZeroError",
@@ -79,6 +80,7 @@ pub(super) fn fake_runtime_object_is_a(class_name: &str, target_class: &str, exc
             "ReflectionException",
             "RuntimeException",
             "LogicException",
+            "BadMethodCallException",
         ]
             .iter()
             .any(|known| class_name.eq_ignore_ascii_case(known));

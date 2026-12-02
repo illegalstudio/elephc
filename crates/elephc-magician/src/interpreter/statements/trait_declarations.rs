@@ -733,8 +733,13 @@ pub(in crate::interpreter) fn append_eval_trait_methods(
                 .iter()
                 .position(|candidate| candidate.name().eq_ignore_ascii_case(&key));
             match existing {
+                // (A compatible redeclaration of an abstract-final import was handled above.)
+                Some(index) if method.is_abstract() && methods[index].is_abstract() && methods[index].is_final() => {
+                    return Err(EvalStatus::RuntimeFatal);
+                }
                 _ if method.is_abstract() => continue,
-                Some(index) if methods[index].is_abstract() => {
+                // An abstract method made `as final` is a requirement nothing may implement.
+                Some(index) if methods[index].is_abstract() && !methods[index].is_final() => {
                     methods[index] = method;
                     continue;
                 }

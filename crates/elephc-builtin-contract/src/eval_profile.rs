@@ -230,7 +230,7 @@ const PREG_MATCH_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         name: "matches",
         ty: TypeSpec::Mixed,
-        default: Some(DefaultSpec::EmptyArray),
+        default: Some(DefaultSpec::Null),
         by_ref: true,
     },
     ParamSpec {

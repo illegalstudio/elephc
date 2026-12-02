@@ -39,6 +39,14 @@ pub(super) fn lower_write(
             };
             let value = lower_expression(scope, value)?;
             match target {
+                // Elements of `$GLOBALS` are global variables: only the expression path writes
+                // through to them (a `DimensionWrite` would write a local array).
+                target if is_globals_rooted(&target) && !matches!(&target, EvalExpr::ArrayGet { array, .. } if matches!(**array, EvalExpr::LoadVar(_)) && op.is_none()) => {
+                    EvalStmt::Expr(match op {
+                        None => EvalExpr::Assign { target: Box::new(target), value: Box::new(value) },
+                        Some(op) => EvalExpr::CompoundAssign { target: Box::new(target), op, value: Box::new(value) },
+                    })
+                }
                 EvalExpr::DynamicVar(_) => EvalStmt::Expr(match op {
                     None => EvalExpr::Assign { target: Box::new(target), value: Box::new(value) },
                     Some(op) => EvalExpr::CompoundAssign { target: Box::new(target), op, value: Box::new(value) },
@@ -57,6 +65,9 @@ pub(super) fn lower_write(
         RuntimeWrite::Append(value) => {
             let value = lower_expression(scope, value)?;
             match target {
+                target if is_globals_rooted(&target) => {
+                    EvalStmt::Expr(EvalExpr::ArrayAppendAssign { target: Box::new(target), value: Box::new(value) })
+                }
                 EvalExpr::LoadVar(name) => EvalStmt::ArrayAppendVar { name, value },
                 _ => property_array_append_stmt(target, value).ok()?,
             }
@@ -73,6 +84,15 @@ pub(super) fn lower_write(
     };
     statements.push(stmt);
     Some(())
+}
+
+/// Returns whether an element chain is rooted in `$GLOBALS`.
+fn is_globals_rooted(expr: &EvalExpr) -> bool {
+    let mut root = expr;
+    while let EvalExpr::ArrayGet { array, .. } = root {
+        root = array;
+    }
+    !std::ptr::eq(root, expr) && matches!(root, EvalExpr::LoadVar(name) if name == "GLOBALS")
 }
 
 /// `++`/`--` on an lvalue with no dedicated statement: a compound update by one.

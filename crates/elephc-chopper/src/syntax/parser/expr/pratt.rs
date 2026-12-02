@@ -311,7 +311,9 @@ fn parse_expr_bp_inner(
                 // Rewrite the supported `$GLOBALS['name']` subset to an unforgeable variable
                 // alias. Later checker/lowering phases route that alias directly to the program's
                 // `_eir_global_name` storage instead of treating `$GLOBALS` as an ordinary array.
-                if matches!(&lhs.kind, ExprKind::Variable(name) if name == "GLOBALS") {
+                if !crate::syntax::parser::runtime_fragment()
+                    && matches!(&lhs.kind, ExprKind::Variable(name) if name == "GLOBALS")
+                {
                     let ExprKind::StringLiteral(key) = &index.kind else {
                         // A computed key stays `$GLOBALS[$key]` for `crate::globals_dynamic`, which
                         // knows the closed world's names: it turns a read into a snapshot element

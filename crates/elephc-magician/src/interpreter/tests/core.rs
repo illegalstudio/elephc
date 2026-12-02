@@ -649,7 +649,10 @@ return true;"#,
     assert!(values.over_releases().is_empty());
 }
 
-/// Verifies missing require emits warnings and aborts the eval program.
+/// Verifies a missing require emits php's two warnings and then raises a catchable `Error`.
+///
+/// `php -n` catches it as `Error`; main's interpreter aborted with a fatal status instead, which
+/// no `catch` or `finally` could see. The uncaught Throwable ends the program all the same.
 #[test]
 fn execute_program_missing_require_is_runtime_fatal() {
     let missing = std::env::temp_dir().join(format!(
@@ -665,6 +668,6 @@ fn execute_program_missing_require_is_runtime_fatal() {
     let err = execute_program_with_context(&mut context, &program, &mut scope, &mut values)
         .expect_err("missing require should fail");
 
-    assert_eq!(err, EvalStatus::RuntimeFatal);
+    assert_eq!(err, EvalStatus::UncaughtThrowable);
     assert_eq!(values.warnings.len(), 2);
 }

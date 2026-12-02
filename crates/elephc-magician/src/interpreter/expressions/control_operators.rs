@@ -34,7 +34,11 @@ pub(super) fn eval_error_suppressed_expr(
     if silenced {
         swap_error_reporting(Some(saved & FATAL_ERROR_LEVELS), context, values)?;
     }
+    // The interpreter's own diagnostics (an undefined variable) read the suppression depth rather
+    // than `error_reporting()`, so `@` raises it too.
+    context.push_error_suppression();
     let result = eval_expr_with_result_ownership(operand, context, scope, values, own_result);
+    context.pop_error_suppression();
     if !silenced {
         return result;
     }
