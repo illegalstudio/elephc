@@ -107,6 +107,9 @@ fn compile(dir: &Path, source: &str, stem: &str, php_version: Option<&str>) -> P
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
     cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
+    // The suite tells diagnostics from program output by stream; php's default stdout display is
+    // pinned by `tests/display_errors_tests.rs`.
+    cmd.args(["--ini", "display_errors=stderr"]);
     if let Some(version) = php_version {
         cmd.args(["--php-version", version]);
     }
