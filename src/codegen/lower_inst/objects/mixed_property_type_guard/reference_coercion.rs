@@ -67,7 +67,7 @@ fn declaration_slot(
     Ok(PropertySlot {
         class_name: owner, property: property.clone(), php_type: declared.clone(),
         offset: 0, is_declared: true, is_packed: false, width: None, is_reference: true,
-        abstract_setter_type_error_prefix: None, reference_declaration: None,
+        argument_type_error: None, reference_declaration: None,
     })
 }
 
@@ -109,7 +109,7 @@ fn declaration_actions(ctx: &FunctionContext<'_>, slot: &PropertySlot) -> Result
 }
 
 /// Strict assignments preserve exact members and permit only PHP's int-to-float widening.
-fn strict_actions(declared: &PhpType, weak: &[TagAction]) -> Vec<TagAction> {
+pub(super) fn strict_actions(declared: &PhpType, weak: &[TagAction]) -> Vec<TagAction> {
     let members = match declared {
         PhpType::Union(members) => members.iter().flat_map(expand_union_member).collect(),
         other => expand_union_member(other),
@@ -141,7 +141,7 @@ fn strict_actions(declared: &PhpType, weak: &[TagAction]) -> Vec<TagAction> {
 }
 
 /// Retains an exact accepted RHS; coercion arms already return their independent owner.
-fn emit_candidate(
+pub(super) fn emit_candidate(
     ctx: &mut FunctionContext<'_>, value: ValueId, slot: &PropertySlot, actions: &[TagAction],
 ) -> Result<()> {
     let coerced = emit_guard_for_actions(ctx, value, slot, actions)?;

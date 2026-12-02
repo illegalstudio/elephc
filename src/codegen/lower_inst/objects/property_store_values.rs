@@ -22,8 +22,8 @@ pub(super) fn load_property_store_value_to_result(
     let slot_ty = &slot.php_type;
     let value_ty = ctx.value_php_type(value)?;
     if slot.is_declared {
-        let message = if let Some(prefix) = &slot.abstract_setter_type_error_prefix {
-            format!("{prefix}null given")
+        let message = if let Some((prefix, suffix)) = &slot.argument_type_error {
+            format!("{prefix}null{suffix}")
         } else {
             format!("Cannot assign null to property {}::${} of type {}", slot.class_name, slot.property,
                 crate::types::diagnostic_names::php_type_name(slot_ty))

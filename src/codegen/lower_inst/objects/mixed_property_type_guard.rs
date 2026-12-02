@@ -805,8 +805,8 @@ fn emit_release_untransferred_source_box(
 
 /// Throws PHP's catchable typed-property `TypeError` for this source type.
 fn emit_property_type_error(ctx: &mut FunctionContext<'_>, slot: &PropertySlot, source: &str) {
-    let message = if let Some(prefix) = &slot.abstract_setter_type_error_prefix {
-        format!("{prefix}{source} given")
+    let message = if let Some((prefix, suffix)) = &slot.argument_type_error {
+        format!("{prefix}{source}{suffix}")
     } else {
         format!("Cannot assign {source}{}", property_diagnostic_suffix(slot))
     };
@@ -849,11 +849,11 @@ fn emit_object_property_type_error(ctx: &mut FunctionContext<'_>, slot: &Propert
     abi::emit_reg_move(ctx.emitter, result_reg, payload_reg); // the class-name lookup reads the object through the result register
     runtime_class_messages::emit_runtime_class_name_to_string_result(ctx, result_reg, "object");
     runtime_class_messages::emit_concat_static_prefix(ctx,
-        slot.abstract_setter_type_error_prefix.as_deref().unwrap_or("Cannot assign "));
+        slot.argument_type_error.as_ref().map_or("Cannot assign ", |(prefix, _)| prefix.as_str()));
     runtime_class_messages::emit_concat_static_suffix(
         ctx,
-        &if slot.abstract_setter_type_error_prefix.is_some() {
-            String::from(" given")
+        &if let Some((_, suffix)) = &slot.argument_type_error {
+            suffix.clone()
         } else {
             property_diagnostic_suffix(slot)
         },
@@ -1620,5 +1620,7 @@ mod tests {
     }
 }
 
+mod param_binding;
 mod reference_coercion;
+pub(in crate::codegen::lower_inst) use param_binding::lower as lower_scalar_param_bind;
 pub(in crate::codegen::lower_inst) use reference_coercion::lower as lower_reference_property_coercion;

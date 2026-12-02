@@ -4609,6 +4609,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                     | Op::ResourceToStr
                     | Op::MixedBox
                     | Op::MixedClone
+                    // A bound scalar parameter is a fresh box or a retained exact one.
+                    | Op::ScalarParamBind
                     | Op::LoadRefCellValue
                     | Op::ArrayToMixed
                     | Op::ArrayToPointerWords

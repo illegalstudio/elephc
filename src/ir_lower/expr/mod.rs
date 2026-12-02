@@ -104,6 +104,8 @@ mod weak_string_unions;
 mod builtin_special_args;
 mod call_arg_coercion;
 mod scalar_param_guards;
+mod scalar_param_binding;
+pub(crate) use scalar_param_binding::{bind_scalar_union_param, scalar_union_param_declaration, ParamBindingSite};
 pub(crate) use scalar_param_guards::{emit_scalar_guard, variant_public_name, ScalarGuardEmit};
 pub(crate) use unary_logic::lower_truthy_bool;
 mod positional_spreads;
