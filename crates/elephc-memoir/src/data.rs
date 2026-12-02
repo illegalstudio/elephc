@@ -24,6 +24,38 @@ pub struct StaticStorage {
     pub bytes: usize,
 }
 
+/// Program-dependent native storage selected by the compiler but shaped by Memoir.
+#[derive(Clone, Copy)]
+pub struct DynamicStorage {
+    bytes: usize,
+}
+
+impl DynamicStorage {
+    /// One native owner, pointer, marker, or scalar word.
+    pub const WORD: Self = Self { bytes: 8 };
+    /// One two-word PHP value slot.
+    pub const VALUE_PAIR: Self = Self { bytes: 16 };
+    /// One static-property binding record with value, descriptor, and layout words.
+    pub const STATIC_BINDING: Self = Self {
+        bytes: crate::reference_cells::static_cells::BINDING_BYTES,
+    };
+
+    /// Describes a runtime-sized table of native words.
+    pub const fn words(words: usize) -> Self {
+        Self { bytes: words * 8 }
+    }
+
+    /// Returns the reserved byte count for compiler-side deduplication.
+    pub const fn bytes(self) -> usize {
+        self.bytes
+    }
+
+    /// Declares one caller-named zero-filled storage area.
+    pub fn append_named(self, out: &mut String, target: &impl DataTarget, symbol: &str) {
+        out.push_str(&target.common(symbol, self.bytes));
+    }
+}
+
 impl StaticStorage {
     /// Declares a zero-filled native storage area.
     pub fn append(self, out: &mut String, target: &impl DataTarget) {
@@ -46,12 +78,12 @@ impl StaticStorage {
         self.emit_address(emitter, base);
         match emitter.arch() {
             crate::Arch::AArch64 => {
-                emitter.instruction(&format!("ldr {destination}, [{base}, {index}, lsl #3]"));
+                emitter.instruction(&format!("ldr {destination}, [{base}, {index}, lsl #3]")); // load the selected storage word
             }
             crate::Arch::X86_64 => {
                 emitter.instruction(&format!(
                     "mov {destination}, QWORD PTR [{base} + {index} * 8]"
-                ));
+                ));                                                             // load the selected storage word
             }
         }
     }
@@ -67,12 +99,12 @@ impl StaticStorage {
         self.emit_address(emitter, base);
         match emitter.arch() {
             crate::Arch::AArch64 => {
-                emitter.instruction(&format!("str {source}, [{base}, {index}, lsl #3]"));
+                emitter.instruction(&format!("str {source}, [{base}, {index}, lsl #3]")); // publish the selected storage word
             }
             crate::Arch::X86_64 => {
                 emitter.instruction(&format!(
                     "mov QWORD PTR [{base} + {index} * 8], {source}"
-                ));
+                ));                                                             // publish the selected storage word
             }
         }
     }
@@ -87,12 +119,12 @@ impl StaticStorage {
         self.emit_address(emitter, base);
         match emitter.arch() {
             crate::Arch::AArch64 => {
-                emitter.instruction(&format!("str xzr, [{base}, {index}, lsl #3]"));
+                emitter.instruction(&format!("str xzr, [{base}, {index}, lsl #3]")); // clear the selected storage word
             }
             crate::Arch::X86_64 => {
                 emitter.instruction(&format!(
                     "mov QWORD PTR [{base} + {index} * 8], 0"
-                ));
+                ));                                                             // clear the selected storage word
             }
         }
     }
@@ -108,12 +140,12 @@ impl StaticStorage {
         self.emit_address(emitter, base);
         match emitter.arch() {
             crate::Arch::AArch64 => {
-                emitter.instruction(&format!("ldrb {destination}, [{base}, {index}]"));
+                emitter.instruction(&format!("ldrb {destination}, [{base}, {index}]")); // load the selected storage byte
             }
             crate::Arch::X86_64 => {
                 emitter.instruction(&format!(
                     "movzx {destination}, BYTE PTR [{base} + {index}]"
-                ));
+                ));                                                             // load the selected storage byte
             }
         }
     }
@@ -129,12 +161,12 @@ impl StaticStorage {
         self.emit_address(emitter, base);
         match emitter.arch() {
             crate::Arch::AArch64 => {
-                emitter.instruction(&format!("strb {source}, [{base}, {index}]"));
+                emitter.instruction(&format!("strb {source}, [{base}, {index}]")); // publish the selected storage byte
             }
             crate::Arch::X86_64 => {
                 emitter.instruction(&format!(
                     "mov BYTE PTR [{base} + {index}], {source}"
-                ));
+                ));                                                             // publish the selected storage byte
             }
         }
     }
@@ -149,10 +181,10 @@ impl StaticStorage {
         self.emit_address(emitter, base);
         match emitter.arch() {
             crate::Arch::AArch64 => {
-                emitter.instruction(&format!("strb wzr, [{base}, {index}]"));
+                emitter.instruction(&format!("strb wzr, [{base}, {index}]"));   // clear the selected storage byte
             }
             crate::Arch::X86_64 => {
-                emitter.instruction(&format!("mov BYTE PTR [{base} + {index}], 0"));
+                emitter.instruction(&format!("mov BYTE PTR [{base} + {index}], 0")); // clear the selected storage byte
             }
         }
     }

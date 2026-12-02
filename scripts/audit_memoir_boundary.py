@@ -16,7 +16,7 @@ MAGICIAN = "elephc-magician"
 BANNED_TYPES = {"PhpType", "BuiltinId", "RuntimeFnId"}
 BANNED_MODULES = {"codegen", "codegen_support", "types", "ir", "ir_lower", "pipeline"}
 BANNED_ATTRIBUTES = {"link", "no_mangle", "export_name", "crate_type", "proc_macro"}
-CENTRALIZED_MEMORY_SYMBOLS = {
+LEGACY_CENTRALIZED_MEMORY_SYMBOLS = {
     "_gc_live", "_gc_peak", "_gc_allocs", "_gc_frees", "_heap_max",
     "_heap_debug_enabled", "_web_heap_guard_enabled",
     "_ob_ptrs", "_ob_lens", "_ob_caps", "_ob_handler_stubs", "_ob_handler_envs",
@@ -32,6 +32,14 @@ DIRECT_MEMORY_PRIMITIVES = (
     "emit_symbol_address(", "emit_load_symbol_to_reg(", "emit_store_reg_to_symbol(",
     "emit_store_zero_to_symbol(", ".instruction(",
 )
+STATIC_STORAGE_SYMBOL_PATTERNS = (
+    re.compile(r'\bsymbol\s*:\s*"(?P<symbol>_[A-Za-z0-9_]+)"'),
+    re.compile(r'\btable\s*\(\s*"(?P<symbol>_[A-Za-z0-9_]+)"'),
+    re.compile(r'\bStaticOwnerSlot::new\s*\(\s*"(?P<symbol>_[A-Za-z0-9_]+)"'),
+)
+# The pending exception slot is an intentionally shared ABI register in memory: Memoir owns its
+# declaration and cleanup transactions, while compiler control-flow emitters publish and inspect it.
+SHARED_ABI_MEMORY_SYMBOLS = {"_exc_value"}
 MIGRATED_OWNER_FIELDS = {
     "enum_cases": "RuntimeOwnerMap",
     "enum_case_values": "RuntimeOwnerMap",
@@ -762,7 +770,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("emit_static_symbol_value_cleanup(",),
     },
     "src/codegen/web.rs": {
-        "required": ("abi::emit_drain_static_owner(",),
+        "required": (
+            "abi::emit_drain_static_owner(",
+            "magic_set_guard::emit_clear_head(",
+        ),
         "forbidden": ("emit_release_symbol_value(",),
     },
     "src/codegen/web/application/shutdown.rs": {
@@ -783,16 +794,19 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("arrays::emit_published_graph_destructors(",),
     },
     "src/codegen/lower_inst/externs.rs": {
-        "required": ("symbol_owners::emit_publish_owner(",),
+        "required": (
+            "symbol_owners::emit_publish_owner(",
+            "add_dynamic_storage(",
+        ),
     },
     "src/codegen/lower_inst/builtins/pcntl_handlers.rs": {
-        "required": ("symbol_owners::emit_replace_owner_record(",),
+        "required": ("pcntl_handlers::emit_replace_record(",),
     },
     "src/codegen_support/runtime/system/pcntl.rs": {
         "required": (
-            "symbol_owners::emit_replace_owner_record(",
-            "guarded_owners::emit_load_indexed_owner(",
-            "guarded_owners::emit_clear_indexed_record(",
+            "pcntl_handlers::emit_dispatch_mask_address(",
+            "pcntl_handlers::emit_load_field(",
+            "pcntl_handlers::emit_take_record(",
         ),
     },
     "src/codegen/lower_inst/builtins/system.rs": {
@@ -1443,12 +1457,16 @@ MIGRATED_SOURCE_CONTRACTS = {
             "UserWrapperMethod::ALL",
             "let vtable = UserWrapperVtable",
             "USER_WRAPPER_VTABLE_WORDS",
+            "DynamicStorage::VALUE_PAIR",
+            "DynamicStorage::STATIC_BINDING",
+            "DynamicStorage::WORD",
         ),
         "forbidden": (
             "const USER_WRAPPER_METHOD_NAMES",
             "pub(crate) const USER_WRAPPER_VTABLE_SLOTS",
             "USER_WRAPPER_STRING_RESULT_SLOTS",
             "USER_WRAPPER_SCALAR_RESULT_SLOTS",
+            "comm_directive(",
         ),
     },
     "src/codegen_support/runtime/callables/function_exists.rs": {
@@ -1554,6 +1572,15 @@ MIGRATED_SOURCE_CONTRACTS = {
             "scoped_owners::append_unserialize_storage(",
             "owned_handoff::append_socket_storage(",
             "append_deferred_capture_storage(",
+            "mbstring_catalog::OWNER.storage().append(",
+            "system_scratch::STRTOTIME_ISO.append(",
+            "system_scratch::TIMEZONE_ENV.append(",
+            "magic_set_guard::HEAD_STORAGE.append(",
+            "stream_tables::ICONV_WRITE_OPTIONS.append(",
+            "stream_tables::TLS_SESSIONS.append(",
+            "io_scratch::FTP_DATA_ADDRESS.append(",
+            "io_scratch::URL_SOCKET_ADDRESS.append(",
+            "io_scratch::FSOCKOPEN_ADDRESS.append(",
         ),
         "forbidden": (
             "comm_directive(\"_zip_stream_",
@@ -1565,7 +1592,34 @@ MIGRATED_SOURCE_CONTRACTS = {
             "comm_directive(\"_accept_peer_",
             "comm_directive(\"_recvfrom_addr_",
             "comm_directive(\"_mbstring_deferred_capture_",
+            "comm_directive(\"_strtotime_iso_buf",
+            "comm_directive(\"_php_tz_",
+            "comm_directive(\"_magic_set_guard_head",
+            "comm_directive(\"_iconv_write_options",
+            "comm_directive(\"_tls_sessions",
+            "comm_directive(\"_ftp_data_addr",
+            "comm_directive(\"_fgc_url_addr",
+            "comm_directive(\"_fsockopen_addr",
         ),
+    },
+    "src/codegen_support/runtime/system/pcntl_data.rs": {
+        "required": (
+            "pcntl_handlers::append_handler_tables(",
+            "pcntl_handlers::append_dispatch_mask(",
+        ),
+        "forbidden": (".zero 1024", "__rt_pcntl_handler_kind"),
+    },
+    "src/codegen_support/runtime/strings/mbstring/catalog.rs": {
+        "required": (
+            "mbstring_catalog::emit_load(",
+            "mbstring_catalog::emit_publish(",
+            "mbstring_catalog::emit_take(",
+        ),
+        "forbidden": ('"_mbstring_catalog_array"',),
+    },
+    "src/codegen_support/runtime/strings/mbstring/input.rs": {
+        "required": ("mbstring_catalog::emit_load(",),
+        "forbidden": ('"_mbstring_catalog_array"',),
     },
     "src/codegen_support/value_boxing.rs": {
         "required": (
@@ -1591,6 +1645,33 @@ MIGRATED_SOURCE_CONTRACTS = {
             "fn emit_object_descriptor_result(",
             "fn emit_tagged_scalar_result(",
             'abi::emit_call_label(emitter, "__rt_decref_mixed")',
+        ),
+    },
+    "src/codegen/runtime_callable_invoker.rs": {
+        "required": (
+            "emit_retire_stacked_owned_box_preserving_result(",
+            "emit_retire_stacked_owned_box_to_null(",
+        ),
+        "forbidden": ("fn restore_pushed_value_after_release(",),
+    },
+    "src/codegen/eval_reflection_owner_helpers.rs": {
+        "required": ("emit_publish_retained_owner_property(",),
+        "forbidden": (
+            'instruction("bl __rt_incref")',
+            'instruction("call __rt_incref")',
+        ),
+    },
+    "src/codegen_support/runtime/spl/fixed_array.rs": {
+        "required": (
+            "emit_replace_with_borrowed_mixed(",
+            "emit_replace_with_materialized_mixed(",
+            "emit_retain_loaded_slot(",
+        ),
+        "forbidden": (
+            'instruction("bl __rt_incref")',
+            'instruction("call __rt_incref")',
+            'instruction("bl __rt_decref_mixed")',
+            'instruction("call __rt_decref_mixed")',
         ),
     },
     "src/codegen/runtime_callable_invoker/defaults.rs": {
@@ -2037,19 +2118,77 @@ def audit_migrated_source_contract(
     return findings
 
 
-def audit_centralized_memory_access(location: str, source: str) -> list[Finding]:
+def discover_centralized_memory_symbols(memoir_sources: list[str]) -> set[str]:
+    """Derive fixed storage symbols from Memoir's typed declarations."""
+    symbols = set(LEGACY_CENTRALIZED_MEMORY_SYMBOLS)
+    for source in memoir_sources:
+        for pattern in STATIC_STORAGE_SYMBOL_PATTERNS:
+            symbols.update(match.group("symbol") for match in pattern.finditer(source))
+        string_constants = dict(re.findall(
+            r'\b(?:pub\s+)?const\s+([A-Z][A-Z0-9_]*)\s*:\s*&(?:\'static\s+)?str\s*=\s*'
+            r'"(_[A-Za-z0-9_]+)"',
+            source,
+        ))
+        for name, symbol in string_constants.items():
+            if re.search(rf'\bsymbol\s*:\s*{re.escape(name)}\b', source):
+                symbols.add(symbol)
+            if re.search(rf'\bStaticOwnerSlot::new\s*\(\s*{re.escape(name)}\b', source):
+                symbols.add(symbol)
+    symbols.difference_update(SHARED_ABI_MEMORY_SYMBOLS)
+    return symbols
+
+
+def audit_centralized_memory_access(
+    location: str,
+    source: str,
+    centralized_symbols: set[str] | None = None,
+) -> list[Finding]:
     """Reject direct access to physical runtime storage now owned by Memoir."""
     findings = []
-    for line_number, line in enumerate(source.splitlines(), 1):
-        if not any(primitive in line for primitive in DIRECT_MEMORY_PRIMITIVES):
+    symbols = centralized_symbols or LEGACY_CENTRALIZED_MEMORY_SYMBOLS
+    lines = source.splitlines()
+    for match in re.finditer(r'"(?P<symbol>_[A-Za-z0-9_]+)"', source):
+        symbol = match.group("symbol")
+        if symbol not in symbols:
             continue
-        for symbol in CENTRALIZED_MEMORY_SYMBOLS:
-            if f'"{symbol}"' in line:
-                findings.append(Finding(
-                    "physical-memory-access",
-                    f"{location}:{line_number}",
-                    f"runtime storage {symbol} must be addressed through Memoir",
-                ))
+        line_number = source.count("\n", 0, match.start()) + 1
+        start = max(0, line_number - 5)
+        end = min(len(lines), line_number + 4)
+        window = "\n".join(lines[start:end])
+        if not any(primitive in window for primitive in DIRECT_MEMORY_PRIMITIVES):
+            continue
+        findings.append(Finding(
+            "physical-memory-access",
+            f"{location}:{line_number}",
+            f"runtime storage {symbol} must be addressed through Memoir",
+        ))
+    return findings
+
+
+def audit_mutable_storage_declarations(location: str, source: str) -> list[Finding]:
+    """Reject owner-bearing mutable storage that bypasses Memoir's dynamic shapes."""
+    findings = []
+    if location == "src/codegen_support/runtime/data/user.rs":
+        for match in re.finditer(r"\bcomm_directive\s*\(", source):
+            line = source.count("\n", 0, match.start()) + 1
+            findings.append(Finding(
+                "untyped-memory-storage",
+                f"{location}:{line}",
+                "program-dependent mutable storage must use Memoir DynamicStorage",
+            ))
+    if location == "src/codegen_support/data_section.rs":
+        return findings
+    for match in re.finditer(r"\badd_comm\s*\((?P<body>[^;]+)\);", source, re.DOTALL):
+        body = match.group("body")
+        owner_sized = "stack_size" in body or re.search(r",\s*16\s*$", body.strip())
+        if not owner_sized:
+            continue
+        line = source.count("\n", 0, match.start()) + 1
+        findings.append(Finding(
+            "untyped-memory-storage",
+            f"{location}:{line}",
+            "owner-bearing common storage must use DataSection::add_dynamic_storage or add_value_storage",
+        ))
     return findings
 
 
@@ -2273,8 +2412,11 @@ def main() -> int:
                                 cwd=root, check=True, capture_output=True, text=True)
         metadata = json.loads(result.stdout)
         findings = audit_metadata(metadata, root)
-        for path in sorted((root / "crates/elephc-memoir/src").rglob("*.rs")):
-            findings.extend(audit_source(path.relative_to(root).as_posix(), path.read_text()))
+        memoir_paths = sorted((root / "crates/elephc-memoir/src").rglob("*.rs"))
+        memoir_sources = [path.read_text() for path in memoir_paths]
+        centralized_symbols = discover_centralized_memory_symbols(memoir_sources)
+        for path, source in zip(memoir_paths, memoir_sources):
+            findings.extend(audit_source(path.relative_to(root).as_posix(), source))
         owner_context = root / "crates/elephc-magician/src/context/core.rs"
         findings.extend(audit_migrated_owner_fields(
             owner_context.relative_to(root).as_posix(), owner_context.read_text()))
@@ -2290,7 +2432,13 @@ def main() -> int:
             for path in sorted(source_root.rglob("*.rs")):
                 location = path.relative_to(root).as_posix()
                 source = path.read_text()
-                findings.extend(audit_centralized_memory_access(location, source))
+                if "/tests/" not in location and not location.endswith("tests.rs"):
+                    findings.extend(audit_centralized_memory_access(
+                        location,
+                        source,
+                        centralized_symbols,
+                    ))
+                findings.extend(audit_mutable_storage_declarations(location, source))
                 findings.extend(audit_class_name_table_access(location, source))
                 findings.extend(audit_canonical_value_tags(location, source))
                 findings.extend(audit_raw_runtime_identities(location, source))

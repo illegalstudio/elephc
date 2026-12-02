@@ -517,7 +517,10 @@ fn emit_stateful_extern_callback_trampoline(
     // A `.comm` slot is a real (non-local) symbol; an assembler-local name would leave
     // the reference undefined.
     let slot_name = ctx.next_global_label("extern_callback_descriptor");
-    let slot_label = ctx.data.add_comm(slot_name, 8);
+    let slot_label = ctx.data.add_dynamic_storage(
+        slot_name,
+        elephc_memoir::data::DynamicStorage::WORD,
+    );
     ctx.data.record_extern_callback_slot(slot_label.clone());
     let trampoline_label = ctx.next_global_label("extern_callback_trampoline");
     let done_label = ctx.next_label("extern_callback_trampoline_done");

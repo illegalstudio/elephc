@@ -213,8 +213,13 @@ pub(crate) fn lower_signal_get_handler(
             ctx.emitter.instruction(&format!("b.lt {invalid}"));                // reject values below the supported range
             ctx.emitter.instruction("cmp x9, x0");                              // compare against the target signal limit
             ctx.emitter.instruction(&format!("b.ge {invalid}"));                // reject values beyond the target range
-            abi::emit_symbol_address(ctx.emitter, "x10", "__rt_pcntl_handler_value");
-            ctx.emitter.instruction("ldr x0, [x10, x9, lsl #3]");               // load the preserved PHP handler value
+            elephc_memoir::pcntl_handlers::emit_load_field(
+                ctx.emitter,
+                elephc_memoir::pcntl_handlers::Field::Value,
+                "x0",
+                "x9",
+                "x10",
+            );
             ctx.emitter.instruction(&format!("cbnz x0, {registered}"));         // return an independent reference when a value was registered
             ctx.emitter.instruction("mov x0, #0");                              // an untouched signal has PHP's SIG_DFL disposition
             emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
@@ -233,8 +238,13 @@ pub(crate) fn lower_signal_get_handler(
             ctx.emitter.instruction(&format!("jl {invalid}"));                  // reject values below the supported range
             ctx.emitter.instruction("cmp r9, rax");                             // compare against the target signal limit
             ctx.emitter.instruction(&format!("jge {invalid}"));                 // reject values beyond the target range
-            abi::emit_symbol_address(ctx.emitter, "r10", "__rt_pcntl_handler_value");
-            ctx.emitter.instruction("mov rax, QWORD PTR [r10 + r9*8]");         // load the preserved PHP handler value
+            elephc_memoir::pcntl_handlers::emit_load_field(
+                ctx.emitter,
+                elephc_memoir::pcntl_handlers::Field::Value,
+                "rax",
+                "r9",
+                "r10",
+            );
             ctx.emitter.instruction("test rax, rax");                           // distinguish registered values from untouched SIG_DFL
             ctx.emitter.instruction(&format!("jnz {registered}"));              // return an independent reference when a value was registered
             ctx.emitter.instruction("xor eax, eax");                            // an untouched signal has PHP's SIG_DFL disposition
@@ -589,57 +599,25 @@ fn emit_unboxed_handler_bool_type_error(ctx: &mut FunctionContext<'_>) {
 fn emit_replace_handler_table_entry(ctx: &mut FunctionContext<'_>) {
     let skip_descriptor = ctx.next_label("pcntl_signal_no_old_descriptor");
     let skip_value = ctx.next_label("pcntl_signal_no_old_value");
-    elephc_memoir::symbol_owners::emit_replace_owner_record(
+    elephc_memoir::pcntl_handlers::emit_replace_record(
         ctx.emitter,
-        3,
-        |emitter, word, result| match emitter.target.arch {
+        |emitter, index| match emitter.target.arch {
             Arch::AArch64 => {
-                emitter.instruction("ldr x9, [sp, #80]");                       // recover the signal number above Memoir's snapshot
-                abi::emit_symbol_address(emitter, "x10", match word {
-                    0 => "__rt_pcntl_handler_kind",
-                    1 => "__rt_pcntl_handler_descriptor",
-                    _ => "__rt_pcntl_handler_value",
-                });
-                emitter.instruction(&format!("ldr {result}, [x10, x9, lsl #3]")); // snapshot one displaced row word
+                emitter.instruction(&format!("ldr {index}, [sp, #80]"));        // recover the signal number above Memoir's snapshot
             }
             Arch::X86_64 => {
-                emitter.instruction("mov r9, QWORD PTR [rsp + 80]");            // recover the signal number above Memoir's snapshot
-                abi::emit_symbol_address(emitter, "r10", match word {
-                    0 => "__rt_pcntl_handler_kind",
-                    1 => "__rt_pcntl_handler_descriptor",
-                    _ => "__rt_pcntl_handler_value",
-                });
-                emitter.instruction(&format!("mov {result}, QWORD PTR [r10 + r9*8]")); // snapshot one displaced row word
+                emitter.instruction(&format!("mov {index}, QWORD PTR [rsp + 80]")); // recover the signal number above Memoir's snapshot
             }
         },
-        |emitter| match emitter.target.arch {
-            Arch::AArch64 => {
-                emitter.instruction("ldr x9, [sp, #80]");                       // recover the staged signal number
-                for (symbol, offset) in [
-                    ("__rt_pcntl_handler_kind", 64),
-                    ("__rt_pcntl_handler_descriptor", 48),
-                    ("__rt_pcntl_handler_value", 32),
-                ] {
-                    emitter.instruction(&format!("ldr x11, [sp, #{offset}]"));  // recover one staged replacement word
-                    abi::emit_symbol_address(emitter, "x10", symbol);
-                    elephc_memoir::guarded_owners::emit_store_indexed_owner(
-                        emitter, "x10", "x9", "x11",
-                    );
-                }
-            }
-            Arch::X86_64 => {
-                emitter.instruction("mov r9, QWORD PTR [rsp + 80]");            // recover the staged signal number
-                for (symbol, offset) in [
-                    ("__rt_pcntl_handler_kind", 64),
-                    ("__rt_pcntl_handler_descriptor", 48),
-                    ("__rt_pcntl_handler_value", 32),
-                ] {
-                    emitter.instruction(&format!("mov r11, QWORD PTR [rsp + {offset}]")); // recover one staged replacement word
-                    abi::emit_symbol_address(emitter, "r10", symbol);
-                    elephc_memoir::guarded_owners::emit_store_indexed_owner(
-                        emitter, "r10", "r9", "r11",
-                    );
-                }
+        |emitter, field, result| {
+            let offset = match field {
+                elephc_memoir::pcntl_handlers::Field::Kind => 64,
+                elephc_memoir::pcntl_handlers::Field::Descriptor => 48,
+                elephc_memoir::pcntl_handlers::Field::Value => 32,
+            };
+            match emitter.target.arch {
+                Arch::AArch64 => emitter.instruction(&format!("ldr {result}, [sp, #{offset}]")), // recover one staged replacement word
+                Arch::X86_64 => emitter.instruction(&format!("mov {result}, QWORD PTR [rsp + {offset}]")), // recover one staged replacement word
             }
         },
         |emitter, displaced| {

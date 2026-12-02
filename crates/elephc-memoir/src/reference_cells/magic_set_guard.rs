@@ -8,10 +8,17 @@
 //! - A guard borrows the receiver and name for the lifetime of its caller's frame.
 
 use crate::owner_layout::MagicSetGuard;
-use crate::{Arch, Emitter, abi};
+use crate::{Arch, Emitter, abi, data::StaticStorage};
 
 /// Current coroutine's head for the borrowed guard chain.
 pub const HEAD: &str = "_magic_set_guard_head";
+/// Backing storage for the active coroutine's borrowed guard-chain head.
+pub const HEAD_STORAGE: StaticStorage = StaticStorage { symbol: HEAD, bytes: 8 };
+
+/// Clears the active borrowed guard chain at a request boundary.
+pub fn emit_clear_head(emitter: &mut impl Emitter) {
+    emitter.emit_store_zero_to_symbol(HEAD, 0);
+}
 
 /// Emits publication and removal of one caller-owned magic-setter guard node.
 pub fn emit_link_and_pop(emitter: &mut impl Emitter) {

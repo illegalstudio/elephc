@@ -103,7 +103,7 @@ pub fn emit_ftp(emitter: &mut Emitter) {
     emitter.instruction("cmp w2, #40");                                         // is it '('?
     emitter.instruction("b.ne __rt_ftp_pp_find");                               // keep scanning for the tuple
 
-    abi::emit_symbol_address(emitter, "x3", "_ftp_data_addr");
+    elephc_memoir::buffers::io_scratch::FTP_DATA_ADDRESS.emit_address(emitter, "x3");
     abi::emit_symbol_address(emitter, "x4", "_ftp_tcp_prefix");
     emitter.instruction("mov x5, #0");                                          // data-address write index
     emitter.label("__rt_ftp_pp_pfx");
@@ -285,7 +285,7 @@ pub fn emit_ftp(emitter: &mut Emitter) {
     emitter.instruction("cmp x0, #0");                                          // did the passive-mode reply parse?
     emitter.instruction("b.lt __rt_ftp_open_fail");                             // propagate the failure
     emitter.instruction("mov x1, x0");                                          // data-address length into argument 1
-    abi::emit_symbol_address(emitter, "x0", "_ftp_data_addr");
+    elephc_memoir::buffers::io_scratch::FTP_DATA_ADDRESS.emit_address(emitter, "x0");
     emitter.instruction("bl __rt_stream_socket_client");                        // connect the data socket, x0 = fd
     emitter.instruction("cmp x0, #0");                                          // did the data connection fail?
     emitter.instruction("b.lt __rt_ftp_open_fail");                             // propagate the failure
@@ -438,7 +438,7 @@ fn emit_ftp_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp al, 40");                                          // is it '('?
     emitter.instruction("jne __rt_ftp_pp_find_x86");                            // keep scanning for the tuple
 
-    abi::emit_symbol_address(emitter, "rdi", "_ftp_data_addr");                 // data-address buffer base
+    elephc_memoir::buffers::io_scratch::FTP_DATA_ADDRESS.emit_address(emitter, "rdi");
     abi::emit_symbol_address(emitter, "r8", "_ftp_tcp_prefix");                 // \"tcp://\" prefix base
     emitter.instruction("xor r9, r9");                                          // data-address write index
     emitter.label("__rt_ftp_pp_pfx_x86");
@@ -612,7 +612,7 @@ fn emit_ftp_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, 0");                                          // did the passive-mode reply parse?
     emitter.instruction("jl __rt_ftp_open_fail_x86");                           // propagate the failure
     emitter.instruction("mov rsi, rax");                                        // data-address length into argument 1
-    abi::emit_symbol_address(emitter, "rdi", "_ftp_data_addr");                 // data-address pointer into argument 0
+    elephc_memoir::buffers::io_scratch::FTP_DATA_ADDRESS.emit_address(emitter, "rdi");
     emitter.instruction("call __rt_stream_socket_client");                      // connect the data socket, rax = fd
     emitter.instruction("cmp rax, 0");                                          // did the data connection fail?
     emitter.instruction("jl __rt_ftp_open_fail_x86");                           // propagate the failure

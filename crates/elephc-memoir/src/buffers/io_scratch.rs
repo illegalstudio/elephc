@@ -15,6 +15,10 @@ pub const HTTPS_RESPONSE: StaticStorage = StaticStorage { symbol: "_https_resp_b
 pub const HTTP_REDIRECT: StaticStorage = StaticStorage { symbol: "_http_redirect_path_buf", bytes: 2_048 };
 pub const FTP_RESPONSE: StaticStorage = StaticStorage { symbol: "_ftp_resp_buf", bytes: 4_096 };
 pub const FTP_COMMAND: StaticStorage = StaticStorage { symbol: "_ftp_cmd_scratch", bytes: 64 };
+pub const FTP_DATA_ADDRESS: StaticStorage = StaticStorage { symbol: "_ftp_data_addr", bytes: 64 };
+pub const URL_SOCKET_ADDRESS: StaticStorage = StaticStorage { symbol: "_fgc_url_addr", bytes: 512 };
+pub const URL_FTP_RETR: StaticStorage = StaticStorage { symbol: "_fgc_url_retr", bytes: 2_048 };
+pub const FSOCKOPEN_ADDRESS: StaticStorage = StaticStorage { symbol: "_fsockopen_addr", bytes: 512 };
 pub const PHAR_OUTPUT: StaticStorage = StaticStorage { symbol: "_phar_write_out", bytes: 1_048_576 };
 /// Owned runtime-built URL for the legacy single-stream fallback.
 pub const PHAR_URL_POINTER: StaticStorage = StaticStorage { symbol: "_phar_write_url_ptr", bytes: 8 };
@@ -56,10 +60,10 @@ pub fn emit_replace_phar_url(emitter: &mut impl crate::Emitter) {
 pub fn emit_clear_phar_url(emitter: &mut impl crate::Emitter, leaf: bool) {
     match emitter.arch() {
         crate::Arch::AArch64 => emitter.instruction("stp x0, x30, [sp, #-16]!"), // retain the result and return address across retirement
-        crate::Arch::X86_64 if leaf => emitter.instruction("push rax"),           // preserve the result and align this leaf call
+        crate::Arch::X86_64 if leaf => emitter.instruction("push rax"),         // preserve the result and align this leaf call
         crate::Arch::X86_64 => {
-            emitter.instruction("sub rsp, 16");                                // reserve a spill while keeping the call aligned
-            emitter.instruction("mov QWORD PTR [rsp], rax");                   // preserve the finalize status
+            emitter.instruction("sub rsp, 16");                                 // reserve a spill while keeping the call aligned
+            emitter.instruction("mov QWORD PTR [rsp], rax");                    // preserve the finalize status
         }
     }
     let result = emitter.int_result_reg();
@@ -71,11 +75,11 @@ pub fn emit_clear_phar_url(emitter: &mut impl crate::Emitter, leaf: bool) {
     }
     emitter.emit_call_label("__rt_heap_free_safe");
     match emitter.arch() {
-        crate::Arch::AArch64 => emitter.instruction("ldp x0, x30, [sp], #16"),   // restore the caller's result and linkage
-        crate::Arch::X86_64 if leaf => emitter.instruction("pop rax"),            // recover the leaf return value
+        crate::Arch::AArch64 => emitter.instruction("ldp x0, x30, [sp], #16"),  // restore the caller's result and linkage
+        crate::Arch::X86_64 if leaf => emitter.instruction("pop rax"),          // recover the leaf return value
         crate::Arch::X86_64 => {
-            emitter.instruction("mov rax, QWORD PTR [rsp]");                   // recover the finalize status
-            emitter.instruction("add rsp, 16");                                // release the aligned spill
+            emitter.instruction("mov rax, QWORD PTR [rsp]");                    // recover the finalize status
+            emitter.instruction("add rsp, 16");                                 // release the aligned spill
         }
     }
 }
