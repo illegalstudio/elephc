@@ -150,6 +150,7 @@ pub(crate) use method_calls::clear_descendant_cache;
 mod closure_binding;
 mod member_receivers;
 mod enum_interface_calls;
+mod selected_override_dispatch;
 mod selected_method_arguments;
 mod selected_native_methods;
 mod magic_method_calls;
