@@ -125,11 +125,16 @@ fn reflection_constant_parameter_default_value(
         .and_then(crate::codegen::const_default_values::resolved_literal_default)
     {
         let folded = Expr::new(kind, default.span);
-        return Ok(if non_object {
+        let literal = if non_object {
             reflection_literal_parameter_default_non_object_value(&folded)
         } else {
             reflection_literal_parameter_default_value(&folded)
-        });
+        };
+        // A fold that holds an enum case has no literal form: the constant evaluator below keeps
+        // the singleton (`array $values = self::VALUES`, `E $e = E::A`).
+        if literal.is_some() {
+            return Ok(literal);
+        }
     }
     match &default.kind {
         // Unsupported constant forms retain their source export without failing compilation.
@@ -141,7 +146,7 @@ fn reflection_constant_parameter_default_value(
         | ExprKind::ArrayLiteralAssoc(_) => Ok(
             reflection_constant_value(ctx, current_class, current_info, default, 0)
                 .ok()
-                .and_then(reflection_parameter_default_from_constant_value),
+                .and_then(reflection_parameter_default_from_constant_value)
         ),
         _ => Ok(None),
     }
