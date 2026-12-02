@@ -52,6 +52,8 @@ pub mod filter_prelude;
 pub mod bcmath_prelude;
 /// PHP ext/gmp standard-library prelude injection.
 pub mod gmp_prelude;
+pub mod sodium_prelude;
+pub mod password_prelude;
 pub mod parse_str_prelude;
 pub mod random_prelude;
 pub mod uri_prelude;

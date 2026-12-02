@@ -1295,6 +1295,19 @@ fn runtime_builtin_descriptor_cases_at_arity(
         {
             continue;
         }
+        // Sodium's EIR lowering also forwards to prelude helpers. Without the injected
+        // sodium prelude there is no helper to wrap, and a callable-table entry would
+        // fail codegen on an unrelated eval host.
+        if elephc_builtin_contract::lookup(name)
+            .is_some_and(|contract| contract.module == elephc_builtin_contract::PhpModule::Sodium)
+            && !ctx
+                .module
+                .functions
+                .iter()
+                .any(|function| function.name.starts_with("__elephc_sodium_"))
+        {
+            continue;
+        }
         let Some(sig) = crate::types::first_class_callable_builtin_sig(name) else {
             continue;
         };

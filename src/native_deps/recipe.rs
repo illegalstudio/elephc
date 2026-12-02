@@ -16,7 +16,7 @@ use super::catalog::PackageVersion;
 use super::error::{NativeError, NativeErrorKind};
 use super::recipes::{
     bzip2, curl, gmp, libmagic, libssh2, libtidy, libxml2, libzip, nghttp2, oniguruma, openssl,
-    openssl_crypto, pcre2, xz, zlib,
+    openssl_crypto, pcre2, sodium, xz, zlib,
 };
 use super::toolchain::NativeToolchain;
 
@@ -55,6 +55,7 @@ enum BuiltInRecipe {
     Curl,
     Libxml2,
     Gmp,
+    Sodium,
     Libmagic,
     Libtidy,
     Bzip2,
@@ -76,6 +77,7 @@ fn built_in_recipe(package: &str, revision: u32) -> Option<BuiltInRecipe> {
         ("libmagic", 13) => Some(BuiltInRecipe::Libmagic),
         ("libxml2", 11) => Some(BuiltInRecipe::Libxml2),
         ("gmp", 2) => Some(BuiltInRecipe::Gmp),
+        ("libsodium", 1) => Some(BuiltInRecipe::Sodium),
         ("libtidy", 1) => Some(BuiltInRecipe::Libtidy),
         ("bzip2", 1) => Some(BuiltInRecipe::Bzip2),
         ("xz", 1) => Some(BuiltInRecipe::Xz),
@@ -99,6 +101,7 @@ impl RecipeRunner for CuratedRecipes {
             Some(BuiltInRecipe::Libmagic) => libmagic::build(request),
             Some(BuiltInRecipe::Libxml2) => libxml2::build(request),
             Some(BuiltInRecipe::Gmp) => gmp::build(request),
+            Some(BuiltInRecipe::Sodium) => sodium::build(request),
             Some(BuiltInRecipe::Libtidy) => libtidy::build(request),
             Some(BuiltInRecipe::Bzip2) => bzip2::build(request),
             Some(BuiltInRecipe::Xz) => xz::build(request),

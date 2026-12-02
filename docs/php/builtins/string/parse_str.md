@@ -6,7 +6,7 @@ description: "Parses a URL-encoded query string into variables."
 ## parse_str()
 
 ```php
-function parse_str(string $string, array $result): void
+function parse_str(string $string, array &$result): void
 ```
 
 Parses a URL-encoded query string into variables.

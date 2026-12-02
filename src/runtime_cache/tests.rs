@@ -91,6 +91,7 @@ use super::*;
             RuntimeFeatures { filter: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { addcslashes: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { user_stream_wrapper: true, ..RuntimeFeatures::none() },
+            RuntimeFeatures { sodium: true, ..RuntimeFeatures::none() },
         ];
 
         let mut keys = std::collections::HashSet::from([baseline]);

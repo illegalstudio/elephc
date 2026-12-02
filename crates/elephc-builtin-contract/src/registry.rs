@@ -39,6 +39,8 @@ pub fn contracts() -> &'static [BuiltinContract] {
                     + crate::catalog_filter::CONTRACTS.len()
                     + crate::catalog_gmp::CONTRACTS.len()
                     + crate::catalog_locale::CONTRACTS.len()
+                    + crate::catalog_sodium::CONTRACTS.len()
+                    + crate::catalog_password::CONTRACTS.len()
                     + crate::catalog_mbstring::CONTRACTS.len()
                     + crate::catalog_pcntl::CONTRACTS.len()
                     + crate::catalog_tidy::CONTRACTS.len()
@@ -51,6 +53,8 @@ pub fn contracts() -> &'static [BuiltinContract] {
             contracts.extend_from_slice(crate::catalog_filter::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_gmp::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_locale::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_sodium::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_password::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_mbstring::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_pcntl::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_tidy::CONTRACTS);
@@ -202,8 +206,11 @@ mod tests {
         // +7: the ext/posix bridge builtins `posix_kill`, `posix_isatty`, `posix_geteuid`,
         // `posix_getpgrp`, `posix_get_last_error`, `posix_errno` and `posix_strerror`.
         // +10: the deprecated procedural `zip_*` prelude contracts.
+        // +110: the PHP-visible sodium_* procedures.
+        // +5: the password_* provider functions.
+        // +1: the internal `__elephc_str_zero` payload-wipe helper.
         // +4: the internal `__elephc_ptr*` aliases the pack prelude calls.
-        assert_eq!(contracts().len(), 1359 + curl_surface);
+        assert_eq!(contracts().len(), 1475 + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }
