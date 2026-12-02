@@ -67,14 +67,66 @@ pub(super) fn decl_fn_elephc_ftp_reply_warning() -> Stmt {
     function("__elephc_ftp_reply_warning")
         .param("handle", TypeExpr::Int)
         .param("function", TypeExpr::Str)
+        .param_default("during_exception", TypeExpr::Bool, e_bool(false))
         .returns(TypeExpr::Void)
         .body(vec![
             s_assign("_length", e_call("elephc_ftp_response", vec![e_var("handle")])),
             s_if(
-                e_binop(e_var("_length"), BinOp::Gt, e_int(0)),
+                e_binop(
+                    e_binop(e_var("_length"), BinOp::Gt, e_int(0)),
+                    BinOp::And,
+                    e_binop(
+                        e_not(e_var("during_exception")),
+                        BinOp::Or,
+                        e_binop(e_call("elephc_runtime_has_warning_handler", vec![]), BinOp::StrictEq, e_int(0)),
+                    ),
+                ),
                 vec![
                     s_expr(e_call("__elephc_builtin_warning", vec![e_binop(e_binop(e_var("function"), BinOp::Concat, e_str("(): ")), BinOp::Concat, e_call("__elephc_ftp_out", vec![e_var("_length")]))])),
                 ],
+                vec![],
+                None,
+            ),
+        ])
+        .build()
+}
+
+/// Closes the local download stream and reports a failed transfer after removing the output.
+pub(super) fn decl_fn_elephc_ftp_finish_download() -> Stmt {
+    function("__elephc_ftp_finish_download")
+        .param("stream", t_mixed())
+        .param("path", TypeExpr::Str)
+        .param("handle", TypeExpr::Int)
+        .param("function", TypeExpr::Str)
+        .param("remove", TypeExpr::Bool)
+        .param("warn", TypeExpr::Bool)
+        .returns(TypeExpr::Void)
+        .body(vec![
+            s_try(
+                vec![s_try(
+                    vec![s_expr(e_call("fclose", vec![e_var("stream")]))],
+                    vec![],
+                    Some(vec![s_if(
+                        e_var("remove"),
+                        vec![s_expr(e_call("elephc_ftp_unlink", vec![e_var("path"), e_call("strlen", vec![e_var("path")])]))],
+                        vec![],
+                        None,
+                    )]),
+                )],
+                vec![(vec!["\\Throwable"], Some("_close_error"), vec![
+                    s_if(
+                        e_var("warn"),
+                        vec![s_expr(e_call("__elephc_ftp_reply_warning", vec![e_var("handle"), e_var("function"), e_bool(true)]))],
+                        vec![],
+                        None,
+                    ),
+                    s_throw(e_var("_close_error")),
+                ])],
+                None,
+            ),
+            s_if(
+                e_var("warn"),
+                vec![s_expr(e_call("__elephc_ftp_reply_warning", vec![e_var("handle"), e_var("function")]))],
                 vec![],
                 None,
             ),

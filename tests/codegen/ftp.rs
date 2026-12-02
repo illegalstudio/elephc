@@ -981,6 +981,68 @@ var_dump(ftp_close($ftp));
     );
 }
 
+/// A failed download reports the server reply even if the local wrapper throws on close.
+#[test]
+fn test_ftp_failed_download_warns_when_local_stream_close_throws() {
+    let source = r#"<?php
+class FtpFailingCloseWrapper {
+    public mixed $context;
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened_path): bool {
+        return true;
+    }
+
+    public function stream_close(): void {
+        throw new Exception('wrapper close failed');
+    }
+}
+function ftp_failed_download_warning(int $number, string $message): bool {
+    echo $number, ' ', rtrim($message), "\n";
+    return true;
+}
+function ftp_failed_download_attempts(mixed $ftp): void {
+    try {
+        ftp_get($ftp, 'ftpclose://file', 'absent');
+    } catch (Exception $error) {
+        echo $error->getMessage(), "\n";
+    }
+    try {
+        ftp_nb_get($ftp, 'ftpclose://file', 'absent');
+    } catch (Exception $error) {
+        echo $error->getMessage(), "\n";
+    }
+}
+stream_wrapper_register('ftpclose', FtpFailingCloseWrapper::class);
+$ftp = ftp_connect('127.0.0.1', {PORT});
+ftp_login($ftp, 'user', 'pass');
+ftp_failed_download_attempts($ftp);
+echo "warning handler installed\n";
+set_error_handler('ftp_failed_download_warning', E_WARNING);
+ftp_failed_download_attempts($ftp);
+echo "notice handler installed\n";
+set_error_handler('ftp_failed_download_warning', E_NOTICE);
+ftp_failed_download_attempts($ftp);
+var_dump(ftp_pwd($ftp), ftp_close($ftp));
+"#;
+
+    for version in [PhpVersion::Php85, PhpVersion::Php86] {
+        let run = run_ftp_program(source, Some(FtpScenario::default()), version);
+        assert!(run.success, "{}", run.output);
+        assert_expectf(
+            &run.output,
+            "Warning: ftp_get(): absent: No such file or directory  in %stest.php on line 19\n\
+             wrapper close failed\n\n\
+             Warning: ftp_nb_get(): absent: No such file or directory  in %stest.php on line 24\n\
+             wrapper close failed\nwarning handler installed\nwrapper close failed\nwrapper close failed\n\
+             notice handler installed\n\n\
+             Warning: ftp_get(): absent: No such file or directory  in %stest.php on line 19\n\
+             wrapper close failed\n\n\
+             Warning: ftp_nb_get(): absent: No such file or directory  in %stest.php on line 24\n\
+             wrapper close failed\nstring(1) \"/\"\nbool(true)",
+        );
+    }
+}
+
 /// The first non-blocking ASCII upload consumes only the input that fits after CRLF expansion.
 #[test]
 fn test_ftp_review_ascii_upload_consumes_one_chunk() {

@@ -447,3 +447,10 @@ pub(super) fn decl_extern_elephc_stream_path_has_user_wrapper() -> Stmt {
         .returns(CType::Int)
         .build()
 }
+
+/// Declares the runtime predicate for whether an active handler covers E_WARNING.
+pub(super) fn decl_extern_elephc_runtime_has_warning_handler() -> Stmt {
+    extern_fn_unbound("elephc_runtime_has_warning_handler")
+        .returns(CType::Int)
+        .build()
+}
