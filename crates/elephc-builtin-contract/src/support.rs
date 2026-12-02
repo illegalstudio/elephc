@@ -487,7 +487,7 @@ mod tests {
         // `preg_grep`, `preg_last_error`, and `preg_last_error_msg` have eval homes,
         // the filter surface adds its seven forwarding homes, and seven ext/posix bindings
         // run through the PCNTL interpreter adapter.
-        assert_eq!(eval_registry, 897 + curl_surface);
+        assert_eq!(eval_registry, 891 + curl_surface);
         // 83 compiler-internal registry helpers plus the 17 `_`-prefixed helper functions the
         // image prelude declares for its own use, plus the ELEVEN
         // `__elephc_opcache_rt_*` runtime script-cache helpers this branch adds.
@@ -515,11 +515,11 @@ mod tests {
         // three compiled-pattern helpers the `preg_grep()` prelude calls, the internal
         // `parse_str()` query parser, and the internal unserialize property store and
         // PHAR validity probe.
-        assert_eq!(eval_internal, 171);
+        assert_eq!(eval_internal, 173);
         // 30 registry builtins awaiting eval homes, plus the PHP-visible prelude-provided
         // and name-resolver-rewritten functions eval does not reach (see `eval_support`);
         // the ten deprecated `zip_*` procedures and `pack` are part of that latter group.
-        assert_eq!(eval_pending, 371);
+        assert_eq!(eval_pending, 370);
         // ESTIMATED at the merge: main 155 / 393 plus the branch's +16 / -22 over the merge base;
         // re-measure when it compiles.
         // The shared mbstring catalog adds sixty-four registry contracts, including
@@ -539,12 +539,12 @@ mod tests {
         // compiled-pattern helpers, the internal `parse_str()` query parser, the internal
         // unserialize property store and PHAR validity probe, and the seven ext/posix bridge
         // builtins as ordinary PCNTL registry operations.
-        assert_eq!(aot_registry, 902);
+        assert_eq!(aot_registry, 899);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, and the ten deprecated `zip_*` procedures),
         // and name-resolver rewrites remain outside the ordinary AOT registry. The two
         // PHP-visible locale functions are prelude-provided.
-        assert_eq!(aot_external, 535 + curl_surface);
+        assert_eq!(aot_external, 533 + curl_surface);
         // The two tick registrars (`AOT_IMPLEMENTATION_PENDING`).
         assert_eq!(aot_unsupported, 2);
         // ESTIMATED at the merge: main 863 / 496 plus the branch's +39 / +39 over the merge base;
@@ -604,7 +604,7 @@ mod tests {
         // interpreter adapters, plus the GMP, SimpleXML, tidy, ctype, locale, and filter
         // forwarding homes, plus the `preg_grep` / `preg_last_error*` eval homes.
         // The seven ext/posix bridge builtins are served by the PCNTL adapter.
-        assert_eq!(interpreter_adapter, 801 + curl_surface);
+        assert_eq!(interpreter_adapter, 795 + curl_surface);
         // Includes the eleven `__elephc_opcache_rt_*` helpers: they lower to an eval-bridge
         // call from AOT code and have no eval execution route of their own. So do the four
         // internal aliases the extension-hosting prelude calls, the two setlocale helpers,
@@ -614,7 +614,7 @@ mod tests {
         // three internal compiled-pattern helpers, the internal `parse_str()` parser, and
         // the internal unserialize property store and PHAR validity probe, plus the ten
         // deprecated `zip_*` procedures and `pack`, whose eval implementations do not exist.
-        assert_eq!(unsupported, 542);
+        assert_eq!(unsupported, 543);
         // ESTIMATED at the merge: main 716 / 548 plus the branch's +85 / -6 over the merge base;
         // re-measure when it compiles.
         assert_eq!(

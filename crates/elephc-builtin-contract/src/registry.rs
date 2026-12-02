@@ -212,7 +212,7 @@ mod tests {
         // and to be re-measured when the tree compiles.
         // Merge of the branch (+80 over the base) and main (+44 over the base); the `posix_kill`
         // contract both added counts once. ESTIMATED: re-measure when the tree compiles.
-        assert_eq!(contracts().len(), 1438 + curl_surface);
+        assert_eq!(contracts().len(), 1434 + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }

@@ -547,21 +547,7 @@ pub(crate) static SURFACE_CONTRACTS: &[BuiltinContract] = &[
         Int,
         "Computes the Levenshtein edit distance between two strings."
     ),
-    // `PreludeProvided` for the same asymmetry as `levenshtein` above: the AOT side declares
-    // `addcslashes` as a conditionally injected AST prelude (`src/addcslashes_prelude.rs`), and
-    // the INTERPRETER has its own implementation (`interpreter::builtins::string::addcslashes`),
-    // because Twig's `Compiler` runs interpreted and calls it for every string literal it emits.
-    surface!(
-        "addcslashes",
-        String,
-        Standard,
-        PreludeProvided,
-        [param!("string", Str), param!("characters", Str)],
-        None,
-        Str,
-        "Quotes the listed characters with C-style backslash escapes."
-    ),
-    // `PreludeProvided` for the same asymmetry as `addcslashes` above: the AOT side declares it as
+    // `PreludeProvided` for the same asymmetry as `levenshtein` above: the AOT side declares it as
     // a conditionally injected AST prelude (`src/version_compare_prelude.rs`) and the INTERPRETER
     // has its own implementation (`interpreter::builtins::string::version_compare`), because
     // Symfony's password hasher factory calls it from interpreted code on every login. Returns
@@ -655,23 +641,7 @@ pub(crate) static SURFACE_CONTRACTS: &[BuiltinContract] = &[
         Mixed,
         "Performs a regular expression search and replace using one callback per pattern."
     ),
-    // `PreludeProvided` for the same asymmetry as `levenshtein` above: the AOT side declares
-    // `parse_str` as a conditionally injected prelude (`src/parse_str_prelude.rs`) rather than a
-    // `builtin!` registry binding, because its mandatory by-reference `$result` is an ordinary
-    // by-reference PARAMETER there and needs no runtime symbol. The INTERPRETER has its own
-    // implementation (`interpreter::builtins::string::parse_str`), reached from `eval_call`'s
-    // ladder, because interpreted code never runs through a compiler prelude.
-    surface!(
-        "parse_str",
-        String,
-        Standard,
-        PreludeProvided,
-        [param!("string", Str), param!(ref "result", Mixed)],
-        None,
-        Void,
-        "Parses a query string into an array of variables."
-    ),
-    // The `proc_*` family is `PreludeProvided` like `parse_str` above: the AOT side declares it as
+    // The `proc_*` family is `PreludeProvided` like `levenshtein` above: the AOT side declares it as
     // one conditionally injected AST prelude (`src/proc_prelude.rs`) over the `elephc_proc`
     // bridge, because the by-reference `$pipes` array and the stream resources it holds are
     // ordinary PHP values there and need no runtime symbol of their own. The INTERPRETER has its

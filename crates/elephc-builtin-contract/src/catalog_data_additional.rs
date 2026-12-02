@@ -108,20 +108,6 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         "function.extract"
     ),
     contract!(
-        "filter_var",
-        System,
-        Filter,
-        [
-            param!("value", Mixed),
-            param!("filter", Int = DefaultSpec::Int(516)),
-            param!("options", Mixed = DefaultSpec::Int(0)),
-        ],
-        None,
-        Mixed,
-        "Filters a variable with a specified filter.",
-        "function.filter-var"
-    ),
-    contract!(
         "get_debug_type",
         Types,
         Standard,
@@ -163,40 +149,6 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         Array,
         "Returns the pending response headers as `Name: value` lines.",
         "function.headers-list"
-    ),
-    contract!(
-        "preg_grep",
-        System,
-        Pcre,
-        [
-            param!("pattern", Str),
-            param!("array", Mixed),
-            param!("flags", Int = DefaultSpec::Int(0)),
-        ],
-        None,
-        Mixed,
-        "Returns entries whose values match a regular expression while preserving keys.",
-        "function.preg-grep"
-    ),
-    contract!(
-        "preg_last_error",
-        System,
-        Pcre,
-        [],
-        None,
-        Int,
-        "Returns the error code of the last PCRE regex execution.",
-        "function.preg-last-error"
-    ),
-    contract!(
-        "preg_last_error_msg",
-        System,
-        Pcre,
-        [],
-        None,
-        Str,
-        "Returns the error message of the last PCRE regex execution.",
-        "function.preg-last-error-msg"
     ),
     contract!(
         "unpack",
