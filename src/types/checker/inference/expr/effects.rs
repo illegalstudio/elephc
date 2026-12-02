@@ -1731,6 +1731,14 @@ impl Checker {
         }
     }
 
+    /// Whether php's own by-reference result of this function replaces whatever the caller held
+    /// (an unset variable included), so lowering seeds the slot and the checker types it as the
+    /// declared array instead of null. Only `parse_str()`'s `$result`, which php creates with
+    /// `zend_try_array_init()`; the `array &$result` hint of its prelude is documentation.
+    fn lowering_seeds_reference_result(callee: &str, param_index: usize) -> bool {
+        param_index == 1 && callee.trim_start_matches('\\').eq_ignore_ascii_case("parse_str")
+    }
+
     fn prepare_by_ref_variable_storage(
         &mut self,
         signature: &crate::types::FunctionSig,
@@ -1967,6 +1975,8 @@ impl Checker {
                         }
                     } else if Self::types_compatible(expected, &PhpType::Void)
                         || self.type_accepts(expected, &PhpType::Void)
+                        || callee_scope
+                            .is_some_and(|scope| Self::lowering_seeds_reference_result(scope, binding_index))
                     {
                         Some(expected.clone())
                     } else {

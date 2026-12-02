@@ -925,6 +925,9 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         )
     };
     timings.record_since("web-prelude", phase_started);
+    // The web bootstrap calls `parse_str()` for `$_GET` and `$_POST`; the early injection ran
+    // before that call existed.
+    let ast = crate::parse_str_prelude::inject_if_used(ast, &ini_overrides, &mut prelude_inventory);
     decl_trace("after web-prelude", &ast);
 
     // The PHP CLI SAPI ships `ext/session` independently of the built-in web server.

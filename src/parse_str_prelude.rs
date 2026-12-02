@@ -104,7 +104,13 @@ pub fn inject_if_used(
     if !usage.references("parse_str") && !usage.literals.contains("parse_str") {
         return program;
     }
-    let config = crate::filter_prelude::request::config_from_overrides(ini_overrides);
+    // The call can first appear in a later prelude (the web bootstrap parses `$_GET` and
+    // `$_POST` with it), so the injection runs again after that one and must not declare the
+    // function twice.
+    if crate::program_declares::program_declares_anywhere(&program, "parse_str") {
+        return program;
+    }
+    let config =crate::filter_prelude::request::config_from_overrides(ini_overrides);
     let mut declarations = parse_str_declarations(&config);
     inventory.record_program("parse_str", &declarations);
     declarations.extend(program);
