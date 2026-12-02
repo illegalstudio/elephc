@@ -10,6 +10,7 @@
 //! - Statement environments must merge conservatively across branches, loops, throws, returns, and unreachable paths.
 
 mod assignments;
+mod chain_join;
 mod control_flow;
 mod foreach_bindings;
 mod loop_entry;
@@ -104,8 +105,11 @@ impl Checker {
                 let entry = self.definitely_bound_locals.clone();
                 let entry_storage = self.guarded_union_types.clone();
                 let result = self.in_conditional_scope(env, |checker, env| {
-                    for stmt in body { checker.check_stmt(stmt, env)?; }
-                    Ok(())
+                    // A file already included skips the body, so its proofs stay inside it.
+                    let entry_proofs = checker.begin_proof_scope();
+                    let checked = body.iter().try_for_each(|stmt| checker.check_stmt(stmt, env));
+                    let _ = checker.end_proof_scope(entry_proofs);
+                    checked
                 });
                 self.definitely_bound_locals.retain(|name| entry.contains(name));
                 self.retain_raw_entry_proofs(&entry_storage);
@@ -229,6 +233,16 @@ impl Checker {
                     let returned = self.infer_type_with_assignment_effects(e, env)?;
                     self.confirm_promotable_return(e, env);
                     self.record_return_boundary_exception_flow(&returned, env);
+                    if self.current_return_declares_callable {
+                        self.record_declared_callable_literal_name(e, env);
+                    }
+                    // EIR lowering checks a runtime-typed value returned from a declared
+                    // `string`/`float`/`bool` return type only where recorded here, and the
+                    // optimizer's exception summaries read the same record (the recorded
+                    // site set holds these return spans next to the guarded arguments).
+                    if crate::optimize::active_scalar_return_needs_guard(&returned, self.strict_types) {
+                        self.record_scalar_guard_arg_site(e.span);
+                    }
                     // Record the type as observed HERE, in flow order, so the later
                     // flow-insensitive return-coverage pass does not apply a narrowing that
                     // only holds further down the body to this return. See

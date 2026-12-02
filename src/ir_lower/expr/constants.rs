@@ -620,19 +620,47 @@ pub(super) fn lower_const_ref(
     // so that case takes the runtime fetch below instead.
     if !ctx.has_eval_barrier()
         && !ctx.eval_executed()
+        && !crate::ir_lower::program_eval::contains_eval()
         && !ctx.can_resolve_runtime_dynamic_functions()
         && crate::types::predefined_constants::is_undefined_constant_read(name.as_str())
         && !crate::ir_lower::context::is_runtime_define_name(name.as_str().trim_start_matches('\\'))
     {
         return lower_target_undefined_constant(ctx, written_name, PhpType::Mixed, expr);
     }
-    if ctx.has_eval_barrier() || ctx.eval_executed() || ctx.can_resolve_runtime_dynamic_functions()
+    if ctx.has_eval_barrier()
+        || ctx.eval_executed()
+        || crate::ir_lower::program_eval::contains_eval()
+        || ctx.can_resolve_runtime_dynamic_functions()
     {
         // Barrier-free AOT evals can still define constants dynamically, and so can a file the
         // program includes at run time; the fetch needs the eval context, so make sure its slot
-        // exists.
+        // exists. A program that calls `eval()` anywhere also reaches here for constants written
+        // in a declared initializer, which is lowered in its own function and never crosses the
+        // eval call itself.
         ctx.declare_eval_context_local();
         let data = ctx.intern_global_name(name.as_str());
+        if crate::ir_lower::program_eval::has_native_define(name.as_str()) {
+            // A compiled `define()` for this name exists somewhere, but finding it is not
+            // proof it ran: the eval registry may be the only store that holds the value.
+            // Read the native slot through the normal global load and let codegen consult
+            // the `define()` flag at run time before choosing between the two stores.
+            let native = ctx.emit_value(
+                Op::LoadGlobal,
+                Vec::new(),
+                Some(Immediate::GlobalName(data)),
+                super::fallback_expr_type(expr),
+                Op::LoadGlobal.default_effects(),
+                Some(expr.span),
+            );
+            return ctx.emit_value(
+                Op::EvalConstantFetchOrGlobal,
+                vec![native.value],
+                Some(Immediate::Data(data)),
+                PhpType::Mixed,
+                Op::EvalConstantFetchOrGlobal.default_effects(),
+                Some(expr.span),
+            );
+        }
         return ctx.emit_value(
             Op::EvalConstantFetch,
             Vec::new(),

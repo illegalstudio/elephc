@@ -38,6 +38,26 @@ use types::{
 pub(super) use types::{CatchReachability, ThrownTypes};
 pub(crate) use checker::{CheckerExceptionAnalysis, CheckerThrownTypes};
 
+/// Which calls can fail a callee's entry binding check with a `TypeError`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EntryCheck {
+    /// Only a call passing some argument that is not a fresh `new` object: the
+    /// `Class|false` / `Class|null` and by-reference guards accept a fresh object.
+    NonFreshArguments,
+    /// Every call: a declared `callable` parameter checks `is_callable`, which a fresh object
+    /// does not prove (a class without `__invoke`).
+    Always,
+}
+
+/// Returns whether a call with `args` can fail the callee's entry check.
+fn entry_check_throws(check: Option<EntryCheck>, args: &[Expr]) -> bool {
+    match check {
+        Some(EntryCheck::Always) => true,
+        Some(EntryCheck::NonFreshArguments) => !all_arguments_are_fresh_objects(args),
+        None => false,
+    }
+}
+
 /// Returns whether every argument is a freshly constructed object.
 ///
 /// A call whose object-typed arguments are all `new Class()` values cannot fail the
@@ -78,9 +98,9 @@ pub(super) struct ExceptionFlowAnalysis {
     static_method_throws: HashMap<String, ThrownTypes>,
     instance_method_throws: HashMap<String, ThrownTypes>,
     /// Declared object references can reject a cell retyped by an earlier call at entry.
-    function_object_ref_checks: HashSet<String>,
-    static_method_object_ref_checks: HashMap<String, bool>,
-    instance_method_object_ref_checks: HashMap<String, bool>,
+    function_object_ref_checks: HashMap<String, EntryCheck>,
+    static_method_object_ref_checks: HashMap<String, EntryCheck>,
+    instance_method_object_ref_checks: HashMap<String, EntryCheck>,
     /// Class property initialization can raise Error independently of constructor argument omission.
     constructor_default_errors: HashSet<String>,
     /// Classes whose first `new` may raise a deprecation from their initialization, which a
@@ -292,11 +312,25 @@ fn declaration_has_nominal_boundary(
         })
 }
 
-/// Returns whether argument binding can throw before entering an otherwise clean body.
-fn declared_object_reference_can_throw(signature: &FunctionSig) -> bool {
+/// Classifies the entry checks argument binding runs before entering an otherwise clean body.
+///
+/// A declared `callable` return is not an entry check: `ReturnBoundaryFacts` reports its
+/// `TypeError` from the body's return statements.
+fn declared_entry_check(signature: &FunctionSig) -> Option<EntryCheck> {
+    // A by-value `callable` parameter keeps the PHP value it received and checks it on entry
+    // (`must be of type callable, T given`); a fresh object can fail that check too.
+    // A by-reference `callable &...$xs` is stored as `array<mixed>` and keeps its element
+    // contract only in the source hint, which its entry check reads.
+    if signature.params.iter().any(|(_, ty)| {
+        ty.declares_callable() || matches!(ty, PhpType::Array(element) if element.declares_callable())
+    }) || crate::types::signatures::variadic_source_element_type_expr(signature)
+        .is_some_and(crate::types::checker::type_expr_declares_callable)
+    {
+        return Some(EntryCheck::Always);
+    }
     // Literal false arguments are checked before ABI truthiness coercion, even for pure bodies.
     if signature.params.iter().any(|(_, ty)| ty == &PhpType::False) {
-        return true;
+        return Some(EntryCheck::NonFreshArguments);
     }
     // A by-value object parameter also runs the runtime union guard for a
     // `Class|false` / `Class|null` argument before entering the body. Treat every
@@ -306,11 +340,15 @@ fn declared_object_reference_can_throw(signature: &FunctionSig) -> bool {
     // `?array &$v`) or of a union of them checks a boxed (`mixed`) argument at the call
     // boundary and raises `TypeError` there (the EIR reference-argument guards), so it can
     // throw too.
+    //
+    // A by-value nullable class or class union (`?A`, `A|B|null`) keeps boxed storage, and a
+    // `mixed` argument bound to it runs the runtime class check before the body.
     signature.params.iter().enumerate().any(|(index, (_, ty))| {
         matches!(ty.codegen_repr(), PhpType::Object(_))
+            || crate::types::object_boundary::declared_object_boundary(ty).is_some()
             || (signature.ref_params.get(index).copied().unwrap_or(false)
                 && by_ref_param_checks_boxed_argument(signature, index, ty))
-    })
+    }).then_some(EntryCheck::NonFreshArguments)
 }
 
 /// Whether the EIR call lowering guards a boxed argument bound to by-reference parameter
@@ -554,8 +592,7 @@ impl ExceptionFlowAnalysis {
         let mut function_object_ref_checks = type_metadata
             .map(|(functions, _, _)| {
                 functions.iter()
-                    .filter(|(_, signature)| declared_object_reference_can_throw(signature))
-                    .map(|(name, _)| name.clone())
+                    .filter_map(|(name, signature)| Some((name.clone(), declared_entry_check(signature)?)))
                     .collect()
             })
             .unwrap_or_default();
@@ -564,8 +601,9 @@ impl ExceptionFlowAnalysis {
                 classes.iter()
                     .flat_map(|(class_name, class)| {
                         class.static_methods.iter()
-                            .filter(|(_, signature)| declared_object_reference_can_throw(signature))
-                            .map(move |(method, _)| (method_effect_key(class_name, method), true))
+                            .filter_map(move |(method, signature)| {
+                                Some((method_effect_key(class_name, method), declared_entry_check(signature)?))
+                            })
                     })
                     .collect()
             })
@@ -575,13 +613,15 @@ impl ExceptionFlowAnalysis {
                 classes.iter()
                     .flat_map(|(class_name, class)| {
                         class.methods.iter()
-                            .filter(|(_, signature)| declared_object_reference_can_throw(signature))
-                            .map(move |(method, _)| (method_effect_key(class_name, method), true))
+                            .filter_map(move |(method, signature)| {
+                                Some((method_effect_key(class_name, method), declared_entry_check(signature)?))
+                            })
                     })
                     .chain(interfaces.iter().flat_map(|(interface_name, interface)| {
                         interface.methods.iter()
-                            .filter(|(_, signature)| declared_object_reference_can_throw(signature))
-                            .map(move |(method, _)| (method_effect_key(interface_name, method), true))
+                            .filter_map(move |(method, signature)| {
+                                Some((method_effect_key(interface_name, method), declared_entry_check(signature)?))
+                            })
                     }))
                     .collect()
             })
@@ -1035,9 +1075,14 @@ impl ExceptionFlowAnalysis {
             StmtKind::Global { vars } => vars.iter().fold(ThrownTypes::default(), |thrown, name|
                 thrown.combined(self.local_retirement_throws(&Expr::var(name)))),
             StmtKind::ConstDecl { value: expr, .. } => operand(expr),
+            // A value a `string`/`float`/`bool` return refuses is released while the
+            // `TypeError` unwinds, so a destructor it runs can throw too.
             StmtKind::Return(Some(expr)) => operand(expr).combined(
                 if super::return_boundaries::active_return_boundary_may_throw(expr) {
-                    ThrownTypes::exact("TypeError")
+                    let thrown = ThrownTypes::exact("TypeError");
+                    if super::return_boundaries::active_return_boundary_releases_refused_value() {
+                        thrown.combined(self.temporary_destruction_throws(expr, class_context))
+                    } else { thrown }
                 } else { ThrownTypes::default() }),
             StmtKind::Throw(expr) => operand(expr)
                 .combined(self.thrown_value_types(expr, bindings, class_context)),
@@ -1238,22 +1283,22 @@ impl ExceptionFlowAnalysis {
     }
 
     /// Queries an operation separately from operand evaluation for source-order checker edges.
+    ///
+    /// A call the checker recorded as binding a `mixed`/union argument to a declared scalar
+    /// parameter can throw anything: the runtime check raises `TypeError`, but binding to
+    /// `int` can raise a deprecation a user error handler turns into any exception, and
+    /// binding to `string` can call a `__toString()` that throws.
     fn expr_throws_at_boundary(
         &self, expr: &Expr, bindings: &HashMap<String, ThrownTypes>,
         class_context: Option<&ExceptionClassContext>, include_operands: bool,
     ) -> ThrownTypes {
-        let thrown = self.expr_throws_at_boundary_unbound(expr, bindings, class_context, include_operands);
+        let thrown = self.operation_throws_at_boundary(expr, bindings, class_context, include_operands);
+        if super::binding_decisions::call_has_scalar_guard_arg(call_args(expr)) {
+            return thrown.combined(ThrownTypes::unknown());
+        }
         // The call's own parameter binding: the checker decided, per site, that an argument of
         // its static type can be rejected at a scalar parameter in this file's binding mode.
-        let call_args: &[Expr] = match &expr.kind {
-            ExprKind::FunctionCall { args, .. }
-            | ExprKind::MethodCall { args, .. }
-            | ExprKind::NullsafeMethodCall { args, .. }
-            | ExprKind::StaticMethodCall { args, .. }
-            | ExprKind::NewObject { args, .. }
-            | ExprKind::NewScopedObject { args, .. } => args,
-            _ => &[],
-        };
+        let call_args = call_args(expr);
         if !self.binding_type_error_sites.is_empty()
             && call_args.iter().any(|arg| {
                 self.binding_type_error_sites.contains(&arg.span)
@@ -1267,8 +1312,8 @@ impl ExceptionFlowAnalysis {
         }
     }
 
-    /// [`Self::expr_throws_at_boundary`] without the per-site scalar binding verdict.
-    fn expr_throws_at_boundary_unbound(
+    /// Computes one operation's throws, plus its operands' when `include_operands` is set.
+    fn operation_throws_at_boundary(
         &self, expr: &Expr, bindings: &HashMap<String, ThrownTypes>,
         class_context: Option<&ExceptionClassContext>, include_operands: bool,
     ) -> ThrownTypes {
@@ -1347,9 +1392,7 @@ impl ExceptionFlowAnalysis {
                         thrown.combined(self.local_retirement_throws(target)));
                 }
                 thrown = thrown.combined(self.operand_cleanup_throws(args, class_context));
-                if self.function_object_ref_checks.contains(name)
-                    && !all_arguments_are_fresh_objects(args)
-                {
+                if entry_check_throws(self.function_object_ref_checks.get(name).copied(), args) {
                     thrown = thrown.combined(ThrownTypes::exact("TypeError"));
                 }
                 if self.function_unresolved_defaults.contains(name)
@@ -1400,13 +1443,10 @@ impl ExceptionFlowAnalysis {
                     ) {
                         thrown = thrown.combined(method_defaults::selected_default_throws(&signature, args, expr.span));
                     }
-                    if self.resolve_method_value(
-                        &class_name,
-                        method,
-                        &self.static_method_object_ref_checks,
-                    ) == Some(true)
-                        && !all_arguments_are_fresh_objects(args)
-                    {
+                    if entry_check_throws(
+                        self.resolve_method_value(&class_name, method, &self.static_method_object_ref_checks),
+                        args,
+                    ) {
                         thrown = thrown.combined(ThrownTypes::exact("TypeError"));
                     }
                     if let Some(summary) = self.resolve_method_value(
@@ -1446,13 +1486,10 @@ impl ExceptionFlowAnalysis {
                     ) {
                         thrown = thrown.combined(method_defaults::selected_default_throws(&signature, args, expr.span));
                     }
-                    if self.resolve_method_value(
-                        &class_name,
-                        method,
-                        &self.instance_method_object_ref_checks,
-                    ) == Some(true)
-                        && !all_arguments_are_fresh_objects(args)
-                    {
+                    if entry_check_throws(
+                        self.resolve_method_value(&class_name, method, &self.instance_method_object_ref_checks),
+                        args,
+                    ) {
                         thrown = thrown.combined(ThrownTypes::exact("TypeError"));
                     }
                     if let Some(summary) = self.resolve_method_value(
@@ -1477,7 +1514,12 @@ impl ExceptionFlowAnalysis {
                 .combined(operand(callable))
                 .combined(self.temporary_destruction_throws(value, class_context))
                 .combined(self.callable_value_retirement_throws(callable, class_context))
-                .combined(self.callable_expr_throws(callable, bindings, class_context)),
+                .combined(self.callable_expr_throws(callable, bindings, class_context))
+                // Binding the piped value runs the scalar-parameter check: a `TypeError`, or
+                // whatever an error handler or `__toString()` it reaches throws.
+                .combined(if callable_value_binding_effect(callable, std::slice::from_ref(value.as_ref())).may_throw {
+                    ThrownTypes::unknown()
+                } else { ThrownTypes::default() }),
             ExprKind::Closure { .. } => ThrownTypes::default(),
             // Creating a callable resolves its target now, not on invocation.
             // Function lookup can fail with Error; method lookup may additionally
@@ -1656,7 +1698,7 @@ impl ExceptionFlowAnalysis {
             class_name,
             "__construct",
             &self.instance_method_object_ref_checks,
-        ) == Some(true) {
+        ).is_some() {
             ThrownTypes::exact("TypeError")
         } else {
             ThrownTypes::default()
@@ -2051,4 +2093,19 @@ fn reads_reporting_constant(expr: &Expr) -> bool {
             };
     });
     found
+}
+
+/// The argument list of a call expression, empty for any other expression.
+pub(super) fn call_args(expr: &Expr) -> &[Expr] {
+    match &expr.kind {
+        ExprKind::FunctionCall { args, .. }
+        | ExprKind::ClosureCall { args, .. }
+        | ExprKind::ExprCall { args, .. }
+        | ExprKind::MethodCall { args, .. }
+        | ExprKind::NullsafeMethodCall { args, .. }
+        | ExprKind::StaticMethodCall { args, .. }
+        | ExprKind::NewObject { args, .. }
+        | ExprKind::NewScopedObject { args, .. } => args.as_slice(),
+        _ => &[],
+    }
 }

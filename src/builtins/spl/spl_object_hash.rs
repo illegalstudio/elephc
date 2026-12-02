@@ -5,10 +5,11 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
-//! - A `check` hook accepts definite objects and gradual values that may hold an object; returns
-//!   `Str`. Gradual values keep PHP's runtime `TypeError` boundary in EIR lowering.
+//! - A `check` hook accepts any value that may hold an object (a boxed `mixed`, a union, a
+//!   callable); the backend raises PHP's argument `TypeError` for anything else; returns `Str`.
 //! - The hash is derived from the object's heap pointer stringified via `__rt_itoa`.
 
+use crate::builtins::semantics::BuiltinSemanticInput;
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
 use crate::types::PhpType;
@@ -16,29 +17,18 @@ use crate::types::PhpType;
 builtin! {
     contract: "spl_object_hash",
     check: check,
-    semantics: crate::builtins::semantics::runtime_fn_semantics(
+    semantics: super::object_argument::object_argument_semantics(
         crate::ir::RuntimeFnId::SplObjectHash,
+        effects,
     ),
 }
 
-/// Validates that the argument is an object-capable value and returns `Str`.
+/// Accepts any argument that may hold an object and returns `Str`.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
-    let ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
-    if !object_capable_argument(&ty) {
-        return Err(CompileError::new(
-            cx.span,
-            "spl_object_hash() argument must be an object",
-        ));
-    }
-    Ok(PhpType::Str)
+    super::object_argument::check_object_argument(cx, "spl_object_hash", PhpType::Str)
 }
 
-/// Returns whether a static type is an object or a gradual value that may contain one.
-fn object_capable_argument(ty: &PhpType) -> bool {
-    match ty {
-        // A closure is an object in PHP; `spl_object_id` accepts it and shares this lowering.
-        PhpType::Object(_) | PhpType::Mixed | PhpType::Callable => true,
-        PhpType::Union(members) => members.iter().any(object_capable_argument),
-        _ => false,
-    }
+/// Keeps the runtime target's effects, adding `MAY_THROW` for a runtime-checked argument.
+fn effects(input: &BuiltinSemanticInput<'_>) -> crate::ir::Effects {
+    super::object_argument::object_argument_effects(crate::ir::RuntimeFnId::SplObjectHash.effects(), input)
 }

@@ -114,8 +114,8 @@ find_native_archive() {
 
 CURL_ARCHIVE="$(find_native_archive curl 8.21.0 4 libcurl.a)"
 LIBSSH2_ARCHIVE="$(find_native_archive libssh2 1.11.1 2 libssh2.a)"
-LIBSSL_ARCHIVE="$(find_native_archive openssl 3.5.8 1 libssl.a)"
-LIBCRYPTO_ARCHIVE="$(find_native_archive openssl 3.5.8 1 libcrypto.a)"
+LIBSSL_ARCHIVE="$(find_native_archive openssl 3.5.8 2 libssl.a)"
+LIBCRYPTO_ARCHIVE="$(find_native_archive openssl 3.5.8 2 libcrypto.a)"
 ZLIB_ARCHIVE="$(find_native_archive zlib 1.3.2 1 libz.a)"
 NGHTTP2_ARCHIVE="$(find_native_archive nghttp2 1.70.0 2 libnghttp2.a)"
 
@@ -142,7 +142,7 @@ cp "$PROJECT_DIR/examples/curl-get/elephc.toml" "$WORK_DIR/elephc.toml"
 cp "$PROJECT_DIR/examples/curl-get/elephc.lock" "$WORK_DIR/elephc.lock"
 
 echo "==> compiling curl-using PHP as an $ELEPHC_TARGET staticlib"
-"$ELEPHC_BIN" --target "$ELEPHC_TARGET" --emit staticlib "$WORK_DIR/main.php"
+"$ELEPHC_BIN" build --target "$ELEPHC_TARGET" --emit staticlib "$WORK_DIR/main.php"
 test -s "$WORK_DIR/libmain.a"
 test -s "$WORK_DIR/libmain.h"
 

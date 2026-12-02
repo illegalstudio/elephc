@@ -117,7 +117,7 @@ pub(super) fn lower_return(ctx: &mut LoweringContext<'_, '_>, value_expr: Option
         return;
     }
     let borrowed = value;
-    let value = coerce_to_return_type(ctx, value, Some(span));
+    let value = coerce_to_return_type(ctx, value, Some(span), value_expr.map(|expr| expr.span));
     let value = acquire_returned_this(ctx, value_expr, borrowed, value, span);
     // `return $this` has already acquired the borrowed receiver above. Other borrowed
     // loads still need the general retain before their frame storage is cleaned up.
@@ -225,6 +225,7 @@ fn lower_reference_return(
                 return;
             }
             crate::ir_lower::object_boundaries::guard_return(ctx, value, Some(span));
+            super::return_coercions::guard_declared_callable_return_value(ctx, value, span);
             acquire_and_return_reference_cell(ctx, value, span);
         }
         Some(ExprKind::PropertyAccess { object, property }) => {
@@ -249,6 +250,23 @@ fn lower_reference_return(
             // never released here.
             let (object, receiver_owner) =
                 crate::ir_lower::expr::root_owned_call_operand(ctx, object, span);
+            if ctx.return_type_is_declared && ctx.return_php_type.declares_callable() {
+                // A `callable` result is checked on the value the cell holds, read through a
+                // temporary copy of the receiver so the object expression runs only once.
+                let receiver_ty = ctx.builder.value_php_type(object.value);
+                let receiver = ctx.declare_hidden_temp(receiver_ty.clone());
+                let copy = crate::ir_lower::ownership::acquire_if_refcounted(ctx, object, Some(span));
+                ctx.store_local(&receiver, copy, receiver_ty, Some(span));
+                let read = lower_expr(ctx, &Expr::new(
+                    ExprKind::PropertyAccess {
+                        object: Box::new(Expr::new(ExprKind::Variable(receiver), span)),
+                        property: property.clone(),
+                    },
+                    span,
+                ));
+                super::return_coercions::guard_declared_callable_return_value(ctx, read, span);
+                crate::ir_lower::ownership::release_if_owned(ctx, read, Some(span));
+            }
             let cell_ptr = ctx.emit_value(
                 Op::LoadPropRefCellChecked,
                 vec![object.value],
@@ -360,7 +378,7 @@ fn promote_local_to_reference_return_payload(
             crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
             retained
         } else { value };
-        let value = coerce_to_return_type(ctx, value, Some(span));
+        let value = coerce_to_return_type(ctx, value, Some(span), None);
         let result_type = ctx.return_php_type.clone();
         let staged = ctx.declare_synthetic_php_local(result_type.clone());
         ctx.store_local(&staged, value, result_type, Some(span));
@@ -986,6 +1004,13 @@ pub(crate) fn lower_throw_access_error_message(
     }, span);
     let value = crate::ir_lower::expr::lower_expr(ctx, &error);
     terminate_throw(ctx, value.value);
+}
+
+/// Throws an already-lowered exception object, running the finally bodies an uncaught throw
+/// applies to. Callers that rooted message operands retire them before calling this.
+pub(crate) fn throw_lowered_exception(ctx: &mut LoweringContext<'_, '_>, value: crate::ir::ValueId) {
+    if ctx.builder.insertion_block_is_terminated() { return; }
+    terminate_throw(ctx, value);
 }
 
 /// Lowers a statically-decided access violation as a named catchable exception.

@@ -23,7 +23,7 @@
 
 use std::path::Path;
 
-use crate::parser::ast::{BinOp, Program, Stmt, StmtKind};
+use crate::parser::ast::{BinOp, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::synthetic_class::{
     e_binop, e_bool, e_call, e_closure_call, e_const, e_int, e_not, e_null,
     e_static_prop, e_var, s_assign, s_expr, s_if, s_try,
@@ -214,7 +214,11 @@ fn web_wrap_stmt_for(dispatch_handler: bool) -> Stmt {
     crate::synthetic_class::internal_declarations(|| {
         vec![s_try(
             vec![s_assign("__elephc_wrap", e_int(0))],
-            vec![(vec!["\\Throwable"], Some("__elephc_exc"), uncaught_dispatch(dispatch_handler))],
+            vec![(
+                vec!["\\Throwable"],
+                Some(crate::apm_prelude::WEB_CATCH_VAR),
+                uncaught_dispatch(dispatch_handler),
+            )],
             Some(request_end()),
         )]
     })
@@ -568,10 +572,12 @@ fn inject_if_web_on_compiler_stack(
     // out, executables wrapped). That reordering is unsafe across namespace
     // boundaries: a `namespace X;` / `namespace X { … }` would be separated from
     // the declarations it scopes, leaving them in the wrong namespace. A
-    // namespaced program has each run of executable statements wrapped where it
-    // stands instead. Skipping the wrap left an uncaught Throwable to the
-    // process-level path, which ends in `exit`: the response was lost and the
-    // worker died.
+    // namespaced program — a framework's `App\…` classes, or the PDO prelude's `Pdo\…` ones —
+    // has each run of executable statements wrapped where it stands instead
+    // (`wrap_namespaced_program`). Skipping the wrap left an uncaught Throwable to the
+    // process-level path, which ends in `exit`: the response was lost and the worker died.
+    // `wrap_resolved_catch_all` wraps what this left unwrapped once the name resolver has
+    // flattened the namespaces.
     if combined.iter().any(|s| {
         matches!(
             s.kind,
@@ -580,28 +586,79 @@ fn inject_if_web_on_compiler_stack(
     }) {
         return wrap_namespaced_program(combined, dispatch_handler);
     }
+    wrap_in_catch_all(combined, web_wrap_stmt_for(dispatch_handler))
+}
 
-    // Partition the top level: hoistable declarations (functions, classes, externs)
-    // stay outside the try so they resolve normally — externs in particular are NOT
-    // resolved when nested in a try. Everything executable goes inside a catch-all
-    // try so an uncaught exception becomes a 500 instead of crashing the worker.
+/// Partitions the top level: hoistable declarations (functions, classes, externs) stay
+/// outside the try so they resolve normally — externs in particular are NOT resolved when
+/// nested in a try. Everything executable goes inside the catch-all `wrapper`, so an
+/// uncaught exception becomes a 500 instead of crashing the worker.
+fn wrap_in_catch_all(program: Program, mut wrapper: Stmt) -> Program {
     let mut decls: Program = Vec::new();
     let mut exec: Program = Vec::new();
-    for stmt in combined {
+    for stmt in program {
         if is_hoistable_decl(&stmt.kind) {
             decls.push(stmt);
         } else {
             exec.push(stmt);
         }
     }
-
-    let mut wrapper = web_wrap_stmt_for(dispatch_handler);
     let StmtKind::Try { try_body, .. } = &mut wrapper.kind else {
         unreachable!("the catch-all wrapper is built as a Try");
     };
     *try_body = exec;
     decls.push(wrapper);
     decls
+}
+
+/// The runtime entry a catch-all calls to answer an uncaught exception.
+const UNCAUGHT_HANDLER: &str = "elephc_web_handle_uncaught_exception";
+
+/// Whether a catch body is a `--web` catch-all's: it answers the exception as uncaught.
+///
+/// The call is a statement of the body, or, when the catch first offers the exception to a
+/// handler registered with `set_exception_handler()` (`uncaught_dispatch`), one of the
+/// branches of the `if` that decides it.
+pub(crate) fn answers_uncaught(body: &[Stmt]) -> bool {
+    body.iter().any(|stmt| match &stmt.kind {
+        StmtKind::ExprStmt(Expr { kind: ExprKind::FunctionCall { name, .. }, .. }) => {
+            name.as_str().trim_start_matches('\\').eq_ignore_ascii_case(UNCAUGHT_HANDLER)
+        }
+        StmtKind::If { then_body, elseif_clauses, else_body, .. } => {
+            answers_uncaught(then_body)
+                || elseif_clauses.iter().any(|(_, body)| answers_uncaught(body))
+                || else_body.as_deref().is_some_and(answers_uncaught)
+        }
+        _ => false,
+    })
+}
+
+/// Whether a resolved program's top level already runs inside a catch-all.
+///
+/// A namespaced program the injection already wrapped run by run (`wrap_namespaced_program`)
+/// has the `try` inside a guard `if` instead of at the top level.
+fn has_catch_all(program: &[Stmt]) -> bool {
+    program.iter().any(|stmt| match &stmt.kind {
+        StmtKind::Try { catches, .. } => {
+            catches.iter().any(|clause| answers_uncaught(&clause.body))
+        }
+        StmtKind::If { then_body, .. } => has_catch_all(then_body),
+        _ => false,
+    })
+}
+
+/// Wraps a `--web` program the injection left unwrapped — a namespaced one — in the
+/// catch-all, once the name resolver has flattened its namespaces and declarations no
+/// longer depend on where they sit. Without it, an exception nothing caught ended the
+/// worker (exit 255, the report lost in the response buffer) where PHP answers a 500.
+pub fn wrap_resolved_catch_all(program: Program) -> Program {
+    if has_catch_all(&program) {
+        return program;
+    }
+    let wrapper = crate::name_resolver::resolve(vec![web_wrap_stmt()])
+        .expect("the --web catch-all resolves")
+        .remove(0);
+    wrap_in_catch_all(program, wrapper)
 }
 
 /// Returns true for the heavy legacy callable-handler declarations that ordinary
@@ -626,6 +683,10 @@ fn is_hoistable_decl(kind: &StmtKind) -> bool {
     matches!(
         kind,
         StmtKind::FunctionDecl { .. }
+            // The dispatcher between the variants of a function an included file declares:
+            // a declaration like the others. The mark choosing a variant stays where its
+            // include runs.
+            | StmtKind::FunctionVariantGroup { .. }
             | StmtKind::ClassDecl { .. }
             | StmtKind::EnumDecl { .. }
             | StmtKind::PackedClassDecl { .. }
@@ -649,7 +710,7 @@ mod tests {
     //! - Bootstrap session support remains while optional APIs and callable handlers are pruned.
 
     use super::*;
-    use crate::parser::ast::{Expr, ExprKind};
+
 
 
     /// Parses a PHP fixture before web-prelude injection.

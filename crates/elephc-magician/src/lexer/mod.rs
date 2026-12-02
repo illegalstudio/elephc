@@ -9,21 +9,22 @@
 //! Key details:
 //! - Fragment line metadata is captured while scanning magic constants.
 //! - PHP opening tags are rejected before tokenization by the parser entry point.
-//! - Double-quoted literal and heredoc interpolation lives in `strings` and rewrites one
-//!   literal into a concatenation token stream the existing grammar already understands.
-//! - Source bytes that are not valid UTF-8 are rewritten to private-use markers by `binary`
-//!   before scanning, because PHP source is bytes and this scanner consumes Rust `str`.
+//! - Double-quoted literal interpolation lives in `strings` and rewrites one literal into
+//!   a concatenation token stream the existing grammar already understands.
 
-mod binary;
-mod inline_html;
-mod scan;
-mod php_tags;
+mod decode;
+mod shared;
 mod strings;
 #[cfg(test)]
 mod tests;
 mod token;
 
-pub(crate) use binary::normalize_binary_source;
-pub(crate) use scan::{tokenize, tokenize_at_line, unterminated_comment_line};
-pub(crate) use php_tags::{contains_php_open_tag, find_php_close_tag};
+use crate::errors::EvalParseError;
+
+pub(crate) use shared::{tokenize_script, unterminated_comment_line};
 pub(crate) use token::{Token, TokenKind};
+
+/// Tokenizes a complete runtime fragment with Chopper.
+pub(crate) fn tokenize(source: &str) -> Result<Vec<Token>, EvalParseError> {
+    shared::tokenize_fragment(source)
+}

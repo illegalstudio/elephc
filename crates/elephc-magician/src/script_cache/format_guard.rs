@@ -110,11 +110,20 @@ mod tests {
     /// BUMPED TO 28: function metadata carries a skipped bytecode cache. The source guard
     /// requires a new identity even though the serialized field layout is unchanged.
     /// BUMPED TO 29: `EvalStmt::Goto` and `EvalStmt::Label`, plus `EvalParseError::InvalidJump`.
-    /// BUMPED TO 31: origin/main merged into the closed-world Symfony branch (multi-level
-    /// `break`/`continue`, `Assign` over a target expression, `SourceLine` markers,
-    /// `EvalClosureCapture::implicit`). The fingerprint below must be RE-RECORDED once the merged
-    /// tree compiles: the guard test prints the new value. It still holds main's value at 30.
-    const RECORDED_FINGERPRINT: u64 = 10444680137962048264;
+    /// Branch line, BUMPED TO 31 by the first merge of origin/main into the closed-world Symfony
+    /// branch (multi-level `break`/`continue`, `Assign` over a target expression, `SourceLine`
+    /// markers, `EvalClosureCapture::implicit`); main's own 31 follows.
+    /// BUMPED TO 31: eval callables and generic templates record their defining
+    /// `strict_types` mode, which changes the serialized payload.
+    /// BUMPED TO 32: strict_types declarations must precede every other eval statement.
+    /// BUMPED TO 33: Chopper scans and parses included scripts and eval fragments.
+    /// BUMPED TO 35: `@` and `throw` expressions, `const` statements, the `@` token, and
+    /// the by-reference return flag of eval functions and closures.
+    /// BUMPED TO 36: the enum-case receiver check of property fetches in `const` initializers.
+    /// BUMPED TO 38: origin/main merged a second time into the closed-world Symfony branch (see
+    /// `FORMAT_VERSION`). The fingerprint below must be RE-RECORDED once the merged tree
+    /// compiles: the guard test prints the new value. It still holds main's value at 36.
+    const RECORDED_FINGERPRINT: u64 = 16966885063142493403;
 
     /// Returns a stable fingerprint of every source the stored format depends on.
     ///

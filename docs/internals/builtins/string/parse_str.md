@@ -7,7 +7,7 @@ description: "Compiler internals for parse_str(): lowering path, type checks, an
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_surfaces.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_surfaces.rs)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
 - **Lowering**: [`src/parse_str_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/parse_str_prelude.rs) (`parse_str`)
 - **Function symbol**: `parse_str()`
 
@@ -27,7 +27,7 @@ _Implemented by an injected elephc-PHP prelude._
 ## Signature summary
 
 ```php
-function parse_str(string $string, mixed $result): void
+function parse_str(string $string, array $result): void
 ```
 
 ## What the type checker enforces
@@ -37,11 +37,7 @@ function parse_str(string $string, mixed $result): void
 
 ## Eval interpreter (magician)
 
-- **Declaration**: [`crates/elephc-magician/src/interpreter/builtins/string/parse_str.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/parse_str.rs) (`eval_builtin!`)
-- **Execution**: Magician interpreter adapter.
-- **Adapter reason**: `by-reference-or-lvalue`.
-- **Dispatch hooks**: `direct`
-- **By-reference parameters**: `$result`.
+_Not callable from eval'd code - the magician interpreter has no entry for this builtin._
 
 ## Cross-references
 

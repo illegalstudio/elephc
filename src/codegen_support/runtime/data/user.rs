@@ -317,6 +317,9 @@ pub(crate) fn emit_runtime_data_user(
         // its class in a VALUE, so the refusal has to be raised at run time and
         // has no EIR class reference to hang the id off either.
         ("_spl_argument_count_error_class_id", "ArgumentCountError"),
+        // Emitted for the runtime `newInstanceWithoutConstructor()` guard on internal-final
+        // classes (the URI surface), whose dynamic class name has no EIR class reference.
+        ("_reflection_exception_class_id", "ReflectionException"),
     ] {
         let class_id = all_class_id_by_name
             .get(class_name)
@@ -1608,7 +1611,7 @@ pub(crate) fn emit_runtime_data_user(
                     PhpType::Array(_) => 4,
                     PhpType::AssocArray { .. } => 5,
                     PhpType::Object(_) => 6,
-                    PhpType::Mixed | PhpType::Union(_) | PhpType::Iterable => 7,
+                    PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) | PhpType::Iterable => 7,
                     PhpType::Resource(_) => 9,
                     PhpType::TaggedScalar => {
                         unreachable!("a TaggedScalar-repr property took the inline-slot arm above")
@@ -1668,7 +1671,7 @@ pub(crate) fn emit_runtime_data_user(
                         PhpType::Array(_) => 4,
                         PhpType::AssocArray { .. } => 5,
                         PhpType::Object(_) => 6,
-                        PhpType::Mixed => 7,
+                        PhpType::Mixed | PhpType::DeclaredCallable => 7,
                         PhpType::Union(_) => 7,
                         PhpType::Iterable => 7,
                         PhpType::Resource(_) => 9,
@@ -1726,6 +1729,7 @@ pub(crate) fn emit_runtime_data_user(
                             .map(String::as_str)
                             .unwrap_or(class_name);
                         !class_property_is_hidden(declaring_class, name)
+                            && !is_uri_opaque_handle(class_name, name)
                     })
                     .map(|prop_index| {
                         let (_, declaring_class) =
@@ -1963,7 +1967,9 @@ pub(crate) fn emit_runtime_data_user(
             out.push_str("    .quad 0\n");
         } else {
             for method_name in &class_info.vtable_methods {
-                if let Some(impl_class) = class_info.method_impl_classes.get(method_name) {
+                if let Some(entry) = narrowed_vtable_entry(class_info, method_name, false, classes) {
+                    out.push_str(&format!("    .quad {}\n", entry));
+                } else if let Some(impl_class) = class_info.method_impl_classes.get(method_name) {
                     out.push_str(&format!("    .quad {}\n", method_symbol(impl_class, method_name)));
                 } else {
                     out.push_str("    .quad 0\n");
@@ -4569,6 +4575,9 @@ fn source_instance_vtable_entry(
     method_name: &str,
     classes: &crate::fast_hash::FastMap<String, ClassInfo>,
 ) -> Result<String, String> {
+    if let Some(entry) = narrowed_vtable_entry(class_info, method_name, true, classes) {
+        return Ok(entry);
+    }
     let Some(impl_class) = class_info.method_impl_classes.get(method_name) else {
         return Ok("0".to_string());
     };
@@ -4586,6 +4595,28 @@ fn source_instance_vtable_entry(
         physical,
         MethodKind::Instance,
     )
+}
+
+/// Returns the adapter entry of a slot retired by a widening override, or `None` for a method.
+///
+/// The adapter is the EIR function `crate::ir_lower::function::lower_narrowed_vtable_adapters`
+/// built for the implementing class; an abstract implementation leaves the slot null, exactly
+/// like the method's own slot. `source_abi` selects the source-visible vtable's entry, which
+/// differs only when the retired signature carries generated `func_args` slots.
+fn narrowed_vtable_entry(
+    class_info: &ClassInfo,
+    slot_key: &str,
+    source_abi: bool,
+    classes: &crate::fast_hash::FastMap<String, ClassInfo>,
+) -> Option<String> {
+    let slot = class_info.narrowed_vtable_slots.get(slot_key)?;
+    let caller = class_info.narrowed_slot_signature(slot_key, classes)?;
+    let Some(owner) = class_info.method_impl_classes.get(&slot.method) else {
+        return Some("0".to_string());
+    };
+    let source_abi = source_abi && source_method_adapters::uses_physical_func_args_abi(caller);
+    let adapter = crate::names::narrowed_vtable_adapter_name(owner, slot_key, source_abi);
+    Some(crate::names::function_symbol(&adapter))
 }
 
 /// Static counterpart of `source_instance_vtable_entry`.
@@ -4793,6 +4824,7 @@ fn var_dump_descriptor_rows(
         .properties
         .iter()
         .enumerate()
+        .filter(|(_, (prop_name, _))| !is_uri_opaque_handle(class_name, prop_name))
         .filter_map(|(layout_index, (prop_name, prop_ty))| {
             let (metadata, owner_name) = physical_property_slot_metadata(
                 classes, class_info, class_name, layout_index, prop_name,
@@ -4844,6 +4876,20 @@ fn reflection_public_backing_index(
     class_info.visible_property_index(backing)
 }
 
+/// Returns whether `declaring_class::$prop_name` is the URI prelude's opaque native handle slot.
+///
+/// PHP's internal `Uri\Rfc3986\Uri` and `Uri\WhatWg\Url` expose no properties. The prelude
+/// keeps the bridge handle in this private slot, so every property walker omits it while the
+/// prelude itself can still read and write it. The check is gated on the DECLARING class:
+/// a user class may legitimately declare its own property with that name.
+pub(crate) fn is_uri_opaque_handle(declaring_class: &str, prop_name: &str) -> bool {
+    prop_name == "__elephc_uri_handle"
+        && matches!(
+            php_symbol_key(declaring_class.trim_start_matches('\\')).as_str(),
+            "uri\\rfc3986\\uri" | "uri\\whatwg\\url"
+        )
+}
+
 /// Returns whether `prop_name` is one of the compiler-only private backing slots elephc
 /// declares on PHP's builtin Reflection classes (`__name`, `__attrs`, `__position`, ...).
 ///
@@ -4866,6 +4912,9 @@ fn reflection_public_backing_index(
 /// too; PHP's object has no such property, so no renderer shows it.
 fn is_reflection_backing_slot(class_info: &ClassInfo, class_name: &str, prop_name: &str) -> bool {
     if prop_name == crate::php_ext::prelude::HANDLE_PROPERTY && is_hosted_extension_class(class_info) {
+        return true;
+    }
+    if is_uri_opaque_handle(class_name, prop_name) {
         return true;
     }
     if !prop_name.starts_with("__")
@@ -5145,7 +5194,7 @@ fn var_dump_property_type_name(prop_ty: &PhpType) -> String {
         PhpType::False => "false".to_string(),
         PhpType::Array(_) | PhpType::AssocArray { .. } => "array".to_string(),
         PhpType::Iterable => "iterable".to_string(),
-        PhpType::Callable => "callable".to_string(),
+        PhpType::Callable | PhpType::DeclaredCallable => "callable".to_string(),
         PhpType::Object(class_name) if !class_name.is_empty() => class_name.clone(),
         PhpType::Object(_) => "object".to_string(),
         _ => "mixed".to_string(),
@@ -5195,7 +5244,7 @@ fn serprop_type_name(prop_ty: &PhpType) -> String {
         PhpType::False => "false".to_string(),
         PhpType::Array(_) | PhpType::AssocArray { .. } => "array".to_string(),
         PhpType::Iterable => "Traversable|array".to_string(),
-        PhpType::Callable => "callable".to_string(),
+        PhpType::Callable | PhpType::DeclaredCallable => "callable".to_string(),
         PhpType::Object(class_name) if !class_name.is_empty() => class_name.clone(),
         PhpType::Object(_) => "object".to_string(),
         PhpType::TaggedScalar => "?int".to_string(),
@@ -5804,6 +5853,7 @@ mod tests {
             abstract_methods: HashSet::default(),
             vtable_methods: vec![method_name.to_string()],
             vtable_slots,
+            narrowed_vtable_slots: HashMap::default(),
             static_method_visibilities: crate::fast_hash::FastMap::default(),
             final_static_methods: HashSet::default(),
             static_method_declaring_classes: crate::fast_hash::FastMap::default(),

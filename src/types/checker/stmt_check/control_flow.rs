@@ -590,6 +590,8 @@ impl Checker {
                 // `typed_foreach` keeps alive across the whole loop (and past it, as PHP
                 // leaves it bound to the last element), and the iterable holds the elements
                 // those cells point into. Neither slot may be re-represented by a widening.
+                let source_had_reference = matches!(&array.kind, ExprKind::Variable(name)
+                    if self.ref_aliased_locals.contains(name));
                 if *value_by_ref {
                     self.record_ref_bound_alias_root(array);
                 }
@@ -607,6 +609,10 @@ impl Checker {
                     self.by_ref_capture_boxed_locals.remove(value_var);
                 }
                 let arr_ty = arr_ty?;
+                // A refined Iterable view can still occupy a boxed reference-local, which
+                // already uses runtime dispatch for by-reference indexed and hash payloads.
+                let boxed_iterable_source = arr_ty == PhpType::Iterable
+                    && source_had_reference && self.boxed_reference_layout_precedes(array);
                 // A by-reference walk of a variable that may hold an iterator object: dispatch on
                 // the value at run time (array / ArrayObject / ArrayIterator / anything else).
                 // Only worth the code when the program has the SPL classes the walk can reach.
@@ -828,10 +834,18 @@ impl Checker {
                 if let Some(k) = key_var {
                     self.foreach_key_locals.insert(k.clone());
                 }
-                if *value_by_ref && matches!(arr_ty, PhpType::Object(_)) {
+                // An array source binds each name to one of its own keys or elements, which is
+                // what lets a boxed read of the binding be projected (`element_values`). The
+                // proof ends with the loop: afterwards the name holds whatever it held before a
+                // source that turned out to be empty.
+                let bound_views = self.bind_foreach_views(
+                    &arr_ty, key_var.as_deref(), value_var, *value_by_ref, env,
+                );
+                if *value_by_ref && (matches!(arr_ty, PhpType::Object(_))
+                    || (arr_ty == PhpType::Iterable && !boxed_iterable_source)) {
                     return Err(CompileError::new(
                         stmt.span,
-                        "by-reference foreach over Iterator/IteratorAggregate objects is not supported; use an array source or remove &",
+                        "by-reference foreach over Iterator/IteratorAggregate objects or iterable-typed values is not supported; use an array source or remove &",
                     ));
                 }
                 // A by-REFERENCE value variable is a cell INTO the iterated array, so every
@@ -867,6 +881,7 @@ impl Checker {
                     }
                 }
                 let errors = self.check_break_continue_target_body(stmt, body, env);
+                self.end_foreach_views(bound_views);
                 self.callable_array_targets.clear();
                 self.callable_array_target_versions.clear();
                 if errors.is_empty() {
@@ -947,12 +962,8 @@ impl Checker {
                 let storage_entry = self.guarded_union_types.clone();
                 let mut flow = self.snapshot_conditional_flow(env);
                 self.exclude_conditional_binding_entry(&mut flow);
-                // With an `else` every path leaves through one of the arms, so the entry view is
-                // not an alternative of the join: `$c = "a" . $i; if (..) { $c = new S; } else {
-                // $c = new S($c); } $c->p[] = 1;` reads an `S`, not the `string|S` the entry
-                // contributed (symfony/var-dumper `ExceptionCaster::extractSource()`).
                 if else_body.is_some() {
-                    self.exclude_target_entry_exit(&mut flow);
+                    self.exclude_conditional_read_entry(&mut flow);
                 }
                 let mut errors = Vec::new();
 
@@ -987,11 +998,21 @@ impl Checker {
                 // branch diverged, or a call inside it purged the narrowing).
                 let mut join_key: Option<String> = None;
                 let mut then_exit_ty: Option<PhpType> = None;
+                // The union a joined local keeps as storage while its read view narrows.
+                let mut join_storage: Option<PhpType> = None;
                 let single_clause = clauses.len() == 1;
+                // An `elseif` chain without `else` joins its union-typed locals over the clause
+                // exits and the guards' complement, which is what its fall-through holds.
+                let mut chain_join = super::chain_join::ChainJoin::begin(
+                    self, !single_clause && else_body.is_none(),
+                    clauses.iter().map(|(cond, _)| *cond), env,
+                );
                 let mut callable_target_exits = Vec::new();
                 let mut callable_target_version_exits = Vec::new();
                 // Bindings an `unset()` removed on some branch: the join cannot call them bound.
                 let mut unbound_by_branch: Vec<String> = Vec::new();
+                // The proofs each arm that falls through ended with, joined after an `else`.
+                let mut arm_exit_proofs = Vec::new();
 
                 for (cond, body) in &clauses {
                     self.infer_type_with_assignment_effects(cond, env)?;
@@ -1032,10 +1053,12 @@ impl Checker {
                         .filter(|root| !env.contains_key(*root))
                         .cloned()
                         .collect();
+                    chain_join.enter_clause(env);
                     for root in &installed_isset_roots {
                         env.insert(root.clone(), PhpType::Mixed);
                     }
                     errors.extend(self.check_body(body, env));
+                    arm_exit_proofs.extend(self.body_exit_proofs.take());
                     for root in &installed_isset_roots {
                         if env.get(root) == Some(&PhpType::Mixed) {
                             env.remove(root);
@@ -1048,6 +1071,7 @@ impl Checker {
                             self.observe_terminal_flow_storage(&mut flow, env);
                         } else {
                             self.observe_conditional_flow_exit(&mut flow, env);
+                            chain_join.exit_clause(env);
                         }
                     }
                     // Preserve lazy-property joins and nullable locals initialized on their null arm.
@@ -1065,12 +1089,23 @@ impl Checker {
                                             matches!((member, ty), (PhpType::Int, PhpType::Int)
                                                 | (PhpType::Object(_), PhpType::Object(_)))
                                                 && self.type_contains_values(member, ty)))));
-                        if (Self::narrowed_place_key_is_property(&guard.var) || nullable_initialized_local)
+                        // `if (is_string($tz)) { $tz = new DateTimeZone($tz); }` stores a member
+                        // of the union the guard narrowed: the exit joins with the complement.
+                        let union_storage = saved.iter().find(|(name, _)| name == &guard.var)
+                            .and_then(|(_, original)| original.clone())
+                            .filter(|original| matches!(original, PhpType::Union(_))
+                                && !Self::narrowed_place_key_is_property(&guard.var)
+                                && self.local_flow_read_is_stable(&guard.var)
+                                && branch_exit.is_some_and(|ty| !self.type_contains_values(ty, original)
+                                    && self.merged_assignment_type(original, ty).as_ref() == Some(original)));
+                        if (Self::narrowed_place_key_is_property(&guard.var) || nullable_initialized_local
+                            || union_storage.is_some())
                             && !self.body_cannot_fall_through(body)
                             && branch_exit.is_some_and(|ty| *ty != guard.then_ty)
                         {
                             join_key = Some(guard.var.clone());
                             then_exit_ty = branch_exit.cloned();
+                            join_storage = union_storage;
                         }
                     }
                     if !self.body_cannot_fall_through(body) {
@@ -1110,6 +1145,7 @@ impl Checker {
                 if let Some(body) = else_body {
                     let else_entry_bound = self.definitely_bound_locals.clone();
                     errors.extend(self.check_body(body, env));
+                    arm_exit_proofs.extend(self.body_exit_proofs.take());
                     else_falls_through = !self.body_cannot_fall_through(body);
                     if else_falls_through {
                         unbound_by_branch.extend(
@@ -1180,9 +1216,23 @@ impl Checker {
                     };
                     Some((key.clone(), joined))
                 });
+                // Only a strictly narrower join is a fact worth keeping over the union storage.
+                let union_join = joined.as_ref().zip(join_storage.as_ref())
+                    .filter(|((_, ty), storage)| self.union_join_is_narrower(ty, storage))
+                    .map(|((key, ty), storage)| super::chain_join::NarrowedUnionJoin {
+                        name: key.clone(), read: ty.clone(), storage: storage.clone(),
+                    });
+                // The same fact for a chain: every exit that reaches the code after it, the
+                // fall-through complement included. A chain whose clauses all diverge keeps
+                // the complement itself below.
+                let chain_joins = if keep_complement_after_if {
+                    Vec::new()
+                } else {
+                    chain_join.finish(self, &saved_vars, env)
+                };
                 let joined_local_key = joined.as_ref().filter(|(key, ty)|
                     !Self::narrowed_place_key_is_property(key)
-                        && matches!(ty, PhpType::Int | PhpType::Object(_)))
+                        && (matches!(ty, PhpType::Int | PhpType::Object(_)) || union_join.is_some()))
                     .map(|(key, _)| key.clone());
                 if !keep_complement_after_if {
                     self.restore_guarded_storage_provenance(&storage_entry);
@@ -1191,6 +1241,9 @@ impl Checker {
                     }
                     if let Some((key, joined)) = joined {
                         env.insert(key, joined);
+                    }
+                    for join in &chain_joins {
+                        env.insert(join.name.clone(), join.read.clone());
                     }
                 } else {
                     for (var, original) in &saved_vars {
@@ -1211,13 +1264,34 @@ impl Checker {
                 for saved_origin in saved_origins.into_iter().rev() {
                     self.exit_flow_narrowing(saved_origin);
                 }
+                let kept_guard_names: Vec<String> = if keep_complement_after_if {
+                    saved_vars.iter().map(|(name, _)| name.clone()).collect()
+                } else {
+                    Vec::new()
+                };
                 if keep_complement_after_if {
                     self.keep_conditional_views(&mut flow, env, saved_vars.into_iter().map(|(name, _)| name));
                 }
                 if let Some(key) = joined_local_key {
                     self.keep_conditional_views(&mut flow, env, std::iter::once(key));
                 }
+                self.keep_conditional_views(&mut flow, env,
+                    chain_joins.iter().map(|join| join.name.clone()));
                 self.finish_statement_conditional_flow(flow, env);
+                // The joined view reads narrower than the slot, which keeps the union contract.
+                for join in union_join.into_iter().chain(chain_joins) {
+                    self.publish_narrowed_union_join(join, env);
+                }
+                // Every other path left the construct, so the kept complement is what the guard
+                // tested at run time: a proof a boxed read may be projected to. Recorded after
+                // the join, which ends the proofs of every local the construct touched.
+                self.record_kept_guard_views(kept_guard_names.iter().map(String::as_str), env);
+                // One arm of a chain with an `else` always runs, so what every arm that falls
+                // through proved holds after it. Without an `else` the skipped path proves
+                // nothing new, and the entry proofs the arms kept are still recorded.
+                if else_body.is_some() {
+                    self.record_joined_body_proofs(arm_exit_proofs);
+                }
 
                 if errors.is_empty() {
                     Ok(())
@@ -1422,6 +1496,10 @@ impl Checker {
                 let branch_entry_boxed_refs = self.boxed_ref_aliased_locals.clone();
                 let (try_errors, try_falls_through) = self.check_body_flow(try_body, env);
                 errors.extend(try_errors);
+                // The proofs of each body that completes normally: the code after the statement
+                // is reached through one of them, never through a body an exception left.
+                let mut normal_exit_proofs = Vec::new();
+                normal_exit_proofs.extend(self.body_exit_proofs.take());
                 let try_tail = self.snapshot_flow_exit(env);
                 let mut normal_exits = Vec::new();
                 if try_falls_through {
@@ -1446,6 +1524,10 @@ impl Checker {
                     let catch_loop_counts = self.pending_loop_exit_counts();
                     let (catch_errors, catch_falls_through) = self.check_body_flow(&catch_clause.body, env);
                     errors.extend(catch_errors);
+                    let catch_exit_proofs = self.body_exit_proofs.take();
+                    if reachable {
+                        normal_exit_proofs.extend(catch_exit_proofs);
+                    }
                     if reachable && catch_falls_through {
                         normal_exits.push(self.snapshot_flow_exit(env));
                     } else if !reachable {
@@ -1458,6 +1540,8 @@ impl Checker {
                     self.restore_flow_snapshot(&joined, env);
                 } else { self.restore_flow_snapshot(&try_entry, env); }
                 let function_exits = self.end_finally_region();
+                // The `finally` block runs between those bodies and the next statement.
+                self.begin_proof_carry();
                 if let Some(body) = finally_body {
                     let continuation = falls_through.then(|| self.snapshot_flow_exit(env));
                     self.join_pending_finally_inputs(&pending_exits, &function_exits, falls_through, &try_entry, env);
@@ -1485,6 +1569,7 @@ impl Checker {
                         }
                     }
                 }
+                self.end_proof_carry(normal_exit_proofs);
                 self.callable_array_targets.clear();
                 self.callable_array_target_versions.clear();
                 if errors.is_empty() {
@@ -1748,7 +1833,11 @@ impl Checker {
         let backedge = self.loop_backedge_env();
         let mut tail_env = backedge.clone().unwrap_or_else(|| env.clone());
         if let Some(update) = update {
-            if let Err(error) = self.check_stmt(update, &mut tail_env) {
+            // The update runs only after an iteration, so a proof it records stays inside it.
+            let entry_proofs = self.begin_proof_scope();
+            let checked = self.check_stmt(update, &mut tail_env);
+            let _ = self.end_proof_scope(entry_proofs);
+            if let Err(error) = checked {
                 errors.extend(error.flatten());
             }
         }
@@ -1806,7 +1895,7 @@ impl Checker {
         source_array: &Expr,
         value_ty: &PhpType,
     ) {
-        if value_ty != &PhpType::Callable {
+        if !value_ty.is_callable_like() {
             self.clear_foreach_callable_metadata(dest);
             return;
         }
@@ -1881,6 +1970,8 @@ impl Checker {
     fn check_body_flow(&mut self, body: &[Stmt], env: &mut TypeEnv) -> (Vec<CompileError>, bool) {
         let mut errors = Vec::new();
         let mut reachable = true;
+        // Every body checked here may be skipped, so the proofs it records stay inside it.
+        let entry_proofs = self.begin_proof_scope();
         for stmt in body {
             let selected_body = self.statement_selected_body_at_entry(stmt, env);
             let pending = self.pending_loop_exit_counts();
@@ -1896,6 +1987,8 @@ impl Checker {
             let terminal_body = selected_body.unwrap_or_else(|| std::slice::from_ref(stmt));
             reachable &= !self.body_cannot_fall_through(terminal_body);
         }
+        let exit_proofs = self.end_proof_scope(entry_proofs);
+        self.body_exit_proofs = reachable.then_some(exit_proofs);
         (errors, reachable)
     }
 

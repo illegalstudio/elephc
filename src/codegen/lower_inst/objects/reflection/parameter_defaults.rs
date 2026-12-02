@@ -342,10 +342,23 @@ pub(super) fn reflection_parameter_type_metadata(
     type_expr: Option<&TypeExpr>,
     ty: &PhpType,
 ) -> Option<ReflectionParameterTypeMetadata> {
+    // A declared type expression is the PHP-visible contract even when the parameter's ABI
+    // slot is widened to `mixed` for runtime coercion. Synthetic preludes rely on this:
+    // `finfo` and `?string` stay in `param_type_exprs` while their storage is boxed.
     if *ty == PhpType::Mixed {
-        if let Some(TypeExpr::Named(name)) = type_expr {
-            if name.as_str().trim_start_matches('\\').eq_ignore_ascii_case("object") {
-                return reflection_declared_type_metadata(type_expr.expect("declared object type"));
+        if let Some(type_expr) = type_expr {
+            // A widened `mixed` ABI slot can still carry the source declaration in
+            // `param_type_exprs`; reflection must report the declared syntax, not the
+            // storage representation. A genuine `mixed` annotation falls through.
+            let declared_mixed = matches!(
+                type_expr,
+                TypeExpr::Named(name)
+                    if name.as_str().trim_start_matches('\\').eq_ignore_ascii_case("mixed")
+            );
+            if !declared_mixed {
+                if let Some(metadata) = reflection_declared_type_metadata(type_expr) {
+                    return Some(metadata);
+                }
             }
         }
     }
@@ -381,6 +394,16 @@ pub(super) fn reflection_declared_type_metadata(
         _ => reflection_named_type_metadata_from_type_expr(type_expr)
             .map(ReflectionParameterTypeMetadata::Named),
     }
+}
+
+/// Returns a prelude-declared literal return type that the runtime `PhpType` widens.
+pub(super) fn reflection_owner_return_type_metadata(
+    owner: &str,
+) -> Option<ReflectionParameterTypeMetadata> {
+    crate::fileinfo_prelude::abi::reflection_return_type(owner)
+        .map(|name| ReflectionParameterTypeMetadata::Named(
+            reflection_builtin_named_type(name, false),
+        ))
 }
 
 /// Converts a declared return type into the supported `ReflectionType` subset.
@@ -431,7 +454,9 @@ pub(super) fn reflection_named_type_metadata(ty: &PhpType) -> Option<ReflectionN
         PhpType::Array(_) | PhpType::AssocArray { .. } => {
             Some(reflection_builtin_named_type("array", false))
         }
-        PhpType::Callable => Some(reflection_builtin_named_type("callable", false)),
+        PhpType::Callable | PhpType::DeclaredCallable => {
+            Some(reflection_builtin_named_type("callable", false))
+        }
         PhpType::Object(name) if name.is_empty() => {
             Some(reflection_builtin_named_type("object", false))
         }

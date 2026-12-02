@@ -37,6 +37,7 @@ AREAS: list[str] = [
     "Image",
     "XML",
     "Tidy",
+    "Filter",
 ]
 
 
@@ -56,7 +57,7 @@ REGISTRY_AREA_DEFAULTS: Dict[str, Tuple[str, str]] = {
     #  - the forty-three `internal: true` `__elephc_curl_*` entry points, which the
     #    elephc-PHP wrappers in `src/curl_prelude.rs` call — these contribute only to
     #    docs/internals/builtins, never to a user-facing builtin page;
-    #  - the thirty-four PHP-visible `curl_*` contracts, which are
+    #  - the thirty-five PHP-visible `curl_*` contracts, which are
     #    `BuiltinKind::PreludeProvided`: `aot.kind == "prelude"` (implemented by the
     #    injected curl prelude, so NOT eval-only) and `eval.kind == "registry"`
     #    (Magician's own `eval_builtin!` homes). They render exactly like the four
@@ -88,6 +89,9 @@ REGISTRY_AREA_DEFAULTS: Dict[str, Tuple[str, str]] = {
     # `Area::Tidy`: the 24 `tidy_*` prelude functions and the `tidy`/`tidyNode`
     # classes, on a pinned static libtidy 5.8.0 from the native catalog.
     "tidy": ("Tidy", "Tidy"),
+    # `Area::Filter`: the seven filter_* prelude functions and the two
+    # Filter\* exception classes, over the `elephc_filter` bridge.
+    "filter": ("Filter", "Filter"),
     # `ext/random` procedural functions declared by the random prelude.
     "random": ("Math", "Random"),
 }
@@ -307,6 +311,9 @@ REGISTRY_AREA_OVERRIDES: Dict[str, Tuple[str, str]] = {
     "json_validate": ("JSON", "JSON"),
     "mb_ereg_match": ("Regex", "Regex"),
     "method_exists": ("Class", "Class"),
+    "preg_grep": ("Regex", "Regex"),
+    "preg_last_error": ("Regex", "Regex"),
+    "preg_last_error_msg": ("Regex", "Regex"),
     "preg_match": ("Regex", "Regex"),
     "preg_match_all": ("Regex", "Regex"),
     "preg_replace": ("Regex", "Regex"),
@@ -967,6 +974,7 @@ RETURN_TYPE_OVERRIDES: Dict[str, str] = {
     # would document a contract the compiler does not enforce.
     "curl_copy_handle": "CurlHandle",
     "curl_exec": "string|bool",
+    "curl_file_create": "CURLFile",
     "curl_init": "CurlHandle",
     "curl_multi_get_handles": "array",
     "curl_multi_getcontent": "?string",

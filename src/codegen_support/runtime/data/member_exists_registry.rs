@@ -493,6 +493,7 @@ mod tests {
             abstract_methods: HashSet::default(),
             vtable_methods: Vec::new(),
             vtable_slots: HashMap::default(),
+            narrowed_vtable_slots: HashMap::default(),
             static_method_visibilities: crate::fast_hash::FastMap::default(),
             final_static_methods: HashSet::default(),
             static_method_declaring_classes: crate::fast_hash::FastMap::default(),

@@ -9,9 +9,7 @@ elephc implements PHP's `ext/curl` — all 35 functions, all 6 classes, and all 
 constants — on top of a **statically pinned libcurl 8.21.0** built by elephc's own
 managed-native-package system. There is no dependency on a system, Homebrew, or
 distro libcurl: the archive is compiled from a checksum-pinned tarball, linked
-into your binary, and travels with it. The [compatibility table](./compatibility.md)
-counts 34 of the 35 functions: `curl_file_create()` is a plain prelude alias of the
-`CURLFile` constructor and carries no shared contract of its own.
+into your binary, and travels with it.
 
 The pinned stack is:
 
@@ -59,7 +57,7 @@ After that, an ordinary compile is enough — naming any part of the curl surfac
 links the bridge:
 
 ```bash
-elephc app.php
+elephc build app.php
 ```
 
 To force-link the whole `elephc_curl` archive and force-inject the PHP prelude
@@ -67,7 +65,7 @@ even when the compiler sees no curl usage (for example when curl only ever
 appears inside an `eval()` string), pass the bridge flag:
 
 ```bash
-elephc app.php --with-curl
+elephc build app.php --with-curl
 ```
 
 `extension_loaded('curl')` answers `true` exactly when the bridge is linked, and
@@ -426,9 +424,9 @@ compile-time constant, so it is unchanged by `curl_setopt($ch, CURLOPT_CAINFO,
 
 ## The function and class surface
 
-All 35 functions PHP 8.5 exposes are implemented. 34 of them carry a shared contract
-and appear in the generated reference and the compatibility table; `curl_file_create`
-is a plain prelude alias of the `CURLFile` constructor with no contract of its own:
+All 35 functions PHP 8.5 exposes carry shared contracts and appear in the
+generated reference. `curl_file_create()` calls the `CURLFile` constructor in
+compiled code and in `eval()`.
 
 | Group | Functions |
 |---|---|
@@ -780,7 +778,7 @@ interacting ones, each branch measured against PHP 8.4.20:
 Shipping three of those correctly and one subtly wrong would be worse than the
 current honest refusal, so they stay refused.
 
-**No curl name is intercepted any more.** Earlier releases routed
+**Dispatch in eval.** Earlier releases routed
 `curl_multi_*`/`curl_share_*`/`curl_file_create` and `new CURLFile(...)` away
 from the interpreter's native-function/native-class fallbacks and rejected them
 with an "eval() fragment uses an unsupported construct" fatal. That guard existed
@@ -789,10 +787,9 @@ whenever the host program also linked `elephc_curl`, handing back a genuine AOT
 `CurlMultiHandle` that looked like it worked — until it was mixed with an
 eval-owned easy handle and failed confusingly, because the two object spaces do
 not interoperate. It is gone: the multi and share names now have real eval
-implementations answered before any fallback, and `CURLFile`/`CURLStringFile`
-are deliberately served *by* that fallback, because — unlike every other curl
-class — they wrap no native handle and the real compiled data class works
-correctly inside `eval()`.
+implementations answered before any fallback. `CURLFile` and `CURLStringFile`
+use the native-class fallback because they are data classes. The
+`curl_file_create()` binding calls the compiled prelude to construct a `CURLFile`.
 
 Further differences inside `eval()`:
 
@@ -957,13 +954,10 @@ that is itself an array), and an object inside a nested array.
 
 ### Memory and lifetime
 
-- **A callback that captures its own handle leaks it.** `curl_setopt($ch,
-  CURLOPT_WRITEFUNCTION, function () use ($ch) { ... })` closes a reference cycle.
-  elephc's memory model is refcount-only with no cycle collector, so the handle —
-  and its libcurl session, socket, and DNS cache — lives until the process exits.
-  php-src has the identical cycle and survives it only because Zend has a cycle
-  collector. Pass the handle the callback already receives as its first argument
-  instead of capturing it.
+- **Callbacks retain their captured handles.** A callback that captures its own
+  handle forms a reference cycle. The runtime cycle collector can reclaim it once
+  the handle and callback are unreachable. Callback normalization releases its
+  temporary descriptor owner after installation.
 - **`curl_version()` and the array form of `curl_getinfo()` leak on every call.**
   Both build their array by decoding a JSON blob with the ordinary `json_decode()`
   builtin, and `json_decode()` never releases the value it decodes — a
@@ -996,7 +990,7 @@ that is itself an array), and an object inside a nested array.
 - [Linking and conditional compilation](../compiling/linking-and-conditional-compilation.md) — `--with-curl`
 - [Streams](streams.md) — `file_get_contents('https://…')` and `fopen()` HTTP(S) wrappers, which stay on rustls and are unaffected by curl
 - [Eval](eval.md) — the interpreter bridge that hosts curl inside `eval()`
-- [Builtin reference — Network](builtins/network.md) — the generated per-function pages for the 34 `curl_*` builtins, with their AOT and `eval()` availability
+- [Network builtin reference](builtins/network.md) for all 35 `curl_*` functions, with their AOT and `eval()` availability
 - `examples/curl-get/main.php` — a documented GET with error handling
 
 <!-- elephc:generated:symbols:begin -->
@@ -1013,6 +1007,7 @@ Generated from the shared symbol catalog by `scripts/docs/gen_module_sections.py
 | [`curl_error()`](./builtins/network/curl_error.md) | `(CurlHandle $handle): string` | `string` | ✓ | ✓ |
 | [`curl_escape()`](./builtins/network/curl_escape.md) | `(CurlHandle $handle, string $string): string` | `string` | ✓ | ✓ |
 | [`curl_exec()`](./builtins/network/curl_exec.md) | `(CurlHandle $handle): string|bool` | `string|bool` | ✓ | ✓ |
+| [`curl_file_create()`](./builtins/network/curl_file_create.md) | `(string $filename, ?string $mime_type = null, ?string $posted_filename = null): CURLFile` | `CURLFile` | ✓ | ✓ |
 | [`curl_getinfo()`](./builtins/network/curl_getinfo.md) | `(CurlHandle $handle, ?int $option = null): mixed` | `mixed` | ✓ | ✓ |
 | [`curl_init()`](./builtins/network/curl_init.md) | `(?string $url = null): CurlHandle` | `CurlHandle` | ✓ | ✓ |
 | [`curl_multi_add_handle()`](./builtins/network/curl_multi_add_handle.md) | `(CurlMultiHandle $multi_handle, mixed $handle): int` | `int` | ✓ | ✓ |

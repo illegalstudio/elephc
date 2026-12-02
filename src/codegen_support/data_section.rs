@@ -231,6 +231,8 @@ pub struct DataSection {
     dedup: FastMap<std::sync::Arc<[u8]>, String>,
     float_dedup: FastMap<u64, String>,
     word_dedup: FastMap<std::sync::Arc<[DataWord]>, String>,
+    /// Position of each word table of `word_entries` by label, for `add_words_with_first_word_flags`.
+    word_index: FastMap<String, usize>,
     comm_dedup: FastMap<String, String>,
     static_locals: Vec<StaticLocalRecord>,
     static_local_dedup: FastMap<String, usize>,
@@ -286,6 +288,7 @@ impl DataSection {
             dedup: FastMap::default(),
             float_dedup: FastMap::default(),
             word_dedup: FastMap::default(),
+            word_index: FastMap::default(),
             comm_dedup: FastMap::default(),
             static_locals: Vec::new(),
             static_local_dedup: FastMap::default(),
@@ -643,8 +646,36 @@ impl DataSection {
         // One allocation shared by the table and its dedup key.
         let words: std::sync::Arc<[DataWord]> = words.into();
         self.word_dedup.insert(words.clone(), label.clone());
+        self.word_index.insert(label.clone(), self.word_entries.len());
         self.word_entries.push((label.clone(), words));
         label
+    }
+
+    /// Adds a copy of the word record at `label` whose first word, an integer, has `flags` set,
+    /// and returns the copy's label. `None` when `label` is no word record or its first word is a
+    /// symbol.
+    pub fn add_words_with_first_word_flags(&mut self, label: &str, flags: u64) -> Option<String> {
+        let indexed = self
+            .word_index
+            .get(label)
+            .and_then(|position| self.word_entries.get(*position))
+            .filter(|(entry, _)| entry == label);
+        // A table merged in from another section is not indexed; one a parallel pass inherited
+        // lives in the base.
+        let found = indexed
+            .or_else(|| self.word_entries.iter().find(|(entry, _)| entry == label))
+            .map(|(_, words)| words.to_vec())
+            .or_else(|| {
+                self.base.as_ref().and_then(|base| {
+                    base.words.iter().find(|(_, entry)| entry.as_str() == label).map(|(words, _)| words.to_vec())
+                })
+            });
+        let mut words = found?;
+        match words.first_mut()? {
+            DataWord::U64(value) => *value |= flags,
+            DataWord::Symbol(_) => return None,
+        }
+        Some(self.add_words(words))
     }
 
     /// Serializes all entries into a GNU assembly `.data` section string.

@@ -706,22 +706,26 @@ fn join_arm_types(
             continue;
         }
 
+        // An arm that leaves the local an empty indexed array holds no element storage, so it
+        // adopts the layout the other arms agree on instead of boxing every arm's elements.
+        if let Some(shared) = empty_array_arm_join(&arm_types) {
+            let adopted = raw_arm_types[shared].clone();
+            // The empty arm becomes a hash on its edge; an indexed layout needs no conversion.
+            if matches!(adopted.codegen_repr(), PhpType::AssocArray { .. })
+                && !arms
+                    .iter()
+                    .all(|arm| local_slot_is_convertible(ctx, &name, &arm.initialized))
+            {
+                continue;
+            }
+            joined.insert(name, adopted);
+            continue;
+        }
+
         if arm_types
             .iter()
             .all(|arm_type| matches!(arm_type, PhpType::Array(_)))
         {
-            // An arm that left the array at `array<never>` added no element to it: `[]` has no
-            // element to contradict the type another arm gave it. `$names = []; foreach (… as $c)
-            // { if (…) { $names[] = "e.$c"; } }` joined `array<string>` with `array<never>` as
-            // boxed `array<mixed>`, while the checker -- which types the function's return from
-            // the same pushes -- promised the CALLER `array<string>`; the caller then read each
-            // boxed cell pointer as a string (garbage, or a multi-gigabyte persist request).
-            // Joining at the one concrete element keeps both layers on the same representation,
-            // and the empty arm needs no conversion to be read at it.
-            if let Some(element) = shared_filled_array_element(&arm_types) {
-                joined.insert(name, PhpType::Array(Box::new(element)));
-                continue;
-            }
             if !arms
                 .iter()
                 .all(|arm| local_slot_is_convertible(ctx, &name, &arm.initialized))
@@ -782,12 +786,13 @@ fn join_arm_types(
                 }
                 _ => true,
             });
+            // Arms that share one value layout keep it, as the checker's branch join does.
             joined.insert(
                 name,
-                PhpType::AssocArray {
+                list_and_hash_arm_join(&raw_arm_types).unwrap_or(PhpType::AssocArray {
                     key: Box::new(if int_keys { PhpType::Int } else { PhpType::Mixed }),
                     value: Box::new(PhpType::Mixed),
-                },
+                }),
             );
             continue;
         }
@@ -807,6 +812,73 @@ fn join_arm_types(
         }
     }
     (joined, edge_boxed)
+}
+
+/// Joins packed-list and hash arms that share one value layout into a hash of that layout.
+///
+/// A list is a hash keyed `0..n-1`, so `if ($c) { asort($a); }` leaves an int-keyed hash on
+/// both paths. The key widens to `Mixed` only when a hash arm has non-integer keys. This is
+/// the type the checker's branch join gives the local, so later code agrees on the layout.
+///
+/// Like the checker, it leaves `array<mixed, mixed>` to the general join: beside `array<mixed>`
+/// that hash is PHP's unrestricted array contract, which the checker keeps as its boxed union.
+fn list_and_hash_arm_join(arm_types: &[PhpType]) -> Option<PhpType> {
+    let mut value: Option<PhpType> = None;
+    let mut int_keys = true;
+    for arm_type in arm_types {
+        let element = match arm_type.codegen_repr() {
+            PhpType::Array(element) => element,
+            PhpType::AssocArray { key, value } => {
+                int_keys &= key.codegen_repr() == PhpType::Int;
+                value
+            }
+            _ => return None,
+        };
+        if matches!(element.codegen_repr(), PhpType::Never | PhpType::Void) {
+            return None;
+        }
+        match &value {
+            Some(shared) if shared.codegen_repr() != element.codegen_repr() => return None,
+            Some(_) => {}
+            None => value = Some(*element),
+        }
+    }
+    let value = value?;
+    if !int_keys && value == PhpType::Mixed {
+        return None;
+    }
+    Some(PhpType::AssocArray {
+        key: Box::new(if int_keys { PhpType::Int } else { PhpType::Mixed }),
+        value: Box::new(value),
+    })
+}
+
+/// Returns the index of the arm whose container layout the empty-array arms adopt.
+///
+/// `$out = []; if ($c) { $out[] = $v; }` ends one arm with `array<int>` and the other with the
+/// `array<never>` it entered with. The empty arm has no element to convert, and the checker joins
+/// the two to `array<int>`, so boxing both arms to `array<mixed>` left every consumer compiled
+/// against the checker's type reading boxed cells as raw payloads. The join applies only when
+/// at least one arm is still empty and every other arm agrees on one array or hash layout.
+fn empty_array_arm_join(arm_types: &[PhpType]) -> Option<usize> {
+    let mut shared: Option<usize> = None;
+    let mut has_empty_arm = false;
+    for (index, arm_type) in arm_types.iter().enumerate() {
+        match arm_type {
+            PhpType::Array(element)
+                if matches!(element.codegen_repr(), PhpType::Never | PhpType::Void) =>
+            {
+                has_empty_arm = true;
+            }
+            PhpType::Array(_) | PhpType::AssocArray { .. } => match shared {
+                None => shared = Some(index),
+                Some(previous) if arm_types[previous] == *arm_type => {}
+                Some(_) => return None,
+            },
+            _ => return None,
+        }
+    }
+    shared.filter(|_| has_empty_arm)
 }
 
 /// How an `if` merge reconciles a local whose arms disagree on a non-container representation.
@@ -964,47 +1036,24 @@ pub(in crate::ir_lower) fn join_pointer_arm_types(arm_types: &[PhpType]) -> Opti
     })
 }
 
-/// Returns the element type every non-empty arm agrees on, when at least one arm left the array
-/// empty (`array<never>`) and the others all hold the same concrete, unboxed element.
-fn shared_filled_array_element(arm_types: &[PhpType]) -> Option<PhpType> {
-    let mut shared: Option<PhpType> = None;
-    let mut saw_empty = false;
-    for arm_type in arm_types {
-        let PhpType::Array(element) = arm_type else {
-            return None;
-        };
-        let element = element.codegen_repr();
-        if array_write_storage::is_empty_indexed_array_element(&element) {
-            saw_empty = true;
-            continue;
-        }
-        if element == PhpType::Mixed {
-            return None;
-        }
-        match &shared {
-            None => shared = Some(element),
-            Some(existing) if *existing == element => {}
-            Some(_) => return None,
-        }
-    }
-    if saw_empty {
-        shared
-    } else {
-        None
-    }
-}
-
 /// Returns indexed-array locals whose current arm needs converting before entering the merge,
 /// each with the joined type it converts to.
 fn arm_conversions(arm: &IfArmExit, joined: &TypeEnv) -> Vec<(String, PhpType)> {
     let mut names = joined
         .iter()
         .filter(|(name, target)| {
-            let element = match arm.types.get(name.as_str()).map(PhpType::codegen_repr) {
-                Some(PhpType::Array(element)) => element,
-                Some(PhpType::AssocArray { value, .. }) => {
+            let arm_ty = match arm.types.get(name.as_str()).map(PhpType::codegen_repr) {
+                Some(arm_ty) => arm_ty,
+                None => return false,
+            };
+            let element = match &arm_ty {
+                PhpType::Array(element) => element.clone(),
+                PhpType::AssocArray { value, .. } => {
+                    // A hash adopts the joined layout unless it already is that layout (the arm
+                    // `empty_array_arm_join` adopted) or already holds boxed values.
                     return matches!(target, PhpType::AssocArray { .. })
-                        && value.codegen_repr() != PhpType::Mixed;
+                        && value.codegen_repr() != PhpType::Mixed
+                        && arm_ty != target.codegen_repr();
                 }
                 _ => return false,
             };
@@ -1125,7 +1174,12 @@ fn convert_arm_arrays(
                 ctx.builder.widen_local_storage_type(slot, PhpType::Mixed);
             }
         }
-        ctx.store_mutated_local(name, converted, target, Some(span));
+        if op == Op::ArrayToHash {
+            // The slot keeps its indexed storage type until the retyped store republishes it.
+            ctx.store_retyped_container_local(name, converted, target, Some(span));
+        } else {
+            ctx.store_mutated_local(name, converted, target, Some(span));
+        }
     }
 }
 
@@ -1198,11 +1252,67 @@ pub(super) fn apply_null_entry_boxing(
     }
 }
 
+/// Boxes, before a loop, each local that enters it holding a raw scalar the loop may set to `null`.
+///
+/// The opposite shape of [`apply_null_entry_boxing`]: an `int`, `float`, `bool` or `string` slot
+/// holds both untagged, so `$t = 1; while ($n > 5) { $t = null; } var_dump($t);` read `null` when
+/// the loop never ran (the exit kept the body's fact), and a `null` stored under an `if` in a later
+/// iteration read back as `int(0)`. Widening the slot is not enough on its own: a read through the
+/// stale `null` fact never loads the box, so the caller hands the returned names to
+/// [`finish_null_store_boxing`] once the loop's exit is positioned.
+///
+/// Called after `begin_loop_closure_facts`, which judges the loop's closure calls against the
+/// entry's raw scalar storage as it would without the box: a boxed argument takes the descriptor
+/// call it took anyway, and the loop's other closure calls keep their direct call.
+pub(super) fn apply_null_store_boxing(
+    ctx: &mut LoweringContext<'_, '_>,
+    condition: Option<&Expr>,
+    body: &[Stmt],
+    update: Option<&Stmt>,
+) -> Vec<String> {
+    let mut names = crate::types::checker::loop_null_assigned_local_names(condition, body, update)
+        .into_iter()
+        .filter(|name| scalar_entry_local_needs_box(ctx, name))
+        .collect::<Vec<_>>();
+    names.sort();
+    for name in &names {
+        ctx.set_local_type(name, PhpType::Mixed);
+    }
+    names
+}
+
+/// Reads each scalar local [`apply_null_store_boxing`] boxed through its box after the loop.
+///
+/// The exit keeps the body's facts, so a local whose last store in the body was `null` would be
+/// read as the constant `null` on the path that never ran the body.
+pub(super) fn finish_null_store_boxing(ctx: &mut LoweringContext<'_, '_>, names: &[String]) {
+    for name in names {
+        ctx.set_local_type(name, PhpType::Mixed);
+    }
+}
+
 /// Returns whether an initialized plain frame local enters the loop with a `null` fact.
 fn null_entry_local_needs_box(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
+    entry_local_needs_box(ctx, name, |ty| ty == PhpType::Void)
+}
+
+/// Returns whether an initialized plain frame local enters the loop with a raw scalar fact
+/// that has no `null` of its own: `int`, `float`, `bool` or `string`.
+fn scalar_entry_local_needs_box(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
+    entry_local_needs_box(ctx, name, |ty| {
+        matches!(ty, PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str)
+    })
+}
+
+/// Returns whether an initialized plain frame local enters the loop with a fact `entry` accepts.
+fn entry_local_needs_box(
+    ctx: &LoweringContext<'_, '_>,
+    name: &str,
+    entry: impl Fn(PhpType) -> bool,
+) -> bool {
     if !ctx
         .local_type_fact(name)
-        .is_some_and(|ty| ty.codegen_repr() == PhpType::Void)
+        .is_some_and(|ty| entry(ty.codegen_repr()))
     {
         return false;
     }

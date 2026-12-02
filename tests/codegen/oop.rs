@@ -47,6 +47,8 @@ mod anonymous_classes;
 mod intersection_types;
 #[path = "oop/dynamic_dispatch.rs"]
 mod dynamic_dispatch;
+#[path = "oop/optional_parameter_widening.rs"]
+mod optional_parameter_widening;
 #[path = "oop/misc.rs"]
 mod misc;
 #[path = "oop/attributes.rs"]
@@ -75,6 +77,8 @@ mod dom_p5;
 mod dom_p7;
 #[path = "oop/datetime_lazy_evaluation.rs"]
 mod datetime_lazy_evaluation;
+#[path = "oop/datetime_static_returns.rs"]
+mod datetime_static_returns;
 #[path = "oop/reflection_properties.rs"]
 mod reflection_properties;
 #[path = "oop/reflection_member_order.rs"]
@@ -118,3 +122,6 @@ mod reflection_to_string_fallbacks;
 mod readonly_setter_review;
 #[path = "oop/readonly_store_box_review.rs"]
 mod readonly_store_box_review;
+
+#[path = "oop/magic_cached_properties.rs"]
+mod magic_cached_properties;

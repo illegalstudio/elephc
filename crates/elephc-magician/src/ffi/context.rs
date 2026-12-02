@@ -670,7 +670,7 @@ pub unsafe extern "C" fn __elephc_eval_context_retain(ctx: *mut ElephcEvalContex
 /// introspection, matching the PHP interpreter where those names do not exist.
 ///
 /// Generated code emits this call while initializing the eval context, only in
-/// binaries compiled with `elephc --strict-php`. The flag is thread-local and
+/// binaries compiled with `elephc build --strict-php`. The flag is thread-local and
 /// elephc programs run every eval on the initializing thread, so one call
 /// covers the program lifetime.
 #[no_mangle]
@@ -885,8 +885,13 @@ pub extern "C" fn __elephc_eval_opcache_schedule_restart() -> u64 {
 /// A CLI program is a single request and never emits this call, which is also right —
 /// reference PHP would restart at a next request that a CLI process does not have, so the
 /// cache correctly keeps answering for that program's whole life, and its overrides with it.
+///
+/// Being that once-per-request entry, it also clears the eval `preg_last_error()` slot, which
+/// would otherwise carry one request's eval regex error into the next request on the same
+/// worker thread.
 #[no_mangle]
 pub extern "C" fn __elephc_eval_opcache_apply_restart() {
+    crate::interpreter::reset_request_regex_state();
     crate::script_cache::clear_directive_overrides();
     crate::script_cache::apply_pending_restart();
 }

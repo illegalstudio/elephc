@@ -90,8 +90,8 @@ pub(super) fn class_method_already_emitted(
     method_key: &str,
     is_static: bool,
 ) -> bool {
-    ctx.shared
-        .emitted_method_contains(class_name, method_key, is_static)
+    ctx.shared.module_callable_index(ctx.module)
+        .has_emitted_method(class_name, method_key, is_static)
 }
 
 /// Collects property high-word offsets that should start with the typed-property sentinel.

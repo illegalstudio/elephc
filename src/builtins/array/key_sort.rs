@@ -110,5 +110,6 @@ pub(super) fn check_flags(cx: &mut BuiltinCheckCtx) -> Result<(), CompileError> 
         &format!("Function '{}' parameter $flags", cx.name),
         None,
         false,
+        2,
     )
 }

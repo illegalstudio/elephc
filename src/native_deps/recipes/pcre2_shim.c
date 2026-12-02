@@ -12,12 +12,40 @@
    The compile cflags below start at 0x2000 and never meet it: eflags and cflags are separate
    words. */
 #define ELEPHC_PCRE2_GLOBAL_NEXT (1u << 16)
-#define ELEPHC_PCRE2_CFLAG_ANCHORED         0x2000U
-#define ELEPHC_PCRE2_CFLAG_EXTENDED         0x4000U
-#define ELEPHC_PCRE2_CFLAG_DOLLAR_ENDONLY   0x8000U
-#define ELEPHC_PCRE2_CFLAG_DUPNAMES         0x10000U
-#define ELEPHC_PCRE2_CFLAG_NO_AUTO_CAPTURE  0x20000U
+/* Private compile flags for PHP modifiers pcre2posix has no bit for (REG_EXTENDED is 0).
+ * They sit above every REG_* compile flag and are cleared before the POSIX record keeps
+ * the remaining flags. */
+#define ELEPHC_PCRE2_EXTENDED 0x2000
+#define ELEPHC_PCRE2_ANCHORED 0x4000
+#define ELEPHC_PCRE2_DOLLAR_ENDONLY 0x8000
+#define ELEPHC_PCRE2_NO_AUTO_CAPTURE 0x20000
+#define ELEPHC_PCRE2_DUPNAMES 0x40000
+#define ELEPHC_PCRE2_CASELESS_RESTRICT 0x80000
+/* Private /r bit on the filter bridge's raw-PCRE2-option ABI. It is not a POSIX cflag and
+ * never reaches preg->re_cflags. */
+#define ELEPHC_PCRE2_FILTER_CASELESS_RESTRICT 0x08000000
+#define ELEPHC_PCRE2_PRIVATE_COMPILE_FLAGS (ELEPHC_PCRE2_EXTENDED | ELEPHC_PCRE2_ANCHORED \
+    | ELEPHC_PCRE2_DOLLAR_ENDONLY | ELEPHC_PCRE2_NO_AUTO_CAPTURE | ELEPHC_PCRE2_DUPNAMES \
+    | ELEPHC_PCRE2_CASELESS_RESTRICT)
+/* Private exec statuses for PCRE2 match errors POSIX has no code for. They sit above
+ * every REG_* value so PHP's PREG_RECURSION_LIMIT_ERROR and PREG_BAD_UTF8_OFFSET_ERROR
+ * survive the opaque ABI. */
+#define ELEPHC_PCRE2_DEPTH_LIMIT 0x103
+#define ELEPHC_PCRE2_BAD_UTF_OFFSET 0x105
 
+/* Maps a failed pcre2_match() result to the exec ABI status, keeping each category
+ * php-src's pcre_handle_exec_error() tells apart: the match limit (REG_ESPACE), the
+ * depth limit, malformed UTF-8 (REG_INVARG), a bad UTF-8 offset, and everything else,
+ * heap limit and out-of-memory included, as an internal error (REG_ASSERT). */
+static int32_t elephc_pcre2_match_status(int result)
+{
+    if (result == PCRE2_ERROR_NOMATCH) return REG_NOMATCH;
+    if (result == PCRE2_ERROR_MATCHLIMIT) return REG_ESPACE;
+    if (result == PCRE2_ERROR_DEPTHLIMIT) return ELEPHC_PCRE2_DEPTH_LIMIT;
+    if (result == PCRE2_ERROR_BADUTFOFFSET) return ELEPHC_PCRE2_BAD_UTF_OFFSET;
+    if (result <= PCRE2_ERROR_UTF8_ERR1 && result >= PCRE2_ERROR_UTF8_ERR21) return REG_INVARG;
+    return REG_ASSERT;
+}
 
 /* Compiles one pattern with character tables for the current libc locale.
  *
@@ -28,6 +56,7 @@ static pcre2_code *elephc_pcre2_compile_locale(
     const uint8_t *pattern,
     PCRE2_SIZE length,
     uint32_t options,
+    uint32_t extra_options,
     int *errorcode,
     PCRE2_SIZE *erroffset)
 {
@@ -37,6 +66,17 @@ static pcre2_code *elephc_pcre2_compile_locale(
 
     if (context != NULL && tables != NULL) {
         pcre2_set_character_tables(context, tables);
+    }
+    if (extra_options != 0) {
+        if (context == NULL) {
+            *errorcode = PCRE2_ERROR_NOMEMORY;
+            *erroffset = 0;
+            if (tables != NULL) {
+                pcre2_maketables_free(NULL, tables);
+            }
+            return NULL;
+        }
+        pcre2_set_compile_extra_options(context, extra_options);
     }
     code = pcre2_compile((PCRE2_SPTR)pattern, length, options,
         errorcode, erroffset, context);
@@ -60,6 +100,36 @@ static pcre2_code *elephc_pcre2_compile_locale(
     return code;
 }
 
+/* Translates the exec-independent compile flags into PCRE2 compile options, as php-src maps
+ * the PHP modifiers: /x PCRE2_EXTENDED, /A PCRE2_ANCHORED, /D PCRE2_DOLLAR_ENDONLY,
+ * /n PCRE2_NO_AUTO_CAPTURE, /J PCRE2_DUPNAMES and /r PCRE2_EXTRA_CASELESS_RESTRICT.
+ * Compiling through pcre2_compile() instead of pcre2_regcomp() keeps the verbs PCRE2 accepts
+ * only at the very start ((*UTF), (*ANYCRLF), (*LIMIT_...)) in front of the pattern. */
+static uint32_t elephc_pcre2_native_options(uint32_t cflags, uint32_t *extra_options)
+{
+    uint32_t options = 0;
+
+    *extra_options = 0;
+    if ((cflags & REG_ICASE) != 0) options |= PCRE2_CASELESS;
+    if ((cflags & REG_NEWLINE) != 0) options |= PCRE2_MULTILINE;
+    if ((cflags & REG_DOTALL) != 0) options |= PCRE2_DOTALL;
+    if ((cflags & REG_NOSPEC) != 0) options |= PCRE2_LITERAL;
+    if ((cflags & REG_UTF) != 0) options |= PCRE2_UTF;
+    if ((cflags & REG_UCP) != 0) options |= PCRE2_UCP;
+    if ((cflags & REG_UNGREEDY) != 0) options |= PCRE2_UNGREEDY;
+    if ((cflags & ELEPHC_PCRE2_EXTENDED) != 0) options |= PCRE2_EXTENDED;
+    if ((cflags & ELEPHC_PCRE2_ANCHORED) != 0) options |= PCRE2_ANCHORED;
+    if ((cflags & ELEPHC_PCRE2_DOLLAR_ENDONLY) != 0) options |= PCRE2_DOLLAR_ENDONLY;
+    if ((cflags & ELEPHC_PCRE2_NO_AUTO_CAPTURE) != 0) options |= PCRE2_NO_AUTO_CAPTURE;
+    if ((cflags & ELEPHC_PCRE2_DUPNAMES) != 0) options |= PCRE2_DUPNAMES;
+#ifdef PCRE2_EXTRA_CASELESS_RESTRICT
+    /* php-src maps /r only when PCRE2 has the option (10.43+); the pinned 10.47 does. */
+    if ((cflags & ELEPHC_PCRE2_CASELESS_RESTRICT) != 0) {
+        *extra_options |= PCRE2_EXTRA_CASELESS_RESTRICT;
+    }
+#endif
+    return options;
+}
 
 typedef struct elephc_pcre2_v1_handle {
     regex_t regex;
@@ -321,6 +391,7 @@ int32_t elephc_pcre2_v1_compile(
 ) {
     elephc_pcre2_v1_handle *handle;
     uint32_t native_options;
+    uint32_t extra_options;
     pcre2_code *code;
     pcre2_match_data *match_data;
     uint32_t capture_count;
@@ -354,7 +425,7 @@ int32_t elephc_pcre2_v1_compile(
     if (handle == NULL) {
         return (int32_t)REG_ESPACE;
     }
-    handle->anchored = (cflags & ELEPHC_PCRE2_CFLAG_ANCHORED) != 0;
+    handle->anchored = (cflags & ELEPHC_PCRE2_ANCHORED) != 0;
 
     /* Compile through native pcre2_compile() instead of delegating to
        pcre2_regcomp(). The POSIX wrapper's fixed REG_* cflag set has no room
@@ -369,17 +440,7 @@ int32_t elephc_pcre2_v1_compile(
        pcre2_regfree() already expect keeps every previously-supported
        modifier's target PCRE2_* option identical to what pcre2_regcomp() set,
        while adding the four PHP modifiers Symfony's compiled routes need. */
-    native_options = 0;
-    if ((cflags & REG_ICASE) != 0) native_options |= PCRE2_CASELESS;
-    if ((cflags & REG_NEWLINE) != 0) native_options |= PCRE2_MULTILINE;
-    if ((cflags & REG_DOTALL) != 0) native_options |= PCRE2_DOTALL;
-    if ((cflags & REG_UTF) != 0) native_options |= PCRE2_UTF;
-    if ((cflags & REG_UNGREEDY) != 0) native_options |= PCRE2_UNGREEDY;
-    if ((cflags & REG_UCP) != 0) native_options |= PCRE2_UCP;
-    if ((cflags & ELEPHC_PCRE2_CFLAG_EXTENDED) != 0) native_options |= PCRE2_EXTENDED;
-    if ((cflags & ELEPHC_PCRE2_CFLAG_DOLLAR_ENDONLY) != 0) native_options |= PCRE2_DOLLAR_ENDONLY;
-    if ((cflags & ELEPHC_PCRE2_CFLAG_DUPNAMES) != 0) native_options |= PCRE2_DUPNAMES;
-    if ((cflags & ELEPHC_PCRE2_CFLAG_NO_AUTO_CAPTURE) != 0) native_options |= PCRE2_NO_AUTO_CAPTURE;
+    native_options = elephc_pcre2_native_options(cflags, &extra_options);
 
     pattern_length = strlen(pattern_z);
     cached = elephc_pcre2_v1_cache_slot(pattern_z, pattern_length, cflags);
@@ -387,7 +448,7 @@ int32_t elephc_pcre2_v1_compile(
         code = cached->code;
         capture_count = cached->capture_count;
     } else {
-        code = elephc_pcre2_compile_locale((const uint8_t *)pattern_z, PCRE2_ZERO_TERMINATED, native_options, &errorcode, &erroffset);
+        code = elephc_pcre2_compile_locale((const uint8_t *)pattern_z, PCRE2_ZERO_TERMINATED, native_options, extra_options, &errorcode, &erroffset);
         if (code == NULL) {
             free(handle);
             elephc_pcre2_v1_error = 1;
@@ -450,6 +511,78 @@ int32_t elephc_pcre2_v1_compile(
     return 0;
 }
 
+/* Compiles one pattern body with an authoritative byte length. Embedded NUL bytes are part
+ * of the pattern, so this path never falls back to strlen. It does not use the pattern cache. */
+int32_t elephc_pcre2_v1_compile_len(
+    void **handle_out,
+    const uint8_t *pattern,
+    uint64_t length,
+    uint32_t cflags,
+    uint64_t *match_slot_count_out
+) {
+    elephc_pcre2_v1_handle *handle;
+    pcre2_code *code;
+    pcre2_match_data *match_data;
+    uint32_t native_options;
+    uint32_t extra_options;
+    uint32_t capture_count = 0;
+    int errorcode = 0;
+    PCRE2_SIZE erroffset = 0;
+
+    elephc_pcre2_v1_error = 0;
+    elephc_pcre2_v1_compile_failed = 0;
+    if (handle_out != NULL) {
+        *handle_out = NULL;
+    }
+    if (match_slot_count_out != NULL) {
+        *match_slot_count_out = 0;
+    }
+    if (handle_out == NULL || match_slot_count_out == NULL
+        || (pattern == NULL && length != 0) || length > PTRDIFF_MAX || cflags > INT_MAX) {
+        return (int32_t)REG_BADPAT;
+    }
+
+    native_options = elephc_pcre2_native_options(cflags, &extra_options);
+    code = elephc_pcre2_compile_locale(pattern == NULL ? (const uint8_t *)"" : pattern,
+        (PCRE2_SIZE)length, native_options, extra_options, &errorcode, &erroffset);
+    if (code == NULL) {
+        elephc_pcre2_v1_error = 1;
+        elephc_pcre2_v1_compile_failed = 1;
+        elephc_pcre2_v1_failure_kind = 0;
+        elephc_pcre2_v1_compile_errorcode = errorcode;
+        elephc_pcre2_v1_compile_erroffset = erroffset;
+        return (int32_t)REG_BADPAT;
+    }
+    if (pcre2_pattern_info(code, PCRE2_INFO_CAPTURECOUNT, &capture_count) != 0
+        || capture_count == UINT32_MAX) {
+        pcre2_code_free(code);
+        return (int32_t)REG_ESPACE;
+    }
+    handle = (elephc_pcre2_v1_handle *)calloc(1, sizeof(*handle));
+    if (handle == NULL) {
+        pcre2_code_free(code);
+        return (int32_t)REG_ESPACE;
+    }
+    match_data = pcre2_match_data_create(capture_count + 1, NULL);
+    if (match_data == NULL) {
+        pcre2_code_free(code);
+        free(handle);
+        return (int32_t)REG_ESPACE;
+    }
+    handle->owns_code = 1;
+    handle->anchored = (cflags & ELEPHC_PCRE2_ANCHORED) != 0;
+    handle->regex.re_pcre2_code = (void *)code;
+    handle->regex.re_match_data = (void *)match_data;
+    handle->regex.re_endp = NULL;
+    handle->regex.re_nsub = (size_t)capture_count;
+    handle->regex.re_erroffset = 0;
+    handle->regex.re_cflags = 0;
+    handle->slot_count = handle->regex.re_nsub + 1;
+    *match_slot_count_out = (uint64_t)handle->slot_count;
+    *handle_out = handle;
+    return 0;
+}
+
 int32_t elephc_pcre2_v1_exec(
     void *opaque_handle,
     const char *subject_z,
@@ -481,7 +614,7 @@ int32_t elephc_pcre2_v1_exec(
     slots = (size_t)requested_slots;
     use_startend = (eflags & REG_STARTEND) != 0 && slots != 0;
     if ((eflags & ELEPHC_PCRE2_GLOBAL_NEXT) != 0 && !use_startend) {
-        return (int32_t)REG_INVARG;
+        return (int32_t)REG_ASSERT;
     }
     if (use_startend) {
         start_offset = offset_pairs[0];
@@ -496,6 +629,8 @@ int32_t elephc_pcre2_v1_exec(
             || start_offset > INT_MAX || end_offset > INT_MAX) {
             return (int32_t)REG_BADPAT;
         }
+    } else {
+        end_offset = (int64_t)strlen(subject_z);
     }
     for (index = 0; index < slots; ++index) {
         offset_pairs[index * 2] = -1;
@@ -557,7 +692,7 @@ int32_t elephc_pcre2_v1_exec(
         return (int32_t)REG_NOMATCH;
     }
     if (rc < 0) {
-        return (int32_t)REG_BADPAT;
+        return elephc_pcre2_match_status(rc);
     }
     ovector = pcre2_get_ovector_pointer(match_data);
     if (ovector == NULL) {
@@ -566,9 +701,6 @@ int32_t elephc_pcre2_v1_exec(
     /* rc == 0 means the ovector was too small to report every capture; the pairs it did fill
        are still valid, and the pattern's own slot count bounds them. */
     pair_count = (rc == 0) ? handle->slot_count : (size_t)rc;
-    if (handle->anchored && ovector[0] != match_offset) {
-        return (int32_t)REG_NOMATCH;
-    }
     for (index = 0; index < slots && index < pair_count; ++index) {
         if (ovector[index * 2] == PCRE2_UNSET) {
             continue;
@@ -735,7 +867,7 @@ int32_t elephc_pcre2_v1_mime_compile(
     }
     code = elephc_pcre2_compile_locale(
         pattern == NULL ? (const uint8_t *)"" : pattern,
-        (PCRE2_SIZE)length, PCRE2_CASELESS, &error, &offset);
+        (PCRE2_SIZE)length, PCRE2_CASELESS, 0, &error, &offset);
     if (code == NULL) {
         *error_offset_out = (uint64_t)offset;
         return (int32_t)error;
@@ -765,6 +897,48 @@ int32_t elephc_pcre2_v1_mime_match(void *handle, const uint8_t *subject, uint64_
 /* Releases a native MIME handle through the same allocator that compiled it. */
 void elephc_pcre2_v1_mime_free(void *handle) {
     pcre2_code_free((pcre2_code *)handle);
+}
+
+/* Compiles one PHP regexp body for the filter bridge's diagnostics. Returns zero on success,
+ * a positive diagnostic length in `message`, or a negative PCRE2 error on an ABI failure.
+ * The compile uses the same locale character tables as matching, so a pattern PCRE2 accepts
+ * here cannot fail during the later match because of different ctype tables. */
+int32_t elephc_pcre2_v1_php_compile_check(
+    const uint8_t *pattern,
+    uint64_t length,
+    uint32_t options,
+    uint8_t *message,
+    uint64_t capacity,
+    uint64_t *offset_out
+) {
+    int errorcode = 0;
+    PCRE2_SIZE erroffset = 0;
+    uint32_t extra_options = 0;
+    pcre2_code *code;
+
+    if (message == NULL || capacity > PTRDIFF_MAX || (pattern == NULL && length != 0)
+        || length > PTRDIFF_MAX) {
+        return PCRE2_ERROR_BADDATA;
+    }
+    if (offset_out != NULL) {
+        *offset_out = 0;
+    }
+    if ((options & ELEPHC_PCRE2_FILTER_CASELESS_RESTRICT) != 0) {
+        options &= ~ELEPHC_PCRE2_FILTER_CASELESS_RESTRICT;
+#ifdef PCRE2_EXTRA_CASELESS_RESTRICT
+        extra_options = PCRE2_EXTRA_CASELESS_RESTRICT;
+#endif
+    }
+    code = elephc_pcre2_compile_locale(pattern == NULL ? (const uint8_t *)"" : pattern,
+        (PCRE2_SIZE)length, options, extra_options, &errorcode, &erroffset);
+    if (code != NULL) {
+        pcre2_code_free(code);
+        return 0;
+    }
+    if (offset_out != NULL) {
+        *offset_out = (uint64_t)erroffset;
+    }
+    return (int32_t)pcre2_get_error_message(errorcode, message, (PCRE2_SIZE)capacity);
 }
 
 /* Copies a NUL-terminated PCRE2 diagnostic and returns its length excluding NUL.

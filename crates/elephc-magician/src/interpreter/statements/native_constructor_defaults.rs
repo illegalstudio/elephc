@@ -125,9 +125,11 @@ pub(super) fn eval_native_constructor_with_evaluated_args_and_ref_mode(
     let throwable_argc = matches!(constructor_class.trim_start_matches('\\'), "Exception" | "Error")
         .then(|| signature.as_ref().map(|signature| native_call_actual_argument_count(signature, &evaluated_args)))
         .flatten();
+    let callee = format!("{}::__construct", constructor_class.trim_start_matches('\\'));
     let mut bound_args = bind_native_callable_bound_args_with_mode(
         signature,
         evaluated_args,
+        Some(&callee),
         by_ref_mode,
         context,
         values,
@@ -152,6 +154,9 @@ pub(super) fn eval_native_constructor_with_evaluated_args_and_ref_mode(
         );
     }
     let result = with_runtime_owners(&bound_args, || {
+        // The constructor runs as a native frame of this eval context, so a callback only eval
+        // can resolve (a builtin or function named inside the evaluated code) still finds it.
+        let native_context = push_native_frame_context(context);
         let result = context.with_eval_global_sync(|context| {
             if let Some(scope) = bridge_scope.as_deref() {
                 eval_with_native_bridge_scope(scope, context, values, |values| {
@@ -175,6 +180,7 @@ pub(super) fn eval_native_constructor_with_evaluated_args_and_ref_mode(
                 values.construct_object(object, native_bound_arg_values(&bound_args))
             }
         });
+        drop(native_context);
         let writeback = write_back_native_callable_ref_args(&bound_args, context, values);
         result.and(writeback)
     });

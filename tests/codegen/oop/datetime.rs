@@ -3591,6 +3591,480 @@ echo "end\n";
     assert_eq!(out, "first\nConstant DATE_RFC7231 @8\nConstant DATE_RFC7231 @8\nsecond\nConstant SUNFUNCS_RET_STRING @10\nConstant DATE_RFC7231 @10\nthird\nConstant DATE_RFC7231 @14\nConstant DATE_RFC7231 @14\nfourth\nConstant SUNFUNCS_RET_STRING @17\nConstant DATE_RFC7231 @17\nConstant SUNFUNCS_RET_STRING @17\nConstant DATE_RFC7231 @17\nagain\nConstant SUNFUNCS_RET_STRING @19\nConstant DATE_RFC7231 @19\nConstant DateTimeInterface::RFC7231 @20\n21\nnew NC\nConstant DATE_RFC7231 @25\n21\n21\nConstant DATE_RFC7231 @28\n21\n21\nConstant MT_RAND_PHP @33\n1\nend\n");
 }
 
+/// PHP-serialized DateTime payloads validate their timezone field before hydrating.
+#[test]
+fn test_datetime_unserialize_validates_php_payload_timezone() {
+    let out = compile_and_run(
+        r#"<?php
+$date = "2020-01-01 00:00:00.000000";
+$valid = 'O:8:"DateTime":3:{s:4:"date";s:26:"' . $date . '";s:13:"timezone_type";i:1;s:8:"timezone";s:6:"+00:00";}';
+$bad = 'O:8:"DateTime":3:{s:4:"date";s:26:"' . $date . '";s:13:"timezone_type";i:1;s:8:"timezone";s:7:"+2 days";}';
+try { $d = unserialize($valid); echo $d->format("Y-m-d H:i:s"), '|', $d->getTimestamp(), '|'; }
+catch (Throwable $error) { echo 'valid-EX|'; }
+try { unserialize($bad); echo 'accepted|'; }
+catch (Error $error) { echo $error->getMessage(), '|'; }
+try { unserialize('O:8:"DateTime":0:{}'); echo 'accepted'; }
+catch (Error $error) { echo $error->getMessage(); }
+"#,
+    );
+    assert_eq!(
+        out,
+        "2020-01-01 00:00:00|1577836800|Invalid serialization data for DateTime object|Invalid serialization data for DateTime object"
+    );
+}
+
+/// Inherited DateTime/DateTimeImmutable hydration preserves subclass properties.
+#[test]
+fn test_datetime_unserialize_preserves_subclass_properties() {
+    let out = compile_and_run(
+        r#"<?php
+class D extends DateTime {
+    public string $label = 'default';
+    private string $secret = 'default';
+    protected int $count = 1;
+    public function setSecret(string $value): void { $this->secret = $value; }
+    public function getSecret(): string { return $this->secret; }
+    public function setCount(int $value): void { $this->count = $value; }
+    public function getCount(): int { return $this->count; }
+}
+$d = new D('2020-01-01 00:00:00 UTC');
+$d->label = 'changed';
+$d->setSecret('hidden');
+$d->setCount(42);
+$u = unserialize(serialize($d));
+echo $u->label, '|', $u->getSecret(), '|', $u->getCount(), '|', $u->getTimestamp(), '|';
+class I extends DateTimeImmutable { public string $label = 'default'; }
+$i = new I('2021-02-03 04:05:06 UTC');
+$i->label = 'immutable';
+$v = unserialize(serialize($i));
+echo $v->label, '|', $v->getTimestamp(), '|';
+class T extends DateTime { public int $n = 0; }
+try {
+    unserialize('O:1:"T":4:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:3;s:8:"timezone";s:3:"UTC";s:1:"n";s:3:"zzz";}');
+    echo 'accepted';
+} catch (TypeError $error) { echo 'typed'; }
+"#,
+    );
+    assert_eq!(out, "changed|hidden|42|1577836800|immutable|1612325106|typed");
+}
+
+/// Mixed receivers from unserialize() reach the lowered DateTime instance surface.
+#[test]
+fn test_datetime_unserialize_mixed_receiver_dispatches_instance_methods() {
+    let out = compile_and_run(
+        r#"<?php
+function hydrate(): mixed {
+    return unserialize('O:8:"DateTime":3:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:3;s:8:"timezone";s:3:"UTC";}');
+}
+$x = hydrate();
+echo $x->format('Y-m-d'), '|';
+echo $x->getTimestamp(), '|';
+echo $x->modify('+1 day')->format('Y-m-d'), '|';
+echo $x->setDate(2021, 2, 3)->format('Y-m-d');
+"#,
+    );
+    assert_eq!(out, "2020-01-01|1577836800|2020-01-02|2021-02-03");
+}
+
+/// A hydrated DateTime supports the full instance surface through mixed dispatch.
+#[test]
+fn test_datetime_unserialize_supports_non_interface_methods() {
+    let out = compile_and_run(
+        r#"<?php
+$d = unserialize('O:8:"DateTime":3:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:3;s:8:"timezone";s:3:"UTC";}');
+echo $d->modify('+1 day')->format('Y-m-d'), '|';
+$d->setDate(2021, 2, 3);
+echo $d->format('Y-m-d'), '|';
+echo $d->diff(new DateTime('2020-02-03'))->days, '|';
+echo $d->setTimezone(new DateTimeZone('Europe/Paris'))->format('H:i'), '|';
+echo $d->add(new DateInterval('P1D'))->format('Y-m-d');
+"#,
+    );
+    assert_eq!(out, "2020-01-02|2021-02-03|366|01:00|2021-02-04");
+}
+
+/// PHP-shaped timezone abbreviations restore their fixed offsets.
+#[test]
+fn test_datetime_unserialize_restores_timezone_abbreviations() {
+    let out = compile_and_run(
+        r#"<?php
+foreach (['DateTime', 'DateTimeImmutable'] as $class) {
+    foreach (['CEST' => 1577829600, 'EST' => 1577854800, 'UTC' => 1577836800, 'MET' => 1577833200, 'MEST' => 1577829600] as $abbr => $expected) {
+        $wire = 'O:' . strlen($class) . ':"' . $class . '":3:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:2;s:8:"timezone";s:' . strlen($abbr) . ':"' . $abbr . '";}';
+        $d = unserialize($wire);
+        echo $d->getTimestamp(), '|', $d->format('P'), '|', $d->format('e'), '|', $d->format('T'), '|', $d->getTimezone()->getName(), ';';
+    }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "1577829600|+02:00|CEST|CEST|CEST;1577854800|-05:00|EST|EST|EST;1577836800|+00:00|UTC|UTC|UTC;1577833200|+01:00|MET|MET|MET;1577829600|+02:00|MEST|MEST|MEST;1577829600|+02:00|CEST|CEST|CEST;1577854800|-05:00|EST|EST|EST;1577836800|+00:00|UTC|UTC|UTC;1577833200|+01:00|MET|MET|MET;1577829600|+02:00|MEST|MEST|MEST;"
+    );
+}
+
+/// PHP-shaped hydration validates the timelib zone type and identifier.
+#[test]
+fn test_datetime_unserialize_validates_php_zone_type_and_identifier() {
+    let out = compile_and_run(
+        r#"<?php
+$base = 'O:8:"DateTime":3:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:%d;s:8:"timezone";s:%d:"%s";}';
+foreach ([[4, 'UTC'], [0, 'UTC'], [3, 'Nope/Nope'], [1, '+02:00'], [2, 'CEST'], [3, 'UTC']] as [$type, $zone]) {
+    $wire = sprintf($base, $type, strlen($zone), $zone);
+    try {
+        $d = unserialize($wire);
+        echo $d->format('Y-m-d H:i:s'), '|';
+    } catch (Error $error) {
+        echo 'rejected|';
+    }
+}
+try {
+    unserialize('O:17:"DateTimeImmutable":3:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:4;s:8:"timezone";s:3:"UTC";}');
+} catch (Error $error) {
+    echo $error->getMessage();
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "rejected|rejected|rejected|2020-01-01 00:00:00|2020-01-01 00:00:00|2020-01-01 00:00:00|Invalid serialization data for DateTimeImmutable object"
+    );
+}
+
+/// PHP-shaped hydration ignores integer keys and keeps colliding subclass props.
+#[test]
+fn test_datetime_unserialize_keeps_colliding_subclass_properties() {
+    let out = compile_and_run(
+        r#"<?php
+class D extends DateTime {
+    public string $timestamp = 'default-ts';
+    public string $timezone_name = 'default-tz';
+    public string $microsecond = 'default-us';
+}
+$wire = 'O:1:"D":6:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:3;s:8:"timezone";s:3:"UTC";s:9:"timestamp";s:6:"got-ts";s:13:"timezone_name";s:6:"got-tz";s:11:"microsecond";s:6:"got-us";}';
+$d = unserialize($wire);
+echo $d->format('Y-m-d H:i:s'), '|', $d->timestamp, '|', $d->timezone_name, '|', $d->microsecond, '|';
+$e = unserialize('O:1:"D":4:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:3;s:8:"timezone";s:3:"UTC";i:0;s:5:"extra";}');
+echo $e->format('Y-m-d'), '|', $e->timestamp;
+"#,
+    );
+    assert_eq!(
+        out,
+        "2020-01-01 00:00:00|got-ts|got-tz|got-us|2020-01-01|default-ts"
+    );
+}
+
+/// Compat and lower-case identifiers validate against the full tz database.
+#[test]
+fn test_datetime_unserialize_accepts_compat_and_lowercase_identifiers() {
+    let out = compile_and_run(
+        r#"<?php
+function wire(string $zone): string {
+    return 'O:8:"DateTime":3:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:3;s:8:"timezone";s:' . strlen($zone) . ':"' . $zone . '";}';
+}
+foreach (['Europe/Kiev', 'Europe/Kyiv', 'US/Eastern', 'CET', 'GMT', 'Etc/GMT+1', 'Asia/Calcutta', 'europe/rome'] as $zone) {
+    $d = unserialize(wire($zone));
+    echo $d->getTimestamp(), '|', $d->format('P'), '|', $d->format('e'), '|', $d->format('T'), '|', $d->getTimezone()->getName(), ';';
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "1577829600|+02:00|Europe/Kiev|EET|Europe/Kiev;1577829600|+02:00|Europe/Kyiv|EET|Europe/Kyiv;1577854800|-05:00|US/Eastern|EST|US/Eastern;1577833200|+01:00|CET|CET|CET;1577836800|+00:00|GMT|GMT|GMT;1577840400|-01:00|Etc/GMT+1|-01|Etc/GMT+1;1577817000|+05:30|Asia/Calcutta|IST|Asia/Calcutta;1577833200|+01:00|europe/rome|CET|europe/rome;"
+    );
+}
+
+/// Numeric offsets validate their range, zero sign, and invalid-data class.
+#[test]
+fn test_datetime_unserialize_validates_numeric_offsets() {
+    let out = compile_and_run(
+        r#"<?php
+function wire(string $zone): string {
+    return 'O:8:"DateTime":3:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:1;s:8:"timezone";s:' . strlen($zone) . ':"' . $zone . '";}';
+}
+foreach (['+99:99', '+02:99', '+15:00', '+24:00', '+00:00', '-00:00'] as $zone) {
+    try {
+        $d = unserialize(wire($zone));
+        echo $zone, ':', $d->format('P'), '|', $d->format('T'), '|', $d->format('e'), '|', $d->getTimestamp(), ';';
+    } catch (Error $error) {
+        echo $zone, ':rejected;';
+    }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "+99:99:rejected;+02:99:rejected;+15:00:+15:00|GMT+1500|+15:00|1577782800;+24:00:+24:00|GMT+2400|+24:00|1577750400;+00:00:+00:00|GMT+0000|+00:00|1577836800;-00:00:+00:00|GMT+0000|+00:00|1577836800;"
+    );
+}
+
+/// A lower-case abbreviation is stored and displayed in upper case.
+#[test]
+fn test_datetime_unserialize_normalizes_abbreviation_case() {
+    let out = compile_and_run(
+        r#"<?php
+$wire = 'O:8:"DateTime":3:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:2;s:8:"timezone";s:4:"cest";}';
+$d = unserialize($wire);
+echo $d->getTimestamp(), '|', $d->format('P'), '|', $d->format('e'), '|', $d->format('T'), '|', $d->getTimezone()->getName();
+"#,
+    );
+    assert_eq!(out, "1577829600|+02:00|CEST|CEST|CEST");
+}
+
+/// Comparisons use the private instant fields, not same-named subclass properties.
+///
+/// The typed helper is deliberate: direct relational comparison of a DateTime
+/// subclass is still rejected by the checker, but a subclass instance reaching the
+/// DateTime-typed comparison path must read DateTime's private slots.
+#[test]
+fn test_datetime_comparison_ignores_same_named_subclass_properties() {
+    let out = compile_and_run(
+        r#"<?php
+class A extends DateTime {
+    public int $timestamp = 1;
+    public int $microsecond = 2;
+}
+function cmp(DateTime $a, DateTime $b): string {
+    return ($a > $b ? 'gt' : ($a < $b ? 'lt' : 'eq')) . '|' . ($a == $b ? 'eq' : 'ne');
+}
+$a = new A('2020-01-02 00:00:00 UTC');
+$b = new DateTime('2020-01-01 00:00:00 UTC');
+echo cmp($a, $b), ';', cmp($b, $a), ';', cmp($a, $a);
+"#,
+    );
+    assert_eq!(out, "gt|ne;lt|ne;eq|eq");
+}
+
+/// A default-zone CET identifier keeps DST; an explicit DateTimeZone('CET') is fixed.
+#[test]
+fn test_datetime_display_zone_distinguishes_identifier_from_abbreviation() {
+    let out = compile_and_run(
+        r#"<?php
+function show(DateTime $d): void {
+    echo $d->format('P|T|e'), '|', $d->getOffset(), ';';
+}
+date_default_timezone_set('CET');
+show(new DateTime('2020-07-01'));
+show(new DateTime('2020-01-01'));
+date_default_timezone_set('WET');
+show(new DateTime('2020-07-01'));
+date_default_timezone_set('UTC');
+show(new DateTime('2020-07-01', new DateTimeZone('CET')));
+show(new DateTime('2020-07-01', new DateTimeZone('cest')));
+show(new DateTime('2020-07-01', new DateTimeZone('Europe/Rome')));
+"#,
+    );
+    assert_eq!(
+        out,
+        "+02:00|CEST|CET|7200;+01:00|CET|CET|3600;+01:00|WEST|WET|3600;+01:00|CET|CET|3600;+02:00|CEST|CEST|7200;+02:00|CEST|Europe/Rome|7200;"
+    );
+}
+
+/// The fixed-zone flag survives elephc's own serialize/unserialize wire shape.
+#[test]
+fn test_datetime_fixed_zone_survives_serialize_round_trip() {
+    let out = compile_and_run(
+        r#"<?php
+$fixed = new DateTime('2020-07-01', new DateTimeZone('CET'));
+date_default_timezone_set('CET');
+$identifier = new DateTime('2020-07-01');
+echo unserialize(serialize($fixed))->format('P|T|e'), ';';
+echo unserialize(serialize($identifier))->format('P|T|e'), ';';
+"#,
+    );
+    assert_eq!(out, "+01:00|CET|CET;+02:00|CEST|CET;");
+}
+
+/// A subclass constructor never runs while __unserialize() restores the date.
+#[test]
+fn test_datetime_unserialize_skips_subclass_constructor() {
+    let out = compile_and_run(
+        r#"<?php
+class D extends DateTime {
+    public function __construct(string $required) {
+        parent::__construct('1999-01-01 00:00:00', new DateTimeZone('UTC'));
+        echo 'ctor-ran|';
+    }
+}
+$d = unserialize('O:1:"D":3:{s:4:"date";s:26:"2020-01-01 00:00:00.000000";s:13:"timezone_type";i:3;s:8:"timezone";s:3:"UTC";}');
+echo $d->format('Y-m-d H:i:s'), '|', $d->getTimezone()->getName();
+"#,
+    );
+    assert_eq!(out, "2020-01-01 00:00:00|UTC");
+}
+
+/// Same-typed subclass properties must not select the old plain elephc shape.
+#[test]
+fn test_datetime_unserialize_keeps_same_typed_colliding_properties() {
+    let out = compile_and_run(
+        r#"<?php
+class D extends DateTime {
+    public int $timestamp = 1;
+    public string $timezone_name = 'tz';
+    public int $microsecond = 2;
+}
+$d = new D('2020-01-01 00:00:00', new DateTimeZone('UTC'));
+$d->timestamp = 42;
+$d->timezone_name = 'subtz';
+$d->microsecond = 7;
+$u = unserialize(serialize($d));
+echo $u->format('Y-m-d H:i:s'), '|', $u->timestamp, '|', $u->timezone_name, '|', $u->microsecond;
+"#,
+    );
+    assert_eq!(out, "2020-01-01 00:00:00|42|subtz|7");
+}
+
+/// PHP-shaped numeric offsets restore the right instant and wall clock.
+#[test]
+fn test_datetime_unserialize_restores_numeric_timezone_offsets() {
+    let out = compile_and_run(
+        r#"<?php
+foreach (['DateTime', 'DateTimeImmutable'] as $class) {
+    foreach (['+02:00', '-05:00', '+05:30'] as $zone) {
+        $wire = 'O:' . strlen($class) . ':"' . $class . '":3:{s:4:"date";s:26:"2020-01-01 00:00:00.123456";s:13:"timezone_type";i:1;s:8:"timezone";s:' . strlen($zone) . ':"' . $zone . '";}';
+        $d = unserialize($wire);
+        echo $d->format('U'), '|', $d->format('Y-m-d H:i:s'), '|', $d->format('u'), '|', $d->format('P'), '|', $d->getTimestamp(), '|', $d->getTimezone()->getName(), ';';
+    }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "1577829600|2020-01-01 00:00:00|123456|+02:00|1577829600|+02:00;1577854800|2020-01-01 00:00:00|123456|-05:00|1577854800|-05:00;1577817000|2020-01-01 00:00:00|123456|+05:30|1577817000|+05:30;1577829600|2020-01-01 00:00:00|123456|+02:00|1577829600|+02:00;1577854800|2020-01-01 00:00:00|123456|-05:00|1577854800|-05:00;1577817000|2020-01-01 00:00:00|123456|+05:30|1577817000|+05:30;"
+    );
+}
+
+/// Invalid values in elephc's own DateTime wire shape are rejected, not hydrated.
+#[test]
+fn test_datetime_unserialize_rejects_invalid_wire_shape_values() {
+    let out = compile_and_run(
+        r#"<?php
+$payloads = [
+    ['timestamp' => 0, 'timezone_name' => '', 'microsecond' => 0],
+    ['timestamp' => 0, 'timezone_name' => 'Europe/Paris ', 'microsecond' => 0],
+    ['timestamp' => 0, 'timezone_name' => "UTC\n", 'microsecond' => 0],
+    ['timestamp' => 0, 'timezone_name' => 'UTC', 'microsecond' => 1000000],
+    ['timestamp' => 0, 'timezone_name' => 'UTC', 'microsecond' => -1],
+];
+foreach ($payloads as $payload) {
+    $d = new DateTime('2020-01-01 00:00:00 UTC');
+    try {
+        $d->__unserialize($payload);
+        echo 'accepted|';
+    } catch (Error $error) {
+        echo 'rejected|';
+    }
+}
+"#,
+    );
+    assert_eq!(out, "rejected|rejected|rejected|rejected|rejected|");
+}
+
+/// Direct __unserialize() calls release replaced properties without a decoder boundary.
+#[test]
+fn test_datetime_direct_unserialize_releases_replaced_properties() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class D extends DateTime { public mixed $value = null; }
+$d = new D('2020-01-01 00:00:00 UTC');
+for ($i = 0; $i < 32; $i++) {
+    $d->__unserialize([
+        'timestamp' => 0,
+        'timezone_name' => 'UTC',
+        'microsecond' => 0,
+        'value' => new stdClass(),
+    ]);
+}
+unset($d);
+echo 'done';
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "done");
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "{}",
+        out.stderr
+    );
+}
+
+/// A throwing destructor in a replaced property cannot run before the replacement is stored.
+#[test]
+fn test_datetime_direct_unserialize_survives_throwing_destructor() {
+    let out = compile_and_run(
+        r#"<?php
+class Bomb {
+    public function __destruct(): void { throw new RuntimeException('boom'); }
+}
+class D extends DateTime { public mixed $value = null; }
+$d = new D('2020-01-01 00:00:00 UTC');
+$d->value = new Bomb();
+try {
+    $d->__unserialize([
+        'timestamp' => 0,
+        'timezone_name' => 'UTC',
+        'microsecond' => 0,
+        'value' => new stdClass(),
+    ]);
+    echo 'no-throw|';
+} catch (RuntimeException $error) {
+    echo $error->getMessage(), '|';
+}
+echo get_class($d->value), '|';
+unset($d);
+echo 'done';
+"#,
+    );
+    assert_eq!(out, "boom|stdClass|done");
+}
+
+/// A typed object property is replaced before its old owner's throwing destructor runs.
+#[test]
+fn test_datetime_direct_unserialize_replaces_typed_object_before_destructor() {
+    let out = compile_and_run(
+        r#"<?php
+class Bomb extends stdClass {
+    public function __destruct(): void { throw new RuntimeException('boom'); }
+}
+class D extends DateTime { public stdClass $value; }
+$d = new D('2020-01-01 00:00:00 UTC');
+$d->value = new Bomb();
+try {
+    $d->__unserialize([
+        'timestamp' => 0,
+        'timezone_name' => 'UTC',
+        'microsecond' => 0,
+        'value' => new stdClass(),
+    ]);
+    echo 'no-throw|';
+} catch (RuntimeException $error) {
+    echo $error->getMessage(), '|';
+}
+echo get_class($d->value), '|';
+unset($d);
+echo 'done';
+"#,
+    );
+    assert_eq!(out, "boom|stdClass|done");
+}
+
+/// Oversized offset-like suffixes are rejected instead of rewriting the year.
+#[test]
+fn test_datetime_create_rejects_oversized_offset_suffixes() {
+    let out = compile_and_run(
+        r#"<?php
+foreach (["2020-01-01 00:00:00 +999999", "2020-01-01 00:00:00 +99"] as $input) {
+    try {
+        $date = date_create($input);
+        echo $date === false ? "false|" : $date->format("c") . '|';
+    } catch (DateMalformedStringException $error) { echo "rejected|"; }
+}
+echo 'done';
+"#,
+    );
+    assert_eq!(out, "rejected|rejected|done");
+}
+
 /// `eval()` matches the same trait-collision, class-constant, and interface-default notices as
 /// compiled code.
 #[test]

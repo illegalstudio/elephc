@@ -5,6 +5,8 @@
 //! - The AST-to-EIR unit test module.
 //!
 //! Key details:
+//! - Fixtures declare `Closure` parameters, which keep the descriptor ABI these tests pin; a
+//!   declared `callable` keeps the PHP value it receives instead (`PhpType::DeclaredCallable`).
 //! - By-value owners are visible to unwinding before later arguments execute.
 //! - By-reference places are never replaced by detached evaluation temporaries.
 
@@ -143,7 +145,7 @@ $dynamic = new $name(ownerConstructorArgument(), new stdClass());
 "#;
     for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
         let module = lower_for(source, target);
-        let function = module.functions.iter().find(|function| function.name == "main").unwrap();
+        let function = module.functions.iter().find(|function| function.flags.is_main).unwrap();
         let named = function.instructions.iter().find(|inst| inst.op == Op::EvalObjectNew).unwrap();
         assert_eq!(named.result_ownership, Ownership::Owned, "{target}: constructor results own their boxes");
         assert!(function.instructions.iter().any(|inst| inst.op == Op::Release && inst.operands == [named.result.unwrap()]),
@@ -363,7 +365,7 @@ unset($text);
         let function = module
             .functions
             .iter()
-            .find(|function| function.name == "main")
+            .find(|function| function.flags.is_main)
             .unwrap();
         let source_slot = function
             .locals
@@ -482,7 +484,7 @@ fn by_reference_argument_before_spread_is_not_detached_on_all_targets() {
 
     let source = r#"<?php
 function spreadAfterRef(): int { return 1; }
-function exerciseByRefSpread(callable $callback, string &$text): void {
+function exerciseByRefSpread(Closure $callback, string &$text): void {
     $callback($text, ...[spreadAfterRef()]);
 }
 "#;
@@ -607,7 +609,7 @@ class MixedArgumentSource {
     public mixed $text = "owned";
 }
 function takeNamedString(int $later, string $text): void { echo $later; }
-function takeNamedCallable(int $later, callable $callback): void { echo $later; }
+function takeNamedCallable(int $later, Closure $callback): void { echo $later; }
 function exerciseMixedNamed(MixedArgumentSource $source, int $choice, string $code): void {
     $callback = $choice > 0 ? evaluationCallbackFirst(...) : evaluationCallbackSecond(...);
     eval($code);
@@ -847,13 +849,24 @@ function exerciseOwnedSpread(string $text): void {
         let push = owner_op(Op::PushCallOperandOwner);
         let pop = owner_op(Op::PopCallOperandOwner);
         let release = owner_op(Op::ReleaseLocalSlot);
+        // A source holding a converted `Stringable` is released early, before its owner record
+        // is popped, so a throwing destructor still finds the converted string owned; every
+        // release still comes after the later arguments are evaluated.
+        let last_release = function
+            .instructions
+            .iter()
+            .rposition(|inst| {
+                inst.op == Op::ReleaseLocalSlot && inst.immediate == Some(Immediate::LocalSlot(slot))
+            })
+            .unwrap();
         assert!(
             source_call < acquire
                 && acquire < store
                 && store < push
                 && push < later_call
+                && later_call < release
                 && later_call < pop
-                && pop < release,
+                && pop < last_release,
             "{target}: the spread source stays unwind-visible through later argument evaluation",
         );
         crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
@@ -868,7 +881,7 @@ fn descriptor_argument_containers_cover_throwing_and_growing_sources_on_all_targ
     let source = r#"<?php
 function descriptorArgument(): mixed { return "owned"; }
 function descriptorSpread() { return [1, 2, 3, 4]; }
-function exerciseDescriptorOwners(callable $callback): void {
+function exerciseDescriptorOwners(Closure $callback): void {
     $callback(descriptorArgument());
     $callback(descriptorArgument(), ...descriptorSpread());
 }
@@ -986,7 +999,7 @@ fn descriptor_sole_boxed_spread_normalizes_one_container_on_all_targets() {
 
     let source = r#"<?php
 function boxedDescriptorArguments(): array { return ["right" => 2, "left" => 1]; }
-function invokeBoxedDescriptorSpread(callable $callback): mixed {
+function invokeBoxedDescriptorSpread(Closure $callback): mixed {
     return $callback(...boxedDescriptorArguments());
 }
 "#;

@@ -1160,6 +1160,12 @@ fn widened_local_storage_type(current: &PhpType, incoming: &PhpType) -> PhpType 
         // stored raw object pointers on both sides of a store that widened the slot to boxed
         // `Mixed` afterwards, and the read after the loop took the pointer for a box.
         (PhpType::Object(_), PhpType::Object(_)) => PhpType::Object(String::new()),
+        // Both PHP array layouts share one container word, and a null/void binding stores the
+        // zero word. Keeping the incoming container type instead of boxing Mixed lets a loop's
+        // next iteration read the container it published as a plain pointer.
+        (PhpType::Void | PhpType::Never, PhpType::Array(_) | PhpType::AssocArray { .. }) => {
+            incoming
+        }
         _ => PhpType::Mixed,
     }
 }

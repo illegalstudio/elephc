@@ -38,7 +38,9 @@ pub(super) fn eval_native_descriptor_with_call_args(
                 let _ = cleanup_native_function_ref_args(&staged, values);
                 return finish_eval_argument_values(Err(status), [arg_array.take()], context, values);
             }
-            let result = values.invoke_native_callable(callback, arg_array.borrowed(), -1);
+            // Encoded weak-global invocation profile: the raw `-1` scope would set the
+            // invoker's private by-reference warning bit and silently copy by-ref args.
+            let result = values.invoke_native_callable(callback, arg_array.borrowed(), -4);
             let writeback = write_back_native_function_ref_args(&staged, context, values);
             let result = match (result, writeback) {
                 (Err(status), _) => Err(status),
@@ -96,19 +98,25 @@ fn stage_native_descriptor_args(
         };
         let parameter_type = descriptor_parameter_type(parameter.type_tag);
         let coerced = match parameter_type.as_ref() {
-            Some(parameter_type) => match eval_method_parameter_value(
-                parameter_type,
-                argument.value,
-                context,
-                values,
-            ) {
-                Ok(value) => value,
-                Err(status) => {
-                    return abort_native_descriptor_staging(
-                        status, staged, pending, context, values,
-                    );
+            Some(parameter_type) => {
+                let parameter_name = (!parameter.name.is_empty()).then_some(parameter.name.as_str());
+                match eval_method_parameter_value_or_throw(
+                    &signature.display_name,
+                    parameter_index.unwrap_or(0) + 1,
+                    parameter_name,
+                    parameter_type,
+                    argument.value,
+                    context,
+                    values,
+                ) {
+                    Ok(value) => value,
+                    Err(status) => {
+                        return abort_native_descriptor_staging(
+                            status, staged, pending, context, values,
+                        );
+                    }
                 }
-            },
+            }
             None => argument.value,
         };
         let coerced_is_temporary = coerced != argument.value;

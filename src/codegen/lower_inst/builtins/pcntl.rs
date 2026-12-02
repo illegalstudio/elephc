@@ -58,9 +58,23 @@ pub(crate) fn lower(
         ),
         PcntlRuntime::GetPriority => lower_getpriority(ctx, inst),
         PcntlRuntime::GetQosClass => lower_getqos_class(ctx, inst),
+        PcntlRuntime::PosixGetEuid => {
+            lower_zero_arg_int_bridge(ctx, inst, "posix_geteuid", "elephc_posix_geteuid")
+        }
+        PcntlRuntime::PosixGetLastError => lower_zero_arg_int_bridge(
+            ctx,
+            inst,
+            "posix_get_last_error",
+            "elephc_posix_get_last_error",
+        ),
+        PcntlRuntime::PosixGetPgrp => {
+            lower_zero_arg_int_bridge(ctx, inst, "posix_getpgrp", "elephc_posix_getpgrp")
+        }
+        PcntlRuntime::PosixIsatty => super::posix::lower_isatty(ctx, inst),
+        PcntlRuntime::PosixKill => super::posix::lower_kill(ctx, inst),
+        PcntlRuntime::PosixStrError => lower_strerror(ctx, inst, "posix_strerror"),
         PcntlRuntime::SetCpuAffinity => lower_setcpuaffinity(ctx, inst),
         PcntlRuntime::SetNs => lower_setns(ctx, inst),
-        PcntlRuntime::Kill => lower_kill(ctx, inst),
         PcntlRuntime::SetProcessGroup => lower_set_process_group(ctx, inst),
         PcntlRuntime::SetPriority => lower_setpriority(ctx, inst),
         PcntlRuntime::SetQosClass => lower_setqos_class(ctx, inst),
@@ -75,7 +89,7 @@ pub(crate) fn lower(
         PcntlRuntime::SignalMask => super::pcntl_signals::lower_sigprocmask(ctx, inst),
         PcntlRuntime::SignalTimedWait => super::pcntl_signals::lower_signal_wait(ctx, inst, true),
         PcntlRuntime::SignalWaitInfo => super::pcntl_signals::lower_signal_wait(ctx, inst, false),
-        PcntlRuntime::StrError => lower_strerror(ctx, inst),
+        PcntlRuntime::StrError => lower_strerror(ctx, inst, "pcntl_strerror"),
         PcntlRuntime::Unshare => lower_unshare(ctx, inst),
         PcntlRuntime::Wait => lower_wait(ctx, inst, false),
         PcntlRuntime::WaitId => lower_waitid(ctx, inst),
@@ -904,26 +918,6 @@ fn lower_daemon(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()>
     store_if_result(ctx, inst)
 }
 
-/// Lowers `posix_kill()` with the process identifier and signal preserved in source order.
-fn lower_kill(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    ensure_arg_count(inst, "posix_kill", 2)?;
-    load_as_int(ctx, expect_operand(inst, 0)?, "posix_kill process_id")?;
-    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    load_as_int(ctx, expect_operand(inst, 1)?, "posix_kill signal")?;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov x1, x0");                              // C arg1 = signal number
-            abi::emit_pop_reg(ctx.emitter, "x0");                              // C arg0 = target process id
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov rsi, rax");                            // C arg1 = signal number
-            abi::emit_pop_reg(ctx.emitter, "rdi");                             // C arg0 = target process id
-        }
-    }
-    ctx.emitter.bl_c("elephc_posix_kill");
-    store_if_result(ctx, inst)
-}
-
 /// Lowers `posix_setpgid()` with both process identifiers preserved in source order.
 fn lower_set_process_group(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     ensure_arg_count(inst, "posix_setpgid", 2)?;
@@ -1333,13 +1327,19 @@ fn emit_validate_priority_mode(ctx: &mut FunctionContext<'_>, name: &str, argume
     ctx.emitter.label(&valid);
 }
 
-/// Lowers `pcntl_strerror()` and persists libc's borrowed message as an owned PHP string.
-fn lower_strerror(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    ensure_arg_count(inst, "pcntl_strerror", 1)?;
+/// Lowers `pcntl_strerror()` / `posix_strerror()` and persists libc's borrowed message as an owned PHP string.
+fn lower_strerror(ctx: &mut FunctionContext<'_>, inst: &Instruction, name: &str) -> Result<()> {
+    ensure_arg_count(inst, name, 1)?;
+    super::posix::emit_int_param_guard(
+        ctx,
+        expect_operand(inst, 0)?,
+        &format!("{name}(): Argument #1 ($error_code) must be of type int, "),
+        super::posix::IntParamRejection::Throw,
+    )?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("sub sp, sp, #16");                         // reserve aligned output storage for the message length
-            load_as_int(ctx, expect_operand(inst, 0)?, "pcntl_strerror error_code")?;
+            load_as_int(ctx, expect_operand(inst, 0)?, name)?;
             ctx.emitter.instruction("mov x1, sp");                              // C arg1 writes the borrowed message length
             ctx.emitter.bl_c("elephc_pcntl_strerror");
             ctx.emitter.instruction("mov x1, x0");                              // place the borrowed pointer in PHP string result register x1
@@ -1348,7 +1348,7 @@ fn lower_strerror(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<(
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("sub rsp, 16");                             // reserve aligned output storage for the message length
-            load_as_int(ctx, expect_operand(inst, 0)?, "pcntl_strerror error_code")?;
+            load_as_int(ctx, expect_operand(inst, 0)?, name)?;
             ctx.emitter.instruction("mov edi, eax");                            // C arg0 = errno value
             ctx.emitter.instruction("mov rsi, rsp");                            // C arg1 writes the borrowed message length
             ctx.emitter.bl_c("elephc_pcntl_strerror");

@@ -11,8 +11,9 @@
 //!   avoiding source-mtime rebuilds and network access on test runners.
 //! - Translates typed runtime requirements through `LinkPlan` and supplies a test-only,
 //!   system-header-aligned build of the embedded PCRE2 shim.
-//! - Supplies the managed native curl chain and the managed native libxml2 artifact as
-//!   exact archives (`curl_native`, `xml_native`) whenever a fixture links those bridges.
+//! - Supplies the managed native curl chain, the managed native libxml2 artifact, and the
+//!   managed libzip chain as exact archives (`curl_native`, `xml_native`, `zip_native`)
+//!   whenever a fixture links those bridges.
 //! - Per-test assembly is fed to `as` over stdin so no intermediate `test.s`
 //!   file is written, which shaves ~1/3 of the file-system events the macOS
 //!   `syspolicyd` / on-access AV scans inspect during a full `cargo test`.
@@ -100,6 +101,18 @@ const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
         php_extensions: &["tokenizer"],
     },
     TestBridgeStaticlib {
+        lib_name: "elephc_filter",
+        package: "elephc-filter",
+        apple_libraries: &[],
+        php_extensions: &["filter"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_uri",
+        package: "elephc-uri",
+        apple_libraries: &[],
+        php_extensions: &["uri"],
+    },
+    TestBridgeStaticlib {
         lib_name: "elephc_tls",
         package: "elephc-tls",
         apple_libraries: &[],
@@ -142,6 +155,12 @@ const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
         package: "elephc-random",
         apple_libraries: &[],
         php_extensions: &["random"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_uri",
+        package: "elephc-uri",
+        apple_libraries: &[],
+        php_extensions: &["uri"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_mbstring",
@@ -208,6 +227,12 @@ const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
         package: "elephc-curl",
         apple_libraries: &[],
         php_extensions: &["curl"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_zip",
+        package: "elephc-zip",
+        apple_libraries: &[],
+        php_extensions: &["zip"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_fileinfo",
@@ -354,10 +379,17 @@ fn disk_cached_runtime_obj(runtime_asm: &str) -> std::path::PathBuf {
 /// through the shared on-disk cache, and keeps the path for the rest of the process.
 pub(crate) fn get_runtime_obj() -> &'static Path {
     RUNTIME_OBJ.get_or_init(|| {
+        // The shared test runtime is a superset: fixtures that inline the mixed-string
+        // ladder (notably the tokenizer prelude's PhpToken) need the handler-pop and
+        // shallow-clone families even without a source-level handler or clone.
         let runtime_asm = elephc::codegen::generate_runtime_with_features(
             8_388_608,
             target(),
-            elephc::codegen::RuntimeFeatures::none(),
+            elephc::codegen::RuntimeFeatures {
+                handler_state: true,
+                object_clone: true,
+                ..elephc::codegen::RuntimeFeatures::none()
+            },
         );
         disk_cached_runtime_obj(&runtime_asm)
     })
@@ -400,7 +432,11 @@ pub(crate) fn assemble_custom_runtime(heap_size: usize) -> std::path::PathBuf {
     let runtime_asm = elephc::codegen::generate_runtime_with_features(
         heap_size,
         target(),
-        elephc::codegen::RuntimeFeatures::none(),
+        elephc::codegen::RuntimeFeatures {
+            handler_state: true,
+            object_clone: true,
+            ..elephc::codegen::RuntimeFeatures::none()
+        },
     );
     disk_cached_runtime_obj(&runtime_asm)
 }
@@ -413,15 +449,20 @@ mod runtime_cache_tests {
     /// assembly gets a different one, and every returned object is a non-empty file.
     #[test]
     fn runtime_objects_are_shared_on_disk_by_assembly_hash() {
+        let base_features = elephc::codegen::RuntimeFeatures {
+            handler_state: true,
+            object_clone: true,
+            ..elephc::codegen::RuntimeFeatures::none()
+        };
         let base = elephc::codegen::generate_runtime_with_features(
             8_388_608,
             target(),
-            elephc::codegen::RuntimeFeatures::none(),
+            base_features,
         );
         let bigger = elephc::codegen::generate_runtime_with_features(
             16_777_216,
             target(),
-            elephc::codegen::RuntimeFeatures::none(),
+            base_features,
         );
         let first = disk_cached_runtime_obj(&base);
         let second = disk_cached_runtime_obj(&base);
@@ -503,6 +544,17 @@ fn lock_bridge_staticlib_build() -> std::sync::MutexGuard<'static, ()> {
         .get_or_init(|| Mutex::new(()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Waits briefly for a concurrent nextest process to finish writing one bridge archive.
+fn wait_for_bridge_archive(path: &Path) -> bool {
+    for _ in 0..100 {
+        if path.exists() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
 }
 
 /// Builds any requested bridge staticlibs missing from the debug target directory.
@@ -604,6 +656,18 @@ fn ensure_bridge_staticlibs(actual_link_libs: &[&str], bridge_staticlib_dir: &Pa
             "failed to build bridge staticlib {}",
             bridge.package
         );
+        // nextest runs each test in its own process, so a sibling process may be
+        // rewriting the shared archive between this build and this check. Wait for the
+        // other writer to finish; a second build repairs a genuinely stale artifact.
+        if !wait_for_bridge_archive(&archive_path) {
+            let retry = Command::new("cargo")
+                .args(["build", "-p", bridge.package])
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .status();
+            if retry.is_ok_and(|status| status.success()) {
+                let _ = wait_for_bridge_archive(&archive_path);
+            }
+        }
         assert!(
             archive_path.exists(),
             "bridge staticlib {} was built but {} is still missing",
@@ -1179,7 +1243,7 @@ mod bridge_staticlib_dir_tests {
         let resolved = bridge_staticlib_dir_for(
             None,
             Some(Path::new(
-                "/tmp/nextest-archive/target/debug/deps/codegen_tests-hash",
+                "/tmp/nextest-archive/target/debug/deps/codegen_tests_core-hash",
             )),
             Path::new("/workspace/elephc"),
             true,
@@ -1194,7 +1258,7 @@ mod bridge_staticlib_dir_tests {
         let resolved = bridge_staticlib_dir_for(
             Some(std::ffi::OsStr::new("/shared/target")),
             Some(Path::new(
-                "/tmp/nextest-archive/target/debug/deps/codegen_tests-hash",
+                "/tmp/nextest-archive/target/debug/deps/codegen_tests_core-hash",
             )),
             Path::new("/workspace/elephc"),
             true,
@@ -1208,7 +1272,7 @@ mod bridge_staticlib_dir_tests {
     fn local_tests_use_workspace_target_debug_directory() {
         let resolved = bridge_staticlib_dir_for(
             None,
-            Some(Path::new("/workspace/target/debug/deps/codegen_tests-hash")),
+            Some(Path::new("/workspace/target/debug/deps/codegen_tests_core-hash")),
             Path::new("/workspace/elephc"),
             false,
         );
@@ -1517,6 +1581,15 @@ fn test_link_plan(
             }
         }
     }
+    // Same shape for the zip bridge: `elephc_zip` is a thin FFI layer over the managed
+    // `libzip` package and its bzip2/LZMA/zlib/OpenSSL chain. A fixture whose chain is
+    // missing skips (or, under `ELEPHC_TEST_REQUIRE_ZIP_NATIVE`, panics) before it reaches
+    // this point.
+    if named.contains("elephc_zip") {
+        if let Some(packages) = zip_native_packages() {
+            push_zip_native_archives(&mut plan, packages);
+        }
+    }
     // The gmp bridge declares libgmp's `__gmpz_*` symbols without linking them; the
     // managed `gmp` package supplies the single `libgmp.a` archive at final link time.
     // The harness reads the same durable cache structurally (see `super::gmp_native`).
@@ -1556,6 +1629,28 @@ fn test_link_plan(
 fn push_curl_native_archives(
     plan: &mut elephc::link_plan::LinkPlan,
     packages: &[super::curl_native::CurlNativePackage],
+) {
+    use elephc::link_plan::LinkItem;
+
+    for package in packages {
+        plan.push(LinkItem::SearchPath(package.library_dir.clone()));
+    }
+    for package in packages {
+        for archive in &package.archives {
+            plan.push(LinkItem::managed_archive(archive, package.name));
+        }
+    }
+}
+
+/// Appends the managed libzip chain as EXACT ARCHIVES, in catalog dependency order.
+///
+/// The order is the static link order: `libzip.a` references bzip2, LZMA, zlib and libcrypto;
+/// `libssl.a` references libcrypto. No deduping against the `named` set, for the reason
+/// `push_curl_native_archives` documents: a `-l` name can be suppressed or mis-resolved,
+/// while an absolute archive path can neither.
+fn push_zip_native_archives(
+    plan: &mut elephc::link_plan::LinkPlan,
+    packages: &[ZipNativePackage],
 ) {
     use elephc::link_plan::LinkItem;
 
@@ -1677,6 +1772,13 @@ fn append_test_link_inputs(
             },
             LinkItem::NamedLibrary { name, .. } => {
                 command.arg(format!("-l{name}"));
+            }
+            LinkItem::UndefinedSymbol { name, .. } => {
+                command.arg("-u").arg(if platform == Platform::MacOS {
+                    format!("_{name}")
+                } else {
+                    name.clone()
+                });
             }
             LinkItem::SearchPath(_) | LinkItem::Framework(_) => {}
         }
@@ -2116,6 +2218,46 @@ pub(crate) fn assemble_and_run_capture(
     );
 
     let output = run_binary(&bin_path, dir);
+
+    if std::str::from_utf8(&output.stdout).is_err() || std::str::from_utf8(&output.stderr).is_err() {
+        super::diagnostics::preserve_invalid_utf8_output(user_asm, &output);
+    }
+    ProgramOutput {
+        stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
+        success: output.status.success(),
+        status: output.status,
+    }
+}
+
+/// Assembles and runs one fixture with extra environment variables.
+///
+/// Used by tests that exercise a runtime policy switch (for example
+/// `ELEPHC_PHAR_REQUIRE_HASH`) without changing the policy of the test process.
+pub(crate) fn assemble_and_run_capture_with_env(
+    user_asm: &str,
+    runtime_obj: &Path,
+    dir: &Path,
+    requirements: &TestLinkRequirements,
+    extra_link_paths: &[String],
+    extra_frameworks: &[String],
+    env: &[(&str, &std::ffi::OsStr)],
+) -> ProgramOutput {
+    let obj_path = dir.join("test.o");
+    let bin_path = dir.join("test");
+
+    assemble_from_stdin(user_asm, &obj_path);
+
+    link_binary(
+        &obj_path,
+        runtime_obj,
+        &bin_path,
+        requirements,
+        extra_link_paths,
+        extra_frameworks,
+    );
+
+    let output = run_binary_with_env(&bin_path, dir, env);
 
     if std::str::from_utf8(&output.stdout).is_err() || std::str::from_utf8(&output.stderr).is_err() {
         super::diagnostics::preserve_invalid_utf8_output(user_asm, &output);

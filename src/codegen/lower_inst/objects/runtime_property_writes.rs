@@ -19,6 +19,18 @@ const MAGIC_SET_GUARD_FRAME_BYTES: usize = TRY_HANDLER_SLOT_SIZE + 64;
 const MAGIC_SET_GUARD_NODE_OFFSET: usize = 0;
 const MAGIC_SET_GUARD_HANDLER_OFFSET: usize = 48;
 
+/// Raises PHP's call-site `TypeError` for a property argument whose storage cannot satisfy a
+/// typed by-reference parameter. The runtime unwinder transfers control, so the callee call
+/// emitted later in the same EIR block is unreachable.
+pub(in crate::codegen::lower_inst) fn lower_reference_argument_type_error(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let message = property_name_immediate(ctx, inst)?.to_string();
+    super::super::exceptions::emit_type_error(ctx, &message);
+    store_if_result(ctx, inst)
+}
+
 /// Lowers a declared object property write for statically known object receivers.
 pub(in crate::codegen::lower_inst) fn lower_prop_set(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let object = expect_operand(inst, 0)?;
@@ -210,6 +222,9 @@ fn lower_const_dynamic_prop_set_unpacked(
         // Keep runtime class, magic and dynamic-hash precedence while pruning declared slots
         // whose names cannot match this literal. The named fast path cannot stage a guarded
         // `__set` call or preserve existing-entry-before-magic precedence on its own.
+        if let Some(label) = crate::codegen::shared_literal_property_write::helper_label(ctx, inst, property) {
+            return crate::codegen::shared_literal_property_write::emit_call(ctx, object, value, inst, &label);
+        }
         // One helper per name and scope group holds the declared-slot ladder of that name, so the
         // site is a call; its size no longer follows the classes declaring the name.
         let declaring = ctx.module.classes_by_property().get(property).map_or(0, Vec::len);
@@ -420,6 +435,29 @@ pub(super) fn lower_runtime_object_prop_set(
                         inst.span.map_or(0, |span| span.line),
                     )
                 }
+                // A readonly runtime class refuses to create the name; the name itself is
+                // still stacked at offsets 0/8, so append it to php's wording.
+                PropertyRuntimeAction::RefuseRuntimeName { prefix } => {
+                    let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
+                    match ctx.emitter.target.arch {
+                        Arch::AArch64 => {
+                            abi::emit_symbol_address(ctx.emitter, "x1", &prefix_label);
+                            abi::emit_load_int_immediate(ctx.emitter, "x2", prefix_len as i64);
+                            abi::emit_load_temporary_stack_slot(ctx.emitter, "x3", 0);
+                            abi::emit_load_temporary_stack_slot(ctx.emitter, "x4", 8);
+                        }
+                        Arch::X86_64 => {
+                            abi::emit_symbol_address(ctx.emitter, "rax", &prefix_label);
+                            abi::emit_load_int_immediate(ctx.emitter, "rdx", prefix_len as i64);
+                            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 0);
+                            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", 8);
+                        }
+                    }
+                    abi::emit_call_label(ctx.emitter, "__rt_concat");
+                    abi::emit_release_temporary_stack(ctx.emitter, 32);
+                    super::super::exceptions::emit_error_from_string_result(ctx);
+                    Ok(())
+                }
                 // A class in this subtree with no hash cannot hold the name at all. php would
                 // store, so the build fails rather than dropping the write in silence.
                 _ => Err(dynamic_write_without_storage(&arm.class_name, "{runtime name}")),
@@ -447,6 +485,9 @@ pub(super) fn lower_mixed_named_prop_set(
     property: &str,
     inst: &Instruction,
 ) -> Result<()> {
+    if let Some(label) = crate::codegen::shared_literal_property_write::helper_label(ctx, inst, property) {
+        return crate::codegen::shared_literal_property_write::emit_call(ctx, object, value, inst, &label);
+    }
     // A later site of a name reaches the helper its first site asked for, without searching the
     // whole program for arms it will not emit.
     if try_lower_outlined_named_mixed_prop_set(ctx, inst, object, value, property, None)? {
@@ -490,7 +531,7 @@ pub(super) fn lower_mixed_named_prop_set(
 
     ctx.load_value_to_reg(object, abi::int_result_reg(ctx.emitter))?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    emit_branch_if_mixed_unboxed_not_object(ctx, &done_label);
+    emit_branch_if_receiver_not_object(ctx, value, &done_label)?;
     push_mixed_unboxed_object_payload(ctx);
 
     let dispatch = candidates
@@ -519,6 +560,7 @@ pub(super) fn lower_mixed_named_prop_set(
         match &candidate.action {
             MixedPropertyWriteAction::Refuse(message) => {
                 abi::emit_release_temporary_stack(ctx.emitter, 16);
+                release_unstored_adopted_value(ctx, value)?;
                 super::super::exceptions::emit_error(ctx, message);
             }
             MixedPropertyWriteAction::RefuseUnlessTagMatches { slot, message } => {
@@ -927,12 +969,40 @@ fn emit_runtime_name_stacked_write_arm(
                 abi::emit_jump(ctx.emitter, done_label);
                 Ok(())
             }
-            PropertyRuntimeAction::MagicGet | PropertyRuntimeAction::DynamicHashThenMagicGet { .. } => Err(CodegenIrError::invalid_module(
-                "runtime property write resolved to a magic getter",
+            PropertyRuntimeAction::MagicRead { .. } => Err(CodegenIrError::invalid_module(
+                "runtime property write resolved to a value read",
+            )),
+            PropertyRuntimeAction::MagicIsset { .. }
+            | PropertyRuntimeAction::MagicEmpty { .. }
+            | PropertyRuntimeAction::MagicProbe { .. } => Err(CodegenIrError::invalid_module(
+                "runtime property write resolved to a read probe",
             )),
             PropertyRuntimeAction::Refuse { .. } => Err(CodegenIrError::invalid_module(
                 "property dispatch handed a refusal arm to its action emitter",
             )),
+            // The name this miss arm matched is stacked at offsets 0/8: append it to the
+            // readonly-class wording, release the site's 32-byte block, and throw.
+            PropertyRuntimeAction::RefuseRuntimeName { prefix } => {
+                let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
+                match ctx.emitter.target.arch {
+                    Arch::AArch64 => {
+                        abi::emit_symbol_address(ctx.emitter, "x1", &prefix_label);
+                        abi::emit_load_int_immediate(ctx.emitter, "x2", prefix_len as i64);
+                        abi::emit_load_temporary_stack_slot(ctx.emitter, "x3", 0);
+                        abi::emit_load_temporary_stack_slot(ctx.emitter, "x4", 8);
+                    }
+                    Arch::X86_64 => {
+                        abi::emit_symbol_address(ctx.emitter, "rax", &prefix_label);
+                        abi::emit_load_int_immediate(ctx.emitter, "rdx", prefix_len as i64);
+                        abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 0);
+                        abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", 8);
+                    }
+                }
+                abi::emit_call_label(ctx.emitter, "__rt_concat");
+                abi::emit_release_temporary_stack(ctx.emitter, 32);
+                super::super::exceptions::emit_error_from_string_result(ctx);
+                Ok(())
+            }
         },
     )
 }
@@ -994,7 +1064,11 @@ fn declared_mixed_named_property_set_candidates(
             .properties
             .iter()
             .any(|(declared, _)| declared == property);
-        if !declares && dynamic_property_hash_offset_for_class(ctx, class_name, property)?.is_none()
+        // A readonly class or an enum declares no hash either, but php still answers the write:
+        // it raises `Cannot create dynamic property`, so the class keeps its refusal arm.
+        if !declares
+            && dynamic_property_hash_offset_for_class(ctx, class_name, property)?.is_none()
+            && !class_forbids_dynamic_properties(ctx, class_name)
         {
             continue;
         }
@@ -1087,6 +1161,10 @@ pub(super) fn mixed_property_write_candidate(
             }
         }
         PropertyRuntimeAction::Refuse { message } => MixedPropertyWriteAction::Refuse(message),
+        // A boxed receiver keeps its runtime name in a value, not in this ladder's stack
+        // frame, so the miss path owns that message. Let it answer rather than printing a
+        // prefix without the name.
+        PropertyRuntimeAction::RefuseRuntimeName { .. } => return Ok(None),
         PropertyRuntimeAction::DynamicHash { hash_offset, .. } => {
             MixedPropertyWriteAction::DynamicHash {
                 class_name: class_name.to_string(),
@@ -1110,7 +1188,11 @@ pub(super) fn mixed_property_write_candidate(
                 message,
             }
         }
-        PropertyRuntimeAction::MagicGet | PropertyRuntimeAction::DynamicHashThenMagicGet { .. } | PropertyRuntimeAction::MagicDeferred => return Ok(None),
+        PropertyRuntimeAction::MagicRead { .. }
+        | PropertyRuntimeAction::MagicDeferred
+        | PropertyRuntimeAction::MagicIsset { .. }
+        | PropertyRuntimeAction::MagicEmpty { .. }
+        | PropertyRuntimeAction::MagicProbe { .. } => return Ok(None),
     };
     Ok(Some(MixedPropertyWriteCandidate {
         class_id,
@@ -1340,12 +1422,14 @@ fn emit_refined_untyped_tag_guarded_store(
 ) -> Result<()> {
     if refined_untyped_store_tags(slot).is_empty() {
         abi::emit_release_temporary_stack(ctx.emitter, stack_cleanup);
+        release_unstored_adopted_value(ctx, value)?;
         super::super::exceptions::emit_error(ctx, message);
         return Ok(());
     }
     let store_label = ctx.next_label("refined_untyped_mixed_store");
     emit_refined_untyped_tag_guard(ctx, value, slot, &store_label)?;
     abi::emit_release_temporary_stack(ctx.emitter, stack_cleanup);
+    release_unstored_adopted_value(ctx, value)?;
     super::super::exceptions::emit_error(ctx, message);
     ctx.emitter.label(&store_label);
     let base_reg = abi::symbol_scratch_reg(ctx.emitter);
@@ -1634,6 +1718,7 @@ fn emit_runtime_magic_set_call(
         ctx.emitter,
         MAGIC_SET_GUARD_FRAME_BYTES + staged_stack_bytes,
     );
+    release_unstored_adopted_value(ctx, value)?;
     abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&caught_label);
@@ -1643,12 +1728,14 @@ fn emit_runtime_magic_set_call(
         ctx.emitter,
         MAGIC_SET_GUARD_FRAME_BYTES + staged_stack_bytes,
     );
+    release_unstored_adopted_value(ctx, value)?;
     abi::emit_jump(ctx.emitter, "__rt_throw_current");
 
     ctx.emitter.label(&recursive_label);
     abi::emit_release_temporary_stack(ctx.emitter, MAGIC_SET_GUARD_FRAME_BYTES);
     if let Some(message) = recursive_refusal {
         abi::emit_release_temporary_stack(ctx.emitter, staged_stack_bytes);
+        release_unstored_adopted_value(ctx, value)?;
         super::super::exceptions::emit_error(ctx, message);
     } else {
         if let Some(hash_offset) = hash_offset {
@@ -1670,7 +1757,13 @@ fn emit_runtime_magic_set_call(
             )?;
             abi::emit_jump(ctx.emitter, &done_label);
         } else {
-            emit_readonly_runtime_dynamic_property_error(ctx, class_name, 0, staged_stack_bytes);
+            release_unstored_adopted_value(ctx, value)?;
+            emit_readonly_runtime_dynamic_property_error(
+                ctx,
+                class_name,
+                property_value,
+                staged_stack_bytes,
+            );
         }
 
         ctx.emitter.label(&existing_label);
@@ -2078,12 +2171,14 @@ fn emit_runtime_magic_set_group(
     emit_magic_set_exception_handler_pop(ctx);
     emit_magic_set_guard_pop(ctx, MAGIC_SET_GUARD_NODE_OFFSET);
     abi::emit_release_temporary_stack(ctx.emitter, MAGIC_SET_GUARD_FRAME_BYTES + 32);
+    release_unstored_adopted_value(ctx, value)?;
     abi::emit_jump(ctx.emitter, done_label);
 
     ctx.emitter.label(&caught_label);
     emit_magic_set_exception_handler_pop(ctx);
     emit_magic_set_guard_pop(ctx, MAGIC_SET_GUARD_NODE_OFFSET);
     abi::emit_release_temporary_stack(ctx.emitter, MAGIC_SET_GUARD_FRAME_BYTES + 32);
+    release_unstored_adopted_value(ctx, value)?;
     abi::emit_jump(ctx.emitter, "__rt_throw_current");
 
     ctx.emitter.label(&recursive_label);
@@ -2092,11 +2187,52 @@ fn emit_runtime_magic_set_group(
     Ok(())
 }
 
+/// Branches to `done_label` when the unboxed receiver is not an object.
+///
+/// An adopted value box takes a separate exit that retires it first; the object path keeps the
+/// unboxed payload registers intact.
+fn emit_branch_if_receiver_not_object(
+    ctx: &mut FunctionContext<'_>,
+    value: ValueId,
+    done_label: &str,
+) -> Result<()> {
+    let value_ty = ctx.value_php_type(value)?.codegen_repr();
+    if !dynamic_property_mixed_value_adopts_source(ctx, value, &value_ty)? {
+        emit_branch_if_mixed_unboxed_not_object(ctx, done_label);
+        return Ok(());
+    }
+    let object_label = ctx.next_label("mixed_prop_set_object_receiver");
+    let not_object_label = ctx.next_label("mixed_prop_set_not_object_receiver");
+    emit_branch_if_mixed_unboxed_not_object(ctx, &not_object_label);
+    abi::emit_jump(ctx.emitter, &object_label);
+    ctx.emitter.label(&not_object_label);
+    release_unstored_adopted_value(ctx, value)?;
+    abi::emit_jump(ctx.emitter, done_label);
+    ctx.emitter.label(&object_label);
+    Ok(())
+}
+
+/// Retires an owned Mixed box this write was to adopt on a path that does not store it.
+///
+/// EIR emits no cleanup for a box the store adopts, so every exit that keeps no pointer to it ends
+/// that ownership itself: a magic `__set` that only borrowed the argument (once it returned or
+/// threw, after the local handler and guard node are gone), a non-object receiver, a dispatch miss
+/// and a refusal error.
+fn release_unstored_adopted_value(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
+    let value_ty = ctx.value_php_type(value)?.codegen_repr();
+    if !dynamic_property_mixed_value_adopts_source(ctx, value, &value_ty)? {
+        return Ok(());
+    }
+    ctx.load_value_to_result(value)?;
+    abi::emit_decref_if_refcounted(ctx.emitter, &value_ty);
+    Ok(())
+}
+
 /// Throws the readonly dynamic-property error with the active runtime name appended.
 fn emit_readonly_runtime_dynamic_property_error(
     ctx: &mut FunctionContext<'_>,
     class_name: &str,
-    name_stack_offset: usize,
+    property_value: ValueId,
     staged_stack_bytes: usize,
 ) {
     let prefix = format!(
@@ -2108,14 +2244,14 @@ fn emit_readonly_runtime_dynamic_property_error(
         Arch::AArch64 => {
             abi::emit_symbol_address(ctx.emitter, "x1", &prefix_label);
             abi::emit_load_int_immediate(ctx.emitter, "x2", prefix_len as i64);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x3", name_stack_offset);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x4", name_stack_offset + 8);
+            ctx.load_string_value_to_regs(property_value, "x3", "x4")
+                .expect("runtime property name is a string");
         }
         Arch::X86_64 => {
             abi::emit_symbol_address(ctx.emitter, "rax", &prefix_label);
             abi::emit_load_int_immediate(ctx.emitter, "rdx", prefix_len as i64);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", name_stack_offset);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", name_stack_offset + 8);
+            ctx.load_string_value_to_regs(property_value, "rdi", "rsi")
+                .expect("runtime property name is a string");
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_concat");
@@ -2339,6 +2475,32 @@ pub(super) fn lower_runtime_mixed_prop_set(
     let magic_refuse_label = ctx.next_label("mixed_dyn_prop_set_magic_refuse");
     let magic_arms = if table_mode { runtime_magic_set_arms(ctx)? } else { Vec::new() };
     let magic_groups = plan_magic_set_groups(ctx, &magic_arms);
+    // A readonly class or an enum has no hash, and php refuses to create any name there. A
+    // runtime name the class does not declare reaches this per-CLASS arm, which raises php's
+    // Error with that name instead of falling into the miss path and dropping the write.
+    let mut refusal_arms = ctx
+        .module
+        .class_infos
+        .iter()
+        .filter(|(class_name, _)| {
+            !crate::types::checker::builtin_stdclass::is_stdclass(class_name)
+                && class_forbids_dynamic_properties(ctx, class_name)
+        })
+        .map(|(class_name, class_info)| (class_info.class_id, class_name.clone()))
+        .collect::<Vec<_>>();
+    refusal_arms.sort_by_key(|(class_id, _)| *class_id);
+    let refusal_labels = refusal_arms
+        .iter()
+        .map(|(_, class_name)| {
+            ctx.next_label(&format!(
+                "mixed_dyn_prop_set_refuse_{}",
+                label_fragment(class_name)
+            ))
+        })
+        .collect::<Vec<_>>();
+    // Where a class without an addressable hash lands after the table write missed: a readonly
+    // class or an enum raises php's refusal, every other class keeps the miss path.
+    let refusal_check_label = ctx.next_label("mixed_dyn_prop_set_refusal_check");
 
     if inside_object_set_tail(ctx) {
         // The raw-object entry of the tail receives the object pointer itself.
@@ -2347,7 +2509,7 @@ pub(super) fn lower_runtime_mixed_prop_set(
     } else {
         ctx.load_value_to_reg(object, abi::int_result_reg(ctx.emitter))?;
         abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-        emit_branch_if_mixed_unboxed_not_object(ctx, &done_label);
+        emit_branch_if_receiver_not_object(ctx, value, &done_label)?;
     }
     push_mixed_unboxed_object_payload(ctx);
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
@@ -2452,7 +2614,7 @@ pub(super) fn lower_runtime_mixed_prop_set(
             emit_dynamic_creation_refusal(ctx);
         }
         ctx.emitter.label(&hash_block_label);
-        emit_table_runtime_dynamic_hash_write(ctx, value, &miss_label, line)?;
+        emit_table_runtime_dynamic_hash_write(ctx, value, &refusal_check_label, line)?;
         abi::emit_jump(ctx.emitter, &done_label);
     }
 
@@ -2491,6 +2653,7 @@ pub(super) fn lower_runtime_mixed_prop_set(
         match &candidate.action {
             MixedPropertyWriteAction::Refuse(message) => {
                 abi::emit_release_temporary_stack(ctx.emitter, 32);
+                release_unstored_adopted_value(ctx, value)?;
                 super::super::exceptions::emit_error(ctx, message);
             }
             MixedPropertyWriteAction::RefuseUnlessTagMatches { slot, message } => {
@@ -2562,6 +2725,19 @@ pub(super) fn lower_runtime_mixed_prop_set(
         }
     }
 
+    if table_mode {
+        ctx.emitter.label(&refusal_check_label);
+        for ((class_id, _), label) in refusal_arms.iter().zip(refusal_labels.iter()) {
+            emit_branch_if_stacked_object_class_matches(ctx, *class_id, 16, label);
+        }
+        abi::emit_jump(ctx.emitter, &miss_label);
+        for ((_, class_name), label) in refusal_arms.iter().zip(refusal_labels.iter()) {
+            ctx.emitter.label(label);
+            release_unstored_adopted_value(ctx, value)?;
+            emit_readonly_runtime_dynamic_property_error(ctx, class_name, property_value, 32);
+        }
+    }
+
     if delegate.is_none() && !in_tail {
         ctx.emitter.label(&stdclass_label);
         let value_ty = ctx.value_php_type(value)?.codegen_repr();
@@ -2576,6 +2752,9 @@ pub(super) fn lower_runtime_mixed_prop_set(
         emit_delegate_call_to_global_helper(ctx, object, property_value, Some(value), base_label)?;
     } else if use_tail_call {
         emit_magic_set_tail_call(ctx, object, property_value, value)?;
+    } else {
+        // Nothing stored the value: an owned box this write was to adopt is retired here.
+        release_unstored_adopted_value(ctx, value)?;
     }
     ctx.emitter.label(&done_label);
     Ok(())
@@ -3404,7 +3583,11 @@ fn unset_arm_key(
         PropertyRuntimeAction::DynamicHash { hash_offset, .. } => format!("hash|{}", hash_offset),
         PropertyRuntimeAction::DynamicMissing { .. }
         | PropertyRuntimeAction::MagicDeferred
-        | PropertyRuntimeAction::MagicGet | PropertyRuntimeAction::DynamicHashThenMagicGet { .. } => "noop".to_string(),
+        | PropertyRuntimeAction::MagicRead { .. }
+        | PropertyRuntimeAction::MagicIsset { .. }
+        | PropertyRuntimeAction::MagicEmpty { .. }
+        | PropertyRuntimeAction::MagicProbe { .. } => "noop".to_string(),
+        PropertyRuntimeAction::RefuseRuntimeName { prefix } => format!("refuse-runtime-name|{prefix}"),
     }
 }
 
@@ -3565,6 +3748,7 @@ fn emit_runtime_property_set_for_stacked_name_after_eval_probe(
     let handled = ctx.next_label("eval_prop_set_handled");
     let raise = ctx.next_label("eval_prop_set_raise");
     let done = ctx.next_label("eval_prop_set_done");
+    let adopted = dynamic_property_mixed_value_adopts_source(ctx, value, value_ty)?;
     materialize_dynamic_property_mixed_value(ctx, value, value_ty)?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     // Frame from here: [sp] Throwable out slot, [sp+16] value cell, then the caller's block.
@@ -3630,8 +3814,13 @@ fn emit_runtime_property_set_for_stacked_name_after_eval_probe(
 
     ctx.emitter.label(&plain);
     if native_done_label.is_some() {
-        abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 16);
-        abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+        // The native arms below box the value again. A cell that adopted the source's owned box
+        // hands it to their store untouched: releasing it here freed the box the store then
+        // adopted. Any other cell holds its own reference.
+        if !adopted {
+            abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 16);
+            abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+        }
         abi::emit_release_temporary_stack(ctx.emitter, 32);
         ctx.emitter.label(&done);
         return Ok(());
@@ -3815,9 +4004,17 @@ pub(super) fn emit_dynamic_plan_unset(
         // with no hash can never have created one.
         PropertyRuntimeAction::DynamicMissing { .. } => Ok(()),
         // A DIRECT name never reaches this arm: `crate::ir_lower::expr::unset` peels a runtime
-        // class declaring `__unset` off and calls the accessor there. `MagicGet` is a read-only
-        // answer and cannot be built for an unset, but it removes nothing either way.
-        PropertyRuntimeAction::MagicDeferred | PropertyRuntimeAction::MagicGet | PropertyRuntimeAction::DynamicHashThenMagicGet { .. } => Ok(()),
+        // class declaring `__unset` off and calls the accessor there. `MagicGet` and `MagicIsset`
+        // are read-only answers and cannot be built for an unset, but they remove nothing either
+        // way.
+        PropertyRuntimeAction::MagicDeferred
+        | PropertyRuntimeAction::MagicRead { .. }
+        | PropertyRuntimeAction::MagicIsset { .. }
+        | PropertyRuntimeAction::MagicEmpty { .. }
+        | PropertyRuntimeAction::MagicProbe { .. } => Ok(()),
+        PropertyRuntimeAction::RefuseRuntimeName { .. } => Err(CodegenIrError::invalid_module(
+            "unset() resolved to a runtime-name refusal",
+        )),
         PropertyRuntimeAction::Refuse { .. } => Err(CodegenIrError::invalid_module(
             "property dispatch handed a refusal arm to its action emitter",
         )),
@@ -4246,6 +4443,11 @@ fn emit_mixed_runtime_name_unset_arm(
             abi::emit_release_temporary_stack(ctx.emitter, 32);
             abi::emit_jump(ctx.emitter, done_label);
         }
+        PropertyRuntimeAction::RefuseRuntimeName { .. } => {
+            return Err(CodegenIrError::invalid_module(
+                "unset() resolved to a runtime-name refusal",
+            ))
+        }
         // php refuses the access from this scope, so nothing is removed and nothing is read.
         PropertyRuntimeAction::Refuse { message } => {
             let message = message.clone();
@@ -4263,7 +4465,10 @@ fn emit_mixed_runtime_name_unset_arm(
         // this phase either, and php's accessor removes nothing from storage in any case.
         PropertyRuntimeAction::DynamicMissing { .. }
         | PropertyRuntimeAction::MagicDeferred
-        | PropertyRuntimeAction::MagicGet | PropertyRuntimeAction::DynamicHashThenMagicGet { .. } => {
+        | PropertyRuntimeAction::MagicRead { .. }
+        | PropertyRuntimeAction::MagicIsset { .. }
+        | PropertyRuntimeAction::MagicEmpty { .. }
+        | PropertyRuntimeAction::MagicProbe { .. } => {
             abi::emit_release_temporary_stack(ctx.emitter, 32);
             abi::emit_jump(ctx.emitter, done_label);
         }
@@ -4350,8 +4555,12 @@ fn plan_unset_rows(
             }
             PropertyRuntimeAction::DynamicMissing { .. }
             | PropertyRuntimeAction::MagicDeferred
-            | PropertyRuntimeAction::MagicGet
-            | PropertyRuntimeAction::DynamicHashThenMagicGet { .. } => Some(Class::Noop),
+            | PropertyRuntimeAction::MagicRead { .. }
+            | PropertyRuntimeAction::MagicIsset { .. }
+            | PropertyRuntimeAction::MagicEmpty { .. }
+            | PropertyRuntimeAction::MagicProbe { .. } => Some(Class::Noop),
+            // A runtime-name refusal never reaches an unset: the inline arm reports it.
+            PropertyRuntimeAction::RefuseRuntimeName { .. } => None,
             PropertyRuntimeAction::DynamicHash { hash_offset, .. } => Some(Class::Hash(*hash_offset)),
         });
     }

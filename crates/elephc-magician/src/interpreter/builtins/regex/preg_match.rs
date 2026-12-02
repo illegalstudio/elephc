@@ -37,7 +37,11 @@ pub(in crate::interpreter) fn eval_builtin_preg_match_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    with_eval_call_arguments(args, context, scope, values, |evaluated_args, context, _, values| {
+    // Releasing the previous `$matches` (at the write, or when the argument owners drop after
+    // the call) can run a destructor whose nested `preg_*` call resets the error state. php-src
+    // empties `$matches` before matching, so the call's own outcome is restored last.
+    let mut outcome = None;
+    let result = with_eval_call_arguments(args, context, scope, values, |evaluated_args, context, _, values| {
         let (bound, _) = bind_evaluated_ref_builtin_args(
             &["pattern", "subject", "matches", "flags", "offset"],
             &evaluated_args,
@@ -47,8 +51,10 @@ pub(in crate::interpreter) fn eval_builtin_preg_match_call(
         let subject = required_evaluated_ref_arg(&bound, 1)?;
         let flags = optional_evaluated_ref_arg(&bound, 3).map(|arg| arg.value);
         let offset = optional_evaluated_ref_arg(&bound, 4).map(|arg| arg.value);
+        let flags = eval_preg_match_flags(flags, context, values)?;
+        let offset = eval_preg_offset_value(offset, values)?;
         let Some(matches) = optional_evaluated_ref_arg(&bound, 2) else {
-            return eval_preg_match_result_at(pattern.value, subject.value, offset, values);
+            return eval_preg_match_result(pattern.value, subject.value, offset, values);
         };
         let target = matches
             .ref_target
@@ -57,39 +63,37 @@ pub(in crate::interpreter) fn eval_builtin_preg_match_call(
         eval_preg_define_matches_target(&target, matches.value, context, values)?;
         let (result, matches_array) =
             eval_preg_match_capture_result(pattern.value, subject.value, flags, offset, values)?;
+        outcome = Some(eval_preg_last_error_code());
+        // A pattern php rejects leaves `$matches` as it was.
         if let Some(matches_array) = matches_array {
             eval_write_preg_matches_target(&target, matches_array, context, values)?;
         }
         Ok(result)
-    })
+    });
+    if let (Some(code), Ok(_)) = (outcome, &result) {
+        eval_preg_set_last_error(code);
+    }
+    result
 }
 
-/// Returns whether one regex matches the subject string.
+/// Returns whether one regex matches from the PHP `$offset` without building captures.
+///
+/// An offset past the end returns `false`, as PHP does.
 pub(in crate::interpreter) fn eval_preg_match_result(
     pattern: RuntimeCellHandle,
     subject: RuntimeCellHandle,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_preg_match_result_at(pattern, subject, None, values)
-}
-
-/// Returns whether one regex matches at or after PHP's optional byte offset.
-pub(in crate::interpreter) fn eval_preg_match_result_at(
-    pattern: RuntimeCellHandle,
-    subject: RuntimeCellHandle,
-    offset: Option<RuntimeCellHandle>,
+    offset: i64,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let Some(regex) = eval_preg_regex(pattern, "preg_match", values)? else {
         return values.bool_value(false);
     };
     let subject = values.string_bytes(subject)?;
-    let Some(offset) = eval_preg_start_offset(offset, subject.len(), values)? else {
+    let Some(start) = eval_preg_start_offset(offset, subject.len()) else {
         return values.bool_value(false);
     };
-    let matched = regex.captures_at(&subject, offset).is_some();
-    if !matched && crate::regex_provider::regex_last_error() != 0 {
-        // A failed match (a subject that is not valid UTF-8 under `u`) is false, not 0.
+    let matched = regex.captures_at(&subject, start).is_some();
+    if eval_preg_failed() {
         return values.bool_value(false);
     }
     values.int(i64::from(matched))
@@ -97,33 +101,28 @@ pub(in crate::interpreter) fn eval_preg_match_result_at(
 
 /// Returns the match flag plus PHP `$matches` capture array for one regex search.
 ///
+/// The search starts at the PHP `$offset` while anchors and lookbehind still see the
+/// whole subject. An offset past the end returns `false` with an empty array, as PHP does.
 /// No array comes back for a pattern php rejects: `$matches` is left as it was.
 pub(in crate::interpreter) fn eval_preg_match_capture_result(
     pattern: RuntimeCellHandle,
     subject: RuntimeCellHandle,
-    flags: Option<RuntimeCellHandle>,
-    offset: Option<RuntimeCellHandle>,
+    flags: i64,
+    offset: i64,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(RuntimeCellHandle, Option<RuntimeCellHandle>), EvalStatus> {
     let Some(regex) = eval_preg_regex(pattern, "preg_match", values)? else {
         return Ok((values.bool_value(false)?, None));
     };
     let subject = values.string_bytes(subject)?;
-    let flags = eval_preg_match_flags(flags, values)?;
     let offset_capture = flags & EVAL_PREG_OFFSET_CAPTURE != 0;
     let unmatched_as_null = flags & EVAL_PREG_UNMATCHED_AS_NULL != 0;
-    let Some(offset) = eval_preg_start_offset(offset, subject.len(), values)? else {
-        let matches = eval_preg_capture_array(
-            &subject,
-            &regex,
-            None,
-            offset_capture,
-            unmatched_as_null,
-            values,
-        )?;
-        return Ok((values.bool_value(false)?, Some(matches)));
+    let Some(start) = eval_preg_start_offset(offset, subject.len()) else {
+        let matches = values.array_new(0)?;
+        let result = values.bool_value(false)?;
+        return Ok((result, Some(matches)));
     };
-    if let Some(captures) = regex.captures_at(&subject, offset) {
+    if let Some(captures) = regex.captures_at(&subject, start) {
         let matches = eval_preg_capture_array(
             &subject,
             &regex,
@@ -143,75 +142,56 @@ pub(in crate::interpreter) fn eval_preg_match_capture_result(
         unmatched_as_null,
         values,
     )?;
-    let matched = if crate::regex_provider::regex_last_error() != 0 {
-        values.bool_value(false)?
-    } else {
-        values.int(0)?
-    };
+    // A match error (malformed UTF-8, exhausted limits) is PHP `false` with `[]`.
+    let matched = if eval_preg_failed() { values.bool_value(false)? } else { values.int(0)? };
     Ok((matched, Some(matches)))
 }
 
-/// Returns supported `preg_match()` flags.
+/// Returns the `preg_match()` flags, raising PHP's `ValueError` for an order flag.
+///
+/// php-src rejects any bit of the low order byte for the non-global match and ignores
+/// other unknown bits, so only the two capture-shape flags are kept.
 pub(in crate::interpreter) fn eval_preg_match_flags(
     flags: Option<RuntimeCellHandle>,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<i64, EvalStatus> {
     let Some(flags) = flags else {
         return Ok(0);
     };
     let flags = eval_int_value(flags, values)?;
-    let supported = EVAL_PREG_OFFSET_CAPTURE | EVAL_PREG_UNMATCHED_AS_NULL;
-    if flags & !supported != 0 {
-        return Err(EvalStatus::RuntimeFatal);
+    if flags & 0xff != 0 {
+        return eval_throw_builtin_value_error(
+            "preg_match(): Argument #4 ($flags) must be a PREG_* constant",
+            context,
+            values,
+        );
     }
-    Ok(flags)
+    Ok(flags & (EVAL_PREG_OFFSET_CAPTURE | EVAL_PREG_UNMATCHED_AS_NULL))
 }
 
 /// Dispatches by-value `preg_match()` calls after argument binding.
 pub(in crate::interpreter) fn eval_preg_match_values_result(
     evaluated_args: &[RuntimeCellHandle],
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    match evaluated_args {
-        [pattern, subject] => eval_preg_match_result(*pattern, *subject, values),
-        [pattern, subject, _matches] => {
-            values.warning(
-                "preg_match(): Argument #3 ($matches) must be passed by reference, value given",
-            )?;
-            let (matched, matches) =
-                eval_preg_match_capture_result(*pattern, *subject, None, None, values)?;
-            if let Some(matches) = matches {
-                values.release(matches)?;
-            }
-            Ok(matched)
-        }
-        [pattern, subject, _matches, flags] => {
-            values.warning(
-                "preg_match(): Argument #3 ($matches) must be passed by reference, value given",
-            )?;
-            let (matched, matches) =
-                eval_preg_match_capture_result(*pattern, *subject, Some(*flags), None, values)?;
-            if let Some(matches) = matches {
-                values.release(matches)?;
-            }
-            Ok(matched)
-        }
-        [pattern, subject, _matches, flags, offset] => {
-            values.warning(
-                "preg_match(): Argument #3 ($matches) must be passed by reference, value given",
-            )?;
-            let (matched, matches) = eval_preg_match_capture_result(
-                *pattern,
-                *subject,
-                Some(*flags),
-                Some(*offset),
-                values,
-            )?;
-            if let Some(matches) = matches {
-                values.release(matches)?;
-            }
-            Ok(matched)
-        }
-        _ => Err(EvalStatus::RuntimeFatal),
+    let (pattern, subject, rest) = match evaluated_args {
+        [pattern, subject, rest @ ..] if rest.len() <= 3 => (*pattern, *subject, rest),
+        _ => return Err(EvalStatus::RuntimeFatal),
+    };
+    if rest.is_empty() {
+        return eval_preg_match_result(pattern, subject, 0, values);
     }
+    values.warning(
+        "preg_match(): Argument #3 ($matches) must be passed by reference, value given",
+    )?;
+    let flags = eval_preg_match_flags(rest.get(1).copied(), context, values)?;
+    let offset = eval_preg_offset_value(rest.get(2).copied(), values)?;
+    let (matched, matches) =
+        eval_preg_match_capture_result(pattern, subject, flags, offset, values)?;
+    if let Some(matches) = matches {
+        values.release(matches)?;
+    }
+    Ok(matched)
 }

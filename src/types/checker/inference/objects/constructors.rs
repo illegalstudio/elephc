@@ -169,9 +169,10 @@ impl Checker {
                         // Error, so its call site is recorded and lowered to that throw
                         // before the constructor is entered (keeping `#0 {main}`).
                         if self.defers_private_constructor_to_runtime(&class_name) {
+                            let scope = self.current_loop_storage_scope.clone();
                             crate::types::checker::record_throw_access_site(
                                 &mut self.throw_access_sites,
-                                self.current_loop_storage_scope.clone(),
+                                &scope,
                                 expr.span,
                                 crate::types::ThrowAccessInfo {
                                     span: expr.span,
@@ -274,6 +275,13 @@ impl Checker {
                         ));
                     }
                 }
+                self.require_strict_prelude_constructor_args(
+                    &effective_sig,
+                    &normalized_args,
+                    env,
+                    class_name.as_str(),
+                    expr.span,
+                )?;
                 self.check_user_declared_call(
                     &effective_sig,
                     args,
@@ -306,6 +314,56 @@ impl Checker {
             }
         }
         Ok(PhpType::Object(class_name))
+    }
+
+    /// Applies PHP's strict parameter comparison to a widened prelude constructor.
+    ///
+    /// `finfo::__construct` stores `$flags` and `$magic_database` in boxed ABI slots so the
+    /// prelude can reproduce PHP's own coercion and TypeError paths. The call still binds
+    /// against the declared types, which is what `declare(strict_types=1)` compares.
+    fn require_strict_prelude_constructor_args(
+        &mut self,
+        sig: &FunctionSig,
+        args: &[Expr],
+        env: &TypeEnv,
+        class_name: &str,
+        span: crate::span::Span,
+    ) -> Result<(), CompileError> {
+        if !self.strict_types
+            || !self
+                .classes
+                .get(class_name)
+                .is_some_and(|info| info.is_internal)
+                || self.internal_class_decls.contains(class_name)
+        {
+            return Ok(());
+        }
+        for (index, arg) in args.iter().enumerate() {
+            if crate::fileinfo_prelude::abi::widened_method_param(
+                class_name, "__construct", index,
+            )
+            .is_none()
+            {
+                continue;
+            }
+            let Some(annotation) = sig.param_type_exprs.get(index).and_then(|expr| expr.as_ref())
+            else {
+                continue;
+            };
+            let declared = self.resolve_declared_param_type_hint(
+                annotation,
+                span,
+                &format!("Constructor '{}::__construct'", class_name),
+            )?;
+            let actual = self.infer_type(arg, env)?;
+            self.require_strict_types_param_binding(
+                &declared,
+                &actual,
+                arg.span,
+                &format!("Constructor '{}::__construct'", class_name),
+            )?;
+        }
+        Ok(())
     }
 
     /// Infers constructor arguments for a class that may have been declared by a prior eval call.
@@ -1126,7 +1184,7 @@ impl Checker {
         };
         let Some(sig) = self.resolve_fiber_callable_sig(callback, env)? else {
             let callback_ty = self.infer_type(callback, env)?;
-            if callback_ty == PhpType::Callable
+            if callback_ty.is_callable_like()
                 || callback_ty == PhpType::Str
                 || crate::types::checker::builtins::runtime_callable_array_type(&callback_ty)
             {

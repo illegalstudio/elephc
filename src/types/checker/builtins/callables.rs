@@ -82,7 +82,7 @@ pub(super) fn specialize_dynamic_assoc_variadic_user_callback(
 /// Validates call user func array dynamic arg array and returns a compile error when it is unsupported.
 fn validate_call_user_func_array_dynamic_arg_array(
     checker: &mut Checker,
-    sig: &crate::types::FunctionSig,
+    _sig: &crate::types::FunctionSig,
     arg_array: &Expr,
     _span: crate::span::Span,
     env: &TypeEnv,
@@ -92,14 +92,6 @@ fn validate_call_user_func_array_dynamic_arg_array(
         return Err(CompileError::new(
             arg_array.span,
             "call_user_func_array() second argument must be an array",
-        ));
-    }
-    if matches!(arg_array.kind, ExprKind::ArrayLiteralAssoc(_))
-        && sig.ref_params.iter().any(|is_ref| *is_ref)
-    {
-        return Err(CompileError::new(
-            arg_array.span,
-            "call_user_func_array() does not support associative argument literals for callbacks with by-reference parameters",
         ));
     }
     Ok(())
@@ -327,7 +319,7 @@ pub(crate) fn check_array_walk_callback_builtin_call(
     label: &str,
 ) -> Result<PhpType, CompileError> {
     let mut callback_arg_types =
-        array_walk_callback_arg_types(checker, arr_ty, callback, extra_arg.clone(), recursive);
+        array_walk_callback_arg_types(checker, arr_ty, callback, extra_arg.clone(), recursive, env);
     // An invokable object declares its arity through `__invoke`: `array_walk($a, $this->walker)`
     // hands it the key like any callback that takes two parameters.
     if callback_arg_types.len() == 1 && extra_arg.is_none() {
@@ -373,11 +365,16 @@ fn check_array_callback_builtin_call_in_engine_frame(
     writable_mixed_value: bool,
 ) -> Result<PhpType, CompileError> {
     let mut callback_env = env.clone();
+    let first_param_by_ref = callback_first_param_is_by_ref(checker, callback, env);
     let callback_args = callback_arg_types
         .iter()
         .enumerate()
         .map(|(index, ty)| {
-            if index == 0
+            if index == 0 && first_param_by_ref {
+                // A by-reference parameter rejects the integer/string literals used for
+                // by-value probes, and an untyped `&$value` needs mixed storage.
+                writable_mixed_callback_dummy_arg(index, span, &mut callback_env)
+            } else if index == 0
                 && writable_mixed_value
                 && *ty == PhpType::Mixed
             {
@@ -669,7 +666,7 @@ fn check_descriptor_callable_target_call(
     env: &TypeEnv,
 ) -> Result<PhpType, CompileError> {
     let sig = checker.resolve_first_class_callable_sig(target, callback.span, env)?;
-    checker.check_known_callable_call_allowing_by_ref_spread(
+    checker.check_known_callable_call_by_value(
         &sig,
         callback_args,
         callback.span,
@@ -1364,18 +1361,26 @@ fn check_callback_builtin_call_in_engine_frame(
         return checker.check_function_call(cb_name, callback_args, span, env);
     }
 
-    if let Some(sig) = checker.resolve_expr_callable_sig(callback, env)? {
-        if matches!(callback.kind, ExprKind::Closure { .. }) {
-            return checker.check_engine_invoked_userland_callback_call(
-                &sig,
-                callback_args,
-                span,
-                env,
-                label,
-            );
+    // A declared `callable` local copied out of an array or another value reaches the builtin
+    // as a boxed value with no static descriptor, so its result is boxed like any runtime
+    // callback. A `callable` parameter keeps the signature its callers bound to it.
+    let boxed_declared_callable = matches!(&callback.kind, ExprKind::Variable(name)
+        if env.get(name) == Some(&PhpType::DeclaredCallable)
+            && !checker.callable_param_names.contains(name));
+    if !boxed_declared_callable {
+        if let Some(sig) = checker.resolve_expr_callable_sig(callback, env)? {
+            if matches!(callback.kind, ExprKind::Closure { .. }) {
+                return checker.check_engine_invoked_userland_callback_call(
+                    &sig,
+                    callback_args,
+                    span,
+                    env,
+                    label,
+                );
+            }
+            let callback_args = walk_surplus_trimmed(label, callback_args, &sig);
+            return checker.check_engine_invoked_callback_call(&sig, callback_args, span, env, label);
         }
-        let callback_args = walk_surplus_trimmed(label, callback_args, &sig);
-        return checker.check_engine_invoked_callback_call(&sig, callback_args, span, env, label);
     }
 
     if let Some(ret_ty) =
@@ -1414,7 +1419,7 @@ fn check_callback_builtin_call_in_engine_frame(
     if (callback_builtin_allows_runtime_string_descriptor(label)
         && type_may_hold_runtime_callable(&callback_ty))
         || (matches!(label, "usort() callback" | "uksort() callback" | "uasort() callback")
-            && callback_ty.codegen_repr() == PhpType::Callable)
+            && (callback_ty.codegen_repr() == PhpType::Callable || callback_ty.is_callable_like()))
     {
         // Sort emitters already invoke descriptors and validate their selected
         // targets at runtime. A callable-returning factory may have no static
@@ -1735,8 +1740,9 @@ pub(crate) fn check_call_user_func_array(
             &arg_array_ty,
         )?;
         if let Some(elems) = static_args.as_deref() {
-            let ret_ty = checker.check_known_callable_call_allowing_by_ref_spread(
-                &sig,
+            let strict_sig = checker.first_class_prelude_strict_adapter_signature(target, &sig);
+            let ret_ty = checker.check_known_callable_call_by_value(
+                strict_sig.as_ref().unwrap_or(&sig),
                 elems,
                 span,
                 env,
@@ -1792,8 +1798,10 @@ pub(crate) fn check_call_user_func_array(
                 &arg_array_ty,
             )?;
             if let Some(elems) = static_args.as_deref() {
-                let ret_ty = checker.check_known_callable_call_allowing_by_ref_spread(
-                    &sig,
+                let strict_sig =
+                    checker.first_class_prelude_strict_adapter_signature(&target, &sig);
+                let ret_ty = checker.check_known_callable_call_by_value(
+                    strict_sig.as_ref().unwrap_or(&sig),
                     elems,
                     span,
                     env,
@@ -1879,8 +1887,10 @@ pub(crate) fn check_call_user_func_array(
                 )?;
             }
             if let Some(elems) = static_args.as_deref() {
-                let ret_ty = checker.check_known_callable_call_allowing_by_ref_spread(
-                    &sig,
+                let strict_sig =
+                    checker.prelude_strict_adapter_signature(Some(&cb_name), None, None, &sig);
+                let ret_ty = checker.check_known_callable_call_by_value(
+                    strict_sig.as_ref().unwrap_or(&sig),
                     elems,
                     span,
                     env,
@@ -1960,7 +1970,7 @@ pub(crate) fn check_call_user_func_array(
     if let Some(sig) = checker.resolve_expr_callable_sig(&args[0], env)? {
         validate_call_user_func_array_dynamic_arg_array(checker, &sig, &args[1], span, env)?;
         if let Some(elems) = static_args.as_deref() {
-            let ret_ty = checker.check_known_callable_call_allowing_by_ref_spread(
+            let ret_ty = checker.check_known_callable_call_by_value(
                 &sig,
                 elems,
                 span,
@@ -1982,7 +1992,7 @@ pub(crate) fn check_call_user_func_array(
         checker.record_unresolved_callee_argument_aliases(&args[1..]);
         return Ok(PhpType::Mixed);
     }
-    if matches!(callback_ty, PhpType::Callable | PhpType::Mixed | PhpType::Union(_))
+    if matches!(callback_ty, PhpType::Callable | PhpType::DeclaredCallable | PhpType::Mixed | PhpType::Union(_))
         && call_user_func_array_arg_container_is_supported(&arg_array_ty)
     {
         // A Mixed/Union callback is validated and dispatched at runtime by tag
@@ -2036,8 +2046,9 @@ pub(crate) fn check_call_user_func(
                 env,
             )?
         };
-        let ret_ty = checker.check_known_callable_call_allowing_by_ref_spread(
-            &sig,
+        let strict_sig = checker.first_class_prelude_strict_adapter_signature(target, &sig);
+        let ret_ty = checker.check_known_callable_call_by_value(
+            strict_sig.as_ref().unwrap_or(&sig),
             &args[1..],
             span,
             env,
@@ -2078,8 +2089,9 @@ pub(crate) fn check_call_user_func(
             checker
                 .closure_return_types
                 .insert(var_name.clone(), sig.return_type.clone());
-            let ret_ty = checker.check_known_callable_call_allowing_by_ref_spread(
-                &sig,
+            let strict_sig = checker.first_class_prelude_strict_adapter_signature(&target, &sig);
+            let ret_ty = checker.check_known_callable_call_by_value(
+                strict_sig.as_ref().unwrap_or(&sig),
                 &args[1..],
                 span,
                 env,
@@ -2089,7 +2101,7 @@ pub(crate) fn check_call_user_func(
         }
         if let Some(target) = checker.callable_array_targets.get(var_name).cloned() {
             let sig = checker.resolve_first_class_callable_sig(&target, args[0].span, env)?;
-            let ret_ty = checker.check_known_callable_call_allowing_by_ref_spread(
+            let ret_ty = checker.check_known_callable_call_by_value(
                 &sig,
                 &args[1..],
                 span,
@@ -2153,8 +2165,10 @@ pub(crate) fn check_call_user_func(
             );
         }
         if let Some(sig) = checker.functions.get(cb_name.as_str()).cloned() {
-            let ret_ty = checker.check_known_callable_call_allowing_by_ref_spread(
-                &sig,
+            let strict_sig =
+                checker.prelude_strict_adapter_signature(Some(&cb_name), None, None, &sig);
+            let ret_ty = checker.check_known_callable_call_by_value(
+                strict_sig.as_ref().unwrap_or(&sig),
                 &args[1..],
                 span,
                 env,
@@ -2181,7 +2195,7 @@ pub(crate) fn check_call_user_func(
         }
         let target = CallableTarget::Function(Name::from(cb_name.clone()));
         let sig = checker.resolve_first_class_callable_sig(&target, span, env)?;
-        let ret_ty = checker.check_known_callable_call_allowing_by_ref_spread(
+        let ret_ty = checker.check_known_callable_call_by_value(
             &sig,
             &args[1..],
             span,
@@ -2205,7 +2219,7 @@ pub(crate) fn check_call_user_func(
         return Ok(ret_ty);
     }
     if let Some(sig) = checker.resolve_expr_callable_sig(&args[0], env)? {
-        let ret_ty = checker.check_known_callable_call_allowing_by_ref_spread(
+        let ret_ty = checker.check_known_callable_call_by_value(
             &sig,
             &args[1..],
             span,
@@ -2225,7 +2239,7 @@ pub(crate) fn check_call_user_func(
         }
         return Ok(PhpType::Mixed);
     }
-    if matches!(callback_ty, PhpType::Callable | PhpType::Mixed | PhpType::Union(_)) {
+    if matches!(callback_ty, PhpType::Callable | PhpType::DeclaredCallable | PhpType::Mixed | PhpType::Union(_)) {
         // A Mixed/Union callback — e.g. a callable stored in an untyped property
         // and read back boxed — is validated at runtime: the `Op::ExprCall`
         // lowering unboxes it and dispatches by tag (string name, closure, or
@@ -2327,6 +2341,7 @@ pub(crate) fn array_walk_callback_arg_types(
     callback: &Expr,
     extra_arg: Option<PhpType>,
     recursive: bool,
+    env: &TypeEnv,
 ) -> Vec<PhpType> {
     let (elem_ty, key_ty) = if recursive {
         array_walk_recursive_leaf_types(arr_ty)
@@ -2336,7 +2351,7 @@ pub(crate) fn array_walk_callback_arg_types(
     if let Some(extra) = extra_arg {
         return vec![elem_ty, key_ty, extra];
     }
-    if callback_declares_at_least_two_params(checker, callback) {
+    if callback_declares_at_least_two_params(checker, callback, env) {
         vec![elem_ty, key_ty]
     } else {
         vec![elem_ty]
@@ -2347,31 +2362,134 @@ pub(crate) fn array_walk_callback_arg_types(
 ///
 /// Literal closures and already-resolved callable variables expose their declared arity. Other
 /// runtime-selected shapes keep the single-parameter contract the checker can prove here.
-fn callback_declares_at_least_two_params(checker: &Checker, callback: &Expr) -> bool {
+fn callback_declares_at_least_two_params(
+    checker: &Checker,
+    callback: &Expr,
+    env: &TypeEnv,
+) -> bool {
     match &callback.kind {
         ExprKind::Closure { params, .. } => params.len() >= 2,
         ExprKind::Variable(name) => checker
             .callable_sigs
             .get(name)
             .is_some_and(callback_signature_accepts_walk_key),
-        ExprKind::StringLiteral(name) => {
-            let canonical = checker
-                .canonical_function_name_folded(name.as_str())
-                .unwrap_or_else(|| name.trim_start_matches('\\').to_string());
-            checker
-                .functions
-                .get(canonical.as_str())
-                .is_some_and(callback_signature_accepts_walk_key)
-                || checker
-                    .fn_decls
-                    .get(canonical.as_str())
-                    .is_some_and(|decl| decl.params.len() >= 2 || decl.variadic.is_some())
+        ExprKind::StringLiteral(name) => user_callback_accepts_walk_key(checker, name),
+        ExprKind::FirstClassCallable(CallableTarget::Function(name)) => {
+            user_callback_accepts_walk_key(checker, name.as_str())
         }
+        ExprKind::FirstClassCallable(target) => first_class_method_signature(checker, target, env)
+            .is_some_and(callback_signature_accepts_walk_key),
         ExprKind::Assignment { value, .. } => {
-            callback_declares_at_least_two_params(checker, value)
+            callback_declares_at_least_two_params(checker, value, env)
         }
         _ => false,
     }
+}
+
+/// Reports whether a named user callback consumes the walk key, ignoring ASCII case.
+fn user_callback_accepts_walk_key(checker: &Checker, name: &str) -> bool {
+    let canonical = checker
+        .canonical_function_name_folded(name)
+        .unwrap_or_else(|| name.trim_start_matches('\\').to_string());
+    checker
+        .functions
+        .get(canonical.as_str())
+        .is_some_and(callback_signature_accepts_walk_key)
+        || checker
+            .fn_decls
+            .get(canonical.as_str())
+            .is_some_and(|decl| decl.params.len() >= 2 || decl.variadic.is_some())
+}
+
+/// Reports whether the callback assigns through its first parameter.
+fn callback_first_param_is_by_ref(checker: &Checker, callback: &Expr, env: &TypeEnv) -> bool {
+    match &callback.kind {
+        ExprKind::Closure { params, .. } => {
+            params.first().is_some_and(|(_, _, _, by_ref)| *by_ref)
+        }
+        ExprKind::StringLiteral(name) => user_callback_first_param_is_by_ref(checker, name),
+        ExprKind::FirstClassCallable(CallableTarget::Function(name)) => {
+            user_callback_first_param_is_by_ref(checker, name.as_str())
+        }
+        ExprKind::FirstClassCallable(target) => first_class_method_signature(checker, target, env)
+            .is_some_and(|sig| sig.ref_params.first().copied().unwrap_or(false)),
+        ExprKind::Variable(name) => checker
+            .callable_sigs
+            .get(name)
+            .is_some_and(|sig| sig.ref_params.first().copied().unwrap_or(false)),
+        _ => false,
+    }
+}
+
+/// Returns the method signature of a static or instance first-class callable.
+fn first_class_method_signature<'a>(
+    checker: &'a Checker,
+    target: &CallableTarget,
+    env: &TypeEnv,
+) -> Option<&'a FunctionSig> {
+    match target {
+        CallableTarget::StaticMethod { receiver, method } => {
+            let StaticReceiver::Named(class_name) = receiver else {
+                return None;
+            };
+            class_method_signature(checker, class_name.as_str(), method, true)
+        }
+        CallableTarget::Method { object, method } => {
+            let ExprKind::Variable(name) = &object.kind else {
+                return None;
+            };
+            let PhpType::Object(class_name) = env.get(name)?.codegen_repr() else {
+                return None;
+            };
+            class_method_signature(checker, &class_name, method, false)
+        }
+        CallableTarget::Function(_) => None,
+    }
+}
+
+/// Looks up a class method, preferring static methods for `Class::method(...)`.
+fn class_method_signature<'a>(
+    checker: &'a Checker,
+    class_name: &str,
+    method: &str,
+    prefer_static: bool,
+) -> Option<&'a FunctionSig> {
+    let requested = class_name.trim_start_matches('\\');
+    let class_info = checker.classes.get(requested).or_else(|| {
+        let folded = php_symbol_key(requested);
+        checker
+            .classes
+            .iter()
+            .find(|(name, _)| php_symbol_key(name) == folded)
+            .map(|(_, info)| info)
+    })?;
+    let method_key = php_symbol_key(method);
+    if prefer_static {
+        class_info
+            .static_methods
+            .get(&method_key)
+            .or_else(|| class_info.methods.get(&method_key))
+    } else {
+        class_info
+            .methods
+            .get(&method_key)
+            .or_else(|| class_info.static_methods.get(&method_key))
+    }
+}
+
+/// Reports whether a named user function assigns through its first parameter.
+fn user_callback_first_param_is_by_ref(checker: &Checker, name: &str) -> bool {
+    let canonical = checker
+        .canonical_function_name_folded(name)
+        .unwrap_or_else(|| name.trim_start_matches('\\').to_string());
+    checker
+        .functions
+        .get(canonical.as_str())
+        .is_some_and(|sig| sig.ref_params.first().copied().unwrap_or(false))
+        || checker
+            .fn_decls
+            .get(canonical.as_str())
+            .is_some_and(|decl| decl.ref_params.first().copied().unwrap_or(false))
 }
 
 /// Reports whether a resolved callable signature can consume the walk key argument.

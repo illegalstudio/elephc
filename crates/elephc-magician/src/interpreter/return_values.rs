@@ -63,6 +63,7 @@ pub(in crate::interpreter) fn eval_declared_return_control_value(
 
 /// Applies a registered native/AOT return type to an already materialized result.
 pub(in crate::interpreter) fn eval_declared_native_return_value(
+    callee: Option<&str>,
     return_type: Option<&EvalParameterType>,
     return_owner: Option<&str>,
     called_class_name: Option<&str>,
@@ -85,7 +86,7 @@ pub(in crate::interpreter) fn eval_declared_native_return_value(
             return Err(EvalStatus::RuntimeFatal);
         }
         eval_declared_return_value(
-            return_type, return_owner, called_class_name, value, context, values,
+            callee, false, return_type, return_owner, called_class_name, value, context, values,
         )
     })();
     finish_declared_return_value(value, result, context, values)
@@ -161,6 +162,8 @@ fn eval_declared_explicit_return_value(
         return eval_throw_type_error(&format!("{callee}(): Return value must be of type {expected}, null returned"), context, values);
     }
     eval_declared_return_value(
+        Some(callee),
+        context.strict_types(),
         return_type,
         return_owner,
         called_class_name,
@@ -171,7 +174,12 @@ fn eval_declared_explicit_return_value(
 }
 
 /// Applies a non-void declared return type to one returned runtime value.
+///
+/// `strict` selects PHP's strict return rules; compiled AOT callables pass `false` because
+/// their declared return values are already checked when the host is compiled.
 fn eval_declared_return_value(
+    callee: Option<&str>,
+    strict: bool,
     return_type: &EvalParameterType,
     return_owner: Option<&str>,
     called_class_name: Option<&str>,
@@ -195,14 +203,34 @@ fn eval_declared_return_value(
         }
         return Err(EvalStatus::RuntimeFatal);
     }
-    for variant in return_type.variants() {
-        if !eval_scalar_coercion_is_allowed(variant, value, context, values)? {
-            continue;
-        }
-        if let Some(coerced) =
-            eval_method_parameter_scalar_coercion(variant, value, context, values)?
+    if strict {
+        // A strict fragment allows only exact return types plus int-to-float widening.
+        if values.type_tag(value)? == EVAL_TAG_INT
+            && return_type
+                .variants()
+                .iter()
+                .any(|variant| matches!(variant, EvalParameterTypeVariant::Float))
         {
-            return Ok(coerced);
+            return values.cast_float(value);
+        }
+        if let Some(callee) = callee {
+            return eval_throw_return_type_error(
+                callee,
+                return_owner,
+                called_class_name,
+                return_type,
+                value,
+                context,
+                values,
+            );
+        }
+    } else {
+        for variant in return_type.variants() {
+            if let Some(coerced) =
+                eval_method_parameter_scalar_coercion(variant, value, context, values)?
+            {
+                return Ok(coerced);
+            }
         }
     }
     if return_type.variants().iter().any(|ty| matches!(ty, EvalParameterTypeVariant::Generic(_)))
@@ -449,24 +477,6 @@ fn eval_declared_return_type_is_void(return_type: &EvalParameterType) -> bool {
     !return_type.allows_null()
         && !return_type.is_intersection()
         && matches!(return_type.variants(), [EvalParameterTypeVariant::Void])
-}
-
-/// Returns whether one scalar coercion is allowed under the mode in force.
-///
-/// `declare(strict_types=1)` turns every scalar coercion off with ONE exception php keeps: an
-/// int where a float is declared still widens. Measured with `php -n` 8.5.6: `takesInt("5")`
-/// throws under strict and returns 6 without it, while `takesFloat(5)` returns 5 in both.
-pub(in crate::interpreter) fn eval_scalar_coercion_is_allowed(
-    variant: &EvalParameterTypeVariant,
-    value: RuntimeCellHandle,
-    context: &ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<bool, EvalStatus> {
-    if !context.strict_types() {
-        return Ok(true);
-    }
-    Ok(matches!(variant, EvalParameterTypeVariant::Float)
-        && values.type_tag(value)? == EVAL_TAG_INT)
 }
 
 /// Spells one declared type the way PHP spells it in a `TypeError`.

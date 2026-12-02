@@ -26,8 +26,8 @@
 //!   (`synthetic_class::unread_params`), so it cannot disagree with what `build()` would do.
 
 use crate::parser::ast::{
-    AttributeGroup, BinOp, CType, CastType, Expr, ExprKind, Program, StaticReceiver, Stmt,
-    StmtKind, TypeExpr, Visibility,
+    AttributeGroup, BinOp, CType, CastType, Expr, ExprKind, Program, StaticReceiver,
+    Stmt, StmtKind, TypeExpr, Visibility,
 };
 use crate::synthetic_class::unread_params;
 
@@ -672,6 +672,15 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
             lit(property),
             expr(source, depth)
         ),
+        StmtKind::Global { vars } => format!(
+            "s_global({})",
+            lit(&vars.join(","))
+        ),
+        StmtKind::NestedArrayAssign { target, value } => format!(
+            "s_nested_array_assign({}, {})",
+            expr(target, depth),
+            expr(value, depth)
+        ),
         StmtKind::PropertyAssign {
             object,
             property,
@@ -925,6 +934,45 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
             )
         }
         StmtKind::Synthetic(body) => format!("s_synthetic({})", stmt_vec(body, depth)),
+        StmtKind::EnumDecl {
+            name,
+            generics,
+            backing_type,
+            cases,
+            implements,
+            trait_uses,
+            methods,
+            constants,
+        } => {
+            assert!(generics.is_none(), "generic enums are not modelled");
+            assert!(backing_type.is_none(), "backed enums are not modelled");
+            assert!(implements.is_empty(), "enum interfaces are not modelled");
+            assert!(trait_uses.is_empty(), "enum traits are not modelled");
+            assert!(methods.is_empty(), "enum methods are not modelled");
+            assert!(constants.is_empty(), "enum constants are not modelled");
+            let cases = cases
+                .iter()
+                .map(|case| {
+                    assert!(case.value.is_none(), "backed enum cases are not modelled");
+                    assert!(case.attributes.is_empty(), "enum case attributes are not modelled");
+                    format!(
+                        "EnumCaseDecl {{ name: {}.to_string(), value: None, span: Span::dummy(), attributes: Vec::new() }}",
+                        lit(&case.name)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "Stmt::new(StmtKind::EnumDecl {{ name: {}.to_string(), generics: None, backing_type: None, cases: vec![{}], implements: Vec::new(), trait_uses: Vec::new(), methods: Vec::new(), constants: Vec::new() }}, Span::dummy())",
+                lit(name),
+                cases
+            )
+        }
+        StmtKind::NestedArrayAssign { target, value } => format!(
+            "Stmt::new(StmtKind::NestedArrayAssign {{ target: {}, value: {} }}, Span::dummy())",
+            expr(target, depth),
+            expr(value, depth)
+        ),
         other => panic!("transcribe: unmodelled statement {:?}", other),
     }
 }
@@ -957,6 +1005,7 @@ fn expr(value: &Expr, depth: usize) -> String {
         ExprKind::Negate(inner) => format!("e_neg({})", expr(inner, depth)),
         ExprKind::Not(inner) => format!("e_not({})", expr(inner, depth)),
         ExprKind::ErrorSuppress(inner) => format!("e_error_suppress({})", expr(inner, depth)),
+        ExprKind::Clone(inner) => format!("e_clone({})", expr(inner, depth)),
         ExprKind::Cast { target, expr: inner } => format!(
             "e_cast(CastType::{}, {})",
             cast_type(target),
@@ -1146,6 +1195,7 @@ fn expr(value: &Expr, depth: usize) -> String {
             by_ref_return,
             captures,
             capture_refs,
+            ..
         } => {
             assert!(variadic.is_none(), "a variadic closure is not modelled");
             assert!(!variadic_by_ref, "a by-ref variadic is not modelled");
@@ -1380,6 +1430,7 @@ mod tests {
                 crate::pdo_prelude::OptionalDrivers::from_build_environment(),
             ),
             "image" => crate::image_prelude::image_declarations(),
+            "zip" => crate::zip_prelude::zip_declarations(),
             other => panic!("unknown prelude {other}"),
         };
         let php = std::fs::read_to_string(&php_path).expect("must read the PHP fixture");
@@ -1396,6 +1447,14 @@ mod tests {
             };
             let left = strip_spans(&format!("{:?}", built_stmt));
             let right = strip_spans(&format!("{:?}", parsed_stmt));
+            // The zip prelude deliberately marks the user-visible ZipArchive class as
+            // real PHP source so var_dump() consults __debugInfo(); the parsed fixture is
+            // internal. Normalize that intentional difference for the structural oracle.
+            let left = if which == "zip" {
+                left.replace("source_mode: Php", "source_mode: Internal")
+            } else {
+                left
+            };
             if left != right {
                 if let Ok(dir) = std::env::var("ELEPHC_ORACLE_DUMP") {
                     std::fs::write(format!("{dir}/built.txt"), left.replace("}, ", "},\n"))
@@ -1405,6 +1464,35 @@ mod tests {
                 }
                 panic!("mismatch in {label}");
             }
+        }
+    }
+
+    /// Always-on structural equality check for the hand-built zip prelude.
+    ///
+    /// `converted_prelude_matches_its_php_on_request` only runs when the oracle
+    /// environment variables are set; this test binds the zip builder to its committed
+    /// provenance file in every normal `cargo test` run.
+    #[test]
+    fn zip_prelude_matches_its_php_source() {
+        let built = crate::zip_prelude::zip_declarations();
+        let php_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/php_src/zip/prelude.php");
+        let php = std::fs::read_to_string(php_path).expect("zip prelude fixture");
+        let tokens = crate::lexer::tokenize(&php).expect("zip prelude must tokenize");
+        let parsed = crate::parser::parse_internal(&tokens).expect("zip prelude must parse");
+
+        assert_eq!(built.len(), parsed.len(), "zip declaration count");
+        for (built_stmt, parsed_stmt) in built.iter().zip(parsed.iter()) {
+            let label = match &built_stmt.kind {
+                StmtKind::FunctionDecl { name, .. }
+                | StmtKind::ClassDecl { name, .. }
+                | StmtKind::ExternFunctionDecl { name, .. } => name.clone(),
+                _ => "<other>".to_string(),
+            };
+            let left = strip_spans(&format!("{:?}", built_stmt))
+                .replace("source_mode: Php", "source_mode: Internal");
+            let right = strip_spans(&format!("{:?}", parsed_stmt));
+            assert_eq!(left, right, "zip prelude mismatch in {label}");
         }
     }
 

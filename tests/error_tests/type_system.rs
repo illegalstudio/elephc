@@ -115,6 +115,8 @@ fn test_error_variadic_by_ref_argument_rejects_array_property_storage() {
 
 /// A nested element of a `mixed` property can be passed to a `mixed &` parameter, as in php; the
 /// writeback is observable and the program output matches php.
+
+/// Mixed property storage cannot provide the declared array slot needed by nested ref writeback.
 #[test]
 fn test_by_ref_argument_accepts_nested_mixed_property_storage() {
     for access in ["$box->items[0]", "$box->items[0][0]"] {
@@ -122,6 +124,19 @@ fn test_by_ref_argument_accepts_nested_mixed_property_storage() {
             "<?php function setv(mixed &$value): void {{}} class Box {{ public mixed $items = [[1]]; }} $box = new Box(); setv({access});"
         ));
     }
+}
+
+/// A static `iterable` property passed directly to a by-reference parameter keeps the
+/// "must be passed a variable" refusal. Instance properties take the copy-in/copy-out path
+/// covered by `codegen::references::test_by_reference_untyped_property_widens_storage`.
+#[test]
+fn test_error_by_ref_argument_rejects_static_iterable_property_storage() {
+    // Instance properties use the boxed-temporary write-back; a static `iterable` slot
+    // cannot provide the declared array storage that write-back needs.
+    expect_error(
+        "<?php function setv(mixed &$value): void {} class Box { public static iterable $value = []; } setv(Box::$value);",
+        "must be passed a variable",
+    );
 }
 
 /// Builds the non-null PHP array contract without assuming indexed or associative storage.
@@ -132,8 +147,7 @@ fn declared_array_contract() -> PhpType {
     ])
 }
 
-/// Verifies that `??=` with no right-hand side expression produces an "Unexpected token" error.
-/// Input: `$x ??=;` — the semicolon terminates the expression with no RHS.
+/// Verifies `??=` without a right-hand expression reports the parser's unexpected-token error.
 #[test]
 fn test_error_null_coalesce_assignment_missing_rhs() {
     expect_error("<?php $x ??=;", "Unexpected token");
@@ -1103,6 +1117,102 @@ class C {
     public function m(int $x = (W::A ? W::A : W::Missing)->value): int { return $x; }
 }
 "#,
+    );
+}
+
+/// A backed-case value must still be a constant expression of the backing type: a string
+/// constant cannot back an int enum, and a function call is rejected as PHP does.
+#[test]
+fn test_error_enum_case_value_must_fold_to_the_backing_type() {
+    expect_error(
+        r#"<?php
+final class Codes { public const NAME = 'n'; }
+enum Level: int { case Low = Codes::NAME; }
+"#,
+        "Enum case type string does not match enum backing type int",
+    );
+    expect_error(
+        r#"<?php
+enum Level: string { case Low = PHP_EOL . strtoupper('x'); }
+"#,
+        "Constant expression contains invalid operations",
+    );
+}
+
+/// A literal array decides a condition only when building it is clean: an array key is PHP's
+/// fatal "Illegal offset type", a fractional float or `null` key raises a deprecation and a float
+/// outside the `i64` range a warning, so such an array is not dropped as a known-true condition
+/// and the case value does not fold.
+#[test]
+fn test_error_enum_case_value_keeps_arrays_with_invalid_keys_undecided() {
+    for key in [
+        "[]", "[1]", "1.5", "null", "9223372036854775808.0", "-9223372036854777856.0", "1e300",
+        "INF",
+    ] {
+        expect_error(
+            &format!("<?php\nenum E: int {{ case A = [{key} => 1] ? 7 : 8; }}\n"),
+            "Enum case value E::A cannot be evaluated at compile time",
+        );
+    }
+    expect_error(
+        "<?php\nenum E: int { case A = ['k' => [[] => 1]] ? 7 : 8; }\n",
+        "Enum case value E::A cannot be evaluated at compile time",
+    );
+    expect_error(
+        "<?php\nenum E: int { case A = [1, 'a' => 2, 1.5 => 3] ? 7 : 8; }\n",
+        "Enum case value E::A cannot be evaluated at compile time",
+    );
+}
+
+/// After an int key of `PHP_INT_MAX` PHP has no next key, so an append throws "Cannot add
+/// element to the array as the next element is already occupied": such an array is not a
+/// known-true condition and the case value does not fold.
+#[test]
+fn test_error_enum_case_value_keeps_arrays_overflowing_the_next_key_undecided() {
+    for array in [
+        "[PHP_INT_MAX => 1, 2]",
+        "[9223372036854775807 => 1, 2]",
+        "['9223372036854775807' => 1, 2]",
+        "[9223372036854775806 => 1, 2, 3]",
+        "[9223372036854775807 => 1, 1 => 'k', 2]",
+    ] {
+        expect_error(
+            &format!("<?php\nenum E: int {{ case A = {array} ? 7 : 8; }}\n"),
+            "Enum case value E::A cannot be evaluated at compile time",
+        );
+    }
+}
+
+/// A backed-case value is checked for PHP's forbidden constant-expression forms before folding
+/// prunes a branch: a class or user constant does not decide a branch at compile time, so a
+/// variable or call in the branch it skips is still rejected, with PHP's messages.
+#[test]
+fn test_error_enum_case_value_rejects_forbidden_constant_expression_forms() {
+    let invalid = "Constant expression contains invalid operations";
+    for source in [
+        "<?php\nclass C { const YES = true; }\nenum E: int { case A = C::YES ? 1 : $x; }\n",
+        "<?php\nconst Z = true;\nenum E: int { case A = Z ? 1 : strlen('a'); }\n",
+        "<?php\nenum E: string { case A = 'a' . $x; }\n",
+        "<?php\nenum E: int { case A = [1, 2][$i]; }\n",
+        "<?php\nenum E: int { case A = (1 ? 1 : 2) + $x; }\n",
+    ] {
+        expect_error(source, invalid);
+    }
+    expect_error(
+        "<?php\nenum E: int { case A = PHP_INT_SIZE ? new stdClass : 1; }\n",
+        "New expressions are not supported in this context",
+    );
+    expect_error(
+        "<?php\nenum E: int { case A = static::X; }\n",
+        "\"static::\" is not allowed in compile-time constants",
+    );
+    expect_error(
+        "<?php\nenum E: int { case A = (object) []; }\n",
+        "Object casts are not supported in this context",
+    );
+    expect_error(
+        "<?php\nenum E: int { case A = function () { return 1; }; }\n",
+        "Closures in constant expressions must be static",
     );
 }
 
@@ -4016,7 +4126,7 @@ fn test_concatenation_evidence_does_not_survive_a_disqualifying_write() {
 /// that the checker really marked each one.
 #[test]
 fn test_every_lowering_fixture_takes_the_mixed_storage_path() {
-    for source in crate::locals_retype_fixtures::MIXED_STORAGE_FIXTURES.iter().copied() {
+    for source in super::locals_retype_fixtures::MIXED_STORAGE_FIXTURES.iter().copied() {
         let result = check_source_full(source)
             .unwrap_or_else(|error| panic!("fixture must type-check: {}\n{}", error.message, source));
         assert!(
@@ -4068,7 +4178,7 @@ fn test_every_lowering_fixture_takes_the_mixed_storage_path() {
 ///   entry here.
 #[test]
 fn test_every_lowering_fixture_takes_the_retype_path() {
-    for &source in crate::locals_retype_fixtures::RETYPE_FIXTURES {
+    for &source in super::locals_retype_fixtures::RETYPE_FIXTURES {
         let result = check_source_full(source)
             .unwrap_or_else(|error| panic!("fixture must type-check: {}\n{}", error.message, source));
         // The WARNING is no longer part of "took the retype path": a fixture that retypes between
@@ -4130,7 +4240,7 @@ fn test_retype_warning_only_names_a_storage_class_change() {
 /// honest about still taking the boxed path.
 #[test]
 fn test_the_capture_only_lowering_fixture_is_marked_silently() {
-    let source = crate::locals_retype_fixtures::SILENT_MIXED_CAPTURE;
+    let source = super::locals_retype_fixtures::SILENT_MIXED_CAPTURE;
     let result = check_source_full(source).expect("fixture must type-check");
     assert!(
         result.mixed_storage_local_names().contains("m"),
@@ -4423,4 +4533,74 @@ class FollowupBadStrictCounter implements FollowupStrictCounter {
     #[\ReturnTypeWillChange] public function count(): string { return "5"; }
 }
 "#, "incompatible return type string (interface returns int)");
+}
+
+/// A backed case whose value folds to a literal of another type reports php 8.5's type mismatch
+/// message, naming the value's type and the backing type (#2525).
+#[test]
+fn test_error_enum_case_type_mismatch_uses_php_message() {
+    for (backing, value, actual) in [
+        ("int", "'x'", "string"),
+        ("int", "'1'", "string"),
+        ("int", "1.5", "float"),
+        ("int", "true", "bool"),
+        ("int", "null", "null"),
+        ("int", "[1]", "array"),
+        ("int", "[]", "array"),
+        ("int", "['a' => 1]", "array"),
+        ("int", "[[1]]", "array"),
+        ("int", "[1 => 2, 3]", "array"),
+        ("int", "[1 => 2, 3 + 4]", "array"),
+        ("int", "[1 + 1 => 2, 3]", "array"),
+        ("string", "1", "int"),
+        ("string", "1.5", "float"),
+    ] {
+        expect_error(
+            &format!("<?php\nenum E: {backing} {{ case A = {value}; }}\n"),
+            &format!("Enum case type {actual} does not match enum backing type {backing}"),
+        );
+    }
+}
+
+/// Two cases with one backing value report php 8.5's message naming the first case that holds
+/// it and the repeating case, for int and string enums and for folded values (#2525).
+#[test]
+fn test_error_enum_duplicate_value_names_both_cases() {
+    expect_error(
+        "<?php\nenum F: string { case A = 'a'; case B = 'a'; }\n",
+        "Duplicate value in enum F for cases A and B",
+    );
+    expect_error(
+        "<?php\nenum F: int { case A = 1; case B = 2; case C = 1; }\n",
+        "Duplicate value in enum F for cases A and C",
+    );
+    expect_error(
+        "<?php\nenum F: int { case A = 1; case B = 0 + 1; }\n",
+        "Duplicate value in enum F for cases A and B",
+    );
+}
+
+/// A source interface redeclaration keeps a strict return contract despite ReturnTypeWillChange.
+#[test]
+fn test_iterator_return_type_will_change_keeps_source_contract_strict() {
+    expect_error(r#"<?php
+interface StrictLegacyIterator extends Iterator { public function current(): string; }
+class InvalidLegacyIterator implements StrictLegacyIterator {
+    #[\ReturnTypeWillChange] public function current(): int { return 1; }
+    public function next(): void {}
+    public function key(): mixed { return 0; }
+    public function valid(): bool { return false; }
+    public function rewind(): void {}
+}
+"#, "incompatible return type int (interface returns string)");
+}
+
+/// Strict files compare a definite scalar against union members by identity, without the
+/// weak-mode coercion that would turn `true` into `1` or `"1"`.
+#[test]
+fn test_error_strict_types_rejects_union_scalar_binding() {
+    expect_error(
+        "<?php declare(strict_types=1); function want(int|string $value): void {} want(true);",
+        "`declare(strict_types=1)` is active in this file",
+    );
 }

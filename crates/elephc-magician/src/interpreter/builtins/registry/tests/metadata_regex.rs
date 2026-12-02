@@ -30,6 +30,10 @@ fn declared_builtin_registry_derives_regex_metadata() {
         Some(EvalBuiltinDefaultValue::Null)
     );
     assert_eq!(
+        eval_declared_builtin_default_value("preg_match_all", 3),
+        Some(EvalBuiltinDefaultValue::Int(0))
+    );
+    assert_eq!(
         eval_declared_builtin_default_value("preg_match", 4),
         Some(EvalBuiltinDefaultValue::Int(0))
     );

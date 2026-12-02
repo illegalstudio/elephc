@@ -165,6 +165,8 @@ fn rewrite_expr(
     parent_name: ParentScope<'_>,
 ) -> Result<Expr, CompileError> {
     let kind = match &expr.kind {
+        ExprKind::Runtime(_) => return Err(CompileError::new(expr.span, "Runtime fragment syntax is not a native class constant")),
+        ExprKind::Reference(inner) => ExprKind::Reference(Box::new(rewrite_expr(inner, class_name, parent_name)?)),
         // `IncludeValue` is a transient parser node fully expanded by the resolver;
         // it can never reach this pass.
         ExprKind::IncludeValue { .. } => unreachable!(
@@ -298,6 +300,7 @@ fn rewrite_expr(
         },
         ExprKind::Closure {
             params,
+            param_attributes,
             variadic,
             variadic_by_ref,
             variadic_type,
@@ -323,6 +326,7 @@ fn rewrite_expr(
                     ))
                 })
                 .collect::<Result<Vec<_>, CompileError>>()?,
+            param_attributes: param_attributes.clone(),
             variadic: variadic.clone(),
             variadic_by_ref: *variadic_by_ref,
             variadic_type: variadic_type.clone(),

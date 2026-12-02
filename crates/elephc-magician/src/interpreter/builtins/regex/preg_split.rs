@@ -69,13 +69,16 @@ pub(in crate::interpreter) fn eval_preg_split_result(
     let mut segments = 0usize;
     let mut cursor = 0;
 
-    for captures in regex.captures_iter(&subject) {
+    // The limit is checked before each match runs: PHP never runs the matches past it, so
+    // their errors must not fail the call.
+    let mut matches = regex.captures_iter(&subject);
+    while !eval_preg_split_reached_limit(segments, limit) {
+        let Some(captures) = matches.next() else {
+            break;
+        };
         let Some(matched) = captures.get(0) else {
             continue;
         };
-        if eval_preg_split_reached_limit(segments, limit) {
-            break;
-        }
         if eval_preg_split_push_piece(
             &mut pieces,
             &subject[cursor..matched.start()],
@@ -88,6 +91,9 @@ pub(in crate::interpreter) fn eval_preg_split_result(
             eval_preg_split_push_captures(&mut pieces, &subject, &captures, no_empty);
         }
         cursor = matched.end();
+    }
+    if eval_preg_failed() {
+        return values.bool_value(false);
     }
     let _ = eval_preg_split_push_piece(&mut pieces, &subject[cursor..], cursor, no_empty);
 

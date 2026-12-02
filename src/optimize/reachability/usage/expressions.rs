@@ -25,6 +25,11 @@ impl Scanner<'_> {
     /// Scans one expression and records all declaration edges it contains.
     pub(super) fn scan_expr(&mut self, expr: &Expr) {
         match &expr.kind {
+            ExprKind::Runtime(runtime) => {
+                self.unresolved_callable_hazard();
+                for value in runtime.exprs() { self.scan_expr(value); }
+            },
+            ExprKind::Reference(inner) => self.scan_expr(inner),
             ExprKind::FunctionCall { name, args } => self.scan_function_call(name.as_str(), args),
             // A run-time `['Closure', 'fromCallable']` resolves to the injected helper the codegen
             // table points at; this string is the helper's only reference.
@@ -158,7 +163,8 @@ impl Scanner<'_> {
                 let classes: HashSet<String> = self.receiver_class(receiver).into_iter().collect();
                 // `Closure::fromCallable('f')` invokes what it names, like `call_user_func`.
                 if classes.contains(&php_symbol_key("Closure"))
-                    && php_symbol_key(method) == php_symbol_key("fromCallable")
+                    && (php_symbol_key(method) == php_symbol_key("fromCallable")
+                        || method == crate::parser::ast::DYNAMIC_CALLABLE_FACTORY)
                 {
                     self.callable_or_hazard(args.first().map(unwrap_named_arg));
                 }
@@ -769,7 +775,11 @@ impl Scanner<'_> {
         };
         for requirement in requirements {
             match requirement {
-                crate::builtins::semantics::BuiltinRequirement::Bridge(library)
+                crate::builtins::semantics::BuiltinRequirement::Bridge(library) => {
+                    self.usage.required_libraries.insert(library.to_string());
+                    self.usage.runtime_bridge_libraries.insert(library.to_string());
+                }
+                crate::builtins::semantics::BuiltinRequirement::BridgeIdentity(library)
                 | crate::builtins::semantics::BuiltinRequirement::SystemLibrary(library)
                 | crate::builtins::semantics::BuiltinRequirement::MacOsLibrary(library) => {
                     self.usage.required_libraries.insert(library.to_string());

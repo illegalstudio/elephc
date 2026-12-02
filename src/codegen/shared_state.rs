@@ -12,6 +12,8 @@
 //!   string-result owner contract. Every invoker binds the same container layout, so two
 //!   wrappers agreeing on those three can safely share one emitted body.
 //! - Receiver-bearing descriptors cache only immutable templates; each call still captures its object.
+//! - Boxed-callable selectors are queued by conversion policy and emitted after the bodies,
+//!   so equivalent sites call one selector instead of each expanding every candidate.
 //! - Owns the module-wide assembly label counter. It must not be per function: the readable part
 //!   of a label is a lossy fragment of the PHP function/block name, so only a module-unique
 //!   trailing id keeps two functions with similar names from emitting the same label.
@@ -65,11 +67,15 @@ type StaticCasesEntry = (Option<Vec<String>>, std::sync::Arc<Vec<RuntimeStaticMe
 /// Receiver-captured descriptor templates, bucketed by `instance_descriptor_bucket`.
 type InstanceDescriptorMap =
     crate::fast_hash::FastMap<u64, Vec<RuntimeInstanceMethodDescriptorCacheEntry>>;
+mod module_runtime;
+mod module_callables;
+
 /// Optional runtime families discovered while codegen lowers synthetic EIR functions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GeneratedRuntimeFeatures {
     pub(crate) handler_state: bool,
     pub(crate) object_clone: bool,
+    pub(crate) addcslashes: bool,
 }
 
 /// Module-wide artifacts emitted once and reused by every function lowering context.
@@ -182,8 +188,16 @@ pub(crate) struct SharedCodegenState {
     /// `emitted_keyed_helpers` does not hold their keys; a pass that runs after the last
     /// de-duplication (the callable-argument normalizer) consults this instead.
     merged_helper_scopes: HashSet<String>,
+    /// Immutable source-body facts shared with literal-only wrapper snapshots.
+    module_runtime_facts: std::cell::OnceCell<module_runtime::ModuleRuntimeFacts>,
+    /// Immutable function, extern and public include-group names shared by all contexts.
+    module_callable_index: std::cell::OnceCell<module_callables::ModuleCallableIndex>,
+    /// Global symbols whose local aliases can expose a persistent boxed reference wrapper.
+    global_reference_names: std::cell::OnceCell<std::collections::HashSet<String>>,
     /// Descriptor argument adapters need the shared boxed-callable normalizer.
     pub(super) callable_argument_normalizer: bool,
+    /// Descriptor invokers' coercive `int`/`float` parameter helpers have been emitted.
+    pub(super) invoker_numeric_param_helpers: bool,
     generated_runtime_features: GeneratedRuntimeFeatures,
     /// Declared parameter contracts cached independently of emitted method bodies.
     pub(super) literal_methods: super::literal_method_index::LiteralMethodIndex,
@@ -323,6 +337,10 @@ pub(crate) struct SharedCodegenState {
     reflection_class_builders: Vec<(String, String, String)>,
     /// How many of `reflection_class_builders` have been emitted.
     reflection_class_builders_emitted: usize,
+    /// Repeated literal-name Mixed reads, keyed by lexical scope, name and fetch mode.
+    pub(super) literal_property_read_helpers: Option<super::shared_literal_property_read::ReadPlan>,
+    /// Repeated literal writes preserve their opcode, visibility and exact value contract.
+    pub(super) literal_property_write_helpers: Option<super::shared_literal_property_write::WritePlan>,
     /// `--counters`: every non-synthetic PHP function prologue increments a BSS slot.
     pub(super) counters: bool,
     /// `--instrument`: every non-synthetic PHP function calls
@@ -331,6 +349,15 @@ pub(crate) struct SharedCodegenState {
     /// `--probe`: the embedded symbol table `(data label, entry count)` main's
     /// prologue hands to `elephc_probe_init`. `None` unless the probe is enabled.
     pub(super) probe_table: Option<(String, usize)>,
+    /// `--with-apm` without `--with-monitoring`: the probe counts transactions
+    /// and carries no sampler, so main's prologue calls `elephc_probe_apm_init`.
+    pub(crate) apm_only: bool,
+    /// `--apm-collector`: the collector's address is embedded at
+    /// `frame::APM_COLLECTOR_SYMBOL` for the APM init to read.
+    pub(crate) apm_collector: bool,
+    /// The probe's start-up text (`[apm]` rules, build identity) is embedded at
+    /// `apm_init::APM_RULES_SYMBOL` for the prologue to publish to the probe.
+    pub(crate) apm_rules: bool,
     /// Counted functions as `(display name, counter symbol)`, in emission order. Main's
     /// epilogue renders the exit dump from this list — main is emitted last, so the
     /// registry is complete by then.
@@ -339,6 +366,9 @@ pub(crate) struct SharedCodegenState {
     /// name table `elephc_instr_init` reads; main is emitted last, so it is
     /// complete by then.
     instr_registry: Vec<String>,
+    /// Where each instrumented function is declared, `path:line`, in id order (empty
+    /// when unknown). The profile names the function a query came from by it.
+    instr_locations: Vec<String>,
     /// Instruction sequences this worker has seen, for `op_outline`.
     op_outline: super::op_outline::OpOutlineState,
     /// Keys of the typed-property guard helpers this state has already requested.
@@ -365,6 +395,15 @@ pub(crate) struct SharedCodegenState {
     /// label: the argument-pack collector flags (they follow from the call site's receiver class)
     /// and whether the site publishes a lexical class through `_eval_owner_scope_*`.
     pub(super) owner_call_site_facts: crate::fast_hash::FastMap<String, (i64, bool)>,
+    /// Boxed-callable selectors shared by every conversion site with the same policy, as
+    /// `(key, label)` in request order. Emitted after the module's bodies; emitting one can
+    /// request more (a builtin wrapper it reaches may convert its own callback).
+    callable_selectors: Vec<(
+        crate::codegen::lower_inst::callables::SharedCallableSelectorKey,
+        String,
+    )>,
+    /// How many of `callable_selectors` have been emitted.
+    callable_selectors_emitted: usize,
 }
 
 /// The instruction shape a shared untyped-receiver method-call helper repeats: the opcode, the
@@ -420,29 +459,8 @@ pub(crate) enum DynamicPropHelperKind {
     },
     /// `$mixed->method(...)` on an untyped receiver, emitted as a synthetic function.
     MixedMethodCall,
-    /// A boxed callable resolved to its descriptor, emitted with a frame of its own.
-    MixedCallableResolver(Box<CallableResolverSpec>),
     /// The search of one scope's callable-array targets over a selector on the caller's stack.
     MixedCallableArrayLookup(CallableResolverMiss),
-}
-
-/// Everything a shared callable resolver's code depends on, beside the module and the scope.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CallableResolverSpec {
-    /// The operation php-facing diagnostics and labels name.
-    pub(crate) op_name: String,
-    /// Whether a value that already is a descriptor comes back retained.
-    pub(crate) retain_existing_descriptor: bool,
-    /// Whether extension-only callables stay out of reach.
-    pub(crate) strict_php: bool,
-    /// The `TypeError` a string that names nothing raises, instead of the undefined fatal.
-    pub(crate) string_type_error: Option<&'static str>,
-    /// The `TypeError` any other refused shape raises, instead of the not-callable fatal.
-    pub(crate) invalid_type_error: Option<&'static str>,
-    /// The argument count, when the site narrows the string cases by it.
-    pub(crate) arity: Option<usize>,
-    /// How a method the scope cannot reach is reported; `None` derives it from the errors above.
-    pub(crate) miss: Option<CallableResolverMiss>,
 }
 
 /// The frame-independent ways to report a callable method the scope cannot reach.
@@ -596,6 +614,11 @@ struct RuntimeCallableInvokerCacheEntry {
     captures: Vec<(String, PhpType, bool)>,
     owns_string_return: bool,
     php_return_status: bool,
+    /// How the invoker checks boxed arguments bound to declared scalar parameters: 0 not at
+    /// all, 1 always, 2 only for `strict_types=1` callers (an internal `ext/uri` method).
+    scalar_guarded: u8,
+    /// The static callee name a closure invoker's scalar-parameter `TypeError` uses, if any.
+    guard_callee: Option<String>,
     /// The RESOLVED defaults the body materializes. Two signatures can be identical as ABI and
     /// still fold `self::`/`parent::` defaults differently in different class scopes, so the
     /// resolved values are part of the key rather than the declaring class name.
@@ -1013,6 +1036,18 @@ impl SharedCodegenState {
             named_get_templates: Default::default(),
             method_call_templates: Default::default(),
             owner_call_site_facts: Default::default(),
+            module_runtime_facts: std::cell::OnceCell::new(),
+            module_callable_index: std::cell::OnceCell::new(),
+            global_reference_names: std::cell::OnceCell::new(),
+            invoker_numeric_param_helpers: false,
+            literal_property_read_helpers: None,
+            literal_property_write_helpers: None,
+            apm_only: false,
+            apm_collector: false,
+            apm_rules: false,
+            instr_locations: Vec::new(),
+            callable_selectors: Vec::new(),
+            callable_selectors_emitted: 0,
         }
     }
 
@@ -1092,6 +1127,32 @@ impl SharedCodegenState {
         Some((class_name, label))
     }
 
+    /// Returns the global label of the shared selector for `key`, queuing its body the first
+    /// time a conversion site asks for that policy.
+    pub(super) fn request_callable_selector(
+        &mut self,
+        key: &crate::codegen::lower_inst::callables::SharedCallableSelectorKey,
+    ) -> String {
+        // A selector expands the module's runtime-callable inventory, which can include the
+        // `addcslashes()` builtin wrapper even when no direct EIR call names it.
+        self.generated_runtime_features.addcslashes = true;
+        if let Some((_, label)) = self.callable_selectors.iter().find(|(existing, _)| existing == key) {
+            return label.clone();
+        }
+        let label = format!("_eir_callable_selector_{}", self.callable_selectors.len());
+        self.callable_selectors.push((key.clone(), label.clone()));
+        label
+    }
+
+    /// Takes the next requested shared callable selector that has not been emitted yet.
+    pub(super) fn next_pending_callable_selector(
+        &mut self,
+    ) -> Option<(crate::codegen::lower_inst::callables::SharedCallableSelectorKey, String)> {
+        let pending = self.callable_selectors.get(self.callable_selectors_emitted)?.clone();
+        self.callable_selectors_emitted += 1;
+        Some(pending)
+    }
+
     /// Records dependencies introduced by a synthetic wrapper that was not present during the
     /// module's original EIR feature scan.
     pub(super) fn record_generated_runtime_features(&mut self, function: &Function) {
@@ -1108,6 +1169,8 @@ impl SharedCodegenState {
                     };
                     self.generated_runtime_features.object_clone |=
                         target == Some(RuntimeFnId::CloneWith);
+                    self.generated_runtime_features.addcslashes |=
+                        target == Some(RuntimeFnId::Addcslashes);
                 }
                 Op::CoreBuiltin => {
                     let operation = match inst.immediate {
@@ -1129,6 +1192,12 @@ impl SharedCodegenState {
                 _ => {}
             }
         }
+    }
+
+    /// Reserves the runtime families the shared mixed-string ladder uses on its throw path.
+    pub(super) fn require_mixed_string_runtime(&mut self) {
+        self.generated_runtime_features.handler_state = true;
+        self.generated_runtime_features.object_clone = true;
     }
 
     /// Returns optional runtime families introduced after the module-level EIR scan.
@@ -1233,8 +1302,7 @@ impl SharedCodegenState {
         self.deferral_watermark.is_some()
             && matches!(
                 pending.kind,
-                DynamicPropHelperKind::MixedCallableResolver(_)
-                    | DynamicPropHelperKind::MixedCallableArrayLookup(_)
+                DynamicPropHelperKind::MixedCallableArrayLookup(_)
             )
     }
 
@@ -1599,7 +1667,22 @@ impl SharedCodegenState {
         }
         let id = self.instr_registry.len();
         self.instr_registry.push(display_name);
+        self.instr_locations.push(String::new());
         id
+    }
+
+    /// Notes where function `id` is declared, unless a variant already did.
+    pub(super) fn note_instr_location(&mut self, id: usize, location: String) {
+        if let Some(slot) = self.instr_locations.get_mut(id) {
+            if slot.is_empty() {
+                *slot = location;
+            }
+        }
+    }
+
+    /// Returns the declaration locations in id order, parallel to `instr_registry`.
+    pub(super) fn instr_locations(&self) -> &[String] {
+        &self.instr_locations
     }
 
     /// Returns the instrumented function names in id order.
@@ -1853,6 +1936,8 @@ impl SharedCodegenState {
         owns_string_return: bool,
         php_return_status: bool,
         defaults: &[Option<crate::codegen::runtime_callable_invoker::InvokerDefaultValue>],
+        scalar_guarded: u8,
+        guard_callee: Option<&str>,
     ) -> Option<String> {
         let fingerprint = invoker_fingerprint(signature, captures, owns_string_return, php_return_status, defaults);
         let matches = |entry: &RuntimeCallableInvokerCacheEntry| {
@@ -1866,6 +1951,8 @@ impl SharedCodegenState {
                 && entry.owns_string_return == owns_string_return
                 && entry.php_return_status == php_return_status
                 && entry.defaults == defaults
+                && entry.scalar_guarded == scalar_guarded
+                && entry.guard_callee.as_deref() == guard_callee
         };
         let preset = self.preset.as_ref();
         if let Some(entry) = preset.and_then(|preset| preset.invokers.find(fingerprint, matches)) {
@@ -1885,6 +1972,8 @@ impl SharedCodegenState {
         owns_string_return: bool,
         php_return_status: bool,
         defaults: &[Option<crate::codegen::runtime_callable_invoker::InvokerDefaultValue>],
+        scalar_guarded: u8,
+        guard_callee: Option<&str>,
         label: &str,
     ) {
         self.touch_cache_keyed();
@@ -1897,6 +1986,8 @@ impl SharedCodegenState {
                 captures: captures.to_vec(),
                 owns_string_return,
                 php_return_status,
+                scalar_guarded,
+                guard_callee: guard_callee.map(str::to_string),
                 defaults: defaults.to_vec(),
                 label: label.to_string(),
             });
@@ -2119,12 +2210,12 @@ mod invoker_fingerprint_tests {
         let mut shared = SharedCodegenState::for_module(&module);
         let sigs = signatures(200);
         for (index, sig) in sigs.iter().enumerate() {
-            shared.cache_runtime_callable_invoker(sig, &[], false, false, &[], &format!("_inv_{index}"));
+            shared.cache_runtime_callable_invoker(sig, &[], false, false, &[], 0, None, &format!("_inv_{index}"));
         }
         INVOKER_KEY_COMPARISONS.with(|count| count.set(0));
-        let found = shared.runtime_callable_invoker(&sigs[150], &[], false, false, &[]);
+        let found = shared.runtime_callable_invoker(&sigs[150], &[], false, false, &[], 0, None);
         assert_eq!(found.as_deref(), Some("_inv_150"));
-        assert_eq!(shared.runtime_callable_invoker(&sigs[150], &[], true, false, &[]), None);
+        assert_eq!(shared.runtime_callable_invoker(&sigs[150], &[], true, false, &[], 0, None), None);
         let compared = INVOKER_KEY_COMPARISONS.with(|count| count.get());
         assert!(compared <= 2, "{compared} full key comparisons for two lookups among 200 entries");
     }
@@ -2139,30 +2230,30 @@ mod invoker_fingerprint_tests {
         let mut shared = SharedCodegenState::for_module(&module);
         let sigs = signatures(200);
         for (index, sig) in sigs.iter().take(150).enumerate() {
-            shared.cache_runtime_callable_invoker(sig, &[], false, false, &[], &format!("_inv_{index}"));
+            shared.cache_runtime_callable_invoker(sig, &[], false, false, &[], 0, None, &format!("_inv_{index}"));
         }
         let mark = shared.out_of_line_cache_mark();
         for (index, sig) in sigs.iter().enumerate().skip(150) {
-            shared.cache_runtime_callable_invoker(sig, &[], false, false, &[], &format!("_inv_{index}"));
+            shared.cache_runtime_callable_invoker(sig, &[], false, false, &[], 0, None, &format!("_inv_{index}"));
         }
         INVOKER_ENTRIES_VISITED.with(|count| count.set(0));
         assert_eq!(
-            shared.runtime_callable_invoker(&sigs[180], &[], false, false, &[]).as_deref(),
+            shared.runtime_callable_invoker(&sigs[180], &[], false, false, &[], 0, None).as_deref(),
             Some("_inv_180")
         );
-        assert_eq!(shared.runtime_callable_invoker(&sigs[180], &[], true, false, &[]), None);
+        assert_eq!(shared.runtime_callable_invoker(&sigs[180], &[], true, false, &[], 0, None), None);
         let visited = INVOKER_ENTRIES_VISITED.with(|count| count.get());
         assert!(visited <= 2, "{visited} entries visited for two lookups among 200 entries");
 
         shared.forget_out_of_line_caches_since(mark);
-        assert_eq!(shared.runtime_callable_invoker(&sigs[180], &[], false, false, &[]), None);
+        assert_eq!(shared.runtime_callable_invoker(&sigs[180], &[], false, false, &[], 0, None), None);
         assert_eq!(
-            shared.runtime_callable_invoker(&sigs[20], &[], false, false, &[]).as_deref(),
+            shared.runtime_callable_invoker(&sigs[20], &[], false, false, &[], 0, None).as_deref(),
             Some("_inv_20")
         );
-        shared.cache_runtime_callable_invoker(&sigs[180], &[], false, false, &[], "_inv_again");
+        shared.cache_runtime_callable_invoker(&sigs[180], &[], false, false, &[], 0, None, "_inv_again");
         assert_eq!(
-            shared.runtime_callable_invoker(&sigs[180], &[], false, false, &[]).as_deref(),
+            shared.runtime_callable_invoker(&sigs[180], &[], false, false, &[], 0, None).as_deref(),
             Some("_inv_again")
         );
     }

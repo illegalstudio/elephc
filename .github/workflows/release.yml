@@ -88,7 +88,7 @@ jobs:
       # bot token pins the same SHA; bump them together.
       - name: Mint Illegal Bot token
         id: app-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           app-id: ${{ secrets.ILLEGAL_BOT_APP_ID }}
           private-key: ${{ secrets.ILLEGAL_BOT_PRIVATE_KEY }}
@@ -243,6 +243,8 @@ jobs:
             libelephc_bcmath.a \
             libelephc_gmp.a \
             libelephc_random.a \
+            libelephc_uri.a \
+            libelephc_filter.a \
             libelephc_mbstring.a \
             libelephc_iconv.a \
             libelephc_phar.a \
@@ -256,6 +258,7 @@ jobs:
             libelephc_xml.a \
             libelephc_fileinfo.a \
             libelephc_tidy.a \
+            libelephc_zip.a \
             libelephc_tokenizer.a \
             libelephc_highlight.a \
             libelephc_magician.a \
@@ -357,8 +360,24 @@ jobs:
       - name: Cache managed native dependencies
         uses: actions/cache@v6
         with:
-          path: ${{ runner.temp }}/verify-native
+          path: ${{ runner.temp }}/verify-native/artifacts
           key: verify-native-${{ matrix.target }}-${{ hashFiles('examples/curl-get/elephc.lock', 'examples/xml/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/**') }}
+
+      - name: Cache native source archives
+        uses: ./.github/actions/cache-native-sources
+        with:
+          path: ${{ runner.temp }}/verify-native/sources
+
+      - name: Ensure cmake for the managed libzip probe
+        if: runner.os == 'Linux'
+        shell: elephc-ci-shell {0}
+        run: |
+          cmake_bin="$(sh scripts/ci/ensure_cmake.sh --print-path)"
+          if [ -n "$cmake_bin" ]; then
+            test -x "$cmake_bin/cmake"
+            echo "ELEPHC_CI_EXTRA_PATH=$cmake_bin" >> "$GITHUB_ENV"
+            echo "ELEPHC_CMAKE=$cmake_bin/cmake" >> "$GITHUB_ENV"
+          fi
 
       - name: Download the built tarball
         uses: actions/download-artifact@v8
@@ -394,7 +413,7 @@ jobs:
         # code authorised to rewrite this repository's releases, tags and
         # published artifacts without any diff to review here. Both publish
         # paths pin the same SHA; bump them together.
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3
         with:
           generate_release_notes: true
           files: dist/*
@@ -404,7 +423,7 @@ jobs:
       # full commit SHA for the same reason as the other bot-token steps.
       - name: Mint Illegal Bot token for the tap
         id: tap-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           app-id: ${{ secrets.ILLEGAL_BOT_APP_ID }}
           private-key: ${{ secrets.ILLEGAL_BOT_PRIVATE_KEY }}
@@ -449,6 +468,8 @@ jobs:
               lib.install "libelephc_bcmath.a"
               lib.install "libelephc_gmp.a"
               lib.install "libelephc_random.a"
+              lib.install "libelephc_uri.a"
+              lib.install "libelephc_filter.a"
               lib.install "libelephc_mbstring.a"
               lib.install "libelephc_iconv.a"
               lib.install "libelephc_phar.a"
@@ -462,6 +483,7 @@ jobs:
               lib.install "libelephc_xml.a"
               lib.install "libelephc_fileinfo.a"
               lib.install "libelephc_tidy.a"
+              lib.install "libelephc_zip.a"
               lib.install "libelephc_tokenizer.a"
               lib.install "libelephc_highlight.a"
               lib.install "libelephc_magician.a"
@@ -475,51 +497,51 @@ jobs:
 
             test do
               (testpath/"hello.php").write('<?php echo "hello";')
-              system bin/"elephc", "hello.php"
+              system bin/"elephc", "build", "hello.php"
               assert_equal "hello", shell_output("#{testpath}/hello")
 
               # Exercise the TLS bridge (https wrapper).
               (testpath/"https.php").write('<?php \$h = fopen("https://example.com/", "r"); echo is_resource(\$h);')
-              system bin/"elephc", "https.php"
+              system bin/"elephc", "build", "https.php"
               assert_predicate testpath/"https", :exist?
 
               # Exercise the PDO bridge (SQLite driver is bundled; no external
               # DB client or server required). This also validates that
               # libelephc_pdo.a is discoverable in the Homebrew lib/ layout.
               (testpath/"pdo.php").write('<?php \$db = new PDO("sqlite::memory:"); \$db->exec("CREATE TABLE t(id INTEGER)"); echo "pdo-ok";')
-              system bin/"elephc", "pdo.php"
+              system bin/"elephc", "build", "pdo.php"
               assert_equal "pdo-ok", shell_output("#{testpath}/pdo")
 
               # Exercise the crypto bridge used by hash()/hash_hmac().
               (testpath/"hash.php").write('<?php echo hash("sha256", "abc");')
-              system bin/"elephc", "hash.php"
+              system bin/"elephc", "build", "hash.php"
               assert_equal "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", shell_output("#{testpath}/hash")
 
               # Exercise the exact-decimal BCMath bridge.
               (testpath/"bcmath.php").write('<?php echo bcadd("1.25", "2.50", 2);')
-              system bin/"elephc", "bcmath.php"
+              system bin/"elephc", "build", "bcmath.php"
               assert_equal "3.75", shell_output("#{testpath}/bcmath")
 
               # Exercise the PHAR bridge from the Homebrew lib/ layout.
               (testpath/"phar.php").write('<?php file_put_contents("phar://brew.phar/entry.txt", "phar-ok"); \$p = "brew.phar"; echo file_get_contents("phar://" . \$p . "/entry.txt");')
-              system bin/"elephc", "phar.php"
+              system bin/"elephc", "build", "phar.php"
               assert_equal "phar-ok", shell_output("#{testpath}/phar")
 
               # Exercise the timezone-database bridge (DateTimeZone introspection)
               # from the Homebrew lib/ layout; getLocation() reads libelephc_tz.a.
               (testpath/"tz.php").write('<?php echo (new DateTimeZone("Europe/Rome"))->getLocation()["country_code"];')
-              system bin/"elephc", "tz.php"
+              system bin/"elephc", "build", "tz.php"
               assert_equal "IT", shell_output("#{testpath}/tz")
 
               # Exercise the image bridge (GD) from the Homebrew lib/ layout;
               # validates that libelephc_image.a is discoverable and linked.
               (testpath/"img.php").write('<?php \$im = imagecreatetruecolor(3, 2); echo imagesx(\$im) . "x" . imagesy(\$im);')
-              system bin/"elephc", "img.php"
+              system bin/"elephc", "build", "img.php"
               assert_equal "3x2", shell_output("#{testpath}/img")
 
               # Exercise the web bridge link path from the Homebrew lib/ layout.
               (testpath/"web.php").write('<?php echo "web-ok";')
-              system bin/"elephc", "--web", "web.php"
+              system bin/"elephc", "build", "--web", "web.php"
               assert_predicate testpath/"web", :exist?
             end
           end

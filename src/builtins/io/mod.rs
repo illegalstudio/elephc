@@ -32,6 +32,7 @@
 //! - Add `pub mod <name>;` here for every new io builtin home.
 
 pub mod __elephc_fd_to_stream;
+pub mod __elephc_phar_archive_error;
 pub mod __elephc_phar_bzip2_archive;
 pub mod __elephc_phar_decompress_archive;
 pub mod __elephc_phar_get_file_metadata;

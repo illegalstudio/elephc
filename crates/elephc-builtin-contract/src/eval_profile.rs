@@ -107,6 +107,16 @@ fn eval_signature_override(id: BuiltinId) -> Option<EvalSignatureProfile> {
             override_reason: Some(EvalSignatureOverrideReason::AdditionalOptionalParameters),
         });
     }
+    if id == BuiltinId::from_canonical_name("preg_match") {
+        return Some(EvalSignatureProfile {
+            signature: BuiltinSignature {
+                params: PREG_MATCH_PARAMS,
+                variadic: None,
+                required_param_count: None,
+            },
+            override_reason: Some(EvalSignatureOverrideReason::RuntimeDefaultRepresentation),
+        });
+    }
     None
 }
 
@@ -204,6 +214,39 @@ const NL2BR_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+const PREG_MATCH_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        name: "pattern",
+        ty: TypeSpec::Str,
+        default: None,
+        by_ref: false,
+    },
+    ParamSpec {
+        name: "subject",
+        ty: TypeSpec::Str,
+        default: None,
+        by_ref: false,
+    },
+    ParamSpec {
+        name: "matches",
+        ty: TypeSpec::Mixed,
+        default: Some(DefaultSpec::EmptyArray),
+        by_ref: true,
+    },
+    ParamSpec {
+        name: "flags",
+        ty: TypeSpec::Int,
+        default: Some(DefaultSpec::Int(0)),
+        by_ref: false,
+    },
+    ParamSpec {
+        name: "offset",
+        ty: TypeSpec::Int,
+        default: Some(DefaultSpec::Int(0)),
+        by_ref: false,
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,7 +292,29 @@ mod tests {
         names.sort_unstable();
         assert_eq!(
             names,
-            ["implode", "is_callable", "localtime", "nl2br", "str_ireplace", "str_replace"]
+            [
+                "implode",
+                "is_callable",
+                "localtime",
+                "nl2br",
+                "preg_match",
+                "str_ireplace",
+                "str_replace"
+            ]
         );
+    }
+
+    /// Verifies the `preg_match` profile names every canonical parameter, so named
+    /// arguments bound through eval callables (`offset:`) resolve like direct calls.
+    #[test]
+    fn preg_match_eval_profile_keeps_canonical_parameter_names() {
+        let contract = lookup("preg_match").expect("preg_match contract must exist");
+        let profile_names = eval_signature(contract)
+            .params
+            .iter()
+            .map(|param| param.name)
+            .collect::<Vec<_>>();
+        let canonical_names = contract.params.iter().map(|param| param.name).collect::<Vec<_>>();
+        assert_eq!(profile_names, canonical_names);
     }
 }

@@ -520,6 +520,7 @@ fn collect_builtin_reflection_methods_for_receiver_type(
         | PhpType::Void
         | PhpType::Never
         | PhpType::Iterable
+        | PhpType::DeclaredCallable
         | PhpType::Callable
         | PhpType::Packed(_)
         | PhpType::Pointer(_)

@@ -20,6 +20,7 @@ pub(crate) mod function_variants;
 mod instr;
 mod module;
 mod source_units;
+pub(crate) mod native_mbstring;
 mod pcntl_runtime;
 pub(crate) mod parameter_roots;
 mod print;
@@ -49,7 +50,7 @@ pub(crate) use function::ValueUseCounts;
 pub(crate) use function::VALUE_USE_COUNTINGS;
 pub use function::{
     CalleeFacts, ClosureOrigin, Function, FunctionFlags, FunctionId, FunctionParam, LocalKind, LocalSlot,
-    LocalSlotId,
+    LocalSlotId, MAIN_FUNCTION_NAME,
 };
 pub use instr::{
     BuiltinId, CheckedNumericChainImmediate, CmpPredicate, CoreBuiltinOp, GcControlOp, Immediate,

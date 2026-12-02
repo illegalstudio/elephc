@@ -59,7 +59,7 @@ fn prune_on_compiler_stack(
         *mark = std::time::Instant::now();
     };
 
-    let original_builtin_libraries = usage::scan_program(&program).required_libraries;
+    let original_builtin_libraries = reconcile::BuiltinLibraries::scan(&program);
     step("scan_before", &mut mark);
     let reachability = graph::compute(&program, check_result, &options);
     step("graph_compute", &mut mark);
@@ -67,7 +67,7 @@ fn prune_on_compiler_stack(
     step("declaration_index", &mut mark);
     let program = prune::program(program, &reachability);
     step("prune", &mut mark);
-    let remaining_builtin_libraries = usage::scan_program(&program).required_libraries;
+    let remaining_builtin_libraries = reconcile::BuiltinLibraries::scan(&program);
     step("scan_after", &mut mark);
     reconcile::check_result(
         check_result,

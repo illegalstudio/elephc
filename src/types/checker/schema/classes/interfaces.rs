@@ -22,7 +22,7 @@ use super::super::super::builtin_interfaces::interface_return_type_is_tentative;
 use super::super::validation::{
     declaration_is_source, declared_return_type_compatible,
     is_pdo_exception_get_code_contract, late_static_return_compatible,
-    validate_signature_compatibility,
+    method_parameter_widening, validate_signature_compatibility, ParameterWidening,
 };
 use super::state::ClassBuildState;
 
@@ -368,7 +368,11 @@ fn validate_static_interface_method(
                     || declaration_is_source(checker, interface_name),
                     |owner| declaration_is_source(checker, owner),
                 ),
-        checker.enums.contains_key(&class.name),
+        if checker.enums.contains_key(&class.name) {
+            ParameterWidening::CallShape
+        } else {
+            ParameterWidening::Exact
+        },
     )?;
     let actual_method = class
         .methods
@@ -682,7 +686,11 @@ fn validate_interface_method(
         actual_sig.return_type.codegen_repr(),
         PhpType::Int | PhpType::Bool | PhpType::Float | PhpType::Str | PhpType::Mixed
     );
-    let tentative_return = php_symbol_key(required_owner) == "serializable"
+    // Legacy SPL implementations keep their tentative returns under the PHP compatibility attribute.
+    let tentative_iterator_return = matches!(
+        php_symbol_key(required_owner).as_str(), "iterator" | "arrayaccess"
+    ) && !declaration_is_source(checker, required_owner) && has_return_type_will_change;
+    let tentative_return = tentative_iterator_return || php_symbol_key(required_owner) == "serializable"
         || (method_name == "__tostring" && !actual_sig.declared_return)
         || (php_symbol_key(required_owner) == "countable"
             && !declaration_is_source(checker, required_owner)
@@ -708,7 +716,11 @@ fn validate_interface_method(
                     || declaration_is_source(checker, interface_name),
                     |owner| declaration_is_source(checker, owner),
                 ),
-        checker.enums.contains_key(&class.name),
+        if checker.enums.contains_key(&class.name) {
+            ParameterWidening::CallShape
+        } else {
+            method_parameter_widening(method_name, false)
+        },
     )?;
     if required_sig.declared_return && !actual_sig.declared_return {
         let declaring = declaring_interface(&interface_info, interface_name, method_name);

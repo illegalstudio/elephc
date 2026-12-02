@@ -19,6 +19,12 @@ use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::{abi, platform::Arch};
 use crate::types::PhpType;
 
+/// Runtime value tag marking a hash-entry payload that is a managed reference cell.
+///
+/// This is not a [`PhpType`] tag: PHP reference entries store the cell pointer in the low
+/// payload word and must be dereferenced by every value reader. It lives beside the other
+/// runtime value tags so hash writers and reference-cell helpers name the same number.
+pub(crate) const REFERENCE_CELL_VALUE_TAG: u8 = 11;
 
 /// Names the register `__rt_mixed_unbox` returns its payload LOW word in, per target.
 ///
@@ -45,7 +51,7 @@ pub(crate) fn runtime_value_tag(ty: &PhpType) -> u8 {
         PhpType::Array(_) => 4,
         PhpType::AssocArray { .. } => 5,
         PhpType::Object(_) => 6,
-        PhpType::Mixed => 7,
+        PhpType::Mixed | PhpType::DeclaredCallable => 7,
         PhpType::Union(_) => 7,
         PhpType::Iterable => 7,
         PhpType::Void => 8,
@@ -124,7 +130,7 @@ pub(crate) fn emit_box_current_value_as_mixed(emitter: &mut Emitter, ty: &PhpTyp
         return emit_box_current_value_as_mixed(emitter, &PhpType::TaggedScalar);
     }
     match &ty.codegen_repr() {
-        PhpType::Mixed | PhpType::Union(_) => {}
+        PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) => {}
         PhpType::Iterable => emit_box_dynamic_container_as_mixed(emitter, 4),
         PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed => {
             emit_box_dynamic_container_as_mixed(emitter, 3);

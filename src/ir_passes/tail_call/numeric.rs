@@ -55,7 +55,8 @@ pub(super) fn balanced_roots(function: &Function) -> HashSet<LocalSlotId> {
             Some(Immediate::LocalSlot(slot)) if candidate[slot.as_raw() as usize] => {
                 uses[slot.as_raw() as usize].push(inst);
             }
-            Some(Immediate::LocalSlotPair { first, second }) => {
+            Some(Immediate::LocalSlotPair { first, second })
+            | Some(Immediate::PropertyRefCell { first, second, .. }) => {
                 rejected[first.as_raw() as usize] = true;
                 rejected[second.as_raw() as usize] = true;
             }

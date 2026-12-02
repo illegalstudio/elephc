@@ -9,6 +9,8 @@
 //! - `preg_match()` and `preg_match_all()` captures support raw locals and local
 //!   reference cells. `preg_match_all()` also accepts `PREG_PATTERN_ORDER`,
 //!   `PREG_SET_ORDER`, `PREG_OFFSET_CAPTURE`, and `PREG_UNMATCHED_AS_NULL`.
+//! - `preg_match()` with `$flags` / `$offset`, and `preg_match_all()` with `$offset`,
+//!   lower through `regex_match_window`.
 //! - `preg_match()` returns PHP `int|false`. The runtime uses `-1` for an invalid
 //!   pattern or the removed `/e` modifier; that path leaves `$matches` untouched.
 //! - Regex output variables are written through the local's active raw/ref-cell representation.
@@ -18,6 +20,7 @@
 //! - Every `preg_replace_callback()` callback uses the descriptor ABI adapter, including
 //!   literal names whose PHP array parameter has boxed storage.
 //! - `preg_split()` forces boxed Mixed element slots so dynamic flags cannot mismatch layout.
+//! - Every call clears and then updates the `preg_last_error()` state (`regex_errors`).
 
 use crate::codegen::platform::Arch;
 use crate::codegen::{abi, callable_descriptor};
@@ -33,9 +36,15 @@ use super::super::load_value_to_first_int_arg;
 const PREG_SPLIT_FORCE_MIXED_RESULT: i64 = 1 << 30;
 const PREG_MATCH_ALL_SUPPORTED_FLAGS: i64 = 1 | 2 | 256 | 512;
 
-/// Lowers `preg_match(pattern, subject, matches, flags, offset)` through the regex runtime.
+/// Lowers `preg_match(pattern, subject, &$matches?, flags?, offset?)` through the regex helpers.
 pub(crate) fn lower_preg_match(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     super::ensure_arg_count_between(inst, "preg_match", 2, 5)?;
+    super::regex_errors::emit_clear_error(ctx);
+    // `$flags` / `$offset` forms run through the capture window helper (EIR lowering gives them
+    // exactly five operands, the plain form at most three).
+    if inst.operands.len() > 3 {
+        return super::regex_match_window::lower_preg_match_extended(ctx, inst);
+    }
     let pattern = super::expect_operand(inst, 0)?;
     let subject = super::expect_operand(inst, 1)?;
     let matches_slot = inst
@@ -55,13 +64,17 @@ pub(crate) fn lower_preg_match(ctx: &mut FunctionContext<'_>, inst: &Instruction
     if let Some(slot) = matches_slot {
         abi::emit_call_label(ctx.emitter, "__rt_preg_match_capture");
         emit_preg_compile_warning(ctx, "preg_match");
+        super::regex_errors::emit_fold_exec_error_into_count(ctx);
+        super::regex_errors::emit_push_last_error(ctx);
         store_matches_array_on_success(ctx, slot, &PhpType::Array(Box::new(PhpType::Str)))?;
+        super::regex_errors::emit_pop_last_error(ctx);
     } else {
         abi::emit_call_label(ctx.emitter, "__rt_preg_match");
         emit_preg_compile_warning(ctx, "preg_match");
+        super::regex_errors::emit_fold_exec_error_into_count(ctx);
     }
     if result_is_boxed(ctx, inst)? {
-        emit_box_preg_match_result(ctx);
+        box_count_or_false(ctx)?;
     }
     super::store_if_result(ctx, inst)
 }
@@ -79,44 +92,6 @@ fn emit_preg_compile_warning(ctx: &mut FunctionContext<'_>, function: &str) {
     abi::emit_call_label(ctx.emitter, "__rt_preg_compile_warning");
 }
 
-/// Lowers `preg_last_error()`: the shim's code for the last compile or match.
-pub(crate) fn lower_preg_last_error(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    super::ensure_arg_count(inst, "preg_last_error", 0)?;
-    ctx.emitter.bl_c("elephc_pcre2_v1_last_error");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => ctx.emitter.instruction("mov w0, w0"),                  // the C int32 result: clear the upper word
-        Arch::X86_64 => ctx.emitter.instruction("mov eax, eax"),                 // the C int32 result: clear the upper word
-    }
-    super::store_if_result(ctx, inst)
-}
-
-/// Lowers `preg_last_error_msg()`: the shim's static message for the last error code.
-pub(crate) fn lower_preg_last_error_msg(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-) -> Result<()> {
-    super::ensure_arg_count(inst, "preg_last_error_msg", 0)?;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("sub sp, sp, #16");                         // receive the message pointer and length
-            ctx.emitter.instruction("mov x0, sp");
-            ctx.emitter.instruction("add x1, sp, #8");
-            ctx.emitter.bl_c("elephc_pcre2_v1_last_error_msg");
-            ctx.emitter.instruction("ldp x1, x2, [sp], #16");                   // static message: pointer and length
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("sub rsp, 16");                             // receive the message pointer and length
-            ctx.emitter.instruction("mov rdi, rsp");
-            ctx.emitter.instruction("lea rsi, [rsp + 8]");
-            ctx.emitter.bl_c("elephc_pcre2_v1_last_error_msg");
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");                // static message pointer
-            ctx.emitter.instruction("mov rdx, QWORD PTR [rsp + 8]");            // and its length
-            ctx.emitter.instruction("add rsp, 16");
-        }
-    }
-    super::store_if_result(ctx, inst)
-}
-
 /// Returns whether the checker typed this preg call's result for its failure value.
 fn result_is_boxed(ctx: &FunctionContext<'_>, inst: &Instruction) -> Result<bool> {
     match inst.result {
@@ -125,410 +100,57 @@ fn result_is_boxed(ctx: &FunctionContext<'_>, inst: &Instruction) -> Result<bool
     }
 }
 
-/// Boxes a `preg_match` count, or `false` when the match failed (php's `preg_last_error()`).
-fn emit_box_preg_match_result(ctx: &mut FunctionContext<'_>) {
-    let failed = ctx.next_label("preg_match_failed");
-    let done = ctx.next_label("preg_match_boxed");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("str x0, [sp, #-16]!");                     // keep the match count across the error query
-            ctx.emitter.bl_c("elephc_pcre2_v1_last_error");
-            ctx.emitter.instruction("mov x9, x0");                              // the error code decides the result's shape
-            ctx.emitter.instruction("ldr x1, [sp], #16");                       // the match count becomes the int payload
-            ctx.emitter.instruction(&format!("cbnz w9, {failed}"));             // any preg error makes php return false
-            ctx.emitter.instruction("mov x2, #0");                              // int payloads have no high word
-            ctx.emitter.instruction("mov x0, #0");                              // runtime tag 0 is int
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
-            ctx.emitter.instruction(&format!("b {done}"));
-            ctx.emitter.label(&failed);
-            ctx.emitter.instruction("mov x1, #0");                              // false carries no payload
-            ctx.emitter.instruction("mov x2, #0");
-            ctx.emitter.instruction("mov x0, #3");                              // runtime tag 3 is bool
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
-            ctx.emitter.label(&done);
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("push rax");                                // keep the match count across the error query
-            ctx.emitter.instruction("push rax");                                // second slot keeps the C call 16-byte aligned
-            ctx.emitter.bl_c("elephc_pcre2_v1_last_error");
-            ctx.emitter.instruction("mov ecx, eax");                            // the error code decides the result's shape
-            ctx.emitter.instruction("pop rdi");                                 // the match count becomes the int payload
-            ctx.emitter.instruction("pop rdi");
-            ctx.emitter.instruction("test ecx, ecx");                           // any preg error makes php return false
-            ctx.emitter.instruction(&format!("jnz {failed}"));
-            ctx.emitter.instruction("xor esi, esi");                            // int payloads have no high word
-            ctx.emitter.instruction("xor eax, eax");                            // runtime tag 0 is int
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
-            ctx.emitter.instruction(&format!("jmp {done}"));
-            ctx.emitter.label(&failed);
-            ctx.emitter.instruction("xor edi, edi");                            // false carries no payload
-            ctx.emitter.instruction("xor esi, esi");
-            ctx.emitter.instruction("mov eax, 3");                              // runtime tag 3 is bool
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
-            ctx.emitter.label(&done);
-        }
-    }
-}
-
-/// Boxes a `preg_replace` string, or `null` when the match failed (php's `preg_last_error()`).
+/// Boxes a `preg_replace` / `preg_replace_callback` string result as the call's `string|null` cell.
+///
+/// The helper returns the string in the result registers, or the null sentinel pointer for a
+/// pattern php rejects. The boxed cell then goes through `finish_replacement_result`, which
+/// turns it into `null` when the call's own match failed (`_preg_exec_error`) and records
+/// `PREG_INTERNAL_ERROR` for the rejected pattern.
 fn emit_box_preg_replace_result(ctx: &mut FunctionContext<'_>) {
-    let failed = ctx.next_label("preg_replace_failed");
-    let done = ctx.next_label("preg_replace_boxed");
+    let null_label = ctx.next_label("preg_replace_null");
+    let done_label = ctx.next_label("preg_replace_boxed");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("stp x1, x2, [sp, #-16]!");                 // keep the result string across the error query
-            ctx.emitter.bl_c("elephc_pcre2_v1_last_error");
-            ctx.emitter.instruction("mov x9, x0");                              // the error code decides the result's shape
-            ctx.emitter.instruction("ldp x1, x2, [sp], #16");                   // the result string becomes the payload
-            ctx.emitter.instruction(&format!("cbnz w9, {failed}"));             // any preg error makes php return null
-            ctx.emitter.instruction("mov x0, #1");                              // runtime tag 1 is string
+            abi::emit_load_int_immediate(ctx.emitter, "x9", crate::codegen::NULL_SENTINEL);
+            ctx.emitter.instruction("cmp x1, x9");                              // did the helper return the null sentinel?
+            ctx.emitter.instruction(&format!("b.eq {null_label}"));             // a rejected pattern boxes null
+            ctx.emitter.instruction("mov x0, #1");                              // runtime tag 1 is string; the pair is already the payload
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
-            ctx.emitter.instruction(&format!("b {done}"));
-            ctx.emitter.label(&failed);
+            ctx.emitter.instruction(&format!("b {done_label}"));
+            ctx.emitter.label(&null_label);
+            ctx.emitter.instruction("mov x0, #8");                              // runtime tag 8 is null
             ctx.emitter.instruction("mov x1, #0");                              // null carries no payload
             ctx.emitter.instruction("mov x2, #0");
-            ctx.emitter.instruction("mov x0, #8");                              // runtime tag 8 is null
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
-            ctx.emitter.label(&done);
+            ctx.emitter.label(&done_label);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("push rax");                                // keep the result pointer across the error query
-            ctx.emitter.instruction("push rdx");                                // and its length, 16 bytes keeps the C call aligned
-            ctx.emitter.bl_c("elephc_pcre2_v1_last_error");
-            ctx.emitter.instruction("mov ecx, eax");                            // the error code decides the result's shape
-            ctx.emitter.instruction("pop rsi");                                 // the result length becomes the high payload
-            ctx.emitter.instruction("pop rdi");                                 // the result pointer becomes the low payload
-            ctx.emitter.instruction("test ecx, ecx");                           // any preg error makes php return null
-            ctx.emitter.instruction(&format!("jnz {failed}"));
+            abi::emit_load_int_immediate(ctx.emitter, "r10", crate::codegen::NULL_SENTINEL);
+            ctx.emitter.instruction("cmp rax, r10");                            // did the helper return the null sentinel?
+            ctx.emitter.instruction(&format!("je {null_label}"));               // a rejected pattern boxes null
+            ctx.emitter.instruction("mov rdi, rax");                            // the result pointer becomes the low payload
+            ctx.emitter.instruction("mov rsi, rdx");                            // the result length becomes the high payload
             ctx.emitter.instruction("mov eax, 1");                              // runtime tag 1 is string
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
-            ctx.emitter.instruction(&format!("jmp {done}"));
-            ctx.emitter.label(&failed);
+            ctx.emitter.instruction(&format!("jmp {done_label}"));
+            ctx.emitter.label(&null_label);
+            ctx.emitter.instruction("mov eax, 8");                              // runtime tag 8 is null
             ctx.emitter.instruction("xor edi, edi");                            // null carries no payload
             ctx.emitter.instruction("xor esi, esi");
-            ctx.emitter.instruction("mov eax, 8");                              // runtime tag 8 is null
             abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
-            ctx.emitter.label(&done);
+            ctx.emitter.label(&done_label);
         }
     }
+    super::regex_errors::finish_replacement_result(ctx);
 }
 
-/// Boxes an owned array a preg helper returned, or `false` when the call failed.
-///
-/// `__rt_mixed_from_value` retains what it boxes, so the helper's own reference is dropped
-/// either way: after boxing, or with the empty array a failed call still returns.
-fn emit_box_preg_array_result(ctx: &mut FunctionContext<'_>, tag: i64, release: &str) {
-    let failed = ctx.next_label("preg_array_failed");
-    let done = ctx.next_label("preg_array_boxed");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("str x0, [sp, #-16]!");                     // keep the owned array across the error query
-            ctx.emitter.bl_c("elephc_pcre2_v1_last_error");
-            ctx.emitter.instruction(&format!("cbnz w0, {failed}"));             // any preg error makes php return false
-            ctx.emitter.instruction("ldr x1, [sp]");                            // the array becomes the payload
-            ctx.emitter.instruction("mov x2, #0");                              // arrays have no high payload word
-            abi::emit_load_int_immediate(ctx.emitter, "x0", tag);               // runtime tag of the array shape
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
-            ctx.emitter.instruction("str x0, [sp, #8]");                        // keep the box while the helper's reference drops
-            ctx.emitter.instruction("ldr x0, [sp]");
-            abi::emit_call_label(ctx.emitter, release);
-            ctx.emitter.instruction("ldr x0, [sp, #8]");                        // the box is the result
-            ctx.emitter.instruction("add sp, sp, #16");
-            ctx.emitter.instruction(&format!("b {done}"));
-            ctx.emitter.label(&failed);
-            ctx.emitter.instruction("ldr x0, [sp], #16");                       // the empty array a failed call returned
-            abi::emit_call_label(ctx.emitter, release);
-            ctx.emitter.instruction("mov x1, #0");                              // false carries no payload
-            ctx.emitter.instruction("mov x2, #0");
-            ctx.emitter.instruction("mov x0, #3");                              // runtime tag 3 is bool
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
-            ctx.emitter.label(&done);
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("sub rsp, 16");                             // two aligned slots: the array and its box
-            ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                // keep the owned array across the error query
-            ctx.emitter.bl_c("elephc_pcre2_v1_last_error");
-            ctx.emitter.instruction("test eax, eax");                           // any preg error makes php return false
-            ctx.emitter.instruction(&format!("jnz {failed}"));
-            ctx.emitter.instruction("mov rdi, QWORD PTR [rsp]");                // the array becomes the payload
-            ctx.emitter.instruction("xor esi, esi");                            // arrays have no high payload word
-            abi::emit_load_int_immediate(ctx.emitter, "rax", tag);              // runtime tag of the array shape
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 8], rax");            // keep the box while the helper's reference drops
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");
-            abi::emit_call_label(ctx.emitter, release);
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 8]");            // the box is the result
-            ctx.emitter.instruction("add rsp, 16");
-            ctx.emitter.instruction(&format!("jmp {done}"));
-            ctx.emitter.label(&failed);
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");                // the empty array a failed call returned
-            ctx.emitter.instruction("add rsp, 16");
-            abi::emit_call_label(ctx.emitter, release);
-            ctx.emitter.instruction("xor edi, edi");                            // false carries no payload
-            ctx.emitter.instruction("xor esi, esi");
-            ctx.emitter.instruction("mov eax, 3");                              // runtime tag 3 is bool
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
-            ctx.emitter.label(&done);
-        }
-    }
-}
-
-/// Keeps the Mixed box a preg helper returned, or replaces it with `false` when the call failed.
-fn emit_preg_box_or_false(ctx: &mut FunctionContext<'_>) {
-    let done = ctx.next_label("preg_box_kept");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("str x0, [sp, #-16]!");                     // keep the result box across the error query
-            ctx.emitter.bl_c("elephc_pcre2_v1_last_error");
-            ctx.emitter.instruction("mov x9, x0");                              // the error code decides the result
-            ctx.emitter.instruction("ldr x0, [sp], #16");
-            ctx.emitter.instruction(&format!("cbz w9, {done}"));                // no error: the box is the result
-            abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");             // drop the result a failed call built
-            ctx.emitter.instruction("mov x1, #0");                              // false carries no payload
-            ctx.emitter.instruction("mov x2, #0");
-            ctx.emitter.instruction("mov x0, #3");                              // runtime tag 3 is bool
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
-            ctx.emitter.label(&done);
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("push rax");                                // keep the result box across the error query
-            ctx.emitter.instruction("push rax");                                // second slot keeps the C call 16-byte aligned
-            ctx.emitter.bl_c("elephc_pcre2_v1_last_error");
-            ctx.emitter.instruction("mov ecx, eax");                            // the error code decides the result
-            ctx.emitter.instruction("pop rax");
-            ctx.emitter.instruction("pop rax");
-            ctx.emitter.instruction("test ecx, ecx");
-            ctx.emitter.instruction(&format!("jz {done}"));                     // no error: the box is the result
-            abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");             // drop the result a failed call built
-            ctx.emitter.instruction("xor edi, edi");                            // false carries no payload
-            ctx.emitter.instruction("xor esi, esi");
-            ctx.emitter.instruction("mov eax, 3");                              // runtime tag 3 is bool
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
-            ctx.emitter.label(&done);
-        }
-    }
-}
-
-/// Lowers `preg_grep(pattern, array, flags = 0)` through the key-preserving mixed filter runtime.
-///
-/// The synthetic predicate casts each boxed array value to PHP string form, invokes the shared
-/// PCRE matcher, and reverses the predicate when `PREG_GREP_INVERT` is set. Both indexed and
-/// associative inputs deliberately use the mixed filter so the returned array retains its
-/// original keys and insertion order instead of being compacted like `array_filter()`'s packed
-/// fast path.
-pub(crate) fn lower_preg_grep(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    super::ensure_arg_count_between(inst, "preg_grep", 2, 3)?;
-    let pattern = super::expect_operand(inst, 0)?;
-    let source = super::expect_operand(inst, 1)?;
-    let source_ty = ctx.value_php_type(source)?.codegen_repr();
-    let (runtime_label, return_raw_hash) = match source_ty {
-        PhpType::Array(_) | PhpType::AssocArray { .. } => {
-            ("__rt_array_filter_mixed_raw", true)
-        }
-        PhpType::Mixed | PhpType::Union(_) => {
-            emit_preg_grep_mixed_source_guard(ctx, source)?;
-            ("__rt_array_filter_mixed", false)
-        }
-        ref other => {
-            return Err(CodegenIrError::invalid_module(format!(
-                "preg_grep array operand has non-array EIR type {:?}",
-                other
-            )));
-        }
-    };
-
-    let boxed = result_is_boxed(ctx, inst)?;
-    if boxed {
-        ctx.emitter.bl_c("elephc_pcre2_v1_clear_error");
-    }
-    let predicate_label = emit_preg_grep_predicate_wrapper(ctx);
-    abi::emit_reserve_temporary_stack(ctx.emitter, 32);
-    let flags_reg = match ctx.emitter.target.arch {
-        Arch::AArch64 => "x0",
-        Arch::X86_64 => "rax",
-    };
-    load_integer_args(
-        ctx,
-        &[(inst.operands.get(2).copied(), 0, "preg_grep flags")],
-        &[flags_reg],
-        &[],
-        &[],
-    )?;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("and x0, x0, #1");                          // retain only PHP's PREG_GREP_INVERT bit
-            ctx.emitter.instruction("str x0, [sp, #16]");                       // store normalized inversion flag in predicate environment
-            load_string_arg(ctx, pattern, "x1", "x2", "preg_grep pattern")?;
-            ctx.emitter.instruction("stp x1, x2, [sp]");                        // store pattern pointer and length in predicate environment
-            abi::emit_symbol_address(ctx.emitter, "x0", &predicate_label);
-            ctx.load_value_to_reg(source, "x1")?;
-            abi::emit_temporary_stack_address(ctx.emitter, "x2", 0);
-            abi::emit_load_int_immediate(ctx.emitter, "x3", 0);
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("and rax, 1");                              // retain only PHP's PREG_GREP_INVERT bit
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 16], rax");           // store normalized inversion flag in predicate environment
-            load_string_arg(ctx, pattern, "rax", "rdx", "preg_grep pattern")?;
-            ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                // store pattern pointer in predicate environment
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 8], rdx");            // store pattern length in predicate environment
-            abi::emit_symbol_address(ctx.emitter, "rdi", &predicate_label);
-            ctx.load_value_to_reg(source, "rsi")?;
-            abi::emit_temporary_stack_address(ctx.emitter, "rdx", 0);
-            abi::emit_load_int_immediate(ctx.emitter, "rcx", 0);
-        }
-    }
-    abi::emit_call_label(ctx.emitter, runtime_label);
-    // The predicate compiles the pattern once per element, so one check after the whole filter
-    // reports a rejected pattern once, as php does.
-    emit_preg_compile_warning(ctx, "preg_grep");
-    if boxed {
-        // Both filter helpers return an owned Mixed box: it is the `array|false` result as is.
-        emit_preg_box_or_false(ctx);
-    } else if return_raw_hash {
-        emit_take_preg_grep_raw_hash_result(ctx);
-    }
-    abi::emit_release_temporary_stack(ctx.emitter, 32);
-    super::store_if_result(ctx, inst)
-}
-
-/// Transfers the filtered hash out of the owned Mixed wrapper returned for a concrete source.
-fn emit_take_preg_grep_raw_hash_result(ctx: &mut FunctionContext<'_>) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("str x0, [sp]");                            // preserve the owned result box in the retired predicate environment
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction("str x1, [sp, #8]");                        // preserve the borrowed filtered-hash payload
-            ctx.emitter.instruction("mov x0, x1");                              // retain a raw owner before releasing the Mixed wrapper
-            abi::emit_call_label(ctx.emitter, "__rt_incref");
-            ctx.emitter.instruction("ldr x0, [sp]");                            // release the result box and its child ownership
-            abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-            ctx.emitter.instruction("ldr x0, [sp, #8]");                        // return the transferred raw hash owner
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                // preserve the owned result box in the retired predicate environment
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 8], rdi");            // preserve the borrowed filtered-hash payload
-            ctx.emitter.instruction("mov rax, rdi");                            // retain a raw owner before releasing the Mixed wrapper
-            abi::emit_call_label(ctx.emitter, "__rt_incref");
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");                // release the result box and its child ownership
-            abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 8]");            // return the transferred raw hash owner
-        }
-    }
-}
-
-/// Validates that a boxed gradual `preg_grep()` source currently holds an array.
-fn emit_preg_grep_mixed_source_guard(
-    ctx: &mut FunctionContext<'_>,
-    source: ValueId,
-) -> Result<()> {
-    ctx.load_value_to_result(source)?;
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    let ok_label = ctx.next_label("preg_grep_mixed_array");
-    let wrong_label = ctx.next_label("preg_grep_mixed_wrong_type");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #4");                              // runtime tag 4 = indexed array
-            ctx.emitter.instruction(&format!("b.eq {}", ok_label));
-            ctx.emitter.instruction("cmp x0, #5");                              // runtime tag 5 = associative array
-            ctx.emitter.instruction(&format!("b.eq {}", ok_label));
-            ctx.emitter.instruction(&format!("b {}", wrong_label));
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 4");                              // runtime tag 4 = indexed array
-            ctx.emitter.instruction(&format!("je {}", ok_label));
-            ctx.emitter.instruction("cmp rax, 5");                              // runtime tag 5 = associative array
-            ctx.emitter.instruction(&format!("je {}", ok_label));
-            ctx.emitter.instruction(&format!("jmp {}", wrong_label));
-        }
-    }
-    super::arrays::union_type_guard::emit_mixed_wrong_tag_type_error_dispatch(
-        ctx,
-        &wrong_label,
-        &|given| {
-            format!(
-                "preg_grep(): Argument #2 ($array) must be of type array, {} given",
-                given
-            )
-        },
-    );
-    ctx.emitter.label(&ok_label);
-    Ok(())
-}
-
-/// Emits the target-specific mixed-value predicate used by `preg_grep()`.
-///
-/// The filter runtime owns and later releases the boxed value argument. This wrapper owns only
-/// the temporary string allocated by `__rt_mixed_cast_string`; `__rt_heap_free` is intentionally
-/// safe for the shared formatting scratch returned by non-string scalar casts.
-fn emit_preg_grep_predicate_wrapper(ctx: &mut FunctionContext<'_>) -> String {
-    let predicate_label = ctx.next_label("preg_grep_predicate");
-    let continuation_label = ctx.next_label("preg_grep_after_predicate");
-    abi::emit_jump(ctx.emitter, &continuation_label);
-    ctx.emitter.label(&predicate_label);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("sub sp, sp, #64");                         // reserve aligned predicate spill slots
-            ctx.emitter.instruction("stp x29, x30, [sp, #48]");                 // preserve caller frame state
-            ctx.emitter.instruction("add x29, sp, #48");                        // establish predicate frame pointer
-            ctx.emitter.instruction("str x1, [sp]");                            // preserve pattern environment across runtime calls
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_string");
-            ctx.emitter.instruction("stp x1, x2, [sp, #16]");                   // preserve temporary subject pointer and length
-            ctx.emitter.instruction("mov x3, x1");                              // pass subject pointer to regex runtime
-            ctx.emitter.instruction("mov x4, x2");                              // pass subject length to regex runtime
-            ctx.emitter.instruction("ldr x9, [sp]");                            // reload pattern environment
-            ctx.emitter.instruction("ldp x1, x2, [x9]");                        // load pattern pointer and length
-            ctx.emitter.instruction("mov x5, #0");                              // no preg_match flags
-            ctx.emitter.instruction("mov x6, #0");                              // match from the subject start, not from a stale x6
-            abi::emit_call_label(ctx.emitter, "__rt_preg_match");
-            ctx.emitter.instruction("ldr x9, [sp]");                            // reload predicate environment after regex call
-            ctx.emitter.instruction("ldr x9, [x9, #16]");                       // load normalized inversion flag
-            ctx.emitter.instruction("eor x0, x0, x9");                          // invert match result when requested
-            ctx.emitter.instruction("str x0, [sp, #32]");                       // preserve predicate result across temporary release
-            ctx.emitter.instruction("ldr x0, [sp, #16]");                       // load temporary cast-string allocation
-            abi::emit_call_label(ctx.emitter, "__rt_heap_free");
-            ctx.emitter.instruction("ldr x0, [sp, #32]");                       // restore predicate result
-            ctx.emitter.instruction("ldp x29, x30, [sp, #48]");                 // restore caller frame state
-            ctx.emitter.instruction("add sp, sp, #64");                         // release predicate frame
-            ctx.emitter.instruction("ret");                                     // return boolean predicate in x0
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("push rbp");                                // preserve caller frame pointer
-            ctx.emitter.instruction("mov rbp, rsp");                            // establish predicate frame pointer
-            ctx.emitter.instruction("sub rsp, 48");                             // reserve aligned predicate spill slots
-            ctx.emitter.instruction("mov QWORD PTR [rbp - 8], rsi");            // preserve pattern environment across runtime calls
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_string");
-            ctx.emitter.instruction("mov QWORD PTR [rbp - 16], rax");           // preserve temporary subject pointer
-            ctx.emitter.instruction("mov QWORD PTR [rbp - 24], rdx");           // preserve subject length
-            ctx.emitter.instruction("mov r10, QWORD PTR [rbp - 8]");            // reload pattern environment
-            ctx.emitter.instruction("mov rdi, QWORD PTR [r10]");                // pass pattern pointer to regex runtime
-            ctx.emitter.instruction("mov rsi, QWORD PTR [r10 + 8]");            // pass pattern length to regex runtime
-            ctx.emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");           // pass subject pointer to regex runtime
-            ctx.emitter.instruction("mov rcx, QWORD PTR [rbp - 24]");           // pass subject length to regex runtime
-            ctx.emitter.instruction("xor r8d, r8d");                            // no preg_match flags
-            ctx.emitter.instruction("xor r9d, r9d");                            // match from the subject start, not from a stale r9
-            abi::emit_call_label(ctx.emitter, "__rt_preg_match");
-            ctx.emitter.instruction("mov r10, QWORD PTR [rbp - 8]");            // reload predicate environment after regex call
-            ctx.emitter.instruction("xor rax, QWORD PTR [r10 + 16]");           // invert match result when requested
-            ctx.emitter.instruction("mov QWORD PTR [rbp - 32], rax");           // preserve predicate result across temporary release
-            ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 16]");           // load temporary cast-string allocation
-            abi::emit_call_label(ctx.emitter, "__rt_heap_free");
-            ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 32]");           // restore predicate result
-            ctx.emitter.instruction("add rsp, 48");                             // release predicate spill slots
-            ctx.emitter.instruction("pop rbp");                                 // restore caller frame pointer
-            ctx.emitter.instruction("ret");                                     // return boolean predicate in rax
-        }
-    }
-    ctx.emitter.label(&continuation_label);
-    predicate_label
-}
-
-/// Lowers `preg_match_all(pattern, subject, matches, flags, offset)` through the regex runtime.
+/// Lowers `preg_match_all(pattern, subject, &$matches?, flags?, offset?)` through the regex helpers.
 pub(crate) fn lower_preg_match_all(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
     super::ensure_arg_count_between(inst, "preg_match_all", 2, 5)?;
+    super::regex_errors::emit_clear_error(ctx);
     let pattern = super::expect_operand(inst, 0)?;
     let subject = super::expect_operand(inst, 1)?;
     let matches_slot = inst
@@ -538,25 +160,34 @@ pub(crate) fn lower_preg_match_all(
         .map(|value| optional_matches_local_slot(ctx, value))
         .transpose()?
         .flatten();
-    load_match_args(
-        ctx,
-        pattern,
-        subject,
-        inst.operands.get(3).copied(),
-        inst.operands.get(4).copied(),
-    )?;
+    let flags = inst.operands.get(3).copied();
+    let offset = inst.operands.get(4).copied();
+    let casts = super::regex_match_window::precast_int_args(ctx, flags, offset)?;
+    load_pattern_and_subject(ctx, pattern, subject)?;
+    super::regex_match_window::load_flags(ctx, flags, &casts)?;
     emit_preg_match_all_flag_guard(ctx);
-    if matches_slot.is_some() {
+    if let Some(slot) = matches_slot {
+        super::regex_match_window::load_offset_arg(ctx, offset, &casts)?;
         abi::emit_call_label(ctx.emitter, "__rt_preg_match_all_capture");
+        emit_preg_compile_warning(ctx, "preg_match_all");
+        super::regex_errors::emit_fold_exec_error_into_count(ctx);
+        super::regex_errors::emit_push_last_error(ctx);
+        store_matches_array_on_success(ctx, slot, &PhpType::Array(Box::new(PhpType::Mixed)))?;
+        super::regex_errors::emit_pop_last_error(ctx);
+    } else if offset.is_some() {
+        // The count-only helper has no start offset: count through the capture helper.
+        super::regex_match_window::load_offset_arg(ctx, offset, &casts)?;
+        abi::emit_call_label(ctx.emitter, "__rt_preg_match_all_capture");
+        emit_preg_compile_warning(ctx, "preg_match_all");
+        super::regex_errors::emit_fold_exec_error_into_count(ctx);
+        super::regex_match_window::discard_matches_array(ctx);
     } else {
         abi::emit_call_label(ctx.emitter, "__rt_preg_match_all");
-    }
-    emit_preg_compile_warning(ctx, "preg_match_all");
-    if let Some(slot) = matches_slot {
-        store_matches_array_on_success(ctx, slot, &PhpType::Array(Box::new(PhpType::Mixed)))?;
+        emit_preg_compile_warning(ctx, "preg_match_all");
+        super::regex_errors::emit_fold_exec_error_into_count(ctx);
     }
     if result_is_boxed(ctx, inst)? {
-        emit_box_preg_match_result(ctx);
+        box_count_or_false(ctx)?;
     }
     super::store_if_result(ctx, inst)
 }
@@ -603,6 +234,7 @@ fn emit_preg_match_all_flag_guard(ctx: &mut FunctionContext<'_>) {
 /// Lowers `preg_replace(pattern, replacement, subject, limit, count)` through the regex helper.
 pub(crate) fn lower_preg_replace(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     super::ensure_arg_count_between(inst, "preg_replace", 3, 5)?;
+    super::regex_errors::emit_clear_error(ctx);
     let pattern = super::expect_operand(inst, 0)?;
     let replacement = super::expect_operand(inst, 1)?;
     let subject = super::expect_operand(inst, 2)?;
@@ -671,6 +303,7 @@ pub(crate) fn lower_preg_replace_callback(
     // A sixth operand is `$flags` at its default: a call that passes flags is redirected to
     // `crate::preg_array_prelude` before it is lowered here.
     super::ensure_arg_count_between(inst, "preg_replace_callback", 3, 6)?;
+    super::regex_errors::emit_clear_error(ctx);
     let pattern = super::expect_operand(inst, 0)?;
     let callback = super::expect_operand(inst, 1)?;
     let subject = super::expect_operand(inst, 2)?;
@@ -917,7 +550,7 @@ fn emit_descriptor_callback_wrapper(ctx: &mut FunctionContext<'_>) -> String {
         capture_types: Vec::new(),
         descriptor_prefix_types: Vec::new(),
         descriptor_return_type: Some(PhpType::Str),
-        invocation_scope_class_id: ctx.lexical_class_id(),
+        invocation_scope_class_id: ctx.callable_callback_scope(),
     };
     // Out of line: spliced here, the wrapper's `label_global` opened its own ELF section in the
     // middle of the caller, and `--debug-info` then failed to assemble any function using
@@ -1104,6 +737,7 @@ fn preg_matches_type() -> PhpType {
 /// Lowers `preg_split(pattern, subject, limit?, flags?)` through the regex split helper.
 pub(crate) fn lower_preg_split(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     super::ensure_arg_count_between(inst, "preg_split", 2, 4)?;
+    super::regex_errors::emit_clear_error(ctx);
     let pattern = super::expect_operand(inst, 0)?;
     let subject = super::expect_operand(inst, 1)?;
     let limit = inst.operands.get(2).copied();
@@ -1159,13 +793,13 @@ pub(crate) fn lower_preg_split(ctx: &mut FunctionContext<'_>, inst: &Instruction
     abi::emit_call_label(ctx.emitter, "__rt_preg_split");
     emit_preg_compile_warning(ctx, "preg_split");
     if result_is_boxed(ctx, inst)? {
-        emit_box_preg_array_result(ctx, 4, "__rt_decref_array");
+        box_split_or_false(ctx)?;
     }
     super::store_if_result(ctx, inst)
 }
 
 /// Loads pattern and subject string operands into the regex runtime ABI registers.
-fn load_pattern_and_subject(
+pub(super) fn load_pattern_and_subject(
     ctx: &mut FunctionContext<'_>,
     pattern: ValueId,
     subject: ValueId,
@@ -1247,7 +881,7 @@ fn optional_local_slot_operand(
 /// was omitted. Only that empty allocation is count-only; any other non-local storage still
 /// goes through [`optional_local_slot_operand`], which refuses it instead of silently
 /// discarding capture output.
-fn optional_matches_local_slot(
+pub(super) fn optional_matches_local_slot(
     ctx: &FunctionContext<'_>,
     value: ValueId,
 ) -> Result<Option<LocalSlotId>> {
@@ -1268,6 +902,62 @@ fn matches_need_mixed_slots(target_ty: &PhpType, raw_capture_type: &PhpType) -> 
     );
     raw_is_string_list
         && matches!(target_ty, PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed)
+}
+
+/// Boxes the count returned by `preg_match`/`preg_match_all` as PHP `int|false`.
+///
+/// The runtime returns `-1` when compilation or flag validation fails, and when
+/// `preg_match()` sees the removed `/e` modifier; that records `PREG_INTERNAL_ERROR`.
+/// The call's own match error (backtrack limit, malformed UTF-8), folded into the count as
+/// `MATCH_ERROR_COUNT` before `$matches` was written, also yields `false`; so does the
+/// capture helper's out-of-range `$offset`, which returns that same `-2` after recording
+/// `PREG_INTERNAL_ERROR` itself.
+/// The EIR result is a union, so its representation is a Mixed cell and the raw
+/// count must be boxed before storage.
+pub(super) fn box_count_or_false(ctx: &mut FunctionContext<'_>) -> Result<()> {
+    let invalid_label = ctx.next_label("preg_count_invalid");
+    let false_label = ctx.next_label("preg_count_false");
+    let done_label = ctx.next_label("preg_count_done");
+    let error_count = super::regex_errors::MATCH_ERROR_COUNT;
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmn x0, #1");                              // compare the count against the failure sentinel
+            ctx.emitter.instruction(&format!("b.eq {invalid_label}"));          // -1 is an invalid pattern
+            ctx.emitter.instruction(&format!("cmn x0, #{}", -error_count));     // did the call's own match fail?
+            ctx.emitter.instruction(&format!("b.eq {false_label}"));            // a match error boxes PHP false
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, -1");                             // compare the count against the failure sentinel
+            ctx.emitter.instruction(&format!("je {invalid_label}"));            // -1 is an invalid pattern
+            ctx.emitter.instruction(&format!("cmp rax, {error_count}"));        // did the call's own match fail?
+            ctx.emitter.instruction(&format!("je {false_label}"));              // a match error boxes PHP false
+        }
+    }
+    crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
+    abi::emit_jump(ctx.emitter, &done_label);
+    ctx.emitter.label(&invalid_label);
+    super::regex_errors::emit_record_internal_error(ctx);
+    ctx.emitter.label(&false_label);
+    emit_box_false(ctx);
+    ctx.emitter.label(&done_label);
+    Ok(())
+}
+
+/// Boxes PHP `false` as the call's Mixed result.
+fn emit_box_false(ctx: &mut FunctionContext<'_>) {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x0, #3");                              // runtime tag 3 = boolean
+            ctx.emitter.instruction("mov x1, #0");                              // bool(false) payload
+            ctx.emitter.instruction("mov x2, #0");                              // bool has no high payload word
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rax, 3");                              // runtime tag 3 = boolean
+            ctx.emitter.instruction("xor edi, edi");                            // bool(false) payload
+            ctx.emitter.instruction("xor esi, esi");                            // bool has no high payload word
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
 }
 
 /// Widens the runtime-built matches list in the result register to boxed Mixed slots.
@@ -1356,12 +1046,51 @@ fn store_preg_replace_count(ctx: &mut FunctionContext<'_>, slot: LocalSlotId) ->
     Ok(())
 }
 
+/// Boxes the `preg_split` array result as PHP `array|false`.
+///
+/// The runtime returns `-1` when compilation or flag validation fails, which records
+/// `PREG_INTERNAL_ERROR`; a recorded match error releases the pieces and also yields
+/// `false`. A real array pointer is boxed through the dynamic container path so its
+/// indexed or hash storage keeps the matching Mixed tag.
+fn box_split_or_false(ctx: &mut FunctionContext<'_>) -> Result<()> {
+    let invalid_label = ctx.next_label("preg_split_invalid");
+    let error_label = ctx.next_label("preg_split_match_error");
+    let false_label = ctx.next_label("preg_split_false");
+    let done_label = ctx.next_label("preg_split_done");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmn x0, #1");                              // compare the array pointer against the failure sentinel
+            ctx.emitter.instruction(&format!("b.eq {invalid_label}"));          // -1 is an invalid pattern
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, -1");                             // compare the array pointer against the failure sentinel
+            ctx.emitter.instruction(&format!("je {invalid_label}"));            // -1 is an invalid pattern
+        }
+    }
+    super::regex_errors::emit_branch_if_error(ctx, &error_label);
+    crate::codegen::emit_box_current_owned_value_as_mixed(
+        ctx.emitter,
+        &PhpType::Array(Box::new(PhpType::Mixed)),
+    );
+    abi::emit_jump(ctx.emitter, &done_label);
+    // -- a match error drops the partial pieces and returns false --
+    ctx.emitter.label(&error_label);
+    abi::emit_call_label(ctx.emitter, "__rt_decref_array");
+    abi::emit_jump(ctx.emitter, &false_label);
+    ctx.emitter.label(&invalid_label);
+    super::regex_errors::emit_record_internal_error(ctx);
+    ctx.emitter.label(&false_label);
+    emit_box_false(ctx);
+    ctx.emitter.label(&done_label);
+    Ok(())
+}
+
 /// Stores the capture array only when the regex call succeeded, releasing the failure array otherwise.
 ///
 /// PHP leaves a caller-supplied `$matches` variable untouched when pattern compilation fails
 /// or `preg_match()` sees the removed `/e` modifier. The runtime reports that path with a `-1`
 /// count and a fresh empty array, so the lowering drops the array instead of writing it.
-fn store_matches_array_on_success(
+pub(super) fn store_matches_array_on_success(
     ctx: &mut FunctionContext<'_>,
     slot: LocalSlotId,
     raw_capture_type: &PhpType,
@@ -1629,4 +1358,24 @@ fn load_integer_arg_to_result(
         }
     }
     Ok(())
+}
+
+/// Loads an optional preg flags integer, using PHP's default `0`.
+pub(super) fn load_flags_arg(ctx: &mut FunctionContext<'_>, flags: Option<ValueId>, reg: &str) -> Result<()> {
+    let Some(flags) = flags else {
+        abi::emit_load_int_immediate(ctx.emitter, reg, 0);
+        return Ok(());
+    };
+    require_integer_like(ctx.load_value_to_reg(flags, reg)?, "preg flags")
+}
+
+/// Verifies that a regex integer option is statically integer-like.
+pub(super) fn require_integer_like(ty: PhpType, context: &str) -> Result<()> {
+    if matches!(ty, PhpType::Int | PhpType::Bool) {
+        return Ok(());
+    }
+    Err(CodegenIrError::unsupported(format!(
+        "{} for PHP type {:?}",
+        context, ty
+    )))
 }

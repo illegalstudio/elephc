@@ -31,6 +31,10 @@ pub(crate) fn zend_method_table_order(
     let mut order = Vec::new();
     let mut seen = HashSet::default();
     append_class_table(class_name, classes, imported, &mut order, &mut seen, 0);
+    // Compiler-generated `__elephc_*` helpers are implementation details of injected preludes,
+    // not part of the class's PHP reflection surface. Direct calls resolve through the class's
+    // method map, so hiding them here only affects introspection.
+    order.retain(|key| !key.starts_with("__elephc_"));
     order
 }
 

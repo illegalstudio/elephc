@@ -39,6 +39,8 @@ pub(super) use object_comparisons::{lower_object_comparison_dispatch, lower_orde
 pub(crate) use builtin_wrappers::{lower_array_merge_callable, lower_boxed_usort_callable, lower_prepared_builtin_callable};
 mod interface_adapters;
 pub(crate) use interface_adapters::lower_optional_interface_adapters;
+mod narrowed_vtable_adapters;
+pub(crate) use narrowed_vtable_adapters::lower_narrowed_vtable_adapters;
 
 /// AST parameter tuple shape used by function, method, and closure declarations.
 type AstParams = [(
@@ -64,7 +66,7 @@ struct RecursiveClosureBinding {
     return_alias: ReturnArgAlias,
 }
 
-/// Lowers the top-level statement list as the synthetic `main` EIR function.
+/// Lowers the top-level statement list as the synthetic `{main}` EIR function.
 pub(crate) fn lower_main(
     program: &Program,
     module: &mut Module,
@@ -73,7 +75,11 @@ pub(crate) fn lower_main(
     fiber_return_sigs: &crate::fast_hash::FastMap<String, FunctionSig>,
 ) {
     let web = module.web;
-    let mut function = Function::new("main".to_string(), IrType::Void, PhpType::Void);
+    let mut function = Function::new(
+        crate::ir::MAIN_FUNCTION_NAME.to_string(),
+        IrType::Void,
+        PhpType::Void,
+    );
     function.flags.is_main = true;
     let all_global_var_names = collect_global_var_names(program);
     let mut function_global_names =
@@ -110,10 +116,12 @@ pub(crate) fn lower_main(
         &check_result.throw_access_sites,
         &check_result.builtin_call_types,
         &check_result.closure_generator_spans,
+        &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
         &check_result.flow_typed_property_accesses,
         &check_result.array_append_element_types,
+        &check_result.element_value_views,
         &check_result.local_value_read_types,
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
@@ -130,6 +138,7 @@ pub(crate) fn lower_main(
         &check_result.local_retype_sites,
         &check_result.mixed_storage_store_sites,
         &check_result.sparse_key_write_sites,
+        &check_result.array_layout_change_sites,
         &check_result.promotable_arrays,
         crate::types::TOP_LEVEL_SCOPE.to_string(),
         constants,
@@ -285,10 +294,12 @@ pub(crate) fn lower_user_function(
         &check_result.throw_access_sites,
         &check_result.builtin_call_types,
         &check_result.closure_generator_spans,
+        &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
         &check_result.flow_typed_property_accesses,
         &check_result.array_append_element_types,
+        &check_result.element_value_views,
         &check_result.local_value_read_types,
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
@@ -305,6 +316,7 @@ pub(crate) fn lower_user_function(
         &check_result.local_retype_sites,
         &check_result.mixed_storage_store_sites,
         &check_result.sparse_key_write_sites,
+        &check_result.array_layout_change_sites,
         &check_result.promotable_arrays,
         name.to_string(),
         constants,
@@ -424,10 +436,12 @@ pub(crate) fn lower_class_method(
         &check_result.throw_access_sites,
         &check_result.builtin_call_types,
         &check_result.closure_generator_spans,
+        &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
         &check_result.flow_typed_property_accesses,
         &check_result.array_append_element_types,
+        &check_result.element_value_views,
         &check_result.local_value_read_types,
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
@@ -444,6 +458,7 @@ pub(crate) fn lower_class_method(
         &check_result.local_retype_sites,
         &check_result.mixed_storage_store_sites,
         &check_result.sparse_key_write_sites,
+        &check_result.array_layout_change_sites,
         &check_result.promotable_arrays,
         name.clone(),
         constants,
@@ -537,6 +552,7 @@ pub(crate) fn lower_eval_aot_function(
         sparse_key_write_sites,
         boxed_reference_promotion_sites,
     ) = eval_aot_decision_maps();
+    let array_layout_change_sites = crate::fast_hash::FastMap::default();
     // An eval fragment was never checked, so no promotion decision exists for its locals.
     let promotable_arrays = crate::types::PromotableArrays::default();
     let closures = lower_body_into_function(
@@ -565,10 +581,12 @@ pub(crate) fn lower_eval_aot_function(
         &check_result.throw_access_sites,
         &check_result.builtin_call_types,
         &check_result.closure_generator_spans,
+        &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
         &check_result.flow_typed_property_accesses,
         &check_result.array_append_element_types,
+        &check_result.element_value_views,
         &check_result.local_value_read_types,
         &boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
@@ -585,6 +603,7 @@ pub(crate) fn lower_eval_aot_function(
         &retype_sites,
         &mixed_storage_store_sites,
         &sparse_key_write_sites,
+        &array_layout_change_sites,
         &promotable_arrays,
         crate::types::TOP_LEVEL_SCOPE.to_string(),
         constants,
@@ -683,6 +702,7 @@ pub(crate) fn lower_eval_aot_scope_function(
         sparse_key_write_sites,
         boxed_reference_promotion_sites,
     ) = eval_aot_decision_maps();
+    let array_layout_change_sites = crate::fast_hash::FastMap::default();
     // An eval fragment was never checked, so no promotion decision exists for its locals.
     let promotable_arrays = crate::types::PromotableArrays::default();
     let closures = lower_body_into_function(
@@ -711,10 +731,12 @@ pub(crate) fn lower_eval_aot_scope_function(
         &check_result.throw_access_sites,
         &check_result.builtin_call_types,
         &check_result.closure_generator_spans,
+        &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
         &check_result.flow_typed_property_accesses,
         &check_result.array_append_element_types,
+        &check_result.element_value_views,
         &check_result.local_value_read_types,
         &boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
@@ -731,6 +753,7 @@ pub(crate) fn lower_eval_aot_scope_function(
         &retype_sites,
         &mixed_storage_store_sites,
         &sparse_key_write_sites,
+        &array_layout_change_sites,
         &promotable_arrays,
         crate::types::TOP_LEVEL_SCOPE.to_string(),
         constants,
@@ -899,10 +922,12 @@ fn lower_property_default_thunk(
         &check_result.throw_access_sites,
         &check_result.builtin_call_types,
         &check_result.closure_generator_spans,
+        &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
         &check_result.flow_typed_property_accesses,
         &check_result.array_append_element_types,
+        &check_result.element_value_views,
         &check_result.local_value_read_types,
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
@@ -919,6 +944,7 @@ fn lower_property_default_thunk(
         &check_result.local_retype_sites,
         &check_result.mixed_storage_store_sites,
         &check_result.sparse_key_write_sites,
+        &check_result.array_layout_change_sites,
         &check_result.promotable_arrays,
         function_name.clone(),
         constants,
@@ -1286,10 +1312,12 @@ pub(crate) fn lower_dynamic_constructor_thunk(
         &check_result.throw_access_sites,
         &check_result.builtin_call_types,
         &check_result.closure_generator_spans,
+        &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
         &check_result.flow_typed_property_accesses,
         &check_result.array_append_element_types,
+        &check_result.element_value_views,
         &check_result.local_value_read_types,
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
@@ -1306,6 +1334,7 @@ pub(crate) fn lower_dynamic_constructor_thunk(
         &check_result.local_retype_sites,
         &check_result.mixed_storage_store_sites,
         &check_result.sparse_key_write_sites,
+        &check_result.array_layout_change_sites,
         &check_result.promotable_arrays,
         function_name.clone(),
         constants,
@@ -1424,10 +1453,12 @@ pub(crate) fn lower_clone_override_function(
         &check_result.throw_access_sites,
         &check_result.builtin_call_types,
         &check_result.closure_generator_spans,
+        &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
         &check_result.flow_typed_property_accesses,
         &check_result.array_append_element_types,
+        &check_result.element_value_views,
         &check_result.local_value_read_types,
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
@@ -1444,6 +1475,7 @@ pub(crate) fn lower_clone_override_function(
         &check_result.local_retype_sites,
         &check_result.mixed_storage_store_sites,
         &check_result.sparse_key_write_sites,
+        &check_result.array_layout_change_sites,
         &check_result.promotable_arrays,
         function_name.to_string(),
         constants,
@@ -1694,10 +1726,12 @@ pub(crate) fn lower_eval_native_default_helpers(
             &check_result.throw_access_sites,
             &check_result.builtin_call_types,
             &check_result.closure_generator_spans,
+            &check_result.scalar_guard_arg_sites,
             &check_result.array_push_property_plans,
             &check_result.member_receiver_types,
             &check_result.flow_typed_property_accesses,
             &check_result.array_append_element_types,
+            &check_result.element_value_views,
             &check_result.local_value_read_types,
             &check_result.boxed_reference_promotion_sites,
             &check_result.first_class_builtin_call_types,
@@ -1714,6 +1748,7 @@ pub(crate) fn lower_eval_native_default_helpers(
             &check_result.local_retype_sites,
             &check_result.mixed_storage_store_sites,
             &check_result.sparse_key_write_sites,
+            &check_result.array_layout_change_sites,
             &check_result.promotable_arrays,
             function_name.clone(),
             constants,
@@ -2027,10 +2062,12 @@ fn lower_closure_function_with_signature(
         parent.throw_access_sites,
         parent.builtin_call_types,
         parent.closure_generator_spans,
+        parent.scalar_guard_arg_sites,
         parent.array_push_property_plans,
         parent.member_receiver_types,
         parent.flow_typed_property_accesses,
         parent.array_append_element_types,
+        parent.element_value_views,
         parent.local_value_read_types,
         parent.boxed_reference_promotion_sites,
         parent.first_class_builtin_call_types,
@@ -2047,6 +2084,7 @@ fn lower_closure_function_with_signature(
         parent.retype_sites,
         parent.mixed_storage_store_sites,
         parent.sparse_key_write_sites,
+        parent.array_layout_change_sites,
         parent.promotable_arrays,
         loop_storage_scope,
         constants,
@@ -2129,10 +2167,12 @@ fn lower_body_into_function(
     throw_access_sites: &crate::fast_hash::FastMap<(String, Span), crate::types::ThrowAccessInfo>,
     builtin_call_types: &crate::fast_hash::FastMap<(String, Span), PhpType>,
     closure_generator_spans: &crate::fast_hash::FastSet<Span>,
+    scalar_guard_arg_sites: &crate::fast_hash::FastSet<Span>,
     array_push_property_plans: &crate::fast_hash::FastMap<(String, Span), crate::types::ArrayPushPropertyPlan>,
     member_receiver_types: &crate::fast_hash::FastMap<(String, Span), Option<PhpType>>,
     flow_typed_property_accesses: &crate::fast_hash::FastMap<(String, Span), PhpType>,
     array_append_element_types: &crate::fast_hash::FastMap<(String, Span), Option<PhpType>>,
+    element_value_views: &crate::types::ElementValueViews,
     local_value_read_types: &crate::types::LocalValueReadTypes,
     boxed_reference_promotion_sites: &crate::fast_hash::FastMap<
         (String, Span),
@@ -2155,6 +2195,7 @@ fn lower_body_into_function(
         crate::fast_hash::FastSet<String>,
     >,
     sparse_key_write_sites: &crate::fast_hash::FastMap<Span, crate::fast_hash::FastSet<String>>,
+    array_layout_change_sites: &crate::fast_hash::FastMap<Span, crate::fast_hash::FastSet<String>>,
     promotable_arrays: &crate::types::PromotableArrays,
     loop_storage_scope: String,
     constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
@@ -2204,15 +2245,16 @@ fn lower_body_into_function(
             extern_functions, extern_globals, callable_param_sigs, return_alias_summaries,
             fiber_return_sigs, classes, enums, interfaces, declared_trait_names,
             declared_trait_methods, declared_trait_properties, packed_classes, extern_classes,
-            throw_access_sites, builtin_call_types, closure_generator_spans,
+            throw_access_sites, builtin_call_types, closure_generator_spans, scalar_guard_arg_sites,
             array_push_property_plans, member_receiver_types, flow_typed_property_accesses,
-            array_append_element_types, local_value_read_types,
+            array_append_element_types, element_value_views, local_value_read_types,
             boxed_reference_promotion_sites, first_class_builtin_call_types, generic_call_sites,
             doc_return_sites,
             doc_inline_sites,
             loop_storage_types, string_incdec_locals, pointer_word_locals, by_ref_local_storage_types,
             dynamic_ref_local_types, bind_kill_sites, ref_detach_sites,
-            retype_sites, mixed_storage_store_sites, sparse_key_write_sites, promotable_arrays,
+            retype_sites, mixed_storage_store_sites, sparse_key_write_sites, array_layout_change_sites,
+            promotable_arrays,
             loop_storage_scope.clone(), constants,
             current_class.clone(), PhpType::Void, false, params, None, false,
             all_global_var_names.clone(), None, source_path.clone(), None, web,
@@ -2230,6 +2272,7 @@ fn lower_body_into_function(
         .collect::<Vec<_>>();
     // By-reference parameters of a union of null, arrays and objects are checked on entry,
     // after the caller evaluated every argument (php's RECV order).
+    let mut callable_variadic_guard: Option<(String, usize, String, PhpType)> = None;
     let reference_entry_guards = {
         let display = function
             .display_name
@@ -2239,17 +2282,49 @@ fn lower_body_into_function(
         let mut position = 0;
         let mut guards = Vec::new();
         for (index, (name, php_type)) in params.iter().enumerate() {
+            // Hidden ABI parameters (the receiver, a static method's late-static-binding class
+            // id, func_get_args() state) are not PHP arguments and take no position.
             if name == "this"
+                || name == crate::names::CALLED_CLASS_ID_LOCAL
                 || name == crate::func_args::HIDDEN_ARGC_PARAM
                 || name == crate::func_args::HIDDEN_ARGS_PARAM
             {
                 continue;
             }
             position += 1;
-            if by_ref_params.get(index).copied().unwrap_or(false)
-                && crate::ir_lower::expr::reference_parameter_needs_entry_guard(php_type)
-            {
+            let by_ref = by_ref_params.get(index).copied().unwrap_or(false);
+            let variadic = function
+                .signature
+                .as_ref()
+                .is_some_and(|signature| signature.variadic.as_deref() == Some(name.as_str()));
+            if variadic {
+                // A variadic's storage need not carry its declared element type: a by-reference
+                // collector is `array<mixed>` and one a descriptor or named arguments can fill is
+                // promoted to an iterable container. The source hint keeps the contract, so a
+                // `callable ...$xs` / `callable &...$xs` checks each value on entry from it.
+                let callable_element = function
+                    .signature
+                    .as_ref()
+                    .and_then(crate::types::signatures::variadic_source_element_type_expr)
+                    .filter(|hint| crate::types::checker::type_expr_declares_callable(hint))
+                    .map(crate::ir_lower::context::type_expr_to_php_type);
+                if let Some(element) = callable_element {
+                    callable_variadic_guard = Some((display.clone(), position, name.clone(), element));
+                    continue;
+                }
+            }
+            if by_ref && crate::ir_lower::expr::reference_parameter_needs_entry_guard(php_type) {
                 guards.push((display.clone(), position, name.clone(), php_type.clone()));
+            } else if !variadic && php_type.declares_callable() {
+                // A declared `callable` keeps the PHP value it received, so PHP's binding
+                // check (`must be of type callable, T given`) runs here, on entry. A by-reference
+                // parameter checks the referenced value.
+                guards.push((display.clone(), position, name.clone(), php_type.clone()));
+            } else if let (true, false, PhpType::Array(element)) = (variadic, by_ref, php_type) {
+                if element.declares_callable() {
+                    callable_variadic_guard =
+                        Some((display.clone(), position, name.clone(), (**element).clone()));
+                }
             }
         }
         guards
@@ -2284,10 +2359,12 @@ fn lower_body_into_function(
         throw_access_sites,
         builtin_call_types,
         closure_generator_spans,
+        scalar_guard_arg_sites,
         array_push_property_plans,
         member_receiver_types,
         flow_typed_property_accesses,
         array_append_element_types,
+        element_value_views,
         local_value_read_types,
         boxed_reference_promotion_sites,
         first_class_builtin_call_types,
@@ -2304,6 +2381,7 @@ fn lower_body_into_function(
         retype_sites,
         mixed_storage_store_sites,
         sparse_key_write_sites,
+        array_layout_change_sites,
         promotable_arrays,
         loop_storage_scope,
         constants,
@@ -2413,14 +2491,24 @@ fn lower_body_into_function(
     ctx.lower_with_final_string_storage(|ctx| {
         if !eager_parameters {
             super::object_boundaries::guard_parameters(ctx, &reference_entry_guards);
+            if let Some((display, position, name, element)) = &callable_variadic_guard {
+                crate::ir_lower::expr::guard_declared_callable_variadic_entry(
+                    ctx, display, *position, name, element,
+                );
+            }
         }
         if let Some(class) = property_initializers {
             super::property_initializers::lower(ctx, class);
         } else if !super::throwable_constructors::lower(ctx, body) && !super::core_methods::lower(ctx, body) {
             if eager_parameters {
                 // Generators check their parameters eagerly elsewhere; these keep their
-                // place at the start of the body.
+                // place at the start of the body. A declared `callable` is checked once, at
+                // the call, by the generator's eager validator: checking it again here would
+                // read a by-reference binding the caller may have changed since.
                 for (display, position, name, php_type) in &reference_entry_guards {
+                    if php_type.declares_callable() {
+                        continue;
+                    }
                     crate::ir_lower::expr::guard_reference_parameter_entry(ctx, display, *position, name, php_type);
                 }
             }
@@ -3591,8 +3679,8 @@ fn direct_closure_return_array_type(
     params: &[(String, PhpType)],
     ctx: &LoweringContext<'_, '_>,
 ) -> PhpType {
-    let mut elem_ty = PhpType::Never;
     let mut has_hash_spread = false;
+    let mut item_types = Vec::with_capacity(items.len());
     for item in items {
         if let ExprKind::Spread(inner) = &item.kind {
             has_hash_spread |= matches!(
@@ -3606,16 +3694,22 @@ fn direct_closure_return_array_type(
                 PhpType::AssocArray { .. } | PhpType::Mixed
             );
         }
-        elem_ty = crate::ir_lower::expr::merge_ir_indexed_element_type(
-            elem_ty,
-            direct_closure_return_array_item_type(
-                item,
-                captures,
-                params,
-                ctx,
-            ),
-        );
+        item_types.push(direct_closure_return_array_item_type(
+            item,
+            captures,
+            params,
+            ctx,
+        ));
     }
+    // Only the indexed form joins related classes to their common ancestor, like
+    // `array_literal_type_for_ir`; a hash built from a spread keeps the representation widening.
+    let elem_ty = item_types.into_iter().fold(PhpType::Never, |elem_ty, item_ty| {
+        if has_hash_spread {
+            crate::ir_lower::expr::merge_ir_indexed_element_type(elem_ty, item_ty)
+        } else {
+            crate::ir_lower::expr::merge_ir_literal_element_type(ctx, elem_ty, item_ty)
+        }
+    });
     if has_hash_spread {
         PhpType::AssocArray { key: Box::new(PhpType::Mixed), value: Box::new(elem_ty) }
     } else {
@@ -3726,7 +3820,9 @@ fn direct_closure_return_mixed_literal_type(
                 .1
             }
             crate::parser::ast::ArrayEntry::Keyed(_, value)
-            | crate::parser::ast::ArrayEntry::Value(value) => direct_closure_return_array_item_type(
+            | crate::parser::ast::ArrayEntry::Value(value)
+            | crate::parser::ast::ArrayEntry::Reference(value)
+            | crate::parser::ast::ArrayEntry::KeyReference(_, value) => direct_closure_return_array_item_type(
                 value,
                 captures,
                 params,

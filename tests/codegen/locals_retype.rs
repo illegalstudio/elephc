@@ -1925,7 +1925,7 @@ fn test_eval_aot_fragment_ignores_a_colliding_outer_decision() {
         .expect("failed to run elephc CLI with --emit-ir");
     assert!(
         output.status.success(),
-        "elephc --emit-ir failed: stderr={}",
+        "elephc build --emit-ir failed: stderr={}",
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -3738,4 +3738,30 @@ fn test_global_bound_local_retype_reaches_the_global() {
         "expected a clean heap, got: {}",
         out.stderr
     );
+}
+
+/// Normalized method lookup preserves null reference storage for instance, inherited and static calls.
+#[test]
+fn test_mixed_storage_method_candidate_lookup_case_insensitive() {
+    let out = compile_and_run(r#"<?php
+class StorageInstanceTarget {
+    public function MuTaTe(&$value) { $value = 'instance'; }
+}
+class StorageInheritedTarget extends StorageInstanceTarget {}
+class StorageStaticTarget {
+    public static function MuTaTe(&$value) { $value = 'static'; }
+}
+function scan_instance_storage($receiver) {
+    $value = null;
+    $receiver->mUtAtE($value);
+    return $value;
+}
+function scan_static_storage() {
+    $value = null;
+    StorageStaticTarget::mUtAtE($value);
+    return $value;
+}
+echo scan_instance_storage(new StorageInheritedTarget()), '|', scan_static_storage();
+"#);
+    assert_eq!(out, "instance|static");
 }

@@ -3,11 +3,12 @@
 //! launch it with `--listen`, drive it over raw TCP, and assert the response.
 //!
 //! Called from:
-//! - `cargo test --test web_tests` through Rust's test harness.
+//! - `cargo test --test integration web_tests::` through Rust's test harness.
 //!
 //! Key details:
 //! - Tests invoke the elephc CLI (CARGO_BIN_EXE_elephc) as a subprocess in an
-//!   isolated temp dir with an isolated runtime cache, mirroring cdylib_tests.
+//!   isolated temp dir with a private XDG cache root and the shared
+//!   runtime-object cache, mirroring cdylib_tests.
 //! - The HTTP client is a hand-written minimal HTTP/1.1 request over a
 //!   std::net::TcpStream so the test pulls in no HTTP client dependency.
 //! - Host-target only: each platform/arch covers itself (macOS aarch64 local,
@@ -21,6 +22,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+
+#[path = "web/apm.rs"]
+mod apm;
 
 #[path = "web/application.rs"]
 mod application;
@@ -36,6 +40,9 @@ mod trusted_proxy;
 
 #[path = "web/uds.rs"]
 mod uds;
+
+#[path = "support/managed_pcre2.rs"]
+mod managed_pcre2_support;
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -63,16 +70,37 @@ fn elephc_bin() -> String {
 
 /// Compiles `source` in web mode with extra compiler flags and returns the binary path.
 fn compile_web_with_flags(dir: &Path, source: &str, stem: &str, flags: &[&str]) -> PathBuf {
+    compile_web_with_native(dir, source, stem, flags, false)
+}
+
+/// Compiles `source` in web mode against a hermetic managed-PCRE2 project, for `preg_*` fixtures.
+fn compile_web_with_regex(dir: &Path, source: &str, stem: &str, flags: &[&str]) -> PathBuf {
+    compile_web_with_native(dir, source, stem, flags, true)
+}
+
+/// Compiles `source` in web mode, optionally providing the managed PCRE2 package.
+fn compile_web_with_native(
+    dir: &Path,
+    source: &str,
+    stem: &str,
+    flags: &[&str],
+    regex: bool,
+) -> PathBuf {
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
+    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
+    if regex {
+        managed_pcre2_support::configure_host_managed_pcre2(&mut cmd, dir);
+    }
+    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.arg("--web").args(flags).arg(&php);
     let output = cmd.output().expect("failed to spawn elephc");
     assert!(
         output.status.success(),
-        "elephc --web failed:\n{}",
+        "elephc build --web failed:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
     dir.join(stem)
@@ -1048,7 +1076,47 @@ echo read_global();
     assert!(r2.ends_with("0"), "second response leaked ordinary global: {:?}", r2);
 }
 
-/// Verifies per-request reset of a function static: each request must see
+/// Verifies that a regex error recorded by one request is not reported by the next one.
+#[test]
+fn web_reset_clears_preg_last_error_between_requests() {
+    let dir = make_test_dir("web_reset_preg_error");
+    let src = r#"<?php
+if (isset($_GET["bad"])) { preg_match('/./u', "\xff"); }
+echo preg_last_error();
+"#;
+    let bin = compile_web_with_regex(&dir, src, "app", &[]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut child = spawn_server(&bin, &addr, "1");
+    let r1 = http_get(&addr, "/?bad=1");
+    let r2 = http_get(&addr, "/");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(raw_response_body(&r1), "4", "first response: {r1:?}");
+    assert_eq!(raw_response_body(&r2), "0", "second response leaked the regex error: {r2:?}");
+}
+
+/// Verifies that an eval regex error recorded by one request is not reported by the next one:
+/// the request boundary clears the `preg_last_error()` state eval shares with compiled code.
+#[test]
+fn web_reset_clears_eval_preg_last_error_between_requests() {
+    let dir = make_test_dir("web_reset_eval_preg_error");
+    let src = r#"<?php
+$code = 'echo preg_last_error();';
+if (isset($_GET["bad"])) { $code = 'preg_match("/./u", "\xff"); ' . $code; }
+eval($code . ' // ' . count($_GET));
+"#;
+    // An opaque eval reaches PCRE2 only with the explicit regex capability.
+    let bin = compile_web_with_regex(&dir, src, "app", &["--with-regex"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut child = spawn_server(&bin, &addr, "1");
+    let r1 = http_get(&addr, "/?bad=1");
+    let r2 = http_get(&addr, "/");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(raw_response_body(&r1), "4", "first response: {r1:?}");
+    assert_eq!(raw_response_body(&r2), "0", "second response leaked the eval regex error: {r2:?}");
+}
+
 /// the static re-initialized to 0, so each response ends with "1".
 #[test]
 fn web_reset_clears_function_static() {
@@ -1456,6 +1524,100 @@ echo $request['session']['token'];
     let _ = child.kill();
     let _ = child.wait();
     assert!(resp.ends_with("updated"), "body: {:?}", resp);
+}
+
+/// Boxed replacements retain native request-global storage and independent previous aliases.
+#[test]
+fn web_boxed_array_reassignment_keeps_request_superglobals_native() {
+    let source = r#"<?php
+function request_value(mixed $value): mixed { return $value; }
+function install_request_values(mixed $value): void { $_REQUEST = $value; }
+function empty_request_array(): array { return array(); }
+function request_array_input(mixed $value): array {
+    if (!is_array($value)) return array();
+    return (array) $value;
+}
+function merge_request_arrays(array $arrays): array {
+    $result = empty_request_array();
+    foreach ($arrays as $value) {
+        $source = request_array_input($value);
+        foreach ($source as $key => $item) {
+            if (is_int($key)) $result[] = $item;
+            else $result[(string) $key] = $item;
+        }
+    }
+    return $result;
+}
+function normalize_request_values(mixed $value): mixed {
+    foreach ((array) $value as $key => $item) {
+        if (is_array($item)) $value[$key] = normalize_request_values($item);
+        elseif (is_string($item)) $value[$key] = addslashes($item);
+    }
+    return $value;
+}
+function replace_request_values(): void {
+    $previous = $_GET;
+    install_request_values(merge_request_arrays(array($_GET, $_POST)));
+    $merged_count = count($_REQUEST);
+    $merged_before = $_REQUEST['before'] ?? 'missing';
+    $_GET = request_value(json_decode('{"changed":"cafés","0":"zero","nested":{"ok":true}}', true));
+    $_GET = normalize_request_values($_GET);
+    $_SERVER = normalize_request_values($_SERVER);
+    echo $_SERVER['REQUEST_URI'], "\n", $merged_count, "\n", $merged_before, "\n",
+        json_encode($_GET, JSON_UNESCAPED_UNICODE), "\n", ($previous['before'] ?? 'missing');
+}
+replace_request_values();
+"#;
+    for optimization in ["on", "off"] {
+        let dir = make_test_dir("web_boxed_request_globals");
+        let option = format!("--ir-opt={optimization}");
+        let bin = compile_web_with_flags(&dir, source, "app", &[&option, "--web-isolation=request"]);
+        let addr = format!("127.0.0.1:{}", free_port());
+        let mut server = spawn_server(&bin, &addr, "1");
+        for (path, count, merged, previous) in [
+            ("/probe", 0, "missing", "missing"),
+            ("/probe?before=one", 1, "one", "one"),
+            ("/probe?before=two", 1, "two", "two"),
+            ("/probe?before=one", 1, "one", "one"),
+        ] {
+            let response = http_get(&addr, path);
+            let json = r#"{"changed":"cafés","0":"zero","nested":{"ok":true}}"#;
+            assert_eq!(
+                raw_response_body(&response),
+                format!("{path}\n{count}\n{merged}\n{json}\n{previous}"),
+                "IR {optimization}",
+            );
+        }
+        let _ = server.kill();
+        let _ = server.wait();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// Top-level `define()` constants keep their values inside functions under the `--web` catch-all.
+#[test]
+fn web_top_level_define_constants_keep_their_type_in_functions() {
+    let source = r#"<?php
+define('WEB_BASE_DIR', __DIR__ . '/site/');
+define('WEB_PLUGIN_DIR', WEB_BASE_DIR . 'plugins');
+define('WEB_PLUGIN_LABEL', 'plugins');
+function plugin_folder(string $folder): string {
+    return ltrim(substr($folder, strlen(WEB_PLUGIN_DIR)), '/');
+}
+function plugin_label(): string { return gettype(WEB_PLUGIN_LABEL) . ':' . WEB_PLUGIN_LABEL; }
+echo plugin_folder(WEB_PLUGIN_DIR . '/akismet/akismet.php'), "\n", plugin_label();
+"#;
+    let dir = make_test_dir("web_define_constants");
+    let bin = compile_web_with_flags(&dir, source, "app", &["--web-isolation=request"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut server = spawn_server(&bin, &addr, "1");
+    for _ in 0..2 {
+        let response = http_get(&addr, "/");
+        assert_eq!(raw_response_body(&response), "akismet/akismet.php\nstring:plugins");
+    }
+    let _ = server.kill();
+    let _ = server.wait();
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Verifies a router storing an interface-typed handler survives repeated web requests.
@@ -4071,8 +4233,54 @@ fn web_sigterm_during_respawn_churn_exits_master() {
 /// serving other requests afterward.
 #[test]
 fn web_uncaught_exception_returns_500() {
-    let dir = make_test_dir("web_500");
-    let src = "<?php if (($_SERVER['REQUEST_URI'] ?? '') === '/boom') { throw new Exception('kaboom'); } echo 'ok';";
+    uncaught_exception_returns_500(
+        "web_500",
+        "<?php if (($_SERVER['REQUEST_URI'] ?? '') === '/boom') { throw new Exception('kaboom'); } echo 'ok';",
+    );
+}
+
+/// The same net for a namespaced program: the catch-all is put in once the resolver has
+/// flattened its namespaces. Without it the worker died (exit 255) and the connection
+/// closed with no answer.
+#[test]
+fn web_uncaught_exception_in_a_namespaced_program_returns_500() {
+    uncaught_exception_returns_500(
+        "web_500_namespaced",
+        "<?php namespace App;\nfunction boom(): void { throw new \\RuntimeException('kaboom'); }\nif (($_SERVER['REQUEST_URI'] ?? '') === '/boom') { boom(); }\necho 'ok';",
+    );
+}
+
+/// And for a program using PDO, whose prelude brings namespaced classes (`Pdo\…`) into a
+/// program that has none of its own.
+#[test]
+fn web_uncaught_exception_with_pdo_returns_500() {
+    uncaught_exception_returns_500(
+        "web_500_pdo",
+        "<?php function db(): PDO { return new PDO('sqlite::memory:'); }\nif (($_SERVER['REQUEST_URI'] ?? '') === '/boom') { throw new RuntimeException('kaboom'); }\necho 'ok';",
+    );
+}
+
+/// And for a program that includes a file: its functions are declared through the
+/// include, and stay callable once the program is wrapped.
+#[test]
+fn web_uncaught_exception_with_an_include_returns_500() {
+    let dir = make_test_dir("web_500_include");
+    fs::write(dir.join("lib.php"), "<?php\nfunction answer(): string { return 'ok'; }\n").unwrap();
+    uncaught_exception_returns_500_in(
+        &dir,
+        "<?php require __DIR__ . '/lib.php';\nif (($_SERVER['REQUEST_URI'] ?? '') === '/boom') { throw new RuntimeException('kaboom'); }\necho answer();",
+    );
+}
+
+/// Serves `src` and checks that `/boom`, which throws, is answered 500 between two
+/// requests answered normally.
+fn uncaught_exception_returns_500(name: &str, src: &str) {
+    uncaught_exception_returns_500_in(&make_test_dir(name), src);
+}
+
+/// `uncaught_exception_returns_500`, in a directory the caller prepared.
+fn uncaught_exception_returns_500_in(dir: &Path, src: &str) {
+    let dir = dir.to_path_buf();
     let bin = compile_web(&dir, src, "app");
     let port = free_port();
     let addr = format!("127.0.0.1:{}", port);
@@ -5077,6 +5285,116 @@ fn web_array_push_onto_a_request_superglobal_keeps_the_worker_alive() {
     let _ = child.wait();
     for (index, response) in responses.iter().enumerate() {
         assert!(response.ends_with("82/2"), "response {index}: {response:?}");
+    }
+}
+
+
+/// `filter.default` filters `$_GET` while `filter_input()` still returns the raw request value,
+/// and `ini_get()` reports the baked directive.
+#[test]
+fn web_filter_default_filters_superglobals_and_keeps_raw_input() {
+    let dir = make_test_dir("web_filter_default");
+    let src = r#"<?php echo $_GET["a"], "|", filter_input(INPUT_GET, "a"), "|", filter_input(INPUT_GET, "a", FILTER_SANITIZE_SPECIAL_CHARS), "|", ini_get("filter.default");"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &["--ini", "filter.default=special_chars"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let response = http_get(&addr, "/?a=%3Cb%3Ex%3C%2Fb%3E");
+    assert!(
+        response.ends_with("&#60;b&#62;x&#60;/b&#62;|<b>x</b>|&#60;b&#62;x&#60;/b&#62;|special_chars"),
+        "response: {response:?}"
+    );
+}
+
+
+/// A configured `filter.default` applies even when the program never names a filter function.
+#[test]
+fn web_filter_default_applies_without_a_filter_call() {
+    let dir = make_test_dir("web_filter_default_auto");
+    let src = r#"<?php echo $_GET["a"];"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &["--ini", "filter.default=special_chars"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let response = http_get(&addr, "/?a=%3Cb%3Ex%3C%2Fb%3E");
+    assert!(response.ends_with("&#60;b&#62;x&#60;/b&#62;"), "response: {response:?}");
+}
+
+/// `filter.default` stores the filter's native result type, not a coerced string.
+#[test]
+fn web_filter_default_preserves_boolean_result_types() {
+    let dir = make_test_dir("web_filter_default_bool");
+    let src = r#"<?php var_dump($_GET["yes"], $_GET["no"]);"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &["--ini", "filter.default=boolean"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let response = http_get(&addr, "/?yes=yes&no=nope");
+    assert!(response.contains("bool(true)"), "response: {response:?}");
+    assert!(response.contains("bool(false)"), "response: {response:?}");
+    assert!(!response.contains("string(1) \"1\""), "response: {response:?}");
+}
+
+/// `filter.default` resolves filter names case-insensitively like php-src.
+#[test]
+fn web_filter_default_name_is_case_insensitive() {
+    let dir = make_test_dir("web_filter_default_case");
+    let src = r#"<?php var_dump($_GET["a"], $_GET["b"]);"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &["--ini", "filter.default=INT"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let response = http_get(&addr, "/?a=42&b=x");
+    assert!(response.contains("int(42)"), "response: {response:?}");
+    assert!(response.contains("bool(false)"), "response: {response:?}");
+}
+
+/// `filter.default=string` uses PHP's internal NO_ENCODE_QUOTES default flags.
+#[test]
+fn web_filter_default_string_keeps_default_no_encode_quotes() {
+    let dir = make_test_dir("web_filter_default_string_flags");
+    let src = r#"<?php var_dump($_GET["a"]);"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &["--ini", "filter.default=string"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let response = http_get(&addr, "/?a=%22%3Cb%3E%22");
+    assert!(response.contains(r#"string(2) """#), "response: {response:?}");
+}
+
+/// `filter_input_array()` defaults `$options` to `FILTER_DEFAULT` like php-src.
+#[test]
+fn web_filter_input_array_defaults_options() {
+    let dir = make_test_dir("web_filter_input_array_default");
+    let src = r#"<?php echo json_encode(filter_input_array(INPUT_GET));"#;
+    let bin = compile_web(&dir, src, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let response = http_get(&addr, "/?a=1&b=two");
+    assert!(
+        response.ends_with(r#"{"a":"1","b":"two"}"#),
+        "response: {response:?}"
+    );
+}
+
+/// `filter_input()` reads the original request snapshot, not a later superglobal mutation.
+#[test]
+fn web_filter_input_uses_raw_request_snapshot() {
+    let dir = make_test_dir("web_filter_input_raw");
+    let src = r#"<?php $_GET["a"] = "changed"; echo filter_input(INPUT_GET, "a"), "|", $_GET["a"];"#;
+    let bin = compile_web(&dir, src, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let response = http_get(&addr, "/?a=original");
+    assert!(response.ends_with("original|changed"), "response: {response:?}");
+}
+
+/// A persistent worker snapshots fresh raw input for every request.
+#[test]
+fn web_filter_input_refreshes_raw_snapshot_per_request() {
+    let dir = make_test_dir("web_filter_input_refresh");
+    let src = r#"<?php echo filter_input(INPUT_GET, "a"), "|", $_GET["a"];"#;
+    let bin = compile_web(&dir, src, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    for (query, expected) in [("/?a=first", "first|first"), ("/?a=second", "second|second")] {
+        let response = http_get(&addr, query);
+        assert!(response.ends_with(expected), "response: {response:?}");
     }
 }
 

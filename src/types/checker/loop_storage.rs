@@ -91,7 +91,8 @@ fn loop_carried_storage_types(
     infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
 ) -> Vec<(String, PhpType)> {
     analyze_loop_storage(body, update, None, entry, packed_counter, None,
-        tagged_integer_locals, &Default::default(), &|_, _| true, infer_value, &|_, _| false).contracts
+        tagged_integer_locals, &Default::default(), &|_, _| true, &Default::default(), infer_value,
+        ObjectRelations { is_a: &|_, _| false, common: &|_, _| None }).contracts
 }
 
 /// Assignment values and executable calls collected without entering nested function bodies.
@@ -111,10 +112,44 @@ pub(super) struct LoopWrites<'a> {
     pub has_catches: bool,
 }
 
+/// Facts about element writes that the body check applies and the fixed point must share.
+#[derive(Default)]
+pub(super) struct ElementStorageFacts {
+    /// Locals declared `array<K, V>` with a concrete `V`.
+    ///
+    /// A keyed write cannot widen their value payload: `check_array_assign` rejects a value the
+    /// declaration does not admit, and this pass runs before the body's guards are known, so a
+    /// value it can only type `mixed` here (`if (!is_bool($v)) { throw … } $map[$k] = $v;`) is
+    /// either the declared type when the write is checked or a compile error. Widening the
+    /// contract up front instead silently replaced the declared storage for the whole loop.
+    pub declared_hash_values: HashSet<String>,
+    /// Locals whose value lives in a boxed cell other code can replace (a global, a
+    /// by-reference capture). Written as an element they contribute `mixed`, as
+    /// `Checker::element_storage_type` decides for the body, so the loop's contract already
+    /// holds the boxed payload the write stores.
+    pub boxed_volatile_locals: HashSet<String>,
+}
+
 /// Stable physical contracts and the evidence used to reason about iteration entry reads.
 pub(super) struct LoopStorageAnalysis {
     pub contracts: Vec<(String, PhpType)>,
     pub fixed: TypeEnv,
+}
+
+/// Nominal class relations of the checked program, as the loop-storage lattice consults them.
+///
+/// Every object element is one counted object pointer, so these are the two cases in which an
+/// indexed array keeps object slots although its items differ in class. EIR lowering applies
+/// the same rules (`ir_lower::expr::object_element_join`), which is what keeps the storage this
+/// pass predicts equal to the storage the loop body is lowered against.
+#[derive(Clone, Copy)]
+pub(super) struct ObjectRelations<'a> {
+    /// `is_a(class, ancestor)`: the nominal upcast an indexed object element write keeps (see
+    /// [`join_indexed_element_write`]).
+    pub is_a: &'a dyn Fn(&str, &str) -> bool,
+    /// `common(left, right)`: the class an indexed literal holding both keeps as its element
+    /// (see [`merge_literal_element_storage`]), or `None` when the two share none.
+    pub common: &'a dyn Fn(&str, &str) -> Option<String>,
 }
 
 /// Computes loop storage while exposing the same write evidence to read-flow analysis.
@@ -122,9 +157,6 @@ pub(super) struct LoopStorageAnalysis {
 /// `ref_value_binding` names a `foreach ($source as &$value)` pair whose SOURCE is a plain local.
 /// See [`apply_ref_value_binding_evidence`] for why what the body stores into `$value` is element
 /// evidence against `$source`.
-///
-/// `object_is_a(class, ancestor)` answers the nominal upcast an indexed object element write
-/// keeps (see [`join_indexed_element_write`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn analyze_loop_storage<'a>(
     body: &'a [Stmt], update: Option<&'a Stmt>, condition: Option<&'a Expr>,
@@ -132,8 +164,9 @@ pub(super) fn analyze_loop_storage<'a>(
     tagged_integer_locals: &HashSet<String>,
     promotable_candidates: &super::promotable_arrays::PromotableCandidates,
     reaches_backedge: &dyn Fn(&str, &AssignedValue<'_>) -> bool,
+    element_storage: &ElementStorageFacts,
     infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
-    object_is_a: &dyn Fn(&str, &str) -> bool,
+    objects: ObjectRelations<'_>,
 ) -> LoopStorageAnalysis {
     let mut assignments = LoopWrites::default();
     collect_value_assignments(body, &mut assignments);
@@ -160,12 +193,14 @@ pub(super) fn analyze_loop_storage<'a>(
             &mut whole_representation_sources,
             tagged_integer_locals,
             reaches_backedge,
+            objects,
         );
         apply_ref_value_binding_evidence(
             ref_value_binding,
             &assignments.values,
             &mut fixed,
             infer_value,
+            objects,
         );
         apply_array_write_evidence(
             &writes,
@@ -174,8 +209,9 @@ pub(super) fn analyze_loop_storage<'a>(
             &foreach_keys,
             &foreach_values,
             promotable_candidates,
+            element_storage,
             infer_value,
-            object_is_a,
+            objects,
         );
         if fixed == previous {
             break;
@@ -261,6 +297,7 @@ fn apply_ref_value_binding_evidence<'a>(
     assignments: &[(&'a str, AssignedValue<'a>)],
     env: &mut TypeEnv,
     infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
+    objects: ObjectRelations<'_>,
 ) {
     let Some((source_local, value_var)) = ref_value_binding else {
         return;
@@ -273,7 +310,7 @@ fn apply_ref_value_binding_evidence<'a>(
         let AssignedValue::Expr(value) = source else {
             continue;
         };
-        let Some(value_ty) = infer_storage_value_type(value, env, infer_value)
+        let Some(value_ty) = infer_storage_value_type(value, env, infer_value, objects)
             .or_else(|| precise_scalar_expr_type(value))
         else {
             continue;
@@ -307,6 +344,7 @@ fn apply_assignment_evidence(
     whole_representation_sources: &mut HashSet<String>,
     tagged_integer_locals: &HashSet<String>,
     reaches_backedge: &dyn Fn(&str, &AssignedValue<'_>) -> bool,
+    objects: ObjectRelations<'_>,
 ) {
     for (name, source) in assignments {
         // `typed` is false when the value's type is only the `mixed` fallback: that is the
@@ -318,7 +356,7 @@ fn apply_assignment_evidence(
                 Some(ty) => (ty, true),
                 None => (PhpType::Mixed, false),
             },
-            AssignedValue::Expr(expr) => match infer_storage_value_type(expr, env, infer_value)
+            AssignedValue::Expr(expr) => match infer_storage_value_type(expr, env, infer_value, objects)
                 .or_else(|| precise_scalar_expr_type(expr))
             {
                 // `int + int` infers `mixed` only because PHP may overflow to float. On a
@@ -523,6 +561,10 @@ fn join_tagged_numeric_flow_type(left: &PhpType, right: &PhpType) -> Option<PhpT
 }
 
 /// Applies indexed-array growth and element-write evidence to one fixed-point iteration.
+///
+/// `element_storage` carries the two facts about element writes the body check applies and this
+/// pass cannot derive from types alone (see [`ElementStorageFacts`]).
+#[allow(clippy::too_many_arguments)]
 fn apply_array_write_evidence(
     writes: &[ArrayWrite<'_>],
     env: &mut TypeEnv,
@@ -530,18 +572,26 @@ fn apply_array_write_evidence(
     foreach_keys: &HashSet<&str>,
     foreach_values: &HashSet<&str>,
     promotable_candidates: &super::promotable_arrays::PromotableCandidates,
+    element_storage: &ElementStorageFacts,
     infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
-    object_is_a: &dyn Fn(&str, &str) -> bool,
+    objects: ObjectRelations<'_>,
 ) {
     for write in writes {
-        let incoming = infer_storage_value_type(write.value, env, infer_value)
+        let incoming = infer_storage_value_type(write.value, env, infer_value, objects)
             .or_else(|| precise_scalar_expr_type(write.value))
             .unwrap_or(PhpType::Mixed);
+        // The same payloads `Checker::element_storage_type` stores as `mixed` in the body.
+        let boxed_volatile = matches!(&write.value.kind,
+            ExprKind::Variable(name) if element_storage.boxed_volatile_locals.contains(name))
+            && matches!(incoming,
+                PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str
+                    | PhpType::Array(_) | PhpType::AssocArray { .. });
+        let incoming = if boxed_volatile { PhpType::Mixed } else { incoming };
         let Some(current) = env.get(write.name).cloned() else {
             continue;
         };
         let key_type = write.index.map(|index| {
-            let inferred = infer_storage_value_type(index, env, infer_value)
+            let inferred = infer_storage_value_type(index, env, infer_value, objects)
                 .or_else(|| precise_scalar_expr_type(index))
                 .unwrap_or(PhpType::Mixed);
             normalized_array_key_type(index, inferred)
@@ -610,14 +660,20 @@ fn apply_array_write_evidence(
                 }
             }
             PhpType::Array(element) => {
-                PhpType::Array(Box::new(join_indexed_element_write(*element, incoming, object_is_a)))
+                PhpType::Array(Box::new(join_indexed_element_write(*element, incoming, objects.is_a)))
             }
             PhpType::AssocArray { key, value } => PhpType::AssocArray {
                 key: Box::new(merge_array_key_types(
                     *key,
                     key_type.unwrap_or(PhpType::Int),
                 )),
-                value: Box::new(join_array_payload_type(*value, incoming)),
+                value: if write.index.is_some()
+                    && element_storage.declared_hash_values.contains(write.name)
+                {
+                    value
+                } else {
+                    Box::new(join_array_payload_type(*value, incoming))
+                },
             },
             other => other,
         };
@@ -635,14 +691,15 @@ fn infer_storage_value_type(
     expr: &Expr,
     env: &TypeEnv,
     infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
+    objects: ObjectRelations<'_>,
 ) -> Option<PhpType> {
     match &expr.kind {
         ExprKind::Variable(name) => env.get(name).cloned().or_else(|| infer_value(expr, env)),
         ExprKind::ArrayLiteral(items) => {
             let mut element = PhpType::Never;
             for item in items {
-                let next = infer_array_literal_element_storage(item, env, infer_value);
-                element = merge_materialized_array_element(element, next);
+                let next = infer_array_literal_element_storage(item, env, infer_value, objects);
+                element = merge_literal_element_storage(element, next, objects);
             }
             Some(PhpType::Array(Box::new(element)))
         }
@@ -656,7 +713,7 @@ fn infer_storage_value_type(
                     })
                     .codegen_repr();
                 let next_value =
-                    infer_array_literal_element_storage(value_expr, env, infer_value);
+                    infer_array_literal_element_storage(value_expr, env, infer_value, objects);
                 key = merge_materialized_array_element(key, next_key);
                 value = merge_materialized_array_element(value, next_value);
             }
@@ -665,14 +722,16 @@ fn infer_storage_value_type(
                 value: Box::new(value),
             })
         }
-        ExprKind::ErrorSuppress(inner) => infer_storage_value_type(inner, env, infer_value),
+        ExprKind::ErrorSuppress(inner) => {
+            infer_storage_value_type(inner, env, infer_value, objects)
+        }
         ExprKind::Ternary {
             then_expr,
             else_expr,
             ..
         } => {
-            let then_ty = infer_storage_value_type(then_expr, env, infer_value)?;
-            let else_ty = infer_storage_value_type(else_expr, env, infer_value)?;
+            let then_ty = infer_storage_value_type(then_expr, env, infer_value, objects)?;
+            let else_ty = infer_storage_value_type(else_expr, env, infer_value, objects)?;
             Some(join_loop_flow_type(then_ty, else_ty))
         }
         _ => infer_value(expr, env),
@@ -688,6 +747,7 @@ fn infer_array_literal_element_storage(
     item: &Expr,
     env: &TypeEnv,
     infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
+    objects: ObjectRelations<'_>,
 ) -> PhpType {
     match &item.kind {
         ExprKind::Variable(name) => env
@@ -697,7 +757,7 @@ fn infer_array_literal_element_storage(
             .unwrap_or(PhpType::Mixed)
             .codegen_repr(),
         ExprKind::ArrayAccess { array, .. } => {
-            let source = infer_storage_value_type(array, env, infer_value)
+            let source = infer_storage_value_type(array, env, infer_value, objects)
                 .or_else(|| infer_value(array, env))
                 .unwrap_or(PhpType::Mixed)
                 .codegen_repr();
@@ -709,11 +769,11 @@ fn infer_array_literal_element_storage(
             }
         }
         ExprKind::ArrayLiteral(_) | ExprKind::ArrayLiteralAssoc(_) => {
-            infer_storage_value_type(item, env, infer_value)
+            infer_storage_value_type(item, env, infer_value, objects)
                 .unwrap_or(PhpType::Mixed)
                 .codegen_repr()
         }
-        ExprKind::Spread(inner) => match infer_storage_value_type(inner, env, infer_value)
+        ExprKind::Spread(inner) => match infer_storage_value_type(inner, env, infer_value, objects)
             .unwrap_or(PhpType::Mixed)
             .codegen_repr()
         {
@@ -776,6 +836,24 @@ fn array_read_storage_type(element: PhpType) -> PhpType {
     } else {
         element.codegen_repr()
     }
+}
+
+/// Merges the storage of two items of one indexed array literal.
+///
+/// Items of related classes keep object slots typed as their common class, as the checker's
+/// `merge_array_element_type` and EIR's `merge_ir_literal_element_type` both decide for the
+/// same literal. Every other pair follows [`merge_materialized_array_element`].
+fn merge_literal_element_storage(
+    left: PhpType, right: PhpType, objects: ObjectRelations<'_>,
+) -> PhpType {
+    if let (PhpType::Object(left_class), PhpType::Object(right_class)) = (&left, &right) {
+        if left_class != right_class {
+            if let Some(common) = (objects.common)(left_class, right_class) {
+                return PhpType::Object(common);
+            }
+        }
+    }
+    merge_materialized_array_element(left, right)
 }
 
 /// Merges two materialized literal element representations.
@@ -1131,6 +1209,38 @@ pub(crate) fn loop_assigned_local_names(
     assignments
         .values
         .into_iter()
+        .map(|(name, _)| name.to_string())
+        .collect()
+}
+
+/// Returns every local a loop may assign the literal `null` on some iteration.
+///
+/// EIR lowering uses it beside [`loop_assigned_local_names`] for the opposite entry shape: a
+/// local that enters holding a raw scalar while the body may store `null`
+/// (`$t = 1; while ($n > 5) { $t = null; }`). Such a slot holds both untagged, and a loop exit
+/// keeps the body's facts, so the read after a loop that never ran saw `null`. See
+/// `ir_lower::stmt::conditionals::apply_null_store_boxing`.
+pub(crate) fn loop_null_assigned_local_names(
+    condition: Option<&Expr>,
+    body: &[Stmt],
+    update: Option<&Stmt>,
+) -> HashSet<String> {
+    let mut assignments = LoopWrites::default();
+    if let Some(condition) = condition {
+        collect_value_assignments_from_expr(condition, &mut assignments);
+    }
+    collect_value_assignments(body, &mut assignments);
+    if let Some(update) = update {
+        collect_value_assignment_stmt(update, &mut assignments);
+    }
+    assignments
+        .values
+        .into_iter()
+        .filter(|(_, value)| match value {
+            AssignedValue::Expr(expr) => matches!(expr.kind, ExprKind::Null),
+            AssignedValue::Known(ty) => ty.codegen_repr() == PhpType::Void,
+            AssignedValue::Opaque | AssignedValue::Increment(_) => false,
+        })
         .map(|(name, _)| name.to_string())
         .collect()
 }
@@ -1961,7 +2071,7 @@ fn nested_statement_bodies(statement: &Stmt) -> Vec<&[Stmt]> {
 mod tests {
     use super::{
         infer_storage_value_type, join_loop_flow_type, loop_carried_storage_types,
-        representation_contract,
+        representation_contract, ObjectRelations,
     };
     use crate::parser::ast::{CastType, Expr, ExprKind, Stmt, StmtKind};
     use crate::span::Span;
@@ -1978,12 +2088,16 @@ mod tests {
         )
     }
 
+    /// Class relations of a program without related classes.
+    const NO_OBJECTS: ObjectRelations<'static> =
+        ObjectRelations { is_a: &|_, _| false, common: &|_, _| None };
+
     /// Infers storage with the syntactic type standing in for the checker on literal sources.
     fn storage_type(expr: &Expr, env: &TypeEnv) -> PhpType {
         let mut infer = |expr: &Expr, _env: &TypeEnv| {
             Some(crate::types::checker::infer_expr_type_syntactic(expr))
         };
-        infer_storage_value_type(expr, env, &mut infer).expect("literal storage")
+        infer_storage_value_type(expr, env, &mut infer, NO_OBJECTS).expect("literal storage")
     }
 
     /// An `(array)` cast used as a literal element keeps the cast's array, for both indexed
@@ -2215,8 +2329,10 @@ mod tests {
         let object_is_a = |class: &str, ancestor: &str| {
             class == ancestor || (class == "Player" && ancestor == "Actor")
         };
+        let objects = ObjectRelations { is_a: &object_is_a, common: &|_, _| None };
         super::analyze_loop_storage(&body, None, None, &entry, None, None,
-            &crate::fast_hash::FastSet::default(), &Default::default(), &|_, _| true, &mut infer, &object_is_a)
+            &crate::fast_hash::FastSet::default(), &Default::default(), &|_, _| true,
+            &Default::default(), &mut infer, objects)
             .contracts
     }
 
@@ -2231,5 +2347,38 @@ mod tests {
         assert_eq!(object_append_contracts("Player", "Actor"), boxed);
         assert_eq!(object_append_contracts("Actor", "Stranger"), boxed);
         assert_eq!(object_append_contracts("", "Player"), boxed);
+    }
+
+    /// An indexed literal of related classes keeps object slots typed as their common class,
+    /// while unrelated classes still box the literal, exactly as EIR types the same literal.
+    #[test]
+    fn indexed_literal_of_related_classes_keeps_object_storage() {
+        let mut env = TypeEnv::default();
+        env.insert("player".to_string(), PhpType::Object("Player".into()));
+        env.insert("enemy".to_string(), PhpType::Object("Enemy".into()));
+        env.insert("stranger".to_string(), PhpType::Object("Stranger".into()));
+        let common = |left: &str, right: &str| {
+            let actor = |class: &str| matches!(class, "Player" | "Enemy" | "Actor");
+            (actor(left) && actor(right)).then(|| "Actor".to_string())
+        };
+        let objects = ObjectRelations { is_a: &|_, _| false, common: &common };
+        let mut infer = |_expr: &Expr, _env: &TypeEnv| -> Option<PhpType> { None };
+        let mut storage = |names: &[&str]| {
+            let items = names.iter().map(|name| Expr::var(*name)).collect();
+            let literal = Expr::new(ExprKind::ArrayLiteral(items), Span::dummy());
+            infer_storage_value_type(&literal, &env, &mut infer, objects)
+        };
+        assert_eq!(
+            storage(&["player", "player", "enemy"]),
+            Some(PhpType::Array(Box::new(PhpType::Object("Actor".into()))))
+        );
+        assert_eq!(
+            storage(&["player"]),
+            Some(PhpType::Array(Box::new(PhpType::Object("Player".into()))))
+        );
+        assert_eq!(
+            storage(&["player", "stranger"]),
+            Some(PhpType::Array(Box::new(PhpType::Mixed)))
+        );
     }
 }

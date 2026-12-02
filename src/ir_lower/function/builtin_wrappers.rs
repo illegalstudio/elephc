@@ -164,10 +164,12 @@ pub(in crate::ir_lower) fn lower_synthetic_body_in_scope(
         &Default::default(), // throw access sites
         &Default::default(), // builtin call types
         &Default::default(), // source generator closure spans
+        &Default::default(), // synthesized bodies record no scalar guard argument sites
         &Default::default(), // array_push property plans
         &Default::default(), // checked member receiver types are absent in synthesized bodies
         &Default::default(), // flow-typed property accesses
         &Default::default(), // checked declared-array append elements
+        &Default::default(), // checked element value views
         &Default::default(), // synthesized bodies have no checked integer read sites
         &Default::default(),
         &Default::default(), // doc-narrowed call sites
@@ -186,6 +188,7 @@ pub(in crate::ir_lower) fn lower_synthetic_body_in_scope(
         &Default::default(), // retype sites
         &Default::default(), // mixed-storage store sites
         &Default::default(), // sparse key write sites
+        &Default::default(), // key-sort promotion sites
         &Default::default(), // promotable arrays
         label.to_string(),
         &module.global_constants,

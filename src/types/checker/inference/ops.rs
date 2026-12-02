@@ -649,6 +649,11 @@ impl Checker {
         let prev_by_ref_return = self.current_by_ref_return;
         self.current_by_ref_return =
             matches!(&expr.kind, ExprKind::Closure { by_ref_return: true, .. });
+        let prev_return_declares_callable = std::mem::replace(
+            &mut self.current_return_declares_callable,
+            matches!(&expr.kind, ExprKind::Closure { return_type: Some(declared), .. }
+                if crate::types::checker::type_expr_declares_callable(declared)),
+        );
         let previous_loop_storage_scope = self.current_loop_storage_scope.clone();
         let loop_storage_scope = crate::types::nested_loop_storage_scope(
             &previous_loop_storage_scope,
@@ -721,6 +726,7 @@ impl Checker {
         self.current_loop_storage_scope = previous_loop_storage_scope;
         self.current_capture_refs = saved_capture_refs;
         self.current_by_ref_return = prev_by_ref_return;
+        self.current_return_declares_callable = prev_return_declares_callable;
         self.closure_depth -= 1;
         self.callable_param_names = saved_callable_param_names;
         body_result?;
@@ -744,7 +750,7 @@ impl Checker {
         let var_ty = env.get(var).cloned().ok_or_else(|| {
             CompileError::new(expr.span, &format!("Undefined variable: ${}", var))
         })?;
-        if var_ty == PhpType::Callable || var_ty.is_closure_object() {
+        if var_ty.is_callable_like() || var_ty.is_closure_object() {
             // A `callable` value can be any callable at run time, whatever signature the checker
             // joined for it from the sites it saw (lowering asks the descriptor's passing mode);
             // a joined by-value closure signature is not a promise either.
@@ -752,7 +758,7 @@ impl Checker {
                 self.promote_runtime_selected_reference_place(arg, env)?;
             }
         }
-        if var_ty != PhpType::Callable && !var_ty.is_closure_object() {
+        if !var_ty.is_callable_like() && !var_ty.is_closure_object() {
             if matches!(var_ty, PhpType::Mixed | PhpType::Union(_)) {
                 self.require_valid_unresolved_call_argument_order(args, &format!("callable ${}", var))?;
                 // A boxed value can carry any runtime callable shape, so no signature governs
@@ -826,9 +832,14 @@ impl Checker {
                     .insert(var.to_string(), specialized_sig.clone());
                 self.closure_return_types
                     .insert(var.to_string(), specialized_sig.return_type.clone());
+                // A captured prelude adapter (`$f = setlocale(...)`) keeps its contract types
+                // under the calling file's `strict_types`, exactly like a direct call.
+                let strict_sig =
+                    self.first_class_prelude_strict_adapter_signature(&target, &specialized_sig);
+                let validation_sig = strict_sig.as_ref().unwrap_or(&specialized_sig);
                 if descriptor_args {
                     return self.check_known_callable_call_allowing_by_ref_spread(
-                        &specialized_sig,
+                        validation_sig,
                         args,
                         expr.span,
                         env,
@@ -836,7 +847,7 @@ impl Checker {
                     );
                 }
                 return self.check_known_callable_call(
-                    &specialized_sig,
+                    validation_sig,
                     args,
                     expr.span,
                     env,
@@ -1009,7 +1020,7 @@ impl Checker {
         }
         let nullable_callable =
             Self::is_nullable_callable_from_nullsafe_chain(callee, &callee_ty);
-        if callee_ty != PhpType::Callable
+        if !callee_ty.is_callable_like()
             && !callee_ty.is_closure_object()
             && !nullable_callable
         {
@@ -1047,9 +1058,12 @@ impl Checker {
                             .insert(var_name.clone(), specialized_sig.clone());
                         self.closure_return_types
                             .insert(var_name.clone(), specialized_sig.return_type.clone());
+                        let strict_sig = self
+                            .first_class_prelude_strict_adapter_signature(&target, &specialized_sig);
+                        let validation_sig = strict_sig.as_ref().unwrap_or(&specialized_sig);
                         let ret_ty = if descriptor_args {
                             self.check_known_callable_call_allowing_by_ref_spread(
-                                &specialized_sig,
+                                validation_sig,
                                 args,
                                 expr.span,
                                 env,
@@ -1057,7 +1071,7 @@ impl Checker {
                             )?
                         } else {
                             self.check_known_callable_call(
-                                &specialized_sig,
+                                validation_sig,
                                 args,
                                 expr.span,
                                 env,
@@ -1110,6 +1124,8 @@ impl Checker {
                 } else {
                     self.specialize_first_class_callable_target(target, args, expr.span, env)?
                 };
+                let strict_sig = self.first_class_prelude_strict_adapter_signature(target, &sig);
+                let sig = strict_sig.unwrap_or(sig);
                 let ret_ty = if descriptor_dispatch {
                     self.check_known_callable_call_allowing_by_ref_spread(
                         &sig,
@@ -1586,7 +1602,7 @@ impl Checker {
 
         // The RHS must be a callable.
         let callable_ty = self.infer_type(callable, env)?;
-        if callable_ty != PhpType::Callable {
+        if !callable_ty.is_callable_like() {
             return Err(CompileError::new(
                 expr.span,
                 &format!(
@@ -1799,7 +1815,7 @@ impl Checker {
         let PhpType::Union(members) = callee_ty else {
             return false;
         };
-        members.iter().any(|member| *member == PhpType::Callable)
+        members.iter().any(PhpType::is_callable_like)
             && members.iter().any(|member| *member == PhpType::Void)
             && expr_contains_nullsafe_member(callee)
     }

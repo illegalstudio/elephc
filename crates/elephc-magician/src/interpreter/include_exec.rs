@@ -671,6 +671,9 @@ fn eval_execute_include_program(
         .unwrap_or_default();
     context.set_call_site(file.clone(), dir, 1);
     context.set_file_magic_override(Some(file));
+    // The included file's own `declare(strict_types=...)` governs its declarations and calls;
+    // the includer's mode, saved above, is restored once it ran.
+    context.set_strict_types(program.strict_types());
     context.push_include_execution(true);
     let result = execute_program_statements(&program, context, scope, values);
     if let Err(ref status) = result {

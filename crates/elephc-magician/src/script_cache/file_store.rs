@@ -119,12 +119,37 @@ use std::sync::atomic::{AtomicU64, Ordering};
 ///   metadata in the conservative source guard; 29 added `goto` and label statements and the
 ///   parse failure for an invalid jump; 30 is its current format.
 ///
-/// BUMPED TO 31 when origin/main was merged into the closed-world Symfony branch: both lines
+/// Format 31 on the branch line, when the first origin/main merge reached it: both lines
 /// changed the serialized eval IR (`EvalStmt::Break`/`Continue` carry a level, `Assign` carries a
 /// target expression, `SourceLine` markers, `EvalClosureCapture::implicit`, next to main's
 /// dimension writes, property update expressions, jumps and bytecode metadata), so neither
 /// side's published entries may be read as the combined shape.
-pub(crate) const FORMAT_VERSION: u32 = 32;
+///
+/// Main's line, continued (the branch line above never saw these):
+///
+/// Format 23 on the SimpleXML branch added array casts to EvalIR.
+/// Format 24 retained method reference-return flags and dimension-write statements.
+/// Format 23 on main added assignment expressions. Format 25 combines those distinct
+/// serialized layouts, so neither branch's earlier entries can decode as this build.
+/// Format 26 adds property update expressions and preserves computed property name staging.
+/// Format 27 combines SimpleXML property updates with native variable increment statements.
+/// Format 28 records bytecode-backed function metadata in the conservative source guard,
+/// even though serde omits the executable cache from the stored payload.
+/// Format 29 adds `goto` and label statements, and the parse failure for an invalid jump.
+/// Format 31 records each eval function, method, and generic template's defining
+/// `strict_types` mode, which changes the serialized callable layout.
+/// Format 32 rejects a `declare(strict_types=...)` that follows another eval statement.
+/// Format 33 reparses cached scripts and parse failures with the shared Chopper frontend.
+/// Format 34 records the `as final` flag of a trait alias adaptation.
+/// Format 35 adds the `@` and `throw` expressions, `const` statements, the `@` token, and the
+/// by-reference return flag of eval functions and closures.
+/// Format 36 adds the enum-case receiver check of property fetches in `const` initializers.
+///
+/// BUMPED TO 38 when origin/main (up to its format 37) was merged a second time into the
+/// closed-world Symfony branch (up to its format 32): the two lines diverged again, each with
+/// serialized EvalIR changes of its own, so neither side's published entries may be read as the
+/// combined shape.
+pub(crate) const FORMAT_VERSION: u32 = 38;
 
 /// Identifies the writer, so one build never reads another's entries.
 ///

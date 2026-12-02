@@ -3,7 +3,7 @@
 //! builtin contract catalog.
 //!
 //! Called from:
-//! - `cargo test --test builtin_parity_tests` through Rust's test harness.
+//! - `cargo test --test integration builtin_parity_tests::` through Rust's test harness.
 //!
 //! Key details:
 //! - Backend coverage and signature profiles come from `elephc-builtin-contract`.
@@ -26,7 +26,7 @@ use elephc_builtin_contract::{
 /// `Cargo.toml`). Feature-off the number is zero and every assertion below reduces to
 /// "the surface is absent"; feature-on it is the complete surface, and the curl
 /// contracts are audited by exactly the same machinery as every other builtin.
-const CURL_SURFACE_LEN: usize = if cfg!(feature = "curl") { 34 } else { 0 };
+const CURL_SURFACE_LEN: usize = if cfg!(feature = "curl") { 35 } else { 0 };
 
 /// Prelude-provided contracts outside `ext/curl` — the one bucket below that routinely moves.
 ///
@@ -38,8 +38,9 @@ const CURL_SURFACE_LEN: usize = if cfg!(feature = "curl") { 34 } else { 0 };
 /// (`class_vars_prelude`) + the 34 prelude surfaces the closed-world Symfony work added
 /// (`array_*` comparators, `password_*`, `proc_*`, `strtok`, `version_compare`, ...), measured
 /// as 399 when this was re-derived.
-// Main measured 413 for its own prelude surfaces; re-derive after the merged registry builds.
-const PRELUDE_PROVIDED_NON_CURL: usize = 413;
+// Main's merged registry measured 433 prelude surfaces (413 before its latest prelude families);
+// re-derive after the merged tree builds.
+const PRELUDE_PROVIDED_NON_CURL: usize = 433;
 
 /// The two curl contracts whose eval route needs caller-addressable storage.
 ///
@@ -80,7 +81,10 @@ fn non_registry_surfaces_have_complete_backend_contracts() {
             contract.name
         );
     }
-    // Read before the loop below consumes `exceptional`.
+    // Read before the loop below consumes `exceptional`. Main's merged registry measured 496
+    // (five language constructs, one dedicated-syntax surface, three compiler transforms, the
+    // prelude-provided functions outside `ext/curl`, and the 54 rewritten date/calendar
+    // functions); the sum asserted below derives it instead of pasting the number.
     let exceptional_len = exceptional.len();
 
     let mut language_constructs = 0;
@@ -163,6 +167,7 @@ fn non_registry_surfaces_have_complete_backend_contracts() {
         "hash_final",
         "hash_init",
         "hash_update",
+        "preg_grep",
         "zend_version",
     ] {
         assert!(preludes.contains(name), "{name} must keep its prelude route");
@@ -411,6 +416,8 @@ fn target_public_name_sets_filter_platform_specific_pcntl_builtins() {
         assert!(!ios_names.contains("pcntl_daemon"));
         assert!(!ios_names.contains("posix_setpgid"));
         assert!(!ios_names.contains("posix_setsid"));
+        assert!(!ios_names.contains("posix_kill"));
+        assert!(!ios_names.contains("posix_isatty"));
         assert!(!ios_names.contains("pcntl_getcpu"));
         assert!(!ios_names.contains("pcntl_getqos_class"));
     }

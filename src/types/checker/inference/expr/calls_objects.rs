@@ -267,6 +267,7 @@ impl Checker {
                 captures,
                 capture_refs,
                 by_ref_return: _,
+                ..
             } => {
                 if *is_static {
                     body_must_not_use_this(body, expr.span)?;
@@ -448,13 +449,28 @@ impl Checker {
                 let object_type = self.infer_type(object, env)?;
                 // A closure is an object of class `Closure`: `$closure::class` is "Closure".
                 let object_only = match &object_type {
-                    PhpType::Object(_) | PhpType::Mixed | PhpType::Callable => true,
+                    // A callable is a Closure object (or an invokable object) at runtime;
+                    // get_class() answers for it, and refuses an implicit string or array
+                    // callable the way PHP does. A declared `callable` keeps the value it was
+                    // given, so the same runtime lookup answers for it. A boxed (`mixed`)
+                    // value is checked at run time.
+                    PhpType::Object(_)
+                    | PhpType::Mixed
+                    | PhpType::Callable
+                    | PhpType::DeclaredCallable => true,
+                    // PHP allows `$value::class` through a nullable object type; a null value
+                    // raises the same runtime error `get_class(null)` does, which the lowering
+                    // already reaches. A union with an object, boxed or callable member is
+                    // decided at run time; one with no such member stays refused.
                     PhpType::Union(members) => {
                         !members.is_empty()
                             && members.iter().any(|member| {
                                 matches!(
                                     member,
-                                    PhpType::Object(_) | PhpType::Mixed | PhpType::Callable
+                                    PhpType::Object(_)
+                                        | PhpType::Mixed
+                                        | PhpType::Callable
+                                        | PhpType::DeclaredCallable
                                 )
                             })
                     }

@@ -5,7 +5,7 @@
 //! request against the local fixture works from inside `eval()`.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests curl` through Rust's test harness.
+//! - `cargo test --test codegen_tests_ext curl` through Rust's test harness.
 //!
 //! Key details:
 //! - Every fixture here ALSO calls a real (non-`eval()`) curl function at the top level.
@@ -189,19 +189,8 @@ fn eval_rejects_the_stream_options_with_a_warning_not_a_fatal() {
     }
 }
 
-/// ITEM 6 (WP-B, curl punch list), CLOSED BY R3-C: `curl_file_create()` and
-/// `new CURLFile(...)` used to be INTERCEPTED inside `eval()` and answered eval's own
-/// "unsupported construct" fatal, because the eval interpreter could not do anything with a
-/// `CURLFile` — `CURLOPT_POSTFIELDS`'s array form was not implemented, so a constructible
-/// one would have been a value nothing could consume.
-///
-/// Now that the multipart walk exists, both are deliberately served BY the native fallback
-/// the guard used to block. That is safe here and nowhere else in the curl surface:
-/// `CURLFile`/`CURLStringFile` are PURE PHP DATA CLASSES wrapping no native handle, so
-/// unlike a `CurlHandle` there are no "two object spaces" to confuse. This asserts the whole
-/// data-class surface — construction both ways, `get_class`, `instanceof`, the three getters
-/// and two setters, and `CURLStringFile`'s DIFFERENT constructor argument order
-/// (`data, postname, mime`) and its `application/octet-stream` mime default.
+/// Verifies that eval uses the compiled cURL file classes for constructors and the
+/// `curl_file_create()` builtin, including named arguments and callable dispatch.
 #[test]
 fn eval_curlfile_and_curl_file_create_construct_working_objects() {
     if skip_without_curl_native("eval_curlfile_and_curl_file_create_construct_working_objects") {
@@ -223,6 +212,11 @@ fn eval_curlfile_and_curl_file_create_construct_working_objects() {
             $b = curl_file_create("/tmp/b.txt");
             $out[] = get_class($b) . ":" . ($b instanceof CURLFile ? "is" : "not");
             $out[] = "[" . $b->getMimeType() . "][" . $b->getPostFilename() . "]";
+            $named = CURL_FILE_CREATE(posted_filename: "upload.txt", filename: "/tmp/named.txt");
+            $out[] = $named->getFilename() . ":" . $named->getMimeType() . ":" . $named->getPostFilename();
+            $callable = "curl_file_create";
+            $file = call_user_func($callable, "/tmp/callback.txt", "text/plain");
+            $out[] = $file->getFilename() . ":" . $file->getMimeType();
             $c = new CURLStringFile("payload", "in-memory.bin");
             $out[] = get_class($c) . ":" . $c->data . ":" . $c->postname . ":" . $c->mime;
             $out[] = is_subclass_of("CURLStringFile", "CURLFile") ? "subclass" : "sibling";
@@ -234,7 +228,8 @@ fn eval_curlfile_and_curl_file_create_construct_working_objects() {
     assert_eq!(
         out,
         "CURLFile|/tmp/a.txt|text/plain|posted.txt|application/json/other.json\
-        |CURLFile:is|[][]|CURLStringFile:payload:in-memory.bin:application/octet-stream\
+        |CURLFile:is|[][]|/tmp/named.txt::upload.txt|/tmp/callback.txt:text/plain\
+        |CURLStringFile:payload:in-memory.bin:application/octet-stream\
         |sibling"
     );
 }

@@ -6,8 +6,12 @@
 //!   `crate::builtins::registry`.
 //!
 //! Key details:
-//! - The optional by-reference capture array, flags, and offset follow PHP's public signature.
-//! - The checker leaves the capture destination write-only while inferring all value inputs.
+//! - The third param `matches` is by-reference (`ref matches: Mixed = DefaultSpec::EmptyArray`).
+//! - Optional `$flags` accepts `PREG_PATTERN_ORDER`, `PREG_SET_ORDER`,
+//!   `PREG_OFFSET_CAPTURE`, and `PREG_UNMATCHED_AS_NULL`; optional `$offset` starts
+//!   the search at a byte offset.
+//! - `lazy_check: true` suppresses the registry's default pre-inference loop so the hook
+//!   can infer pattern, subject, and flags while skipping write-only `$matches`.
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
@@ -23,7 +27,11 @@ builtin! {
     ),
 }
 
-/// Infers every input while leaving the by-reference capture destination write-only.
+/// Validates optional `$matches` / `$flags` / `$offset` and returns the match-count type.
+///
+/// Infers the pattern, subject, flags, and offset arguments. `$matches` is write-only and
+/// is not inferred here. Shared by-reference validation rejects non-lvalues;
+/// unsupported non-local destinations receive an explicit diagnostic instead of count-only execution.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     super::preg_match::check_capture_output_storage(cx)?;
     cx.checker.infer_type(&cx.args[0], cx.env)?;
@@ -39,11 +47,8 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
             "preg_match_all() parameter $matches must be passed a variable",
         ));
     }
-    if cx.args.len() >= 4 {
-        cx.checker.infer_type(&cx.args[3], cx.env)?;
-    }
-    if cx.args.len() >= 5 {
-        cx.checker.infer_type(&cx.args[4], cx.env)?;
+    for index in 3..cx.args.len().min(5) {
+        cx.checker.infer_type(&cx.args[index], cx.env)?;
     }
     if crate::builtins::system::preg_match::preg_pattern_can_fail(&cx.args[0]) {
         return Ok(PhpType::Union(vec![PhpType::Int, PhpType::False]));

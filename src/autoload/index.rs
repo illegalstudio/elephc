@@ -1135,7 +1135,12 @@ fn scan_classmap_file(
             return;
         }
     };
-    let ast = match crate::parser::parse_with_mode(&tokens, mode) {
+    // Discovery only: the file is never compiled from this parse, and it shares the entry
+    // file's source identity, so it must not record parameter lines over the entry's.
+    let parsed = crate::parser::stmt::params::without_recording_param_lines(|| {
+        crate::parser::parse_with_mode(&tokens, mode)
+    });
+    let ast = match parsed {
         Ok(ast) => ast,
         Err(error) => {
             warnings.push(classmap_scan_warning(path, &error.message));

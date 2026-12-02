@@ -1270,6 +1270,7 @@ fn visit_static_var_declarations(
             | EvalStmt::Expr(_)
             | EvalStmt::Global { .. }
             | EvalStmt::Goto(_)
+            | EvalStmt::ConstDecl { .. }
             | EvalStmt::InterfaceDecl(_)
             | EvalStmt::Label(_)
             | EvalStmt::DynamicPropertyArrayAppend { .. }

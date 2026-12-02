@@ -132,6 +132,8 @@ fn dummy_check_result() -> CheckResult {
         requested_method_instantiations: Vec::new(),
         generic_method_sites: crate::fast_hash::FastMap::default(),
         generic_new_sites: Default::default(),
+        program_contains_eval: false,
+        native_defined_constants: Default::default(),
         generic_call_sites: HashMap::default(),
         doc_return_sites: HashMap::default(),
         doc_inline_sites: HashMap::default(),
@@ -140,6 +142,7 @@ fn dummy_check_result() -> CheckResult {
         function_attribute_names: HashMap::default(),
         function_attribute_args: HashMap::default(),
         callable_param_sigs: HashMap::default(),
+        declared_callable_names: Default::default(),
         return_alias_summaries: Default::default(),
         callable_return_sigs: HashMap::default(),
         callable_array_return_sigs: HashMap::default(),
@@ -152,6 +155,8 @@ fn dummy_check_result() -> CheckResult {
         extern_classes,
         extern_globals: HashMap::default(),
         required_libraries: Vec::new(),
+        runtime_bridge_libraries: Vec::new(),
+        callable_builtin_libraries: Vec::new(),
         warnings: Vec::new(),
         throw_access_sites: HashMap::default(),
         builtin_call_types: HashMap::default(),
@@ -160,10 +165,12 @@ fn dummy_check_result() -> CheckResult {
         member_receiver_types: HashMap::default(),
         flow_typed_property_accesses: HashMap::default(),
         array_append_element_types: HashMap::default(),
+        element_value_views: Default::default(),
         local_value_read_types: Default::default(),
         boxed_reference_promotion_sites: HashMap::default(),
         buffer_read_sites: Default::default(),
         binding_type_error_sites: Default::default(),
+        scalar_guard_arg_sites: Default::default(),
         first_class_builtin_call_types: HashMap::default(),
         loop_storage_types: HashMap::default(),
         string_incdec_locals: Default::default(),
@@ -186,6 +193,7 @@ fn dummy_check_result() -> CheckResult {
         user_filters_reachable: true,
         user_filter_registered: None,
         sparse_key_write_sites: Default::default(),
+        array_layout_change_sites: Default::default(),
         promotable_arrays: Default::default(),
     }
 }
@@ -293,6 +301,7 @@ fn class_info(_class_name: &str) -> ClassInfo {
         abstract_methods: Default::default(),
         vtable_methods: Vec::new(),
         vtable_slots: HashMap::default(),
+        narrowed_vtable_slots: HashMap::default(),
         static_method_visibilities: crate::fast_hash::FastMap::default(),
         final_static_methods: Default::default(),
         static_method_declaring_classes: crate::fast_hash::FastMap::default(),
@@ -322,7 +331,7 @@ fn lower_program(program: Program) -> String {
         .expect("synthetic AST should lower to valid EIR");
     super::drop_internal_comparators(&mut module);
     let text = print_module(&module);
-    assert!(text.contains("function main"), "expected main function in {text}");
+    assert!(text.contains("function {main}"), "expected main function in {text}");
     text
 }
 
@@ -390,6 +399,7 @@ fn lowers_every_expr_variant_smoke() {
         expr(ExprKind::Cast { target: CastType::String, expr: Box::new(int(1)) }),
         expr(ExprKind::Closure {
             params: Vec::new(),
+            param_attributes: Vec::new(),
             variadic: None,
             variadic_by_ref: false,
             variadic_type: None,
@@ -451,7 +461,7 @@ fn lowers_every_expr_variant_smoke() {
         .map(|expr| stmt(StmtKind::ExprStmt(expr)))
         .collect();
     let text = lower_program(program);
-    assert!(text.contains("function main"), "unexpected empty EIR: {text}");
+    assert!(text.contains("function {main}"), "unexpected empty EIR: {text}");
 }
 
 /// Verifies canonical-path include markers lower to valid native guard instructions.
@@ -629,7 +639,7 @@ fn lowers_every_stmt_variant_smoke() {
 
     for statement in program {
         let text = lower_program(vec![statement]);
-        assert!(text.contains("function main"), "unexpected empty EIR: {text}");
+        assert!(text.contains("function {main}"), "unexpected empty EIR: {text}");
     }
 }
 
@@ -698,8 +708,13 @@ fn lowers_a_mixed_array_literal_through_set_spread_and_append() {
         .unwrap_or_else(|| panic!("no hash in mixed-literal EIR: {text}"));
     for op in ["hash_set", "hash_spread", "runtime_call"] {
         assert!(
-            text.lines()
-                .any(|line| line.trim().starts_with(&format!("{op} {hash} "))),
+            text.lines().any(|line| {
+                let line = line.trim();
+                line.starts_with(&format!("{op} {hash} "))
+                    // Associative literals use the reference-detaching value writer.
+                    || (op == "hash_set"
+                        && line.starts_with(&format!("hash_set_value {hash} ")))
+            }),
             "{op} does not write into the literal's own hash {hash}: {text}"
         );
     }

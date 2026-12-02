@@ -1,19 +1,19 @@
 ---
 title: "parse_str()"
-description: "Parses a query string into an array of variables."
+description: "Parses a URL-encoded query string into variables."
 ---
 
 ## parse_str()
 
 ```php
-function parse_str(string $string, mixed $result): void
+function parse_str(string $string, array $result): void
 ```
 
-Parses a query string into an array of variables.
+Parses a URL-encoded query string into variables.
 
 **Parameters**:
 - `$string` (`string`)
-- `$result` (`mixed`), passed by reference
+- `$result` (`array`), passed by reference
 
 **Returns**: `void`
 
@@ -21,7 +21,7 @@ Parses a query string into an array of variables.
 
 | Compiled (AOT) | Magician (eval) |
 |---|---|
-| Available | Available |
+| Available | Not available yet |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

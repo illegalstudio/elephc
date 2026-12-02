@@ -253,15 +253,33 @@ pub(super) fn lower_const_dynamic_prop_get(
     if let Some(class_name) = magic_get_receiver_class(ctx, object, property)? {
         // `isset()`/`empty()` on a class with `__get` but no `__isset` find nothing and never
         // call `__get`: the probe answers null.
-        let skips_get = mode.skips_get_without_isset()
-            && !ctx.module.class_infos.get(class_name.trim_start_matches('\\')).is_some_and(
-                |info| info.methods.contains_key(&php_symbol_key("__isset")),
-            );
+        let has_isset = ctx
+            .module
+            .class_infos
+            .get(class_name.trim_start_matches('\\'))
+            .is_some_and(|info| info.methods.contains_key(&php_symbol_key("__isset")));
+        // A real per-instance hash entry answers before `__get`: only a name the hash does
+        // not hold is php's absent probe. Let the runtime plan below probe the hash.
+        let has_hash =
+            dynamic_property_hash_offset_for_class(ctx, &class_name, property)?.is_some();
+        let skips_get = mode.skips_get_without_isset() && !has_isset && !has_hash;
         if skips_get {
             emit_absent_probe_result(ctx, inst);
             return store_if_result(ctx, inst);
         }
-        return lower_magic_get_prop(ctx, inst, object, &class_name, property);
+        // A probe of a name the hash may hold must reach the runtime plan below before
+        // `__get`: a stored entry wins, and a miss is php's absent answer (or the magic
+        // accessor pair). `isset()` and `empty()` never call `__get` directly.
+        let probe_magic = mode.skips_get_without_isset()
+            || mode == PropertyFetchMode::Probe;
+        let probe_hash_precedes_get = has_hash
+            && (probe_magic || mode.uses_magic_get());
+        // A probe must keep its accessor pair: `empty()` and `isset()` ask `__isset` before
+        // `__get`, and a `??` Empty fetch does the same. Only a VALUE read goes straight to
+        // the getter here.
+        if !probe_hash_precedes_get && !probe_magic {
+            return lower_magic_get_prop(ctx, inst, object, &class_name, property);
+        }
     }
     // Same runtime-class rule as the `PropGet` sibling: a name php does not answer from a declared
     // slot on the STATIC class is decided per runtime class, kind and all.

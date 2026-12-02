@@ -21,7 +21,7 @@
 //!   `--heap-debug` tests below pin that, in the temporary-argument shape that actually leaked.
 //!
 //! Called from:
-//! - `cargo test --test array_flip_assoc_tests` through Rust's test harness.
+//! - `cargo test --test integration array_flip_assoc_tests::` through Rust's test harness.
 //!
 //! Key details:
 //! - Harness style mirrors `tests/null_coalesce_merge_tests.rs`: the elephc CLI
@@ -85,7 +85,9 @@ fn compile_raw(
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
+    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
+    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     // The suite tells diagnostics from program output by stream; php's default stdout display is
     // pinned by `tests/display_errors_tests.rs`.

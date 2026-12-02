@@ -208,6 +208,26 @@ impl Checker {
         }
     }
 
+    /// Resolves the declared hint of one parameter to the storage its frame slot uses.
+    ///
+    /// A compiler-synthesized parameter carries a dummy span, where bare `array` resolves to
+    /// the concrete `Array(Mixed)` internal ABI. That layout is the callee's only when it owns
+    /// the container: a by-reference parameter writes through the caller's cell, which may hold
+    /// packed or associative storage on different paths, so it keeps the `php_array()` contract
+    /// exactly like a user-written `array &$x` hint at a real source span.
+    pub(crate) fn resolve_declared_param_storage_hint(
+        &self,
+        type_expr: &TypeExpr,
+        span: crate::span::Span,
+        context: &str,
+        by_ref: bool,
+    ) -> Result<PhpType, CompileError> {
+        let ty = self.resolve_declared_param_type_hint(type_expr, span, context)?;
+        let bare_array = matches!(type_expr, TypeExpr::Named(name)
+            if name.as_str().eq_ignore_ascii_case("array"));
+        Ok(if by_ref && bare_array { PhpType::php_array() } else { ty })
+    }
+
     /// Resolves a return type hint from a `TypeExpr` to a `PhpType`. Unlike parameter hints,
     /// `never` is allowed here as a standalone return type but not nested inside other types.
     pub(crate) fn resolve_declared_return_type_hint(
@@ -672,7 +692,10 @@ impl Checker {
     /// Returns whether a by-reference call may give one ordinary local canonical Mixed storage.
     pub(crate) fn by_ref_argument_can_widen_local_to_mixed(&self, arg: &Expr) -> bool {
         let mut arg = arg;
-        while let ExprKind::NamedArg { value, .. } | ExprKind::ErrorSuppress(value) = &arg.kind {
+        while let ExprKind::NamedArg { value, .. }
+        | ExprKind::ErrorSuppress(value)
+        | ExprKind::Reference(value) = &arg.kind
+        {
             arg = value;
         }
         let ExprKind::Variable(name) = &arg.kind else {
@@ -828,10 +851,11 @@ impl Checker {
         let mut param_types = Vec::new();
         for (idx, param_name) in decl.params.iter().enumerate() {
             if let Some(type_ann) = decl.param_types.get(idx).and_then(|t| t.as_ref()) {
-                let declared_ty = self.resolve_declared_param_type_hint(
+                let declared_ty = self.resolve_declared_param_storage_hint(
                     type_ann,
                     decl.span,
                     &format!("Function '{}' parameter ${}", name, param_name),
+                    decl.ref_params.get(idx).copied().unwrap_or(false),
                 )?;
                 self.validate_resolved_declared_default_type(
                     &declared_ty,
@@ -865,6 +889,11 @@ impl Checker {
                 PhpType::Int
             };
             param_types.push((variadic_name.clone(), PhpType::Array(Box::new(elem_ty))));
+        }
+        // The body must see the same boxed storage the callers pass. Reflection keeps the
+        // declaration from `param_type_exprs`; see `fileinfo_prelude::abi`.
+        if decl.internal_prelude {
+            crate::fileinfo_prelude::abi::widen_function_params(name, &mut param_types);
         }
         Ok(param_types)
     }
@@ -983,6 +1012,8 @@ impl Checker {
         let saved_statics = self.active_statics.clone();
         let saved_mixed_statics = self.mixed_static_locals.clone();
         let saved_foreach_keys = self.foreach_key_locals.clone();
+        let saved_proven_local_views = std::mem::take(&mut self.proven_local_views);
+        let saved_proof_scopes = std::mem::take(&mut self.proof_scope_invalidations);
         let saved_eval_barrier_active = self.eval_barrier_active;
         let saved_break_continue_depth = self.break_continue_depth;
         let saved_loop_stmt_depth = self.loop_stmt_depth;
@@ -1030,6 +1061,7 @@ impl Checker {
         let candidates = super::super::promotable_arrays::find_candidates(self, body);
         let saved_promotable_array_candidates =
             std::mem::replace(&mut self.promotable_array_candidates, candidates);
+        let saved_key_sort_alias_sites = self.install_key_sort_alias_sites(body);
         self.activate_promotable_params(&pre_bound_own_storage);
         let (sites, dependents) = super::super::numeric_regions::find(body, &pre_bound_own_storage);
         self.numeric_region_sites = sites;
@@ -1038,6 +1070,7 @@ impl Checker {
         let result = f(self);
 
         self.promotable_array_candidates = saved_promotable_array_candidates;
+        self.key_sort_alias_sites = saved_key_sort_alias_sites;
         self.active_ref_params = saved_ref_params;
         self.untyped_ref_params = saved_untyped_ref_params;
         self.active_external_ref_bindings = saved_external_ref_bindings;
@@ -1045,6 +1078,8 @@ impl Checker {
         self.active_statics = saved_statics;
         self.mixed_static_locals = saved_mixed_statics;
         self.foreach_key_locals = saved_foreach_keys;
+        self.proven_local_views = saved_proven_local_views;
+        self.proof_scope_invalidations = saved_proof_scopes;
         self.eval_barrier_active = saved_eval_barrier_active;
         self.break_continue_depth = saved_break_continue_depth;
         self.loop_stmt_depth = saved_loop_stmt_depth;
@@ -1059,7 +1094,10 @@ impl Checker {
 /// Returns the storage place a by-reference argument names, past named-argument wrappers.
 fn by_ref_storage_place(arg: &Expr) -> &Expr {
     let mut arg = arg;
-    while let ExprKind::NamedArg { value, .. } | ExprKind::ErrorSuppress(value) = &arg.kind {
+    while let ExprKind::NamedArg { value, .. }
+    | ExprKind::ErrorSuppress(value)
+    | ExprKind::Reference(value) = &arg.kind
+    {
         arg = value;
     }
     arg

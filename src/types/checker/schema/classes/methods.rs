@@ -12,13 +12,14 @@
 use crate::errors::CompileError;
 use crate::names::php_symbol_key;
 use crate::parser::ast::{ClassMethod, Visibility};
+use crate::types::checker::builtin_types::is_tentative_late_static_return;
 use crate::types::traits::FlattenedClass;
 use crate::types::FunctionSig;
 
 use super::super::super::Checker;
 use super::super::validation::{
     build_method_sig, matches_global_builtin_attribute, method_contract_is_source,
-    validate_override_signature, visibility_rank,
+    method_parameter_widening, validate_override_signature, visibility_rank, ParameterWidening,
 };
 use super::state::ClassBuildState;
 use super::trait_requirements::validate_inherited_implementation;
@@ -50,22 +51,16 @@ pub(super) fn apply_methods(
     Ok(())
 }
 
-/// Validates shape constraints on a single method: abstract+final conflict,
-/// abstract method with a body, non-abstract method without a body, and
-/// private abstract methods are all rejected.
+/// Validates shape constraints on a single method: abstract method with a body,
+/// non-abstract method without a body, and private abstract methods are all rejected.
+///
+/// A method written `abstract final` is a parse error (`MemberModifiers::validate_for`), so an
+/// abstract final method here was imported from a trait `as final`, which PHP accepts in an
+/// abstract class.
 pub(in crate::types::checker::schema) fn validate_method_shape(
     class_name: &str,
     method: &ClassMethod,
 ) -> Result<(), CompileError> {
-    if method.is_abstract && method.is_final {
-        return Err(CompileError::new(
-            method.span,
-            &format!(
-                "Cannot use the final modifier on an abstract method: {}::{}",
-                class_name, method.name
-            ),
-        ));
-    }
     if method.is_abstract && method.has_body {
         return Err(CompileError::new(
             method.span,
@@ -119,6 +114,9 @@ fn apply_static_method(
     if class.name == "WeakReference" && method_key == "create" && method.span == crate::span::Span::dummy() {
         // Box the generic object boundary so native Closure descriptors keep their runtime tag.
         sig.params[0].1 = crate::types::PhpType::Mixed;
+    }
+    if has_same_class_kind_conflict(class, method) {
+        return Err(method_kind_error(class, method));
     }
     if state.final_methods.contains(&method_key) {
         return Err(final_method_error(
@@ -269,6 +267,9 @@ fn apply_instance_method(
     {
         if let Some((_, ty)) = sig.params.first_mut() { *ty = crate::types::PhpType::Mixed; }
     }
+    if has_same_class_kind_conflict(class, method) {
+        return Err(method_kind_error(class, method));
+    }
     if state.final_static_methods.contains(&method_key) {
         return Err(final_method_error(
             state
@@ -309,21 +310,30 @@ fn apply_instance_method(
             }
         }
     }
-    if let Some(parent_sig) = state.method_sigs.get(&method_key) {
+    if let Some(parent_sig) = state.method_sigs.get(&method_key).cloned() {
         if !internal_exception_override {
-            let parent_is_source = state
-                .method_declaring_classes
-                .get(&method_key)
+            let parent_owner = state.method_declaring_classes.get(&method_key);
+            let parent_is_source = parent_owner
                 .is_none_or(|owner| method_contract_is_source(checker, owner, &method_key, false));
+            // php-src types the DateTime fluent methods as the class only tentatively, so an
+            // override may return the concrete class: check it covariantly, not as `static`.
+            let tentative_static = !parent_is_source
+                && parent_owner.is_some_and(|owner| is_tentative_late_static_return(owner, &method.name));
             validate_override_signature(
                 checker,
                 class,
                 method,
-                parent_sig,
-                state.late_static_method_returns.get(&method_key),
+                &parent_sig,
+                state
+                    .late_static_method_returns
+                    .get(&method_key)
+                    .filter(|_| !tentative_static),
                 false,
                 parent_is_source,
             )?;
+            if method_parameter_widening(&method_key, false) == ParameterWidening::TrailingOptional {
+                state.retire_narrower_vtable_slot(&method_key, &parent_sig, &sig);
+            }
         }
     } else if has_override_attribute(method)
         && !interface_declares_method(checker, state, class, &method_key, false)
@@ -456,6 +466,20 @@ fn final_method_error(declaring_class: String, method: &ClassMethod) -> CompileE
             declaring_class, method.name
         ),
     )
+}
+
+/// Returns whether `method` is abstract and `class` itself holds another abstract method of
+/// that name of the other kind (static or instance). Two trait requirements can do that, and PHP
+/// reports their kind conflict before a final one (`use A, B { A::foo as final; }` with a static
+/// `B::foo`). A concrete method beside one of the other kind still meets a final parent method
+/// first, as in PHP.
+fn has_same_class_kind_conflict(class: &FlattenedClass, method: &ClassMethod) -> bool {
+    method.is_abstract
+        && class.methods.iter().any(|other| {
+            other.is_abstract
+                && other.is_static != method.is_static
+                && other.name.eq_ignore_ascii_case(&method.name)
+        })
 }
 
 /// Constructs a `CompileError` for attempting to change a static method to

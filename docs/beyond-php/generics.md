@@ -321,6 +321,27 @@ $ages["bob"] = "not an int";
 A `mixed` element or value type absorbs every write, so `array<mixed>` and
 `array<string, mixed>` impose no contract and stay freely writable.
 
+A keyed write into a declared `array<K, V>` map follows the same rule inside a loop: the map
+keeps its declared value storage, so a value the compiler can only type `mixed` there is
+rejected instead of quietly turning the map into `array<K, mixed>` for the whole loop. A value
+proven by a guard is the declared type and is stored as it:
+
+```php
+<?php
+function preferences(mixed $data): array<string, bool> {
+    array<string, bool> $values = [];
+    foreach ($data as $name => $value) {
+        if (!is_string($name) || !is_bool($value)) {
+            throw new UnexpectedValueException('Expected boolean preferences');
+        }
+        $values[$name] = $value;   // bool, stored as a raw bool
+    }
+    return $values;
+}
+// without the guard:
+// error: cannot store mixed into $values declared as array<string, bool>
+```
+
 A class or interface element type holds instances of that class, of its subclasses, and of
 classes implementing that interface. Every object element is one object pointer, so writing
 a subclass instance with `$items[] = ...`, `$items[$i] = ...` or `array_push()` keeps the
@@ -340,6 +361,26 @@ function spawn(int $count): array<Actor> {
     return $actors;
 }
 ```
+
+An array literal joins the classes of its items the same way. Instances of sibling classes,
+or a base-typed value beside instances of its subclasses, form an array of their nearest
+common class, so the literal fits a declared `array<Base>` local, property, parameter or
+return without a cast, and each element keeps its own class and identity:
+
+```php
+<?php
+abstract class Actor { abstract public function value(): int; }
+final class Player extends Actor { public function value(): int { return 42; } }
+final class Enemy extends Actor { public function value(): int { return 7; } }
+
+array<Actor> $actors = [new Player(), new Player(), new Enemy()];
+foreach ($actors as $actor) {
+    echo get_class($actor), ':', $actor->value(), "\n"; // Player:42, Player:42, Enemy:7
+}
+```
+
+Classes that share no class ancestor, including two classes that only implement the same
+interface, form an `array<mixed>` literal instead.
 
 An argument whose element type disagrees is rejected rather than widening the parameter:
 

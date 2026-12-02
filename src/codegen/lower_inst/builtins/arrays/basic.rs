@@ -166,6 +166,15 @@ pub(crate) fn lower_array_pad(ctx: &mut FunctionContext<'_>, inst: &Instruction)
     let array = expect_operand(inst, 0)?;
     let target_size = expect_operand(inst, 1)?;
     let pad_value = expect_operand(inst, 2)?;
+    if let PhpType::AssocArray { key, value } = ctx.value_php_type(array)?.codegen_repr() {
+        if key.codegen_repr() == PhpType::Int && value.codegen_repr() == PhpType::Int {
+            let pad_value_ty = ctx.value_php_type(pad_value)?.codegen_repr();
+            require_array_pad_value_type(&PhpType::Int, &pad_value_ty)?;
+            super::slice_splice::lower_hash_int_array_pad_call(ctx, array, target_size, pad_value)?;
+            store_if_result(ctx, inst)?;
+            return Ok(());
+        }
+    }
     let source_elem_ty = array_pad_source_element_type(ctx.value_php_type(array)?)?;
     let pad_value_ty = ctx.value_php_type(pad_value)?.codegen_repr();
     let result_elem_ty =

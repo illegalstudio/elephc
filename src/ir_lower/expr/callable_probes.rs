@@ -34,33 +34,34 @@ pub(super) fn lower_static_is_callable(
             let is_callable = static_array_callable_is_callable(ctx, items)?;
             Some(emit_bool_literal(ctx, is_callable, Some(expr.span)))
         }
-        ExprKind::Variable(name) => ctx.static_callable_local(name).map(|target| {
-            emit_bool_literal(
-                ctx,
-                static_callable_binding_is_callable(ctx, &target),
-                Some(expr.span),
-            )
-        }),
+        ExprKind::Variable(name) => {
+            let target = ctx.static_callable_local(name)?;
+            let is_callable = static_callable_binding_is_callable(ctx, &target)?;
+            Some(emit_bool_literal(ctx, is_callable, Some(expr.span)))
+        }
         _ => None,
     }
 }
 
-/// Returns whether straight-line callable-local metadata represents a public callable.
+/// Returns whether straight-line callable-local metadata represents a callable, or `None` when
+/// only the calling class scope can decide (see `static_method_callback_is_callable`).
 pub(super) fn static_callable_binding_is_callable(
     ctx: &LoweringContext<'_, '_>,
     target: &StaticCallableBinding,
-) -> bool {
+) -> Option<bool> {
     match target {
         StaticCallableBinding::StaticMethod { receiver, method }
         | StaticCallableBinding::StaticMethodDescriptor { receiver, method } => {
-            static_receiver_class_name(ctx, receiver)
-                .is_some_and(|class_name| static_method_callback_is_callable(ctx, &class_name, method))
+            match static_receiver_class_name(ctx, receiver) {
+                Some(class_name) => static_method_callback_is_callable(ctx, &class_name, method),
+                None => Some(false),
+            }
         }
         StaticCallableBinding::UserFunction(_)
         | StaticCallableBinding::ExternFunction(_)
         | StaticCallableBinding::Builtin(_)
         | StaticCallableBinding::Closure { .. }
-        | StaticCallableBinding::InstanceMethod { .. } => true,
+        | StaticCallableBinding::InstanceMethod { .. } => Some(true),
     }
 }
 
@@ -134,6 +135,14 @@ pub(super) fn lower_static_call_user_func(
                 return None;
             }
             if let Some(callback_args) = static_call_user_func_array_args(arg_array) {
+                // `call_user_func_array` binds every value entry to a by-value temporary and
+                // warns for a by-reference parameter. A direct call would alias the caller's
+                // storage and drop the warning, so leave those signatures to the descriptor
+                // invoker, which owns the by-value contract.
+                let signature = callable_descriptor_signature_for_expr(ctx, callback_arg);
+                if signature.as_ref().is_some_and(|sig| sig.ref_params.iter().any(|is_ref| *is_ref)) {
+                    return None;
+                }
                 if callback_args.iter().any(|arg| is_native_selection_reference_argument(ctx, arg)) {
                     return lower_eval_call_user_func_array_fallback(ctx, callback_arg, arg_array, expr);
                 }

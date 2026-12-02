@@ -37,7 +37,7 @@ use super::value_placement::ValuePlacement;
 use super::{CodegenIrError, Result};
 
 mod machine_layout;
-mod operand_owners;
+pub(super) mod operand_owners;
 mod value_uses;
 mod ref_cell_state;
 mod eval_reference_snapshots;
@@ -168,6 +168,15 @@ pub(crate) struct FunctionContext<'a> {
     eval_context_slot: std::cell::OnceCell<Option<LocalSlotId>>,
     numeric_proof: std::cell::OnceCell<std::cell::RefCell<crate::ir_passes::numeric_domain::NumericInputs<'a>>>,
     callable_reachability: CallableReachabilityAnalysis,
+    /// Runtime names a declared-`callable` conversion may resolve when provenance is open
+    /// (see `lower_elephc_normalize_callable`); `None` outside such a conversion.
+    pub(super) declared_callable_candidates: Option<Vec<String>>,
+    /// The effective runtime-name candidates a shared callable selector was requested with.
+    /// Its helper has no EIR provenance of its own, so the requesting site's set is replayed here.
+    pub(super) shared_selector_candidates: Option<Vec<String>>,
+    /// Set while emitting a shared callable selector body (or the argument normalizer), whose
+    /// boxed-callable conversions must expand inline instead of calling a shared selector.
+    pub(super) inline_callable_selectors: bool,
     /// Typed EIR adopters identify calls whose result remains a transferred reference cell.
     raw_reference_call_results: HashSet<ValueId>,
     current_inst: Option<InstId>,
@@ -255,8 +264,18 @@ impl<'a> FunctionContext<'a> {
             .map_or(-1, |class| class.class_id as i64)
     }
 
-    /// Packs source strictness into the existing framed invocation-scope word.
-    /// Weak calls keep legacy class ids and global -1; strict calls use -scope-3.
+    /// Returns the lexical class id encoded for the shared descriptor-invoker ABI.
+    ///
+    /// Every callback scope word carries the private warning bits below the weak/strict profile;
+    /// array/regex callback helpers pass this encoded form and the invoker shifts it back before
+    /// forwarding the class id to the callee.
+    pub(super) fn callable_callback_scope(&self) -> i64 {
+        self.lexical_class_id() << 2
+    }
+
+    /// Packs source strictness and the by-reference warning request into the invocation-scope
+    /// word. Weak calls keep legacy class ids and global -1; strict calls use -scope-3. Both
+    /// values are shifted above the two private profile bits.
     pub(super) fn callable_invocation_profile(&self) -> i64 {
         let strict = self.current_inst.and_then(|id| self.function.instruction(id))
             .filter(|inst| inst.op == Op::CallableDescriptorInvoke)
@@ -267,8 +286,23 @@ impl<'a> FunctionContext<'a> {
                 _ => None,
             })
             .is_some_and(|inst| inst.immediate == Some(Immediate::Bool(true)));
+        let warn_by_ref = self.current_inst
+            .and_then(|id| self.function.instruction(id))
+            .filter(|inst| inst.op == Op::CallableDescriptorInvoke)
+            .is_some_and(|inst| {
+                matches!(inst.immediate, Some(Immediate::I64(profile)) if profile & 2 != 0)
+            });
         let scope = self.lexical_class_id();
-        if strict { -scope - 3 } else { scope }
+        let profile = if strict { -scope - 3 } else { scope };
+        // The descriptor-invoker ABI carries one word, so the private warning request lives in
+        // the low two bits and the scope is shifted above them. A plain bit OR would collide with
+        // the negative weak/strict scope ids, whose sign extension sets every high bit.
+        let encoded = profile << 2;
+        if warn_by_ref {
+            encoded | super::runtime_callable_invoker::CALLABLE_PROFILE_WARN_BY_REF
+        } else {
+            encoded
+        }
     }
 
     /// Creates a lowering context with finalized frame and value-placement metadata.
@@ -285,15 +319,12 @@ impl<'a> FunctionContext<'a> {
         epilogue_label: Option<String>,
     ) -> Self {
         let callable_reachability = CallableReachabilityAnalysis::new(module, function);
+        let module_runtime = shared.module_runtime_facts(module);
         // The process entry is named `main` like a PHP `function main()` would be; both bodies are
         // emitted, so the entry hashes php's own frame name instead and their labels stay apart.
         let label_scope = body_label_scope(if is_main { "{main}" } else { &function.name });
-        // These walk the WHOLE module, and this constructor runs once per body, so asking them
-        // directly is quadratic; `prefill_module_facts` answers each once, for every chunk.
-        let pcntl_async_signals =
-            shared.pcntl_async_signals(|| module_uses_pcntl_async_signals(module));
-        let pcntl_signal_handlers =
-            shared.pcntl_signal_handlers(|| module_uses_pcntl_signal_handlers(module));
+        // The shutdown-drain question reads the surviving function list, so it is asked once per
+        // module (`prefill_module_facts`) rather than by every body.
         let php_shutdown_drain = shared.php_shutdown_drain(|| module_declares_shutdown_drain(module));
         let function_fragment = capped_label_fragment(&function.name);
         // Indexed by raw block id, matching `Function::block()`'s positional lookup.
@@ -356,6 +387,9 @@ impl<'a> FunctionContext<'a> {
             adopt_mixed_box_source: false,
             label_counter,
             helper_scope: None,
+            declared_callable_candidates: None,
+            shared_selector_candidates: None,
+            inline_callable_selectors: false,
             raw_reference_call_results: function.instructions.iter()
                 .filter(|inst| inst.op == Op::AdoptRefCellPtr)
                 .filter_map(|inst| inst.operands.first().copied()).collect(),
@@ -376,15 +410,15 @@ impl<'a> FunctionContext<'a> {
             unwinding_cleanup: false,
             backtrace_activation: layout.backtrace_activation,
             backtrace_frame_reader: None,
-            backtrace_enabled: super::frame::module_uses_backtrace(module),
+            backtrace_enabled: module_runtime.backtrace,
             epilogue_emitted: false,
             instr_id: None,
             is_main,
             web: false,
             gc_stats,
             heap_debug,
-            pcntl_async_signals,
-            pcntl_signal_handlers,
+            pcntl_async_signals: module_runtime.pcntl_async_signals,
+            pcntl_signal_handlers: module_runtime.pcntl_signal_handlers,
             php_shutdown_drain,
             epilogue_label,
             return_epilogues: HashMap::default(),
@@ -631,37 +665,19 @@ impl<'a> FunctionContext<'a> {
             .ok_or_else(|| CodegenIrError::missing_entry("block", block.as_raw()))
     }
 
-    /// Returns a module function by PHP name using PHP's case-insensitive lookup.
+    /// Returns a module function by PHP name using the shared declaration index.
     pub(super) fn function_by_name(&self, name: &str) -> Option<&'a Function> {
-        let key = crate::names::php_symbol_key(name.trim_start_matches('\\'));
-        // Indexed once per module: every direct call folded every function's name to find one.
-        self.module.function_or_closure_by_key(&key)
+        self.shared.module_callable_index(self.module).function(self.module, name)
     }
 
     /// Returns true when an extern declaration exists for a PHP function name.
     pub(super) fn has_extern_function(&self, name: &str) -> bool {
-        let key = crate::names::php_symbol_key(name.trim_start_matches('\\'));
-        self.module.extern_function_keys().contains(&key)
+        self.shared.module_callable_index(self.module).has_extern(name)
     }
 
     /// Returns the public include-variant group name matching a PHP function name.
     pub(super) fn function_variant_group_name(&self, name: &str) -> Option<String> {
-        let key = crate::names::php_symbol_key(name.trim_start_matches('\\'));
-        // Built once per module: every function_exists()/callable check used to re-scan all of
-        // the module's data strings for variant labels.
-        let module = self.module;
-        module
-            .variant_group_names(|| {
-                let mut names = crate::fast_hash::FastMap::default();
-                for group in super::function_variants::collect_dispatch_groups(module) {
-                    names
-                        .entry(crate::names::php_symbol_key(group.name.trim_start_matches('\\')))
-                        .or_insert(group.name);
-                }
-                names
-            })
-            .get(&key)
-            .cloned()
+        self.shared.module_callable_index(self.module).group_name(name)
     }
 
     /// Returns whether this module has interface metadata whose visibility is
@@ -678,13 +694,15 @@ impl<'a> FunctionContext<'a> {
 
     /// Returns the concrete function whose signature should be used for a PHP call target.
     pub(super) fn callable_function_by_name(&self, name: &str) -> Option<&'a Function> {
-        self.function_by_name(name)
-            .or_else(|| super::function_variants::variant_callee_for_group(self.module, name))
+        self.shared.module_callable_index(self.module).callable(self.module, name)
     }
 
     /// Returns the finite runtime callable names proven for one EIR value.
     pub(super) fn runtime_callable_candidates(&self, value: ValueId) -> Option<Vec<String>> {
-        self.callable_reachability.candidates(value)
+        self.shared_selector_candidates
+            .clone()
+            .or_else(|| self.callable_reachability.candidates(value))
+            .or_else(|| self.declared_callable_candidates.clone())
     }
 
     /// Returns a function value or a structured backend error.
@@ -2367,6 +2385,11 @@ impl<'a> FunctionContext<'a> {
         }
     }
 
+    /// Returns the instruction currently being lowered, if lowering has started one.
+    pub(super) fn current_inst(&self) -> Option<InstId> {
+        self.current_inst
+    }
+
     /// Returns true when Mixed boxing can consume the value's owned source reference.
     pub(super) fn value_can_own_mixed_box_source(&self, value: ValueId) -> Result<bool> {
         if self.value_uses().has_scoped_cleanup(value, self.current_position()) {
@@ -2727,8 +2750,7 @@ fn module_declares_shutdown_drain(module: &Module) -> bool {
 /// all the chunks: an unanswered one is recomputed by each of them.
 pub(super) fn prefill_module_facts(module: &Module, shared: &mut SharedCodegenState) {
     use super::lower_inst::MixedStringContextMode;
-    shared.pcntl_async_signals(|| module_uses_pcntl_async_signals(module));
-    shared.pcntl_signal_handlers(|| module_uses_pcntl_signal_handlers(module));
+    shared.module_runtime_facts(module);
     shared.php_shutdown_drain(|| module_declares_shutdown_drain(module));
     super::shared_mixed_string::module_shares_mixed_string_ladder(
         module,
@@ -2741,11 +2763,6 @@ pub(super) fn prefill_module_facts(module: &Module, shared: &mut SharedCodegenSt
         shared,
     );
     super::shared_count_guard::module_shares_count_guard(module, shared);
-}
-
-/// Scans every emitted function-like body for `pcntl_async_signals()` state changes.
-fn module_uses_pcntl_async_signals(module: &Module) -> bool {
-    module_uses_pcntl_operation(module, crate::ir::PcntlRuntime::AsyncSignals)
 }
 
 /// Scans every emitted function-like body for `pcntl_signal()` registrations.

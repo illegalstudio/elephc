@@ -281,6 +281,15 @@ impl Checker {
         flow.bound_joined = None;
     }
 
+    /// Joins reads over the alternatives alone when no implicit skip path reaches the join.
+    ///
+    /// `if (…) { $m = 'a'; } else { $m = 'b'; }` leaves `$m` a string even when it was `null`
+    /// on entry: every path that reaches the code after the `if` stored it. Physical storage
+    /// still joins with the entry contract.
+    pub(in crate::types::checker) fn exclude_conditional_read_entry(&self, flow: &mut ConditionalFlow) {
+        flow.joined.clear();
+    }
+
     /// Includes an implicit skip path in a statement branch binding join.
     pub(in crate::types::checker) fn observe_conditional_binding_exit(&self, flow: &mut ConditionalFlow) {
         if let Some(bound) = &mut flow.bound_joined {
@@ -367,7 +376,11 @@ impl Checker {
             let joined = if reads { previous.map_or_else(|| exit_view.clone(), |previous|
                 self.join_flow_views(previous, exit_view)) }
                 else { previous.unwrap_or(entry_view).clone() };
-            if &joined != entry_view || storage_changed || origin_changed {
+            // A store can narrow an arm's read below the entry view while the join stays equal
+            // to it. The shared env still holds the last arm's view, so the join must publish.
+            if &joined != entry_view || storage_changed || origin_changed
+                || (reads && exit_view != entry_view)
+            {
                 flow.changed.insert(name.clone());
             }
             if reads || previous.is_some() { flow.joined.insert(name.clone(), joined); }
@@ -414,6 +427,10 @@ impl Checker {
             }
         }
         else if let Some(array) = super::merge_array_branch_types(left, right) { array }
+        // A list is a hash keyed `0..n-1`: one path that turned it into a hash (a key-preserving
+        // sort, a string-key write) joins to that hash when both keep one value layout. Lowering
+        // converts the other path with `join_array_storage_conversion` to the same layout.
+        else if let Some(hash) = join_list_with_hash(left, right) { hash }
         else { self.normalize_union_type(vec![left.clone(), right.clone()]) }
     }
 
@@ -640,5 +657,62 @@ impl Checker {
             env.insert(name, ty);
         }
         self.publish_binding_read_views(env);
+    }
+}
+
+/// Joins a packed list with a hash of the same value layout into that hash, keys widened.
+///
+/// A join that would give `array<mixed, mixed>` stays the union: `array<mixed>` beside that
+/// hash is PHP's unrestricted array contract (`PhpType::php_array`), whose boxed ABI a declared
+/// `array` return publishes. Collapsing it made `SimpleXMLElement::__elephc_namespaces` return
+/// a concrete hash that `getNamespaces`, which also returns `[]`, could not convert.
+fn join_list_with_hash(left: &PhpType, right: &PhpType) -> Option<PhpType> {
+    let (element, key, value) = match (left, right) {
+        (PhpType::Array(element), PhpType::AssocArray { key, value })
+        | (PhpType::AssocArray { key, value }, PhpType::Array(element)) => (element, key, value),
+        _ => return None,
+    };
+    if element.codegen_repr() != value.codegen_repr()
+        || matches!(element.codegen_repr(), PhpType::Never | PhpType::Void)
+    {
+        return None;
+    }
+    let key = crate::types::merge_array_key_types(PhpType::Int, (**key).clone());
+    let value = PhpType::widen_array_branch_element((**element).clone(), (**value).clone());
+    if key == PhpType::Mixed && value == PhpType::Mixed {
+        return None;
+    }
+    Some(PhpType::AssocArray { key: Box::new(key), value: Box::new(value) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Builds the `array<K, V>` checker type.
+    fn hash(key: PhpType, value: PhpType) -> PhpType {
+        PhpType::AssocArray { key: Box::new(key), value: Box::new(value) }
+    }
+
+    /// A list joins a hash of its value layout as that hash, except where the pair is exactly
+    /// PHP's unrestricted array contract, which keeps its boxed union.
+    #[test]
+    fn test_list_and_hash_join_keeps_the_unrestricted_array_contract() {
+        let ints = PhpType::Array(Box::new(PhpType::Int));
+        let mixed = PhpType::Array(Box::new(PhpType::Mixed));
+        assert_eq!(
+            join_list_with_hash(&ints, &hash(PhpType::Int, PhpType::Int)),
+            Some(hash(PhpType::Int, PhpType::Int))
+        );
+        assert_eq!(
+            join_list_with_hash(&hash(PhpType::Str, PhpType::Int), &ints),
+            Some(hash(PhpType::Mixed, PhpType::Int))
+        );
+        assert_eq!(
+            join_list_with_hash(&mixed, &hash(PhpType::Int, PhpType::Mixed)),
+            Some(hash(PhpType::Int, PhpType::Mixed))
+        );
+        assert_eq!(join_list_with_hash(&mixed, &hash(PhpType::Mixed, PhpType::Mixed)), None);
+        assert_eq!(join_list_with_hash(&hash(PhpType::Str, PhpType::Mixed), &mixed), None);
     }
 }

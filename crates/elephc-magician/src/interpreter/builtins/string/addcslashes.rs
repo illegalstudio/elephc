@@ -1,114 +1,125 @@
 //! Purpose:
-//! Eval registry entry and implementation for `addcslashes`.
+//! Declarative eval registry entry for `addcslashes`.
 //!
 //! Called from:
 //! - `crate::interpreter::builtins::string`.
 //!
 //! Key details:
-//! - A transcription of php-src's `php_addcslashes_str` over `php_charmask`: the character
-//!   list accepts `a..z` ranges, the seven control bytes 7..13 escape as `\a\b\t\n\v\f\r`,
-//!   any other byte outside 32..126 as a three-digit octal escape, and the rest as `\` + byte.
-//! - The compiled side is the AST prelude `src/addcslashes_prelude.rs`; interpreted code cannot
-//!   reach a compiler prelude, which is why this home exists (Twig's `Compiler` is interpreted).
-
-use super::super::super::*;
+//! - Mirrors the native helper's range expansion, short C escapes, and octal escapes.
+//! - Both the direct and pre-evaluated value hooks share one byte-level implementation.
 
 eval_builtin! {
     contract: "addcslashes",
     area: String,
-    direct: AddCSlashes,
-    values: AddCSlashes,
+    direct: Addcslashes,
+    values: Addcslashes,
 }
 
-/// Evaluates PHP `addcslashes(...)` from unevaluated call-site expressions.
+use super::super::super::*;
+
+/// The warning PHP emits when a range marker has no character on its left.
+const ADDCSLASHES_LEFT_WARNING: &str =
+    "Warning: addcslashes(): Invalid '..'-range, no character to the left of '..'\n";
+
+/// The warning PHP emits when a range marker has no character on its right.
+const ADDCSLASHES_RIGHT_WARNING: &str =
+    "Warning: addcslashes(): Invalid '..'-range, no character to the right of '..'\n";
+
+/// The warning PHP emits when a range marker descends.
+const ADDCSLASHES_INCREMENT_WARNING: &str =
+    "Warning: addcslashes(): Invalid '..'-range, '..'-range needs to be incrementing\n";
+
+/// The warning PHP emits for a range marker it cannot classify further.
+const ADDCSLASHES_PLAIN_WARNING: &str = "Warning: addcslashes(): Invalid '..'-range\n";
+
+/// Evaluates PHP `addcslashes(...)` over one eval expression.
 pub(in crate::interpreter) fn eval_builtin_addcslashes(
     args: &[EvalExpr],
     context: &mut ElephcEvalContext,
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut evaluated = Vec::with_capacity(args.len());
-    for arg in args {
-        evaluated.push(eval_expr(arg, context, scope, values)?);
-    }
-    eval_addcslashes_values(&evaluated, context, values)
+    let [value, characters] = args else {
+        return Err(EvalStatus::RuntimeFatal);
+    };
+    let value = eval_expr(value, context, scope, values)?;
+    let characters = eval_expr(characters, context, scope, values)?;
+    eval_addcslashes_result(value, characters, values)
 }
 
-/// Evaluates PHP `addcslashes(...)` from already-evaluated argument cells.
-pub(in crate::interpreter) fn eval_addcslashes_values(
-    evaluated_args: &[RuntimeCellHandle],
-    context: &mut ElephcEvalContext,
+/// Escapes bytes selected by a literal character list and ascending ranges.
+pub(in crate::interpreter) fn eval_addcslashes_result(
+    value: RuntimeCellHandle,
+    characters: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let [string, characters] = evaluated_args else {
-        return eval_throw_argument_count_error(
-            &format!(
-                "addcslashes() expects exactly 2 arguments, {} given",
-                evaluated_args.len()
-            ),
-            context,
-            values,
-        );
-    };
-    let bytes = values.string_bytes(*string)?;
-    let characters = values.string_bytes(*characters)?;
-    let (mask, warnings) = addcslashes_mask(&characters);
-    for warning in warnings {
-        values.warning(&format!("Warning: addcslashes(): {warning}\n"))?;
-    }
-    values.string_bytes_value(&addcslashes_bytes(&bytes, &mask))
-}
-
-/// Builds php's 256-entry character mask, expanding `x..y` ranges, with the warnings
-/// `php_charmask` raises for a malformed `..` (its bytes are then not added, as in php).
-fn addcslashes_mask(characters: &[u8]) -> ([bool; 256], Vec<&'static str>) {
-    let mut mask = [false; 256];
-    let mut warnings = Vec::new();
-    let mut index = 0;
+    let bytes = values.string_bytes(value)?;
+    let characters = values.string_bytes(characters)?;
+    let mut table = [false; 256];
+    let mut index = 0usize;
     while index < characters.len() {
-        let first = characters[index];
+        let current = characters[index];
         if index + 3 < characters.len()
             && characters[index + 1] == b'.'
             && characters[index + 2] == b'.'
-            && characters[index + 3] >= first
+            && characters[index + 3] >= current
         {
-            for byte in first..=characters[index + 3] {
-                mask[byte as usize] = true;
+            // php_charmask() reads the range as `current..characters[index + 3]`, so a
+            // three-dot list such as `H...o` starts the range at the first dot.
+            for byte in current..=characters[index + 3] {
+                table[usize::from(byte)] = true;
             }
             index += 4;
-        } else if index + 1 < characters.len() && first == b'.' && characters[index + 1] == b'.' {
-            warnings.push(if index == 0 {
-                "Invalid '..'-range, no character to the left of '..'"
-            } else if index + 2 >= characters.len() {
-                "Invalid '..'-range, no character to the right of '..'"
-            } else if characters[index - 1] > characters[index + 2] {
-                "Invalid '..'-range, '..'-range needs to be incrementing"
-            } else {
-                "Invalid '..'-range"
-            });
-            index += 1;
-        } else {
-            mask[first as usize] = true;
-            index += 1;
+            continue;
         }
+        if index + 1 < characters.len() && current == b'.' && characters[index + 1] == b'.' {
+            // The remaining diagnostics mirror php_charmask()'s ordered checks. The dot
+            // bytes are not added to the mask on this path; later iterations mark the
+            // second dot when it cannot open another marker.
+            if index == 0 {
+                values.warning(ADDCSLASHES_LEFT_WARNING)?;
+                index += 1;
+                continue;
+            }
+            if index + 2 >= characters.len() {
+                values.warning(ADDCSLASHES_RIGHT_WARNING)?;
+                index += 1;
+                continue;
+            }
+            if characters[index - 1] > characters[index + 2] {
+                values.warning(ADDCSLASHES_INCREMENT_WARNING)?;
+                index += 1;
+                continue;
+            }
+            values.warning(ADDCSLASHES_PLAIN_WARNING)?;
+            index += 1;
+            continue;
+        }
+        table[usize::from(current)] = true;
+        index += 1;
     }
-    (mask, warnings)
-}
-
-/// Escapes every byte of `bytes` that `mask` selects.
-fn addcslashes_bytes(bytes: &[u8], mask: &[bool; 256]) -> Vec<u8> {
-    let mut output = Vec::with_capacity(bytes.len());
-    for &byte in bytes {
-        if !mask[byte as usize] {
+    let mut output = Vec::with_capacity(bytes.len().saturating_mul(4));
+    for byte in bytes {
+        if !table[usize::from(byte)] {
             output.push(byte);
             continue;
         }
         output.push(b'\\');
         match byte {
-            7..=13 => output.push(b"abtnvfr"[(byte - 7) as usize]),
+            7 => output.push(b'a'),
+            8 => output.push(b'b'),
+            9 => output.push(b't'),
+            10 => output.push(b'n'),
+            11 => output.push(b'v'),
+            12 => output.push(b'f'),
+            13 => output.push(b'r'),
             32..=126 => output.push(byte),
-            _ => output.extend_from_slice(format!("{byte:03o}").as_bytes()),
+            _ => {
+                output.push(b'0' + ((byte >> 6) & 7));
+                output.push(b'0' + ((byte >> 3) & 7));
+                output.push(b'0' + (byte & 7));
+            }
         }
     }
-    output
+    values.string_bytes_value(&output)
 }

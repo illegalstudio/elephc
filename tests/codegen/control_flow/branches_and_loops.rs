@@ -939,3 +939,18 @@ echo $h(new O), "\n";
     );
     assert_eq!(out, "v\nv\nv!\n5\nv\nv\n7\n");
 }
+
+/// `do` accepts a single unbraced statement as its body, like PHP.
+#[test]
+fn test_do_while_accepts_an_unbraced_body() {
+    let out = compile_and_run(r#"<?php
+$i = 0;
+do $i++;
+while ($i < 3);
+echo $i, ":";
+do echo "x";
+while (false);
+echo "\n";
+"#);
+    assert_eq!(out, "3:x\n");
+}

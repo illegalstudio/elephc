@@ -263,10 +263,17 @@ impl Checker {
         &mut self,
         name: &str,
         decl: &FnDecl,
-        param_types: Vec<(String, PhpType)>,
+        mut param_types: Vec<(String, PhpType)>,
     ) -> Result<PhpType, CompileError> {
         // This walk replaces whatever a previous failed walk of the body recorded.
         self.failed_function_body_errors.remove(name);
+        // A first-call resolution builds `param_types` from the declaration or the call site;
+        // normalize it before the body and its callers share one ABI contract. Only the
+        // injected fileinfo prelude widens: a userland function that happens to be named
+        // `finfo_open` keeps its declared ABI.
+        if decl.internal_prelude {
+            crate::fileinfo_prelude::abi::widen_function_params(name, &mut param_types);
+        }
         let mut local_env: TypeEnv = TypeEnv::default();
         for (pname, pty) in &param_types {
             // A by-reference parameter this body widens is bound `mixed` for the whole body,
@@ -293,7 +300,7 @@ impl Checker {
         let callable_param_names: Vec<String> = param_types
             .iter()
             .filter(|(_, pty)| {
-                pty == &PhpType::Callable || is_callable_array_return_type(pty)
+                pty.is_callable_like() || is_callable_array_return_type(pty)
             })
             .map(|(pname, _)| pname.clone())
             .collect();
@@ -301,7 +308,7 @@ impl Checker {
             .iter()
             .enumerate()
             .filter(|(idx, (_, pty))| {
-                pty == &PhpType::Callable
+                pty.is_callable_like()
                     && decl.param_types.get(*idx).is_some_and(|type_ann| type_ann.is_some())
             })
             .map(|(_, (pname, _))| pname.clone())
@@ -395,6 +402,10 @@ impl Checker {
             .collect();
         let prev_by_ref_return = self.current_by_ref_return;
         self.current_by_ref_return = decl.by_ref_return;
+        let prev_return_declares_callable = std::mem::replace(
+            &mut self.current_return_declares_callable,
+            decl.return_type.as_ref().is_some_and(crate::types::checker::type_expr_declares_callable),
+        );
         self.clear_loop_storage_scope(&function_key);
         self.begin_promotable_walk(&function_key);
         let previous_loop_storage_scope =
@@ -450,6 +461,7 @@ impl Checker {
         self.resolving_functions.remove(&function_key);
         self.current_loop_storage_scope = previous_loop_storage_scope;
         self.current_by_ref_return = prev_by_ref_return;
+        self.current_return_declares_callable = prev_return_declares_callable;
         self.callable_param_names = saved_callable_param_names;
         for (pname, array_target, first_class_target) in hidden_callable_targets {
             match array_target {
@@ -599,7 +611,7 @@ impl Checker {
             is_generator: contains_yield,
         };
         self.publish_function_signature(name.to_string(), sig);
-        if return_type == PhpType::Callable {
+        if return_type.is_callable_like() {
             if let Some(callable_sig) = matching_callable_sig(&callable_return_sigs) {
                 self.callable_return_sigs
                     .insert(name.to_string(), callable_sig);

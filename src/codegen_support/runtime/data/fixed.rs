@@ -65,7 +65,9 @@ pub(crate) const RT_DIAG_BUF_BYTES: usize = 4096;
 ///
 /// `target` selects object-format spelling for target-visible symbols.
 /// `php_version` selects version-sensitive initial state and is included in the
-/// runtime cache identity by the caller.
+/// runtime cache identity by the caller. `features` gates optional tables; the same
+/// feature set is part of the runtime cache key, so two programs that differ only in
+/// wrapper support never share an object.
 ///
 /// The `--web` bridge references one C-ABI symbol
 /// (`elephc_web_capture`): it must carry the platform's C-ABI mangling so the
@@ -76,13 +78,24 @@ pub(crate) fn emit_runtime_data_fixed(
     heap_size: usize,
     target: Target,
     php_version: PhpVersion,
+    features: crate::codegen_support::RuntimeFeatures,
 ) -> String {
+    // A compile-time `--ini memory_limit` lowers the allocator's runtime ceiling below the
+    // reserved heap capacity. The runtime cache key includes the same value, so one cached
+    // object never serves two different limits.
+    let memory_limit = crate::codegen_support::memory_limit_bytes()
+        .map_or(heap_size, |limit| limit.min(heap_size));
     let mut out = String::new();
     out.push_str(".data\n");
     out.push_str(&format!("_native_debug_info_fatal:\n    .ascii {:?}\n", elephc_builtin_contract::NATIVE_DEBUG_INFO_FATAL));
-    // The scratch arena follows `--heap-size`; `concat_scratch_capacity` (also baked into
-    // `_concat_capacity` below) is the bound every writer checks against.
-    out.push_str(&comm_directive("_concat_buf", heap_size.max(65_536), target));
+    // The scratch arena is bounded by the same capacity the runtime publishes: a
+    // `--heap-size` above 1 GiB must not reserve a second giant buffer, or the link
+    // exceeds AArch64's 4 GiB ADRP window.
+    out.push_str(&comm_directive(
+        "_concat_buf",
+        super::super::concat_scratch_capacity(heap_size),
+        target,
+    ));
     out.push_str(&comm_directive("_concat_off", 8, target));
     out.push_str(&comm_directive(super::WEB_STREAM_CLOSE_SLOT, 8, target));
     // User boundary code reads this value from its linked runtime, including cached objects.
@@ -568,8 +581,11 @@ pub(crate) fn emit_runtime_data_fixed(
     // runs __rt_stack_limit_init keeps the pre-guard behavior. _stack_limit_main remembers
     // the OS-thread floor so __rt_fiber_switch can restore it when control leaves a fiber
     // stack; while a fiber runs, _stack_limit holds that fiber's own floor instead.
-    out.push_str(&comm_directive("_stack_limit", 8, target));
-    out.push_str(&comm_directive("_stack_limit_main", 8, target));
+    // These two are read by every compiled prologue, so keep them in `.data` near the
+    // text: a large `--heap-size` pushes `.comm` far enough that ADRP cannot reach the
+    // end of the common block from `__text` (a 2G heap already crosses the 4G window).
+    out.push_str(".p2align 3\n.globl _stack_limit\n_stack_limit:\n    .quad 0\n");
+    out.push_str(".p2align 3\n.globl _stack_limit_main\n_stack_limit_main:\n    .quad 0\n");
     // _stack_limit_bytes: the stack budget php's overflow fatal reports ("Maximum call stack size
     // of N bytes"), measured once by __rt_stack_limit_init.
     out.push_str(&comm_directive("_stack_limit_bytes", 8, target));
@@ -654,6 +670,37 @@ pub(crate) fn emit_runtime_data_fixed(
     // elephc_probe_verify_fn: verifies a signed X-Elephc-Query header against the
     // embedded build key, so turning profiling on stays a privileged act.
     out.push_str(&comm_directive(&target.extern_symbol("elephc_probe_verify_fn"), 8, target));
+    // elephc_probe_apm_fn / elephc_probe_txn_fn: filled with elephc_probe_apm_enable
+    // and elephc_probe_note_transaction under --probe. The --web master calls the
+    // first when started with --apm; every request then records its status and
+    // wall time through the second. Zero without the probe, so a server asked for
+    // --apm by a binary that cannot count refuses to start instead of reporting
+    // nothing.
+    out.push_str(&comm_directive(&target.extern_symbol("elephc_probe_apm_fn"), 8, target));
+    out.push_str(&comm_directive(&target.extern_symbol("elephc_probe_txn_fn"), 8, target));
+    // elephc_probe_apm_event_fn: filled with elephc_probe_apm_event under
+    // --probe; the exact runtime forwards database and network events through
+    // it, so --apm counts them per route in a combined build.
+    out.push_str(&comm_directive(&target.extern_symbol("elephc_probe_apm_event_fn"), 8, target));
+    // elephc_probe_trace_fn: filled with elephc_probe_trace_begin under --probe; in a
+    // combined build the exact runtime owns the web bridge's trace slot and hands each
+    // request's `traceparent` on through it, so --apm links errors to traces.
+    out.push_str(&comm_directive(&target.extern_symbol("elephc_probe_trace_fn"), 8, target));
+    // elephc_probe_reap_fn: filled with elephc_probe_reap under --probe; the
+    // --web master calls it for every worker it reaps, so a request that died
+    // with its worker is counted as a server error under --apm.
+    out.push_str(&comm_directive(&target.extern_symbol("elephc_probe_reap_fn"), 8, target));
+    // elephc_probe_settle_fn: filled with elephc_probe_settle_request under
+    // --probe; an isolated handler child calls it before clearing its route, so
+    // a new route's pending database and network work lands on the row its web
+    // worker counts the request under.
+    out.push_str(&comm_directive(&target.extern_symbol("elephc_probe_settle_fn"), 8, target));
+    // elephc_probe_begin_fn / elephc_probe_end_fn: filled with
+    // elephc_probe_request_begin / elephc_probe_request_end under --probe; an
+    // isolated web worker marks each request it waits on as in flight, so the
+    // master counts them as server errors should the web worker itself die.
+    out.push_str(&comm_directive(&target.extern_symbol("elephc_probe_begin_fn"), 8, target));
+    out.push_str(&comm_directive(&target.extern_symbol("elephc_probe_end_fn"), 8, target));
     // elephc_instr_throw_fn: filled with elephc_instr_throw under monitoring; the
     // single throw helper calls it so the profiler learns that an exception
     // unwound, and when. Without it the frames an exception passed through could
@@ -674,6 +721,10 @@ pub(crate) fn emit_runtime_data_fixed(
     // it. One check, in one place: repeating it would consume the control
     // channel's marker twice and the second reader would see nothing.
     out.push_str(&comm_directive(&target.extern_symbol("elephc_monitor_active"), 8, target));
+    // elephc_trace_active: 1 while a transaction-monitoring build (`--with-apm`) has
+    // published the current request's W3C trace context, so curl propagates it without
+    // the exact profiler's capture being on. Zero in every other binary.
+    out.push_str(&comm_directive(&target.extern_symbol("elephc_trace_active"), 8, target));
     // elephc_monitor_event_active_fn: optional callback for a monitoring
     // consumer whose shared event window is not represented by the exact-slice
     // word above. The sampled probe installs it so bridges can avoid clock reads
@@ -690,6 +741,11 @@ pub(crate) fn emit_runtime_data_fixed(
     // names it; a Rust crate resolving it directly would break every ELF link.
     // Handing over a pointer keeps that name inside the assembly.
     out.push_str(&comm_directive(&target.extern_symbol("elephc_probe_allocs_ptr"), 8, target));
+    // elephc_instr_live_ptr: the ADDRESS of `_gc_live`, published under
+    // --instrument so the exact profiler can note the heap's bytes at the end of
+    // each call it records for the profile page's timeline. A pointer for the
+    // same reason as the slot above.
+    out.push_str(&comm_directive(&target.extern_symbol("elephc_instr_live_ptr"), 8, target));
     // elephc_instr_io_fn: a function-pointer slot filled with elephc_instr_io
     // under --instrument, else zero. I/O builtins (PDO queries) read it and call
     // through it when non-null, so the exact profiler can count queries per
@@ -951,6 +1007,8 @@ pub(crate) fn emit_runtime_data_fixed(
     ));
     out.push_str(&comm_directive("_php_exception_handler_stack", 8, target));
     out.push_str(&comm_directive("_json_last_error", 8, target));
+    out.push_str(&comm_directive("_preg_last_error", 8, target));
+    out.push_str(&comm_directive("_preg_exec_error", 8, target));
     out.push_str(&comm_directive("_json_active_flags", 8, target));
     out.push_str(&comm_directive("_json_active_depth", 8, target));
     out.push_str(&comm_directive("_json_indent_depth", 8, target));
@@ -984,6 +1042,29 @@ pub(crate) fn emit_runtime_data_fixed(
     // starting user resources at 5 reproduces reference numbering end to end.
     out.push_str(".globl _resource_id_next\n_resource_id_next:\n    .quad 5\n");
     out.push_str(&format!(".globl _heap_max\n_heap_max:\n    .quad {}\n", heap_size));
+    out.push_str(&format!(
+        ".globl _heap_limit\n_heap_limit:\n    .quad {}\n",
+        memory_limit
+    ));
+    // The startup ceiling is immutable: `ini_set('memory_limit', …)` only moves `_heap_limit`,
+    // and the web request boundary copies this value back so one request cannot cap the next.
+    out.push_str(&format!(
+        ".globl _heap_limit_startup\n_heap_limit_startup:\n    .quad {}\n",
+        memory_limit
+    ));
+    out.push_str(".globl _heap_fail_request\n_heap_fail_request:\n    .quad 0\n");
+    out.push_str(&format!(
+        ".globl _heap_fatal_prefix\n_heap_fatal_prefix:\n    .ascii {:?}\n",
+        super::HEAP_FATAL_PREFIX
+    ));
+    out.push_str(&format!(
+        ".globl _heap_fatal_middle\n_heap_fatal_middle:\n    .ascii {:?}\n",
+        super::HEAP_FATAL_MIDDLE
+    ));
+    out.push_str(&format!(
+        ".globl _heap_fatal_suffix\n_heap_fatal_suffix:\n    .ascii {:?}\n",
+        super::HEAP_FATAL_SUFFIX
+    ));
     out.push_str(".globl _heap_err_msg\n_heap_err_msg:\n    .ascii \"Fatal error: heap memory exhausted\\n\"\n");
     for (symbol, text) in crate::codegen_support::runtime::diagnostics::FATAL_TEXTS {
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii {text:?}\n"));
@@ -1213,6 +1294,8 @@ pub(crate) fn emit_runtime_data_fixed(
     ));
     out.push_str(".globl _instanceof_target_type_msg\n_instanceof_target_type_msg:\n    .ascii \"Class name must be a valid object or a string\"\n");
     out.push_str(".globl _diag_file_get_contents_failed_msg\n_diag_file_get_contents_failed_msg:\n    .ascii \"Warning: file_get_contents(): Failed to open stream\\n\"\n");
+    out.push_str(".globl _diag_fgc_wrapper_prefix\n_diag_fgc_wrapper_prefix:\n    .ascii \"Warning: file_get_contents(\"\n");
+    out.push_str(".globl _diag_fgc_wrapper_suffix\n_diag_fgc_wrapper_suffix:\n    .ascii \"): Failed to open stream: operation failed\\n\"\n");
     out.push_str(".globl _diag_fopen_failed_msg\n_diag_fopen_failed_msg:\n    .ascii \"Warning: fopen(): Failed to open stream\\n\"\n");
     out.push_str(".globl _simplexml_wrapper_init_message\n_simplexml_wrapper_init_message:\n    .ascii \"SimpleXMLElement is not properly initialized\"\n");
     out.push_str(".globl _simplexml_wrapper_context_message\n_simplexml_wrapper_context_message:\n    .ascii \"It's not possible to assign a complex type to properties, resource given\"\n");
@@ -1255,6 +1338,9 @@ pub(crate) fn emit_runtime_data_fixed(
         ("_diag_float_key_precision_suffix", " to int loses precision\n"),
         ("_diag_float_key_range_prefix", "Warning: The float "),
         ("_diag_float_key_range_suffix", " is not representable as an int, cast occurred\n"),
+        ("_diag_location_in", " in "),
+        ("_diag_location_line", " on line "),
+        ("_diag_newline", "\n"),
         ("_diag_sqrt_nan_warning", crate::codegen_support::runtime::numeric::SQRT_NAN_WARNING),
         ("_diag_incdec_inc", crate::codegen_support::runtime::strings::INC_NON_NUMERIC),
         ("_diag_incdec_dec", crate::codegen_support::runtime::strings::DEC_NON_NUMERIC),
@@ -1266,6 +1352,26 @@ pub(crate) fn emit_runtime_data_fixed(
         out.push_str(&format!(".globl {label}\n{label}:\n    .ascii {message:?}\n"));
     }
     out.push_str(".globl _diag_array_offset_on_null\n_diag_array_offset_on_null:\n    .ascii \"Warning: Trying to access array offset on null\\n\"\n");
+    for (label, message) in [
+        (
+            "_diag_addcslashes_range_left",
+            crate::codegen_support::runtime::strings::ADDCSLASHES_LEFT_WARNING,
+        ),
+        (
+            "_diag_addcslashes_range_right",
+            crate::codegen_support::runtime::strings::ADDCSLASHES_RIGHT_WARNING,
+        ),
+        (
+            "_diag_addcslashes_range_increment",
+            crate::codegen_support::runtime::strings::ADDCSLASHES_INCREMENT_WARNING,
+        ),
+        (
+            "_diag_addcslashes_range_plain",
+            crate::codegen_support::runtime::strings::ADDCSLASHES_PLAIN_WARNING,
+        ),
+    ] {
+        out.push_str(&format!(".globl {label}\n{label}:\n    .ascii {message:?}\n"));
+    }
     // -- curl_setopt()'s unsupported-option warning, split around the option number --
     // `__rt_curl_warn_unsupported_option` derives both `write()` lengths from the same
     // two constants the bytes below are built from, so the message and the immediates
@@ -1353,6 +1459,18 @@ pub(crate) fn emit_runtime_data_fixed(
     // unresolved) and a copy of the first 240 bytes that later `putenv()` calls cannot move.
     out.push_str(&comm_directive("_tmpfile_tmpdir_state", 8, target));
     out.push_str(&comm_directive("_tmpfile_tmpdir_cache", 256, target));
+    out.push_str(&comm_directive("_runtime_wrapper_class_buf", 1024, target));
+    // Synthetic user-wrapper stream metadata: 256 handles, one kind byte, a
+    // 256-byte URI buffer, and the exact fopen mode each. Kind 1 is a native
+    // zip:// open, kind 2 is the ZipArchive::getStream memory wrapper. A program
+    // that cannot register a user wrapper never references these tables.
+    if features.user_stream_wrapper {
+        out.push_str(&comm_directive("_zip_stream_kind", 256, target));
+        out.push_str(&comm_directive("_zip_stream_uri_len", 2048, target));
+        out.push_str(&comm_directive("_zip_stream_uri", 65536, target));
+        out.push_str(&comm_directive("_zip_stream_mode_len", 2048, target));
+        out.push_str(&comm_directive("_zip_stream_mode", 4096, target));
+    }
     out.push_str(&comm_directive("_popen_files", 2048, target));
     out.push_str(&comm_directive("_dir_handles", 2048, target));
     // Per-fd glob:// state pointers (256 fds × 8B). Each slot is a pointer to
@@ -1574,6 +1692,7 @@ pub(crate) fn emit_runtime_data_fixed(
     // by the Phar/PharData metadata and stub accessors.
     out.push_str(".p2align 3\n.globl _elephc_phar_get_metadata_fn\n_elephc_phar_get_metadata_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_set_metadata_fn\n_elephc_phar_set_metadata_fn:\n    .quad 0\n");
+    out.push_str(".p2align 3\n.globl _elephc_phar_archive_error_fn\n_elephc_phar_archive_error_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_get_stub_fn\n_elephc_phar_get_stub_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_set_stub_fn\n_elephc_phar_set_stub_fn:\n    .quad 0\n");
     // Per-file (PharFileInfo) metadata read/write bridges.
@@ -1585,6 +1704,7 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".p2align 3\n.globl _elephc_phar_decompress_archive_fn\n_elephc_phar_decompress_archive_fn:\n    .quad 0\n");
     // PHAR signature bridges (OpenSSL RSA + hash algorithms + signature read).
     out.push_str(".p2align 3\n.globl _elephc_phar_sign_openssl_fn\n_elephc_phar_sign_openssl_fn:\n    .quad 0\n");
+    out.push_str(".p2align 3\n.globl _elephc_phar_sign_openssl_algo_fn\n_elephc_phar_sign_openssl_algo_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_sign_hash_fn\n_elephc_phar_sign_hash_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_get_signature_hash_fn\n_elephc_phar_get_signature_hash_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_get_signature_type_fn\n_elephc_phar_get_signature_type_fn:\n    .quad 0\n");
@@ -1922,6 +2042,11 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _vd_array_prefix\n_vd_array_prefix:\n    .ascii \"array(\"\n");
     out.push_str(".globl _vd_brace_open\n_vd_brace_open:\n    .ascii \") {\\n\"\n");
     out.push_str(".globl _vd_brace_close\n_vd_brace_close:\n    .ascii \"}\\n\"\n");
+    // `&` marks a value written through a shared PHP reference set. The hash walker sets the
+    // pending flag immediately before rendering such a value; `__rt_vd_pad` prints the marker
+    // right after the indentation and clears the flag, so nested lines never inherit it.
+    out.push_str(".globl _vd_amp\n_vd_amp:\n    .ascii \"&\"\n");
+    out.push_str(&comm_directive("_vd_ref_prefix", 8, target));
     // _vd_indent: current var_dump line indentation, in spaces. The var_dump
     // builtin sets it to 2 around a top-level array body and back to 0 after;
     // `__rt_var_dump_value` bumps it by 2 across each nested container walk.
@@ -2196,6 +2321,12 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _meta_stype_stdio\n_meta_stype_stdio:\n    .ascii \"STDIO\"\n");
     out.push_str(".globl _meta_stype_socket\n_meta_stype_socket:\n    .ascii \"tcp_socket\"\n");
     out.push_str(".globl _meta_wrapper_plainfile\n_meta_wrapper_plainfile:\n    .ascii \"plainfile\"\n");
+    out.push_str(".globl _runtime_wrapper_class_empty\n_runtime_wrapper_class_empty:\n    .byte 0\n");
+    out.push_str(".globl _meta_stype_zip\n_meta_stype_zip:\n    .ascii \"zip\"\n");
+    out.push_str(".globl _meta_wrapper_zip\n_meta_wrapper_zip:\n    .ascii \"zip wrapper\"\n");
+    out.push_str(".globl _meta_stype_userspace\n_meta_stype_userspace:\n    .ascii \"user-space\"\n");
+    out.push_str(".globl _meta_wrapper_userspace\n_meta_wrapper_userspace:\n    .ascii \"user-space\"\n");
+    out.push_str(".globl _meta_mode_rb\n_meta_mode_rb:\n    .ascii \"rb\"\n");
     out.push_str(".globl _meta_mode_r\n_meta_mode_r:\n    .ascii \"r\"\n");
     out.push_str(".globl _meta_mode_w\n_meta_mode_w:\n    .ascii \"w\"\n");
     out.push_str(".globl _meta_mode_rw\n_meta_mode_rw:\n    .ascii \"r+\"\n");
@@ -2212,6 +2343,7 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _filter_bool_yes\n_filter_bool_yes:\n    .ascii \"yes\"\n");
     out.push_str(".globl _filter_bool_no\n_filter_bool_no:\n    .ascii \"no\"\n");
     out.push_str(&system::emit_json_data());
+    out.push_str(&system::emit_preg_error_data());
     out.push_str(&system::emit_date_data());
     out.push_str(&system::emit_strtotime_data());
     out.push_str(&system::emit_pcntl_data());
@@ -2342,7 +2474,7 @@ mod tests {
             (Platform::Linux, Arch::X86_64, "8", "16"),
         ] {
             let target = Target::new(platform, arch);
-            let asm = emit_runtime_data_fixed(8_388_608, target, PhpVersion::Php85);
+            let asm = emit_runtime_data_fixed(8_388_608, target, PhpVersion::Php85, crate::codegen_support::RuntimeFeatures::all());
 
             let mut seen = 0usize;
             for line in asm.lines().filter(|line| line.starts_with(".comm ")) {
@@ -2380,23 +2512,30 @@ mod tests {
             (Target::new(Platform::Linux, Arch::AArch64), false),
             (Target::new(Platform::Linux, Arch::X86_64), false),
         ] {
-            let asm = emit_runtime_data_fixed(8_388_608, target, PhpVersion::Php85);
+            let asm = emit_runtime_data_fixed(8_388_608, target, PhpVersion::Php85, crate::codegen_support::RuntimeFeatures::all());
             assert_eq!(asm.contains("_iconv_write_options"), expected, "{target:?}");
         }
     }
 
-    /// Pins the symbol whose under-alignment broke linux-aarch64 linking, so a future
-    /// hand-written `.comm` for it cannot regress past the sweep above.
+    /// Pins the stack-guard symbols in `.data`, aligned, rather than in `.comm`.
+    ///
+    /// A large `--heap-size` pushes the end of the common block past AArch64's ±4 GiB
+    /// `ADRP` window; every compiled prologue reads `_stack_limit`, so it must stay near
+    /// the text. Under-alignment previously broke linux-aarch64 linking.
     #[test]
-    fn test_stack_limit_is_eight_byte_aligned_on_elf() {
+    fn test_stack_limit_symbols_live_in_aligned_data() {
         let asm = emit_runtime_data_fixed(
             8_388_608,
             Target::new(Platform::Linux, Arch::AArch64),
             PhpVersion::Php85,
+            crate::codegen_support::RuntimeFeatures::all(),
         );
 
-        assert!(asm.contains(".comm _stack_limit, 8, 8\n"));
-        assert!(asm.contains(".comm _stack_limit_main, 8, 8\n"));
+        assert!(asm.contains(".p2align 3\n.globl _stack_limit\n_stack_limit:\n    .quad 0\n"));
+        assert!(asm.contains(
+            ".p2align 3\n.globl _stack_limit_main\n_stack_limit_main:\n    .quad 0\n"
+        ));
+        assert!(!asm.contains(".comm _stack_limit,"));
     }
 
     /// Verifies both C-string scratch buffers retain a dynamic replacement-pointer slot.
@@ -2407,7 +2546,7 @@ mod tests {
             (Platform::Linux, Arch::AArch64, "8"),
             (Platform::Linux, Arch::X86_64, "8"),
         ] {
-            let asm = emit_runtime_data_fixed(8_388_608, Target::new(platform, arch), PhpVersion::Php85);
+            let asm = emit_runtime_data_fixed(8_388_608, Target::new(platform, arch), PhpVersion::Php85, crate::codegen_support::RuntimeFeatures::all());
             for symbol in ["_cstr_buf_dynamic", "_cstr_buf2_dynamic"] {
                 assert!(
                     asm.contains(&format!(".comm {symbol}, 8, {alignment}\n")),
@@ -2425,7 +2564,7 @@ mod tests {
             (Platform::Linux, Arch::AArch64, "8"),
             (Platform::Linux, Arch::X86_64, "8"),
         ] {
-            let asm = emit_runtime_data_fixed(8_388_608, Target::new(platform, arch), PhpVersion::Php85);
+            let asm = emit_runtime_data_fixed(8_388_608, Target::new(platform, arch), PhpVersion::Php85, crate::codegen_support::RuntimeFeatures::all());
             assert!(
                 asm.contains(&format!(".comm _heap_stats_hash_origin, 8, {alignment}\n")),
                 "{platform:?}/{arch:?}: missing hash-allocation origin slot"
@@ -2437,8 +2576,8 @@ mod tests {
     #[test]
     fn test_error_reporting_mask_tracks_php_profile() {
         let target = Target::new(Platform::Linux, Arch::X86_64);
-        let php84 = emit_runtime_data_fixed(8_388_608, target, PhpVersion::Php84);
-        let php85 = emit_runtime_data_fixed(8_388_608, target, PhpVersion::Php85);
+        let php84 = emit_runtime_data_fixed(8_388_608, target, PhpVersion::Php84, crate::codegen_support::RuntimeFeatures::all());
+        let php85 = emit_runtime_data_fixed(8_388_608, target, PhpVersion::Php85, crate::codegen_support::RuntimeFeatures::all());
 
         assert!(php84.contains("_php_error_reporting:\n    .quad 32767\n"));
         assert!(php85.contains("_php_error_reporting:\n    .quad 30719\n"));
@@ -2470,7 +2609,7 @@ mod tests {
             (Platform::Linux, Arch::X86_64, ""),
         ] {
             let target = Target::new(platform, arch);
-            let asm = emit_runtime_data_fixed(8_388_608, target, PhpVersion::Php85);
+            let asm = emit_runtime_data_fixed(8_388_608, target, PhpVersion::Php85, crate::codegen_support::RuntimeFeatures::all());
             for slot in &bridge_slots {
                 let wanted = format!(".comm {prefix}{slot}, 8, ");
                 assert!(

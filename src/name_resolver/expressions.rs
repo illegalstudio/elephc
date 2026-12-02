@@ -14,7 +14,7 @@
 use std::cell::Cell;
 
 use crate::names::php_symbol_key;
-use crate::parser::ast::{ArrayEntry, CallableTarget, Expr, ExprKind, InstanceOfTarget, StaticReceiver};
+use crate::parser::ast::{CallableTarget, Expr, ExprKind, InstanceOfTarget, StaticReceiver};
 use crate::span::Span;
 
 use super::names::{
@@ -230,24 +230,9 @@ pub(super) fn resolve_expr(
         ExprKind::ArrayLiteralMixed(entries) => ExprKind::ArrayLiteralMixed(
             entries
                 .iter()
-                .map(|entry| match entry {
-                    ArrayEntry::Spread(source) => ArrayEntry::Spread(resolve_expr(
-                        source,
-                        current_namespace,
-                        imports,
-                        symbols,
-                    )),
-                    ArrayEntry::Value(value) => ArrayEntry::Value(resolve_expr(
-                        value,
-                        current_namespace,
-                        imports,
-                        symbols,
-                    )),
-                    ArrayEntry::Keyed(key, value) => ArrayEntry::Keyed(
-                        resolve_expr(key, current_namespace, imports, symbols),
-                        resolve_expr(value, current_namespace, imports, symbols),
-                    ),
-                })
+                .map(|entry| entry.try_map_exprs::<std::convert::Infallible>(|value| {
+                    Ok(resolve_expr(value, current_namespace, imports, symbols))
+                }).unwrap())
                 .collect(),
         ),
         ExprKind::Match {
@@ -295,6 +280,7 @@ pub(super) fn resolve_expr(
         },
         ExprKind::Closure {
             params,
+            param_attributes,
             variadic,
             variadic_by_ref,
             variadic_type,
@@ -307,6 +293,7 @@ pub(super) fn resolve_expr(
             by_ref_return,
         } => ExprKind::Closure {
             params: resolve_params(params, current_namespace, imports, symbols),
+            param_attributes: param_attributes.clone(),
             variadic: variadic.clone(),
             variadic_by_ref: *variadic_by_ref,
             variadic_type: variadic_type
@@ -1489,7 +1476,9 @@ fn closure_from_literal_callable(
     };
     match &arg.kind {
         ExprKind::StringLiteral(candidate) => match candidate.split_once("::") {
-            Some((class, method)) => static_target(class, method),
+            // A literal `"Class::method"` names no function: it stays a factory call, which
+            // resolves the method (and its visibility) like a runtime-selected string.
+            Some(_) => None,
             None => Some(ExprKind::FirstClassCallable(CallableTarget::Function(resolved_name(
                 resolve_function_name(
                     &parse_callback_name(candidate),

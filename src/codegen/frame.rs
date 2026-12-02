@@ -73,6 +73,9 @@ const ITERATOR_STATE_BYTES: usize = 112;
 /// reference never drift.
 pub(super) const WEB_HANDLER_SYMBOL: &str = "_elephc_web_handler";
 
+pub(crate) use crate::codegen_support::apm_init::APM_COLLECTOR_SYMBOL;
+use crate::codegen_support::apm_init::{emit_apm_init_call, emit_event_active_slot, emit_probe_io_slots};
+
 /// Complete fixed frame layout for spill slots, addressable locals, and the
 /// callee-saved registers the register allocator decided to use.
 pub(super) struct FrameLayout {
@@ -2827,22 +2830,65 @@ fn pop_return_value(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
 /// which installs the SIGPROF handler and arms the profiling timer. Inert
 /// unless the probe symbol table was built (i.e. `--probe`).
 fn emit_probe_init(ctx: &mut FunctionContext<'_>) {
-    let Some((table_label, count)) = ctx.shared.probe_table.clone() else {
-        return;
-    };
-    ctx.emitter.comment("probe: install SIGPROF sampler (--probe)");
     let target = ctx.emitter.target;
-    let table_arg = abi::int_arg_reg_name(target, 0);
-    let count_arg = abi::int_arg_reg_name(target, 1);
-    let key_arg = abi::int_arg_reg_name(target, 2);
-    abi::emit_symbol_address(ctx.emitter, table_arg, &table_label);
-    abi::emit_load_int_immediate(ctx.emitter, count_arg, count as i64);
-    let key_symbol = target.extern_symbol("elephc_probe_build_key");
-    abi::emit_symbol_address(ctx.emitter, key_arg, &key_symbol);
-    // `elephc_probe_init` is a `#[no_mangle] extern "C"` Rust symbol in the probe
-    // staticlib; resolve its platform C-ABI mangling like the web bridge entry.
-    let entry = target.extern_symbol("elephc_probe_init");
-    abi::emit_call_label(ctx.emitter, &entry);
+    // The project's include/exclude rules reach the probe before anything can count, and
+    // so does where it reads a request's peak memory (the start-up text is baked whenever
+    // the probe is linked).
+    if ctx.shared.apm_rules {
+        crate::codegen_support::apm_init::emit_apm_rules_slot(ctx.emitter);
+        crate::codegen_support::apm_init::emit_heap_peak_slot(ctx.emitter);
+    }
+    if let Some((table_label, count)) = ctx.shared.probe_table.clone() {
+        ctx.emitter.comment("probe: install SIGPROF sampler (--probe)");
+        // The instrumentation's half of an exact capture, for the endpoint:
+        // slots, because a `--with-apm` build links the probe without it.
+        // Published before `elephc_probe_init` starts the endpoint's thread:
+        // an `--exact` ask answered in between was told the binary carries no
+        // profiler (review).
+        let scratch = abi::int_arg_reg_name(target, 0);
+        for (index, capture) in [
+            "elephc_instr_capture_arm",
+            "elephc_instr_capture_take",
+            "elephc_instr_capture_cancel",
+            "elephc_instr_capture_blocked_by",
+        ]
+        .iter()
+        .enumerate()
+        {
+            abi::emit_symbol_address(ctx.emitter, scratch, &target.extern_symbol(capture));
+            abi::emit_store_reg_to_symbol(
+                ctx.emitter,
+                scratch,
+                &target.extern_symbol("elephc_probe_instr_capture"),
+                index * 8,
+            );
+        }
+        let table_arg = abi::int_arg_reg_name(target, 0);
+        let count_arg = abi::int_arg_reg_name(target, 1);
+        let key_arg = abi::int_arg_reg_name(target, 2);
+        abi::emit_symbol_address(ctx.emitter, table_arg, &table_label);
+        abi::emit_load_int_immediate(ctx.emitter, count_arg, count as i64);
+        let key_symbol = target.extern_symbol("elephc_probe_build_key");
+        abi::emit_symbol_address(ctx.emitter, key_arg, &key_symbol);
+        // `elephc_probe_init` is a `#[no_mangle] extern "C"` Rust symbol in the probe
+        // staticlib; resolve its platform C-ABI mangling like the web bridge entry.
+        let entry = target.extern_symbol("elephc_probe_init");
+        abi::emit_call_label(ctx.emitter, &entry);
+        // `--apm-collector` with the profiler: the counters go out too.
+        if ctx.shared.apm_collector {
+            emit_apm_init_call(ctx.emitter, true, false);
+        }
+    } else if ctx.shared.apm_only {
+        emit_apm_init_call(ctx.emitter, ctx.shared.apm_collector, false);
+    } else {
+        return;
+    }
+    // A script that sends its counters counts its whole run, as `monitor`
+    // counts a run it launched; the exit hook closes it with the exit status
+    // (review). A `--web` service's run is its lifetime, not a transaction.
+    if ctx.shared.apm_collector && !ctx.web {
+        abi::emit_call_label(ctx.emitter, &target.extern_symbol("elephc_probe_run_begin"));
+    }
     // Publish the route-tagging entry into the core runtime's `_elephc_probe_route_fn`
     // slot so the --web bridge can call it without a dlsym or a compile-time coupling.
     // This reference also keeps `elephc_probe_set_route` from being dead-stripped (it is
@@ -2864,25 +2910,93 @@ fn emit_probe_init(ctx: &mut FunctionContext<'_>) {
         &target.extern_symbol("elephc_probe_verify_fn"),
         0,
     );
-    // Claim the I/O event slots the PDO bridge calls through, so a `--probe`
-    // binary reports exact DB query counts and DB-driver wait per route. Those events are
-    // not sampled — a driver call fires exactly one — and they cost an atomic
-    // increment paid only when a query happens, so unlike per-call
-    // instrumentation this is affordable in production.
-    //
-    // `--instrument` wins when both are linked: it attributes the same events per
-    // FUNCTION through its shadow stack, which strictly refines per-route. Two
-    // writers to one slot would otherwise leave the winner to emission order.
+    // Publish the transaction-monitoring entries (`--apm`): the --web master
+    // enables counting through the first, and every request records its status
+    // and wall time through the second.
+    let apm_enable = target.extern_symbol("elephc_probe_apm_enable");
+    abi::emit_symbol_address(ctx.emitter, scratch, &apm_enable);
+    abi::emit_store_reg_to_symbol(
+        ctx.emitter,
+        scratch,
+        &target.extern_symbol("elephc_probe_apm_fn"),
+        0,
+    );
+    let note_transaction = target.extern_symbol("elephc_probe_note_transaction");
+    abi::emit_symbol_address(ctx.emitter, scratch, &note_transaction);
+    abi::emit_store_reg_to_symbol(
+        ctx.emitter,
+        scratch,
+        &target.extern_symbol("elephc_probe_txn_fn"),
+        0,
+    );
+    let reap = target.extern_symbol("elephc_probe_reap");
+    abi::emit_symbol_address(ctx.emitter, scratch, &reap);
+    abi::emit_store_reg_to_symbol(
+        ctx.emitter,
+        scratch,
+        &target.extern_symbol("elephc_probe_reap_fn"),
+        0,
+    );
+    let settle = target.extern_symbol("elephc_probe_settle_request");
+    abi::emit_symbol_address(ctx.emitter, scratch, &settle);
+    abi::emit_store_reg_to_symbol(
+        ctx.emitter,
+        scratch,
+        &target.extern_symbol("elephc_probe_settle_fn"),
+        0,
+    );
+    let request_begin = target.extern_symbol("elephc_probe_request_begin");
+    abi::emit_symbol_address(ctx.emitter, scratch, &request_begin);
+    abi::emit_store_reg_to_symbol(
+        ctx.emitter,
+        scratch,
+        &target.extern_symbol("elephc_probe_begin_fn"),
+        0,
+    );
+    let request_end = target.extern_symbol("elephc_probe_request_end");
+    abi::emit_symbol_address(ctx.emitter, scratch, &request_end);
+    abi::emit_store_reg_to_symbol(
+        ctx.emitter,
+        scratch,
+        &target.extern_symbol("elephc_probe_end_fn"),
+        0,
+    );
+    let apm_event = target.extern_symbol("elephc_probe_apm_event");
+    abi::emit_symbol_address(ctx.emitter, scratch, &apm_event);
+    abi::emit_store_reg_to_symbol(
+        ctx.emitter,
+        scratch,
+        &target.extern_symbol("elephc_probe_apm_event_fn"),
+        0,
+    );
+    // And each web request's trace context, which the exact runtime's trace hook hands
+    // on in a combined build, where it owns the bridge's slot (review).
+    abi::emit_symbol_address(ctx.emitter, scratch, &target.extern_symbol("elephc_probe_trace_begin"));
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, &target.extern_symbol("elephc_probe_trace_fn"), 0);
+    // Whether the bridges time their database and network calls is asked
+    // through this slot. Installed in every probe build, the combined one
+    // included, because under --apm the answer is yes from boot: a request's
+    // queries are counted per route whether or not a profile is being taken.
+    emit_event_active_slot(ctx.emitter);
     // A marker `monitor` can find by reading the file, before it runs anything.
     // Detection has to work from OUTSIDE the process — the whole point is to tell
     // a user "this binary cannot be monitored, rebuild it" instead of launching
     // it and reporting an empty profile, which reads as "your program is fast".
     // A named global rather than an anonymous string, so nothing strips it and
     // `strings` shows a human why it is there.
-    ctx.data.add_named_symbol(
-        target.extern_symbol("elephc_monitoring_marker"),
-        b"elephc-monitoring-v1 (built with --with-monitoring)\0",
-    );
+    // A `--with-apm` build carries no profiler, so it says what it is instead:
+    // `monitor` must not promise a profile it cannot take.
+    if ctx.shared.apm_only {
+        ctx.data.add_named_symbol(
+            target.extern_symbol("elephc_apm_marker"),
+            b"elephc-apm-v1 (built with --with-apm)\0",
+        );
+    } else {
+        ctx.data.add_named_symbol(
+            target.extern_symbol("elephc_monitoring_marker"),
+            b"elephc-monitoring-v1 (built with --with-monitoring)\0",
+        );
+    }
     // Hand the sampler the address of the allocation counter, so it can attribute
     // allocation deltas to the stack it samples — the same shape as Go's heap
     // profile. A pointer rather than the symbol, so `_gc_allocs` stays a name only
@@ -2895,50 +3009,10 @@ fn emit_probe_init(ctx: &mut FunctionContext<'_>) {
         0,
     );
     if !ctx.shared.instrument.is_on() {
-        // Let bridges ask whether the probe's shared event window is active.
-        // Unlike the exact-capture word, this observes remote asks in workers.
-        let event_active = target.extern_symbol("elephc_probe_event_active");
-        abi::emit_symbol_address(ctx.emitter, scratch, &event_active);
-        abi::emit_store_reg_to_symbol(
-            ctx.emitter,
-            scratch,
-            &target.extern_symbol("elephc_monitor_event_active_fn"),
-            0,
-        );
-        let note_io = target.extern_symbol("elephc_probe_note_io");
-        abi::emit_symbol_address(ctx.emitter, scratch, &note_io);
-        abi::emit_store_reg_to_symbol(
-            ctx.emitter,
-            scratch,
-            &target.extern_symbol("elephc_instr_io_fn"),
-            0,
-        );
-        let note_wait = target.extern_symbol("elephc_probe_note_wait");
-        abi::emit_symbol_address(ctx.emitter, scratch, &note_wait);
-        abi::emit_store_reg_to_symbol(
-            ctx.emitter,
-            scratch,
-            &target.extern_symbol("elephc_instr_wait_fn"),
-            0,
-        );
-        let note_network = target.extern_symbol("elephc_probe_note_network");
-        abi::emit_symbol_address(ctx.emitter, scratch, &note_network);
-        abi::emit_store_reg_to_symbol(
-            ctx.emitter,
-            scratch,
-            &target.extern_symbol("elephc_instr_network_fn"),
-            0,
-        );
-        let note_network_wait = target.extern_symbol("elephc_probe_note_network_wait");
-        abi::emit_symbol_address(ctx.emitter, scratch, &note_network_wait);
-        abi::emit_store_reg_to_symbol(
-            ctx.emitter,
-            scratch,
-            &target.extern_symbol("elephc_instr_network_wait_fn"),
-            0,
-        );
+        emit_probe_io_slots(ctx.emitter);
     }
 }
+
 
 /// Emits the `--probe` exit dump call at main's epilogue: disarms the timer and
 /// writes the folded profile to stderr. Placed like the gc-stats dump.
@@ -2952,8 +3026,8 @@ fn emit_probe_dump(ctx: &mut FunctionContext<'_>) {
 }
 
 /// Emits the `--instrument` name table and the `elephc_instr_init` call in main's
-/// prologue (and the `--web` entry stub). The table is `(name_ptr, name_len)`
-/// pairs in function-id order — the registry the per-function prologues built as
+/// prologue (and the `--web` entry stub). The table is `(name_ptr, name_len,
+/// location_ptr, location_len)` quads in function-id order — the registry the per-function prologues built as
 /// they were emitted. Main is emitted last, so the registry is complete here.
 /// Inert unless `--instrument`.
 fn emit_instr_init(ctx: &mut FunctionContext<'_>) {
@@ -2964,11 +3038,18 @@ fn emit_instr_init(ctx: &mut FunctionContext<'_>) {
     if names.is_empty() {
         return;
     }
-    let mut words = Vec::with_capacity(names.len() * 2);
-    for name in &names {
+    let locations = ctx.shared.instr_locations().to_vec();
+    // Four words per function: its name, then where it is declared (`path:line`,
+    // empty when unknown), each as a pointer and a length.
+    let mut words = Vec::with_capacity(names.len() * 4);
+    for (index, name) in names.iter().enumerate() {
         let (name_label, name_len) = ctx.data.add_string(name.as_bytes());
         words.push(DataWord::Symbol(name_label));
         words.push(DataWord::U64(name_len as u64));
+        let location = locations.get(index).map(String::as_str).unwrap_or("");
+        let (location_label, location_len) = ctx.data.add_string(location.as_bytes());
+        words.push(DataWord::Symbol(location_label));
+        words.push(DataWord::U64(location_len as u64));
     }
     let table_label = ctx.data.add_words(words);
     ctx.emitter
@@ -2980,6 +3061,18 @@ fn emit_instr_init(ctx: &mut FunctionContext<'_>) {
     abi::emit_load_int_immediate(ctx.emitter, count_arg, names.len() as i64);
     let entry = target.extern_symbol("elephc_instr_init");
     abi::emit_call_label(ctx.emitter, &entry);
+    // Hand the instrumentation the address of the live-heap byte counter
+    // (`_gc_live`, what memory_get_usage() returns), so each call it records on
+    // the timeline carries the heap's size when it ended. An address rather
+    // than the symbol, the same way the sampler gets `_gc_allocs`.
+    let live_scratch = abi::int_arg_reg_name(target, 0);
+    abi::emit_symbol_address(ctx.emitter, live_scratch, "_gc_live");
+    abi::emit_store_reg_to_symbol(
+        ctx.emitter,
+        live_scratch,
+        &target.extern_symbol("elephc_instr_live_ptr"),
+        0,
+    );
     // Publish elephc_instr_io into the runtime slot so I/O builtins (PDO
     // queries) can count operations per function without a compile-time coupling
     // to the instrument crate. The slot stays zero in non-instrument binaries.
@@ -3099,8 +3192,31 @@ fn emit_instr_enter(ctx: &mut FunctionContext<'_>) {
         return;
     }
     let id = ctx.shared.register_instr(ctx.function.display_name().to_owned());
+    if let Some(location) = function_declaration_location(ctx) {
+        ctx.shared.note_instr_location(id, location);
+    }
     ctx.instr_id = Some(id);
     emit_registered_instr_enter(ctx);
+}
+
+/// Where the function being emitted is declared, as `path:line`: the file and
+/// first line of its own source instructions. The profile uses it to say which
+/// file a query came from. `None` for a body with no source span (synthetic).
+fn function_declaration_location(ctx: &FunctionContext<'_>) -> Option<String> {
+    let span = ctx
+        .function
+        .instructions
+        .iter()
+        .filter_map(|inst| inst.span)
+        .filter(|span| span.is_from_source() && span.line > 0)
+        .min_by_key(|span| span.line)?;
+    let path = ctx
+        .module
+        .source_paths
+        .get(&span.source_id())
+        .cloned()
+        .or_else(|| ctx.module.source_path.clone())?;
+    Some(format!("{path}:{}", span.line))
 }
 
 /// Emits the `--instrument` exit hook for one return path. Preserves the return

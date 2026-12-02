@@ -68,18 +68,11 @@ pub struct EvalFunction {
     parameter_is_by_ref: Vec<bool>,
     parameter_is_variadic: Vec<bool>,
     return_type: Option<EvalParameterType>,
-    /// Whether the function was declared `function &name()`, PHP's return-by-reference form.
+    /// Whether the declaration is spelled `function &name()`.
     returns_by_ref: bool,
-    /// Whether the FILE that declared this was under `declare(strict_types=1)`.
-    ///
-    /// php scopes strict typing to the file containing the code doing the coercing, so a `return`
-    /// obeys the file the function was DECLARED in while an argument obeys the file the CALL was
-    /// written in. Stamping the declaration is what lets the interpreter restore the right mode
-    /// while a body runs. Deliberately absent from `PartialEq`, like `source_location`: two
-    /// declarations of the same shape are the same declaration whatever file mode they were read
-    /// under, and every parser-shape expectation compares shapes.
-    strict_types: bool,
     body: Vec<EvalStmt>,
+    /// `declare(strict_types=...)` mode of the fragment that declared this function.
+    strict_types: bool,
     /// Compiled body for the positional slice. Absent when the tree walker runs this function.
     #[serde(skip, default)]
     bytecode: Option<Arc<CompiledBody>>,
@@ -99,6 +92,7 @@ impl PartialEq for EvalFunction {
             && self.return_type == other.return_type
             && self.returns_by_ref == other.returns_by_ref
             && self.body == other.body
+            && self.strict_types == other.strict_types
     }
 }
 
@@ -122,19 +116,19 @@ impl EvalFunction {
             parameter_is_variadic,
             return_type: None,
             returns_by_ref: false,
-            strict_types: false,
             body,
+            strict_types: false,
             bytecode: None,
         }
     }
 
-    /// Returns a copy of this function stamped with its declaring file's strict-types mode.
+    /// Returns this function with the declaring fragment's `declare(strict_types=...)` mode.
     pub const fn with_strict_types(mut self, strict_types: bool) -> Self {
         self.strict_types = strict_types;
         self
     }
 
-    /// Returns whether the file that declared this function was under `strict_types=1`.
+    /// Returns the `declare(strict_types=...)` mode of the fragment that declared this function.
     pub const fn strict_types(&self) -> bool {
         self.strict_types
     }
@@ -192,18 +186,13 @@ impl EvalFunction {
         self
     }
 
-    /// Returns a copy of this function marked as returning by reference.
-    ///
-    /// PHP's `function &name()`. It is recorded rather than dropped because an implementation
-    /// may ADD the `&` its interface does not require but may never REMOVE one it does:
-    /// `php -n` 8.5.6 refuses that with `Declaration of Bad::get() must be compatible with
-    /// & Ref::get()`.
-    pub const fn with_returns_by_ref(mut self, returns_by_ref: bool) -> Self {
+    /// Returns this function marked as declared with a by-reference return (`function &f()`).
+    pub fn with_returns_by_ref(mut self, returns_by_ref: bool) -> Self {
         self.returns_by_ref = returns_by_ref;
         self
     }
 
-    /// Returns whether this function was declared to return by reference.
+    /// Returns whether the declaration is spelled `function &name()`.
     pub const fn returns_by_ref(&self) -> bool {
         self.returns_by_ref
     }

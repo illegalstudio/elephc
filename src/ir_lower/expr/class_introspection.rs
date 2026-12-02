@@ -690,6 +690,9 @@ fn visible_class_method_names(
                     .and_then(|class| ctx.classes.get(class)).unwrap_or(info);
                 !declaring.is_property_hook_method(method)
             })
+            // Compiler-generated prelude helpers are implementation details, not part of the
+            // PHP reflection surface. The fallback above re-adds them from the method maps.
+            .filter(|method| !method.starts_with("__elephc_"))
             .filter(|method| class_method_visible(ctx, class_name, info, method))
             .filter(|method| {
                 let declaring = info.method_declaring_classes.get(*method)

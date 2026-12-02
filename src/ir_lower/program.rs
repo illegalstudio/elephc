@@ -93,6 +93,7 @@ pub(crate) fn lower(
     source_catalog: Option<crate::ir::SourceCatalog>,
 ) -> Result<Module, LoweringError> {
     crate::compiler_stack::with_compiler_stack(|| {
+        let _param_lines = super::expr::install_param_decl_lines(program, &check_result.classes);
         lower_on_compiler_stack(program, check_result, target, source_path, web, source_catalog)
     })
 }
@@ -147,6 +148,7 @@ fn lower_on_compiler_stack(
     web: bool,
     source_catalog: Option<crate::ir::SourceCatalog>,
 ) -> Result<Module, LoweringError> {
+    crate::ir_lower::expr::clear_descendant_cache();
     super::diagnostics::begin_collection();
     super::erased_writes::reset();
     let _class_scans = super::class_scans::install();
@@ -189,6 +191,13 @@ fn lower_on_compiler_stack(
     let _closure_param_hints =
         crate::ir_lower::closure_param_hints::install(&check_result.closure_param_hints);
     let _closure_defaults = crate::ir_lower::initializer_reads::install(check_result);
+    // A program that runs dynamic `eval()` code can define constants after schema creation.
+    // Declared initializers must ask the eval runtime for those names instead of reading native
+    // global storage, which never receives them.
+    let _program_eval = crate::ir_lower::program_eval::install(
+        check_result.program_contains_eval || crate::ir_lower::body_contains_eval_call(program),
+        &check_result.native_defined_constants,
+    );
     let mut module = match source_catalog {
         Some(catalog) => Module::with_source_catalog(target, catalog),
         None => Module::new(target),
@@ -294,6 +303,7 @@ fn lower_on_compiler_stack(
     lower_literal_eval_aot_functions(&mut module, check_result, &constants, &fiber_return_sigs);
     lower_dynamic_constructor_thunks(&mut module, check_result, &constants, &fiber_return_sigs);
     function::lower_optional_interface_adapters(&mut module);
+    function::lower_narrowed_vtable_adapters(&mut module);
     function::lower_object_comparison_dispatch(&mut module);
     function::lower_order_comparison_dispatch(&mut module);
     include_lowered_runtime_features(&mut module);
@@ -354,6 +364,7 @@ fn lower_on_compiler_stack(
 /// module-level references are left to check: validating each body a second time was about 3 s
 /// of the Symfony demo's single-core lowering.
 pub(super) fn validate_finished_module(mut module: Module, collect: bool) -> Result<Module, LoweringError> {
+    module.erase_declared_callable_types();
     // Code lowered after an operand that always diverges sits in blocks nothing reaches; it is
     // dropped before validation because it need not even be well typed.
     for function in module

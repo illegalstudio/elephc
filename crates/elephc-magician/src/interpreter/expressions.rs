@@ -14,8 +14,11 @@ use super::*;
 mod calls;
 mod null_coalesce_assign;
 mod closures;
+mod control_operators;
 
 use closures::eval_closure_expr;
+use control_operators::{eval_constant_property_receiver, eval_error_suppressed_expr, eval_throw_expr};
+pub(in crate::interpreter) use control_operators::eval_throwable_operand;
 pub(in crate::interpreter) use closures::eval_closure_object_expr;
 
 pub(in crate::interpreter) use calls::*;
@@ -746,14 +749,6 @@ fn eval_expr_with_result_ownership(
             released?;
             eval_expr(else_branch, context, scope, values)
         }
-        EvalExpr::Throw(inner) => {
-            let thrown = eval_owned_expr(inner, context, scope, values)?;
-            if values.type_tag(thrown)? != EVAL_TAG_OBJECT {
-                return Err(EvalStatus::RuntimeFatal);
-            }
-            context.set_pending_throw(thrown);
-            Err(EvalStatus::UncaughtThrowable)
-        }
         EvalExpr::Unary {
             op: EvalUnaryOp::ErrorSuppress,
             expr,
@@ -767,6 +762,13 @@ fn eval_expr_with_result_ownership(
         }
         EvalExpr::Unary { op, expr } => eval_unary_expr(*op, expr, context, scope, values),
         EvalExpr::Binary { op, left, right } => eval_binary_expr(*op, left, right, context, scope, values),
+        EvalExpr::ErrorSuppress(operand) => {
+            eval_error_suppressed_expr(operand, own_result, context, scope, values)
+        }
+        EvalExpr::Throw(operand) => eval_throw_expr(operand, context, scope, values),
+        EvalExpr::ConstantPropertyReceiver { object, nullsafe } => {
+            eval_constant_property_receiver(object, *nullsafe, own_result, context, scope, values)
+        }
     }
 }
 

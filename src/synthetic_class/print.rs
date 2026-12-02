@@ -81,6 +81,9 @@ fn string_literal(value: &str) -> String {
                 '"' => out.push_str("\\\""),
                 // Double-quoted PHP interpolates, so a literal `$` has to be escaped.
                 '$' => out.push_str("\\$"),
+                other if other.is_control() => {
+                    out.push_str(&format!("\\x{:02x}", other as u32));
+                }
                 other => out.push(other),
             }
         }
@@ -453,6 +456,15 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
         StmtKind::ArrayPush { array, value } => {
             format!("{indent}${array}[] = {};", expression(value))
         }
+        StmtKind::Global { vars } => format!(
+            "{indent}global ${};",
+            vars.join(", $")
+        ),
+        StmtKind::NestedArrayAssign { target, value } => format!(
+            "{indent}{} = {};",
+            expression(target),
+            expression(value)
+        ),
         StmtKind::StaticPropertyAssign {
             receiver,
             property,
@@ -1061,6 +1073,7 @@ fn render(value: &Expr) -> (String, u8) {
                 crate::parser::ast::MagicConstant::Class => "__CLASS__",
                 crate::parser::ast::MagicConstant::Method => "__METHOD__",
                 crate::parser::ast::MagicConstant::Namespace => "__NAMESPACE__",
+                crate::parser::ast::MagicConstant::Line => "__LINE__",
                 crate::parser::ast::MagicConstant::Trait => "__TRAIT__",
             }
             .to_string(),
@@ -1291,9 +1304,11 @@ mod tests {
             &crate::version_prelude::version_declarations(
                 &["phpversion", "php_uname", "php_sapi_name"],
                 PhpVersion::Php85,
+                true,
             ),
         );
         round_trip("list_id", &crate::list_id_prelude::list_id_declarations());
+        round_trip("pcre", &crate::pcre_prelude::pcre_declarations());
         for version in PhpVersion::ALL {
             round_trip(
                 "pdo",

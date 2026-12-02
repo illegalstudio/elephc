@@ -44,10 +44,11 @@ pub(crate) fn build_method_sig(
             }
             let ty = match type_ann {
                 Some(type_ann) => crate::types::checker::Checker::callable_param_storage(
-                    checker.resolve_declared_param_type_hint(
+                    checker.resolve_declared_param_storage_hint(
                         type_ann,
                         method.span,
                         &format!("Method parameter ${}", n),
+                        *is_ref,
                     )?,
                     &method.body,
                     n,
@@ -149,6 +150,18 @@ pub(crate) fn build_method_sig(
                 *ty = PhpType::Array(Box::new(elem_ty));
             }
         }
+    }
+    if checker.internal_class_decls.contains(declaring_type)
+        || checker
+            .classes
+            .get(declaring_type)
+            .is_some_and(|info| info.is_internal)
+    {
+        crate::fileinfo_prelude::abi::widen_method_params(
+            declaring_type,
+            &method.name,
+            &mut sig.params,
+        );
     }
     Ok(sig)
 }
@@ -312,6 +325,29 @@ impl SourceVisibleShape {
             .map_or(0, |index| index + 1)
     }
 
+    /// Returns whether this shape only appends optional parameters to `inherited`.
+    ///
+    /// Neither side may be variadic: the appended positions must each carry a default so a
+    /// caller compiled against `inherited` can leave all of them out. The inherited positions
+    /// themselves are compared afterwards, by the ordinary exact checks over `truncated()`.
+    fn appends_optional_parameters(&self, inherited: &Self) -> bool {
+        self.param_count > inherited.param_count
+            && self.variadic.is_none()
+            && inherited.variadic.is_none()
+            && self.has_defaults.iter().skip(inherited.param_count).all(|default| *default)
+    }
+
+    /// Keeps only the first `count` source positions, for comparing an inherited prefix.
+    fn truncated(mut self, count: usize) -> Self {
+        self.param_count = self.param_count.min(count);
+        self.param_names.truncate(count);
+        self.param_types.truncate(count);
+        self.declared_params.truncate(count);
+        self.ref_params.truncate(count);
+        self.has_defaults.truncate(count);
+        self
+    }
+
     /// Accepts calls admitted by `required`, permitting extra optional parameters and defaults.
     fn widens_parameter_shape(&self, required: &Self) -> bool {
         (self.param_count >= required.param_count || self.variadic.is_some())
@@ -346,9 +382,43 @@ impl SourceVisibleShape {
     }
 }
 
-/// Validates that `child_sig` accepts every argument shape accepted by `parent_sig`.
-/// Optional additions and variadic widening are allowed, while required parameters,
-/// by-reference positions, and a parent's unbounded variadic tail remain invariant.
+/// How far an implementation may widen the caller-visible parameter shape it replaces.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ParameterWidening {
+    /// The parameter shape must match exactly (static methods, combined interface parents).
+    Exact,
+    /// The inherited positions must match exactly; trailing optional parameters may follow.
+    ///
+    /// Instance overrides and interface implementations admit this because every caller
+    /// compiled against the narrower contract reaches the implementation through an EIR adapter
+    /// that supplies the omitted defaults: a retired class-vtable slot
+    /// (`ClassInfo::narrowed_vtable_slots`) or a per-class interface method-table entry.
+    TrailingOptional,
+    /// PHP's full call-shape widening, admitted only for final enums, which have no override
+    /// family whose vtable callers could disagree on the argument count.
+    CallShape,
+}
+
+/// Returns whether `child_sig` widens `parent_sig` by appending optional parameters only.
+///
+/// This is the shape `ParameterWidening::TrailingOptional` admits, and the shape for which an
+/// instance override retires the inherited vtable slot in favour of a wider one.
+pub(crate) fn appends_optional_parameters(child_sig: &FunctionSig, parent_sig: &FunctionSig) -> bool {
+    SourceVisibleShape::of(child_sig).appends_optional_parameters(&SourceVisibleShape::of(parent_sig))
+}
+
+/// Returns the parameter widening an override or implementation of `method` may apply.
+///
+/// Magic methods keep their exact shape: the runtime and PHP itself fix their arity.
+pub(crate) fn method_parameter_widening(method: &str, is_static: bool) -> ParameterWidening {
+    if is_static || method.starts_with("__") {
+        ParameterWidening::Exact
+    } else {
+        ParameterWidening::TrailingOptional
+    }
+}
+
+/// Validates that `child_sig` is compatible with `parent_sig` for override purposes.
 /// Checks parameter shape and rejects a declared type where the source parent accepts any value.
 /// Reports errors with `context` and `kind` (e.g., "overriding method") in the message.
 ///
@@ -356,7 +426,7 @@ impl SourceVisibleShape {
 /// injected contracts are synthesized after the `func_args` pass and can never carry its hidden
 /// collector or actual-count parameter, so comparing those slots against such a contract would
 /// report an ABI difference the source never declared.
-/// `allow_optional_widening` enables PHP-visible call-shape widening for final enum interfaces.
+/// `widening` selects which caller-visible parameter shapes the child may widen to.
 pub(crate) fn validate_signature_compatibility(
     span: crate::span::Span,
     owner_name: &str,
@@ -366,14 +436,27 @@ pub(crate) fn validate_signature_compatibility(
     kind: &str,
     context: &str,
     compare_generated_abi: bool,
-    allow_optional_widening: bool,
+    widening: ParameterWidening,
 ) -> Result<(), CompileError> {
+    let child = SourceVisibleShape::of(child_sig);
+    let parent = SourceVisibleShape::of(parent_sig);
+    // An appended optional tail is bridged by an EIR adapter that calls the child through its
+    // own signature, so the child's generated `func_args` slots never meet the parent's callers.
+    // The adapter can only forward what the parent's caller passed, though, and that caller
+    // fills the parent's omitted defaults itself: a counting child behind an optional inherited
+    // prefix would then see those defaults as passed arguments, so it keeps the exact rule
+    // unless the parent's ABI carries the actual argument count too.
+    let appends_optional = widening == ParameterWidening::TrailingOptional
+        && child.appends_optional_parameters(&parent)
+        && !(crate::func_args::sig_collects_surplus_args(child_sig)
+            && !crate::func_args::sig_collects_surplus_args(parent_sig)
+            && parent.has_defaults.iter().any(|default| *default));
     // The hidden variadic that collects surplus positional arguments for
     // `func_num_args()`/`func_get_args()`/`func_get_arg()` is a real ABI parameter, so an
     // inherited signature that does not carry it cannot dispatch to a body that does.
     // Report that directly instead of the generic parameter-count mismatch, which names a
     // parameter the source never wrote.
-    if compare_generated_abi && !allow_optional_widening
+    if compare_generated_abi && widening != ParameterWidening::CallShape && !appends_optional
         && (crate::func_args::sig_collects_surplus_args(child_sig)
             != crate::func_args::sig_collects_surplus_args(parent_sig)
             || crate::func_args::sig_has_hidden_argc_param(child_sig)
@@ -388,14 +471,7 @@ pub(crate) fn validate_signature_compatibility(
         ));
     }
 
-    let child = SourceVisibleShape::of(child_sig);
-    let parent = SourceVisibleShape::of(parent_sig);
-    let child_source_variadic = child.variadic.is_some();
-    let parent_source_variadic = parent.variadic.is_some();
-    let child_fixed_count = child.param_count.saturating_sub(usize::from(child_source_variadic));
-    let parent_fixed_count = parent.param_count.saturating_sub(usize::from(parent_source_variadic));
-
-    if allow_optional_widening {
+    if widening == ParameterWidening::CallShape {
         return if child.widens_parameter_shape(&parent) { Ok(()) } else {
             Err(CompileError::new(span, &format!(
                 "Incompatible parameter shape when {context} {kind}: {owner_name}::{method_name}",
@@ -403,9 +479,17 @@ pub(crate) fn validate_signature_compatibility(
         };
     }
 
-    if (!child_source_variadic && child_fixed_count < parent_fixed_count)
-        || (parent_source_variadic && !child_source_variadic)
-    {
+    let child = if appends_optional { child.truncated(parent.param_count) } else { child };
+    let child_source_variadic = child.variadic.is_some();
+    let parent_source_variadic = parent.variadic.is_some();
+    let child_fixed_count = child.param_count.saturating_sub(usize::from(child_source_variadic));
+    let parent_fixed_count = parent.param_count.saturating_sub(usize::from(parent_source_variadic));
+    // php also accepts an override that appends optional parameters or a variadic past the
+    // inherited positions (the branch's widening, which Symfony overrides rely on); only a
+    // child that drops a fixed position or the parent's variadic changes the count.
+    let branch_widening_rejects = (!child_source_variadic && child_fixed_count < parent_fixed_count)
+        || (parent_source_variadic && !child_source_variadic);
+    if child.param_count != parent.param_count && branch_widening_rejects {
         return Err(CompileError::new(
             span,
             &format!(
@@ -514,8 +598,8 @@ pub(crate) fn validate_abstract_trait_signature(
     checker: &Checker, span: crate::span::Span, owner: &str, method: &str,
     actual: &FunctionSig, required: &FunctionSig,
 ) -> Result<(), CompileError> {
-    let actual = SourceVisibleShape::of(actual);
-    let required = SourceVisibleShape::of(required);
+    let actual = SourceVisibleShape::of(&with_by_ref_variadic_element(checker, span, actual)?);
+    let required = SourceVisibleShape::of(&with_by_ref_variadic_element(checker, span, required)?);
     if !actual.widens_parameter_shape(&required) {
         return Err(CompileError::new(span, &format!(
             "Incompatible parameter shape when implementing trait method: {owner}::{method}",
@@ -532,6 +616,28 @@ pub(crate) fn validate_abstract_trait_signature(
         }
     }
     Ok(())
+}
+
+/// `build_method_sig` leaves a by-reference variadic as `array<mixed>`, its reference storage,
+/// so its declared element type (`int &...$xs`) would compare as `mixed`. Returns `sig` with that
+/// slot refined to the declared element type, for comparison only.
+fn with_by_ref_variadic_element(
+    checker: &Checker, span: crate::span::Span, sig: &FunctionSig,
+) -> Result<FunctionSig, CompileError> {
+    let mut sig = sig.clone();
+    let Some(variadic) = sig.variadic.clone() else { return Ok(sig); };
+    let Some(index) = sig.params.iter().position(|(name, _)| *name == variadic) else {
+        return Ok(sig);
+    };
+    if !sig.ref_params.get(index).copied().unwrap_or(false) {
+        return Ok(sig);
+    }
+    let Some(Some(hint)) = sig.param_type_exprs.get(index).cloned() else { return Ok(sig); };
+    let element = checker.resolve_declared_param_type_hint(
+        &hint, span, &format!("Method variadic parameter ${variadic}"),
+    )?;
+    sig.params[index].1 = PhpType::Array(Box::new(element));
+    Ok(sig)
 }
 
 /// Returns true for PDO's internal SQLSTATE-aware widening of `Exception::getCode()`.
@@ -695,7 +801,7 @@ pub(crate) fn validate_override_signature(
         kind,
         "overriding",
         parent_declaration_is_source && method.span.line != 0,
-        false,
+        method_parameter_widening(&method.name, is_static),
     )?;
     // A builtin parent's return type is TENTATIVE in php: overriding it with an incompatible one
     // (or none) is a deprecation, silenced by `#[\ReturnTypeWillChange]`, never a compile error.

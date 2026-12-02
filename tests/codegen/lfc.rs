@@ -2,7 +2,7 @@
 //! End-to-end CLI regressions for tagless `.lfc` source and mixed PHP/LFC projects.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests lfc` through the integration test harness.
+//! - `cargo test --test codegen_tests_core lfc` through the integration test harness.
 //!
 //! Key details:
 //! - The real CLI selects each physical file's mode and derives normal output paths from its stem.
@@ -115,8 +115,8 @@ fn compile_lfc_eval_project_and_run(
         elephc::codegen::generate_runtime_with_features(8_388_608, target(), runtime_features);
     // Opaque eval retains timezone, tokenizer and compression-backed Phar methods.
     let mut checker_libraries = vec![
-        "elephc_tz".to_string(), "elephc_tokenizer".to_string(),
-        "z".to_string(), "bz2".to_string(),
+        "elephc_tz".to_string(), "elephc_tokenizer".to_string(), "elephc_filter".to_string(),
+        "elephc_uri".to_string(), "z".to_string(), "bz2".to_string(),
     ];
     if target().platform == Platform::MacOS {
         checker_libraries.push("iconv".to_string());

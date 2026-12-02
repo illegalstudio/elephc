@@ -70,6 +70,8 @@ pub(super) struct Rewriter {
     capture_opt_outs: HashMap<String, HashSet<(String, bool)>>,
     /// Set by `walk_methods` for the one method scope it is about to enter.
     next_scope_opts_out_of_capture: bool,
+    /// True for the backtrace detector, which must not walk compiler-injected prelude bodies.
+    detect_only: bool,
 }
 
 impl Rewriter {
@@ -83,6 +85,15 @@ impl Rewriter {
             saw_backtrace: false,
             capture_opt_outs: HashMap::default(),
             next_scope_opts_out_of_capture: false,
+            detect_only: false,
+        }
+    }
+
+    /// Creates the read-only backtrace detector used before the rewrite pass.
+    pub(super) fn new_detector() -> Self {
+        Self {
+            detect_only: true,
+            ..Self::new(false, false)
         }
     }
 
@@ -105,6 +116,19 @@ impl Rewriter {
 
     /// Rewrites one statement, recursing into every nested statement and expression.
     fn walk_stmt(&mut self, stmt: &mut Stmt) {
+        if self.detect_only
+            && stmt.source_mode == crate::source::SourceMode::Internal
+            && matches!(
+                stmt.kind,
+                StmtKind::FunctionDecl { .. }
+                    | StmtKind::ClassDecl { .. }
+                    | StmtKind::EnumDecl { .. }
+                    | StmtKind::TraitDecl { .. }
+                    | StmtKind::InterfaceDecl { .. }
+            )
+        {
+            return;
+        }
         match &mut stmt.kind {
             // Statements with no expression and no nested body.
             StmtKind::Break(_)
@@ -438,6 +462,12 @@ impl Rewriter {
     /// three introspection calls.
     fn walk_expr(&mut self, expr: &mut Expr) {
         match &mut expr.kind {
+            ExprKind::Runtime(runtime) => {
+                for value in runtime.exprs_mut() {
+                    self.walk_expr(value);
+                }
+            },
+            ExprKind::Reference(inner) => self.walk_expr(inner),
             // A string literal is the only leaf that can name a callable, and every
             // dynamic backtrace form (literal `call_user_func*`, a callable held in a
             // variable, a callable array entry) spells the name through one.
@@ -837,7 +867,7 @@ fn string_literal_names_backtrace(literal: &str) -> bool {
 /// this gate off the compiler's allocation path for every program, including the ones that
 /// never mention a backtrace.
 pub(super) fn program_uses_backtrace(program: &mut [Stmt]) -> bool {
-    let mut detector = Rewriter::new(false, false);
+    let mut detector = Rewriter::new_detector();
     detector.walk_stmts(program);
     detector.saw_backtrace
 }

@@ -40,7 +40,7 @@ use crate::errors::CompileError;
 use crate::parser::ast::{BinOp, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::span::Span;
 
-use walk::{collect_declared_fqns, collect_reference_points};
+use walk::{collect_declared_fqns, collect_declared_functions, collect_reference_points};
 
 /// Physical source paths for declarations introduced by static source loading.
 #[derive(Debug, Default, Clone)]
@@ -199,8 +199,11 @@ fn run_collecting_included_on_compiler_stack(
         if included.insert(canonical.clone()) {
             // An eager file the compiler cannot parse is handed to the runtime whole, exactly as
             // a half-taken one is below: php requires it at startup and so will the program.
+            // Earlier `files` entries and the entry program are already part of the program.
+            let known = collect_declared_functions(&prefix).into_iter()
+                .chain(collect_declared_functions(&program)).collect::<Vec<_>>();
             let (loaded, loaded_includes, loaded_sources) =
-                match load_autoloaded_file(&canonical, base_dir, defines) {
+                match load_autoloaded_file_with_functions(&canonical, base_dir, defines, &known) {
                     Ok(loaded) => loaded,
                     Err(AutoloadFileError::Unparsed(error)) => {
                         report_deferred_class_file(&canonical, &error);
@@ -334,6 +337,7 @@ fn run_collecting_included_on_compiler_stack(
     loop {
         let mut declared = collect_declared_fqns(&program);
         seed_builtin_declared_fqns(&mut declared);
+        let known_functions = collect_declared_functions(&program);
         let mut reference_points = collect_reference_points(&program);
         reference_points.extend(
             dynamic_contracts::candidates(&program)
@@ -385,6 +389,7 @@ fn run_collecting_included_on_compiler_stack(
                         &canonical,
                         base_dir,
                         defines,
+                        &known_functions,
                         registry,
                         &mut declared,
                         &mut included,
@@ -983,6 +988,7 @@ fn load_autoloaded_bundle(
     canonical: &Path,
     base_dir: &Path,
     defines: &HashSet<String>,
+    known_functions: &[String],
     registry: &Registry,
     declared: &mut HashSet<String>,
     included: &mut HashSet<PathBuf>,
@@ -994,7 +1000,7 @@ fn load_autoloaded_bundle(
 ) -> Result<Program, CompileError> {
     trace_autoload_load(fqn, canonical, depth);
     let (loaded, loaded_includes, loaded_sources) =
-        match load_autoloaded_file(canonical, base_dir, defines) {
+        match load_autoloaded_file_with_functions(canonical, base_dir, defines, known_functions) {
             Ok(loaded) => loaded,
             Err(AutoloadFileError::Unparsed(error)) => {
                 report_deferred_class_file(canonical, &error);
@@ -1097,6 +1103,7 @@ fn load_autoloaded_bundle(
                 &dependency_path,
                 base_dir,
                 defines,
+                known_functions,
                 registry,
                 declared,
                 included,
@@ -1179,13 +1186,25 @@ fn report_deferred_class_file(path: &Path, error: &CompileError) {
     ));
 }
 
-/// Load, parse, and resolve a single autoloaded PHP file, returning its statements plus the
-/// canonical paths of every `include`/`require` target the file itself pulled in (surfaced for
-/// the OPcache script manifest — see [`run_collecting_included`]).
+/// Load, parse, and resolve a single autoloaded PHP file that has no program around it to
+/// fall back to (discovery probes and tests): see [`load_autoloaded_file_with_functions`].
 fn load_autoloaded_file(
     path: &Path,
     base_dir: &Path,
     defines: &HashSet<String>,
+) -> Result<LoadedAutoloadFile, AutoloadFileError> {
+    load_autoloaded_file_with_functions(path, base_dir, defines, &[])
+}
+
+/// Load, parse, and resolve a single autoloaded PHP file — with `known_functions`, the functions
+/// the program already declares, as fallbacks for its unqualified calls — returning its statements plus the
+/// canonical paths of every `include`/`require` target the file itself pulled in (surfaced for
+/// the OPcache script manifest — see [`run_collecting_included`]).
+fn load_autoloaded_file_with_functions(
+    path: &Path,
+    base_dir: &Path,
+    defines: &HashSet<String>,
+    known_functions: &[String],
 ) -> Result<LoadedAutoloadFile, AutoloadFileError> {
     let remembered = LOADED_FILES.with(|files| files.borrow_mut().remove(path));
     if let Some((loaded_with, loaded)) = remembered {
@@ -1195,7 +1214,7 @@ fn load_autoloaded_file(
     }
     #[cfg(test)]
     AUTOLOAD_PARSES.with(|parses| parses.set(parses.get() + 1));
-    let loaded = parse_autoloaded_file(path, base_dir, defines)?;
+    let loaded = parse_autoloaded_file(path, base_dir, defines, known_functions)?;
     if REMEMBER_LOADED_FILES.with(std::cell::Cell::get) {
         LOADED_FILES.with(|files| {
             files.borrow_mut().insert(path.to_path_buf(), (defines.clone(), loaded.clone()));
@@ -1244,6 +1263,7 @@ fn parse_autoloaded_file(
     path: &Path,
     base_dir: &Path,
     defines: &HashSet<String>,
+    known_functions: &[String],
 ) -> Result<LoadedAutoloadFile, AutoloadFileError> {
     let content = crate::source::read_physical_source(path).map_err(|e| {
         CompileError::new(
@@ -1278,7 +1298,7 @@ fn parse_autoloaded_file(
             defines,
         )?;
     let resolved = collect_aliases(resolved).map_err(|e| e.with_file(file_label.clone()))?;
-    let canonicalized: Vec<Stmt> = crate::name_resolver::resolve(resolved)?;
+    let canonicalized: Vec<Stmt> = crate::name_resolver::resolve_with_declared_functions(resolved, known_functions)?;
     // A file-scope `if` the LANGUAGE PROFILE already decides picks which declarations this file
     // contributes, and php resolves it before any of them exist. Folding it here — on the file's
     // own statement list, while it still IS a file — is what lets the `return` in the taken

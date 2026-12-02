@@ -17,6 +17,7 @@ mod asm_split;
 
 mod bridges;
 mod inhouse;
+mod chunked_assembly;
 mod command;
 mod native_packages;
 mod pdo;
@@ -252,6 +253,14 @@ fn assemble_inhouse(target: Target, asm_path: &Path, obj_path: &Path) -> bool {
 pub(crate) fn assemble(target: Target, asm_path: &Path, obj_path: &Path) {
     if assemble_inhouse(target, asm_path, obj_path) {
         return;
+    }
+    match chunked_assembly::try_assemble(target, asm_path, obj_path) {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => {
+            eprintln!("Assembler error: {error}");
+            process::exit(1);
+        }
     }
     let mut assembler = assembler_command(target);
     assembler.arg("-o").arg(obj_path).arg(asm_path);

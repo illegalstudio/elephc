@@ -151,5 +151,5 @@ fn strict_types_is_refused_in_block_mode() {
         br#"declare(strict_types=1) { $a = 1; }"#,
     )
     .expect_err("strict_types must not use block mode");
-    assert_eq!(error.error(), EvalParseError::UnsupportedConstruct);
+    assert_eq!(error, EvalParseError::UnsupportedConstruct);
 }

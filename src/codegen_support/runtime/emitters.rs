@@ -25,6 +25,12 @@ use crate::codegen_support::RuntimeFeatures;
 /// are available when branches are assembled.
 pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     diagnostics::emit_diagnostics(emitter, features);
+    // The filter bridge is linked by any program that injects its prelude, and by the
+    // eval bridge's dynamic catalog. Emit the stubs in both cases; `filter_regex` only
+    // tail-calls PCRE2 when the regex feature is selected.
+    if features.filter || features.eval_bridge {
+        super::filter_regex::emit_filter_regex(emitter, features);
+    }
 
     // Shared numeric coercions. Emitted first because string, array, and cast helpers all
     // branch into `__rt_php_float_to_int` for PHP's float→int rules.
@@ -113,6 +119,9 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     strings::emit_str_split(emitter);
     strings::emit_str_split_count(emitter);
     strings::emit_addslashes(emitter);
+    if features.addcslashes || features.descriptor_invoker || features.eval_bridge {
+        strings::emit_addcslashes(emitter);
+    }
     strings::emit_stripslashes(emitter);
     strings::emit_nl2br(emitter);
     strings::emit_chunk_split(emitter);
@@ -147,6 +156,8 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     strings::emit_sha1(emitter);
     strings::emit_crc32(emitter);
     strings::ctype::emit_ctype(emitter);
+    // Always present: native UTF-8 `mb_check_encoding()` calls use it without the bridge.
+    strings::emit_mb_strlen_utf8(emitter);
     if features.mbstring || features.eval_bridge {
         strings::emit_mbstring(emitter, features.eval_bridge, features.mbregex);
     }
@@ -197,6 +208,8 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     callables::emit_invoker_lookup_param(emitter);
     callables::emit_closure_bind(emitter);
     callables::emit_closure_set_scope(emitter);
+    callables::emit_callable_closure_copy(emitter);
+    callables::emit_callable_closure_from_owned(emitter);
 
     // System runtime functions
     system::emit_build_argv(emitter);
@@ -244,12 +257,14 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     system::emit_json_decode(emitter);
     system::emit_json_decode_mixed(emitter);
     system::emit_json_last_error_msg(emitter);
+    system::emit_preg_last_error_msg(emitter);
     system::emit_json_validate(emitter);
     system::emit_json_decode_count(emitter);
     system::emit_serialize(emitter);
     system::emit_unpack_integer_sequence(emitter);
     system::emit_unserialize(emitter);
     if features.regex {
+        system::emit_preg_exec_wrapper(emitter);
         system::emit_preg_strip(emitter);
         system::emit_pcre_to_posix(emitter);
         system::emit_pcre2_exec_at(emitter);
@@ -259,6 +274,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
         system::emit_preg_replace(emitter);
         system::emit_preg_replace_callback(emitter);
         system::emit_preg_split(emitter);
+        system::emit_preg_compiled(emitter);
     }
     system::emit_match_unhandled(emitter);
     system::emit_stack_limit_init(emitter);

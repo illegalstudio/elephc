@@ -11,12 +11,18 @@
 //! - Subject and pattern bytes are passed through the registered provider as C strings.
 //! - Match offsets are byte offsets into the original subject, matching PHP capture arrays.
 //! - A global iterator keeps its C-string allocation alive across native continuation calls.
+//! - The eval `preg_last_error()` code lives in the compiled program's `_preg_last_error`
+//!   once the regex provider registered it, so eval and compiled code share PHP's single
+//!   state; before that (and in unit tests) it lives in a thread-local slot. The pattern
+//!   entry points in `pattern` (the first step of every eval `preg_*` call) clear it, and
+//!   a match status other than "no match" records PHP's code for it.
 
+use std::cell::Cell;
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::marker::PhantomData;
 
 use super::super::super::EvalStatus;
-use crate::regex_provider::{regex_provider, RegexProvider};
+use crate::regex_provider::{regex_provider, shared_preg_last_error_slot, RegexProvider};
 
 const REG_ICASE: c_int = 0x0001;
 const REG_NEWLINE: c_int = 0x0002;
@@ -38,7 +44,45 @@ const ELEPHC_PCRE2_CFLAG_EXTENDED: c_int = 0x4000;
 const ELEPHC_PCRE2_CFLAG_DOLLAR_ENDONLY: c_int = 0x8000;
 const ELEPHC_PCRE2_CFLAG_DUPNAMES: c_int = 0x10000;
 const ELEPHC_PCRE2_CFLAG_NO_AUTO_CAPTURE: c_int = 0x20000;
-const REG_NOMATCH: c_int = 17;
+const REG_NOMATCH: c_int = elephc_builtin_contract::pcre_errors::PCRE2_SHIM_NOMATCH;
+/// `PREG_INTERNAL_ERROR`, recorded for an invalid pattern or an unexpected match status.
+pub(in crate::interpreter) const EVAL_PREG_INTERNAL_ERROR: i64 =
+    elephc_builtin_contract::pcre_errors::PREG_INTERNAL_ERROR;
+
+thread_local! {
+    /// The eval `preg_last_error()` code of the last eval regex call on this thread.
+    static EVAL_PREG_LAST_ERROR: Cell<i64> = const { Cell::new(0) };
+}
+
+/// Returns the `PREG_*_ERROR` code of the last regex call, compiled or eval.
+pub(in crate::interpreter) fn eval_preg_last_error_code() -> i64 {
+    match shared_preg_last_error_slot() {
+        // SAFETY: the slot is the compiled program's 8-byte `_preg_last_error` global,
+        // which lives for the whole process.
+        Some(slot) => unsafe { slot.read_volatile() },
+        None => EVAL_PREG_LAST_ERROR.with(Cell::get),
+    }
+}
+
+/// Records the `PREG_*_ERROR` code for the current eval regex call.
+pub(in crate::interpreter) fn eval_preg_set_last_error(code: i64) {
+    match shared_preg_last_error_slot() {
+        // SAFETY: see `eval_preg_last_error_code`.
+        Some(slot) => unsafe { slot.write_volatile(code) },
+        None => EVAL_PREG_LAST_ERROR.with(|slot| slot.set(code)),
+    }
+}
+
+/// Returns true when the current eval regex call hit a match error.
+pub(in crate::interpreter) fn eval_preg_failed() -> bool {
+    eval_preg_last_error_code() != 0
+}
+
+/// Maps a failing shim match status to PHP's error code, like the AOT `__rt_preg_exec`.
+fn eval_preg_record_exec_status(status: c_int) {
+    let code = elephc_builtin_contract::pcre_errors::preg_error_for_exec_status(status);
+    eval_preg_set_last_error(code);
+}
 
 /// Copies a subject and adds the trailing terminator the provider's C-string argument needs.
 ///
@@ -187,9 +231,6 @@ impl Regex {
         usize::try_from(count).unwrap_or(0)
     }
 
-    /// Returns the declared name for one capture-group index, if PCRE2's
-    /// name table has one, as raw bytes (PCRE2 group names are ASCII, but
-    /// bytes avoid an unnecessary UTF-8 validation panic).
     /// Returns the name set by the MARK verb this regex's most recent match passed.
     ///
     /// PHP exposes it as `$matches['MARK']`, and Symfony's dumped `CompiledUrlMatcher` indexes
@@ -206,6 +247,9 @@ impl Regex {
         Some(unsafe { std::slice::from_raw_parts(mark_ptr.cast::<u8>(), len) }.to_vec())
     }
 
+    /// Returns the declared name for one capture-group index, if PCRE2's
+    /// name table has one, as raw bytes (PCRE2 group names are ASCII, but
+    /// bytes avoid an unnecessary UTF-8 validation panic).
     pub(in crate::interpreter) fn group_name(&self, group: usize) -> Option<Vec<u8>> {
         let group = u64::try_from(group).ok()?;
         let mut name_ptr: *const c_char = std::ptr::null();
@@ -220,12 +264,12 @@ impl Regex {
         Some(bytes.to_vec())
     }
 
-    /// Returns the first capture set for this regex and subject.
-    pub(in crate::interpreter) fn captures<'a>(&self, subject: &'a [u8]) -> Option<Captures<'a>> {
-        self.captures_at(subject, 0)
+    /// Returns whether this regex matches the subject.
+    pub(in crate::interpreter) fn is_match(&self, subject: &[u8]) -> bool {
+        self.captures_at(subject, 0).is_some()
     }
 
-    /// Returns the first capture set at or after a byte offset in the subject.
+    /// Returns the first capture set at or after `start`, matching against the whole subject.
     pub(in crate::interpreter) fn captures_at<'a>(
         &self,
         subject: &'a [u8],
@@ -235,36 +279,30 @@ impl Regex {
     }
 
     /// Returns every non-overlapping capture set for this regex and subject.
-    pub(in crate::interpreter) fn captures_iter<'a>(
-        &self,
+    ///
+    /// Matching is lazy: each `next()` runs one match, so a caller that stops early (a
+    /// `preg_split()` `$limit`) never runs, nor records the errors of, matches PHP skips.
+    pub(in crate::interpreter) fn captures_iter<'r, 'a>(
+        &'r self,
         subject: &'a [u8],
-    ) -> std::vec::IntoIter<Captures<'a>> {
-        self.captures_iter_at(subject, 0)
+    ) -> CapturesIter<'r, 'a> {
+        self.captures_iter_from(subject, 0)
     }
 
-    /// Returns every non-overlapping capture set at or after a byte offset.
-    pub(in crate::interpreter) fn captures_iter_at<'a>(
-        &self,
+    /// Returns every non-overlapping capture set at or after `start`, lazily like
+    /// [`Self::captures_iter`].
+    pub(in crate::interpreter) fn captures_iter_from<'r, 'a>(
+        &'r self,
         subject: &'a [u8],
         start: usize,
-    ) -> std::vec::IntoIter<Captures<'a>> {
-        let mut captures = Vec::new();
-        // The first search starts at `start`; later ones continue from the previous match through
-        // the provider's global-next mode, which keeps anchors, word boundaries and lookbehind
-        // anchored to the whole subject and steps past an empty match the way PHP does.
-        let subject_c = nul_terminated(subject);
-        let mut continuation = false;
-        loop {
-            let Some(next) = self.exec_subject(subject, &subject_c, start, continuation) else {
-                break;
-            };
-            if next.get(0).is_none() {
-                break;
-            }
-            captures.push(next);
-            continuation = true;
+    ) -> CapturesIter<'r, 'a> {
+        CapturesIter {
+            regex: self,
+            subject,
+            subject_c: Some(nul_terminated(subject)),
+            start,
+            continuation: false,
         }
-        captures.into_iter()
     }
 
     /// Executes this regex from a byte offset, returning capture offsets on match.
@@ -289,7 +327,10 @@ impl Regex {
                 REG_STARTEND as u32 | if continuation { ELEPHC_PCRE2_GLOBAL_NEXT } else { 0 },
             )
         };
-        if status == REG_NOMATCH || status != 0 {
+        if status != 0 {
+            if status != REG_NOMATCH {
+                eval_preg_record_exec_status(status);
+            }
             return None;
         }
         // The mark belongs to THIS search: read it before another `exec` (the terminal failing
@@ -348,6 +389,35 @@ impl EvalPregModifiers {
             flags |= ELEPHC_PCRE2_CFLAG_NO_AUTO_CAPTURE;
         }
         flags
+    }
+}
+
+/// Lazy iterator over the non-overlapping matches of one regex in one subject.
+pub(in crate::interpreter) struct CapturesIter<'r, 'a> {
+    regex: &'r Regex,
+    subject: &'a [u8],
+    /// The terminated copy of the subject; `None` once matching has ended.
+    subject_c: Option<Vec<u8>>,
+    /// The byte offset the first match starts searching from.
+    start: usize,
+    continuation: bool,
+}
+
+impl<'a> Iterator for CapturesIter<'_, 'a> {
+    type Item = Captures<'a>;
+
+    /// Runs the next match, ending the iteration at no match or a match error.
+    fn next(&mut self) -> Option<Captures<'a>> {
+        let subject_c = self.subject_c.as_deref()?;
+        let next = self
+            .regex
+            .exec_subject(self.subject, subject_c, self.start, self.continuation)
+            .filter(|captures| captures.get(0).is_some());
+        if next.is_none() {
+            self.subject_c = None;
+        }
+        self.continuation = true;
+        next
     }
 }
 

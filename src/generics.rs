@@ -356,7 +356,7 @@ pub fn type_expr_for_php_type(ty: &PhpType) -> Option<TypeExpr> {
         PhpType::Never => TypeExpr::Never,
         PhpType::Iterable => TypeExpr::Iterable,
         PhpType::Mixed => TypeExpr::Named(Name::unqualified("mixed")),
-        PhpType::Callable => TypeExpr::Named(Name::unqualified("callable")),
+        PhpType::Callable | PhpType::DeclaredCallable => TypeExpr::Named(Name::unqualified("callable")),
         PhpType::Object(name) if crate::parser::ast::is_c_width_type_name(name) => {
             TypeExpr::Named(Name::from_parts(crate::names::NameKind::FullyQualified, vec![name.clone()]))
         }
@@ -957,11 +957,6 @@ pub fn describe_type(ty: &TypeExpr) -> String {
 /// Renders a `TypeExpr` for a diagnostic, in the spelling a programmer would write.
 fn describe(ty: &TypeExpr) -> String {
     describe_with_roots(ty, false)
-}
-
-/// Renders parser-owned call arguments without losing explicit roots before name resolution.
-pub(crate) fn describe_written_type(ty: &TypeExpr) -> String {
-    describe_with_roots(ty, true)
 }
 
 /// Renders nested type syntax in either canonical identity or unresolved source mode.

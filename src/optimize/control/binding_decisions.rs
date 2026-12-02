@@ -194,6 +194,8 @@ fn expr_carries_decision(expr: &Expr) -> bool {
         return true;
     }
     match &expr.kind {
+        ExprKind::Runtime(runtime) => runtime.exprs().any(expr_carries_decision),
+        ExprKind::Reference(inner) => expr_carries_decision(inner),
         ExprKind::Assignment { target, value, result_target, prelude, conditional_value_temp: _ } => {
             expr_carries_decision(target)
                 || expr_carries_decision(value)
@@ -244,6 +246,7 @@ fn expr_carries_decision(expr: &Expr) -> bool {
             variadic_by_ref: _,
             captures: _,
             capture_refs: _,
+            ..
         } => {
             params
                 .iter()

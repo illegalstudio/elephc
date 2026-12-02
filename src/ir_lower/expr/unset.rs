@@ -1027,6 +1027,7 @@ pub(super) fn unset_property_access_has_direct_lowering(
                 | UnsetPropertyAction::Noop
                 | UnsetPropertyAction::ClearSlot
                 | UnsetPropertyAction::RemoveDynamic
+                | UnsetPropertyAction::RuntimeClass
         )
     ) || unset_property_receiver_is_gradual(ctx, object, property, member)
 }
@@ -1072,12 +1073,10 @@ fn unset_property_receiver_is_gradual(
     property: &str,
     member: &Expr,
 ) -> bool {
-    property_unset_action(ctx, object, property, member).is_none()
-        && isset_object_expr_class(ctx, object).is_none()
-        && matches!(
-            unset_operand_type(ctx, object).codegen_repr(),
-            PhpType::Mixed | PhpType::Union(_)
-        )
+    matches!(
+        property_unset_action(ctx, object, property, member),
+        Some(UnsetPropertyAction::RuntimeClass)
+    )
 }
 
 /// Lowers `unset($object->property)` for magic and no-op property targets.
@@ -1131,14 +1130,11 @@ pub(super) fn lower_unset_property_access(
                 );
             });
         }
-        Some(UnsetPropertyAction::Fallback) => {}
-        // A boxed receiver: the name is a literal, and the runtime-name ladder resolves the
-        // receiver's class from the box.
-        None if unset_property_receiver_is_gradual(ctx, object, property, expr) => {
+        Some(UnsetPropertyAction::RuntimeClass) => {
             let name = Expr::new(ExprKind::StringLiteral(property.to_string()), expr.span);
             lower_unset_dynamic_property_access(ctx, object, &name, expr);
         }
-        None => {}
+        Some(UnsetPropertyAction::Fallback) | None => {}
     }
 }
 
@@ -1338,6 +1334,9 @@ pub(super) enum UnsetPropertyAction {
     /// undeclared name on an `#[AllowDynamicProperties]` class), where PHP's `unset()`
     /// really is a key removal.
     RemoveDynamic,
+    /// The receiver's runtime class is only known through a boxed `Mixed`/union value, so the
+    /// literal name still dispatches through the runtime class ladder.
+    RuntimeClass,
 }
 
 /// Selects the PHP-visible `unset()` behavior for a statically known object property operand.
@@ -1347,7 +1346,16 @@ pub(super) fn property_unset_action(
     property: &str,
     member: &Expr,
 ) -> Option<UnsetPropertyAction> {
-    let (class_name, _) = checked_unset_receiver_class(ctx, object, member)?;
+    let Some((class_name, _)) = checked_unset_receiver_class(ctx, object, member) else {
+        // A receiver class the single-class probes cannot name, whose value is boxed: the
+        // literal name still dispatches through the runtime class ladder.
+        return (isset_object_expr_class(ctx, object).is_none()
+            && matches!(
+                unset_operand_type(ctx, object).codegen_repr(),
+                PhpType::Mixed | PhpType::Union(_)
+            ))
+        .then_some(UnsetPropertyAction::RuntimeClass);
+    };
     // Every `stdClass` property is a hash entry, so `unset()` is a plain key removal and
     // `stdClass` declares no magic methods that could intercept it.
     if is_builtin_stdclass_name(&class_name) {

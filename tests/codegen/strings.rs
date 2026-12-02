@@ -42,6 +42,8 @@ mod implode_boxed;
 mod encoding;
 #[path = "strings/ctype.rs"]
 mod ctype;
+#[path = "strings/setlocale.rs"]
+mod setlocale;
 #[path = "strings/inet.rs"]
 mod inet;
 #[path = "strings/iconv.rs"]
@@ -133,6 +135,8 @@ if (false === $encoding = detectedEncoding()) {
 mod mbstring_startup;
 #[path = "strings/mbstring_parse_str.rs"]
 mod mbstring_parse_str;
+#[path = "strings/parse_str.rs"]
+mod parse_str;
 #[path = "strings/mbstring_response.rs"]
 mod mbstring_response;
 mod mbstring_output_handler;

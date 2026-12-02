@@ -103,7 +103,7 @@ fn parse_fragment_accepts_an_append_through_a_property_element() {
 fn parse_fragment_refuses_a_reference_append_in_expression_position() {
     let error = parse_fragment(br#"return $this->rows["k"][] = &$b;"#)
         .expect_err("a reference append should not be accepted as a copy");
-    assert_eq!(error.error(), EvalParseError::ExpectedSemicolon);
+    assert_eq!(error, EvalParseError::ExpectedSemicolon);
 }
 
 /// Verifies a reference source that ends in an empty dimension parses in every statement form.
@@ -119,7 +119,7 @@ fn parse_fragment_accepts_an_empty_dimension_reference_source() {
         &br#"$a = []; $b = []; $a["k"][] = &$b[];"#[..],
     ] {
         parse_fragment(source).unwrap_or_else(|error| {
-            panic!("{} should parse: {:?}", String::from_utf8_lossy(source), error.error())
+            panic!("{} should parse: {:?}", String::from_utf8_lossy(source), error)
         });
     }
 }
@@ -133,7 +133,7 @@ fn parse_fragment_accepts_a_null_atom_ahead_of_a_dnf_group() {
         &br#"function f((A&B)|null $x){} return 1;"#[..],
     ] {
         parse_fragment(source).unwrap_or_else(|error| {
-            panic!("{} should parse: {:?}", String::from_utf8_lossy(source), error.error())
+            panic!("{} should parse: {:?}", String::from_utf8_lossy(source), error)
         });
     }
 }

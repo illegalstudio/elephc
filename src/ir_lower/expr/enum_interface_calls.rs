@@ -98,7 +98,7 @@ pub(super) fn lower_enum_interface_call(
             let arguments = lower_descriptor_invoker_arg_container_for_call_user_func(
                 ctx, args, signature.as_ref(), true, expr.span,
             );
-            emit_callable_descriptor_invoke(ctx, callable, arguments, expr.span)
+            emit_callable_descriptor_invoke(ctx, callable, arguments, false, expr.span)
         } else {
             super::nullable_method_calls::lower_selected_enum_method_call(
                 ctx, concrete, method, args, op, expr,
@@ -148,7 +148,7 @@ pub(super) fn lower_enum_interface_call(
 
 /// Gives a selected by-value result its own cell instead of another branch's return lease.
 /// The enclosing reference assignment already published staging for unwind cleanup.
-fn complete_reference_branch(
+pub(super) fn complete_reference_branch(
     ctx: &mut LoweringContext<'_, '_>, call: LoweredValue, reference_assignment: bool,
     result_type: &PhpType, span: Span,
 ) {

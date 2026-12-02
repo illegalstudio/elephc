@@ -77,7 +77,7 @@ def run_gen_builtins(repo: Path) -> list[dict]:
     in ``elephc-builtin-contract``'s feature-gated ``catalog_curl`` module and
     Magician's matching ``eval_builtin!`` homes behind its own ``curl`` feature, so
     a default-feature exporter simply cannot see that surface — it would silently
-    emit a catalog thirty-four functions short. The committed registry and pages are
+    emit a catalog thirty-five functions short. The committed registry and pages are
     generated feature-on, and :func:`_require_canonical_configuration` below refuses
     to continue against a default-feature build rather than let a stale prebuilt
     binary regenerate a different, smaller catalog.
@@ -138,7 +138,7 @@ _REQUIRED_SURFACES = (
     (
         "PHP-visible curl_*",
         lambda entry: entry["name"].startswith("curl_"),
-        34,
+        35,
         "--features curl",
     ),
 )
@@ -643,6 +643,11 @@ PRELUDE_SOURCES: dict[str, tuple[tuple[tuple[str, ...], ...], str]] = {
         ),
         "crates/elephc-builtin-contract/src/catalog_data.rs",
     ),
+    # `preg_grep` (`PhpModule::Pcre`), keyed by module ahead of its `system` area.
+    "pcre": (
+        (("pcre_prelude.rs", "PCRE"),),
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
     "random": (
         (("random_prelude.rs", "random"),),
         "crates/elephc-builtin-contract/src/catalog_data.rs",
@@ -699,12 +704,36 @@ PRELUDE_SOURCES: dict[str, tuple[tuple[tuple[str, ...], ...], str]] = {
         (("tidy_prelude/build/functions.rs", "tidy"),),
         "crates/elephc-builtin-contract/src/catalog_tidy.rs",
     ),
+    # The filter surface is built AST across the public/input/surface declaration modules.
+    "filter": (
+        (
+            ("filter_prelude/public.rs", "filter"),
+            ("filter_prelude/input.rs", "filter"),
+            ("filter_prelude/surface.rs", "filter"),
+        ),
+        "crates/elephc-builtin-contract/src/catalog_filter.rs",
+    ),
+    # The deprecated procedural zip API is built AST over the ZipArchive prelude.
+    "zip": (
+        (("zip_prelude/build.rs", "zip"),),
+        "crates/elephc-builtin-contract/src/catalog_zip.rs",
+    ),
 }
 
 # PHP-visible functions whose injected prelude is not keyed by the contract ``Module`` or
 # ``Area``. Both locale functions are `Area::String` (like the hash prelude) but live in
 # their own synthetic-AST prelude, so a per-name override keeps the page link truthful.
 PRELUDE_SOURCE_BY_NAME: dict[str, tuple[str | tuple[str, ...], str, str]] = {
+    "pack": (
+        "pack_prelude.rs",
+        "pack",
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
+    "parse_str": (
+        "parse_str_prelude.rs",
+        "parse_str",
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
     "setlocale": (
         "locale_prelude.rs",
         "locale",

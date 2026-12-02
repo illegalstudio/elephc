@@ -790,7 +790,8 @@ fn emit_opcache_directive_swap(ctx: &mut FunctionContext<'_>, id: i64, value: i6
     abi::emit_call_label(ctx.emitter, &symbol);
 }
 
-/// Registers managed PCRE2 shim callbacks when regex is enabled for this binary.
+/// Registers managed PCRE2 shim callbacks when regex is enabled for this binary, then the
+/// `_preg_last_error` slot so eval and compiled code share one `preg_last_error()` state.
 pub(super) fn register_eval_regex_provider(ctx: &mut FunctionContext<'_>) {
     if ctx.module.required_runtime_features.mbregex {
         abi::emit_call_label(ctx.emitter, "__rt_mbregex_init");
@@ -818,13 +819,13 @@ pub(super) fn register_eval_regex_provider(ctx: &mut FunctionContext<'_>) {
         .target
         .extern_symbol("__elephc_eval_register_regex_provider");
     abi::emit_call_label(ctx.emitter, &register);
+    // The compiled program's `_preg_last_error` slot: eval and compiled code share one state.
     let arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
-    let symbol = ctx.emitter.target.extern_symbol("elephc_pcre2_v1_last_error");
-    abi::emit_symbol_address(ctx.emitter, arg_reg, &symbol);
+    abi::emit_symbol_address(ctx.emitter, arg_reg, "_preg_last_error");
     let register = ctx
         .emitter
         .target
-        .extern_symbol("__elephc_eval_register_regex_last_error");
+        .extern_symbol("__elephc_eval_register_regex_last_error_slot");
     abi::emit_call_label(ctx.emitter, &register);
     // Pattern-failure reporting: eval warns about a rejected pattern in the words, and through
     // the shim state, compiled code uses.

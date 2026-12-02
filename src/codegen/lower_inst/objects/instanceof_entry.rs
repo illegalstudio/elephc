@@ -29,31 +29,23 @@ pub(in crate::codegen::lower_inst) fn lower_mixed_is_a_literal_target(
     store_if_result(ctx, inst)
 }
 
+/// Whether a class name names PHP's built-in `Closure` (any case, with or without a leading `\`).
+pub(in crate::codegen::lower_inst) fn is_closure_class_name(name: &str) -> bool {
+    name.trim_start_matches('\\').eq_ignore_ascii_case("Closure")
+}
+
 /// Lowers named `instanceof` using runtime class/interface metadata.
 pub(in crate::codegen::lower_inst) fn lower_instanceof(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let value = expect_operand(inst, 0)?;
     let value_ty = ctx.value_php_type(value)?;
     let class_name = class_name_immediate(ctx, inst)?.to_string();
-    // `instanceof Closure` has a direct answer from the value's own storage — a native callable
-    // descriptor IS a Closure — but only when every closure in the program is native.
-    //
-    // A PROGRAM WITH AN EVAL BRIDGE ALSO HAS INTERPRETED CLOSURES, and those are not callable
-    // descriptors: the interpreter hands back its generic object wrapper, so the tag test below
-    // answers `false` for a value PHP calls a Closure. Symfony's event dispatcher is exactly
-    // that shape — `$listener[0] instanceof Closure` guards the conversion of a lazily built
-    // listener — and a false answer there leaves the array unconverted until `$listener(...)`
-    // fatals. So the fast path is taken only when the answer cannot come from the bridge, and
-    // everything else falls through to the eval-aware matcher below, which asks the bridge's
-    // identity table first and the native matcher (descriptors included) second.
-    let closure_probe = class_name
-        .trim_start_matches('\\')
-        .eq_ignore_ascii_case("Closure");
-    if closure_probe
-        && (matches!(value_ty, PhpType::Callable)
-            || !ctx.module.required_runtime_features.eval_bridge)
-    {
-        emit_closure_instanceof(ctx, value, &value_ty)?;
-        return store_if_result(ctx, inst);
+    // A `Closure` check has its own lowering: a native closure is a callable descriptor, and with
+    // an eval bridge in the program a boxed object subject (an interpreted closure, which is
+    // not a descriptor) asks the bridge's identity table first. Symfony's event dispatcher
+    // guards the conversion of a lazily built listener with `$listener[0] instanceof Closure`,
+    // and a false answer there leaves the array unconverted until `$listener(...)` fatals.
+    if is_closure_class_name(&class_name) {
+        return lower_closure_class_check(ctx, inst, value);
     }
     if !matches!(
         value_ty,
@@ -93,13 +85,7 @@ pub(in crate::codegen::lower_inst) fn lower_instanceof(ctx: &mut FunctionContext
         emit_receiver_is_non_null(ctx, value)?;
         return store_if_result(ctx, inst);
     }
-    // Not for `Closure`: the bridge answers from objects it can see, and a native closure is a
-    // callable descriptor (runtime tag 10), not an object, so the bridge-only answer was `false`
-    // for every compiled closure in a function that happens to own an eval context. Laravel's
-    // `Container::build()` owns one (`new ReflectionClass($concrete)`), read its own resolver
-    // closure as a class name, and every binding failed with "Target class [] does not exist".
-    // The path below asks the bridge first and then the native closure test.
-    if builtins::has_eval_context(ctx) && !closure_probe {
+    if builtins::has_eval_context(ctx) {
         // A frame owning an eval context asks the bridge directly. An escaped eval-declared object carries its owner independently of this AOT frame.
         return builtins::lower_eval_object_is_a(ctx, inst, value, &class_name, false);
     }
@@ -152,12 +138,6 @@ fn emit_native_instanceof(
     value_ty: &PhpType,
     class_name: &str,
 ) -> Result<()> {
-    if class_name
-        .trim_start_matches('\\')
-        .eq_ignore_ascii_case("Closure")
-    {
-        return emit_closure_instanceof(ctx, value, value_ty);
-    }
     let Some((target_id, target_kind)) = classify_named_target(ctx, class_name) else {
         emit_false(ctx);
         return Ok(());
@@ -186,6 +166,47 @@ fn emit_native_instanceof(
         }
         _ => emit_false(ctx),
     }
+    Ok(())
+}
+
+/// Lowers a `Closure` class check (`instanceof Closure`, `is_a($v, 'Closure')`) for one value.
+///
+/// A native closure is a callable descriptor (a `callable` value, or Mixed runtime tag 10) with an
+/// object handle; an implicit string or array callable has none. A closure created inside
+/// `eval()` is a boxed eval object instead (tag 6), whose `Closure` identity only the eval bridge
+/// knows, so with eval in the program a tag-6 subject asks the bridge.
+pub(in crate::codegen::lower_inst) fn lower_closure_class_check(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    value: ValueId,
+) -> Result<()> {
+    let value_ty = ctx.value_php_type(value)?;
+    let boxed = matches!(value_ty, PhpType::Mixed | PhpType::Union(_))
+        && matches!(value_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_));
+    if !(boxed && ctx.module.required_runtime_features.eval_bridge) {
+        super::super::predicates::emit_closure_identity(ctx, value, &value_ty, false)?;
+        return store_if_result(ctx, inst);
+    }
+    let eval_object = ctx.next_label("closure_check_eval_object");
+    let done = ctx.next_label("closure_check_done");
+    ctx.load_value_to_reg(value, abi::int_result_reg(ctx.emitter))?;
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #6");                              // runtime tag 6 is an object, possibly an eval closure
+            ctx.emitter.instruction(&format!("b.eq {eval_object}"));            // ask the eval bridge about an object subject
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, 6");                              // runtime tag 6 is an object, possibly an eval closure
+            ctx.emitter.instruction(&format!("je {eval_object}"));              // ask the eval bridge about an object subject
+        }
+    }
+    super::super::predicates::emit_closure_identity(ctx, value, &value_ty, false)?;
+    store_if_result(ctx, inst)?;
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&eval_object);
+    builtins::lower_eval_object_is_a(ctx, inst, value, "Closure", false)?;
+    ctx.emitter.label(&done);
     Ok(())
 }
 

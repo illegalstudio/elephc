@@ -425,6 +425,14 @@ fn test_bare_expression_statement_is_accepted() {
     expect_no_error("<?php 42;");
 }
 
+/// Verifies the error diagnostic for unexpected token in stmt.
+#[test]
+fn test_error_unexpected_token_in_stmt() {
+    // Bare literal expressions are valid PHP statements and compile as discarded no-ops
+    // (`tests/codegen/control_flow.rs`). A malformed operator still reports "Unexpected token".
+    expect_error("<?php * 1;", "Unexpected token");
+}
+
 /// Verifies the error diagnostic for missing function name.
 #[test]
 fn test_error_missing_function_name() {

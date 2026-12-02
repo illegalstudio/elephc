@@ -71,6 +71,7 @@ pub enum EvalStmt {
     ClassDecl(Arc<EvalClass>),
     EnumDecl(EvalEnum),
     InterfaceDecl(EvalInterface),
+    /// `name:` at statement position: the target of a `goto`.
     Label(String),
     TraitDecl(EvalTrait),
     Foreach {
@@ -117,6 +118,7 @@ pub enum EvalStmt {
         name: String,
         body: Option<Vec<EvalStmt>>,
     },
+    /// `goto name;`: a jump to the label `name` of the same function or fragment.
     Goto(String),
     /// The source line the statements after it were written on.
     ///
@@ -127,6 +129,11 @@ pub enum EvalStmt {
     /// and `__LINE__` is stamped by the lexer either way, so fragments carry no markers and every
     /// statement-shape expectation written against them is unaffected.
     SourceLine(i64),
+    /// A top-level `const NAME = value;` declaration with its namespace-qualified name.
+    ConstDecl {
+        name: String,
+        value: EvalExpr,
+    },
     Global {
         vars: Vec<String>,
     },

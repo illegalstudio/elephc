@@ -742,7 +742,7 @@ fn mixed_parameters_own_detached_entry_cells_on_all_targets() {
 
 /// Returns the printed EIR for `main`, excluding built-in helper and property-init functions.
 fn main_function_text(text: &str) -> &str {
-    let start = text.find("function main()").expect("expected lowered main function");
+    let start = text.find("function {main}()").expect("expected lowered main function");
     let tail = &text[start..];
     match tail[1..].find("\n  function ") {
         Some(next_function) => &tail[..1 + next_function],
@@ -783,7 +783,7 @@ $users = [["name" => "Ada"], ["name" => "Linus"]];
 $names = array_column($users, "name");
 "#,
     );
-    let function = module.functions.iter().find(|function| function.name == "main").unwrap();
+    let function = module.functions.iter().find(|function| function.flags.is_main).unwrap();
     let call = function.instructions.iter().position(|inst| {
         inst.op == Op::RuntimeCall
             && inst.immediate == Some(crate::ir::Immediate::RuntimeCall(
@@ -993,7 +993,7 @@ echo (string) $values["s"];
     let function = module
         .functions
         .iter()
-        .find(|function| function.name == "main")
+        .find(|function| function.flags.is_main)
         .expect("expected main EIR function");
     let source = function
         .instructions
@@ -1036,7 +1036,7 @@ echo $value;
     let function = module
         .functions
         .iter()
-        .find(|function| function.name == "main")
+        .find(|function| function.flags.is_main)
         .expect("expected main EIR function");
     let call = function
         .instructions

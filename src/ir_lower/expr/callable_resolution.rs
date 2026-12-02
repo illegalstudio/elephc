@@ -135,10 +135,13 @@ pub(super) fn lower_static_callable_call(
             let result_staging = prepublish_user_call_result(
                 ctx, sig.as_ref(), &return_alias, &php_type, expr.span,
             );
+            let reference_property_guard_mark = ctx.reference_property_guards.len();
             begin_call_argument_evaluation(ctx);
             let previous_description = ctx.call_description.replace(function_name.clone());
-            let mut operands = lower_args_with_signature(ctx, sig.as_ref(), callback_args);
+            let previous_call_site = ctx.call_site_span.replace(expr.span);
+            let mut operands = lower_callable_value_args(ctx, sig.as_ref(), callback_args);
             ctx.call_description = previous_description;
+            ctx.call_site_span = previous_call_site;
             let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut operands);
             let roots = root_user_call_operands(
                 ctx, &mut operands, sig.as_ref(), &return_alias, &php_type, expr.span,
@@ -157,6 +160,11 @@ pub(super) fn lower_static_callable_call(
                 ctx, call, sig.as_ref(), reference_staging.as_ref(), expr.span,
             );
             stage_call_result(ctx, result_staging.as_ref(), call, expr.span);
+            super::enum_argument_guards::drain_reference_property_guards(
+                ctx,
+                reference_property_guard_mark,
+                expr.span,
+            );
             release_owned_call_arg_temporaries_with_roots(
                 ctx, &operands, Some(call.value), &return_alias, sig.as_ref(), &roots, expr.span,
             );
@@ -278,8 +286,10 @@ pub(super) fn lower_static_callable_call(
             // final operands after a successful call, and only the intermediates it did not
             // consume are retired here.
             begin_call_argument_evaluation(ctx);
+            let previous_call_site = ctx.call_site_span.replace(expr.span);
             let mut operands =
                 lower_builtin_call_args(ctx, &function_name, sig.as_ref(), callback_args);
+            ctx.call_site_span = previous_call_site;
             box_nullable_pointer_builtin_operands(ctx, sig.as_ref(), &mut operands, expr.span);
             let php_type = static_callable_builtin_result_type(
                 ctx,
@@ -299,6 +309,7 @@ pub(super) fn lower_static_callable_call(
                 eval_literal,
             );
             retire_call_argument_intermediates(ctx, &evaluation_intermediates);
+            super::int_keyed_hash_adapters::restore_pending_receiver_hash(ctx, expr.span);
             Some(call)
         }
         StaticCallableBinding::Closure {
@@ -319,14 +330,17 @@ pub(super) fn lower_static_callable_call(
                 &php_type,
                 expr.span,
             );
+            let reference_property_guard_mark = ctx.reference_property_guards.len();
             begin_call_argument_evaluation(ctx);
             let label = ctx.closure_function(&name).and_then(|function| function.display_name.clone())
                 .or_else(|| (ctx.builder.function().name == name)
                     .then(|| ctx.builder.function().display_name.clone()).flatten())
                 .unwrap_or_else(|| "{closure}".to_string());
             let previous_description = ctx.call_description.replace(label);
-            let mut arg_values = lower_args_with_signature(ctx, Some(&signature), callback_args);
+            let previous_call_site = ctx.call_site_span.replace(expr.span);
+            let mut arg_values = lower_callable_value_args(ctx, Some(&signature), callback_args);
             ctx.call_description = previous_description;
+            ctx.call_site_span = previous_call_site;
             let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut arg_values);
             let roots = root_user_call_operands(
                 ctx, &mut arg_values, Some(&signature), &return_alias, &php_type, expr.span,
@@ -348,6 +362,11 @@ pub(super) fn lower_static_callable_call(
                 ctx, call, Some(&signature), reference_staging.as_ref(), expr.span,
             );
             stage_call_result(ctx, result_staging.as_ref(), call, expr.span);
+            super::enum_argument_guards::drain_reference_property_guards(
+                ctx,
+                reference_property_guard_mark,
+                expr.span,
+            );
             release_owned_call_arg_temporaries_with_roots(
                 ctx, &arg_values, Some(call.value), &return_alias,
                 Some(&signature), &roots, expr.span,
@@ -357,7 +376,11 @@ pub(super) fn lower_static_callable_call(
             Some(finish_reference_return_value(ctx, call, reference_staging, expr.span))
         }
         StaticCallableBinding::StaticMethod { receiver, method } => {
-            Some(lower_static_method_call(ctx, &receiver, &method, callback_args, expr))
+            // `$f = 'K::m'; $f($v)`: no recorded argument sites, as for a function alias.
+            ctx.scalar_guards_unrecorded = true;
+            let call = lower_static_method_call(ctx, &receiver, &method, callback_args, expr);
+            ctx.scalar_guards_unrecorded = false;
+            Some(call)
         }
         StaticCallableBinding::StaticMethodDescriptor { receiver, method } => {
             Some(lower_static_method_descriptor_call(
@@ -373,7 +396,13 @@ pub(super) fn lower_static_callable_call(
             method,
             direct_call: true,
             ..
-        } => Some(lower_method_call(ctx, &object, &method, callback_args, Op::MethodCall, expr)),
+        } => {
+            // `$f = $o->m(...); $f($v)`: no recorded argument sites, as for a static method.
+            ctx.scalar_guards_unrecorded = true;
+            let call = lower_method_call(ctx, &object, &method, callback_args, Op::MethodCall, expr);
+            ctx.scalar_guards_unrecorded = false;
+            Some(call)
+        }
         StaticCallableBinding::InstanceMethod { .. } => None,
     }
 }
@@ -984,4 +1013,17 @@ pub(super) fn builtin_call_signature(name: &str) -> Option<FunctionSig> {
 /// Looks up precise first-class builtin metadata using the normalized global builtin name.
 pub(super) fn first_class_builtin_signature(name: &str) -> Option<FunctionSig> {
     crate::types::first_class_callable_builtin_sig(&php_symbol_key(name.trim_start_matches('\\')))
+}
+
+/// Lowers the arguments of a call through a statically resolved callable value: the checker
+/// recorded no argument sites for it, so the scalar-parameter checks decide from the values.
+fn lower_callable_value_args(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: Option<&FunctionSig>,
+    args: &[Expr],
+) -> Vec<crate::ir::ValueId> {
+    ctx.scalar_guards_unrecorded = true;
+    let operands = lower_args_with_signature(ctx, sig, args);
+    ctx.scalar_guards_unrecorded = false;
+    operands
 }

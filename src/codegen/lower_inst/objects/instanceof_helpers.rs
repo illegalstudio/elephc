@@ -9,53 +9,6 @@
 
 use super::*;
 
-/// Tests PHP's built-in `Closure` class against Elephc's callable descriptor representation.
-///
-/// Direct callable values are non-null descriptor pointers. Boxed gradual values carry runtime
-/// tag 10 when their payload is such a descriptor; strings, arrays, invokable objects, and other
-/// callable forms intentionally remain false because PHP's `Closure` class is narrower than
-/// PHP's general callable set.
-pub(super) fn emit_closure_instanceof(
-    ctx: &mut FunctionContext<'_>,
-    value: crate::ir::ValueId,
-    value_ty: &PhpType,
-) -> Result<()> {
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    match value_ty.codegen_repr() {
-        PhpType::Callable => {
-            ctx.load_value_to_reg(value, result_reg)?;
-            match ctx.emitter.target.arch {
-                Arch::AArch64 => {
-                    ctx.emitter.instruction("cmp x0, #0");                      // null descriptors are not Closure objects
-                    ctx.emitter.instruction("cset x0, ne");                     // return true for a live callable descriptor
-                }
-                Arch::X86_64 => {
-                    ctx.emitter.instruction("test rax, rax");                   // null descriptors are not Closure objects
-                    ctx.emitter.instruction("setne al");                        // materialize the non-null descriptor predicate
-                    ctx.emitter.instruction("movzx rax, al");                   // widen the boolean result to the PHP integer register
-                }
-            }
-        }
-        PhpType::Mixed => {
-            ctx.load_value_to_reg(value, result_reg)?;
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            match ctx.emitter.target.arch {
-                Arch::AArch64 => {
-                    ctx.emitter.instruction("cmp x0, #10");                     // runtime tag 10 identifies a boxed callable descriptor
-                    ctx.emitter.instruction("cset x0, eq");                     // return whether the boxed value is a Closure descriptor
-                }
-                Arch::X86_64 => {
-                    ctx.emitter.instruction("cmp rax, 10");                     // runtime tag 10 identifies a boxed callable descriptor
-                    ctx.emitter.instruction("sete al");                         // materialize the callable-tag predicate
-                    ctx.emitter.instruction("movzx rax, al");                   // widen the boolean result to the PHP integer register
-                }
-            }
-        }
-        _ => emit_false(ctx),
-    }
-    Ok(())
-}
-
 /// Normalizes the tested value into an object pointer or null for dynamic `instanceof`.
 pub(super) fn emit_normalized_dynamic_instanceof_value(
     ctx: &mut FunctionContext<'_>,

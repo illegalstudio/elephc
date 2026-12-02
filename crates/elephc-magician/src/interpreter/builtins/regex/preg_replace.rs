@@ -210,10 +210,13 @@ pub(in crate::interpreter) fn eval_preg_replace_bytes(
     let mut result = Vec::with_capacity(subject.len());
     let mut cursor = 0;
     let mut replacement_count = 0i64;
-    for captures in regex.captures_iter(subject) {
-        if limit >= 0 && replacement_count >= limit {
+    // The limit is checked before each match runs: php never runs the matches past it, so their
+    // errors must not fail the call.
+    let mut matches = regex.captures_iter(subject);
+    while limit < 0 || replacement_count < limit {
+        let Some(captures) = matches.next() else {
             break;
-        }
+        };
         let Some(matched) = captures.get(0) else {
             continue;
         };
@@ -222,7 +225,7 @@ pub(in crate::interpreter) fn eval_preg_replace_bytes(
         cursor = matched.end();
         replacement_count += 1;
     }
-    if crate::regex_provider::regex_last_error() != 0 {
+    if eval_preg_failed() {
         // A failed match (a subject that is not valid UTF-8 under `u`) makes the result null.
         return Ok((None, replacement_count));
     }

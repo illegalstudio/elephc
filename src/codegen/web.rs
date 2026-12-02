@@ -303,6 +303,14 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
         if !module.data.global_names.iter().any(|global| global == name) && data.has_comm(&symbol) {
             emit_ordinary_global_reset(emitter, &symbol, &mut labels);
         }
+        // Only names that own native global storage have a symbol to reset. An eval-aware
+        // constant fetch registers its name for the eval runtime but never writes the native
+        // `_eir_global_*` slot, so referencing it here would fail to link in `--web` builds.
+        let symbol = ir_global_symbol(name);
+        if !data.has_comm(&symbol) {
+            continue;
+        }
+        emit_ordinary_global_reset(emitter, &symbol, &mut labels);
     }
     // Every `define()` guards its constant with a BSS "seen" flag. Constants are request state, so
     // the flag has to be clear again when request N+1 runs its own `define()`: with it left set,
@@ -497,6 +505,8 @@ fn emit_transient_pointer_reset(emitter: &mut Emitter) {
         "_json_error_scan_count",
         "_json_error_scan_bytes",
         "_json_last_error",
+        "_preg_last_error",
+        "_preg_exec_error",
         "_ser_value_counter",
         "_ser_legacy_active",
         "_unser_legacy_active",
@@ -827,6 +837,20 @@ fn emit_heap_arena_reset(emitter: &mut Emitter) {
     abi::emit_store_zero_to_symbol(emitter, "_heap_free_list", 0);
     // Every size class is emptied too: the blocks parked in them are gone with the arena.
     abi::emit_call_label(emitter, "__rt_heap_bins_clear");
+    // A request that called `ini_set('memory_limit', …)` moved `_heap_limit`; the next
+    // request must start from the compile-time ceiling again, exactly like PHP's INI reset.
+    abi::emit_load_symbol_to_reg(
+        emitter,
+        abi::int_result_reg(emitter),
+        "_heap_limit_startup",
+        0,
+    );
+    abi::emit_store_reg_to_symbol(
+        emitter,
+        abi::int_result_reg(emitter),
+        "_heap_limit",
+        0,
+    );
     // Bulk reclamation also retires every block that remained after typed cleanup.
     // Keep cumulative allocation totals, but do not carry their live footprint into a new arena.
     let value = abi::int_result_reg(emitter);
@@ -878,6 +902,9 @@ mod handler_reset_tests {
             let live = asm.find("_gc_live").unwrap();
             let peak = asm.find("_gc_peak").expect("the live-byte watermark is reset per request");
             assert!(heap_reset < allocs && allocs < frees && frees < live && live < peak, "{name}");
+            let startup_limit = asm.find("_heap_limit_startup").expect("the startup ceiling is restored");
+            let reset_limit = asm.rfind("_heap_limit").expect("the runtime ceiling is reset");
+            assert!(startup_limit < reset_limit, "{name}: the startup ceiling must feed the reset");
             assert!(bases < extent_reset, "{name}: live bases must retire before the extent resets");
             assert!(!asm.contains("__rt_heap_alloc"), "{name}");
         }
@@ -903,8 +930,10 @@ mod handler_reset_tests {
             link_libs: vec![],
         });
         module.data.global_names.push("probe".into());
+        let mut data = DataSection::new();
+        data.add_comm(ir_global_symbol("probe"), 8);
         let mut emitter = Emitter::new(target);
-        emit_web_reset(&mut emitter, &module, &DataSection::new());
+        emit_web_reset(&mut emitter, &module, &data);
         let asm = emitter.output();
         let release = asm.find(crate::codegen::frame::EXTERN_CALLBACK_RELEASE_LABEL).unwrap();
         let global = asm.rfind(&ir_global_symbol("probe")).unwrap();

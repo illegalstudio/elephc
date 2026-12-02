@@ -401,6 +401,7 @@ fn lower_foreach_selected(
     // an iterated-and-mutated array is loaded with its stable payload representation.
     let _ = apply_loop_storage_contracts(ctx, loop_span, Some(array.span));
     apply_null_entry_boxing(ctx, None, body, None);
+    let boxed = apply_null_store_boxing(ctx, None, body, None);
     if value_by_ref {
         if let ExprKind::Variable(name) = &array.kind {
             if let Some(view) = ctx.live_native_mutation_locals.get(name).cloned() {
@@ -752,6 +753,7 @@ fn lower_foreach_selected(
     if let Some(pin) = receiver_pin {
         crate::ir_lower::ownership::release_if_owned(ctx, pin.value, Some(pin.span));
     }
+    finish_null_store_boxing(ctx, &boxed);
 }
 
 /// Reifies a property, static property, or nested element source as a local reference.

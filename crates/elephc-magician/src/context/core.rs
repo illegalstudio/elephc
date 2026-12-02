@@ -86,6 +86,8 @@ pub struct ElephcEvalContext {
     pub(super) enum_cases: HashMap<(String, String), RuntimeCellHandle>,
     pub(super) enum_case_values: HashMap<(String, String), RuntimeCellHandle>,
     pub(super) constants: HashMap<String, RuntimeCellHandle>,
+    /// Original spelling of each eval-defined constant, keyed by its folded lookup key.
+    pub(super) constant_names: HashMap<String, String>,
     pub(super) native_global_constants: SharedNative<HashMap<String, EvalNativeGlobalConstant>>,
     pub(super) native_user_constants: SharedNative<HashMap<String, EvalNativeUserConstant>>,
     pub(super) generic_templates: HashMap<String, crate::eval_ir::EvalGenericTemplate>,
@@ -145,6 +147,8 @@ pub struct ElephcEvalContext {
     /// (class, property storage name); a new object copies them.
     pub(super) instance_defaults: HashMap<(String, String), RuntimeCellHandle>,
     pub(super) included_main_file: Option<String>,
+    /// `declare(strict_types=...)` for the eval fragment currently executing.
+    pub(super) strict_types: bool,
     pub(super) error_reporting: i64,
     pub(super) error_handler: Option<EvalErrorHandlerState>,
     pub(super) error_handler_stack: Vec<Option<EvalErrorHandlerState>>,
@@ -194,7 +198,6 @@ pub struct ElephcEvalContext {
     pub(super) autoloading_classes: HashSet<String>,
     pub(super) function_stack: Vec<String>,
     pub(super) returns_by_ref: bool,
-    pub(super) strict_types: bool,
     /// `declare(ticks=N)`'s N, or 0 when no tick directive is in force.
     pub(super) tick_interval: i64,
     /// Statements executed since the last tick fired.
@@ -278,6 +281,7 @@ impl ElephcEvalContext {
             enum_cases: HashMap::new(),
             enum_case_values: HashMap::new(),
             constants: HashMap::new(),
+            constant_names: HashMap::new(),
             native_global_constants: SharedNative::default(),
             native_user_constants: SharedNative::default(),
             generic_templates: HashMap::new(),
@@ -319,6 +323,7 @@ impl ElephcEvalContext {
             include_execution_stack: Vec::new(),
             instance_defaults: HashMap::new(),
             included_main_file: None,
+            strict_types: false,
             error_reporting: crate::eval_php_profile::eval_all_error_mask(),
             error_handler: None,
             error_handler_stack: Vec::new(),
@@ -354,7 +359,6 @@ impl ElephcEvalContext {
             autoloading_classes: HashSet::new(),
             function_stack: Vec::new(),
             returns_by_ref: false,
-            strict_types: false,
             tick_interval: 0,
             tick_counter: 0,
             tick_functions: Vec::new(),
@@ -415,6 +419,7 @@ impl ElephcEvalContext {
             enum_cases: HashMap::new(),
             enum_case_values: HashMap::new(),
             constants: HashMap::new(),
+            constant_names: HashMap::new(),
             native_global_constants: SharedNative::default(),
             native_user_constants: SharedNative::default(),
             generic_templates: HashMap::new(),
@@ -456,6 +461,7 @@ impl ElephcEvalContext {
             include_execution_stack: Vec::new(),
             instance_defaults: HashMap::new(),
             included_main_file: None,
+            strict_types: false,
             error_reporting: crate::eval_php_profile::eval_all_error_mask(),
             error_handler: None,
             error_handler_stack: Vec::new(),
@@ -491,7 +497,6 @@ impl ElephcEvalContext {
             autoloading_classes: HashSet::new(),
             function_stack: Vec::new(),
             returns_by_ref: false,
-            strict_types: false,
             tick_interval: 0,
             tick_counter: 0,
             tick_functions: Vec::new(),
@@ -602,7 +607,6 @@ impl ElephcEvalContext {
         self.abi_owner_count -= 1;
         self.abi_owner_count == 0
     }
-
 }
 
 /// Enters one quiet-fetch operand scope on this thread.

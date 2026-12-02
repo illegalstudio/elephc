@@ -28,9 +28,9 @@ mod callables;
 pub(crate) mod clone_override_storage;
 pub(crate) mod scope_dynamic_storage;
 mod driver;
+mod element_values;
 mod extern_decl;
 mod functions;
-pub(crate) use functions::validate_unresolved_call_argument_order;
 mod generic_bounds;
 mod generic_method;
 mod generic_new;
@@ -85,6 +85,7 @@ thread_local! {
 
 mod ref_param_widening;
 mod promotable_arrays;
+mod array_layout_changes;
 pub(crate) mod null_probe;
 mod schema;
 mod stmt_check;
@@ -110,7 +111,7 @@ use crate::types::{
 
 pub use inference::{infer_expr_type_syntactic, infer_return_type_syntactic};
 pub(crate) use functions::call_validation::is_call_result_argument;
-pub(crate) use loop_storage::loop_assigned_local_names;
+pub(crate) use loop_storage::{loop_assigned_local_names, loop_null_assigned_local_names};
 pub(crate) use local_values::possibly_missing_read_key;
 pub(crate) use inference::closure_body_uses_this;
 pub(crate) use type_compat::{set_program_evaluates_code, take_ref_param_demotions};
@@ -206,6 +207,10 @@ pub(crate) struct Checker {
     /// join, so one parameter reached by closures of different shapes is typed for all of them
     /// instead of for whichever site was checked last.
     pub callable_param_site_sigs: HashMap<(String, String), HashMap<crate::span::Span, FunctionSig>>,
+    /// Function names written as string literals where a declared `callable` keeps the
+    /// string. Runtime string dispatch must reach each of them, including builtins it would
+    /// not resolve from an arbitrary runtime name.
+    pub declared_callable_names: std::collections::BTreeSet<String>,
     /// Whether the statement currently being checked was written in a file that opened with
     /// `declare(strict_types=1)`.
     ///
@@ -214,6 +219,12 @@ pub(crate) struct Checker {
     /// any statement check, which keeps class/constant/default-value checking on PHP's coercive
     /// rules — the behaviour elephc had before the directive was honoured.
     pub strict_types: bool,
+    /// Whether a direct call on one known concrete class may keep an undefined method and
+    /// lower it to PHP's runtime `Error` instead of failing compilation.
+    ///
+    /// Union/interface dispatch stays strict: every member must provide the method for the
+    /// closed-world vtable to be sound.
+    pub allow_undefined_method_calls: bool,
     /// Whether the checker is validating arguments synthesized by an internal callback site.
     /// These expressions describe engine-provided values, not caller-owned lvalues, so they
     /// must not publish reference aliases or boxed write-back metadata.
@@ -444,6 +455,9 @@ pub(crate) struct Checker {
     /// Abstract methods each trait-using class owes to its traits, by class name
     /// ([`schema::collect_trait_method_requirements`]).
     pub trait_method_requirements: HashMap<String, schema::TraitMethodRequirements>,
+    /// The first abstract trait binding failure of each class beside an abstract `as final`
+    /// import ([`crate::types::traits::final_abstract_import_overrides`]).
+    pub final_abstract_binding_failures: crate::types::traits::FinalAbstractBindingFailures,
     /// Own property order and trait-collision defaults of classes that use traits.
     pub trait_property_origins: schema::TraitPropertyOrigins,
     /// Name of the class currently being type-checked (used for `$this` resolution).
@@ -479,6 +493,10 @@ pub(crate) struct Checker {
     /// reference (`function &f()`). A `return $obj->prop` in such a body promotes the
     /// property to a reference property (see `reference_property_promotions`).
     pub current_by_ref_return: bool,
+    /// Whether the body currently being checked declares a `callable` return type. A string
+    /// literal it returns names a function the runtime callable dispatch must know, like a
+    /// literal bound to a declared `callable` parameter (see `declared_callable_names`).
+    pub current_return_declares_callable: bool,
     /// Nesting depth of closure bodies currently being type-checked. A non-zero
     /// depth means `$this` is allowed even outside a class method: such a
     /// closure can be bound to an object later via `Closure::bind` / `bindTo`.
@@ -509,6 +527,10 @@ pub(crate) struct Checker {
     pub extern_globals: HashMap<String, PhpType>,
     /// Libraries required by `#[link]` attributes on extern blocks, in link order.
     pub required_libraries: Vec<String>,
+    /// Subset of `required_libraries` whose bridge runtime a call site may reach.
+    pub runtime_bridge_libraries: Vec<String>,
+    /// Libraries a builtin named as a callable value requires (see `CheckResult`).
+    pub callable_builtin_libraries: Vec<String>,
     /// Best-known top-level variable types visible to `global` statements in the
     /// current file scope.
     pub top_level_env: TypeEnv,
@@ -549,6 +571,27 @@ pub(crate) struct Checker {
     /// promoting to `AssocArray` like a statically-known string key would. Mirrors
     /// the lowering's `foreach_int_key_locals` lifetime (per function, not popped).
     pub foreach_key_locals: HashSet<String>,
+    /// Locals whose checked type is a proof of what their cell holds, with that type.
+    ///
+    /// An ordinary assigned local is not one: `$t = null; if ($c) { $t = "s"; }` reads `string`
+    /// afterwards while the cell can still hold the `null`. Two bindings are recorded here:
+    /// the key and by-value value variables of an array `foreach` being checked, which hold an
+    /// element of the source, and a local whose guard exits on every other path
+    /// (`if (!is_bool($v)) { throw … }`), whose runtime tag the guard tested. An entry ends at
+    /// the first store to the name, and a loop binding also at the end of its loop;
+    /// `element_values` reads it to decide whether a boxed read may be projected.
+    pub proven_local_views: HashMap<String, PhpType>,
+    /// Names whose proof ended inside each conditional body being checked, innermost last.
+    ///
+    /// A body that may not run is a proof scope (`Checker::begin_proof_scope`): a proof it
+    /// adds must not reach its sibling bodies or the code after it, while a proof it ends is
+    /// gone for every enclosing scope as well.
+    pub proof_scope_invalidations: Vec<HashSet<String>>,
+    /// The proofs the body checked last held where it ended, `None` when it cannot fall through.
+    ///
+    /// The statement that owns the body takes it right after the check to join the bodies that
+    /// reach the code after it (`Checker::record_joined_body_proofs`).
+    pub body_exit_proofs: Option<HashMap<String, PhpType>>,
     /// The counter of the innermost `for` loop whose writes stay on packed storage, with the
     /// `local_conditional_depth` its body runs at.
     ///
@@ -735,6 +778,13 @@ pub(crate) struct Checker {
     /// payload representations have to agree; `validate_reference_property_bindings` checks that
     /// once the class table has settled.
     pub reference_property_bindings: Vec<(String, String, String, String, crate::span::Span)>,
+    /// Untyped properties that a by-reference call argument needs in boxed `Mixed` storage.
+    ///
+    /// PHP treats an untyped property as `mixed`; elephc infers a narrow storage type from its
+    /// default. Passing it to an untyped by-reference parameter would otherwise write a boxed
+    /// temporary back into that narrow slot. Recorded while checking and applied to `classes`
+    /// before lowering by `apply_reference_property_promotions`.
+    pub reference_property_storage_widenings: HashSet<(String, String)>,
     /// Classes a two-argument `clone()` in this program can hand an override array to.
     ///
     /// Recorded by the `clone` builtin's check hook, and applied to `classes` after checking by
@@ -756,6 +806,11 @@ pub(crate) struct Checker {
     /// every declared slot, while a strict ancestor's private name becomes a distinct dynamic
     /// property outside its declaring scope. Both need per-instance hash storage.
     pub scope_dynamic_mutation_targets: scope_dynamic_storage::ScopeDynamicMutationTargets,
+    /// Exact `(class, property)` names an ordinary PHP 8.5 write creates on a class without
+    /// `#[\AllowDynamicProperties]`. A later read of that name must type-check because the
+    /// per-instance hash holds it, even though no declared slot exists. Entries keep the
+    /// receiver class the site named; the read query accepts its ancestors and descendants.
+    pub dynamic_property_creations: std::collections::BTreeSet<(String, String)>,
     /// Statically-decided access violations that must lower to a catchable `Error` throw instead
     /// of a compile-time error, keyed by function-like scope and source span.
     ///
@@ -783,6 +838,9 @@ pub(crate) struct Checker {
     pub member_receiver_types: HashMap<(String, Span), Option<PhpType>>,
     /// Exact element proofs at declared-array appends; conflicting visits retain no proof.
     pub array_append_element_types: HashMap<(String, Span), Option<PhpType>>,
+    /// Scalar views of values written as container elements, agreed by every authoritative
+    /// visit to one scoped expression; see `element_values`.
+    pub element_value_views: crate::types::ElementValueViews,
     /// Integer reads agreed by every authoritative flow visit to one scoped local use.
     pub local_value_read_types: crate::types::LocalValueReadTypes,
     /// Named-function contexts and body scopes queried without their local branch guards.
@@ -1086,6 +1144,11 @@ pub(crate) struct Checker {
     /// span -> the SET of local NAMES promoted to hash storage there. See
     /// `CheckResult::sparse_key_write_sites`.
     pub sparse_key_write_sites: HashMap<Span, HashSet<String>>,
+    /// Key-preserving sort calls that promote their packed receiver to an int-keyed hash, as
+    /// call span -> the locals retyped there. See `CheckResult::array_layout_change_sites`.
+    pub array_layout_change_sites: HashMap<Span, HashSet<String>>,
+    /// The current body's key-sort receivers whose alias set is known exactly.
+    pub key_sort_alias_sites: array_layout_changes::KeySortAliasSites,
     /// Typed scalar packed locals promoted to hash storage only at run time, and their whole-value
     /// reads typed `array<mixed>`. See `CheckResult::promotable_arrays`.
     pub promotable_arrays: crate::types::PromotableArrays,
@@ -1142,9 +1205,23 @@ pub(crate) struct Checker {
     /// yet") and therefore cannot answer this question: an `unset` above the body's only `eval`
     /// sees no barrier at all. Per-body, like every other field in [`SavedLocalBindingScope`].
     pub body_contains_eval: bool,
+    /// Locals of the body being checked that receive `$local[$key] = &$source` ANYWHERE in it.
+    ///
+    /// Recorded by `mixed_storage_scan::run_mixed_storage_scan` before the body's first statement
+    /// is checked. Binding an entry by reference makes lowering box every value of a hash, while
+    /// the checked type keeps the source's value type, so a spread of such a hash keeps PHP's
+    /// boxed `iterable` variadic tail instead of specializing it from that type. Per-body, like
+    /// every other field in [`SavedLocalBindingScope`].
+    pub reference_entry_locals: HashSet<String>,
     /// Whether any checked body contains eval. Runtime fragments can write missing names on AOT
     /// objects even when no equivalent property mutation is visible in the source AST.
     pub program_contains_eval: bool,
+    /// Literal `define("NAME", …)` names found while normalizing property defaults, including
+    /// calls inside functions the checker does not evaluate.
+    ///
+    /// A compiled `define()` writes native global storage, so EIR lowering must keep that lookup
+    /// for these names even when an unrelated `eval()` makes the program eval-aware.
+    pub native_defined_constants: HashSet<String>,
     /// Names of the CURRENT body's locals that the syntactic pre-scan marked as whole-frame boxed
     /// `Mixed` storage, because they are assigned incompatible types across a branch.
     ///
@@ -1207,6 +1284,17 @@ pub(crate) struct Checker {
     /// when a body is visited again as types settle; the exception-flow analysis keeps a
     /// `catch (TypeError)` around exactly these sites.
     pub binding_type_error_sites: HashSet<Span>,
+    /// Argument spans binding a `mixed`/union value to a declared scalar
+    /// parameter, and returned-expression spans reaching a declared `string`/`float`/`bool`
+    /// return, where EIR lowering emits the runtime `TypeError` check.
+    pub scalar_guard_arg_sites: HashSet<Span>,
+    /// The subset of `scalar_guard_arg_sites` recorded inside a function, method, closure or
+    /// class body: the only ones a callee exception summary can see (see
+    /// `driver::check_types_impl`).
+    pub summary_scalar_guard_arg_sites: HashSet<Span>,
+    /// Whether this pass opened a `try` region, the only place callee exception summaries
+    /// change the checker's flow (see `driver::check_types_impl`).
+    pub entered_exception_region: bool,
     /// The warnings that BELONG to a local-binding decision, keyed by that decision's
     /// `(span, local name)` instead of being pushed straight into `warnings`.
     ///
@@ -1284,6 +1372,7 @@ pub(crate) struct SavedLocalBindingScope {
     guarded_unions: HashMap<String, GuardedLocalStorage>,
     pending_ref_captures: HashSet<String>,
     contains_eval: bool,
+    reference_entry_locals: HashSet<String>,
     numeric_regions: HashMap<Span, HashSet<String>>,
     numeric_region_retypes: HashSet<(Span, String)>,
     numeric_region_dependents: HashMap<String, HashSet<String>>,
@@ -1641,6 +1730,7 @@ impl Checker {
             guarded_unions: std::mem::take(&mut self.guarded_union_types),
             pending_ref_captures: std::mem::take(&mut self.pending_ref_capture_invalidations),
             contains_eval: self.body_contains_eval,
+            reference_entry_locals: std::mem::take(&mut self.reference_entry_locals),
             numeric_regions: std::mem::take(&mut self.numeric_region_sites),
             numeric_region_retypes: std::mem::take(&mut self.numeric_region_retypes),
             numeric_region_dependents: std::mem::take(&mut self.numeric_region_dependents),
@@ -1686,6 +1776,7 @@ impl Checker {
         self.guarded_union_types = saved.guarded_unions;
         self.pending_ref_capture_invalidations = saved.pending_ref_captures;
         self.body_contains_eval = saved.contains_eval;
+        self.reference_entry_locals = saved.reference_entry_locals;
         self.numeric_region_sites = saved.numeric_regions;
         self.numeric_region_retypes = saved.numeric_region_retypes;
         self.numeric_region_dependents = saved.numeric_region_dependents;
@@ -1819,8 +1910,10 @@ impl Checker {
     /// here on the environment entry is the region's own fact and an assignment measures itself
     /// against it in the ordinary way.
     ///
-    /// A no-op for a name no guard has narrowed, which is every name most of the time.
+    /// The store also ends any proof recorded for the name in `proven_local_views`. Otherwise
+    /// a no-op for a name no guard has narrowed, which is every name most of the time.
     pub(crate) fn record_store_over_flow_narrowing(&mut self, name: &str) {
+        self.end_local_proof(name);
         if let Some(entry) = self.narrowed_local_origins.get_mut(name) {
             self.next_guard_binding_revision += 1;
             entry.binding_revision = self.next_guard_binding_revision;
@@ -1881,6 +1974,7 @@ impl Checker {
         self.first_class_callable_targets.remove(name);
         self.reflection_class_targets.remove(name);
         self.foreach_key_locals.remove(name);
+        self.end_local_proof(name);
     }
 
     /// The `string_suffix_locals` value of a name whose suffix is not one known literal.
@@ -2188,6 +2282,17 @@ pub struct CheckOptions {
     pub demotable_runtime_faults: bool,
 }
 
+/// Returns whether a declared type annotation names `callable`, alone, nullable or as a union
+/// member.
+pub(crate) fn type_expr_declares_callable(type_expr: &TypeExpr) -> bool {
+    match type_expr {
+        TypeExpr::Named(name) => name.as_str().eq_ignore_ascii_case("callable"),
+        TypeExpr::Nullable(inner) => type_expr_declares_callable(inner),
+        TypeExpr::Union(members) => members.iter().any(type_expr_declares_callable),
+        _ => false,
+    }
+}
+
 /// Returns whether a called name is PHP's `unset`, the only builtin that ends a local binding.
 ///
 /// ONE recogniser for all three sides of the feature — the pre-scan's disqualification
@@ -2221,7 +2326,7 @@ pub(crate) fn is_unset_call(name: &str) -> bool {
 /// — `self.classes`, at both current call sites — can still record.
 pub(crate) fn record_throw_access_site(
     sites: &mut HashMap<(String, Span), ThrowAccessInfo>,
-    scope: String,
+    scope: impl Into<String>,
     span: Span,
     info: ThrowAccessInfo,
 ) {
@@ -2234,7 +2339,7 @@ pub(crate) fn record_throw_access_site(
     if span.line == 0 {
         return;
     }
-    sites.insert((scope, span), info);
+    sites.insert((scope.into(), span), info);
 }
 
 #[derive(Clone)]
@@ -2268,6 +2373,11 @@ pub(crate) struct FnDecl {
     /// Attribute groups attached to the original `function` declaration.
     /// Currently consulted only for `#[\Deprecated]` detection.
     pub attributes: Vec<crate::parser::ast::AttributeGroup>,
+    /// Whether this declaration came from compiler-injected `SourceMode::Internal` code.
+    ///
+    /// Such functions model PHP internals, so a matching `PreludeProvided` contract keeps the
+    /// internal maximum arity instead of PHP's user-function surplus-argument tolerance.
+    pub internal_prelude: bool,
 }
 
 /// Runs the type checker on `program` for the given `target` with default
@@ -2403,11 +2513,14 @@ fn check_types_on_compiler_stack(
         requested_method_instantiations: checker.requested_method_instantiations,
         generic_method_sites: checker.generic_method_sites,
         generic_new_sites: checker.generic_new_sites,
+        program_contains_eval: checker.program_contains_eval,
+        native_defined_constants: checker.native_defined_constants,
         global_env,
         functions: checker.functions,
         function_attribute_names,
         function_attribute_args,
         callable_param_sigs: checker.callable_param_sigs,
+        declared_callable_names: checker.declared_callable_names,
         return_alias_summaries,
         callable_return_sigs: checker.callable_return_sigs,
         callable_array_return_sigs: checker.callable_array_return_sigs,
@@ -2419,6 +2532,8 @@ fn check_types_on_compiler_stack(
         extern_classes: checker.extern_classes,
         extern_globals: checker.extern_globals,
         required_libraries: checker.required_libraries,
+        runtime_bridge_libraries: checker.runtime_bridge_libraries,
+        callable_builtin_libraries: checker.callable_builtin_libraries,
         warnings,
         throw_access_sites: checker.throw_access_sites,
         builtin_call_types: checker.builtin_call_types,
@@ -2427,12 +2542,14 @@ fn check_types_on_compiler_stack(
         array_push_property_plans: checker.array_push_property_plans,
         member_receiver_types: checker.member_receiver_types,
         array_append_element_types: checker.array_append_element_types,
+        element_value_views: checker.element_value_views,
         local_value_read_types: checker.local_value_read_types,
         flow_typed_property_accesses: checker.flow_typed_property_accesses,
         boxed_reference_promotion_sites: checker.boxed_reference_promotion_sites,
         binding_type_error_sites: checker.binding_type_error_sites,
         buffer_read_sites: checker.buffer_read_observations.into_iter()
             .filter_map(|(span, buffer)| buffer.then_some(span)).collect(),
+        scalar_guard_arg_sites: checker.scalar_guard_arg_sites,
         first_class_builtin_call_types: checker.first_class_builtin_call_types,
         loop_storage_types: checker.loop_storage_types,
         string_incdec_locals: checker.string_incdec_locals,
@@ -2453,6 +2570,7 @@ fn check_types_on_compiler_stack(
         local_retype_sites: checker.local_retype_sites,
         mixed_storage_store_sites: checker.mixed_storage_store_sites,
         sparse_key_write_sites: checker.sparse_key_write_sites,
+        array_layout_change_sites: checker.array_layout_change_sites,
         promotable_arrays: checker.promotable_arrays,
         user_filters_reachable: checker.user_filters_reachable,
         user_filter_registered: checker.user_filter_registered,
@@ -2611,6 +2729,90 @@ fn apply_reference_property_promotions(checker: &mut Checker) {
             checker.reference_property_promotions.insert((class.to_string(), property.to_string()));
         }
     }
+    let widenings = std::mem::take(&mut checker.reference_property_storage_widenings);
+    for (access_class, prop) in widenings {
+        let mut declaring = checker
+            .classes
+            .get(&access_class)
+            .and_then(|info| info.property_declaring_classes.get(&prop).cloned())
+            .unwrap_or_else(|| access_class.clone());
+        // A subclass may redeclare the untyped property (with its own default). PHP keeps
+        // one property for the whole hierarchy, so widening only the class the access names
+        // desynchronises every redeclaration below it: an inherited method would read a
+        // slot whose representation no longer matches the method's lowering. Start from the
+        // topmost declaration and widen every untyped slot in that subtree.
+        // A PRIVATE declaration is a property of its own: a child that redeclares the same
+        // name gets a separate slot, so widening one must not cross into the other.
+        let declares_private = |name: &str| {
+            checker
+                .classes
+                .get(name)
+                .and_then(|info| info.property_visibilities.get(&prop))
+                .is_some_and(|visibility| *visibility == crate::parser::ast::Visibility::Private)
+        };
+        if !declares_private(&declaring) {
+            while let Some(parent) = checker
+                .classes
+                .get(&declaring)
+                .and_then(|info| info.parent.clone())
+            {
+                // A parent that only INHERITS the property still shares the slot: jump through
+                // it to the ancestor that declares it instead of stopping the walk at the
+                // immediate parent.
+                let Some(owner) = checker
+                    .classes
+                    .get(&parent)
+                    .and_then(|info| info.property_declaring_classes.get(&prop).cloned())
+                else {
+                    break;
+                };
+                if owner == declaring || declares_private(&owner) {
+                    break;
+                }
+                declaring = owner;
+            }
+        }
+        let hierarchy: HashSet<String> = checker
+            .classes
+            .keys()
+            .filter(|name| {
+                let mut current = Some(name.as_str());
+                let mut seen = HashSet::default();
+                while let Some(name) = current {
+                    if name == declaring {
+                        return true;
+                    }
+                    if !seen.insert(name) {
+                        break;
+                    }
+                    current = checker
+                        .classes
+                        .get(name)
+                        .and_then(|info| info.parent.as_deref());
+                }
+                false
+            })
+            .cloned()
+            .collect();
+        for (name, info) in checker.classes.iter_mut() {
+            if !hierarchy.contains(name) {
+                continue;
+            }
+            let Some(slot) = info.visible_property_index(&prop) else {
+                continue;
+            };
+            if info.property_slot_is_declared(slot, &prop)
+                || info.property_slot_is_reference(slot, &prop)
+                || !info
+                    .property_declaring_classes
+                    .get(&prop)
+                    .is_some_and(|decl| hierarchy.contains(decl))
+            {
+                continue;
+            }
+            info.properties[slot].1 = PhpType::Mixed;
+        }
+    }
     let promotions = std::mem::take(&mut checker.reference_property_promotions);
     for (access_class, prop) in promotions {
         let declaring = checker
@@ -2682,9 +2884,9 @@ mod throw_access_site_tests {
     fn a_located_violation_is_recorded() {
         let mut sites = HashMap::default();
         let span = Span::new(7, 3);
-        record_throw_access_site(&mut sites, String::new(), span, readonly_violation(span));
+        record_throw_access_site(&mut sites, "Base::run", span, readonly_violation(span));
         assert_eq!(sites.len(), 1);
-        assert!(sites.contains_key(&(String::new(), span)));
+        assert!(sites.contains_key(&("Base::run".to_string(), span)));
     }
 
     /// A violation the checker CANNOT locate never becomes a key.
@@ -2698,7 +2900,7 @@ mod throw_access_site_tests {
         let mut sites = HashMap::default();
         record_throw_access_site(
             &mut sites,
-            String::new(),
+            "Base::run",
             Span::dummy(),
             readonly_violation(Span::dummy()),
         );

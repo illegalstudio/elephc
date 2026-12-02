@@ -271,12 +271,13 @@ impl Checker {
                     // `Class::method`, the scope the by-ref widening and the loop storage key on:
                     // spelled once per body, not once per parameter and again for the body.
                     let method_scope = format!("{}::{}", class.name, method.name);
-                    for (i, (pname, type_ann, _, _)) in method.params.iter().enumerate() {
+                    for (i, (pname, type_ann, _, is_ref)) in method.params.iter().enumerate() {
                         let ty = if let Some(type_ann) = type_ann {
-                            let declared = self.resolve_declared_param_type_hint(
+                            let declared = self.resolve_declared_param_storage_hint(
                                 type_ann,
                                 method.span,
                                 &format!("Method parameter ${}", pname),
+                                *is_ref,
                             )?;
                             // A declared bare `array` remains generic. Call boundaries normalize
                             // concrete indexed/hash payloads while the method body dispatches on
@@ -320,6 +321,24 @@ impl Checker {
                         // the raw representation declared by its generated signature.
                         let ty = if method_key == "__unserialize" && i == 0 && method.span.line != 0 {
                             PhpType::php_array()
+                        } else {
+                            ty
+                        };
+                        // Keep the body environment aligned with the widened ABI slot the
+                        // signature builders publish for fileinfo's runtime-checked params.
+                        // A userland class named `finfo` keeps its declared storage.
+                        let ty = if self
+                            .classes
+                            .get(&class.name)
+                            .is_some_and(|info| info.is_internal)
+                            || self.internal_class_decls.contains(&class.name)
+                        {
+                            crate::fileinfo_prelude::abi::widened_method_param(
+                                &class.name,
+                                &method.name,
+                                i,
+                            )
+                            .unwrap_or(ty)
                         } else {
                             ty
                         };
@@ -379,6 +398,10 @@ impl Checker {
                     self.current_method = Some(method_key.clone());
                     self.current_method_is_static = method.is_static;
                     self.current_by_ref_return = method.by_ref_return;
+                    self.current_return_declares_callable = method
+                        .return_type
+                        .as_ref()
+                        .is_some_and(crate::types::checker::type_expr_declares_callable);
                     let loop_storage_scope = method_scope;
                     self.clear_loop_storage_scope(&loop_storage_scope);
                     self.begin_promotable_walk(&loop_storage_scope);
@@ -617,6 +640,7 @@ impl Checker {
                     self.current_method = None;
                     self.current_method_is_static = false;
                     self.current_by_ref_return = false;
+                    self.current_return_declares_callable = false;
                     self.current_loop_storage_scope = previous_loop_storage_scope;
                     worklist.record(
                         unit,
@@ -1633,7 +1657,7 @@ impl Checker {
         callable_return_sigs: &[FunctionSig],
         callable_array_return_sigs: &[FunctionSig],
     ) {
-        let callable_sig = (return_type == &PhpType::Callable)
+        let callable_sig = return_type.is_callable_like()
             .then(|| matching_callable_sig(callable_return_sigs))
             .flatten();
         let callable_array_sig = is_callable_array_return_type(return_type)

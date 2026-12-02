@@ -46,12 +46,28 @@ pub(super) fn check(
             }
             if let Some(arg) = args.first() {
                 let ty = checker.infer_type(arg, env)?;
-                // php's `exit(string|int $status)`: a string is printed and the process ends
-                // with status 0, an int is the status. A boxed (`mixed`) status is dispatched on
-                // its run-time tag; `int|float` and every other static type stay refused with the
-                // clearer word.
-                if !matches!(ty, PhpType::Int | PhpType::Str | PhpType::Mixed) {
-                    return Err(CompileError::new(span, "exit() argument must be integer"));
+                // PHP declares `string|int` and applies its weak scalar coercions to bool,
+                // float and null. A boxed or nullable scalar value dispatches on its runtime
+                // tag; static unsupported values keep a clear frontend diagnostic.
+                let supported = matches!(
+                    ty,
+                    PhpType::Int
+                        | PhpType::Str
+                        | PhpType::Bool
+                        | PhpType::False
+                        | PhpType::Float
+                        | PhpType::Void
+                        | PhpType::Mixed
+                        | PhpType::Object(_)
+                        | PhpType::Array(_)
+                        | PhpType::AssocArray { .. }
+                ) || (matches!(ty, PhpType::Union(_))
+                    && matches!(
+                        ty.codegen_repr(),
+                        PhpType::Mixed | PhpType::TaggedScalar
+                    ));
+                if !supported {
+                    return Err(CompileError::new(span, "exit() argument must be string or integer"));
                 }
             }
             Ok(PhpType::Void)

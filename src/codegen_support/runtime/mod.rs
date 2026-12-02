@@ -20,6 +20,7 @@ mod compare;
 mod curl;
 pub(crate) mod data;
 pub(crate) mod diagnostics;
+mod filter_regex;
 mod error_handlers;
 mod handler_state;
 /// The last-diagnostic record `error_get_last()` reads.
@@ -47,6 +48,7 @@ mod pointers;
 mod resource_ids;
 mod resource_inventory;
 pub(crate) use resource_inventory::DEFAULT_CONTEXT_PAYLOAD;
+pub(crate) mod property_ref_cells;
 pub(crate) mod reference_cells;
 /// PHP's `round($num, $precision, $mode)` runtime implementation (`__rt_round_mode`).
 mod round_mode;

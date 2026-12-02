@@ -25,12 +25,14 @@ mod catalog_constants_tokenizer;
 mod catalog_constants_curl;
 mod catalog_data;
 mod catalog_locale;
+mod catalog_filter;
 mod catalog_gmp;
 mod catalog_data_additional;
 mod catalog_mbstring;
 mod catalog_pcntl;
 mod catalog_tidy;
 mod catalog_xml;
+mod catalog_zip;
 #[cfg(feature = "curl")]
 mod catalog_curl;
 mod catalog_surfaces;
@@ -40,6 +42,7 @@ mod core_attributes;
 mod eval_profile;
 mod extensions;
 mod id;
+mod internal_final;
 mod module;
 mod object_operators;
 mod php_version;
@@ -52,6 +55,8 @@ mod spec;
 mod type_spec;
 pub mod mbstring_abi;
 pub mod output_abi;
+pub mod pcre_errors;
+pub mod phpinfo;
 pub mod string_literal;
 pub mod reflection_format;
 pub mod reflection_methods;
@@ -74,6 +79,9 @@ pub use constant_deprecation::{
     ConstantDeprecation,
 };
 pub use id::BuiltinId;
+pub use internal_final::{
+    is_internal_readonly_class, INTERNAL_FINAL_CLASSES, INTERNAL_READONLY_CLASSES,
+};
 pub use core_functions::CORE_FUNCTION_NAMES;
 pub use core_constants::{core_environment_constant, EXECUTABLE_PATH_DEFAULT_KIND};
 pub use core_attributes::{core_attribute_flags, CORE_ATTRIBUTE_CONSTANTS, CORE_ATTRIBUTE_IS_REPEATABLE, CORE_ATTRIBUTE_TARGET_ALL};
@@ -83,9 +91,10 @@ pub use object_operators::{
     ObjectCast, ObjectDimension, ObjectOperandDispatch, ObjectOrdering, ObjectProperty, ObjectPropertyUpdate,
     ObjectShift, BCMATH_NUMBER_OPERATORS, GMP_CASTS, GMP_OPERATORS, TIDY_CASTS, TIDY_OPERATORS,
 };
-pub use catalog_gmp::FUNCTIONS as GMP_FUNCTIONS;
+pub use catalog_gmp::{FUNCTIONS as GMP_FUNCTIONS, GMP_VERSION};
 pub use php_version::PhpVersion;
 pub use registry::{contracts, lookup, lookup_id};
+pub use catalog_constants_tokenizer::token_const_id;
 pub use symbol_registry::{
     canonical_constant_name, classes, constants, is_operator_class_name, lookup_class, lookup_constant,
 };

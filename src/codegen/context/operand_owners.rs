@@ -9,12 +9,10 @@
 //! - Publishing a slot may consume its source; another consumer must retain a separate lease.
 //! - Evaluation slots cleared with UnsetLocal transfer their owner and do not match this query.
 
-#[cfg(test)]
 use crate::ir::{Function, InstId, ValueId};
 
 /// Returns whether a scoped caller slot will retire this SSA owner's reference.
-#[cfg(test)]
-pub(super) fn has_scoped_cleanup(
+pub(in crate::codegen) fn has_scoped_cleanup(
     function: &Function,
     value: ValueId,
     current: Option<InstId>,

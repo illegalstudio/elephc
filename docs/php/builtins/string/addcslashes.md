@@ -1,6 +1,6 @@
 ---
 title: "addcslashes()"
-description: "Quotes the listed characters with C-style backslash escapes."
+description: "Returns a string with backslashes before characters listed in a character set, including ranges."
 ---
 
 ## addcslashes()
@@ -9,7 +9,7 @@ description: "Quotes the listed characters with C-style backslash escapes."
 function addcslashes(string $string, string $characters): string
 ```
 
-Quotes the listed characters with C-style backslash escapes.
+Returns a string with backslashes before characters listed in a character set, including ranges.
 
 **Parameters**:
 - `$string` (`string`)

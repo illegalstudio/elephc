@@ -45,16 +45,23 @@ pub(in crate::interpreter) fn eval_preg_regex(
     function: &str,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<Regex>, EvalStatus> {
+    // Every eval `preg_*` call starts from a clean `preg_last_error()`.
+    eval_preg_set_last_error(0);
     let pattern = values.string_bytes(pattern)?;
-    match eval_preg_pattern_parts(&pattern) {
-        Ok((body, modifiers)) => Regex::compile_or_warn(&body, modifiers, function, values),
+    let regex = match eval_preg_pattern_parts(&pattern) {
+        Ok((body, modifiers)) => Regex::compile_or_warn(&body, modifiers, function, values)?,
         Err(rejection) => {
             // The shim turns the recorded reason into this compile's failure, so the warning is
-            // worded, and preg_last_error() set, exactly as for compiled code.
+            // worded exactly as for compiled code.
             rejection.record();
-            Regex::compile_or_warn(b"", EvalPregModifiers::default(), function, values)
+            Regex::compile_or_warn(b"", EvalPregModifiers::default(), function, values)?
         }
+    };
+    // php records PREG_INTERNAL_ERROR for a pattern it rejects.
+    if regex.is_none() {
+        eval_preg_set_last_error(EVAL_PREG_INTERNAL_ERROR);
     }
+    Ok(regex)
 }
 
 /// Splits a PHP delimited regex into body bytes and supported modifiers, as php parses it:

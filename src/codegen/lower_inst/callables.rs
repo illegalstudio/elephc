@@ -10,6 +10,8 @@
 //!   comparing candidates, then reuses direct-call ABI materialization.
 //! - Callable descriptors use a uniform invoker ABI with Mixed argument arrays;
 //!   signature-dependent direct dispatch stays on explicit guarded paths.
+//! - Callable-array selectors join before argument normalization and invocation,
+//!   retaining separate owned-instance and persistent-static descriptor paths.
 
 use crate::codegen::platform::Arch;
 use crate::codegen_support::data_section::DataWord;
@@ -30,7 +32,7 @@ use crate::types::{FunctionSig, PhpType};
 
 use super::super::context::FunctionContext;
 use super::super::shared_state::{
-    CallableResolverMiss, CallableResolverSpec, CaseTableForm, DynamicPropHelperKind,
+    CallableResolverMiss, CaseTableForm, DynamicPropHelperKind,
     RuntimeInstanceMethodDescriptorTemplate, ScopeInstanceTables,
 };
 use super::{
@@ -50,6 +52,14 @@ use crate::codegen::{CodegenIrError, Result};
 
 mod instance_expr;
 pub(super) mod results;
+mod scope;
+mod scope_probe;
+mod selector_tables;
+mod shared_selector;
+use scope::{factory_method_visible, inherits_lexical_private_static};
+pub(in crate::codegen) use scope_probe::emit_scope_is_callable_probe;
+pub(in crate::codegen) use shared_selector::{emit_pending_callable_selectors, SharedCallableSelectorKey};
+use shared_selector::SelectorPolicy;
 
 const MIXED_METHOD_TAG_OFFSET: usize = 0;
 const MIXED_METHOD_PAYLOAD_OFFSET: usize = 16;
@@ -129,7 +139,7 @@ fn php_argument_type_name(ty: &PhpType) -> String {
         PhpType::Array(_) => "array".to_string(),
         PhpType::AssocArray { .. } => "array".to_string(),
         PhpType::Iterable => "iterable".to_string(),
-        PhpType::Callable => "callable".to_string(),
+        PhpType::Callable | PhpType::DeclaredCallable => "callable".to_string(),
         PhpType::Object(name) => name.clone(),
         PhpType::Void | PhpType::Never => "null".to_string(),
         PhpType::Mixed | PhpType::Union(_) | PhpType::TaggedScalar => "mixed".to_string(),
@@ -254,7 +264,9 @@ pub(super) fn lower_callable_descriptor_invoke(
             "callable_descriptor_invoke",
         ),
         PhpType::Mixed | PhpType::Union(_) => {
-            if uses_shared_boxed_normalizer(ctx, inst, callable) {
+            if value_holds_only_closures(ctx, callable)? && eval_callback_context(ctx).is_none() {
+                lower_closure_union_descriptor_invoke(ctx, inst, callable, arg_mixed)
+            } else if uses_shared_boxed_normalizer(ctx, inst, callable) {
                 lower_shared_mixed_descriptor_invoke(ctx, inst, callable, arg_mixed)
             } else {
                 lower_mixed_callable_descriptor_invoke(
@@ -313,6 +325,60 @@ fn uses_shared_boxed_normalizer(ctx: &FunctionContext<'_>, inst: &Instruction, c
         && !crate::codegen::shared_mixed_callable::scope_reaches_non_public_methods(ctx)
 }
 
+/// Returns whether a boxed value can only hold a Closure descriptor or null (`?Closure`).
+///
+/// Such a value never carries a function name, a callable array or an invokable object, so its
+/// invocation needs no candidate selection at all.
+fn value_holds_only_closures(ctx: &FunctionContext<'_>, value: ValueId) -> Result<bool> {
+    Ok(match ctx.raw_value_php_type(value)? {
+        PhpType::Union(members) => {
+            members.iter().any(|member| *member == PhpType::Callable)
+                && members.iter().all(|member| matches!(member, PhpType::Callable | PhpType::Void))
+        }
+        _ => false,
+    })
+}
+
+/// Invokes a boxed `Closure|null` value through its descriptor without any candidate selector.
+///
+/// Only the descriptor tag can occur besides null, so the open name, array and object ladders
+/// (and the wrapper for every builtin they link) are unnecessary. A non-descriptor value raises
+/// the same catchable `TypeError` the shared argument normalizer reports. A program with eval
+/// support keeps the general path: an eval-created Closure is an object, not a descriptor.
+fn lower_closure_union_descriptor_invoke(
+    ctx: &mut FunctionContext<'_>, inst: &Instruction, callable: ValueId, arguments: ValueId,
+) -> Result<()> {
+    let not_closure = ctx.next_label("closure_union_not_callable");
+    let done = ctx.next_label("closure_union_done");
+    let descriptor = abi::nested_call_reg(ctx.emitter);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.load_value_to_reg(callable, "x0")?;
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+            ctx.emitter.instruction(&format!("cmp x0, #{}", MIXED_TAG_CALLABLE)); // only a Closure descriptor is callable here
+            ctx.emitter.instruction(&format!("b.ne {}", not_closure));          // null (or any other tag) is not a valid callback
+            ctx.emitter.instruction(&format!("mov {}, x1", descriptor));        // keep the borrowed Closure descriptor for the invoker
+        }
+        Arch::X86_64 => {
+            ctx.load_value_to_reg(callable, "rax")?;
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+            ctx.emitter.instruction(&format!("cmp rax, {}", MIXED_TAG_CALLABLE)); // only a Closure descriptor is callable here
+            ctx.emitter.instruction(&format!("jne {}", not_closure));           // null (or any other tag) is not a valid callback
+            ctx.emitter.instruction(&format!("mov {}, rdi", descriptor));       // keep the borrowed Closure descriptor for the invoker
+        }
+    }
+    emit_descriptor_reg_invoker_call_with_mixed_arg(
+        ctx, inst, descriptor, arguments, "callable_descriptor_invoke", false,
+    )?;
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&not_closure);
+    emit_callable_conversion_error(
+        ctx, CallableConversionError::Type("Argument must be a valid callback"),
+    );
+    ctx.emitter.label(&done);
+    Ok(())
+}
+
 /// Resolves an unrestricted boxed callback once per module instead of expanding every candidate.
 fn lower_shared_mixed_descriptor_invoke(
     ctx: &mut FunctionContext<'_>, inst: &Instruction, callable: ValueId, arguments: ValueId,
@@ -327,6 +393,18 @@ fn lower_shared_mixed_descriptor_invoke(
         CALLBACK_KIND_CALL_USER_FUNC_ARRAY => CALL_USER_FUNC_ARRAY_CALLBACK_PREFIX,
         _ => "",
     };
+    // PHP resolves the callback from the calling scope: try the methods only this class can
+    // call before the shared (public) normalizer. A scope without any emits nothing.
+    let normalized = ctx.next_label("scope_callable_normalized");
+    shared_selector::emit_scope_extras(ctx, callable, SelectorPolicy {
+        op_name: "callable argument",
+        retain_existing_descriptor: true,
+        string_type_error: Some(CallableConversionError::Type("Argument must be a valid callback")),
+        invalid_type_error: Some(CallableConversionError::Type("Argument must be a valid callback")),
+        arity: None,
+        scoped: true,
+        fresh_closure: false,
+    }, &normalized)?;
     ctx.load_value_to_result(callable)?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
@@ -344,6 +422,7 @@ fn lower_shared_mixed_descriptor_invoke(
     abi::emit_symbol_address(ctx.emitter, address, "_callable_failure_prefix");
     abi::emit_store_zero_to_address(ctx.emitter, address, 0);
     abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    ctx.emitter.label(&normalized);
     let descriptor = abi::nested_call_reg(ctx.emitter);
     abi::emit_reg_move(ctx.emitter, descriptor, abi::int_result_reg(ctx.emitter));
     emit_descriptor_reg_invoker_call_with_mixed_arg(
@@ -451,13 +530,7 @@ pub(in crate::codegen) fn lower_mixed_callable_descriptor_invoke_inline(
     let fatal_label = ctx.next_label("mixed_callable_not_callable");
     let invoke_label = ctx.next_label("mixed_callable_invoke_resolved");
     let done_label = ctx.next_label("mixed_callable_done");
-    let eval_fallback_slot = if crate::codegen::eval_callable_helpers::module_needs_eval_callable_descriptor_support(
-        ctx.module,
-    ) {
-        super::builtins::eval::eval_context_local_slot(ctx)
-    } else {
-        None
-    };
+    let eval_fallback_slot = eval_callback_context(ctx);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.load_value_to_reg(callable, "x0")?;
@@ -517,6 +590,9 @@ pub(in crate::codegen) fn lower_mixed_callable_descriptor_invoke_inline(
         string_eval_label.as_deref(),
         None,
         None,
+        None,
+        false,
+        false,
         None,
     )?;
     abi::emit_reg_move(
@@ -712,6 +788,8 @@ fn lower_open_mixed_callable_descriptor_invoke_via_value(
         None,
         None,
         Some(inaccessible),
+        false,
+        false,
     )?;
     let descriptor_reg = abi::nested_call_reg(ctx.emitter).to_string();
     let owned_flag_reg = runtime_descriptor_owned_flag_reg(ctx);
@@ -725,6 +803,70 @@ fn lower_open_mixed_callable_descriptor_invoke_via_value(
         arg_mixed,
         op_name,
     )
+}
+
+/// Catchable error selected by a callable-conversion surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::codegen) enum CallableConversionError { Type(&'static str), Error(&'static str) }
+
+impl CallableConversionError {
+    /// The message the conversion surface raises with.
+    pub(in crate::codegen) fn message(self) -> &'static str {
+        match self {
+            Self::Type(message) | Self::Error(message) => message,
+        }
+    }
+}
+
+/// Emits the conversion surface's PHP exception class.
+fn emit_callable_conversion_error(ctx: &mut FunctionContext<'_>, error: CallableConversionError) {
+    match error {
+        CallableConversionError::Type(message) => super::exceptions::emit_type_error(ctx, message),
+        CallableConversionError::Error(message) => super::exceptions::emit_error(ctx, message),
+    }
+}
+
+/// Normalizes a factory operand with the instruction's lexical method visibility.
+pub(super) fn emit_factory_callable_descriptor(
+    ctx: &mut FunctionContext<'_>, callable: ValueId, dynamic: bool,
+) -> Result<()> {
+    let error = if dynamic { CallableConversionError::Error("Value is not callable") }
+        else { CallableConversionError::Type("Failed to create closure from callable") };
+    let scoped = ctx.lexical_class().is_some();
+    emit_runtime_mixed_callable_descriptor_value_impl(ctx, callable, "callable_factory", true,
+        crate::strict_php::is_enabled(), Some(error), Some(error), None, None, scoped, true)
+}
+
+/// Replaces the persistent descriptor in the result register with a new `Closure` copy.
+///
+/// A function name, a `"Class::method"` string and a static callable array select a descriptor
+/// in the data section that every conversion shares. PHP creates a distinct Closure object per
+/// conversion, so the factory surfaces copy that header into an owned allocation with its own
+/// object handle, like `name(...)` does.
+fn emit_fresh_closure_from_persistent_descriptor(ctx: &mut FunctionContext<'_>) {
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    let descriptor_reg = abi::nested_call_reg(ctx.emitter);
+    let source_reg = abi::symbol_scratch_reg(ctx.emitter);
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    abi::emit_load_int_immediate(
+        ctx.emitter,
+        result_reg,
+        callable_descriptor::CALLABLE_DESC_STATIC_SIZE as i64,
+    );
+    abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
+    crate::codegen_support::runtime::emit_acquire_object_handle(ctx.emitter);   // the conversion result is a Closure object with its own handle
+    ctx.emitter
+        .instruction(&format!("mov {}, {}", descriptor_reg, result_reg));       // keep the new closure descriptor while copying the persistent header
+    abi::emit_pop_reg(ctx.emitter, source_reg);
+    callable_descriptor::emit_copy_descriptor_header_to_runtime(
+        ctx.emitter,
+        descriptor_reg,
+        source_reg,
+    );
+    if descriptor_reg != result_reg {
+        ctx.emitter
+            .instruction(&format!("mov {}, {}", result_reg, descriptor_reg));   // return the new closure descriptor
+    }
 }
 
 /// Materializes a descriptor pointer for any callable shape boxed in `Mixed`.
@@ -749,6 +891,23 @@ pub(super) fn emit_runtime_mixed_callable_descriptor_value(
         None,
         None,
         None,
+        false,
+        false,
+    )
+}
+
+/// Materializes a descriptor for a boxed callable the current function is about to invoke.
+///
+/// PHP resolves it from the calling scope, so inside a class the methods only that class can
+/// call (private and protected ones) are tried before the public candidates.
+pub(super) fn emit_scoped_runtime_mixed_callable_descriptor_value(
+    ctx: &mut FunctionContext<'_>,
+    callable: ValueId,
+    op_name: &str,
+) -> Result<()> {
+    let scoped = ctx.lexical_class().is_some();
+    emit_runtime_mixed_callable_descriptor_value_impl(
+        ctx, callable, op_name, true, crate::strict_php::is_enabled(), None, None, None, None, scoped, false,
     )
 }
 
@@ -772,10 +931,12 @@ pub(super) fn emit_runtime_callable_parameter_descriptor_value(
         op_name,
         owned,
         crate::strict_php::is_enabled(),
-        Some("Argument must be of type callable"),
-        Some("Argument must be of type callable"),
+        Some(CallableConversionError::Type("Argument must be of type callable")),
+        Some(CallableConversionError::Type("Argument must be of type callable")),
         None,
         None,
+        false,
+        false,
     )
 }
 
@@ -863,6 +1024,8 @@ pub(in crate::codegen) fn lower_native_callable_parameter_is_by_ref(
         None,
         None,
         Some(InaccessibleMethodError::DirectCall),
+        false,
+        false,
     )?;
     // Keep the descriptor and its ownership flag across the operand loads and the helper call.
     let owned_flag_reg = runtime_descriptor_owned_flag_reg(ctx);
@@ -921,10 +1084,12 @@ pub(in crate::codegen) fn emit_runtime_mixed_callable_descriptor_value_with_stri
         // `pcntl_signal()` is this variant's only caller and it lowers from a builtin argument
         // rather than from an instruction, so the compilation-wide profile is what it has.
         crate::strict_php::is_enabled(),
-        Some(message),
+        Some(CallableConversionError::Type(message)),
         None,
         None,
         None,
+        false,
+        false,
     )
 }
 
@@ -941,10 +1106,12 @@ pub(super) fn emit_runtime_mixed_callable_descriptor_value_with_type_error(
         op_name,
         true,
         crate::strict_php::is_enabled(),
-        Some(message),
-        Some(message),
+        Some(CallableConversionError::Type(message)),
+        Some(CallableConversionError::Type(message)),
         None,
         None,
+        false,
+        false,
     )
 }
 
@@ -963,10 +1130,12 @@ pub(in crate::codegen) fn emit_runtime_normalizer_descriptor_value(
         op_name,
         true,
         crate::strict_php::is_enabled(),
-        Some(message),
-        Some(message),
+        Some(CallableConversionError::Type(message)),
+        Some(CallableConversionError::Type(message)),
         None,
         Some(InaccessibleMethodError::DirectOrGeneric(message.to_string())),
+        false,
+        false,
     )
 }
 
@@ -980,14 +1149,21 @@ pub(in crate::codegen) fn emit_runtime_unary_callback_descriptor_value(
         op_name,
         true,
         crate::strict_php::is_enabled(),
-        Some(message),
-        Some(message),
+        Some(CallableConversionError::Type(message)),
+        Some(CallableConversionError::Type(message)),
         Some(1),
         None,
+        false,
+        false,
     )
 }
 
 /// Implements boxed callable descriptor selection with a configurable string-name miss path.
+///
+/// Calls the module's shared selector for this policy when the site allows it (see
+/// `shared_selector`), so equivalent sites do not each expand the whole candidate inventory.
+/// A site with its own inaccessible-method wording, or a strict profile that differs from the
+/// compilation's, expands inline: the shared body cannot carry either.
 #[allow(clippy::too_many_arguments)]
 fn emit_runtime_mixed_callable_descriptor_value_impl(
     ctx: &mut FunctionContext<'_>,
@@ -995,184 +1171,62 @@ fn emit_runtime_mixed_callable_descriptor_value_impl(
     op_name: &str,
     retain_existing_descriptor: bool,
     strict_php: bool,
-    string_type_error: Option<&'static str>,
-    invalid_type_error: Option<&'static str>,
+    string_type_error: Option<CallableConversionError>,
+    invalid_type_error: Option<CallableConversionError>,
     arity: Option<usize>,
     inaccessible_override: Option<InaccessibleMethodError>,
+    scoped: bool,
+    fresh_closure: bool,
 ) -> Result<()> {
-    set_callback_validation_site(ctx, callable, string_type_error.or(invalid_type_error));
-    let miss = match &inaccessible_override {
-        None => Some(None),
-        Some(InaccessibleMethodError::Ignore) => Some(Some(CallableResolverMiss::Ignore)),
-        Some(InaccessibleMethodError::InvalidCallback(prefix)) => {
-            Some(Some(CallableResolverMiss::InvalidCallback(prefix.clone())))
-        }
-        Some(InaccessibleMethodError::DirectCall) => Some(Some(CallableResolverMiss::DirectCall)),
-        // Names a value of the frame it runs in, which a shared body does not have.
-        Some(InaccessibleMethodError::Dynamic(_) | InaccessibleMethodError::DirectOrGeneric(_)) => None,
-    };
-    if let Some(miss) = miss.filter(|_| callable_resolver_is_shareable(ctx, callable)) {
-        let spec = CallableResolverSpec {
-            op_name: op_name.to_string(),
-            retain_existing_descriptor,
-            strict_php,
-            string_type_error,
-            invalid_type_error,
-            arity,
-            miss,
-        };
-        let scope = ctx
-            .function
-            .lexical_class
-            .as_deref()
-            .map(|class| class.trim_start_matches('\\').to_string());
-        let key = format!("{}:{:?}:{}", CALLABLE_RESOLVER_PREFIX, spec, scope.as_deref().unwrap_or(""));
-        let label = ctx.keyed_global_label(&key, CALLABLE_RESOLVER_PREFIX);
-        ctx.shared.request_dynamic_prop_helper(
-            &key,
-            &label,
-            DynamicPropHelperKind::MixedCallableResolver(Box::new(spec)),
-            scope.as_deref(),
-        );
-        ctx.load_value_to_result(callable)?;
-        abi::emit_call_label(ctx.emitter, &label);
-        return Ok(());
-    }
-    emit_inline_mixed_callable_descriptor_value(
+    set_callback_validation_site(
         ctx,
         callable,
+        string_type_error.or(invalid_type_error).map(CallableConversionError::message),
+    );
+    let policy = SelectorPolicy {
         op_name,
         retain_existing_descriptor,
-        strict_php,
         string_type_error,
         invalid_type_error,
         arity,
-        inaccessible_override,
-    )
-}
-
-/// Readable part of the shared resolver's entry symbol.
-const CALLABLE_RESOLVER_PREFIX: &str = "callable_resolve";
-
-/// Whether a boxed callable may be resolved by a shared body.
-///
-/// The body is the inline sequence, so everything it reads must be a fact of the module or of the
-/// helper's key (see [`CallableResolverSpec`]). What keeps a site inline is what ties the sequence
-/// to its frame: the eval fallbacks read the frame's context, a finite set of callable names is
-/// known about this value only, and a closure's runtime scope is a local of its body.
-fn callable_resolver_is_shareable(ctx: &FunctionContext<'_>, callable: ValueId) -> bool {
-    !ctx.module.required_runtime_features.eval_bridge
-        && !super::builtins::has_eval_context(ctx)
-        && !crate::codegen::eval_callable_helpers::module_needs_eval_callable_descriptor_support(
-            ctx.module,
-        )
-        && ctx.local_slot_by_name(crate::names::CLOSURE_SCOPE_LOCAL).is_none()
-        && ctx.function.name != super::callable_argument_normalizer::CALLABLE_ARGUMENT_NORMALIZER
-        && !crate::codegen::shared_mixed_callable::is_shared_helper_name(&ctx.function.name)
-        && ctx.runtime_callable_candidates(callable).is_none()
-        && matches!(
-            ctx.value_php_type(callable).map(|ty| ty.codegen_repr()),
-            Ok(PhpType::Mixed | PhpType::Union(_))
-        )
-}
-
-/// Emits one shared resolver: the inline sequence around a frame that gives its boxed callable a
-/// home, returning the descriptor and its ownership flag in the registers the sequence leaves
-/// them in. Takes the boxed callable in the integer result register.
-pub(in crate::codegen) fn emit_mixed_callable_resolver(
-    module: &crate::ir::Module,
-    emitter: &mut crate::codegen_support::emit::Emitter,
-    data: &mut crate::codegen::data_section::DataSection,
-    shared: &mut crate::codegen::shared_state::SharedCodegenState,
-    label: &str,
-    scope: Option<&str>,
-    spec: &CallableResolverSpec,
-) -> Result<()> {
-    use crate::codegen::shared_helper::{helper_function, helper_value};
-
-    let mut function = helper_function(label, PhpType::Callable);
-    function.lexical_class = scope.map(str::to_string);
-    let layout = crate::codegen::frame::layout_for_function(
-        &function, emitter.target, false, false, false,
-    );
-    let saved_nested_offset = layout.frame_size - 8;
-    let frame_size = layout.frame_size + 16;
-    let mut ctx = FunctionContext::new(
-        module, &function, emitter, data, shared, layout, false, false, false, None,
-    );
-    ctx.emitter.blank();
-    ctx.emitter.comment(&format!("--- shared callable resolver: {} ---", label));
-    ctx.emitter.label(label);
-    abi::emit_frame_prologue(ctx.emitter, frame_size);
-    let nested = abi::nested_call_reg(ctx.emitter);
-    abi::store_at_offset(ctx.emitter, nested, saved_nested_offset);
-    ctx.store_result_value(helper_value())?;
-    let inaccessible = spec.miss.as_ref().map(|miss| match miss {
-        CallableResolverMiss::Ignore => InaccessibleMethodError::Ignore,
-        CallableResolverMiss::InvalidCallback(prefix) => {
-            InaccessibleMethodError::InvalidCallback(prefix.clone())
-        }
-        CallableResolverMiss::DirectCall => InaccessibleMethodError::DirectCall,
-    });
-    // The sites that share this body recorded their wording for THEIR function; the body raises
-    // for the same callable, so it records the wording its spec carries for itself. Without it
-    // every miss that has no dedicated diagnostic ended in the uncatchable "callable array did
-    // not resolve to an invokable target" fatal where php throws an `Error` or a `TypeError`.
-    let prefix = match (&spec.miss, spec.string_type_error) {
-        (_, Some(message)) => Some(message.to_string()),
-        (Some(CallableResolverMiss::InvalidCallback(prefix)), None) => Some(prefix.clone()),
-        (Some(CallableResolverMiss::DirectCall), None) => Some(String::new()),
-        _ => None,
+        scoped,
+        fresh_closure,
     };
-    if let Some(prefix) = prefix {
-        INVALID_CALLBACK_SITE.with(|site| {
-            *site.borrow_mut() =
-                Some((label.to_string(), helper_value(), InvalidCallbackPrefix::Static(prefix)));
-        });
+    if inaccessible_override.is_none()
+        && strict_php == crate::strict_php::is_enabled()
+        && shared_selector::emit_shared_selector_site(ctx, callable, policy)?
+    {
+        return Ok(());
     }
-    emit_inline_mixed_callable_descriptor_value(
-        &mut ctx,
-        helper_value(),
-        &spec.op_name,
-        spec.retain_existing_descriptor,
-        spec.strict_php,
-        spec.string_type_error,
-        spec.invalid_type_error,
-        spec.arity,
-        inaccessible,
-    )?;
-    abi::load_at_offset(ctx.emitter, nested, saved_nested_offset);
-    abi::emit_frame_restore(ctx.emitter, frame_size);
-    abi::emit_return(ctx.emitter);
-    Ok(())
+    emit_inline_mixed_callable_descriptor_value(ctx, callable, policy, strict_php, inaccessible_override)
 }
 
-/// Emits the resolution sequence itself; [`emit_runtime_mixed_callable_descriptor_value_impl`]
-/// decides whether it runs at the site or in a shared body.
-#[allow(clippy::too_many_arguments)]
+/// Expands boxed callable descriptor selection over every candidate at this site.
 fn emit_inline_mixed_callable_descriptor_value(
     ctx: &mut FunctionContext<'_>,
     callable: ValueId,
-    op_name: &str,
-    retain_existing_descriptor: bool,
+    policy: SelectorPolicy<'_>,
     strict_php: bool,
-    string_type_error: Option<&'static str>,
-    invalid_type_error: Option<&'static str>,
-    arity: Option<usize>,
     inaccessible_override: Option<InaccessibleMethodError>,
 ) -> Result<()> {
+    let SelectorPolicy {
+        op_name,
+        retain_existing_descriptor,
+        string_type_error,
+        invalid_type_error,
+        arity,
+        scoped,
+        fresh_closure,
+    } = policy;
     let has_eval_callback_owner_fallback = ctx.module.required_runtime_features.eval_bridge;
-    let instance_targets = runtime_array_instance_method_targets_for_descriptor(ctx);
+    let instance_targets = runtime_array_instance_method_targets_with_scope(ctx, scoped);
     let invokable_targets = instance_targets
         .iter()
         .filter(|target| &*target.method_key == "__invoke")
         .cloned()
         .collect::<Vec<_>>();
-    let static_cases = runtime_static_method_descriptor_cases(ctx, None);
-    let array_label = (!instance_targets.is_empty()
-        || !static_cases.is_empty()
-        || has_eval_callback_owner_fallback
-        || module_has_unreachable_callable_methods(ctx))
+    let static_cases = runtime_static_method_descriptor_cases_with_scope(ctx, None, scoped);
+    let array_label = (!instance_targets.is_empty() || !static_cases.is_empty())
         .then(|| ctx.next_label("mixed_callable_value_array"));
     let object_label = (!invokable_targets.is_empty() || has_eval_callback_owner_fallback)
         .then(|| ctx.next_label("mixed_callable_value_object"));
@@ -1181,14 +1235,7 @@ fn emit_inline_mixed_callable_descriptor_value(
     let fatal_label = ctx.next_label("mixed_callable_value_not_callable");
     let done_label = ctx.next_label("mixed_callable_value_done");
     // Only an owned result can carry a freshly built adapter descriptor back to the caller.
-    let eval_fallback_slot = if retain_existing_descriptor
-        && crate::codegen::eval_callable_helpers::module_needs_eval_callable_descriptor_support(
-            ctx.module,
-        ) {
-        super::builtins::eval::eval_context_local_slot(ctx)
-    } else {
-        None
-    };
+    let eval_fallback_slot = if retain_existing_descriptor { eval_callback_context(ctx) } else { None };
 
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
@@ -1231,7 +1278,20 @@ fn emit_inline_mixed_callable_descriptor_value(
         Arch::AArch64 => ctx.emitter.instruction("mov x0, x1"),                 // return the unboxed descriptor payload
         Arch::X86_64 => ctx.emitter.instruction("mov rax, rdi"),                // return the unboxed descriptor payload
     }
-    if retain_existing_descriptor {
+    if fresh_closure {
+        // A missed read (`@$callbacks[$missing]`) leaves null, which no factory accepts.
+        let missing_label = ctx.next_label("mixed_callable_value_missing_descriptor");
+        let result = abi::int_result_reg(ctx.emitter);
+        callable_descriptor::emit_branch_if_missing_descriptor(ctx.emitter, result, &missing_label);
+        // PHP returns a Closure as is, but wraps an implicit or invokable-object callable in one.
+        abi::emit_call_label(ctx.emitter, "__rt_callable_closure_copy");
+        abi::emit_jump(ctx.emitter, &done_label);
+        ctx.emitter.label(&missing_label);
+        match invalid_type_error {
+            Some(error) => emit_callable_conversion_error(ctx, error),
+            None => emit_mixed_callable_not_callable_fatal(ctx, op_name),
+        }
+    } else if retain_existing_descriptor {
         callable_descriptor::emit_retain_current_descriptor(ctx.emitter);
     }
     emit_runtime_descriptor_owned_flag(ctx, retain_existing_descriptor);
@@ -1244,6 +1304,10 @@ fn emit_inline_mixed_callable_descriptor_value(
     // eval-declared function passed by name to a compiled `callable $f` is a valid callback.
     let string_eval_label =
         has_eval_callback_owner_fallback.then(|| ctx.next_label("mixed_callable_value_string_eval"));
+    let candidate_names = ctx.runtime_callable_candidates(callable);
+    // An owned result records that PHP still sees a string here, for gettype(), get_class() and
+    // `::class`: the name selects a static descriptor variant carrying that origin.
+    // A Closure factory instead wraps the name's descriptor in a fresh Closure object.
     emit_runtime_string_descriptor_value_from_unboxed(
         ctx,
         callable,
@@ -1254,8 +1318,17 @@ fn emit_inline_mixed_callable_descriptor_value(
         None,
         arity,
         eval_fallback_slot.map(|_| fatal_label.as_str()),
+        matches!(eval_fallback_slot, Some(EvalCallbackContext::Slot(_))),
+        scoped,
+        (retain_existing_descriptor && !fresh_closure)
+            .then_some(callable_descriptor::CALLABLE_DESC_ORIGIN_STRING),
     )?;
-    emit_runtime_descriptor_owned_flag(ctx, false);
+    if fresh_closure {
+        emit_fresh_closure_from_persistent_descriptor(ctx);
+        emit_runtime_descriptor_owned_flag(ctx, true);
+    } else {
+        emit_runtime_descriptor_owned_flag(ctx, false);
+    }
     abi::emit_jump(ctx.emitter, &done_label);
     if let Some(string_eval_label) = &string_eval_label {
         // The eval bridge does not know the name either: PHP's undefined-function fatal, as
@@ -1267,7 +1340,7 @@ fn emit_inline_mixed_callable_descriptor_value(
         abi::emit_jump(ctx.emitter, &done_label);
         ctx.emitter.label(&undefined_label);
         match string_type_error {
-            Some(message) => emit_callback_type_error(ctx, message),
+            Some(message) => emit_callable_conversion_error(ctx, message),
             None => emit_undefined_runtime_string_call_fatal(ctx),
         }
     }
@@ -1278,29 +1351,50 @@ fn emit_inline_mixed_callable_descriptor_value(
             ctx, &CallableArraySource::BoxedArray(callable), invalid_type_error,
         )?;
         let selected_label = ctx.next_label("mixed_callable_value_array_done");
-        let array_miss_label = ctx.next_label("mixed_callable_value_array_missing");
-        let inaccessible = inaccessible_override.clone().unwrap_or(match invalid_type_error {
-            Some(message) => InaccessibleMethodError::InvalidCallback(message.to_string()),
-            None => InaccessibleMethodError::Ignore,
-        });
-        emit_mixed_callable_array_descriptor_lookup(
+        let static_selected_label = ctx.next_label("mixed_callable_value_array_static_done");
+        let static_label = ctx.next_label("mixed_callable_value_array_static");
+        // A factory's binding is the new Closure itself; any other is a private copy that PHP
+        // still sees as an array, so it records that origin before joining the selected path.
+        let instance_bound_label = if fresh_closure {
+            selected_label.clone()
+        } else {
+            ctx.next_label("mixed_callable_value_array_instance_bound")
+        };
+        selector_tables::emit_instance_target_table_lookup(
             ctx,
             &instance_targets,
-            &static_cases,
-            &array_miss_label,
-            &inaccessible,
+            selector_tables::ReceiverSelector::CallableArray,
+            fresh_closure,
+            &instance_bound_label,
+            &static_label,
         )?;
-        abi::emit_jump(ctx.emitter, &selected_label);
-        ctx.emitter.label(&array_miss_label);
-        abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
-        if has_eval_callback_owner_fallback {
-            emit_eval_owned_callable_descriptor(ctx, callable, &fatal_label)?;
-            emit_runtime_descriptor_owned_flag(ctx, true);
-            abi::emit_jump(ctx.emitter, &done_label);
-        } else if let Some(message) = invalid_type_error {
-            emit_callback_type_error(ctx, message);
+        if !fresh_closure {
+            ctx.emitter.label(&instance_bound_label);
+            // The receiver-bound copy is private to this value: PHP still sees an array here.
+            callable_descriptor::emit_mark_runtime_descriptor_origin(
+                ctx.emitter, abi::int_result_reg(ctx.emitter), callable_descriptor::CALLABLE_DESC_ORIGIN_ARRAY,
+            );
+            abi::emit_jump(ctx.emitter, &selected_label);
+        }
+        ctx.emitter.label(&static_label);
+        for case in static_cases.iter() {
+            let next_label = ctx.next_label("mixed_callable_value_array_static_next");
+            emit_branch_if_mixed_static_case_mismatch(ctx, case, &next_label);
+            // An owned result selects the static descriptor variant that records the array.
+            let origin = (retain_existing_descriptor && !fresh_closure)
+                .then_some(callable_descriptor::CALLABLE_DESC_ORIGIN_ARRAY);
+            emit_descriptor_address_with_origin(ctx, &case.case.descriptor_label, origin);
+            abi::emit_jump(ctx.emitter, &static_selected_label);
+            ctx.emitter.label(&next_label);
+        }
+        if let Some(message) = invalid_type_error {
+            emit_callable_conversion_error(ctx, message);
         } else {
             emit_runtime_callable_array_no_match_abort(ctx);
+        }
+        ctx.emitter.label(&static_selected_label);
+        if fresh_closure {
+            emit_fresh_closure_from_persistent_descriptor(ctx);
         }
         ctx.emitter.label(&selected_label);
         abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
@@ -1309,47 +1403,77 @@ fn emit_inline_mixed_callable_descriptor_value(
 
     if let Some(object_label) = &object_label {
         ctx.emitter.label(object_label);
-        if invokable_targets.is_empty() {
-            debug_assert!(has_eval_callback_owner_fallback);
+        emit_push_mixed_unbox_payload(ctx);
+        let selected_label = ctx.next_label("mixed_callable_value_object_done");
+        let object_miss_label = ctx.next_label("mixed_callable_value_object_miss");
+        let object_bound_label = if fresh_closure {
+            selected_label.clone()
+        } else {
+            ctx.next_label("mixed_callable_value_object_bound")
+        };
+        selector_tables::emit_instance_target_table_lookup(
+            ctx,
+            &invokable_targets,
+            selector_tables::ReceiverSelector::InvokableObject,
+            fresh_closure,
+            &object_bound_label,
+            &object_miss_label,
+        )?;
+        if !fresh_closure {
+            ctx.emitter.label(&object_bound_label);
+            // The template is shared with `[$obj, '__invoke']`, an array in PHP. Only this copy
+            // stands for the object itself, which is_object() and get_class() still see.
+            callable_descriptor::emit_store_kind_to_runtime_descriptor(
+                ctx.emitter,
+                abi::int_result_reg(ctx.emitter),
+                callable_descriptor::CALLABLE_DESC_KIND_OBJECT_INVOKE,
+            );
+            abi::emit_jump(ctx.emitter, &selected_label);
+        }
+        ctx.emitter.label(&object_miss_label);
+        if has_eval_callback_owner_fallback && eval_fallback_slot.is_none() {
+            // An object only a runtime-loaded file declared: the eval bridge owns its class.
+            abi::emit_release_temporary_stack(ctx.emitter, MIXED_VALUE_BYTES);
             emit_eval_owned_callable_descriptor(ctx, callable, &fatal_label)?;
             emit_runtime_descriptor_owned_flag(ctx, true);
             abi::emit_jump(ctx.emitter, &done_label);
+        } else if eval_fallback_slot.is_some() {
+            abi::emit_release_temporary_stack(ctx.emitter, MIXED_VALUE_BYTES);
+            abi::emit_jump(ctx.emitter, &fatal_label);
+        } else if let Some(message) = invalid_type_error {
+            emit_callable_conversion_error(ctx, message);
         } else {
-            emit_push_mixed_unbox_payload(ctx);
-            let selected_label = ctx.next_label("mixed_callable_value_object_done");
-            let object_miss_label = ctx.next_label("mixed_callable_value_object_missing");
-            emit_invokable_object_descriptor_lookup(
-                ctx,
-                &invokable_targets,
-                MIXED_VALUE_PAYLOAD_OFFSET,
-                &object_miss_label,
-            )?;
-            abi::emit_jump(ctx.emitter, &selected_label);
-            ctx.emitter.label(&object_miss_label);
-            abi::emit_release_temporary_stack(ctx.emitter, MIXED_VALUE_BYTES);
-            if has_eval_callback_owner_fallback {
-                emit_eval_owned_callable_descriptor(ctx, callable, &fatal_label)?;
-                emit_runtime_descriptor_owned_flag(ctx, true);
-                abi::emit_jump(ctx.emitter, &done_label);
-            } else if eval_fallback_slot.is_some() {
-                abi::emit_jump(ctx.emitter, &fatal_label);
-            } else if let Some(message) = invalid_type_error {
-                emit_callback_type_error(ctx, message);
-            } else {
-                emit_mixed_callable_not_callable_fatal(ctx, op_name);
-            }
-            ctx.emitter.label(&selected_label);
-            abi::emit_release_temporary_stack(ctx.emitter, MIXED_VALUE_BYTES);
-            abi::emit_jump(ctx.emitter, &done_label);
+            emit_mixed_callable_not_callable_fatal(ctx, op_name);
         }
+        ctx.emitter.label(&selected_label);
+        abi::emit_release_temporary_stack(ctx.emitter, MIXED_VALUE_BYTES);
+        abi::emit_jump(ctx.emitter, &done_label);
     }
 
     ctx.emitter.label(&fatal_label);
     if let Some(slot) = eval_fallback_slot {
-        emit_eval_closure_descriptor_fallback(ctx, callable, slot, &done_label)?;
+        if fresh_closure {
+            // An eval closure, invokable object or function name becomes an owned adapter
+            // descriptor; a factory wraps that adapter in a new Closure.
+            let wrap = ctx.next_label("mixed_callable_eval_closure");
+            emit_eval_closure_descriptor_fallback(ctx, callable, slot, &wrap)?;
+            let after = ctx.next_label("mixed_callable_eval_closure_miss");
+            abi::emit_jump(ctx.emitter, &after);
+            ctx.emitter.label(&wrap);
+            abi::emit_call_label(ctx.emitter, "__rt_callable_closure_from_owned");
+            abi::emit_jump(ctx.emitter, &done_label);
+            ctx.emitter.label(&after);
+        } else {
+            emit_eval_closure_descriptor_fallback(ctx, callable, slot, &done_label)?;
+        }
+        // A declared `callable` reports an unlinked builtin with the named Error even on a
+        // conversion surface (`Closure::fromCallable()`) whose other misses raise TypeError.
+        if ctx.declared_callable_candidates.is_some() {
+            emit_unlinked_declared_callable_builtin_error_from_mixed(ctx, callable)?;
+        }
     }
     if let Some(message) = invalid_type_error {
-        emit_callback_type_error(ctx, message);
+        emit_callable_conversion_error(ctx, message);
     } else {
         emit_mixed_callable_not_callable_fatal(ctx, op_name);
     }
@@ -1517,21 +1641,45 @@ fn emit_eval_owned_callable_descriptor_from_result(
     ctx.emitter.label(&done_label);
 }
 
+/// Where an eval callback fallback finds the eval context that can resolve a boxed value.
+#[derive(Clone, Copy)]
+pub(super) enum EvalCallbackContext {
+    /// This function owns an eval context in a local slot (it calls `eval()` itself).
+    Slot(crate::ir::LocalSlotId),
+    /// This function does not own one, but eval may be running it: a native function called
+    /// from `eval()` receives eval-only callbacks (a function declared inside `eval()`), and
+    /// `__elephc_eval_object_context` finds the eval context of the active native frame.
+    FrameActive,
+}
+
+/// Selects the eval fallback for boxed callables that match no native shape, when the module
+/// links eval callable support.
+pub(super) fn eval_callback_context(ctx: &FunctionContext<'_>) -> Option<EvalCallbackContext> {
+    if !crate::codegen::eval_callable_helpers::module_needs_eval_callable_descriptor_support(ctx.module) {
+        return None;
+    }
+    Some(
+        super::builtins::eval::eval_context_local_slot(ctx)
+            .map_or(EvalCallbackContext::FrameActive, EvalCallbackContext::Slot),
+    )
+}
+
 /// Hands a boxed value no native shape matched to Magician before calling it not callable.
 ///
 /// A closure created by `eval()` is an eval `Closure` object: runtime tag 6 with no generated
-/// class behind it, so every native arm misses. When this function owns an eval context,
-/// `__elephc_eval_is_callable` recognises the object and the adapter wrapper turns it into the
-/// descriptor `__elephc_eval_dynamic_callable_invoker` dispatches. A context that was never
-/// created (the slot is still zero) cannot own such an object, so that case keeps the fatal.
+/// class behind it, so every native arm misses, and the name of a function declared inside
+/// `eval()` matches no native function. `__elephc_eval_is_callable` recognises either and the
+/// adapter wrapper turns it into the descriptor `__elephc_eval_dynamic_callable_invoker`
+/// dispatches. Without an eval context (a slot still zero, or no eval frame active) the value
+/// cannot be an eval callback, so that case keeps the fatal.
 fn emit_eval_closure_descriptor_fallback(
     ctx: &mut FunctionContext<'_>,
     callable: ValueId,
-    context_slot: crate::ir::LocalSlotId,
+    context: EvalCallbackContext,
     done_label: &str,
 ) -> Result<()> {
     let miss = ctx.next_label("mixed_callable_eval_miss");
-    emit_eval_closure_descriptor_or_branch(ctx, callable, context_slot, &miss)?;
+    emit_eval_closure_descriptor_or_branch(ctx, callable, context, &miss)?;
     abi::emit_jump(ctx.emitter, done_label);
     ctx.emitter.label(&miss);
     Ok(())
@@ -1539,27 +1687,56 @@ fn emit_eval_closure_descriptor_fallback(
 
 /// Leaves an owned adapter descriptor for an eval callback in the result register, or branches.
 ///
-/// Branches to `miss` when this function never created an eval context or when Magician does
-/// not recognise the boxed value as callable; both leave the registers as the caller's fatal
-/// path expects. Shared by the descriptor-value and the direct-invoke ladders.
+/// Branches to `miss` when no eval context can own the value or when Magician does not
+/// recognise the boxed value as callable; both leave the registers as the caller's fatal path
+/// expects. Shared by the descriptor-value and the direct-invoke ladders.
 fn emit_eval_closure_descriptor_or_branch(
     ctx: &mut FunctionContext<'_>,
     callable: ValueId,
-    context_slot: crate::ir::LocalSlotId,
+    context: EvalCallbackContext,
     miss: &str,
 ) -> Result<()> {
     let target = ctx.emitter.target;
     let result_reg = abi::int_result_reg(ctx.emitter);
     let (arg0, arg1) = (abi::int_arg_reg_name(target, 0), abi::int_arg_reg_name(target, 1));
-    let offset = ctx.local_offset(context_slot)?;
-    abi::load_at_offset(ctx.emitter, result_reg, offset);
-    abi::emit_branch_if_int_result_zero(ctx.emitter, miss);
-    abi::emit_reg_move(ctx.emitter, arg0, result_reg);
-    ctx.load_value_to_reg(callable, arg1)?;
     let is_callable = target.extern_symbol("__elephc_eval_is_callable");
-    abi::emit_call_label(ctx.emitter, &is_callable);
-    abi::emit_branch_if_int_result_zero(ctx.emitter, miss);
-    abi::load_at_offset(ctx.emitter, arg0, offset);
+    match context {
+        EvalCallbackContext::Slot(context_slot) => {
+            let offset = ctx.local_offset(context_slot)?;
+            abi::load_at_offset(ctx.emitter, result_reg, offset);
+            abi::emit_branch_if_int_result_zero(ctx.emitter, miss);
+            abi::emit_reg_move(ctx.emitter, arg0, result_reg);
+            ctx.load_value_to_reg(callable, arg1)?;
+            abi::emit_call_label(ctx.emitter, &is_callable);
+            abi::emit_branch_if_int_result_zero(ctx.emitter, miss);
+            abi::load_at_offset(ctx.emitter, arg0, offset);
+        }
+        EvalCallbackContext::FrameActive => {
+            // -- find the eval context of the active native frame, then probe the value --
+            abi::emit_load_int_immediate(ctx.emitter, arg0, 0);
+            ctx.load_value_to_reg(callable, arg1)?;
+            let object_context = target.extern_symbol("__elephc_eval_object_context");
+            abi::emit_call_label(ctx.emitter, &object_context);
+            abi::emit_branch_if_int_result_zero(ctx.emitter, miss);
+            abi::emit_push_reg(ctx.emitter, result_reg);
+            abi::emit_reg_move(ctx.emitter, arg0, result_reg);
+            ctx.load_value_to_reg(callable, arg1)?;
+            abi::emit_call_label(ctx.emitter, &is_callable);
+            match target.arch {
+                Arch::AArch64 => {
+                    ctx.emitter.instruction("mov w9, w0");                      // keep the 32-bit eval callable verdict across the context reload
+                    abi::emit_pop_reg(ctx.emitter, arg0);
+                    ctx.emitter.instruction(&format!("cbz w9, {miss}"));        // an unrecognised value keeps the caller's not-callable path
+                }
+                Arch::X86_64 => {
+                    ctx.emitter.instruction("mov r11d, eax");                   // keep the 32-bit eval callable verdict across the context reload
+                    abi::emit_pop_reg(ctx.emitter, arg0);
+                    ctx.emitter.instruction("test r11d, r11d");                 // did eval recognise the boxed value as callable?
+                    ctx.emitter.instruction(&format!("je {miss}"));             // an unrecognised value keeps the caller's not-callable path
+                }
+            }
+        }
+    }
     ctx.load_value_to_reg(callable, arg1)?;
     abi::emit_call_label(
         ctx.emitter,
@@ -2695,26 +2872,30 @@ pub(super) fn runtime_string_descriptor_cases(
     candidate_names: Option<&[String]>,
     strict_php: bool,
 ) -> Result<std::sync::Arc<Vec<callable_dispatch::RuntimeCallableCase>>> {
-    runtime_string_descriptor_cases_at_arity(ctx, source_arg_ty, candidate_names, strict_php, None)
+    runtime_string_descriptor_cases_at_arity(ctx, source_arg_ty, candidate_names, strict_php, None, false)
 }
 
 /// Builds descriptor cases for a host with an optional known callback arity.
 ///
-/// Only the arity-free table is cached: a host's arity narrows the builtin cases, and the cache
-/// key does not carry it.
+/// The table is cached per (type, candidates, strictness, arity) because a host's arity narrows
+/// the builtin cases. A scoped build (private statics of the lexical class) is built for one
+/// site and never cached.
 fn runtime_string_descriptor_cases_at_arity(
     ctx: &mut FunctionContext<'_>,
     source_arg_ty: Option<&PhpType>,
     candidate_names: Option<&[String]>,
     strict_php: bool,
     arity: Option<usize>,
+    scoped: bool,
 ) -> Result<std::sync::Arc<Vec<callable_dispatch::RuntimeCallableCase>>> {
     let cache_ty = source_arg_ty.map(PhpType::codegen_repr);
-    if let Some(cases) = ctx
-        .shared
-        .runtime_string_descriptor_cases(cache_ty.as_ref(), candidate_names, strict_php, arity)
-    {
-        return Ok(cases);
+    if !scoped {
+        if let Some(cases) = ctx
+            .shared
+            .runtime_string_descriptor_cases(cache_ty.as_ref(), candidate_names, strict_php, arity)
+        {
+            return Ok(cases);
+        }
     }
     let mut cases = runtime_extern_descriptor_cases(ctx, candidate_names)?;
     let builtin_cases = runtime_builtin_descriptor_cases_at_arity(
@@ -2742,8 +2923,15 @@ fn runtime_string_descriptor_cases_at_arity(
                     .is_none_or(|name| !builtin_names.contains(&php_symbol_key(name)))
             }),
     );
+    let covered: std::collections::HashSet<String> =
+        cases.iter().filter_map(|case| case.php_name.as_deref().map(php_symbol_key)).collect();
     cases.extend(
-        runtime_static_method_descriptor_cases(ctx, candidate_names)
+        super::callable_descriptors::declared_callable_name_cases(ctx, candidate_names, strict_php)?
+            .into_iter()
+            .filter(|case| case.php_name.as_deref().is_some_and(|name| !covered.contains(name))),
+    );
+    cases.extend(
+        runtime_static_method_descriptor_cases_with_scope(ctx, candidate_names, scoped)
             .iter()
             .map(|case| case.case.clone()),
     );
@@ -2755,13 +2943,25 @@ fn runtime_string_descriptor_cases_at_arity(
     cases.dedup_by(|left, right| {
         left.php_name == right.php_name && left.descriptor_label == right.descriptor_label
     });
-    // A finite candidate set without a compiled case keeps an empty table: every case of the
-    // open table is keyed by a name outside that set, so none could ever match, and building it
-    // cost a full runtime-name ladder (tens of thousands of compares) at every such site.
+    // A declared `callable` never widens: its set is the program's functions, static methods and
+    // literal builtin names, and a name outside it takes the runtime miss (the named Error).
+    if cases.is_empty() && candidate_names.is_some() && ctx.declared_callable_candidates.is_none() {
+        // A finite candidate set without a compiled case keeps the open table, which the miss
+        // path serves; it is cached under the narrow key too.
+        let fallback = runtime_string_descriptor_cases_at_arity(ctx, source_arg_ty, None, strict_php, arity, scoped)?;
+        if !scoped {
+            ctx.shared.cache_runtime_string_descriptor_cases(
+                cache_ty.as_ref(), candidate_names, strict_php, arity, fallback.clone(),
+            );
+        }
+        return Ok(fallback);
+    }
     let cases = std::sync::Arc::new(cases);
-    ctx.shared.cache_runtime_string_descriptor_cases(
-        cache_ty.as_ref(), candidate_names, strict_php, arity, cases.clone(),
-    );
+    if !scoped {
+        ctx.shared.cache_runtime_string_descriptor_cases(
+            cache_ty.as_ref(), candidate_names, strict_php, arity, cases.clone(),
+        );
+    }
     Ok(cases)
 }
 
@@ -3053,54 +3253,53 @@ fn runtime_user_function_descriptor_cases(
     candidate_names: Option<&[String]>,
     strict_php: bool,
 ) -> Vec<callable_dispatch::RuntimeCallableCase> {
-    let mut functions = ctx
-        .module
-        .functions
-        .iter()
+    let concrete_functions = ctx.module.functions.iter()
         .filter(|function| {
             function.has_source_identity()
                 && !function.flags.is_main && !function.name.starts_with("_class_propinit_")
         })
         .collect::<Vec<_>>();
-    functions.sort_by(|left, right| left.name.cmp(&right.name));
-    // A wrapper answers for the builtin it calls (`builtin_callable_prelude`), unless a compiled
-    // function already goes by that name: a prelude implements `error_log` itself.
-    let declared: crate::fast_hash::FastSet<String> =
-        functions.iter().map(|function| php_symbol_key(&function.name)).collect();
-    let mut entries: Vec<(&crate::ir::Function, String)> = functions
-        .into_iter()
-        .filter_map(|function| {
-            match crate::builtin_callable_prelude::builtin_name_of_wrapper(&function.name) {
-                Some(name) if declared.contains(&php_symbol_key(name)) => None,
-                Some(name) => Some((function, name.to_string())),
-                None => Some((function, function.name.clone())),
-            }
-        })
-        .collect();
-    // An include-loaded function body is compiled under a generated variant symbol, and the name
-    // PHP code writes (`'Lib\\Ext\\is_root'`) is a dispatcher thunk over it. A string callable
-    // names the public one, so each group is also offered under its public name, pointing at the
-    // dispatcher (which fatals with php's message until the declaring file has run).
-    let module = ctx.module;
-    for group in crate::ir::function_variants::collect_dispatch_groups(module) {
-        if let Some(representative) =
-            crate::ir::function_variants::variant_callee_for_group(module, &group.name)
-        {
-            entries.push((representative, group.name.clone()));
+    let by_name = concrete_functions.iter()
+        .map(|function| (php_symbol_key(function.name.trim_start_matches('\\')), *function))
+        .collect::<std::collections::HashMap<_, _>>();
+    let mut functions = concrete_functions.into_iter()
+        .map(|function| (function.name.clone(), function))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    // The public include name dispatches through its active variant, just like a direct call.
+    for group in crate::ir::function_variants::collect_dispatch_groups(ctx.module) {
+        if let Some(function) = group.variants.iter().find_map(|variant| {
+            by_name.get(&php_symbol_key(variant.trim_start_matches('\\')))
+        }) {
+            functions.entry(group.name).or_insert(*function);
         }
     }
 
+    // A wrapper answers for the builtin it calls (`builtin_callable_prelude`), unless a compiled
+    // function already goes by that name: a prelude implements `error_log` itself.
+    let declared: crate::fast_hash::FastSet<String> =
+        functions.values().map(|function| php_symbol_key(&function.name)).collect();
+
     let mut cases = Vec::new();
-    for (function, php_name) in entries {
+    for (entry_name, function) in functions {
+        // Only a function offered under its own name can be a builtin's wrapper; a dispatch
+        // group's public name stays the name PHP code writes.
+        let wrapper_of = (entry_name == function.name)
+            .then(|| crate::builtin_callable_prelude::builtin_name_of_wrapper(&function.name))
+            .flatten();
+        let name = match wrapper_of {
+            Some(builtin) if declared.contains(&php_symbol_key(builtin)) => continue,
+            Some(builtin) => builtin.to_string(),
+            None => entry_name.clone(),
+        };
         if !strict_php
             && crate::types::checker::builtins::catalog::strict_php_hidden_builtin_for_profile(
-                &php_symbol_key(&php_name),
+                &php_symbol_key(&name),
                 true,
             )
         {
             continue;
         }
-        if !runtime_callable_name_is_reachable(&php_name, candidate_names) {
+        if !runtime_callable_name_is_reachable(&name, candidate_names) {
             continue;
         }
         let wrapper_sig =
@@ -3109,17 +3308,11 @@ fn runtime_user_function_descriptor_cases(
         let owns_string_return = crate::codegen::runtime_callable_invoker::function_returns_owned_string(function);
         let invoker_label = emit_runtime_callable_invoker_with_string_owner(ctx, &case_sig, &[], owns_string_return, true);
         // A builtin's wrapper is called under its own symbol, whatever name it answers to.
-        let callee = if crate::builtin_callable_prelude::builtin_name_of_wrapper(&function.name)
-            .is_some()
-        {
-            function.name.as_str()
-        } else {
-            php_name.as_str()
-        };
+        let callee = if wrapper_of.is_some() { function.name.as_str() } else { entry_name.as_str() };
         let descriptor_label = callable_descriptor::static_descriptor_with_optional_invoker_meta(
             ctx.data,
             &function_symbol(callee),
-            Some(&php_name),
+            Some(&name),
             callable_descriptor::CALLABLE_DESC_KIND_FUNCTION,
             Some(&case_sig),
             &[],
@@ -3132,7 +3325,7 @@ fn runtime_user_function_descriptor_cases(
         );
         cases.push(callable_dispatch::RuntimeCallableCase {
             descriptor_label,
-            php_name: Some(php_name),
+            php_name: Some(name),
         });
     }
     cases
@@ -3166,7 +3359,7 @@ pub(super) fn emit_runtime_string_descriptor_value_with_type_error(
         dest_reg,
         op_name,
         strict_php,
-        Some(message),
+        Some(CallableConversionError::Type(message)),
     )
 }
 
@@ -3177,24 +3370,16 @@ fn emit_runtime_string_descriptor_value_impl(
     dest_reg: &str,
     op_name: &str,
     strict_php: bool,
-    type_error: Option<&'static str>,
+    type_error: Option<CallableConversionError>,
 ) -> Result<()> {
-    set_callback_validation_site(ctx, callable, type_error);
+    set_callback_validation_site(ctx, callable, type_error.map(CallableConversionError::message));
     let candidate_names = ctx.runtime_callable_candidates(callable);
     let cases =
         runtime_string_descriptor_cases(ctx, None, candidate_names.as_deref(), strict_php)?;
-    if cases.is_empty() {
-        // No compiled function answers any name the candidate set allows: every run takes the
-        // miss path, which is the run-time error php raises (nothing is pushed yet).
-        match type_error {
-            Some(message) => emit_callback_type_error(ctx, message),
-            None => emit_undefined_runtime_string_call_fatal(ctx),
-        }
-        return Ok(());
-    }
 
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     ctx.load_string_value_to_regs(callable, ptr_reg, len_reg)?;
+    emit_strip_callable_name_separator(ctx, ptr_reg, len_reg);
     abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
 
     let done_label = ctx.next_label(&format!("{}_runtime_string_descriptor_done", op_name));
@@ -3211,7 +3396,7 @@ fn emit_runtime_string_descriptor_value_impl(
         ctx.emitter.label(&miss_label);
         if let Some(message) = type_error {
             abi::emit_release_temporary_stack(ctx.emitter, 16);
-            emit_callback_type_error(ctx, message);
+            emit_callable_conversion_error(ctx, message);
         } else {
             emit_undefined_runtime_string_call_fatal(ctx);
         }
@@ -3243,7 +3428,7 @@ fn emit_runtime_string_descriptor_value_impl(
     ctx.emitter.label(&miss_label);
     if let Some(message) = type_error {
         abi::emit_release_temporary_stack(ctx.emitter, 16);
-        emit_callback_type_error(ctx, message);
+        emit_callable_conversion_error(ctx, message);
     } else {
         emit_undefined_runtime_string_call_fatal(ctx);
     }
@@ -3263,13 +3448,17 @@ fn emit_runtime_string_descriptor_value_from_unboxed(
     callable: ValueId,
     op_name: &str,
     strict_php: bool,
-    type_error: Option<&'static str>,
+    type_error: Option<CallableConversionError>,
     eval_miss_label: Option<&str>,
     candidate_names: Option<&[String]>,
     arity: Option<usize>,
     eval_fallback: Option<&str>,
+    own_eval_context: bool,
+    scoped: bool,
+    origin: Option<u64>,
 ) -> Result<()> {
-    set_callback_validation_site(ctx, callable, type_error);
+    set_callback_validation_site(ctx, callable, type_error.map(CallableConversionError::message));
+    let eval_fallback = eval_miss_label.or(eval_fallback);
     let known_candidates;
     let candidate_names = match candidate_names {
         Some(names) => Some(names),
@@ -3284,15 +3473,16 @@ fn emit_runtime_string_descriptor_value_from_unboxed(
         candidate_names,
         strict_php,
         arity,
+        scoped,
     )?;
-    if cases.is_empty() {
-        // Nothing is pushed yet, so this miss throws without a stack release.
-        if let Some(label) = eval_miss_label.or(eval_fallback) {
-            abi::emit_jump(ctx.emitter, label);
+    // A declared `callable` with no candidate still needs its runtime miss (the named Error).
+    if cases.is_empty() && ctx.declared_callable_candidates.is_none() {
+        if let Some(fallback) = eval_fallback {
+            abi::emit_jump(ctx.emitter, fallback);
             return Ok(());
         }
         match type_error {
-            Some(message) => emit_callback_type_error(ctx, message),
+            Some(message) => emit_callable_conversion_error(ctx, message),
             None => emit_undefined_runtime_string_call_fatal(ctx),
         }
         return Ok(());
@@ -3302,62 +3492,153 @@ fn emit_runtime_string_descriptor_value_from_unboxed(
     if ctx.emitter.target.arch == Arch::X86_64 {
         ctx.emitter.instruction(&format!("mov {}, rdi", ptr_reg));              // move the unboxed string pointer into the canonical string result register
     }
+    emit_strip_callable_name_separator(ctx, ptr_reg, len_reg);
     abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
 
     let done_label = ctx.next_label(&format!("{}_mixed_string_descriptor_done", op_name));
     let miss_label = ctx.next_label(&format!("{}_mixed_string_descriptor_missing", op_name));
-    if cases.len() > INLINE_LOOKUP_LIMIT {
-        emit_runtime_string_lookup_table(ctx, &cases)?;
-        emit_branch_if_lookup_missed(ctx, &miss_label);
-        abi::emit_jump(ctx.emitter, &done_label);
-        ctx.emitter.label(&miss_label);
-        if let Some(label) = eval_miss_label.or(eval_fallback) {
-            abi::emit_release_temporary_stack(ctx.emitter, 16);
-            abi::emit_jump(ctx.emitter, label);
-        } else if let Some(message) = type_error {
-            abi::emit_release_temporary_stack(ctx.emitter, 16);
-            emit_callback_type_error(ctx, message);
-        } else {
-            emit_undefined_runtime_string_call_fatal(ctx);
-        }
-        ctx.emitter.label(&done_label);
-        abi::emit_release_temporary_stack(ctx.emitter, 16);
-        return Ok(());
-    }
-    let selector = callable_dispatch::RuntimeCallableSelector::StringNameStack {
-        ptr_offset: 0,
-        len_offset: 8,
-        call_reg: abi::int_result_reg(ctx.emitter),
-    };
-    for case in cases.iter() {
-        let next_case = ctx.next_label("mixed_string_descriptor_next");
-        let matched_label = ctx.next_label("mixed_string_descriptor_match");
-        callable_dispatch::emit_branch_if_callable_case_mismatch(
-            &selector,
-            case,
-            &next_case,
-            ctx.emitter,
-            &matched_label,
-            ctx.data,
-        );
-        abi::emit_jump(ctx.emitter, &done_label);
-        ctx.emitter.label(&next_case);
-    }
-    abi::emit_jump(ctx.emitter, &miss_label);
+    selector_tables::emit_string_case_table_lookup(ctx, &cases, origin, &done_label, &miss_label);
 
     ctx.emitter.label(&miss_label);
-    if let Some(label) = eval_miss_label.or(eval_fallback) {
+    // A function entered from `eval()` (no eval context of its own) lets the eval frame resolve
+    // any builtin, so its miss path checks after the fallback. A function that owns an eval
+    // context only because it calls `eval()` checks first: that context resolves every builtin,
+    // and only an eval-only function (which `is_callable` of the native table refuses) reaches it.
+    if ctx.declared_callable_candidates.is_some()
+        && (eval_fallback.is_none() || own_eval_context)
+    {
+        emit_unlinked_declared_callable_builtin_error(ctx);
+    }
+    if let Some(fallback) = eval_fallback {
         abi::emit_release_temporary_stack(ctx.emitter, 16);
-        abi::emit_jump(ctx.emitter, label);
+        abi::emit_jump(ctx.emitter, fallback);
     } else if let Some(message) = type_error {
         abi::emit_release_temporary_stack(ctx.emitter, 16);
-        emit_callback_type_error(ctx, message);
+        emit_callable_conversion_error(ctx, message);
     } else {
         emit_undefined_runtime_string_call_fatal(ctx);
     }
     ctx.emitter.label(&done_label);
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     Ok(())
+}
+
+/// Throws a catchable `Error` naming a builtin that a declared `callable` cannot call.
+///
+/// A declared `callable` resolves runtime names among the program's own functions, its static
+/// methods and the builtins written as literals at `callable` arguments, so a binary does not
+/// carry a wrapper for every builtin. A name that misses that set but that `is_callable()`
+/// accepts (the native table covers every builtin, user function and static method) is
+/// therefore a builtin selected only at run time. Any other miss falls through to the
+/// caller's eval fallback or fatal. Expects the stripped name on the temporary stack
+/// (pointer at offset 0, length at 8) and leaves it there on the fall-through path.
+fn emit_unlinked_declared_callable_builtin_error(ctx: &mut FunctionContext<'_>) {
+    let other_miss = ctx.next_label("declared_callable_other_miss");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 0);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", 8);
+            abi::emit_call_label(ctx.emitter, "__rt_is_callable_string");
+            ctx.emitter.instruction(&format!("cbz x0, {}", other_miss));        // a name is_callable() refuses keeps the existing miss path
+        }
+        Arch::X86_64 => {
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 0);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", 8);
+            abi::emit_call_label(ctx.emitter, "__rt_is_callable_string");
+            ctx.emitter.instruction("test rax, rax");                           // did is_callable() accept the name?
+            ctx.emitter.instruction(&format!("je {}", other_miss));             // a name is_callable() refuses keeps the existing miss path
+        }
+    }
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    abi::emit_pop_reg_pair(ctx.emitter, ptr_reg, len_reg);
+    super::call_argument_unpack::emit_dynamic_message(
+        ctx,
+        b"Cannot call ",
+        b"() through a declared callable: a builtin named only at run time is not linked; \
+pass its name as a string literal or as a first-class callable",
+    );
+    super::exceptions::emit_error_from_string_result(ctx);
+    ctx.emitter.label(&other_miss);
+}
+
+/// Runs [`emit_unlinked_declared_callable_builtin_error`] after the eval fallback missed.
+///
+/// The string-name miss defers to eval first, because a callback reached inside an eval frame
+/// can still name any builtin. When eval resolves nothing either, a boxed string that
+/// `is_callable()` accepts is reported as an unlinked builtin; any other value falls through.
+fn emit_unlinked_declared_callable_builtin_error_from_mixed(
+    ctx: &mut FunctionContext<'_>,
+    callable: ValueId,
+) -> Result<()> {
+    let not_string = ctx.next_label("declared_callable_eval_miss_not_string");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.load_value_to_reg(callable, "x0")?;
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+            ctx.emitter.instruction(&format!("cmp x0, #{}", MIXED_TAG_STRING)); // only a callable name can be an unlinked builtin
+            ctx.emitter.instruction(&format!("b.ne {}", not_string));           // other boxed values keep the existing fatal
+        }
+        Arch::X86_64 => {
+            ctx.load_value_to_reg(callable, "rax")?;
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+            ctx.emitter.instruction(&format!("cmp rax, {}", MIXED_TAG_STRING)); // only a callable name can be an unlinked builtin
+            ctx.emitter.instruction(&format!("jne {}", not_string));            // other boxed values keep the existing fatal
+        }
+    }
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    if ctx.emitter.target.arch == Arch::X86_64 {
+        ctx.emitter.instruction(&format!("mov {}, rdi", ptr_reg));              // move the unboxed string pointer into the string result register
+    }
+    emit_strip_callable_name_separator(ctx, ptr_reg, len_reg);
+    abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
+    emit_unlinked_declared_callable_builtin_error(ctx);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    ctx.emitter.label(&not_string);
+    Ok(())
+}
+
+/// Drops one leading `\` from the callable name in `ptr_reg`/`len_reg`: a callable string is
+/// always fully qualified, so PHP resolves `"\\strtolower"` exactly like `"strtolower"`.
+fn emit_strip_callable_name_separator(ctx: &mut FunctionContext<'_>, ptr_reg: &str, len_reg: &str) {
+    let done = ctx.next_label("callable_name_unqualified");
+    // -- skip the global namespace separator of a fully qualified callable name --
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cbz {len_reg}, {done}"));         // an empty name has no separator to drop
+            ctx.emitter.instruction(&format!("ldrb w9, [{ptr_reg}]"));          // read the first byte of the callable name
+            ctx.emitter.instruction("cmp w9, #92");                             // is it the global namespace separator?
+            ctx.emitter.instruction(&format!("b.ne {done}"));                   // keep names without a leading separator unchanged
+            ctx.emitter.instruction(&format!("add {ptr_reg}, {ptr_reg}, #1"));  // skip the leading separator
+            ctx.emitter.instruction(&format!("sub {len_reg}, {len_reg}, #1"));  // shorten the name by the skipped separator
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("test {len_reg}, {len_reg}"));     // an empty name has no separator to drop
+            ctx.emitter.instruction(&format!("je {done}"));                     // keep the empty name unchanged
+            ctx.emitter.instruction(&format!("cmp BYTE PTR [{ptr_reg}], 92"));  // is the first byte the global namespace separator?
+            ctx.emitter.instruction(&format!("jne {done}"));                    // keep names without a leading separator unchanged
+            ctx.emitter.instruction(&format!("add {ptr_reg}, 1"));              // skip the leading separator
+            ctx.emitter.instruction(&format!("sub {len_reg}, 1"));              // shorten the name by the skipped separator
+        }
+    }
+    ctx.emitter.label(&done);
+}
+
+/// Loads the static descriptor at `label` into the result register, or with an `origin`
+/// (`CALLABLE_DESC_ORIGIN_*`), its static variant that records the PHP string or array the
+/// callable stands for. A descriptor without a static variant gets a private runtime copy.
+fn emit_descriptor_address_with_origin(ctx: &mut FunctionContext<'_>, label: &str, origin: Option<u64>) {
+    let result = abi::int_result_reg(ctx.emitter);
+    let Some(origin) = origin else {
+        abi::emit_symbol_address(ctx.emitter, result, label);
+        return;
+    };
+    match callable_descriptor::static_descriptor_with_origin(ctx.data, label, origin) {
+        Some(variant) => abi::emit_symbol_address(ctx.emitter, result, &variant),
+        None => {
+            abi::emit_symbol_address(ctx.emitter, result, label);
+            callable_descriptor::emit_runtime_copy_with_origin(ctx.emitter, origin);
+        }
+    }
 }
 
 /// Lowers `call_user_func_array($object, $args)` through an `__invoke` descriptor.
@@ -3566,6 +3847,21 @@ fn runtime_class_is_same_or_descendant(
     false
 }
 
+/// Returns a method's name as its declaration spells it (`withPath`), for descriptor names that
+/// PHP messages show; `method_name` (possibly the lower-cased key) when no source declaration
+/// exists, as for a compiler-injected class.
+pub(super) fn declared_method_name(
+    ctx: &FunctionContext<'_>,
+    impl_class: &str,
+    class_name: &str,
+    method_key: &str,
+    method_name: &str,
+) -> String {
+    let declared =
+        super::objects::reflection_declared_method_name(ctx, &[impl_class, class_name], method_key);
+    if declared == method_key { method_name.to_string() } else { declared }
+}
+
 /// Returns one module-wide static descriptor template for a public instance method.
 /// Receiver objects are captured into runtime copies, so the wrapper, invoker, and
 /// immutable descriptor header can be shared by every dynamic call site.
@@ -3603,7 +3899,9 @@ pub(super) fn runtime_instance_method_descriptor_template(
         true,
         Some(impl_class),
     );
-    let php_name = format!("{}::{}", impl_class, method_name);
+    // The descriptor name is PHP's `Class::method` in the declared spelling: a scalar-parameter
+    // `TypeError` raised by the invoker reads it, and `method_name` can be the lower-cased key.
+    let php_name = format!("{}::{}", impl_class, declared_method_name(ctx, impl_class, class_name, method_key, method_name));
     let descriptor_label = callable_descriptor::static_descriptor_with_optional_invoker_meta(
         ctx.data,
         &entry_label,
@@ -3669,7 +3967,7 @@ fn lower_runtime_mixed_callable_array_call(
     emit_mixed_callable_array_selector_slots(ctx, &CallableArraySource::RawArray(callable))?;
     let done_label = ctx.next_label("callable_array_runtime_done");
     let miss_label = ctx.next_label(&format!("{}_callable_array_missing", op_name));
-    for target in &targets {
+    for target in targets.iter() {
         let next_label = ctx.next_label("callable_array_instance_next");
         emit_branch_if_runtime_array_instance_mismatch(ctx, target, &next_label);
         emit_runtime_array_instance_method_call(ctx, inst, &args, target)?;
@@ -3694,13 +3992,9 @@ fn lower_runtime_mixed_callable_array_descriptor_invoke(
     arg_mixed: ValueId,
     op_name: &str,
 ) -> Result<()> {
-    let instance_targets = runtime_array_instance_method_targets_for_descriptor(ctx);
-    let static_cases = runtime_static_method_descriptor_cases(ctx, None);
-    if instance_targets.is_empty()
-        && static_cases.is_empty()
-        && !ctx.module.required_runtime_features.eval_bridge
-        && !module_has_unreachable_callable_methods(ctx)
-    {
+    // The calling scope decides which methods the array may name, as in PHP.
+    let (instance_targets, static_cases) = scoped_array_descriptor_inventory(ctx);
+    if instance_targets.is_empty() && static_cases.is_empty() {
         return Err(CodegenIrError::unsupported(
             "callable_descriptor_invoke for runtime mixed callable array with no descriptor targets",
         ));
@@ -3737,29 +4031,24 @@ fn emit_mixed_callable_array_descriptor_dispatch(
 ) -> Result<()> {
     let done_label = ctx.next_label("callable_array_runtime_done");
     let miss_label = ctx.next_label(&format!("{}_callable_array_missing", op_name));
-    emit_mixed_callable_array_descriptor_lookup(
-        ctx,
-        instance_targets,
-        static_cases,
-        &miss_label,
-        &invoke_inaccessible_method_error(ctx, inst),
-    )?;
-    let descriptor_reg = abi::nested_call_reg(ctx.emitter);
-    let owned_flag_reg = runtime_descriptor_owned_flag_reg(ctx);
-    abi::emit_reg_move(
-        ctx.emitter,
-        descriptor_reg,
-        abi::int_result_reg(ctx.emitter),
-    );
-    emit_descriptor_reg_invoker_call_with_mixed_arg_and_runtime_ownership(
-        ctx,
-        inst,
-        descriptor_reg,
-        owned_flag_reg,
-        arg_mixed,
-        op_name,
-    )?;
-    abi::emit_jump(ctx.emitter, &done_label);
+    let instance_ready = ctx.next_label("callable_array_instance_selected");
+    let static_ready = ctx.next_label("callable_array_static_selected");
+    for target in instance_targets.iter() {
+        let next_label = ctx.next_label("callable_array_instance_next");
+        emit_branch_if_runtime_array_instance_mismatch(ctx, target, &next_label);
+        emit_runtime_array_instance_descriptor_value(ctx, target, false)?;
+        abi::emit_jump(ctx.emitter, &instance_ready);
+        ctx.emitter.label(&next_label);
+    }
+    for case in static_cases {
+        let next_label = ctx.next_label("callable_array_static_next");
+        emit_branch_if_mixed_static_case_mismatch(ctx, case, &next_label);
+        abi::emit_symbol_address(ctx.emitter, abi::nested_call_reg(ctx.emitter),
+            &case.case.descriptor_label);
+        abi::emit_jump(ctx.emitter, &static_ready);
+        ctx.emitter.label(&next_label);
+    }
+    abi::emit_jump(ctx.emitter, &miss_label);
 
     ctx.emitter.label(&miss_label);
     if super::builtins::has_eval_context(ctx) {
@@ -3777,6 +4066,16 @@ fn emit_mixed_callable_array_descriptor_dispatch(
         emit_runtime_callable_array_no_match_abort(ctx);
     }
 
+    // Selection preserves the existing descriptor lifetime. Only receiver-bound descriptors
+    // transfer an owner; persistent static headers must remain borrowed by the invoker.
+    ctx.emitter.label(&instance_ready);
+    emit_descriptor_reg_invoker_call_with_mixed_arg(ctx, inst,
+        abi::nested_call_reg(ctx.emitter), arg_mixed, op_name, true)?;
+    abi::emit_jump(ctx.emitter, &done_label);
+    ctx.emitter.label(&static_ready);
+    emit_descriptor_reg_invoker_call_with_mixed_arg(ctx, inst,
+        abi::nested_call_reg(ctx.emitter), arg_mixed, op_name, false)?;
+
     ctx.emitter.label(&done_label);
     abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
     Ok(())
@@ -3790,21 +4089,7 @@ fn lower_runtime_string_callable_array_descriptor_invoke(
     arg_mixed: ValueId,
     op_name: &str,
 ) -> Result<()> {
-    if ctx.module.required_runtime_features.eval_bridge {
-        normalize_typed_callable_array_to_mixed(ctx, callable)?;
-        lower_runtime_mixed_callable_array_descriptor_invoke(
-            ctx,
-            inst,
-            callable,
-            arg_mixed,
-            op_name,
-        )?;
-        return restore_typed_callable_array_after_mixed_use(ctx, callable);
-    }
-
-    let mut static_cases = runtime_static_method_descriptor_cases(ctx, None).as_ref().clone();
-    // A class name reaches what this scope sees too; see `emit_inline_callable_array_lookup`.
-    static_cases.extend(runtime_scope_visible_static_method_cases(ctx));
+    let (_, static_cases) = scoped_array_descriptor_inventory(ctx);
     if static_cases.is_empty() {
         return Err(CodegenIrError::unsupported(
             "callable_descriptor_invoke for runtime string callable array with no static targets",
@@ -3814,48 +4099,23 @@ fn lower_runtime_string_callable_array_descriptor_invoke(
     emit_string_callable_array_selector_slots(ctx, callable)?;
     let done_label = ctx.next_label("callable_array_runtime_done");
     let miss_label = ctx.next_label(&format!("{}_callable_array_missing", op_name));
-    if static_cases.len() > INLINE_LOOKUP_LIMIT {
-        emit_runtime_static_lookup_table(
-            ctx,
-            &static_cases,
-            STRING_CLASS_OFFSET,
-            STRING_CLASS_OFFSET + 8,
-            STRING_METHOD_OFFSET,
-            STRING_METHOD_OFFSET + 8,
-        )?;
-        emit_branch_if_lookup_missed(ctx, &miss_label);
-        let descriptor_reg = abi::nested_call_reg(ctx.emitter);
-        abi::emit_reg_move(
-            ctx.emitter,
-            descriptor_reg,
-            abi::int_result_reg(ctx.emitter),
-        );
-        emit_descriptor_reg_invoker_call_with_mixed_arg(
-            ctx,
-            inst,
-            descriptor_reg,
-            arg_mixed,
-            op_name,
-            false,
-        )?;
-        abi::emit_jump(ctx.emitter, &done_label);
-        ctx.emitter.label(&miss_label);
-        emit_runtime_callable_array_no_match_abort(ctx);
-        ctx.emitter.label(&done_label);
-        abi::emit_release_temporary_stack(ctx.emitter, STRING_SELECTOR_BYTES);
-        return Ok(());
-    }
-    for case in &static_cases {
+    let selected_label = ctx.next_label("callable_array_static_selected");
+    for case in static_cases.iter() {
         let next_label = ctx.next_label("callable_array_static_next");
         emit_branch_if_string_static_case_mismatch(ctx, case, &next_label);
-        emit_static_descriptor_case_invoke(ctx, inst, arg_mixed, &case.case.descriptor_label)?;
-        abi::emit_jump(ctx.emitter, &done_label);
+        abi::emit_symbol_address(ctx.emitter, abi::nested_call_reg(ctx.emitter),
+            &case.case.descriptor_label);
+        abi::emit_jump(ctx.emitter, &selected_label);
         ctx.emitter.label(&next_label);
     }
     abi::emit_jump(ctx.emitter, &miss_label);
 
     ctx.emitter.label(&miss_label);
     emit_runtime_callable_array_no_match_abort(ctx);
+
+    ctx.emitter.label(&selected_label);
+    emit_descriptor_reg_invoker_call_with_mixed_arg(ctx, inst,
+        abi::nested_call_reg(ctx.emitter), arg_mixed, op_name, false)?;
 
     ctx.emitter.label(&done_label);
     abi::emit_release_temporary_stack(ctx.emitter, STRING_SELECTOR_BYTES);
@@ -3987,14 +4247,14 @@ pub(super) fn emit_runtime_mixed_instance_callable_array_descriptor_value(
     emit_mixed_callable_array_selector_slots(ctx, &CallableArraySource::RawArray(callable))?;
     let done_label = ctx.next_label("callable_array_instance_descriptor_done");
     let miss_label = ctx.next_label(&format!("{}_callable_array_instance_missing", op_name));
-    emit_inline_callable_array_lookup(
-        ctx,
-        &targets,
-        &[],
-        &miss_label,
-        &InaccessibleMethodError::Ignore,
-    )?;
-    abi::emit_jump(ctx.emitter, &done_label);
+    for target in targets.iter() {
+        let next_label = ctx.next_label("callable_array_instance_next");
+        emit_branch_if_runtime_array_instance_mismatch(ctx, target, &next_label);
+        emit_runtime_array_instance_descriptor_value(ctx, target, false)?;
+        abi::emit_jump(ctx.emitter, &done_label);
+        ctx.emitter.label(&next_label);
+    }
+    abi::emit_jump(ctx.emitter, &miss_label);
 
     ctx.emitter.label(&miss_label);
     emit_runtime_callable_array_no_match_abort(ctx);
@@ -4031,14 +4291,25 @@ fn emit_mixed_callable_array_descriptor_value(
     let done_label = ctx.next_label("callable_array_descriptor_done");
     let miss_label = ctx.next_label(&format!("{}_callable_array_missing", op_name));
     let exit_label = ctx.next_label("callable_array_descriptor_exit");
-    emit_mixed_callable_array_descriptor_lookup(
-        ctx,
-        &instance_targets,
-        &static_cases,
-        &miss_label,
-        inaccessible,
-    )?;
-    abi::emit_jump(ctx.emitter, &done_label);
+    for target in instance_targets.iter() {
+        let next_label = ctx.next_label("callable_array_instance_next");
+        emit_branch_if_runtime_array_instance_mismatch(ctx, target, &next_label);
+        emit_runtime_array_instance_descriptor_value(ctx, target, false)?;
+        abi::emit_jump(ctx.emitter, &done_label);
+        ctx.emitter.label(&next_label);
+    }
+    for case in static_cases.iter() {
+        let next_label = ctx.next_label("callable_array_static_next");
+        emit_branch_if_mixed_static_case_mismatch(ctx, case, &next_label);
+        abi::emit_symbol_address(
+            ctx.emitter,
+            abi::int_result_reg(ctx.emitter),
+            &case.case.descriptor_label,
+        );
+        abi::emit_jump(ctx.emitter, &done_label);
+        ctx.emitter.label(&next_label);
+    }
+    abi::emit_jump(ctx.emitter, &miss_label);
 
     ctx.emitter.label(&miss_label);
     emit_callable_array_descriptor_miss(ctx, callable, MIXED_SELECTOR_BYTES, &exit_label)?;
@@ -4219,13 +4490,53 @@ fn scope_private_method_overrides(
     (targets, shadowed)
 }
 
+/// Collects the instance and static candidates a callable array may name from this function.
+///
+/// Outside a class this is the public inventory. Inside one it adds the methods only that class
+/// can call, ordered after the public candidates so a public method keeps its first-match
+/// position in the dispatch ladder. A private shadow replaces the child's public row for the
+/// same receiver class and method, so the order between distinct rows does not change a match.
+fn scoped_array_descriptor_inventory(
+    ctx: &mut FunctionContext<'_>,
+) -> (Vec<RuntimeArrayInstanceMethodTarget>, Vec<callable_dispatch::RuntimeStaticMethodCallableCase>) {
+    let public_instance = runtime_array_instance_method_targets_with_scope(ctx, false);
+    let public_static = runtime_static_method_descriptor_cases(ctx, None);
+    if ctx.lexical_class().is_none() {
+        return (public_instance.to_vec(), public_static.to_vec());
+    }
+    let mut instance = runtime_array_instance_method_targets_with_scope(ctx, true).to_vec();
+    instance.sort_by_key(|target| {
+        !public_instance.iter().any(|public| shared_selector::same_instance_target(public, target))
+    });
+    let mut statics = runtime_static_method_descriptor_cases_with_scope(ctx, None, true).to_vec();
+    statics.sort_by_key(|case| {
+        !public_static.iter().any(|public| public.case.php_name == case.case.php_name)
+    });
+    (instance, statics)
+}
+
 /// Collects public instance methods for runtime descriptor selection.
 ///
-/// Depends on the calling scope only (`ctx.function.lexical_class`), so it is built once per
-/// scope and shared by every callable-array site in it.
+/// Module-wide (no calling scope), so it is built once and shared by every callable-array site.
 fn runtime_array_instance_method_targets_for_descriptor(
     ctx: &FunctionContext<'_>,
 ) -> std::sync::Arc<Vec<RuntimeArrayInstanceMethodTarget>> {
+    let base = ctx.shared.instance_method_target_base(|| instance_method_target_base(ctx));
+    let split = ctx.shared.instance_target_split(|| instance_target_split(ctx, &base));
+    split.public_only.clone()
+}
+
+/// Collects the instance methods the factory's lexical scope can reach when `scoped`, else the
+/// public inventory.
+///
+/// The scoped answer depends on the calling scope only (`ctx.function.lexical_class`), so it is
+/// built once per scope and shared by every callable-array site in it.
+fn runtime_array_instance_method_targets_with_scope(
+    ctx: &FunctionContext<'_>, scoped: bool,
+) -> std::sync::Arc<Vec<RuntimeArrayInstanceMethodTarget>> {
+    if !scoped {
+        return runtime_array_instance_method_targets_for_descriptor(ctx);
+    }
     ctx.shared.instance_method_targets_for_scope(ctx.function.lexical_class.as_deref(), || {
         build_runtime_array_instance_method_targets(ctx)
     })
@@ -4455,9 +4766,16 @@ fn runtime_static_method_descriptor_cases(
     ctx: &mut FunctionContext<'_>,
     candidate_names: Option<&[String]>,
 ) -> std::sync::Arc<Vec<callable_dispatch::RuntimeStaticMethodCallableCase>> {
-    if let Some(cases) = ctx
+    runtime_static_method_descriptor_cases_with_scope(ctx, candidate_names, false)
+}
+
+/// Builds static cases without sharing scope-specific candidate inventories.
+fn runtime_static_method_descriptor_cases_with_scope(
+    ctx: &mut FunctionContext<'_>, candidate_names: Option<&[String]>, scoped: bool,
+) -> std::sync::Arc<Vec<callable_dispatch::RuntimeStaticMethodCallableCase>> {
+    if let Some(cases) = (!scoped).then(|| ctx
         .shared
-        .runtime_static_method_descriptor_cases(candidate_names)
+        .runtime_static_method_descriptor_cases(candidate_names)).flatten()
     {
         return cases;
     }
@@ -4465,14 +4783,23 @@ fn runtime_static_method_descriptor_cases(
     let mut classes = ctx.module.class_infos.iter().collect::<Vec<_>>();
     classes.sort_by(|left, right| left.0.cmp(right.0));
     for (class_name, class_info) in classes {
-        let mut static_methods = class_info.static_methods.iter().collect::<Vec<_>>();
+        let mut static_methods = class_info.static_methods.iter()
+            .map(|(name, sig)| (name, sig, class_info)).collect::<Vec<_>>();
+        if let Some(scope_info) = ctx.lexical_class().filter(|_| scoped)
+            .and_then(|scope| ctx.module.class_infos.get(scope)) {
+            for (method, sig) in &scope_info.static_methods {
+                if scope_info.static_method_visibilities.get(method) == Some(&Visibility::Private)
+                    && scope_info.static_method_declaring_classes.get(method).map(String::as_str) == ctx.lexical_class()
+                    && inherits_lexical_private_static(ctx, class_name, method) {
+                    static_methods.push((method, sig, scope_info));
+                }
+            }
+        }
         static_methods.sort_by(|left, right| left.0.cmp(right.0));
-        for (method_name, sig) in static_methods {
-            if !class_info
-                .static_method_visibilities
-                .get(method_name)
-                .is_some_and(|visibility| matches!(visibility, Visibility::Public))
-            {
+        for (method_name, sig, method_info) in static_methods {
+            let declaring = method_info.static_method_declaring_classes.get(method_name)
+                .map_or(class_name.as_str(), String::as_str);
+            if !factory_method_visible(ctx, method_info.static_method_visibilities.get(method_name), declaring, method_name, true, scoped) {
                 continue;
             }
             let method_key = php_symbol_key(method_name);
@@ -4480,7 +4807,7 @@ fn runtime_static_method_descriptor_cases(
             if !runtime_callable_name_is_reachable(&php_name, candidate_names) {
                 continue;
             }
-            let impl_class = class_info
+            let impl_class = method_info
                 .static_method_impl_classes
                 .get(&method_key)
                 .cloned()
@@ -4510,6 +4837,7 @@ fn runtime_static_method_descriptor_cases(
             &impl_class,
             class_id,
             &sig,
+            scoped,
         ) {
             cases.push(case);
         }
@@ -4518,8 +4846,10 @@ fn runtime_static_method_descriptor_cases(
         cases.push(case);
     }
     let cases = std::sync::Arc::new(cases);
-    ctx.shared
-        .cache_runtime_static_method_descriptor_cases(candidate_names, cases.clone());
+    if !scoped {
+        ctx.shared
+            .cache_runtime_static_method_descriptor_cases(candidate_names, cases.clone());
+    }
     cases
 }
 
@@ -4557,6 +4887,7 @@ fn closure_from_callable_case(
         &class_name,
         class_id,
         &sig,
+        false,
     )?;
     case.class_name = "Closure".to_string();
     case.method_name = "fromCallable".to_string();
@@ -4603,6 +4934,7 @@ fn runtime_scope_visible_static_method_cases(
             &method.impl_class,
             method.class_id,
             &method.sig,
+            false,
         ) {
             cases.push(case);
         }
@@ -4797,6 +5129,7 @@ fn build_static_method_descriptor_case(
     impl_class: &str,
     class_id: u64,
     sig: &FunctionSig,
+    scoped: bool,
 ) -> Option<callable_dispatch::RuntimeStaticMethodCallableCase> {
     {
         let class_name = class_name.to_string();
@@ -4824,7 +5157,11 @@ fn build_static_method_descriptor_case(
         let invoker_label = emit_runtime_callable_invoker_in_class(
             ctx, &wrapper_sig, &[], owns_string_return, true, Some(&impl_class),
         );
-        let declared_name = format!("{}::{}", impl_class, method_name);
+        let declared_name = format!(
+            "{}::{}",
+            impl_class,
+            declared_method_name(ctx, &impl_class, &class_name, &method_key, &method_name),
+        );
         let descriptor_label = callable_descriptor::static_descriptor_with_optional_invoker_meta(
             ctx.data,
             &entry_label,
@@ -4849,8 +5186,7 @@ fn build_static_method_descriptor_case(
             method_name,
             case,
         };
-        ctx.shared
-            .cache_runtime_static_method_descriptor_case(&static_case);
+        if !scoped { ctx.shared.cache_runtime_static_method_descriptor_case(&static_case); }
         Some(static_case)
     }
 }
@@ -4924,7 +5260,7 @@ fn emit_mixed_callable_array_selector_slots(
 fn emit_mixed_callable_array_selector_slots_with_error(
     ctx: &mut FunctionContext<'_>,
     source: &CallableArraySource,
-    type_error: Option<&'static str>,
+    type_error: Option<CallableConversionError>,
 ) -> Result<()> {
     emit_require_mixed_callable_array_pair(ctx, source, type_error)?;
     match source {
@@ -4957,7 +5293,7 @@ fn emit_mixed_callable_array_selector_slots_with_error(
 fn emit_boxed_callable_array_selector_slots(
     ctx: &mut FunctionContext<'_>,
     source: &CallableArraySource,
-    type_error: Option<&'static str>,
+    type_error: Option<CallableConversionError>,
 ) -> Result<()> {
     let array_reg = abi::symbol_scratch_reg(ctx.emitter);
     let stamp_reg = abi::secondary_scratch_reg(ctx.emitter);
@@ -5136,7 +5472,7 @@ fn emit_load_callable_array_base(
 fn emit_require_mixed_callable_array_pair(
     ctx: &mut FunctionContext<'_>,
     source: &CallableArraySource,
-    type_error: Option<&'static str>,
+    type_error: Option<CallableConversionError>,
 ) -> Result<()> {
     let array_reg = abi::symbol_scratch_reg(ctx.emitter);
     emit_load_callable_array_base(ctx, source, array_reg)?;
@@ -5160,7 +5496,7 @@ fn emit_require_string_callable_array_pair(
 fn emit_require_callable_array_pair_in_reg(
     ctx: &mut FunctionContext<'_>,
     array_reg: &str,
-    type_error: Option<&'static str>,
+    type_error: Option<CallableConversionError>,
 ) {
     let valid_label = ctx.next_label("callable_array_pair_valid");
     let invalid_label = ctx.next_label("callable_array_pair_invalid");
@@ -5185,9 +5521,9 @@ fn emit_require_callable_array_pair_in_reg(
 }
 
 /// Uses a catchable builtin diagnostic for malformed pairs without changing legacy call behavior.
-fn emit_callable_array_shape_error(ctx: &mut FunctionContext<'_>, type_error: Option<&'static str>) {
+fn emit_callable_array_shape_error(ctx: &mut FunctionContext<'_>, type_error: Option<CallableConversionError>) {
     if let Some(message) = type_error {
-        emit_callback_type_error(ctx, message);
+        emit_callable_conversion_error(ctx, message);
     } else {
         emit_runtime_callable_array_no_match_abort(ctx);
     }
@@ -5531,10 +5867,10 @@ fn emit_inline_callable_array_lookup(
             emit_inaccessible_method_error(ctx, inaccessible)?;
             abi::emit_jump(ctx.emitter, miss_label);
         } else {
-            for target in instance_targets {
+            for target in instance_targets.iter() {
                 let next_label = ctx.next_label("callable_array_instance_next");
                 emit_branch_if_runtime_array_instance_mismatch(ctx, target, &next_label);
-                emit_runtime_array_instance_descriptor_value(ctx, target)?;
+                emit_runtime_array_instance_descriptor_value(ctx, target, false)?;
                 emit_runtime_descriptor_owned_flag(ctx, true);
                 abi::emit_jump(ctx.emitter, &done_label);
                 ctx.emitter.label(&next_label);
@@ -5868,6 +6204,7 @@ fn emit_runtime_array_instance_method_call(
 fn emit_runtime_array_instance_descriptor_value(
     ctx: &mut FunctionContext<'_>,
     target: &RuntimeArrayInstanceMethodTarget,
+    closure: bool,
 ) -> Result<()> {
     let receiver_ty = PhpType::Object(target.class_name.to_string());
     let template = runtime_instance_method_descriptor_template(
@@ -5878,11 +6215,12 @@ fn emit_runtime_array_instance_descriptor_value(
         &target.impl_class,
         &target.sig,
     )?;
-    emit_runtime_descriptor_with_saved_receiver_capture(
+    emit_runtime_receiver_descriptor(
         ctx,
         &template.descriptor_label,
         &receiver_ty,
         MIXED_RECEIVER_PAYLOAD_OFFSET,
+        closure,
     );
     Ok(())
 }
@@ -5913,6 +6251,18 @@ fn emit_runtime_descriptor_with_saved_receiver_capture(
     receiver_ty: &PhpType,
     receiver_payload_offset: usize,
 ) {
+    emit_runtime_receiver_descriptor(ctx, descriptor_label, receiver_ty, receiver_payload_offset, false);
+}
+
+/// Allocates a receiver-bound runtime descriptor; a `closure` one is a Closure object with its own
+/// handle, as `Closure::fromCallable()` and `$callable(...)` create.
+fn emit_runtime_receiver_descriptor(
+    ctx: &mut FunctionContext<'_>,
+    descriptor_label: &str,
+    receiver_ty: &PhpType,
+    receiver_payload_offset: usize,
+    closure: bool,
+) {
     let result_reg = abi::int_result_reg(ctx.emitter);
     let descriptor_reg = abi::nested_call_reg(ctx.emitter);
     let total_bytes = callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + 16;
@@ -5921,6 +6271,9 @@ fn emit_runtime_descriptor_with_saved_receiver_capture(
     abi::emit_push_reg(ctx.emitter, result_reg);
     abi::emit_load_int_immediate(ctx.emitter, result_reg, total_bytes as i64);
     abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
+    if closure {
+        crate::codegen_support::runtime::emit_acquire_object_handle(ctx.emitter); // a PHP Closure is an object: draw its handle from the object pool
+    }
     ctx.emitter
         .instruction(&format!("mov {}, {}", descriptor_reg, result_reg)); // keep the receiver-bound descriptor while copying its static header
     callable_descriptor::emit_copy_static_descriptor_to_runtime(
@@ -7065,7 +7418,7 @@ fn lower_runtime_string_call(
     let done_label = ctx.next_label(&format!("{}_done", op_name));
     let miss_label = ctx.next_label(&format!("{}_missing", op_name));
     let mut case_labels = Vec::with_capacity(targets.len());
-    for target in &targets {
+    for target in targets.iter() {
         let label = ctx.next_label(&format!("{}_{}", op_name, label_fragment(&target.name)));
         emit_branch_if_runtime_callable_name_matches(ctx, &target.name, &label);
         case_labels.push(label);
@@ -7322,4 +7675,56 @@ std::thread_local! {
     pub(crate) static SCOPE_INSTANCE_TABLE_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Candidate targets compared against a scope's shadowed private methods on this thread.
     pub(crate) static SHADOW_PAIR_CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod array_dispatch_join_tests {
+    use crate::codegen_support::platform::Target;
+
+    /// Returns one emitted source function, excluding later functions and helpers.
+    fn body<'a>(assembly: &'a str, name: &str) -> &'a str {
+        assembly.split_once(&format!("@fn name={name} symbol=")).unwrap().1
+            .split("@fn name=").next().unwrap()
+    }
+
+    /// Keeps target selection separate from the two original descriptor ownership policies.
+    fn verify_joined_invocation(string_only: bool) {
+        let receiver = if string_only { "string" } else { "mixed" };
+        let source = format!("<?php \
+            class ArrayJoinBase {{ \
+                public function first(mixed $value): mixed {{return $value;}} \
+                public function second(mixed $value): mixed {{return $value;}} \
+                public static function staticFirst(mixed $value): mixed {{return $value;}} \
+                public static function staticSecond(mixed $value): mixed {{return $value;}} \
+            }} \
+            class ArrayJoinChild extends ArrayJoinBase {{}} \
+            function invokeArrayJoin({receiver} $receiver,string $method,array $args): mixed {{ \
+                return call_user_func_array(array($receiver,$method),$args); \
+            }}");
+        for target in ["linux-x86_64", "linux-aarch64", "macos-aarch64", "ios-arm64", "ios-sim-arm64"] {
+            let module = crate::ir_lower::tests::lower_source_at_for_target(
+                &source, std::path::Path::new("main.php"), std::path::Path::new("."),
+                Target::parse(target).unwrap(),
+            );
+            let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+            let function = body(&assembly, "invokeArrayJoin");
+            assert_eq!(function.matches("__rt_callable_invoke_owned_args").count(), 1,
+                "{target}: persistent static descriptors share one borrowed invocation path");
+            assert_eq!(function.matches("__rt_callable_invoke_owned_descriptor_args").count(),
+                usize::from(!string_only),
+                "{target}: receiver-captured descriptors share one owning invocation path");
+        }
+    }
+
+    /// Raw mixed arrays retain inherited targets while outlining repeated argument handling.
+    #[test]
+    fn mixed_array_targets_join_before_owned_argument_invocation_on_every_target() {
+        verify_joined_invocation(false);
+    }
+
+    /// String-only arrays never transfer ownership of their persistent static descriptor.
+    #[test]
+    fn string_array_targets_join_before_borrowed_argument_invocation_on_every_target() {
+        verify_joined_invocation(true);
+    }
 }

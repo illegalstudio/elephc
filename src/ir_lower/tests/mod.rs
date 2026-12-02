@@ -63,17 +63,21 @@ mod method_call_review;
 mod erased_xml_presence;
 mod ordinary_prefix_storage;
 mod scalar_parameter_owners;
+mod mixed_scalar_param_guards;
 mod global_return_owners;
+mod web_superglobal_assignments;
 mod conditional_assignment_owners;
 mod borrowed_string_reads;
 mod mbstring_fast_semantics;
 mod buffer_element_updates;
 mod ref_local_append;
 mod foreach_hash_scalars;
+mod element_value_views;
 mod settype_foreach;
 mod string_offset_lifetime;
 mod string_offset_writes;
 mod arrays;
+mod object_literal_storage;
 mod unset_collection;
 mod typed_element_refs;
 mod list_hash_param_binding;
@@ -356,10 +360,19 @@ fn try_lower_source_at_for_target_with_reachability(
         &[],
         None,
         false,
+        false,
+        &crate::opcache_prelude::AutoloadedFunctions::default(),
         &mut prelude_inventory,
     );
     let ast = crate::image_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::hash_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    // Mirrors `pipeline::compile`: the URI surface is declared before the core prelude.
+    let ast = crate::uri_prelude::inject_if_used_for_version(
+        ast,
+        false,
+        crate::php_version::PhpVersion::default(),
+        &mut prelude_inventory,
+    );
     let ast = crate::core_prelude::inject_if_used(ast, false, false, &mut prelude_inventory);
     let ast = crate::bcmath_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::random_prelude::inject_if_used(ast, false, &mut prelude_inventory);
@@ -378,8 +391,9 @@ fn try_lower_source_at_for_target_with_reachability(
         false,
         &mut prelude_inventory,
     );
+    let ast = crate::zip_prelude::inject_if_used(ast, false, false, &mut prelude_inventory);
     let ast = crate::fileinfo_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = crate::tokenizer_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = crate::tokenizer_prelude::inject_if_used_with_web(ast, false, 134_217_728, false, &mut prelude_inventory);
     let ast = crate::dom_html_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::dom_modern_prelude::inject_if_used(
         ast,
@@ -390,8 +404,10 @@ fn try_lower_source_at_for_target_with_reachability(
     let ast = crate::version_prelude::inject_if_used(
         ast,
         crate::php_version::PhpVersion::default(),
+        &crate::opcache_prelude::AutoloadedFunctions::default(),
         &mut prelude_inventory,
     );
+    let ast = crate::pcre_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::name_resolver::resolve(ast).expect("name resolution failed");
     let (ast, _, autoload_sources) = crate::autoload::run_collecting_included_with_defines_and_sources(
         ast,
@@ -429,6 +445,10 @@ fn try_lower_source_at_for_target_with_reachability(
         crate::types::check_with_target_and_bounds(program, target, bounds)
     })
     .expect("type check failed");
+    // Mirrors `pipeline::compile`: runtime scalar-parameter guard sites stay observable to
+    // every post-typecheck phase.
+    let scalar_guard_sites =
+        crate::optimize::install_scalar_guard_arg_sites(check_result.scalar_guard_arg_sites.clone());
     let ast = crate::optimize::propagate_constants(ast, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone());
     let ast = crate::optimize::prune_constant_control_flow(
         ast,
@@ -440,6 +460,7 @@ fn try_lower_source_at_for_target_with_reachability(
     );
     let ast =
         crate::optimize::eliminate_dead_code(ast, check_result.local_binding_decision_spans());
+    drop(scalar_guard_sites);
     let ast = if prune {
         let roots = crate::generics::instantiation_roots(&check_result.requested_instantiations)
             .into_iter().collect();
@@ -585,7 +606,7 @@ while (time()) {
     );
     let text = print_module(&module);
     assert!(text.contains("function inc"), "missing lowered function: {text}");
-    assert!(text.contains("function main"), "missing lowered main: {text}");
+    assert!(text.contains("function {main}"), "missing lowered main: {text}");
     assert!(text.contains("array_new"), "missing array construction: {text}");
     assert!(text.contains("iter_start"), "missing foreach iterator: {text}");
 }

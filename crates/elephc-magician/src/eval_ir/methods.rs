@@ -71,6 +71,7 @@ impl PartialEq for EvalClassMethod {
             && self.return_type == other.return_type
             && self.returns_by_ref == other.returns_by_ref
             && self.body == other.body
+            && self.strict_types == other.strict_types
     }
 }
 
@@ -293,6 +294,13 @@ impl EvalClassMethod {
     pub fn with_visibility_override(&self, visibility: EvalVisibility) -> Self {
         let mut method = self.clone();
         method.visibility = visibility;
+        method
+    }
+
+    /// Returns a copy of this method declared final, as a trait `as final` adaptation does.
+    pub fn with_final_override(&self) -> Self {
+        let mut method = self.clone();
+        method.is_final = true;
         method
     }
 

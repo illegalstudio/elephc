@@ -2,7 +2,7 @@
 //! End-to-end coverage for EIR integer range and induction-variable analysis.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests optimizer::integer_range`.
+//! - `cargo test --test codegen_tests_core optimizer::integer_range`.
 //!
 //! Key details:
 //! - Textual EIR proves bounded checked operations become scalar while unproven overflow stays.
@@ -32,7 +32,7 @@ fn main_ir(source: &str, optimized: bool) -> String {
     );
     let text = String::from_utf8(output.stdout).expect("EIR is UTF-8");
     let main = text
-        .split("  function main()")
+        .split("  function {main}()")
         .nth(1)
         .expect("main function")
         .to_string();

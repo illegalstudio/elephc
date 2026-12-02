@@ -999,10 +999,6 @@ pub fn inject_if_used(
     let needs_stream_args = crate::stream_args_prelude::HELPERS
         .iter()
         .any(|helper| usage.references(helper));
-    // And so is `parse_str()`, which has no backend implementation of any kind: no runtime symbol
-    // and no lowering, so a compiled call fell through to the eval bridge, whose array ABI cannot
-    // bind the mandatory by-reference `$result`.
-    let needs_parse_str = usage.references("parse_str");
     // And so is `strtok()`, which has no backend implementation either; a program declaring its
     // own `strtok` (a polyfill) keeps its definition.
     let needs_strtok = usage.references("strtok")
@@ -1117,7 +1113,6 @@ pub fn inject_if_used(
         && !needs_invalid_callback
         && !inject_randomizer
         && !needs_natural_order
-        && !needs_parse_str
         && !needs_array_filter_callback
         && !needs_array_map_multi
         && !needs_array_keys_search
@@ -1287,11 +1282,6 @@ pub fn inject_if_used(
     }
     if needs_natural_order {
         let declarations = crate::strnatcmp_prelude::declarations();
-        inventory.record_program(BACKEND_GAP_GROUP, &declarations);
-        combined.extend(declarations);
-    }
-    if needs_parse_str {
-        let declarations = crate::parse_str_prelude::declarations();
         inventory.record_program(BACKEND_GAP_GROUP, &declarations);
         combined.extend(declarations);
     }

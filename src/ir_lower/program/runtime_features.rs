@@ -55,6 +55,11 @@ pub(in crate::ir_lower) fn include_lowered_runtime_features(module: &mut Module)
     module.required_runtime_features.directory_resource |= features.directory_resource;
     module.required_runtime_features.handler_state |= features.handler_state;
     module.required_runtime_features.object_clone |= features.object_clone;
+    module.required_runtime_features.addcslashes |= features.addcslashes;
+    module.required_runtime_features.user_stream_wrapper |= features.user_stream_wrapper;
+    // The descriptor invoker emits a wrapper for every PHP-visible builtin it can dispatch,
+    // including `addcslashes()`, so the helper must exist even when no direct call is present.
+    module.required_runtime_features.addcslashes |= module.required_runtime_features.descriptor_invoker;
     // Not derived from the instruction stream like the rest: a Fiber object can only exist if the
     // builtin class was registered, and `types::checker::builtin_class_gate` has already decided
     // that from the program's own text. Reading the answer here is exact, where scanning EIR for
@@ -144,6 +149,11 @@ fn lowered_runtime_features_with(module: &Module, count_opcache_links: bool) -> 
             function,
             is_mbstring_mime_callable_name,
         );
+        features.addcslashes |= function_references_callable_runtime(
+            module,
+            function,
+            is_addcslashes_callable_name,
+        );
         if function_contains_eval_scope_state(function) {
             features.eval_scope = true;
         }
@@ -215,7 +225,12 @@ fn lowered_runtime_features_with(module: &Module, count_opcache_links: bool) -> 
                     }
                     if let Some(target) = typed_builtin_target(inst) {
                         features.regex |= target.uses_regex_runtime();
-                        features.mbstring |= target.uses_mbstring_runtime();
+                        // A UTF-8 validation over a typed string never reaches the bridge, so it
+                        // must not pull in the bridge's request lifecycle and codec catalog.
+                        features.mbstring |= target.uses_mbstring_runtime()
+                            && !crate::ir::native_mbstring::check_encoding_is_native_utf8(
+                                module, function, inst,
+                            );
                         features.mbregex |= target.uses_mbregex_runtime();
                         features.mbstring_mime |= target.uses_mbstring_mime_runtime();
                         features.eval_bridge |= matches!(
@@ -281,6 +296,8 @@ fn lowered_runtime_features_with(module: &Module, count_opcache_links: bool) -> 
                             Some(ResourceCleanupKind::StreamFd) | None => {}
                         }
                         features.object_clone |= target == RuntimeFnId::CloneWith;
+                        features.addcslashes |= target == RuntimeFnId::Addcslashes;
+                        features.user_stream_wrapper |= target == RuntimeFnId::StreamWrapperRegister;
                     }
                 }
                 Op::CoreBuiltin => {
@@ -319,6 +336,7 @@ fn lowered_runtime_features_with(module: &Module, count_opcache_links: bool) -> 
                 | Op::EvalClassExists
                 | Op::EvalConstantExists
                 | Op::EvalConstantFetch
+                | Op::EvalConstantFetchOrGlobal
                 | Op::EvalStaticMethodCall => {
                     features.eval_bridge = true;
                 }
@@ -375,6 +393,10 @@ fn lowered_runtime_features_with(module: &Module, count_opcache_links: bool) -> 
         features.handler_state = true;
         features.object_clone = true;
     }
+    // Opaque eval and the dynamic builtin dispatcher can call
+    // `stream_wrapper_register()` without a visible direct call, so keep the
+    // wrapper helpers available for those programs.
+    features.user_stream_wrapper |= features.eval_bridge || features.descriptor_invoker;
     features
 }
 
@@ -1108,7 +1130,7 @@ pub(super) fn eval_literal_static_method_supported_by_module(
 fn function_references_callable_runtime(module: &Module, function: &Function, accepts: fn(&str) -> bool) -> bool {
     let names = std::cell::OnceCell::new();
     function.instructions.iter().any(|inst| {
-        if matches!(inst.op, Op::FirstClassCallableNew | Op::CallableValueNew) {
+        if matches!(inst.op, Op::FirstClassCallableNew | Op::CallableValueNew | Op::CallableArrayNew) {
             let data = match inst.immediate {
                 Some(Immediate::Data(data) | Immediate::ProfiledData { data, .. }) => data,
                 _ => return false,
@@ -1131,6 +1153,11 @@ fn function_references_callable_runtime(module: &Module, function: &Function, ac
         names.candidates(*value).is_some_and(|names|
             names.iter().any(|name| accepts(name)))
     })
+}
+
+/// Returns whether a callable name resolves to the `addcslashes()` runtime helper.
+fn is_addcslashes_callable_name(name: &str) -> bool {
+    crate::names::php_symbol_key(name.trim_start_matches('\\')) == "addcslashes"
 }
 
 /// Resolves a callable name through the semantic registry to its optional runtime family.

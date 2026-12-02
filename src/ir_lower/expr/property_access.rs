@@ -932,7 +932,9 @@ pub(crate) fn lower_native_xml_property_write_fetch(
     ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: &str, expr: &Expr,
 ) -> LoweredValue {
     let name = Expr::new(ExprKind::StringLiteral(property.into()), expr.span);
-    lower_method_call_with_receiver(ctx, object, "__elephc_property_write_fetch", &[name], Op::MethodCall, expr)
+    // Both callers already selected the native XML protocol by type or runtime guard.
+    // Preserve its boxed receiver ABI without planning unrelated ordinary magic calls.
+    lower_method_call_with_receiver_direct(ctx, object, "__elephc_property_write_fetch", &[name], Op::MethodCall, expr)
 }
 
 /// Lowers a named property read once the receiver is already evaluated.
@@ -1350,20 +1352,21 @@ fn property_result_type(
         }
     }
     let Some((_, (_, property_ty))) = class_info.visible_property(property) else {
-        if let Some(magic_ty) = magic_get_result_type(ctx, normalized) {
-            return if nullable {
-                nullable_result_type(magic_ty)
-            } else {
-                magic_ty
-            };
-        }
-        // The clone-override hash answers an undeclared name exactly like the attribute's does,
-        // so both reserve the same boxed `mixed` result rather than a declared slot type.
+        // A stored dynamic entry wins over `__get()` and keeps the type it was assigned. The
+        // hash answers an undeclared name exactly like the attribute's or clone override's does,
+        // so all of them reserve the same boxed `mixed` result rather than the accessor's type.
         if class_info.dynamic_property_hash_is_name_addressable() {
             return if nullable {
                 nullable_result_type(PhpType::Mixed)
             } else {
                 PhpType::Mixed
+            };
+        }
+        if let Some(magic_ty) = magic_get_result_type(ctx, normalized) {
+            return if nullable {
+                nullable_result_type(magic_ty)
+            } else {
+                magic_ty
             };
         }
         // No slot, accessor or hash answers the name on the static class, so the checker

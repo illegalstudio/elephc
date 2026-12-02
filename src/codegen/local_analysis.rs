@@ -68,7 +68,12 @@ impl LocalSlotAnalysis {
             // output (for example preg_match's captures) has no ordinary StoreLocal, but its raw
             // slot must still be initialized by the prologue before that read can acquire it.
             if inst.op == Op::PromoteLocalRefCell {
-                if let Some(Immediate::LocalSlotPair { first, .. }) = inst.immediate {
+                let first = match inst.immediate {
+                    Some(Immediate::LocalSlotPair { first, .. })
+                    | Some(Immediate::PropertyRefCell { first, .. }) => Some(first),
+                    _ => None,
+                };
+                if let Some(first) = first {
                     stored_slots.insert(first);
                 }
             }
@@ -199,6 +204,10 @@ fn ref_cell_target_slot(
         (
             Op::PromoteLocalRefCell | Op::AliasLocalRefCell | Op::BindRefCellPtr | Op::AdoptRefCellPtr,
             Some(Immediate::LocalSlotPair { first, .. }),
+        ) => Some(*first),
+        (
+            Op::PromoteLocalRefCell,
+            Some(Immediate::PropertyRefCell { first, .. }),
         ) => Some(*first),
         (
             Op::BindRefCellPtr | Op::IterCurrentValueRef,
@@ -1375,7 +1384,7 @@ mod promotion_initialization_tests {
             let module = crate::ir_lower::tests::lower_source_at_for_target(
                 source, std::path::Path::new("main.php"), std::path::Path::new("."), Target::parse(name).unwrap(),
             );
-            let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+            let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
             let analysis = LocalSlotAnalysis::new(main);
             for output in ["single", "many"] {
                 let slot = main.locals.iter().find(|local| local.name.as_deref() == Some(output)).unwrap();

@@ -15,6 +15,8 @@
 //!   the pattern is bad. An invalid pattern warns and returns PHP null without invoking the
 //!   callback. Space, LF, and CR in the modifier suffix are ignored, and `x` is extended mode. A
 //!   successful replacement, including the empty string, stays a string.
+//! - Matching is interleaved with the callbacks, like php-src: a callback sees the error
+//!   state of the matches before it, never a later match's error.
 
 use super::super::super::*;
 use super::super::*;
@@ -221,13 +223,26 @@ fn eval_preg_replace_callback_bytes(
     let mut result = Vec::with_capacity(subject.len());
     let mut cursor = 0;
     let mut replacement_count = 0i64;
-    let all_captures: Vec<_> = regex.captures_iter(subject).collect();
-    // Read before any callback runs: a callback may itself call a `preg_*` function.
-    let match_failed = crate::regex_provider::regex_last_error() != 0;
-    for captures in all_captures {
+    let mut matches_iter = regex.captures_iter(subject);
+    // Matches and callbacks interleave like php-src, so a callback never sees the error of a
+    // later match. Each match runs against a cleared slot so its own failure is told apart from
+    // a nested `preg_*` error a callback recorded; that nested error is put back afterwards,
+    // staying visible without failing this call.
+    let own_error = loop {
+        // php stops searching once the limit is spent, so a later match never runs.
         if limit >= 0 && replacement_count >= limit {
-            break;
+            break 0;
         }
+        let nested_error = eval_preg_last_error_code();
+        eval_preg_set_last_error(0);
+        let next = matches_iter.next();
+        let match_error = eval_preg_last_error_code();
+        if match_error == 0 {
+            eval_preg_set_last_error(nested_error);
+        }
+        let Some(captures) = next else {
+            break match_error;
+        };
         let Some(matched) = captures.get(0) else {
             continue;
         };
@@ -247,9 +262,10 @@ fn eval_preg_replace_callback_bytes(
         result.extend_from_slice(&callback_bytes);
         cursor = matched.end();
         replacement_count += 1;
-    }
-    if match_failed {
+    };
+    if own_error != 0 {
         // A failed match (a subject that is not valid UTF-8 under `u`) makes the result null.
+        eval_preg_set_last_error(own_error);
         return Ok((None, replacement_count));
     }
     result.extend_from_slice(&subject[cursor..]);

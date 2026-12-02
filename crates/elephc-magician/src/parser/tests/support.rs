@@ -9,7 +9,6 @@
 //! Key details:
 //! - Re-exports are limited to parser tests through `pub(super)`.
 
-pub(super) use super::super::cursor::inc_dec_store;
 pub(super) use super::super::parse_fragment;
 pub(super) use super::super::state::EVAL_YIELD_INTRINSIC;
 pub(super) use crate::errors::EvalParseError;
@@ -21,5 +20,10 @@ pub(super) use crate::eval_ir::*;
 /// `parse_fragment()` also attaches are asserted where they are built, in
 /// `crate::errors` and `crate::lexer::token`, so the grammar assertions stay one-line.
 pub(super) fn parse_fragment_error(code: &[u8]) -> Result<EvalProgram, EvalParseError> {
-    parse_fragment(code).map_err(|diagnostic| diagnostic.error())
+    parse_fragment(code)
+}
+
+/// Builds the expected EvalIR statement for a variable increment or decrement.
+pub(super) fn inc_dec_store(name: String, increment: bool) -> EvalStmt {
+    EvalStmt::IncDecVar { name, increment }
 }

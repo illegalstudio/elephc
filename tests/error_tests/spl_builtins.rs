@@ -139,11 +139,33 @@ fn test_error_spl_object_id_rejects_string() {
     );
 }
 
+// Tests that `spl_object_id()` argument must be able to hold an object.
+// Fixture: a scalar-only union is rejected at compile time; `mixed` is checked at run time.
+/// Verifies that spl_object_id() rejects a type that can never hold an object.
+#[test]
+fn test_error_spl_object_id_rejects_scalar_union() {
+    expect_error(
+        "<?php function id(int|string $value): int { return spl_object_id($value); }",
+        "spl_object_id() argument must be an object",
+    );
+}
+
 /// Verifies that object hashing still rejects a definite scalar statically.
 #[test]
 fn test_error_spl_object_hash_rejects_int() {
     expect_error(
         "<?php spl_object_hash(42);",
+        "spl_object_hash() argument must be an object",
+    );
+}
+
+// Tests that `spl_object_hash()` argument must be able to hold an object.
+// Fixture: a scalar parameter is rejected at compile time; `mixed` is checked at run time.
+/// Verifies that spl_object_hash() rejects a type that can never hold an object.
+#[test]
+fn test_error_spl_object_hash_rejects_scalar() {
+    expect_error(
+        "<?php function hash_value(int $value): string { return spl_object_hash($value); }",
         "spl_object_hash() argument must be an object",
     );
 }

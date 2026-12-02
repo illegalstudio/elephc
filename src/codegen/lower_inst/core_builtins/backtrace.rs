@@ -77,17 +77,11 @@ pub(super) fn lower_diagnostic_caller_line(ctx: &mut FunctionContext<'_>) {
 }
 
 /// Publishes the source file/line read by a warning emitted on this instruction's cold path.
+///
+/// The site is the same one `php_site` record a call publishes: a node with no place in the
+/// program publishes nothing, so the site its caller published stays current.
 pub(super) fn publish_diagnostic_site(ctx: &mut FunctionContext<'_>, inst: &Instruction) {
-    if inst.span.is_some_and(|span| !span.is_from_source()) {
-        return;
-    }
-    let scratch = abi::int_result_reg(ctx.emitter);
-    abi::emit_symbol_address(ctx.emitter, scratch, "_script_source_file");
-    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_diagnostic_file", 0);
-    abi::emit_load_symbol_to_reg(ctx.emitter, scratch, "_script_source_file_len", 0);
-    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_diagnostic_file_len", 0);
-    abi::emit_load_int_immediate(ctx.emitter, scratch, i64::from(inst.span.map_or(0, |span| span.line)));
-    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_diagnostic_line", 0);
+    let _ = publish_call_site(ctx, inst, true);
 }
 
 /// Publishes the caller's source line before a nested PHP call so the callee's activation can record it.

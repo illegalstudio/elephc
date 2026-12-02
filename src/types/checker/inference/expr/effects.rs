@@ -599,6 +599,8 @@ impl Checker {
                 } else if self.direct_call_is_late_bound_undefined(builtin_name) {
                     self.prepare_late_bound_call_argument_storage(args, env);
                 }
+                let preg_extended = php_symbol_key(builtin_name) == "preg_match"
+                    && crate::builtins::preg_match_uses_extended_capture(args);
                 // `isset`/`unset` are lazy language constructs: an operand may be
                 // an undeclared property routed to `__isset`/`__unset`, which must
                 // not be inferred as a bare property access here. The call's own
@@ -656,6 +658,9 @@ impl Checker {
                     } else {
                         crate::types::signatures::builtin_call_sig(builtin_name)
                     };
+                    let user_sig = self
+                        .canonical_function_name_folded(builtin_name)
+                        .and_then(|name| self.functions.get(&name).cloned());
                     for (idx, arg) in expanded_args.iter().enumerate() {
                         let param_idx = match &arg.kind {
                             ExprKind::NamedArg { name, .. } => contextual_sig
@@ -665,12 +670,34 @@ impl Checker {
                                         param.trim_start_matches('$') == name.trim_start_matches('$')
                                     })
                                 })
+                                .or_else(|| {
+                                    user_sig.as_ref().and_then(|sig| {
+                                        sig.params.iter().position(|(param, _)| {
+                                            param.trim_start_matches('$') == name.trim_start_matches('$')
+                                        })
+                                    })
+                                })
                                 .unwrap_or(idx),
                             _ => idx,
                         };
                         if contextual_callbacks.contains(&param_idx) {
                             self.infer_contextual_callback_effects(arg, env)?;
                             continue;
+                        }
+                        // A by-reference user parameter creates the variable it receives. The
+                        // call checker records the fresh output; the eager effect pass must not
+                        // report the argument as an undefined read first.
+                        if user_sig
+                            .as_ref()
+                            .is_some_and(|sig| {
+                                sig.ref_params.get(param_idx).copied().unwrap_or(false)
+                            })
+                        {
+                            if let Some(name) = output_variable(arg) {
+                                if env.get(name.as_str()).is_none() {
+                                    continue;
+                                }
+                            }
                         }
                         if crate::builtins::mbstring::is_capture_output_argument(builtin_name, arg, idx) {
                             // Forming the output reference requires dynamic storage before later
@@ -681,7 +708,7 @@ impl Checker {
                             }
                             continue;
                         }
-                        if preg_output_type(builtin_name, arg, idx).is_some()
+                        if preg_output_type(builtin_name, arg, idx, preg_extended).is_some()
                             || pcntl_output_type(builtin_name, arg, idx).is_some()
                             || xml_struct_output_type(builtin_name, arg, idx).is_some()
                             || (builtin_name.eq_ignore_ascii_case("openssl_encrypt")
@@ -720,7 +747,7 @@ impl Checker {
                     self.purge_property_narrowings_after_call(env);
                 }
                 for (idx, arg) in expanded_args.iter().enumerate() {
-                    if preg_output_type(builtin_name, arg, idx).is_some() {
+                    if preg_output_type(builtin_name, arg, idx, preg_extended).is_some() {
                         if let Some(name) = output_variable(arg) {
                             // ONE authority for the `$matches` shape, shared with EIR lowering:
                             // `preg_match_all` fills its outer container with BOXED cells, so the
@@ -760,6 +787,9 @@ impl Checker {
                         }
                     }
                 }
+                // A key-preserving sort of a packed local leaves an int-keyed hash, and a
+                // renumbering mutator turns an int-keyed hash back into a list.
+                self.apply_array_layout_change(builtin_name, &expanded_args, expr, env);
                 if builtin_name.eq_ignore_ascii_case("openssl_encrypt") {
                     if let Some(arg) = openssl_encrypt_tag_arg(&expanded_args) {
                         if let Some(name) = output_variable(arg) {
@@ -2357,8 +2387,12 @@ fn output_variable(arg: &Expr) -> Option<&String> {
 }
 
 /// Identifies regex output parameters independently of named-argument source order.
-fn preg_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType> {
+///
+/// `extended` is `uses_extended_capture()` for the whole call: a `preg_match()` that
+/// passes `$flags` or `$offset` fills `$matches` with boxed Mixed cells.
+fn preg_output_type(builtin: &str, arg: &Expr, index: usize, extended: bool) -> Option<PhpType> {
     let element = match php_symbol_key(builtin).as_str() {
+        "preg_match" if extended => PhpType::Mixed,
         "preg_match" => PhpType::Str,
         "preg_match_all" => PhpType::Mixed,
         _ => return None,

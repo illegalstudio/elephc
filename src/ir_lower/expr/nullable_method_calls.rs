@@ -534,7 +534,7 @@ fn lower_method_call_with_binding(
     if op == Op::MethodCall
         && is_reflection_class_new_instance_without_constructor_call(ctx, object.value, method)
     {
-        return lower_reflection_class_new_instance_without_constructor(ctx, object, args, expr);
+        return lower_reflection_class_new_instance_without_constructor(ctx, None, object, args, expr);
     }
     if op == Op::MethodCall {
         if let Some(call) = lower_boxed_closure_method_call(ctx, object, method, args, expr) {
@@ -617,10 +617,10 @@ fn lower_method_call_with_binding(
     let result_staging = prepublish_user_call_result(
         ctx, sig.as_ref(), &return_alias, &result_type, expr.span,
     );
-    let receiver_class = match ctx.builder.value_php_type(object.value).codegen_repr() {
-        PhpType::Object(class_name) => Some(class_name.trim_start_matches('\\').to_string()),
-        _ => None,
-    };
+    // A nullable receiver (`?C`, as `C::parse()` returns) still names `C` in the scalar
+    // parameter guard's `TypeError`, as PHP does.
+    let receiver_class =
+        crate::types::checker::single_object_class_name(&ctx.builder.value_php_type(object.value));
     // A concrete local load may later unbox physical Mixed storage after eval widens
     // its slot. Acquiring a root is safe for both borrowed and independently owned loads.
     let (object, receiver_owner) = root_method_receiver(ctx, object, expr.span);
@@ -635,7 +635,12 @@ fn lower_method_call_with_binding(
         .as_ref()
         .map(|(call_args, _)| call_args.as_slice())
         .unwrap_or(args);
+    let reference_property_guard_mark = ctx.reference_property_guards.len();
     begin_call_argument_evaluation(ctx);
+    ctx.call_argument_evaluation_scopes
+        .last_mut()
+        .expect("call argument scope")
+        .live_property_reference_arguments = !args.iter().any(is_spread_arg);
     let enum_args = singular_object_class(&ctx.builder.value_php_type(object.value))
         .and_then(|(class, _)| ctx.enums.contains_key(class).then(|| class.to_string()))
         .and_then(|class| sig.as_ref().and_then(|signature|
@@ -644,9 +649,10 @@ fn lower_method_call_with_binding(
                     ctx, signature, call_args, &class, dispatch_method, expr.span,
                 )).flatten())));
     let call_description = receiver_class
-        .map(|class_name| format!("{class_name}::{dispatch_method}"))
+        .map(|class_name| super::scalar_param_guards::method_guard_description(ctx, &class_name, dispatch_method, false))
         .unwrap_or_else(|| dispatch_method.to_string());
     let previous_description = ctx.call_description.replace(call_description);
+    let previous_call_site = ctx.call_site_span.replace(expr.span);
     let ref_place_rewrite = if enum_args.is_none() {
         sig.as_ref().and_then(|signature| {
             super::ref_place_args::rewrite_typed_property_ref_args(ctx, signature, call_args)
@@ -660,6 +666,7 @@ fn lower_method_call_with_binding(
     let arg_values =
         enum_args.unwrap_or_else(|| lower_user_args_with_signature(ctx, sig.as_ref(), call_args));
     ctx.call_description = previous_description;
+    ctx.call_site_span = previous_call_site;
     let mut arg_values = arg_values;
     let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut arg_values);
     let roots = root_user_call_operands(
@@ -698,6 +705,11 @@ fn lower_method_call_with_binding(
         ctx, call, reference_sig, reference_staging.as_ref(), expr.span,
     );
     stage_call_result(ctx, result_staging.as_ref(), call, expr.span);
+    super::enum_argument_guards::drain_reference_property_guards(
+        ctx,
+        reference_property_guard_mark,
+        expr.span,
+    );
     release_owned_call_arg_temporaries_with_roots(
         ctx,
         &arg_values,
@@ -778,17 +790,18 @@ pub(in crate::ir_lower) fn lower_dynamic_method_call_with_receiver(
         ExprKind::ArrayLiteral(vec![receiver, method]),
         Span::dummy(),
     );
-    let mut call_args = Vec::with_capacity(args.len() + 1);
-    call_args.push(callback);
-    call_args.extend(args.iter().cloned());
-    let call = Expr::new(
-        ExprKind::FunctionCall {
-            name: Name::unqualified("call_user_func"),
-            args: call_args,
-        },
-        expr.span,
+    // This is a direct dynamic method call, not `call_user_func`: by-reference arguments
+    // must keep their caller cells instead of taking the call_user_func by-value path.
+    let sig = super::descriptor_invoke::callable_descriptor_signature_for_expr(ctx, &callback);
+    let callback = lower_expr(ctx, &callback);
+    let result = super::descriptor_invoke::lower_call_user_func_descriptor_invoke_from_value(
+        ctx,
+        callback,
+        args,
+        sig.as_ref(),
+        expr,
+        false,
     );
-    let result = lower_expr(ctx, &call);
     if let Some(slot) = method_slot { retire_owned_call_operand(ctx, slot, expr.span); }
     retire_owned_call_operand(ctx, receiver_slot, expr.span);
     result

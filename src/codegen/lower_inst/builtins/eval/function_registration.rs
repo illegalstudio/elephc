@@ -216,7 +216,10 @@ pub(super) fn register_eval_native_function(
             (&name_label, name_len), registered_index,
             source_constant_names.get(physical_index).and_then(Option::as_deref));
     }
-    if let Some(type_spec) = eval_native_callable_return_type_spec(&registration.signature) {
+    let return_type_spec = crate::fileinfo_prelude::abi::reflection_return_type(&registration.name)
+        .map(str::to_string)
+        .or_else(|| eval_native_callable_return_type_spec(&registration.signature));
+    if let Some(type_spec) = return_type_spec {
         register_eval_native_function_return_type(
             ctx,
             context_source,
@@ -295,6 +298,7 @@ pub(super) fn emit_eval_native_function_invoker_inline(
             .is_some_and(crate::codegen::runtime_callable_invoker::function_returns_owned_string),
         php_return_status: true,
         defaults: &defaults,
+        scalar_guards: None,
     };
     // See `Emitter::begin_out_of_line` for the branch-range failure that splicing caused.
     let scope = ctx.emitter.begin_out_of_line();

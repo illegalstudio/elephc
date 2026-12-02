@@ -86,6 +86,8 @@ mod rotated_loops;
 mod runtime_metadata;
 mod return_ownership;
 mod shared_count_guard;
+mod shared_literal_property_read;
+mod shared_literal_property_write;
 mod shared_helper;
 mod shared_mixed_callable;
 mod shared_mixed_string;
@@ -123,7 +125,7 @@ pub(crate) use crate::codegen_support::{
     emit_box_current_value_as_mixed, emit_box_runtime_payload_as_mixed, emit_callback_wrapper,
     emit_extern_callback_trampoline, emit_fiber_wrapper,
     emit_release_pushed_refcounted_temp_after_array_push, emit_write_current_string_stderr,
-    emit_write_literal_stderr, runtime_value_tag, container_value_tag,
+    emit_write_literal_stderr, runtime_value_tag, container_value_tag, REFERENCE_CELL_VALUE_TAG,
 };
 #[allow(unused_imports)]
 pub use crate::codegen_support::{
@@ -133,7 +135,7 @@ pub use crate::codegen_support::{
 };
 pub use crate::codegen_support::{
     prepare_declared_name_order, set_autoload_rule_count, set_compile_profile,
-    set_ini_overrides, set_linked_extensions, set_opcache_api_restricted,
+    set_compile_target, set_ini_overrides, set_linked_extensions, set_opcache_api_restricted,
     set_opcache_manifest_len,
 };
 
@@ -536,6 +538,8 @@ pub struct GeneratedUserAsm {
     pub handler_state: bool,
     /// Whether generated wrappers reference the native boxed object clone adapter.
     pub object_clone: bool,
+    /// Whether generated wrappers reference the `addcslashes()` runtime helper.
+    pub addcslashes: bool,
 }
 
 /// Generates user assembly while preserving dependencies discovered after module EIR lowering.
@@ -775,8 +779,27 @@ fn finalize_user_asm(
         &mut data,
         module.required_runtime_features.eval_bridge || frame::module_materializes_backtrace(module),
     );
-    if shared.callable_argument_normalizer || eval_callable_support.argument_normalizer_needed {
-        lower_inst::emit_callable_argument_normalizer(module, &mut emitter, &mut data, &mut shared)?;
+    // Shared boxed-callable selectors the bodies requested, and the argument normalizer.
+    // Emitting either can reach a builtin wrapper that requests another selector or raises
+    // the normalizer flag, so both are drained until neither makes progress.
+    let mut normalizer_emitted = false;
+    loop {
+        let mut progressed = lower_inst::callables::emit_pending_callable_selectors(
+            module,
+            &mut emitter,
+            &mut data,
+            &mut shared,
+        )?;
+        if !normalizer_emitted
+            && (shared.callable_argument_normalizer || eval_callable_support.argument_normalizer_needed)
+        {
+            lower_inst::emit_callable_argument_normalizer(module, &mut emitter, &mut data, &mut shared)?;
+            normalizer_emitted = true;
+            progressed = true;
+        }
+        if !progressed {
+            break;
+        }
     }
     // The eval status dispatch is the same at every call site, so it is one
     // module-level helper too. Emitted OUTSIDE the bridge gate: a literal-eval
@@ -836,17 +859,32 @@ fn finalize_user_asm(
     if emit.is_library() {
         let mut sorted_exports: Vec<&ExportedFunction> = exported_functions.values().collect();
         sorted_exports.sort_by(|a, b| a.c_name.cmp(&b.c_name));
-        let emit_exports = if emit == Emit::Phpext {
-            crate::codegen::cdylib::emit_phpext_exports
-        } else { crate::codegen::cdylib::emit_cdylib_exports };
-        emit_exports(
-            &mut emitter,
-            &mut data,
-            module.target,
-            &sorted_exports,
-            heap_debug,
-            module.mbstring_startup.as_ref().map(|_| "__rt_mbstring_startup_status"),
-        );
+        let startup = module.mbstring_startup.as_ref().map(|_| "__rt_mbstring_startup_status");
+        if emit == Emit::Phpext {
+            crate::codegen::cdylib::emit_phpext_exports(
+                &mut emitter,
+                &mut data,
+                module.target,
+                &sorted_exports,
+                heap_debug,
+                startup,
+            );
+        } else {
+            // `--with-apm`: the library counts its export calls.
+            let apm = shared.apm_only.then_some(crate::codegen::cdylib::LibraryApm {
+                collector: shared.apm_collector,
+                rules: shared.apm_rules,
+            });
+            crate::codegen::cdylib::emit_cdylib_exports(
+                &mut emitter,
+                &mut data,
+                module.target,
+                &sorted_exports,
+                heap_debug,
+                startup,
+                apm,
+            );
+        }
     }
     let property_initializer_ids = module.functions.iter()
         .filter(|function| function.flags.is_synthetic)
@@ -1034,6 +1072,7 @@ fn finalize_user_asm(
         asm: UserAssembly::new(spilled, text, edits, suffix),
         handler_state: generated_runtime_features.handler_state,
         object_clone: generated_runtime_features.object_clone,
+        addcslashes: generated_runtime_features.addcslashes,
     })
 }
 

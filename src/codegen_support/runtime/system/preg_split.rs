@@ -8,6 +8,12 @@
 //! Key details:
 //! - Regex helpers preserve PHP PCRE-flavored inputs for PCRE2 and must preserve match array construction.
 //! - Dynamic split flags force boxed Mixed result slots so offset-capture arrays never conflict with string-slot layout.
+//! - Follows php-src's `php_pcre_split_impl()`: every exec searches the whole subject with
+//!   `REG_STARTEND`, each one after the first asks the shim for PCRE2's global continuation
+//!   (empty matches retry at the same offset, the subject end is probed), offsets are
+//!   absolute, and `$limit` counts only the pieces returned, so a piece
+//!   `PREG_SPLIT_NO_EMPTY` drops does not use it up. A limit of -1 or 0 is unlimited; any
+//!   other limit below 2 returns the subject as one piece.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
@@ -46,8 +52,8 @@ pub(crate) fn emit_preg_split(emitter: &mut Emitter) {
     let pattern_cstr_off = regex_flags_off + 8;
     let array_ptr_off = pattern_cstr_off + 8;
     let subject_cstr_off = array_ptr_off + 8;
-    let current_cstr_off = subject_cstr_off + 8;
-    let current_elephc_off = current_cstr_off + 8;
+    let subject_end_off = subject_cstr_off + 8;
+    let current_elephc_off = subject_end_off + 8;
     let split_count_off = current_elephc_off + 8;
     let piece_ptr_off = split_count_off + 8;
     let piece_len_off = piece_ptr_off + 8;
@@ -55,17 +61,8 @@ pub(crate) fn emit_preg_split(emitter: &mut Emitter) {
     let pair_ptr_off = piece_offset_off + 8;
     let mixed_ptr_off = pair_ptr_off + 8;
     let capture_idx_off = mixed_ptr_off + 8;
-    // Where the next piece begins: the end of the last SEPARATOR, which after an empty match is
-    // behind the search cursor (see the advance below).
-    let piece_start_off = capture_idx_off + 8;
-    // Absolute offset the next search starts from. The subject is always matched WHOLE from this
-    // offset (REG_STARTEND), as php does: searching a suffix made `^` and `\b` see a fresh start
-    // of string after every separator.
-    let search_off_off = piece_start_off + 8;
-    // Set after an EMPTY separator: the next search must first retry a NON-empty match at that very
-    // offset (php's NOTEMPTY_ATSTART retry) before the search steps one character.
-    let retry_off = search_off_off + 8;
-    let stack_size = (retry_off + 32 + 15) & !15;
+    let match_count_off = capture_idx_off + 8;
+    let stack_size = (match_count_off + 32 + 15) & !15;
     let save_off = stack_size - 16;
 
     emitter.blank();
@@ -87,8 +84,8 @@ pub(crate) fn emit_preg_split(emitter: &mut Emitter) {
     emitter.instruction(&format!("str x6, [sp, #{}]", preg_flags_off));         // preserve the PHP preg_split flags
 
     // -- strip delimiters --
-    emitter.instruction("bl __rt_preg_strip");                                  // strip slash delimiters and return regex flags in x3
-    emitter.instruction("tbnz x3, #30, __rt_preg_split_fail");                  // the removed /e modifier is invalid in PHP 8
+    emitter.instruction("bl __rt_preg_strip");                                  // strip delimiters and return regex flags in x3
+    emitter.instruction("tbnz x3, #30, __rt_preg_split_fail");                  // PHP rejects this pattern before compiling it
     emitter.instruction(&format!("str x3, [sp, #{}]", regex_flags_off));        // save regex compilation flags
 
     // -- materialize the PCRE pattern as a C string --
@@ -123,66 +120,60 @@ pub(crate) fn emit_preg_split(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x2, [sp, #{}]", subject_len_off));        // load elephc subject length
     emitter.instruction("bl __rt_cstr2");                                       // materialize a null-terminated subject copy
     emitter.instruction(&format!("str x0, [sp, #{}]", subject_cstr_off));       // save subject C string
+    emitter.bl_c("strlen");                                                     // retain the established C-string subject boundary
+    emitter.instruction(&format!("str x0, [sp, #{}]", subject_end_off));        // save the subject end offset for every exec range
 
     // -- initialize positions --
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", subject_cstr_off));       // load the subject C-string start
-    emitter.instruction(&format!("str x9, [sp, #{}]", current_cstr_off));       // initialize the C-string cursor
     emitter.instruction(&format!("ldr x9, [sp, #{}]", subject_ptr_off));        // load the elephc subject start
-    emitter.instruction(&format!("str x9, [sp, #{}]", current_elephc_off));     // initialize the elephc payload cursor
-    emitter.instruction(&format!("str x9, [sp, #{}]", piece_start_off));        // the first piece starts at the subject start
-    emitter.instruction(&format!("str xzr, [sp, #{}]", search_off_off));        // the first search starts at offset 0
-    emitter.instruction(&format!("str xzr, [sp, #{}]", retry_off));             // no non-empty retry is pending
-    emitter.instruction(&format!("str xzr, [sp, #{}]", split_count_off));       // initialize the processed separator count
+    emitter.instruction(&format!("str x9, [sp, #{}]", current_elephc_off));     // the next piece starts at the subject start
+    emitter.instruction(&format!("str xzr, [sp, #{}]", split_count_off));       // no piece counts toward the limit yet
+    emitter.instruction(&format!("str xzr, [sp, #{}]", match_count_off));       // no exec has matched yet
 
     // -- split loop --
     emitter.label("__rt_preg_split_loop");
     emitter.instruction(&format!("ldr x9, [sp, #{}]", limit_off));              // reload PHP split limit
-    emitter.instruction("cmp x9, #0");                                          // non-positive limits mean unlimited splitting
-    emitter.instruction("b.le __rt_preg_split_limit_ok");                       // skip the split-count check for unlimited splitting
-    emitter.instruction("sub x9, x9, #1");                                      // compute max separators to process for the requested limit
-    emitter.instruction(&format!("ldr x10, [sp, #{}]", split_count_off));       // reload processed separator count
-    emitter.instruction("cmp x10, x9");                                         // has the positive split limit already been reached?
+    emitter.instruction("cbz x9, __rt_preg_split_limit_ok");                    // a limit of 0 is unlimited
+    emitter.instruction("cmn x9, #1");                                          // is the limit -1?
+    emitter.instruction("b.eq __rt_preg_split_limit_ok");                       // a limit of -1 is unlimited
+    emitter.instruction("sub x9, x9, #1");                                      // pieces allowed before the remainder (none for a limit below 2)
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", split_count_off));       // reload the pieces counted toward the limit
+    emitter.instruction("cmp x10, x9");                                         // has the split limit been reached?
     emitter.instruction("b.ge __rt_preg_split_last");                           // emit the unsplit remainder as the final element
     emitter.label("__rt_preg_split_limit_ok");
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", search_off_off));         // next search offset
-    emitter.instruction(&format!("ldr x10, [sp, #{}]", subject_len_off));       // subject length
-    emitter.instruction("cmp x9, x10");                                         // the END is a legal search start; past it is not
-    emitter.instruction("b.hi __rt_preg_split_last");                           // only the trailing segment remains
-
-    emitter.instruction(&format!("ldr x3, [sp, #{}]", regmatches_ptr_off));     // pass dynamic fixed offset-pair buffer
-    emitter.instruction("str x9, [x3]");                                        // REG_STARTEND start bound: the search offset
-    emitter.instruction("str x10, [x3, #8]");                                   // REG_STARTEND end bound: the whole subject
     emitter.instruction(&format!("ldr x0, [sp, #{}]", handle_off));             // pass compiled opaque handle
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", current_cstr_off));       // pass the WHOLE subject (the cursor never moves)
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", subject_cstr_off));       // pass the whole subject so offsets stay absolute
     emitter.instruction(&format!("ldr x2, [sp, #{}]", nmatch_off));             // request one regmatch slot for every compiled capture group
-    emitter.instruction("mov x4, #128");                                        // REG_STARTEND: match from the offset, offsets absolute
-    emitter.instruction(&format!("ldr x11, [sp, #{}]", retry_off));             // is a non-empty retry pending after an empty separator?
-    emitter.instruction("lsl x11, x11, #8");                                    // 1 becomes REG_NOTEMPTY (256)
-    emitter.instruction("orr x4, x4, x11");                                     // forbid an empty match on the retry
-    emitter.bl_c("elephc_pcre2_v1_exec");                                       // execute and initialize every requested offset pair
-    emitter.instruction(&format!("ldr x11, [sp, #{}]", retry_off));             // reload the pending-retry marker
-    emitter.instruction("cbz x11, __rt_preg_split_exec_normal");                // an ordinary search: no match means the trailing segment remains
-    emitter.instruction(&format!("str xzr, [sp, #{}]", retry_off));             // the retry is consumed whatever it finds
-    emitter.instruction("cbnz x0, __rt_preg_split_retry_failed");               // no non-empty match: step one character
-    emitter.instruction(&format!("ldr x14, [sp, #{}]", regmatches_ptr_off));    // load the full-match pair of the retry
-    emitter.instruction("ldr x9, [x14]");                                       // the retry's match start
-    emitter.instruction(&format!("ldr x10, [sp, #{}]", search_off_off));        // the offset the retry was anchored to
-    emitter.instruction("cmp x9, x10");                                         // NOTEMPTY_ATSTART|ANCHORED only accepts a match AT that offset
-    emitter.instruction("b.ne __rt_preg_split_retry_failed");                   // a later match is not the retry's result
-    emitter.instruction("b __rt_preg_split_matched");                           // the non-empty separator at the same offset is consumed
-    emitter.label("__rt_preg_split_exec_normal");
+    emitter.instruction(&format!("ldr x3, [sp, #{}]", regmatches_ptr_off));     // pass dynamic fixed offset-pair buffer
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", current_elephc_off));     // load the previous match end
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", subject_ptr_off));       // load the elephc subject start
+    emitter.instruction("sub x9, x9, x10");                                     // turn the previous match end into an offset
+    emitter.instruction("str x9, [x3]");                                        // publish the input range start
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", subject_end_off));        // load the subject end offset
+    emitter.instruction("str x9, [x3, #8]");                                    // publish the input range end
+    super::preg_match_all::emit_global_iteration_flags(emitter, match_count_off);
+    super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize every requested offset pair
     emitter.instruction("cbnz x0, __rt_preg_split_last");                       // no more matches means the trailing segment remains
-    emitter.label("__rt_preg_split_matched");
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", match_count_off));        // load the match count
+    emitter.instruction("add x9, x9, #1");                                      // later execs continue after this match
+    emitter.instruction(&format!("str x9, [sp, #{}]", match_count_off));        // save the match count
 
     // -- add segment before match to array --
     emitter.instruction(&format!("ldr x14, [sp, #{}]", regmatches_ptr_off));    // load dynamic full-match pair for the pre-match extent
     emitter.instruction("ldr x9, [x14]");                                       // load full-match signed-64-bit start
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", piece_start_off));        // the piece starts where the last separator ended
-    emitter.instruction(&format!("ldr x2, [sp, #{}]", current_elephc_off));     // search cursor ...
-    emitter.instruction("add x2, x2, x9");                                      // ... + rm_so = where this separator starts
-    emitter.instruction("sub x2, x2, x1");                                      // piece length up to the separator
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", current_elephc_off));     // the segment starts at the previous match end
     emitter.instruction(&format!("ldr x10, [sp, #{}]", subject_ptr_off));       // load original subject start
-    emitter.instruction("sub x3, x1, x10");                                     // compute absolute byte offset of the piece
+    emitter.instruction("sub x3, x1, x10");                                     // absolute byte offset of the segment
+    emitter.instruction("sub x2, x9, x3");                                      // segment length = match start - segment offset
+    // -- only a piece PHP returns uses up the limit --
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", preg_flags_off));         // reload preg_split flags
+    emitter.instruction(&format!("tst x9, #{}", PREG_SPLIT_NO_EMPTY));          // is PREG_SPLIT_NO_EMPTY enabled?
+    emitter.instruction("b.eq __rt_preg_split_count_piece");                    // every segment is returned without it
+    emitter.instruction("cbz x2, __rt_preg_split_counted");                     // a dropped empty segment does not count
+    emitter.label("__rt_preg_split_count_piece");
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", split_count_off));        // reload the pieces counted toward the limit
+    emitter.instruction("add x9, x9, #1");                                      // count this returned segment
+    emitter.instruction(&format!("str x9, [sp, #{}]", split_count_off));        // save the counted pieces
+    emitter.label("__rt_preg_split_counted");
     emit_preg_split_push_piece_arm64(
         emitter,
         "segment",
@@ -195,30 +186,12 @@ pub(crate) fn emit_preg_split(emitter: &mut Emitter) {
         mixed_ptr_off,
     );
 
-    // -- count the piece toward the limit only when it was kept --
-    // php (`php_pcre_split_impl`) decrements the limit for a piece it ADDS: one
-    // PREG_SPLIT_NO_EMPTY dropped does not count, and neither does a captured delimiter.
-    // Counting every separator stopped `preg_split('/(\X)/u', "\r\n    a", 5, NO_EMPTY |
-    // DELIM_CAPTURE)` early, so the grapheme polyfill's `grapheme_extract()` lost a character.
-    // The segment's length is still in its save slot: the capture loop below reuses it.
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", preg_flags_off));         // reload preg_split flags for the limit rule
-    emitter.instruction(&format!("tst x9, #{}", PREG_SPLIT_NO_EMPTY));          // is PREG_SPLIT_NO_EMPTY enabled?
-    emitter.instruction("b.eq __rt_preg_split_count_piece");                    // without it every segment was kept and counts
-    emitter.instruction(&format!("ldr x10, [sp, #{}]", piece_len_off));         // length of the segment just offered
-    emitter.instruction("cbz x10, __rt_preg_split_count_done");                 // a dropped empty segment leaves the limit alone
-    emitter.label("__rt_preg_split_count_piece");
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", split_count_off));        // reload kept segment count
-    emitter.instruction("add x9, x9, #1");                                      // account for the segment just kept
-    emitter.instruction(&format!("str x9, [sp, #{}]", split_count_off));        // save updated kept segment count
-    emitter.label("__rt_preg_split_count_done");
-
     emit_preg_split_capture_loop_arm64(
         emitter,
         regmatches_ptr_off,
         nmatch_off,
         preg_flags_off,
         subject_ptr_off,
-        current_elephc_off,
         array_ptr_off,
         piece_ptr_off,
         piece_len_off,
@@ -228,57 +201,17 @@ pub(crate) fn emit_preg_split(emitter: &mut Emitter) {
         capture_idx_off,
     );
 
-    // -- advance past match --
+    // -- the next piece starts at this match end --
     emitter.instruction(&format!("ldr x14, [sp, #{}]", regmatches_ptr_off));    // load dynamic full-match pair for cursor advancement
     emitter.instruction("ldr x9, [x14, #8]");                                   // load full-match signed-64-bit end
-    emitter.instruction(&format!("ldr x10, [sp, #{}]", current_elephc_off));    // search cursor ...
-    emitter.instruction("add x10, x10, x9");                                    // ... + rm_eo = end of this separator
-    emitter.instruction(&format!("str x10, [sp, #{}]", piece_start_off));       // the next piece starts there
-    // An EMPTY separator must not be matched again where it was found: like PHP (whose retry with
-    // NOTEMPTY_ATSTART fails for it) the search steps one CHARACTER past it -- under `u` a whole
-    // UTF-8 sequence -- while the next piece still starts at the separator. Stepping the piece
-    // start too, as this loop used to, lost that character; stepping one BYTE under `u` split a
-    // character in the middle: `preg_split('//u', "✓")` answered bytes, which Symfony's width
-    // helper then walked forever.
-    emitter.instruction("ldr x12, [x14]");                                      // rm_so
-    emitter.instruction("cmp x9, x12");                                         // empty separator ?
-    emitter.instruction("b.ne __rt_preg_split_advance_ok");                     // no: the search resumes at its end
-    emitter.instruction(&format!("ldr x13, [sp, #{}]", subject_len_off));       // subject length
-    emitter.instruction("cmp x9, x13");                                         // an empty separator AT the end ...
-    emitter.instruction("b.hs __rt_preg_split_last");                           // ... leaves only the (empty) trailing piece
-    emitter.instruction("mov x10, #1");                                         // php retries a NON-empty match at the same offset first
-    emitter.instruction(&format!("str x10, [sp, #{}]", retry_off));             // the next search forbids an empty match
-    emitter.label("__rt_preg_split_advance_ok");
-    emitter.instruction(&format!("str x9, [sp, #{}]", search_off_off));         // the next search starts there
-    emitter.instruction("b __rt_preg_split_loop");                              // continue splitting the remaining subject
-
-    // -- the retry failed: step one character past the empty separator, as php does --
-    emitter.label("__rt_preg_split_retry_failed");
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", search_off_off));         // the offset of the empty separator
-    emitter.instruction(&format!("ldr x13, [sp, #{}]", subject_len_off));       // subject length
-    emitter.instruction("cmp x9, x13");                                         // nothing left to step over ...
-    emitter.instruction("b.hs __rt_preg_split_last");                           // ... leaves only the trailing piece
-    emitter.instruction(&format!("ldr x10, [sp, #{}]", current_cstr_off));      // subject C string
-    emitter.instruction("ldrb w11, [x10, x9]");                                 // the character after the empty separator
-    emitter.instruction("add x9, x9, #1");                                      // one byte at least
-    emitter.instruction(&format!("ldr x13, [sp, #{}]", regex_flags_off));      // compile flags
-    emitter.instruction("tst x13, #1024");                                      // REG_UTF (the `u` modifier) ?
-    emitter.instruction("b.eq __rt_preg_split_advance_ok");                     // byte mode: one byte is one character
-    emitter.instruction("cmp w11, #0xC0");                                      // ASCII or a stray continuation byte ?
-    emitter.instruction("b.lo __rt_preg_split_advance_ok");                     // one byte
-    emitter.instruction("add x9, x9, #1");                                      // 110xxxxx: two bytes
-    emitter.instruction("cmp w11, #0xE0");                                      // three-byte lead or above ?
-    emitter.instruction("b.lo __rt_preg_split_advance_ok");                     // two bytes
-    emitter.instruction("add x9, x9, #1");                                      // 1110xxxx: three bytes
-    emitter.instruction("cmp w11, #0xF0");                                      // four-byte lead ?
-    emitter.instruction("b.lo __rt_preg_split_advance_ok");                     // three bytes
-    emitter.instruction("add x9, x9, #1");                                      // 11110xxx: four bytes
-    emitter.instruction(&format!("str x9, [sp, #{}]", search_off_off));         // the next search starts one character later
-    emitter.instruction("b __rt_preg_split_loop");                              // continue splitting the remaining subject
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", subject_ptr_off));       // load the elephc subject start
+    emitter.instruction("add x10, x10, x9");                                    // address of the match end
+    emitter.instruction(&format!("str x10, [sp, #{}]", current_elephc_off));    // save the next piece start
+    emitter.instruction("b __rt_preg_split_loop");                              // PCRE2 picks the next offset, retrying after an empty match
 
     // -- add last segment --
     emitter.label("__rt_preg_split_last");
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", piece_start_off));        // the trailing piece starts after the last separator
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", current_elephc_off));     // load trailing segment start
     emitter.instruction(&format!("ldr x10, [sp, #{}]", subject_ptr_off));       // load original subject start
     emitter.instruction(&format!("ldr x11, [sp, #{}]", subject_len_off));       // load original subject length
     emitter.instruction("add x11, x10, x11");                                   // compute end address of original subject
@@ -495,7 +428,6 @@ fn emit_preg_split_capture_loop_arm64(
     nmatch_off: usize,
     preg_flags_off: usize,
     subject_ptr_off: usize,
-    current_elephc_off: usize,
     array_ptr_off: usize,
     piece_ptr_off: usize,
     piece_len_off: usize,
@@ -522,12 +454,9 @@ fn emit_preg_split_capture_loop_arm64(
     emitter.instruction("b.lt __rt_preg_split_capture_next");                   // skip unmatched capture groups
     emitter.instruction("ldr x13, [x11, #8]");                                  // load signed-64-bit capture end
     emitter.instruction("sub x2, x13, x12");                                    // compute captured delimiter length
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", current_elephc_off));     // load current elephc cursor
-    emitter.instruction("add x1, x1, x12");                                     // compute captured delimiter pointer
-    emitter.instruction(&format!("ldr x3, [sp, #{}]", current_elephc_off));     // reload current elephc cursor for offset calculation
-    emitter.instruction(&format!("ldr x10, [sp, #{}]", subject_ptr_off));       // load original subject start
-    emitter.instruction("sub x3, x3, x10");                                     // compute current cursor absolute offset
-    emitter.instruction("add x3, x3, x12");                                     // add capture-local rm_so to get capture offset
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", subject_ptr_off));        // load original subject start
+    emitter.instruction("add x1, x1, x12");                                     // captured delimiter pointer = subject + absolute start
+    emitter.instruction("mov x3, x12");                                         // the capture start is already an absolute offset
     emit_preg_split_push_piece_arm64(
         emitter,
         "capture",
@@ -553,8 +482,7 @@ fn emit_preg_split_capture_loop_arm64(
 /// rdx/rcx, limit in r8, flags in r9. The helper strips delimiters, translates
 /// PCRE pattern as a C string, compiles through the opaque shim, then iterates it to
 /// collect pre-match segments, optional delimiter captures, and optional
-/// offset-capture rows. Zero-length matches advance by one byte to avoid
-/// infinite loops. On failure returns a small empty array with the requested
+/// offset-capture rows. PCRE2's global continuation steps past zero-length matches. On failure returns a small empty array with the requested
 /// result layout.
 fn emit_preg_split_linux_x86_64(emitter: &mut Emitter) {
     let handle_off = 0;
@@ -568,8 +496,8 @@ fn emit_preg_split_linux_x86_64(emitter: &mut Emitter) {
     let pattern_cstr_off = regex_flags_off + 8;
     let array_ptr_off = pattern_cstr_off + 8;
     let subject_cstr_off = array_ptr_off + 8;
-    let current_cstr_off = subject_cstr_off + 8;
-    let current_elephc_off = current_cstr_off + 8;
+    let subject_end_off = subject_cstr_off + 8;
+    let current_elephc_off = subject_end_off + 8;
     let split_count_off = current_elephc_off + 8;
     let piece_ptr_off = split_count_off + 8;
     let piece_len_off = piece_ptr_off + 8;
@@ -577,10 +505,8 @@ fn emit_preg_split_linux_x86_64(emitter: &mut Emitter) {
     let pair_ptr_off = piece_offset_off + 8;
     let mixed_ptr_off = pair_ptr_off + 8;
     let capture_idx_off = mixed_ptr_off + 8;
-    let piece_start_off = capture_idx_off + 8;
-    let search_off_off = piece_start_off + 8;
-    let retry_off = search_off_off + 8;
-    let stack_size = (retry_off + 16 + 15) & !15;
+    let match_count_off = capture_idx_off + 8;
+    let stack_size = (match_count_off + 16 + 15) & !15;
 
     emitter.blank();
     emitter.comment("--- runtime: preg_split ---");
@@ -595,9 +521,9 @@ fn emit_preg_split_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", preg_flags_off)); // preserve the PHP preg_split flags
     emitter.instruction("mov rax, rdi");                                        // move pattern pointer into preg-strip input register
     emitter.instruction("mov rdx, rsi");                                        // move pattern length into preg-strip input register
-    emitter.instruction("call __rt_preg_strip");                                // strip slash delimiters and gather supported regex flags
-    emitter.instruction("bt rcx, 30");                                          // did the pattern use the removed /e modifier?
-    emitter.instruction("jc __rt_preg_split_fail_linux_x86_64");                // PHP 8 rejects /e as an unknown modifier
+    emitter.instruction("call __rt_preg_strip");                                // strip delimiters and gather supported regex flags
+    emitter.instruction("bt rcx, 30");                                          // did delimiter parsing reject the pattern?
+    emitter.instruction("jc __rt_preg_split_fail_linux_x86_64");                // PHP rejects this pattern before compiling it
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rcx", regex_flags_off)); // preserve delimiter-strip regex flags
     emitter.instruction("call __rt_pcre_to_posix");                             // materialize PCRE pattern as a C string
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", pattern_cstr_off)); // preserve null-terminated PCRE pattern
@@ -625,62 +551,56 @@ fn emit_preg_split_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", subject_len_off)); // reload elephc subject length before C-string conversion
     emitter.instruction("call __rt_cstr2");                                     // materialize a null-terminated subject copy
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", subject_cstr_off)); // save subject C string pointer
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", current_cstr_off)); // initialize C-string cursor
+    emitter.instruction("mov rdi, rax");                                        // pass the subject C string to strlen
+    emitter.bl_c("strlen");                                                     // retain the established C-string subject boundary
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", subject_end_off)); // save the subject end offset for every exec range
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", subject_ptr_off)); // reload original elephc subject pointer
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", current_elephc_off)); // initialize elephc payload cursor
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", piece_start_off)); // the first piece starts at the subject start
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", search_off_off)); // the first search starts at offset 0
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", retry_off));    // no non-empty retry is pending
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", split_count_off)); // initialize processed separator count
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", current_elephc_off)); // the next piece starts at the subject start
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", split_count_off)); // no piece counts toward the limit yet
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", match_count_off)); // no exec has matched yet
 
     emitter.label("__rt_preg_split_loop_linux_x86_64");
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", limit_off));   // reload PHP split limit
-    emitter.instruction("cmp r9, 0");                                           // non-positive limits mean unlimited splitting
-    emitter.instruction("jle __rt_preg_split_limit_ok_linux_x86_64");           // skip the split-count check for unlimited splitting
-    emitter.instruction("sub r9, 1");                                           // compute max separators to process for the requested limit
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", split_count_off)); // reload processed separator count
-    emitter.instruction("cmp r10, r9");                                         // has the positive split limit already been reached?
+    emitter.instruction("test r9, r9");                                         // is the limit 0?
+    emitter.instruction("jz __rt_preg_split_limit_ok_linux_x86_64");            // a limit of 0 is unlimited
+    emitter.instruction("cmp r9, -1");                                          // is the limit -1?
+    emitter.instruction("je __rt_preg_split_limit_ok_linux_x86_64");            // a limit of -1 is unlimited
+    emitter.instruction("sub r9, 1");                                           // pieces allowed before the remainder (none for a limit below 2)
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", split_count_off)); // reload the pieces counted toward the limit
+    emitter.instruction("cmp r10, r9");                                         // has the split limit been reached?
     emitter.instruction("jge __rt_preg_split_last_linux_x86_64");               // emit the unsplit remainder as the final element
     emitter.label("__rt_preg_split_limit_ok_linux_x86_64");
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", search_off_off)); // next search offset
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", subject_len_off)); // subject length
-    emitter.instruction("cmp r9, r10");                                         // the END is a legal search start; past it is not
-    emitter.instruction("ja __rt_preg_split_last_linux_x86_64");                // only the trailing segment remains
-    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // pass dynamic fixed offset-pair buffer
-    emitter.instruction("mov QWORD PTR [rcx], r9");                             // REG_STARTEND start bound: the search offset
-    emitter.instruction("mov QWORD PTR [rcx + 8], r10");                        // REG_STARTEND end bound: the whole subject
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", handle_off)); // pass compiled opaque handle
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", current_cstr_off)); // pass the WHOLE subject (the cursor never moves)
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", subject_cstr_off)); // pass the whole subject so offsets stay absolute
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", nmatch_off)); // request one regmatch slot for every compiled capture group
-    emitter.instruction("mov r8d, 128");                                        // REG_STARTEND: match from the offset, offsets absolute
-    emitter.instruction(&format!("mov r11, QWORD PTR [rsp + {}]", retry_off));  // is a non-empty retry pending after an empty separator?
-    emitter.instruction("shl r11, 8");                                          // 1 becomes REG_NOTEMPTY (256)
-    emitter.instruction("or r8, r11");                                          // forbid an empty match on the retry
-    emitter.bl_c("elephc_pcre2_v1_exec");                                       // execute and initialize every requested offset pair
-    emitter.instruction(&format!("cmp QWORD PTR [rsp + {}], 0", retry_off));    // was this search the retry?
-    emitter.instruction("je __rt_preg_split_exec_normal_linux_x86_64");         // an ordinary search: no match means the trailing segment remains
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", retry_off));    // the retry is consumed whatever it finds
-    emitter.instruction("test eax, eax");                                       // did the retry find a match?
-    emitter.instruction("jnz __rt_preg_split_retry_failed_linux_x86_64");       // no non-empty match: step one character
-    emitter.instruction(&format!("mov r12, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // load the full-match pair of the retry
-    emitter.instruction("mov r9, QWORD PTR [r12]");                             // the retry's match start
-    emitter.instruction(&format!("cmp r9, QWORD PTR [rsp + {}]", search_off_off)); // NOTEMPTY_ATSTART|ANCHORED only accepts a match AT that offset
-    emitter.instruction("jne __rt_preg_split_retry_failed_linux_x86_64");       // a later match is not the retry's result
-    emitter.instruction("jmp __rt_preg_split_matched_linux_x86_64");            // the non-empty separator at the same offset is consumed
-    emitter.label("__rt_preg_split_exec_normal_linux_x86_64");
-    emitter.instruction("test eax, eax");                                       // did regexec find another separator?
+    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // pass dynamic fixed offset-pair buffer
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", current_elephc_off)); // load the previous match end
+    emitter.instruction(&format!("sub r9, QWORD PTR [rsp + {}]", subject_ptr_off)); // turn the previous match end into an offset
+    emitter.instruction("mov QWORD PTR [rcx], r9");                             // publish the input range start
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", subject_end_off)); // load the subject end offset
+    emitter.instruction("mov QWORD PTR [rcx + 8], r9");                         // publish the input range end
+    super::preg_match_all::emit_global_iteration_flags(emitter, match_count_off);
+    super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize every requested offset pair
+    emitter.instruction("test eax, eax");                                       // did the exec find another separator?
     emitter.instruction("jnz __rt_preg_split_last_linux_x86_64");               // no more matches means the trailing segment remains
-    emitter.label("__rt_preg_split_matched_linux_x86_64");
+    emitter.instruction(&format!("add QWORD PTR [rsp + {}], 1", match_count_off)); // later execs continue after this match
 
     emitter.instruction(&format!("mov r12, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // load dynamic full-match pair for the pre-match extent
     emitter.instruction("mov r9, QWORD PTR [r12]");                             // load full-match signed-64-bit start
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", piece_start_off)); // the piece starts where the last separator ended
-    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", current_elephc_off)); // search cursor ...
-    emitter.instruction("add rdx, r9");                                         // ... + rm_so = where this separator starts
-    emitter.instruction("sub rdx, rsi");                                        // piece length up to the separator
-    emitter.instruction("mov rcx, rsi");                                        // piece start for the offset
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", subject_ptr_off)); // load original subject start
-    emitter.instruction("sub rcx, r10");                                        // compute absolute byte offset of the piece
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", current_elephc_off)); // the segment starts at the previous match end
+    emitter.instruction("mov rcx, rsi");                                        // copy the segment start for offset calculation
+    emitter.instruction(&format!("sub rcx, QWORD PTR [rsp + {}]", subject_ptr_off)); // absolute byte offset of the segment
+    emitter.instruction("mov rdx, r9");                                         // seed the segment length from the match start
+    emitter.instruction("sub rdx, rcx");                                        // segment length = match start - segment offset
+    // -- only a piece PHP returns uses up the limit --
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", preg_flags_off)); // reload preg_split flags
+    emitter.instruction(&format!("test r9, {}", PREG_SPLIT_NO_EMPTY));          // is PREG_SPLIT_NO_EMPTY enabled?
+    emitter.instruction("jz __rt_preg_split_count_piece_linux_x86_64");         // every segment is returned without it
+    emitter.instruction("test rdx, rdx");                                       // is the segment empty?
+    emitter.instruction("jz __rt_preg_split_counted_linux_x86_64");             // a dropped empty segment does not count
+    emitter.label("__rt_preg_split_count_piece_linux_x86_64");
+    emitter.instruction(&format!("add QWORD PTR [rsp + {}], 1", split_count_off)); // count this returned segment
+    emitter.label("__rt_preg_split_counted_linux_x86_64");
     emit_preg_split_push_piece_x86_64(
         emitter,
         "segment",
@@ -693,25 +613,12 @@ fn emit_preg_split_linux_x86_64(emitter: &mut Emitter) {
         mixed_ptr_off,
     );
 
-    // Count the segment toward the limit only when it was kept: see the ARM64 twin.
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", preg_flags_off)); // reload preg_split flags for the limit rule
-    emitter.instruction(&format!("test r9, {}", PREG_SPLIT_NO_EMPTY));          // is PREG_SPLIT_NO_EMPTY enabled?
-    emitter.instruction("jz __rt_preg_split_count_piece_linux_x86_64");         // without it every segment was kept and counts
-    emitter.instruction(&format!("cmp QWORD PTR [rsp + {}], 0", piece_len_off)); // was the segment just offered empty?
-    emitter.instruction("je __rt_preg_split_count_done_linux_x86_64");          // a dropped empty segment leaves the limit alone
-    emitter.label("__rt_preg_split_count_piece_linux_x86_64");
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", split_count_off)); // reload kept segment count
-    emitter.instruction("add r9, 1");                                           // account for the segment just kept
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", split_count_off)); // save updated kept segment count
-    emitter.label("__rt_preg_split_count_done_linux_x86_64");
-
     emit_preg_split_capture_loop_x86_64(
         emitter,
         regmatches_ptr_off,
         nmatch_off,
         preg_flags_off,
         subject_ptr_off,
-        current_elephc_off,
         array_ptr_off,
         piece_ptr_off,
         piece_len_off,
@@ -723,45 +630,12 @@ fn emit_preg_split_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction(&format!("mov r12, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // load dynamic full-match pair for cursor advancement
     emitter.instruction("mov r9, QWORD PTR [r12 + 8]");                         // load full-match signed-64-bit end
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", current_elephc_off)); // search cursor ...
-    emitter.instruction("add r10, r9");                                         // ... + rm_eo = end of this separator
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r10", piece_start_off)); // the next piece starts there
-    // An empty separator is stepped over by one character, the piece start staying put: see the
-    // ARM64 twin.
-    emitter.instruction("cmp r9, QWORD PTR [r12]");                             // empty separator (rm_eo == rm_so) ?
-    emitter.instruction("jne __rt_preg_split_advance_ok_linux_x86_64");         // no: the search resumes at its end
-    emitter.instruction(&format!("cmp r9, QWORD PTR [rsp + {}]", subject_len_off)); // an empty separator AT the end ...
-    emitter.instruction("jae __rt_preg_split_last_linux_x86_64");               // ... leaves only the (empty) trailing piece
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 1", retry_off));    // php retries a NON-empty match at the same offset first
-    emitter.label("__rt_preg_split_advance_ok_linux_x86_64");
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", search_off_off)); // the next search starts there
-    emitter.instruction("jmp __rt_preg_split_loop_linux_x86_64");               // continue splitting the remaining subject
-
-    // -- the retry failed: step one character past the empty separator, as php does --
-    emitter.label("__rt_preg_split_retry_failed_linux_x86_64");
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", search_off_off)); // the offset of the empty separator
-    emitter.instruction(&format!("cmp r9, QWORD PTR [rsp + {}]", subject_len_off)); // nothing left to step over ...
-    emitter.instruction("jae __rt_preg_split_last_linux_x86_64");               // ... leaves only the trailing piece
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", current_cstr_off)); // subject C string
-    emitter.instruction("movzx r11d, BYTE PTR [r10 + r9]");                     // the character after the empty separator
-    emitter.instruction("add r9, 1");                                           // one byte at least
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", regex_flags_off)); // compile flags
-    emitter.instruction("test r10, 1024");                                      // REG_UTF (the `u` modifier) ?
-    emitter.instruction("jz __rt_preg_split_advance_ok_linux_x86_64");          // byte mode: one byte is one character
-    emitter.instruction("cmp r11d, 0xC0");                                      // ASCII or a stray continuation byte ?
-    emitter.instruction("jb __rt_preg_split_advance_ok_linux_x86_64");          // one byte
-    emitter.instruction("add r9, 1");                                           // 110xxxxx: two bytes
-    emitter.instruction("cmp r11d, 0xE0");                                      // three-byte lead or above ?
-    emitter.instruction("jb __rt_preg_split_advance_ok_linux_x86_64");          // two bytes
-    emitter.instruction("add r9, 1");                                           // 1110xxxx: three bytes
-    emitter.instruction("cmp r11d, 0xF0");                                      // four-byte lead ?
-    emitter.instruction("jb __rt_preg_split_advance_ok_linux_x86_64");          // three bytes
-    emitter.instruction("add r9, 1");                                           // 11110xxx: four bytes
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", search_off_off)); // the next search starts one character later
-    emitter.instruction("jmp __rt_preg_split_loop_linux_x86_64");               // continue splitting the remaining subject
+    emitter.instruction(&format!("add r9, QWORD PTR [rsp + {}]", subject_ptr_off)); // address of the match end
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", current_elephc_off)); // save the next piece start
+    emitter.instruction("jmp __rt_preg_split_loop_linux_x86_64");               // PCRE2 picks the next offset, retrying after an empty match
 
     emitter.label("__rt_preg_split_last_linux_x86_64");
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", piece_start_off)); // the trailing piece starts after the last separator
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", current_elephc_off)); // load trailing segment start
     emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", subject_ptr_off)); // load original subject start
     emitter.instruction(&format!("mov r11, QWORD PTR [rsp + {}]", subject_len_off)); // load original subject length
     emitter.instruction("add r11, r10");                                        // compute end address of original subject
@@ -971,7 +845,6 @@ fn emit_preg_split_capture_loop_x86_64(
     nmatch_off: usize,
     preg_flags_off: usize,
     subject_ptr_off: usize,
-    current_elephc_off: usize,
     array_ptr_off: usize,
     piece_ptr_off: usize,
     piece_len_off: usize,
@@ -998,12 +871,9 @@ fn emit_preg_split_capture_loop_x86_64(
     emitter.instruction("mov r9, QWORD PTR [r10 + 8]");                         // load signed-64-bit capture end
     emitter.instruction("mov rdx, r9");                                         // seed captured delimiter end offset
     emitter.instruction("sub rdx, r11");                                        // compute captured delimiter length
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", current_elephc_off)); // load current elephc cursor
-    emitter.instruction("add rsi, r11");                                        // compute captured delimiter pointer
-    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {}]", current_elephc_off)); // reload current elephc cursor
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", subject_ptr_off)); // load original subject start
-    emitter.instruction("sub rcx, r10");                                        // compute current cursor absolute offset
-    emitter.instruction("add rcx, r11");                                        // add capture-local rm_so to get capture offset
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", subject_ptr_off)); // load original subject start
+    emitter.instruction("add rsi, r11");                                        // captured delimiter pointer = subject + absolute start
+    emitter.instruction("mov rcx, r11");                                        // the capture start is already an absolute offset
     emit_preg_split_push_piece_x86_64(
         emitter,
         "capture",

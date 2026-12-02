@@ -54,6 +54,10 @@ mod implicit_int_cast;
 mod enums;
 pub(super) mod exceptions;
 mod mixed_narrowing;
+mod scalar_param_guard;
+pub(in crate::codegen) use scalar_param_guard::{
+    invoker_numeric_status_reg, INVOKER_FLOAT_PARAM_HELPER, INVOKER_INT_PARAM_HELPER,
+};
 mod numeric_payloads;
 mod numeric_comparisons;
 mod numeric_cast;
@@ -92,8 +96,10 @@ mod runtime_class_messages;
 mod literal_parameter_guards;
 pub(in crate::codegen) use literal_parameter_guards::{
     declared_parameter_contract, emit_boxed_declared_parameter_guard, emit_boxed_literal_parameter_guard,
-    emit_boxed_variadic_parameter_guard, emit_declared_parameter_refusal, emit_throw_persisted_message,
+    emit_boxed_variadic_parameter_guard, emit_declared_parameter_refusal, emit_invoker_class_name_lookup,
+    emit_throw_persisted_message, refuse_invoker_argument_loaded, refuse_invoker_argument_static,
 };
+pub(in crate::codegen) use objects::RUNTIME_TAGS;
 mod scoped_constants;
 mod static_locals;
 mod static_properties;
@@ -295,6 +301,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::UnsetLocal => lower_unset_local(ctx, &inst),
         Op::ZeroLocalSlot => lower_zero_local_slot(ctx, &inst),
         Op::LoadRefCell => lower_load_ref_cell(ctx, &inst),
+        Op::LoadLocalRefCellPtr => local_loads::lower_load_local_ref_cell_ptr(ctx, &inst),
         Op::LoadRefCellValue => local_loads::lower_load_ref_cell_value(ctx, &inst),
         Op::StoreRefCell => lower_store_ref_cell(ctx, &inst),
         Op::PromoteLocalRefCell => lower_promote_local_ref_cell(ctx, &inst),
@@ -306,6 +313,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::PushCallOperandOwner => ownership::lower_push_call_operand_owner(ctx, &inst),
         Op::PopCallOperandOwner => ownership::lower_pop_call_operand_owner(ctx, &inst),
         Op::LoadGlobal => lower_load_global(ctx, &inst),
+        Op::LoadGlobalRefCell => lower_load_global_ref_cell(ctx, &inst),
         Op::StoreGlobal => lower_store_global(ctx, &inst),
         Op::ExternGlobalLoad => lower_extern_global_load(ctx, &inst),
         Op::ExternGlobalStore => lower_extern_global_store(ctx, &inst),
@@ -424,6 +432,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::HashGetSilent => hashes::lower_hash_get(ctx, &inst, false),
         Op::HashIsset => builtins::lower_hash_isset(ctx, &inst),
         Op::HashSet => hashes::lower_hash_set(ctx, &inst),
+        Op::HashSetValue => hashes::lower_hash_set_value(ctx, &inst),
         Op::DescriptorArgSet => hashes::lower_descriptor_arg_set(ctx, &inst),
         Op::DescriptorArgKeyExists => hashes::lower_descriptor_arg_key_exists(ctx, &inst),
         Op::ThrowNamedParameterOverwrite => {
@@ -504,6 +513,10 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::PropertyStoreGuard => objects::lower_property_store_guard(ctx, &inst),
         Op::PropUnset => objects::lower_prop_unset(ctx, &inst),
         Op::DynamicPropSet => objects::lower_dynamic_prop_set(ctx, &inst),
+        Op::ReferenceArgumentTypeError => {
+            objects::lower_reference_argument_type_error(ctx, &inst)
+        }
+        Op::DynamicPropUnset => objects::lower_dynamic_prop_unset_runtime(ctx, &inst),
         Op::InstanceOf => objects::lower_instanceof(ctx, &inst),
         Op::InstanceOfDynamic => objects::lower_instanceof_dynamic(ctx, &inst),
         Op::ScopedConstantGet => scoped_constants::lower_scoped_constant_get(ctx, &inst),
@@ -522,7 +535,6 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::LoadArrayElemRefCellExisting => arrays::lower_load_array_elem_ref_cell(ctx, &inst),
         Op::BindRefCellPtr | Op::AdoptRefCellPtr => lower_bind_ref_cell_ptr(ctx, &inst),
         Op::AcquireRefCell => lower_acquire_ref_cell(ctx, &inst),
-        Op::DynamicPropUnset => objects::lower_dynamic_prop_unset_runtime(ctx, &inst),
         Op::StaticLocalUninitialized => {
             static_locals::lower_static_local_uninitialized(ctx, &inst)
         }
@@ -572,6 +584,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::ReturnBoundaryMixedToInt => {
             mixed_narrowing::lower_return_boundary_mixed_to_int(ctx, &inst)
         }
+        Op::ScalarParamGuard => scalar_param_guard::lower_scalar_param_guard(ctx, &inst),
         Op::PropertyBoundaryCheckedToInt => {
             mixed_narrowing::lower_property_boundary_checked_to_int(ctx, &inst)
         }
@@ -587,9 +600,10 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::EvalClassExists => builtins::lower_eval_class_exists(ctx, &inst),
         Op::EvalConstantExists => builtins::lower_eval_constant_exists(ctx, &inst),
         Op::EvalConstantFetch => builtins::lower_eval_constant_fetch(ctx, &inst),
+        Op::EvalConstantFetchOrGlobal => builtins::lower_eval_constant_fetch_or_global(ctx, &inst),
         Op::ClosureCapture => lower_closure_capture(ctx, &inst),
         Op::ClosureNew => lower_closure_new(ctx, &inst),
-        Op::FirstClassCallableNew | Op::CallableValueNew => lower_first_class_callable_new(ctx, &inst),
+        Op::FirstClassCallableNew | Op::CallableValueNew | Op::CallableArrayNew => lower_first_class_callable_new(ctx, &inst),
         Op::Acquire => ownership::lower_acquire(ctx, &inst),
         Op::Release => ownership::lower_release(ctx, &inst),
         Op::ReleaseUnlessAliases => ownership::lower_release_unless_aliases(ctx, &inst),

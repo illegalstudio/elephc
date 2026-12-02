@@ -69,6 +69,7 @@ fn area_str(area: Area) -> &'static str {
         Area::Opcache => "opcache",
         Area::Xml => "xml",
         Area::Tidy => "tidy",
+        Area::Filter => "filter",
         Area::Random => "random",
     }
 }
@@ -98,6 +99,9 @@ fn default_spec_json(default: &DefaultSpec) -> Value {
 fn requirement_json(requirement: BuiltinRequirement) -> Value {
     match requirement {
         BuiltinRequirement::Bridge(name) => json!({"kind": "bridge", "name": name}),
+        BuiltinRequirement::BridgeIdentity(name) => {
+            json!({"kind": "bridge_identity", "name": name})
+        }
         BuiltinRequirement::SystemLibrary(name) => {
             json!({"kind": "system_library", "name": name})
         }
@@ -204,6 +208,7 @@ fn semantics_json(semantics: BuiltinSemantics) -> Value {
         BuiltinArgumentLowering::PositionalRegex => "positional_regex",
         BuiltinArgumentLowering::UserValueSort => "user_value_sort",
         BuiltinArgumentLowering::ReverseKeySort => "reverse_key_sort",
+        BuiltinArgumentLowering::PreservePackedKeys => "preserve_packed_keys",
         BuiltinArgumentLowering::OpensslEncrypt => "openssl_encrypt",
         BuiltinArgumentLowering::ArraySplice => "array_splice",
         BuiltinArgumentLowering::XmlHandlerSetter => "xml_handler_setter",
@@ -452,9 +457,15 @@ mod tests {
             "pcntl_wifstopped",
             "pcntl_wstopsig",
             "pcntl_wtermsig",
+            "posix_errno",
+            "posix_get_last_error",
+            "posix_geteuid",
+            "posix_getpgrp",
+            "posix_isatty",
             "posix_kill",
             "posix_setpgid",
             "posix_setsid",
+            "posix_strerror",
         ]
         .into_iter()
         .collect::<std::collections::BTreeSet<_>>();

@@ -774,9 +774,15 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
         | ExprKind::ErrorSuppress(inner)
         | ExprKind::Print(inner)
         | ExprKind::Spread(inner)
+        | ExprKind::Reference(inner)
         | ExprKind::Cast { expr: inner, .. }
         | ExprKind::PtrCast { expr: inner, .. }
         | ExprKind::YieldFrom(inner) => scan_expr(inner, usage),
+        ExprKind::Runtime(runtime) => {
+            for value in runtime.exprs() {
+                scan_expr(value, usage);
+            }
+        }
         ExprKind::NullCoalesce { value, default }
         | ExprKind::ShortTernary { value, default }
         | ExprKind::Pipe {

@@ -105,10 +105,7 @@ pub(super) fn lower_property_assign(
     let stepped = crate::ir_lower::expr::marked_incdec_step(value);
     let value = stepped.as_ref().unwrap_or(value);
     // Readonly errors depend on runtime initialization, after receiver and RHS effects.
-    let readonly_write = ctx
-        .throw_access_sites
-        .get(&(ctx.loop_storage_scope.clone(), span))
-        .and_then(|info| {
+    let readonly_write = ctx.throw_access_site(span).and_then(|info| {
         if let ThrowAccessKind::ReadonlyProperty { class_name, property, initialization_error } = &info.kind {
             Some((class_name.clone(), format!("Cannot modify readonly property {}::${}", class_name, property),
                 initialization_error.clone()))
@@ -116,10 +113,7 @@ pub(super) fn lower_property_assign(
             None
         }
     });
-    let reflection_write = ctx
-        .throw_access_sites
-        .get(&(ctx.loop_storage_scope.clone(), span))
-        .and_then(|info| {
+    let reflection_write = ctx.throw_access_site(span).and_then(|info| {
         if let ThrowAccessKind::ReflectionReadOnlyProperty { property: blocked } = &info.kind {
             (blocked == property).then(|| blocked.clone())
         } else {
@@ -486,10 +480,7 @@ pub(super) fn lower_synthetic_readonly_coalesce(
         return false;
     };
     if object_name != name || read_object != object || read_property != property
-        || !ctx
-            .throw_access_sites
-            .get(&(ctx.loop_storage_scope.clone(), write.span))
-            .is_some_and(|info| {
+        || !ctx.throw_access_site(write.span).is_some_and(|info| {
             matches!(info.kind, ThrowAccessKind::ReadonlyProperty { .. })
         })
     {

@@ -31,7 +31,9 @@ fn test_error_bcmath_number_operator_contract_is_internal() {
     expect_error("<?php class Other { public static function __elephc_add(mixed $a, mixed $b): int { return 1; } } $n = new Other(); echo $n + 1;", "numeric operands");
 }
 
-/// A scalar union cannot use Number's object result at an unchecked typed return boundary.
+/// A scalar union has no definite Number result: the checker accepts every operator, as php
+/// does, and the declared `BcMath\Number` return (or the operator itself) raises any `TypeError`
+/// only when the program runs.
 #[test]
 fn test_error_bcmath_number_union_arithmetic_has_no_definite_object_result() {
     for op in ["+", "-", "*", "/", "%", "**"] {

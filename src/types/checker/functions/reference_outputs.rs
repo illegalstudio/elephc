@@ -230,6 +230,14 @@ impl Checker {
     ) -> Result<(), crate::errors::CompileError> {
         // A narrowed value can still occupy a nullable or union slot. Use that slot for
         // layout decisions and restore its full view after a callee can write through it.
+        let undefined_source = match &arg.kind {
+            ExprKind::Variable(name) => env.get(name).is_none(),
+            ExprKind::NamedArg { value, .. } => matches!(
+                &value.kind,
+                ExprKind::Variable(name) if env.get(name).is_none()
+            ),
+            _ => false,
+        };
         let array_value = actual.is_php_array()
             || matches!(actual, PhpType::Array(_) | PhpType::AssocArray { .. });
         let guarded_storage = self.guarded_local_storage_type(arg, env).cloned();
@@ -240,7 +248,9 @@ impl Checker {
             return Ok(());
         }
         let actual = guarded_storage.as_ref().unwrap_or(actual);
-        let output_ty = if expected.is_php_array()
+        let output_ty = if undefined_source {
+            PhpType::Mixed
+        } else if expected.is_php_array()
             && array_value
         {
             PhpType::php_array()
@@ -384,6 +394,15 @@ impl Checker {
             .get(&(self.current_loop_storage_scope.clone(), call_span))
             .and_then(|outputs| outputs.get(name))
             .is_some_and(|ty| ty.codegen_repr() == PhpType::Mixed)
+    }
+
+    /// Finds an earlier boxed-layout promotion without reusing it after explicit reference rebinding.
+    pub(crate) fn boxed_reference_layout_precedes(&self, arg: &Expr) -> bool {
+        let ExprKind::Variable(name) = &arg.kind else { return false; };
+        !self.ref_assign_aliased_locals.contains(name) && arg.span.identifies_a_node()
+            && self.boxed_reference_promotion_sites.iter().any(|((scope, span), names)|
+                scope == &self.current_loop_storage_scope && span.identifies_a_node()
+                    && (span.line, span.col) < (arg.span.line, arg.span.col) && names.contains(name))
     }
 
     /// Records the hash storage a by-reference unpack leaves its source local in.

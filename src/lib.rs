@@ -8,35 +8,15 @@
 //! Key details:
 //! - Public module boundaries here are part of the crate-facing compiler API.
 
-mod brand;
-mod call_graph;
-mod cli;
+pub use elephc_chopper::syntax::{compiler_stack, lexer, names, parser, span};
 pub mod closed_world;
 mod reflection_table;
-mod cli_entry;
-mod debug_info;
 mod mapped_file;
 mod compile_thread_context;
 mod eager_globals;
-mod link_planning;
-mod linker;
-mod monitor;
 pub mod reflection_parameter_prelude;
-mod otlp;
-mod pipeline;
-mod pprof_encode;
-mod probe_key;
-mod repl;
-mod runtime_cache;
 pub mod session_prelude;
-mod source_map;
-mod test_command;
-mod timings;
 pub mod mem_stats;
-
-/// Runs command-line dispatch with compiler-owned stack management.
-pub use cli_entry::run as run_cli;
-pub(crate) use cli_entry::{apply_project_ini, emit_ini_override_warnings};
 
 pub mod autoload;
 /// Gradual and associative `array_merge()` compatibility prelude.
@@ -124,10 +104,6 @@ pub mod codegen;
 /// Shared target/runtime support used by the EIR backend.
 #[doc(hidden)]
 pub mod codegen_support;
-/// The stack depth a compiler run needs, and the wrapper that supplies it.
-pub mod compiler_stack;
-/// Project `elephc.toml` `[ini]` manifest entries applied ahead of the command line's `--ini`.
-pub mod project_ini;
 /// Conditional compilation directives.
 pub mod conditional;
 /// Execution-time binding for conditionally declared PHP functions.
@@ -165,11 +141,15 @@ pub(crate) mod global_decls;
 /// `$GLOBALS` literal-key aliasing onto ordinary global storage.
 pub mod globals_array;
 mod progress;
+/// PHP `ext/filter` standard-library prelude injection.
+pub mod filter_prelude;
 /// Immutable BCMath Number standard-library prelude injection.
 pub mod bcmath_prelude;
 /// PHP ext/gmp standard-library prelude injection.
 pub mod gmp_prelude;
+pub mod parse_str_prelude;
 pub mod random_prelude;
+pub mod uri_prelude;
 /// Incremental hashing standard-library prelude injection.
 pub mod hash_prelude;
 /// Core attribute and sensitive-value class declarations.
@@ -188,9 +168,12 @@ pub mod ir_passes;
 #[doc(hidden)]
 pub mod link_plan;
 /// Lexer for tokenizing PHP source.
-pub mod lexer;
+/// Shared mbstring and Core INI startup argument resolution.
+pub mod mbstring_startup;
 /// Conditionally-injected `DateTimeZone::listIdentifiers` filtering prelude.
 pub mod list_id_prelude;
+/// PHP `setlocale` standard-library prelude injection.
+pub mod locale_prelude;
 /// Magic constant substitution.
 pub mod magic_constants;
 /// Curated project-native dependency management and artifact resolution.
@@ -199,7 +182,6 @@ pub mod native_deps;
 /// Namespace and use resolution.
 pub mod name_resolver;
 /// Name resolution and mangling.
-pub mod names;
 /// Compile-time implementation of PHP's numeric-string grammar.
 pub(crate) mod numeric_string;
 /// Compile-time OPcache introspection data (directive matrix).
@@ -209,12 +191,10 @@ pub mod opcache_prelude;
 pub mod shared_ini_prelude;
 /// PHP `(object)` cast standard-library prelude injection.
 pub mod object_cast_prelude;
+/// Transaction boundaries outside HTTP for transaction monitoring.
+pub mod apm_prelude;
 /// Optimizer passes.
 pub mod optimize;
-/// Parser for PHP syntax.
-pub mod parser;
-/// `parse_str()` query-string prelude injection.
-mod parse_str_prelude;
 /// `implode()` fallback for elements the native joiners cannot render.
 mod implode_prelude;
 /// `array_sum()` / `array_product()` fallback for arrays the native folds cannot sum.
@@ -246,10 +226,9 @@ pub(crate) mod sapi;
 /// Physical source-file classification and per-file language profiles.
 pub mod source;
 /// Source span tracking.
-pub mod span;
 /// `--strict-php` mode state and PHP-compatibility audit pass.
 pub mod strict_php;
-mod string_bytes;
+pub use elephc_chopper::syntax::string_bytes;
 /// Canonical HTTP-request superglobal set and shared type helper.
 pub mod superglobals;
 /// Rust builder for the synthetic PHP class surfaces the compiler injects itself.
@@ -265,13 +244,61 @@ pub mod xml_prelude;
 mod simplexml_prelude;
 pub mod tidy_prelude;
 pub mod fileinfo_prelude;
-pub mod locale_prelude;
+pub mod zip_prelude;
+mod phpinfo_table;
+pub mod pack_prelude;
 pub mod tokenizer_prelude;
+/// TOKEN_PARSE validation through the compiler AST parser.
+pub use elephc_chopper::syntax::tokenizer_validation;
 /// Conditionally-injected `var_export` prelude (elephc-PHP rendering function).
 pub mod var_export_prelude;
+/// Conditionally-injected `preg_grep()` prelude.
+pub mod pcre_prelude;
 /// Conditionally-injected PHP version-surface prelude (`zend_version`, `php_sapi_name`,
 /// `ini_restore`).
 pub mod version_prelude;
 pub mod entry_return;
 /// Conditionally-injected `--web` request prelude (extern declarations for bridge getters).
 pub mod web_prelude;
+
+// The `elephc` command line. The binary only calls `entry::run`; these modules are
+// crate-private so the library's public surface stays the compiler API.
+
+/// Top-level command dispatch the `elephc` binary runs.
+pub mod entry;
+/// The elephc mark, inlined as a `data:` URI for self-contained generated pages.
+pub(crate) mod brand;
+/// Aggregated PHP-level call-graph rendering for `elephc monitor`.
+pub(crate) mod call_graph;
+/// Top-level command parsing, compiler options, and target selection.
+pub(crate) mod cli;
+/// DWARF debug information for generated user assembly (`--debug-info`).
+pub(crate) mod debug_info;
+/// Ordered typed final-link plans from compiler, runtime, user, and managed inputs.
+pub(crate) mod link_planning;
+/// Assembler/linker facade used by the compiler pipeline.
+pub(crate) mod linker;
+/// `elephc monitor`: sample a compiled program and render a PHP-level profile.
+pub(crate) mod monitor;
+/// Profiled request slices exported as OpenTelemetry spans over OTLP/HTTP.
+pub(crate) mod otlp;
+/// The full PHP source to native binary compilation flow.
+pub(crate) mod pipeline;
+/// Gzip-compressed pprof `Profile` protobuf encoder.
+pub(crate) mod pprof_encode;
+/// Compile-time build-key material for `--probe`.
+pub(crate) mod probe_key;
+/// The `[ini]` table of the project's `elephc.toml`.
+pub(crate) mod project_ini;
+/// The `[monitoring]` and `[apm]` tables of the project's `elephc.toml`.
+pub(crate) mod project_monitoring;
+/// `elephc repl`: an eval-backed PHP session from a cached native host.
+pub(crate) mod repl;
+/// The cached runtime object linked beside generated user code.
+pub(crate) mod runtime_cache;
+/// The v2 JSON source map for generated assembly.
+pub(crate) mod source_map;
+/// The `elephc test` subcommand.
+pub(crate) mod test_command;
+/// Compile-phase durations for CLI timing output.
+pub(crate) mod timings;

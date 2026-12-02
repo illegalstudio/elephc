@@ -85,11 +85,28 @@ pub(crate) fn join_array_storage_conversion(previous: &PhpType, next: &PhpType) 
     }
     match (previous.codegen_repr(), next.codegen_repr()) {
         (PhpType::Array(_), PhpType::Array(_)) => PhpType::Array(Box::new(PhpType::Mixed)),
+        // A list is a hash keyed `0..n-1`. With one value layout, the hash keeps that layout
+        // and only its key widens, which is the type the checker's branch join gives.
+        (PhpType::Array(element), PhpType::AssocArray { key, value })
+        | (PhpType::AssocArray { key, value }, PhpType::Array(element))
+            if element.codegen_repr() == value.codegen_repr()
+                && !matches!(element.codegen_repr(), PhpType::Never | PhpType::Void) =>
+        {
+            PhpType::AssocArray {
+                key: Box::new(if key.codegen_repr() == PhpType::Int { PhpType::Int } else { PhpType::Mixed }),
+                value,
+            }
+        }
         (
-            PhpType::AssocArray { value: previous_value, .. },
-            PhpType::AssocArray { value: next_value, .. },
+            PhpType::AssocArray { key: previous_key, value: previous_value },
+            PhpType::AssocArray { key: next_key, value: next_value },
         ) if previous_value.codegen_repr() == next_value.codegen_repr() => PhpType::AssocArray {
-            key: Box::new(PhpType::Mixed),
+            // Two paths that both leave an int-keyed hash (`asort` in two branches) keep it.
+            key: if previous_key.codegen_repr() == next_key.codegen_repr() {
+                previous_key
+            } else {
+                Box::new(PhpType::Mixed)
+            },
             value: previous_value,
         },
         _ => PhpType::AssocArray {

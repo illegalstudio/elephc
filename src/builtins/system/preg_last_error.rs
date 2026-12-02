@@ -6,9 +6,9 @@
 //!   `crate::builtins::registry`.
 //!
 //! Key details:
-//! - Reads the PCRE2 shim's code for the most recent compile or match (0 none, 1 internal, 2
-//!   backtrack limit, 3 recursion limit, 4 bad UTF-8, 5 bad UTF-8 offset), the values of php's
-//!   `PREG_*_ERROR` constants.
+//! - No `check` hook is needed: `preg_last_error` takes no arguments and always
+//!   returns `Int`. The value is the `_preg_last_error` runtime slot every `preg_*`
+//!   call clears and the regex runtime sets on failure.
 
 builtin! {
     contract: "preg_last_error",

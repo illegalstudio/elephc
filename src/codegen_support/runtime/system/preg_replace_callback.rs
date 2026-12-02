@@ -25,6 +25,13 @@
 //!   decrefs the matches array, frees the subject, the current output block, a
 //!   pending callback result, the PCRE2 handle, and the offset-pair vector, then
 //!   rethrows the original exception. A retained matches array keeps its extra ref.
+//! - Every exec searches the whole private subject copy with `REG_STARTEND`, and each one
+//!   after the first asks the shim for PCRE2's global continuation, like php-src's replace
+//!   loop: an empty match retries at the same offset, the subject end is probed too, and
+//!   no subject byte is skipped. The cursor slot holds the previous match end.
+//! - The loop always ends with this helper's own exec, after the last callback, so an
+//!   error a nested `preg_*` call recorded in a callback does not fail this call (it
+//!   stays in `_preg_last_error`).
 //! - Growth publishes the new output base into its stack slot before returning, so
 //!   the throw path releases that block rather than a register `setjmp` restored.
 
@@ -66,7 +73,9 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     let callback_result_ptr_off = output_backup_len_off + 8;
     let callback_result_len_off = callback_result_ptr_off + 8;
     let output_cap_off = callback_result_len_off + 8;
-    let saved_x19_off = output_cap_off + 8;
+    let subject_end_off = output_cap_off + 8;
+    let match_count_off = subject_end_off + 8;
+    let saved_x19_off = match_count_off + 8;
     let saved_x20_off = saved_x19_off + 8;
     let saved_x21_off = saved_x20_off + 8;
     // The handler record is the standard 224-byte try/catch slot. It starts
@@ -105,8 +114,8 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
 
 
     // -- strip delimiters and compile PCRE regex --
-    emitter.instruction("bl __rt_preg_strip");                                  // strip slash delimiters and expose supported regex flags
-    emitter.instruction("tbnz x3, #30, __rt_preg_replace_callback_fail");       // the removed /e modifier is invalid in PHP 8
+    emitter.instruction("bl __rt_preg_strip");                                  // strip delimiters and expose supported regex flags
+    emitter.instruction("tbnz x3, #30, __rt_preg_replace_callback_fail");       // PHP rejects this pattern before compiling it
     emitter.instruction(&format!("str x3, [sp, #{}]", flags_off));              // save regex flags from the stripped pattern
     emitter.instruction("bl __rt_pcre_to_posix");                               // materialize PCRE pattern as a C string
     emitter.instruction(&format!("str x0, [sp, #{}]", pattern_cstr_off));       // save null-terminated PCRE pattern
@@ -152,6 +161,9 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     emitter.instruction("b __rt_preg_replace_callback_subject_copy");           // continue copying subject bytes
     emitter.label("__rt_preg_replace_callback_subject_copy_done");
     emitter.instruction("strb wzr, [x9, x11]");                                 // terminate the private subject copy
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", subject_cstr_off));       // pass the private subject copy to strlen
+    emitter.bl_c("strlen");                                                     // retain the established C-string subject boundary
+    emitter.instruction(&format!("str x0, [sp, #{}]", subject_end_off));        // save the subject end offset for every exec range
 
     // -- allocate a dedicated output buffer that callback scratch cannot clobber --
     emitter.instruction("mov x19, #4096");                                      // initial output capacity
@@ -166,7 +178,8 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     emitter.instruction(&format!("str x20, [sp, #{}]", output_write_off));      // initialize final output write pointer
     emitter.instruction(&format!("str x21, [sp, #{}]", output_cap_off));        // initialize output capacity
     emitter.instruction(&format!("ldr x9, [sp, #{}]", subject_cstr_off));       // load subject C-string start
-    emitter.instruction(&format!("str x9, [sp, #{}]", current_pos_off));        // initialize current regex search cursor
+    emitter.instruction(&format!("str x9, [sp, #{}]", current_pos_off));        // the previous match end starts at the subject start
+    emitter.instruction(&format!("str xzr, [sp, #{}]", match_count_off));       // no exec has matched yet
     emitter.instruction(&format!("str xzr, [sp, #{}]", callback_result_ptr_off)); // no callback result is owned yet
     emitter.instruction(&format!("str xzr, [sp, #{}]", matches_array_off));     // no matches array is owned yet
     emit_preg_replace_callback_install_boundary(
@@ -181,23 +194,28 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x9, [sp, #{}]", limit_off));              // reload replacement limit
     emitter.instruction("cbz x9, __rt_preg_replace_callback_tail");             // limit zero copies the remaining subject unchanged
     emitter.instruction(&format!("ldr x0, [sp, #{}]", handle_off));             // pass compiled opaque handle
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", subject_cstr_off));       // pass the whole subject so offsets stay absolute
     emitter.instruction(&format!("ldr x2, [sp, #{}]", nmatch_off));             // request one regmatch slot for every compiled capture group
     emitter.instruction(&format!("ldr x3, [sp, #{}]", regmatches_ptr_off));     // pass dynamic fixed offset-pair buffer
-    emitter.instruction("mov x4, x1");                                          // the search cursor inside the whole subject
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", subject_cstr_off));       // pass the WHOLE subject so lookbehind and anchors see what precedes the cursor
-    emitter.instruction(&format!("ldr x5, [sp, #{}]", subject_len_off));        // pass the whole subject length as the search end
-    emitter.instruction(&format!("ldr x6, [sp, #{}]", count_off));              // check whether this search follows a completed replacement
-    emitter.instruction("cbz x6, __rt_preg_replace_callback_exec_first");       // the first search starts at the supplied cursor
-    emitter.instruction("bl __rt_pcre2_exec_next_at");                          // retry empty matches before advancing with PCRE2
-    emitter.instruction("b __rt_preg_replace_callback_exec_ready");             // keep the continuation status
-    emitter.label("__rt_preg_replace_callback_exec_first");
-    emitter.instruction("bl __rt_pcre2_exec_at");                               // start matching against the whole subject
-    emitter.label("__rt_preg_replace_callback_exec_ready");
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", current_pos_off));        // load the previous match end
+    emitter.instruction("sub x9, x9, x1");                                      // turn it into the search start offset
+    emitter.instruction("str x9, [x3]");                                        // publish the input range start
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", subject_end_off));        // load the subject end offset
+    emitter.instruction("str x9, [x3, #8]");                                    // publish the input range end
+    super::preg_match_all::emit_global_iteration_flags(emitter, match_count_off);
+    super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize every requested offset pair
     emitter.instruction("cbnz x0, __rt_preg_replace_callback_tail");            // copy the remaining subject when there are no more matches
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", match_count_off));        // load the match count
+    emitter.instruction("add x9, x9, #1");                                      // later execs continue after this match
+    emitter.instruction(&format!("str x9, [sp, #{}]", match_count_off));        // save the match count
 
     // -- remember unmatched prefix length before this match --
     emitter.instruction(&format!("ldr x14, [sp, #{}]", regmatches_ptr_off));    // load dynamic offset-pair buffer base
     emitter.instruction("ldr x9, [x14]");                                       // load full-match signed-64-bit start
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", subject_cstr_off));      // load the subject start
+    emitter.instruction("add x9, x9, x10");                                     // address of the match start
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", current_pos_off));       // load the previous match end
+    emitter.instruction("sub x9, x9, x10");                                     // prefix length = match start - previous match end
     emitter.instruction(&format!("str x9, [sp, #{}]", prefix_len_off));         // save prefix byte count until callback scratch work is done
 
     // -- find highest populated capture so trailing unmatched captures are omitted --
@@ -224,7 +242,7 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x0, [sp, #{}]", handle_off));             // the compiled pattern owns the name table and the mark
     emitter.instruction(&format!("ldr x1, [sp, #{}]", regmatches_ptr_off));     // the offset-pair vector of this match
     emitter.instruction(&format!("ldr x2, [sp, #{}]", max_group_off));          // the highest populated capture index
-    emitter.instruction(&format!("ldr x3, [sp, #{}]", current_pos_off));        // the bytes those offsets index into
+    emitter.instruction(&format!("ldr x3, [sp, #{}]", subject_cstr_off));        // the subject the absolute offsets index into
     emitter.instruction("bl __rt_preg_match_row");                              // build the list or hash row (x0 = storage, x1 = tag)
     emitter.instruction(&format!("str x0, [sp, #{}]", matches_array_off));      // keep the owned row for the callback and its release
 
@@ -303,10 +321,10 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     emitter.label("__rt_preg_replace_callback_limit_ready");
     emitter.instruction(&format!("ldr x14, [sp, #{}]", regmatches_ptr_off));    // load dynamic full-match pair before advancing cursor
     emitter.instruction("ldr x9, [x14, #8]");                                   // load full-match signed-64-bit end
-    emitter.instruction(&format!("ldr x10, [sp, #{}]", current_pos_off));       // reload current subject cursor
-    emitter.instruction("add x10, x10, x9");                                    // move cursor past the current match
-    emitter.instruction(&format!("str x10, [sp, #{}]", current_pos_off));       // save next regex search cursor
-    emitter.instruction("b __rt_preg_replace_callback_loop");                   // continue replacing further matches
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", subject_cstr_off));      // load the subject start
+    emitter.instruction("add x10, x10, x9");                                    // address of the match end
+    emitter.instruction(&format!("str x10, [sp, #{}]", current_pos_off));       // unreplaced text resumes at the match end
+    emitter.instruction("b __rt_preg_replace_callback_loop");                   // PCRE2 picks the next offset, retrying after an empty match
 
     // -- copy trailing subject after the last match --
     emitter.label("__rt_preg_replace_callback_tail");
@@ -447,7 +465,9 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     let callback_result_ptr_off = output_backup_len_off + 8;
     let callback_result_len_off = callback_result_ptr_off + 8;
     let output_cap_off = callback_result_len_off + 8;
-    let saved_r12_off = output_cap_off + 8;
+    let subject_end_off = output_cap_off + 8;
+    let match_count_off = subject_end_off + 8;
+    let saved_r12_off = match_count_off + 8;
     let saved_r13_off = saved_r12_off + 8;
     let saved_r14_off = saved_r13_off + 8;
     // Same 224-byte handler record as the AArch64 path. `push rbp` already
@@ -485,9 +505,9 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     // -- strip delimiters and compile PCRE regex --
     emitter.instruction("mov rax, rdi");                                        // move pattern pointer into the delimiter-strip helper input register
     emitter.instruction("mov rdx, rsi");                                        // move pattern length into the delimiter-strip helper input register
-    emitter.instruction("call __rt_preg_strip");                                // strip slash delimiters and gather supported regex flags
-    emitter.instruction("bt rcx, 30");                                          // did the pattern use the removed /e modifier?
-    emitter.instruction("jc __rt_preg_replace_callback_fail_linux_x86_64");     // PHP 8 rejects /e as an unknown modifier
+    emitter.instruction("call __rt_preg_strip");                                // strip delimiters and gather supported regex flags
+    emitter.instruction("bt rcx, 30");                                          // did delimiter parsing reject the pattern?
+    emitter.instruction("jc __rt_preg_replace_callback_fail_linux_x86_64");     // PHP rejects this pattern before compiling it
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rcx", flags_off));  // preserve delimiter-strip flags for regcomp
     emitter.instruction("call __rt_pcre_to_posix");                             // materialize PCRE pattern as a C string
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", pattern_cstr_off)); // preserve null-terminated PCRE pattern across compilation
@@ -536,6 +556,9 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_preg_replace_callback_subject_copy_linux_x86_64"); // continue copying subject bytes
     emitter.label("__rt_preg_replace_callback_subject_copy_done_linux_x86_64");
     emitter.instruction("mov BYTE PTR [rdi + rdx], 0");                         // terminate the private subject copy
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", subject_cstr_off)); // pass the private subject copy to strlen
+    emitter.bl_c("strlen");                                                     // retain the established C-string subject boundary
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", subject_end_off)); // save the subject end offset for every exec range
 
     // -- allocate a dedicated output buffer that callback scratch cannot clobber --
     emitter.instruction("mov rax, 4096");                                       // initial output capacity
@@ -549,7 +572,8 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r13", output_write_off)); // initialize final output write pointer
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r14", output_cap_off)); // initialize output capacity
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", subject_cstr_off)); // load subject C-string start
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", current_pos_off)); // initialize current regex search cursor
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", current_pos_off)); // the previous match end starts at the subject start
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", match_count_off)); // no exec has matched yet
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", callback_result_ptr_off)); // no callback result is owned yet
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", matches_array_off)); // no matches array is owned yet
     emit_preg_replace_callback_install_boundary(
@@ -564,24 +588,25 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("cmp QWORD PTR [rsp + {}], 0", limit_off));    // check whether the caller allowed another replacement
     emitter.instruction("je __rt_preg_replace_callback_tail_linux_x86_64");     // limit zero copies the remaining subject unchanged
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", handle_off)); // pass compiled opaque handle
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", subject_cstr_off)); // pass the whole subject so offsets stay absolute
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", nmatch_off)); // request one regmatch slot for every compiled capture group
     emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // pass dynamic fixed offset-pair buffer
-    emitter.instruction("mov r8, rsi");                                         // the search cursor inside the whole subject
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", subject_cstr_off)); // pass the WHOLE subject so lookbehind and anchors see what precedes the cursor
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", subject_len_off)); // pass the whole subject length as the search end
-    emitter.instruction(&format!("cmp QWORD PTR [rsp + {}], 0", count_off));    // check whether this search follows a completed replacement
-    emitter.instruction("je __rt_preg_replace_callback_exec_first_linux_x86_64"); // the first search starts at the supplied cursor
-    emitter.instruction("call __rt_pcre2_exec_next_at");                        // retry empty matches before advancing with PCRE2
-    emitter.instruction("jmp __rt_preg_replace_callback_exec_ready_linux_x86_64"); // keep the continuation status
-    emitter.label("__rt_preg_replace_callback_exec_first_linux_x86_64");
-    emitter.instruction("call __rt_pcre2_exec_at");                             // start matching against the whole subject
-    emitter.label("__rt_preg_replace_callback_exec_ready_linux_x86_64");
-    emitter.instruction("test eax, eax");                                       // did regexec find another match?
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", current_pos_off)); // load the previous match end
+    emitter.instruction("sub r9, rsi");                                         // turn it into the search start offset
+    emitter.instruction("mov QWORD PTR [rcx], r9");                             // publish the input range start
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", subject_end_off)); // load the subject end offset
+    emitter.instruction("mov QWORD PTR [rcx + 8], r9");                         // publish the input range end
+    super::preg_match_all::emit_global_iteration_flags(emitter, match_count_off);
+    super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize every requested offset pair
+    emitter.instruction("test eax, eax");                                       // did the exec find another match?
     emitter.instruction("jnz __rt_preg_replace_callback_tail_linux_x86_64");    // copy the remaining subject once no more matches exist
+    emitter.instruction(&format!("add QWORD PTR [rsp + {}], 1", match_count_off)); // later execs continue after this match
 
     // -- remember unmatched prefix length before this match --
     emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // load dynamic offset-pair buffer base
     emitter.instruction("mov r9, QWORD PTR [r10]");                             // load full-match signed-64-bit start
+    emitter.instruction(&format!("add r9, QWORD PTR [rsp + {}]", subject_cstr_off)); // address of the match start
+    emitter.instruction(&format!("sub r9, QWORD PTR [rsp + {}]", current_pos_off)); // prefix length = match start - previous match end
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", prefix_len_off)); // save prefix byte count until callback scratch work is done
 
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", nmatch_off));  // reload dynamic regmatch count
@@ -608,7 +633,7 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", handle_off)); // the compiled pattern owns the name table and the mark
     emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // the offset-pair vector of this match
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", max_group_off)); // the highest populated capture index
-    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {}]", current_pos_off)); // the bytes those offsets index into
+    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {}]", subject_cstr_off)); // the subject the absolute offsets index into
     emitter.instruction("call __rt_preg_match_row");                            // build the list or hash row (rax = storage, rdx = tag)
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", matches_array_off)); // keep the owned row for the callback and its release
 
@@ -683,10 +708,9 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_preg_replace_callback_limit_ready_linux_x86_64");
     emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // load dynamic full-match pair before advancing cursor
     emitter.instruction("mov r9, QWORD PTR [r10 + 8]");                         // load full-match signed-64-bit end
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", current_pos_off)); // reload current subject cursor
-    emitter.instruction("add r10, r9");                                         // move cursor past the current match
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r10", current_pos_off)); // save next regex search cursor
-    emitter.instruction("jmp __rt_preg_replace_callback_loop_linux_x86_64");    // continue replacing further matches
+    emitter.instruction(&format!("add r9, QWORD PTR [rsp + {}]", subject_cstr_off)); // address of the match end
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", current_pos_off)); // unreplaced text resumes at the match end
+    emitter.instruction("jmp __rt_preg_replace_callback_loop_linux_x86_64");    // PCRE2 picks the next offset, retrying after an empty match
 
     // -- copy trailing subject after the last match --
     emitter.label("__rt_preg_replace_callback_tail_linux_x86_64");

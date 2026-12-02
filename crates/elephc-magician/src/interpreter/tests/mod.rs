@@ -116,6 +116,7 @@ mod expressions;
 mod fluent_method_discard;
 mod foreach_object;
 mod func_args;
+mod fragment_constructs;
 mod functions_namespaces;
 mod generators;
 mod include_line_tracking;

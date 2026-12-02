@@ -83,6 +83,8 @@ pub struct RuntimeFnDescriptor {
 /// Stable semantic identity for one runtime function callable from EIR.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RuntimeFnId {
+    /// Escapes bytes selected by a literal character list and range expression.
+    Addcslashes,
     ArrayAll,
     ArrayAny,
     ArrayChunk,
@@ -224,8 +226,10 @@ pub enum RuntimeFnId {
     ElephcPharSetMetadata,
     ElephcPharSetStub,
     ElephcPharSetZipPassword,
+    ElephcPharArchiveError,
     ElephcPharSignHash,
     ElephcPharSignOpenssl,
+    ElephcUnserializeStoreProperty,
     Basename,
     Chdir,
     Chgrp,
@@ -478,6 +482,7 @@ pub enum RuntimeFnId {
     ElephcOpcacheRtSwap,
     ElephcReflectionClassBuild,
     ElephcEvalReflectionClassBuild,
+    ElephcSetMemoryLimit,
     ElephcPtrGet,
     ElephcPtrIsNull,
     ElephcPtrReadString,
@@ -701,6 +706,8 @@ pub enum RuntimeFnId {
     MbEreg,
     /// Parses multibyte query input into a live output reference using Core INI settings.
     MbParseStr,
+    /// Internal byte-preserving parser behind `parse_str()`.
+    ParseStr,
     /// Converts live variables, arrays, and object properties through shared mbstring policy.
     MbConvertVariables,
     /// Encodes and sends a message using shared mbstring language settings.
@@ -969,12 +976,17 @@ pub enum RuntimeFnId {
     Passthru,
     PhpUname,
     Phpversion,
-    PregGrep,
     PregLastError,
     PregLastErrorMsg,
     PregMatch,
     PregMatchAll,
     PregQuote,
+    /// Internal `__elephc_preg_compile`: resets the error state and compiles a pattern handle.
+    PregCompile,
+    /// Internal `__elephc_preg_match_compiled`: matches a subject against a pattern handle.
+    PregMatchCompiled,
+    /// Internal `__elephc_preg_free`: releases a pattern handle.
+    PregFree,
     PregReplace,
     PregSplit,
     Putenv,
@@ -1042,6 +1054,9 @@ impl RuntimeFnId {
             return Some((0, None));
         }
         match self {
+            // `$value::class` lowers to get_class() with a hidden literal second operand that
+            // selects the `::class` TypeError message; PHP callers still pass at most one.
+            RuntimeFnId::GetClass => Some((0, Some(2))),
             RuntimeFnId::ArrayPtrSeek => Some((3, Some(3))),
             // Lowering-owned: injected by the spread narrowing, never written in PHP.
             RuntimeFnId::MixedSpreadArray => Some((1, Some(1))),
@@ -1145,6 +1160,19 @@ impl RuntimeFnId {
             }
             RuntimeFnId::ArrayMerge if arg_types.iter().any(PhpType::is_php_array) => {
                 PhpType::php_array()
+            }
+            // The boxed merge helper installs a Mixed cell in every ordinary result entry.
+            // A concrete hash result must declare that storage even when the checker's
+            // logical value type is narrower, or a concrete reader copies the cell address.
+            RuntimeFnId::ArrayMerge
+                if arg_types.iter().any(|ty| {
+                    matches!(ty.codegen_repr(), PhpType::AssocArray { .. })
+                }) =>
+            {
+                PhpType::AssocArray {
+                    key: Box::new(PhpType::Mixed),
+                    value: Box::new(PhpType::Mixed),
+                }
             }
             RuntimeFnId::ArrayMerge => {
                 let concrete = arg_types.iter().map(PhpType::codegen_repr).collect::<Vec<_>>();
@@ -1276,6 +1304,32 @@ impl RuntimeFnId {
                     (arg_types.first().map(PhpType::codegen_repr), checked.codegen_repr()),
                     (Some(PhpType::Mixed | PhpType::Union(_)), PhpType::AssocArray { .. })
                 ) =>
+            {
+                false
+            }
+            // The boxed merge helper writes Mixed cells into an ordinary hash. The checker's
+            // concrete array shape describes the logical values, not that storage, so the
+            // backend must derive its own Mixed-valued hash type.
+            RuntimeFnId::ArrayMerge
+                if arg_types.iter().any(|ty| {
+                    matches!(
+                        ty.codegen_repr(),
+                        PhpType::AssocArray { .. } | PhpType::Mixed
+                    )
+                }) && matches!(
+                    checked.codegen_repr(),
+                    PhpType::Array(_) | PhpType::AssocArray { .. }
+                ) =>
+            {
+                false
+            }
+            // A Mixed-valued hash stores boxed cells, so `array_values()` must derive its
+            // element storage from the operand, not from the checker's narrower logical type.
+            RuntimeFnId::ArrayValues
+                if matches!(
+                    arg_types.first().map(PhpType::codegen_repr),
+                    Some(PhpType::AssocArray { value, .. }) if value.codegen_repr() == PhpType::Mixed
+                ) && matches!(checked.codegen_repr(), PhpType::Array(_)) =>
             {
                 false
             }
@@ -1491,7 +1545,11 @@ impl RuntimeFnId {
         }
         match self {
             // Invalid `..` charlists emit PHP warnings and can invoke a user error handler.
-            RuntimeFnId::Chop | RuntimeFnId::Ltrim | RuntimeFnId::Rtrim | RuntimeFnId::Trim => {
+            RuntimeFnId::Chop
+            | RuntimeFnId::Ltrim
+            | RuntimeFnId::Rtrim
+            | RuntimeFnId::Trim
+            | RuntimeFnId::Addcslashes => {
                 crate::ir::Effects::from_bits_retain(
                     crate::ir::Effects::READS_HEAP.bits()
                         | crate::ir::Effects::ALLOC_HEAP.bits()
@@ -1840,6 +1898,12 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcOpcacheRtSwap => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_GLOBAL.bits() | crate::ir::Effects::WRITES_GLOBAL.bits(),
             ),
+            // The live `memory_limit` ceiling is process-wide heap state: every later
+            // allocation observes the new value, so this neither folds nor hoists, and it
+            // reads the reserved arena capacity to clamp an unlimited request.
+            RuntimeFnId::ElephcSetMemoryLimit => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits() | crate::ir::Effects::WRITES_GLOBAL.bits(),
+            ),
             // Also a WRITE: it latches a restart on the process-wide cache. Its result is
             // the once-then-false answer `opcache_reset()` reports, so a second call must
             // not be folded into the first.
@@ -2078,6 +2142,21 @@ impl RuntimeFnId {
                     | crate::ir::Effects::BLOCKING_IO.bits()
                     | crate::ir::Effects::NETWORK_IO.bits(),
             ),
+            // Every regex call records its outcome for `preg_last_error()`, and the compiled
+            // pattern handles of the `preg_grep()` prelude own native PCRE2 memory.
+            RuntimeFnId::PregMatch
+            | RuntimeFnId::PregMatchAll
+            | RuntimeFnId::PregReplace
+            | RuntimeFnId::PregReplaceCallback
+            | RuntimeFnId::PregSplit
+            | RuntimeFnId::PregCompile
+            | RuntimeFnId::PregMatchCompiled
+            | RuntimeFnId::PregFree => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::all().bits()
+                    & !crate::ir::Effects::REFCOUNT_OP.bits()
+                    & !crate::ir::Effects::BLOCKING_IO.bits()
+                    & !crate::ir::Effects::NETWORK_IO.bits(),
+            ),
             _ => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::REFCOUNT_OP.bits()
@@ -2202,7 +2281,10 @@ impl RuntimeFnId {
             | RuntimeFnId::ArrayUdiff | RuntimeFnId::ArrayUintersect
             | RuntimeFnId::ArrayWalk | RuntimeFnId::ArrayWalkRecursive => self.effects(),
             RuntimeFnId::PregReplaceCallback => E::from_bits_retain(
-                E::READS_HEAP.bits() | E::ALLOC_HEAP.bits() | E::MAY_WARN.bits(),
+                E::READS_HEAP.bits()
+                    | E::ALLOC_HEAP.bits()
+                    | E::MAY_WARN.bits()
+                    | E::WRITES_GLOBAL.bits(),
             ),
             RuntimeFnId::Uasort
             | RuntimeFnId::Uksort
@@ -2268,6 +2350,7 @@ impl RuntimeFnId {
             | RuntimeFnId::BcScale
             | RuntimeFnId::BcSqrt | RuntimeFnId::BcNumberSqrt
             | RuntimeFnId::BcSub | RuntimeFnId::BcNumberSub
+            | RuntimeFnId::ElephcPharArchiveError
             | RuntimeFnId::ElephcPharBzip2Archive
             | RuntimeFnId::ElephcPharDecompressArchive
             | RuntimeFnId::ElephcPharGetFileMetadata
@@ -2386,6 +2469,7 @@ impl RuntimeFnId {
             | RuntimeFnId::MbGetInfo
             | RuntimeFnId::SharedIni
             | RuntimeFnId::MbParseStr
+            | RuntimeFnId::ParseStr
             | RuntimeFnId::MbHttpInput
             | RuntimeFnId::MbRegexEncoding
             | RuntimeFnId::MbRegexSetOptions
@@ -2459,6 +2543,7 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcPharSetMetadata => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharSetStub => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharSetZipPassword => &[BuiltinRequirement::Bridge("elephc_phar")],
+            RuntimeFnId::ElephcPharArchiveError => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharSignHash => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharSignOpenssl => &[BuiltinRequirement::Bridge("elephc_phar")],
             // Every curl operation needs the `elephc_curl` bridge, which in turn makes
@@ -2652,6 +2737,7 @@ impl RuntimeFnId {
             Self::MbGetInfo => Some(RuntimeBuiltinId::MbGetInfo),
             Self::SharedIni => Some(RuntimeBuiltinId::SharedIni),
             Self::MbParseStr => Some(RuntimeBuiltinId::MbParseStr),
+            Self::ParseStr => Some(RuntimeBuiltinId::ParseStr),
             Self::MbSendMail => Some(RuntimeBuiltinId::MbSendMail),
             Self::MbHttpInput => Some(RuntimeBuiltinId::MbHttpInput),
             Self::MbRegexEncoding => Some(RuntimeBuiltinId::MbRegexEncoding),
@@ -2679,7 +2765,7 @@ impl RuntimeFnId {
     /// `Getmypid` qualifies because its wrapper has no parameters to adapt and returns a plain
     /// integer: `$name = "getmypid"; $name()` and `call_user_func($name)` must reach it like PHP.
     pub const fn runtime_callable_supported(self) -> bool {
-        if matches!(self, Self::MbEreg | Self::MbEregi | Self::MbParseStr) { return false; }
+        if matches!(self, Self::MbEreg | Self::MbEregi | Self::MbParseStr | Self::ParseStr) { return false; }
         if self.uses_mbstring_runtime() { return true; }
         matches!(
             self,
@@ -2767,6 +2853,7 @@ impl RuntimeFnId {
                 // Composer's `ClassLoader::getPrefixes()`:
                 // `call_user_func_array('array_merge', array_values($this->prefixesPsr0))`.
                 | RuntimeFnId::ArrayMerge
+                | RuntimeFnId::Addcslashes
         )
     }
 
@@ -2879,6 +2966,7 @@ impl RuntimeFnId {
             RuntimeFnId::Trim
             | RuntimeFnId::Ord
             | RuntimeFnId::PregQuote
+            | RuntimeFnId::Addcslashes
             | RuntimeFnId::FileExists
             | RuntimeFnId::IsDir
             | RuntimeFnId::IsExecutable
@@ -2939,13 +3027,15 @@ impl RuntimeFnId {
         matches!(
             self,
             RuntimeFnId::PregMatch
-                | RuntimeFnId::PregGrep
                 | RuntimeFnId::PregLastError
                 | RuntimeFnId::PregLastErrorMsg
                 | RuntimeFnId::PregMatchAll
                 | RuntimeFnId::PregReplace
                 | RuntimeFnId::PregReplaceCallback
                 | RuntimeFnId::PregSplit
+                | RuntimeFnId::PregCompile
+                | RuntimeFnId::PregMatchCompiled
+                | RuntimeFnId::PregFree
         )
     }
 
@@ -2999,7 +3089,8 @@ impl RuntimeFnId {
     pub const fn publishes_phar_symbols(self) -> bool {
         matches!(
             self,
-            RuntimeFnId::ElephcPharListEntries
+            RuntimeFnId::ElephcPharArchiveError
+                | RuntimeFnId::ElephcPharListEntries
                 | RuntimeFnId::ElephcPharGetMetadata
                 | RuntimeFnId::ElephcPharGetStub
                 | RuntimeFnId::ElephcPharSetMetadata
@@ -3087,7 +3178,7 @@ impl RuntimeFnId {
         }
         if self.uses_mbstring_runtime() {
             return if matches!(self, Self::MbStrlen | Self::MbStrwidth | Self::MbSubstrCount | Self::MbCheckEncoding
-                | Self::MbEregMatch | Self::MbEreg | Self::MbEregi | Self::MbParseStr | Self::MbSendMail | Self::MbEregSearchInit | Self::MbEregSearch | Self::MbEregSearchGetpos | Self::MbEregSearchSetpos) {
+                | Self::MbEregMatch | Self::MbEreg | Self::MbEregi | Self::MbParseStr | Self::ParseStr | Self::MbSendMail | Self::MbEregSearchInit | Self::MbEregSearch | Self::MbEregSearchGetpos | Self::MbEregSearchSetpos) {
                 BuiltinResultOwnership::NonHeap
             } else { BuiltinResultOwnership::Fresh };
         }
@@ -3191,6 +3282,10 @@ impl RuntimeFnId {
                 | RuntimeFnId::TokenizerErrorLocation
                 | RuntimeFnId::ElephcStreamFd
                 | RuntimeFnId::PregLastError
+                // A compiled pattern handle and a match status are machine integers that
+                // never borrow the pattern or the subject string.
+                | RuntimeFnId::PregCompile
+                | RuntimeFnId::PregMatchCompiled
                 // Both array mutators answer the resulting element count. The returned
                 // machine integer cannot keep any variadic value operand alive.
                 | RuntimeFnId::ArrayPush
@@ -3575,7 +3670,6 @@ impl RuntimeFnId {
                 | RuntimeFnId::PregMatch
                 | RuntimeFnId::PregMatchAll
                 | RuntimeFnId::PregReplace
-                | RuntimeFnId::PregGrep
                 | RuntimeFnId::PregSplit
                 // print_r renders into the `_print_r_ptr` raw buffer and `__rt_pr_finish`
                 // copies those bytes out through `__rt_str_persist`, so every mode returns
@@ -3595,6 +3689,9 @@ impl RuntimeFnId {
                 // format 2 persists each word before inserting it into a brand-new hash. Nothing
                 // handed back can alias the subject or the character-list argument.
                 | RuntimeFnId::StrWordCount
+                // addcslashes writes into a concat reservation and publishes it, so the result
+                // never aliases the subject or the character list.
+                | RuntimeFnId::Addcslashes
                 | RuntimeFnId::Stripos
                 | RuntimeFnId::Strpos
                 | RuntimeFnId::Strripos
@@ -3838,8 +3935,10 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcPharSetMetadata => "__elephc_phar_set_metadata",
             RuntimeFnId::ElephcPharSetStub => "__elephc_phar_set_stub",
             RuntimeFnId::ElephcPharSetZipPassword => "__elephc_phar_set_zip_password",
+            RuntimeFnId::ElephcPharArchiveError => "__elephc_phar_archive_error",
             RuntimeFnId::ElephcPharSignHash => "__elephc_phar_sign_hash",
             RuntimeFnId::ElephcPharSignOpenssl => "__elephc_phar_sign_openssl",
+            RuntimeFnId::ElephcUnserializeStoreProperty => "__elephc_unserialize_store_property",
             RuntimeFnId::Basename => "basename",
             RuntimeFnId::Chdir => "chdir",
             RuntimeFnId::Chgrp => "chgrp",
@@ -4087,6 +4186,7 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcOpcacheRtSwap => "__elephc_opcache_rt_swap",
             RuntimeFnId::ElephcReflectionClassBuild => "__elephc_reflection_class_build",
             RuntimeFnId::ElephcEvalReflectionClassBuild => "__elephc_eval_reflection_class_build",
+            RuntimeFnId::ElephcSetMemoryLimit => "__elephc_set_memory_limit",
             RuntimeFnId::ElephcPtrGet => "__elephc_ptr_get",
             RuntimeFnId::ElephcPtrIsNull => "__elephc_ptr_is_null",
             RuntimeFnId::ElephcPtrReadString => "__elephc_ptr_read_string",
@@ -4135,6 +4235,7 @@ impl RuntimeFnId {
             RuntimeFnId::Base64Decode => "base64_decode",
             RuntimeFnId::Chop => "chop",
             RuntimeFnId::Chr => "chr",
+            RuntimeFnId::Addcslashes => "addcslashes",
             RuntimeFnId::ChunkSplit => "chunk_split",
             RuntimeFnId::CountChars => "count_chars",
             RuntimeFnId::Crc32 => "crc32",
@@ -4329,6 +4430,7 @@ impl RuntimeFnId {
             RuntimeFnId::SharedIni => "__elephc_shared_ini",
             RuntimeFnId::TokenizerErrorLocation => "__elephc_tokenizer_error_location",
             RuntimeFnId::MbParseStr => "mb_parse_str",
+            RuntimeFnId::ParseStr => "__elephc_parse_str",
             RuntimeFnId::MbSendMail => "mb_send_mail",
             RuntimeFnId::MbHttpInput => "mb_http_input",
             RuntimeFnId::MbHttpInputLen => "mb_http_input_len",
@@ -4448,7 +4550,6 @@ impl RuntimeFnId {
             RuntimeFnId::Passthru => "passthru",
             RuntimeFnId::PhpUname => "php_uname",
             RuntimeFnId::Phpversion => "phpversion",
-            RuntimeFnId::PregGrep => "preg_grep",
             RuntimeFnId::PregLastError => "preg_last_error",
             RuntimeFnId::PregLastErrorMsg => "preg_last_error_msg",
             RuntimeFnId::PregMatch => "preg_match",
@@ -4456,6 +4557,9 @@ impl RuntimeFnId {
             RuntimeFnId::PregReplace => "preg_replace",
             RuntimeFnId::PregQuote => "preg_quote",
             RuntimeFnId::PregSplit => "preg_split",
+            RuntimeFnId::PregCompile => "__elephc_preg_compile",
+            RuntimeFnId::PregMatchCompiled => "__elephc_preg_match_compiled",
+            RuntimeFnId::PregFree => "__elephc_preg_free",
             RuntimeFnId::Putenv => "putenv",
             RuntimeFnId::Serialize => "serialize",
             RuntimeFnId::ShellExec => "shell_exec",

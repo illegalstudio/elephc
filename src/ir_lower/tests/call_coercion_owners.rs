@@ -5,6 +5,8 @@
 //! - The AST-to-EIR unit test module.
 //!
 //! Key details:
+//! - Fixtures declare `Closure` parameters, which keep the descriptor ABI these tests pin; a
+//!   declared `callable` keeps the PHP value it receives instead (`PhpType::DeclaredCallable`).
 //! - Backend-created boxes are not EIR local owners and need their own cleanup records.
 //! - String loads from widened slots retire copies without consuming concrete local borrows.
 
@@ -134,7 +136,7 @@ fn merged_callable_parameters_have_owned_descriptor_storage(target: &str) {
     let source = r#"<?php
 function callableFirst(): int { return 1; }
 function callableSecond(): int { return 2; }
-function consumeMergedCallback(callable $callback, int $suffix): int { return $callback() + $suffix; }
+function consumeMergedCallback(Closure $callback, int $suffix): int { return $callback() + $suffix; }
 function invokeMergedCallback(int $choice, string $code): void {
     $callback = $choice > 0 ? callableFirst(...) : callableSecond(...);
     eval($code);
@@ -273,7 +275,7 @@ echo get_class($object), ":", get_parent_class($object);
     // Union parameter binding now lowers the prelude's exception-class constructors too;
     // those bodies call get_class for their diagnostics. This ownership assertion is about
     // the two eval results consumed by the user program.
-    for function in module.functions.iter().filter(|function| function.name == "main") {
+    for function in module.functions.iter().filter(|function| function.flags.is_main) {
         for call in &function.instructions {
             if !matches!(call.immediate, Some(Immediate::RuntimeCall(
                 RuntimeCallTarget::Function(RuntimeFnId::GetClass | RuntimeFnId::GetParentClass)
@@ -467,7 +469,7 @@ fn the_normalizer_dispatch_branches_survive_any_distance() {
     let source = r#"<?php
 class FarBranchInvokable { public function __invoke(): void { echo "called"; } }
 class FarBranchTarget { public function run(): void { echo "ran"; } }
-function farBranchConsume(callable $callback): void { $callback(); }
+function farBranchConsume(Closure $callback): void { $callback(); }
 function farBranchDispatch(mixed $target, mixed $callback): void { $target($callback); }
 farBranchDispatch(farBranchConsume(...), new FarBranchInvokable());
 farBranchDispatch(farBranchConsume(...), [new FarBranchTarget(), 'run']);
@@ -519,7 +521,7 @@ farBranchDispatch(farBranchConsume(...), [new FarBranchTarget(), 'run']);
 fn callable_argument_normalizer_is_emitted_once_on_all_targets() {
     let source = r#"<?php
 class CallableArgumentObject { public function __invoke(): void { echo "called"; } }
-function consumeCallableArgument(callable $callback): void { $callback(); }
+function consumeCallableArgument(Closure $callback): void { $callback(); }
 function dispatchCallableArgument(mixed $target, mixed $callback): void {
     $target($callback);
     $target(callback: $callback);
@@ -580,16 +582,16 @@ dispatchCallableArgument(consumeCallableArgument(...), new CallableArgumentObjec
 fn user_callable_argument_owners_are_unwind_visible_on_all_targets() {
     use crate::ir::Op;
     let source = r#"<?php
-function runOwnedCallback(callable $callback): void { $callback(); }
-function runStringCallback(callable $callback): string { return $callback(); }
-function preserveCallback(callable $callback): callable { return $callback; }
+function runOwnedCallback(Closure $callback): void { $callback(); }
+function runStringCallback(Closure $callback): string { return $callback(); }
+function preserveCallback(Closure $callback): Closure { return $callback; }
 function callbackOwnerCaller(int $seed): void {
     runOwnedCallback(function() use ($seed): void { echo $seed; });
 }
 function callbackStringCaller(int $seed): string {
     return runStringCallback(function() use ($seed): string { return (string) $seed; });
 }
-function callbackAliasCaller(int $seed): callable {
+function callbackAliasCaller(int $seed): Closure {
     return preserveCallback(function() use ($seed): void { echo $seed; });
 }
 callbackOwnerCaller($argc);
@@ -642,14 +644,14 @@ $callback();
 fn owned_shadow_arguments_have_unwind_roots_with_unknown_results_on_all_targets() {
     use crate::ir::{Op, ValueDef};
     let source = r#"<?php
-function invokeShadowTarget(callable $target, array $arguments): mixed {
+function invokeShadowTarget(Closure $target, array $arguments): mixed {
     return call_user_func_array($target, $arguments);
 }
-function shadowArgumentCaller(callable $target): mixed {
+function shadowArgumentCaller(Closure $target): mixed {
     return invokeShadowTarget($target, [["value" => "kept"]]);
 }
-function retainLaterCallback(array $items, callable $callback): callable { return $callback; }
-function laterCallbackCaller(int $seed): callable {
+function retainLaterCallback(array $items, Closure $callback): Closure { return $callback; }
+function laterCallbackCaller(int $seed): Closure {
     return retainLaterCallback([$seed], function() use ($seed): void { echo $seed; });
 }
 function countShadowArgument(array $value): int { return count($value); }
@@ -816,14 +818,27 @@ echo coercionCaller($argc);
             crate::codegen::platform::Target::parse(target).unwrap(),
         );
         let caller = module.functions.iter().find(|function| function.name == "coercionCaller").unwrap();
-        // `["key" => $seed]` has no entry that can throw: it is built in the direct form, with no
-        // construction root (`lower_assoc_array_literal_direct`), so call evaluation starts right
-        // after its insertion.
-        let insertion = caller.instructions.iter().position(|inst| inst.op == Op::HashSet).unwrap();
-        let construction = &caller.instructions[..=insertion];
-        assert_eq!(construction.iter().filter(|inst| inst.op == Op::PushCallOperandOwner).count(), 0,
-            "{target}: a constant source hash has no construction root");
-        let arguments = &caller.instructions[insertion + 1..];
+        let insertion = caller.instructions.iter()
+            .position(|inst| matches!(inst.op, Op::HashSet | Op::HashSetValue)).unwrap();
+        let construction_pushes_before = caller.instructions[..=insertion].iter()
+            .filter(|inst| inst.op == Op::PushCallOperandOwner).count();
+        let construction_end = if construction_pushes_before == 0 {
+            // `["key" => $seed]` has no entry that can throw: it is built in the direct form, with
+            // no construction root (`lower_assoc_array_literal_direct`), so call evaluation starts
+            // right after its insertion.
+            insertion
+        } else {
+            let construction_end = caller.instructions.iter().enumerate().skip(insertion + 1)
+                .find(|(_, inst)| inst.op == Op::PopCallOperandOwner).unwrap().0;
+            let construction = &caller.instructions[..=construction_end];
+            let construction_pushes = construction.iter()
+                .filter(|inst| inst.op == Op::PushCallOperandOwner).collect::<Vec<_>>();
+            assert_eq!(construction_pushes.len(), 1, "{target}: source hash has one construction root");
+            assert_eq!(construction_pushes[0].immediate, caller.instructions[construction_end].immediate,
+                "{target}: construction retires its own published root before call evaluation");
+            construction_end
+        };
+        let arguments = &caller.instructions[construction_end + 1..];
         assert_eq!(arguments.iter().filter(|inst| inst.op == Op::PushCallOperandOwner).count(),
             3, "{target}: the earlier source array has an evaluation root and both have final roots");
         assert_eq!(arguments.iter().filter(|inst| inst.op == Op::PopCallOperandOwner).count(),

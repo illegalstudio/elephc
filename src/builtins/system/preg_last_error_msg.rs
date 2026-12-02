@@ -6,8 +6,8 @@
 //!   `crate::builtins::registry`.
 //!
 //! Key details:
-//! - Returns php's message for `preg_last_error()` ("No error", "Internal error", ...) from a
-//!   static table in the PCRE2 shim, so the result is never heap storage.
+//! - No `check` hook is needed: `preg_last_error_msg` takes no arguments and always
+//!   returns `Str`, PHP's message for the `_preg_last_error` code.
 
 builtin! {
     contract: "preg_last_error_msg",

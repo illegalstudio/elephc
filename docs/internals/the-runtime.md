@@ -626,6 +626,23 @@ mbstring into their runtime object or link.
 Native eval scopes also omit mbstring dispatcher arms unless mbstring or the full
 eval bridge is enabled, preserving links that need only native scope helpers.
 
+`mb_check_encoding($string, 'UTF-8')` over a value already typed `string`, with a
+literal `UTF-8`/`UTF8` encoding, never enters the bridge: it calls the leaf validator
+`__rt_mb_strlen_utf8`, which every runtime object contains. Runtime-feature discovery
+and codegen share one predicate for this shape (`crate::ir::native_mbstring`), so such
+a call alone leaves the mbstring runtime feature off. The checker still links the
+bridge archive for it as a `BridgeIdentity` requirement, so `extension_loaded('mbstring')`
+stays true, but nothing in the archive is referenced. Arrays, nullable or coerced
+subjects, dynamic encodings, spread arguments and callable uses keep the bridge.
+
+The bridge's codec tables are compacted at build time. `crates/elephc-mbstring/build.rs`
+reads the generated `src/encoding/data/*.bin` files named by `index_table!` and
+`dense_table!` in the catalog: sorted key/value indexes become fixed-width offset
+blocks searched by bisection, and dense word arrays become page directories into one
+deduplicated page pool.
+`encoding::mapping` reads both layouts, and its tests compare every compacted table with
+its canonical file.
+
 The preparatory bridge entries `elephc_mbstring_arity_v1` and
 `elephc_mbstring_prepare_v1` validate the outer call before request-state dispatch.
 They derive arity, types, and parameter names from the shared contract. Preparation
@@ -1132,7 +1149,9 @@ See [Memory Model](memory-model.md) for the hash table memory layout.
 | `__rt_hash_ksort` / `__rt_hash_krsort` | Sort an associative array by key, ascending or descending. Both take PHP's `$flags` word in the second argument register |
 | `__rt_hash_key_sort_enter` | Shared key-sort prologue: resolves PHP's `$flags` into a small comparator selector once per call, the way `php_get_key_compare_func` does, and parks it clear of the direction and key/value mode bits |
 | `__rt_hash_asort` / `__rt_hash_arsort` | Sort an associative array by value while preserving keys, ascending or descending |
-| `__rt_hash_sort_links` | Shared engine behind the four hash sorts: an allocation-free, stable bottom-up merge sort with `O(n log n)` comparisons that relinks the table's `prev`/`next`/`head`/`tail` chain, so buckets never move, key/value association is preserved, and no refcount changes |
+| `__rt_hash_uasort` / `__rt_hash_uksort` | Sort an associative array with a user value or key comparator. The entry keeps the comparator and its capture environment in callee-saved registers, allocates the order buffer the engine stages each merge pass in, and runs the engine under an exception boundary: a throwing comparator frees the buffer, chains any exception that was already active, and rethrows, leaving the links of the last completed pass |
+| `__rt_hash_natsort` | Natural-order value sort of an int-keyed hash of integers, preserving keys |
+| `__rt_hash_sort_links` | Shared engine behind the hash sorts: a stable bottom-up merge sort with `O(n log n)` comparisons that relinks the table's `prev`/`next`/`head`/`tail` chain, so buckets never move, key/value association is preserved, and no refcount changes. Native comparators relink in place with no allocation; a user comparator records each pass's order in the buffer its entry passes in the third argument and publishes the links only once the pass is complete |
 | `__rt_hash_sort_compare_entries` | Reads and compares the heads of two merge runs with exact `SORT_REGULAR` key semantics, a flag-selected key comparison, or PHP's general value comparison table |
 | `__rt_key_compare_regular` / `__rt_key_compare_exact_decimal_integers` / `__rt_key_parse_i64_decimal` | Key-comparison family behind the hash sorts: `SORT_REGULAR` key ordering with PHP's exact numeric-string rules, including overflow-safe decimal-integer comparison |
 | `__rt_key_compare_flagged` / `__rt_key_sort_int_bytes` / `__rt_key_sort_clip_nul` | The key comparisons `ksort()`/`krsort()` select with `$flags` other than `SORT_REGULAR`. Every byte-comparing mode spells an integer key out as decimal digits into the comparator's own frame first, then reuses `__rt_strcmp`, `__rt_strcasecmp` or `__rt_strnatcmp`; `SORT_NUMERIC` reads each key through `__rt_str_to_number` but compares two integer keys exactly rather than through a double; `SORT_LOCALE_STRING` clips both operands at the first NUL and stages them as NUL-terminated copies in one `__rt_heap_alloc` block before calling libc `strcoll`, then frees it, so it honours the active `LC_COLLATE` |
@@ -1509,8 +1528,17 @@ layout crosses the boundary. `compile` returns an opaque handle and slot count;
 `exec` writes fixed 16-byte `[start, end]` signed-64-bit pairs, initializing
 unmatched and surplus slots to `[-1, -1]`.
 
-`__rt_preg_strip` strips PHP-style delimiters and maps supported modifiers (`i`,
-`m`, `s`, `u`, `U`) to shim compile flags. `__rt_pcre_to_posix` keeps its
+`__rt_preg_strip` parses PHP delimiters the way php-src does (leading whitespace,
+bracket pairs with nesting, the first unescaped closer) and maps the modifiers
+`i`, `m`, `s`, `u`, `U` to pcre2posix `REG_*` bits and `x`, `A`, `D`, `n`, `J`,
+`r` to the shim's private compile bits; `S`, `X`, space, LF and CR are ignored.
+Any pattern PHP rejects before compiling sets bit 30, which every helper tests
+right after the strip to return its failure value. `preg_match()` and the filter
+bridge compile the stripped body through the length-aware entry point, so embedded
+NUL bytes in a pattern match PHP; its subject is executed with `REG_STARTEND`, so
+embedded NUL bytes in the subject are searched too. The other `preg_*` helpers
+still pass a null-terminated pattern through `__rt_pcre_to_posix`.
+`__rt_pcre_to_posix` keeps its
 historic symbol name for compatibility but only materializes a null-terminated
 pattern. `__rt_mb_ereg_match` backs `mb_ereg_match()` through the same shim. The
 whole regex family is emitted only when the program's `RuntimeFeatures` request
@@ -1520,15 +1548,24 @@ only when static regex detection or `--with-regex` requests the same feature.
 There is no production system-PCRE2 fallback; compilation itself never installs
 a package.
 
+Every regex helper executes through `__rt_preg_exec`, a wrapper over the shim's
+match entry point that keeps its ABI and records the match-failure category
+(backtrack limit, recursion limit, malformed UTF-8, bad UTF-8 offset, or internal
+error) in `_preg_exec_error`. EIR lowering clears the error state before each
+`preg_*` call and turns a recorded failure into PHP's `false` or `null` result,
+so a nested error raised inside a `preg_replace_callback()` callback stays visible
+to `preg_last_error()` without failing the outer call. `__rt_preg_last_error_msg`
+maps the stored `_preg_last_error` code to PHP's message table.
+
 | Routine | What it does | Input | Output |
 |---|---|---|---|
 | `__rt_preg_match` | Test if a regex matches the subject string. Compiles the pattern, executes once, frees. The removed `/e` modifier and a failed compile return the failure sentinel before a match result is produced | pattern + subject strings | `x0`/`rax` = 1 (match), 0 (no match), or -1 (PHP `false`) |
 | `__rt_preg_match_capture` | Test once and materialize PHP's optional `$matches` array from the shim-reported slot count and fixed offset pairs, omitting trailing unmatched captures while keeping interior unmatched captures as empty strings. `/e` is rejected before compilation. The -1 path still returns a fresh empty array so the caller can release it without storing it | pattern + subject strings | `x0`/`rax` = 1, 0, or -1; `x1`/`rdx` = matches array pointer |
 | `__rt_preg_match_all` | Count all non-overlapping matches by repeatedly executing the regex with advancing offsets | pattern + subject strings | `x0` = match count |
 | `__rt_preg_match_all_capture` | Fill `preg_match_all()`'s by-reference `$matches` for numbered groups. `PREG_PATTERN_ORDER` uses `$matches[group][match]`, `PREG_SET_ORDER` uses `$matches[match][group]`, `PREG_OFFSET_CAPTURE` boxes `[value, offset]`, and `PREG_UNMATCHED_AS_NULL` uses null (offset `-1` with offset capture). Unsupported extra flag bits, or both order bits at once, return count 0 and `[]` | pattern + subject strings + flags | `x0`/`rax` = match count, `x1`/`rdx` = matches array |
-| `__rt_preg_replace` | Replace all regex matches with a replacement string. Builds the result incrementally in the concat buffer and expands `$0`..`$99` / `\0`..`\99` from the PCRE2 capture vector | pattern + replacement + subject | `x1`/`x2` = result string |
-| `__rt_preg_replace_callback` | Replace all regex matches in a dedicated output buffer, building an indexed `$matches` string array and appending the callback result. A successful replacement is a Mixed string and the output buffer is released after that cell copies it. An invalid pattern boxes PHP null: unknown modifiers, a missing ending delimiter, a compile failure, and the removed `/e` modifier (bit 30 from `__rt_preg_strip`). Space, LF, and CR in the modifier suffix are ignored. `/x` sets bit 13 and the PCRE2 shim compiles with `PCRE2_EXTENDED`, so leading `(*UTF)` and `(*ANYCRLF)` verbs stay at the start of the pattern. Other valid modifiers the runtime does not map are not null | pattern + callback + subject | `x0`/`rax` = Mixed cell (string, or null) |
-| `__rt_preg_split` | Split the subject string at regex match boundaries using shim-sized fixed-pair capture storage. Applies limit, no-empty, delimiter-capture, and offset-capture flags; dynamic flags return boxed Mixed slots to preserve layout | pattern + subject strings, limit, flags | `x0` = array pointer |
+| `__rt_preg_replace` | Replace all regex matches with a replacement string. Builds the result incrementally in the concat buffer and expands `$0`..`$99` / `\0`..`\99` from the PCRE2 capture vector. Every exec searches the whole subject with `REG_STARTEND`, and later ones use the shim's global continuation, so empty matches and the subject end behave like php-src | pattern + replacement + subject | `x1`/`x2` = result string |
+| `__rt_preg_replace_callback` | Replace all regex matches in a dedicated output buffer, building an indexed `$matches` string array and appending the callback result. A successful replacement is a Mixed string and the output buffer is released after that cell copies it. An invalid pattern boxes PHP null: every pattern `__rt_preg_strip` rejects (bit 30) and a compile failure. `/x` sets bit 13 and the PCRE2 shim compiles with `PCRE2_EXTENDED`, so leading `(*UTF)` and `(*ANYCRLF)` verbs stay at the start of the pattern. The match loop is the same global iteration as `__rt_preg_replace` | pattern + callback + subject | `x0`/`rax` = Mixed cell (string, or null) |
+| `__rt_preg_split` | Split the subject string at regex match boundaries using shim-sized fixed-pair capture storage. Applies limit, no-empty, delimiter-capture, and offset-capture flags; dynamic flags return boxed Mixed slots to preserve layout. Iterates like `__rt_preg_replace`, and only returned pieces count toward the limit | pattern + subject strings, limit, flags | `x0` = array pointer |
 
 ## I/O routines
 
@@ -1787,7 +1824,7 @@ These helpers support `stdClass`, `json_decode()` object results, boxed Mixed pr
 | `__rt_stdclass_get` | Read a dynamic property and return a boxed Mixed value, or Mixed(null) when missing | object pointer + property string | boxed `mixed` payload |
 | `__rt_stdclass_set` | Store a boxed Mixed value into a dynamic property hash | object pointer + property string + boxed value | — |
 | `__rt_mixed_property_get` | Unbox a Mixed object payload and dispatch stdClass property reads | boxed `mixed` + property string | boxed `mixed` payload |
-| `__rt_mixed_property_set` | Unbox a Mixed object payload and dispatch stdClass property writes; every other class silently drops the write, so it is only the FALLBACK behind the call-site class-id dispatch described in [the code generator](the-codegen.md) | boxed `mixed` + property string + boxed value | — |
+| `__rt_mixed_property_set` | Unbox a Mixed object payload and dispatch stdClass property writes; it owns one reference to the value cell and releases it when it stores nothing, which only remains for receivers the call-site class-id dispatch described in [the code generator](the-codegen.md) cannot store into | boxed `mixed` + property string + boxed value | — |
 | `__rt_mixed_array_get` | Unbox Mixed array/hash/stdClass payloads for `$mixed[$key]` access | boxed `mixed` + normalized key tuple | boxed `mixed` payload |
 | `__rt_mixed_array_set` | Unbox a Mixed indexed-array/hash payload and write a boxed Mixed value for `$mixed[$key] = ...`; consumes the boxed value on success | boxed `mixed` + normalized key tuple + boxed value | — |
 | `__rt_json_encode_stdclass` | Encode the dynamic-property hash backing stdClass as a JSON object | stdClass hash pointer | `x1`/`x2` = JSON string |
@@ -1897,31 +1934,43 @@ they are internal assembly interfaces.
 | `__rt_gc_phpext_scan_begin` | `arrays/gc_host_roots.rs` | Start the native-owner scan used by the PHP extension producer profile. |
 | `__rt_gc_visit_children` | `arrays/gc_mark_reachable.rs` | Visit child edges during runtime graph traversal. |
 | `__rt_hash_set_entry`, `__rt_hash_set_owned_refusal` | `arrays/hash_set.rs` | Shared hash insertion entry and cleanup of a refused owned value. |
+| `__rt_hash_entry_bind_reference` | `arrays/hash_entry_reference.rs` | Bind a local hash entry to an existing reference cell. |
+| `__rt_hash_reindex_dense`, `__rt_hash_shuffle_links` | `arrays/hash_reindex_dense.rs`, `arrays/shuffle.rs` | Rebuild dense integer keys after entry-order changes and shuffle the linked entries without detaching reference cells. |
+| `__rt_hash_sort_require_scalars`, `__rt_mixed_sort_reject_non_scalar`, `__rt_mixed_sort_reject_non_scalar_x86` | `arrays/php_compare_slots.rs` | Validate sortable payloads and report a non-scalar value on the target-specific comparison path. |
 | `__rt_hash_spread_entry` | `arrays/hash_spread.rs` | Shared hash-copy entry for spread and object-property projection modes. |
 | `__rt_hash_to_mixed_box_owned`, `__rt_hash_to_mixed_x86_box_owned` | `arrays/hash_to_mixed.rs` | Box owned entry payloads during associative-array widening on each architecture. |
 | `__rt_hash_write_guard_inspect` | `arrays/hash_write_guard.rs` | Inspect protected construction-time hash owners for claim and ownership queries. |
 | `__rt_array_map_sum_add_body` | `arrays/keyed_kernels.rs` | Shared mapped-integer sum body with the original checked-add fallback. |
 | `__rt_mixed_from_owned_string` | `arrays/mixed_from_value.rs` | Box a transferred string owner without borrowing its bytes. |
+| `__rt_mixed_deref_reference` | `arrays/mixed_reference.rs` | Read the boxed value held by an existing reference cell. |
+| `__rt_callable_closure_copy`, `__rt_callable_closure_from_owned` | `callables/closure_copy.rs` | Convert a callable descriptor to a PHP Closure, retaining an existing Closure or giving the wrapped callable a Closure identity. |
 | `__rt_callable_descriptor_release_owned` | `callables/descriptor_release.rs` | Retire a transferred callable descriptor and its owned captures. |
 | `__rt_callable_owned_args_enter` | `callables/invoke_owned_args.rs` | Enter the protected invocation that owns temporary boxed arguments. |
 | `__rt_mixed_loose_eq_common` | `compare/mixed_loose_eq.rs` | Shared PHP loose-equality dispatch after operand setup. |
+| `__rt_mixed_loose_eq_refs` | `compare/mixed_loose_eq.rs` | Dereference boxed reference operands before dispatching loose equality. |
 | `__rt_eval_native_callable_chain_previous` | `eval_bridge/callable_adapter.rs` | Preserve the previous Throwable chain across an eval-to-native callable boundary. |
 | `__rt_eval_owner_frame_noop` | `eval_bridge/owner_frames.rs` | No-op cleanup entry for a Rust-owned temporary visitor record. |
+| `__rt_debuginfo_fatal` | `exceptions/uncaught_report.rs` | Report a fatal error when `__debugInfo()` fails to return the required array. |
 | `__rt_cleanup_print_r_capture` | `io/print_r_buffer.rs` | Release abandoned growable print_r capture storage during unwinding. |
-| `__rt_print_r_indexed`, `__rt_print_r_int_key`, `__rt_print_r_spaces`, `__rt_print_r_str_key`, `__rt_print_r_value` | `io/print_r_walk.rs` | Render indentation, indexed entries, keys and individual values for print_r. |
+| `__rt_print_r_hash`, `__rt_print_r_indexed`, `__rt_print_r_int_key`, `__rt_print_r_spaces`, `__rt_print_r_str_key`, `__rt_print_r_value` | `io/print_r_walk.rs` | Render associative and indexed arrays, indentation, keys, and individual values for `print_r()`. |
 | `__rt_simplexml_wrapper_failure` | `io/simplexml_wrapper_failure.rs` | Raise the chained TypeError produced by a SimpleXML stream-wrapper context assignment. |
 | `__rt_abs_int` | `numeric.rs` | Compute the raw integer absolute-value fast path. |
-| `__rt_pr_debuginfo_object`, `__rt_vd_debuginfo_object` | `objects/debug_info.rs` | Render user __debugInfo projections through var_dump and print_r. |
+| `__rt_obj_debuginfo_fetch`, `__rt_pr_debuginfo_object`, `__rt_vd_debuginfo_object` | `objects/debug_info.rs` | Fetch user `__debugInfo()` projections and render them through `var_dump()` and `print_r()`. |
 | `__rt_cleanup_native_debug`, `__rt_try_native_debug_object` | `objects/native_debug.rs` | Probe native debug projections and release protected snapshot owners. |
 | `__rt_print_r_object_header` | `objects/print_r_object.rs` | Render the class or enum header preceding print_r object fields. |
+| `__rt_property_reference_numeric_x` | `property_ref_cells.rs` | Validate a numeric assignment through a typed property reference on x86_64. |
 | `__rt_reference_argument_pin_enter`, `__rt_reference_argument_pins_staging` | `reference_cells/argument_pins.rs` | Stage and activate source leases until the exact native formal parameter claims them. |
+| `__rt_reference_cell_canonical` | `reference_cells/canonical.rs` | Authenticate a native cell's borrowed canonical PHP reference payload. |
 | `__rt_reference_cell_promote_mixed`, `__rt_reference_cell_retain_mixed` | `reference_cells/mixed_payload.rs` | Retain canonical Mixed reference payloads and lazily promote their storage. |
 | `__rt_reference_parameter_acquire` | `reference_cells/parameter_bindings.rs` | Transfer an incoming reference binding into its formal parameter owner. |
 | `__rt_reference_property_unset` | `reference_cells/property_unset.rs` | Publish an uninitialized property cell before retiring its old owner. |
+| `__rt_reference_validate_native`, `__rt_reference_publish_native` | `reference_cells/validation_coordinator.rs`, `reference_cells/validation_publish.rs` | Validate a candidate against native declaration sources and publish the replacement through the protected reference boundary. |
 | `__rt_reference_source_associate_native`, `__rt_reference_sources_bind_object` | `reference_cells/source_lifecycle.rs` | Associate canonical native cells with weak declaration-source metadata. |
+| `__rt_reference_static_mixed_payload`, `__rt_reference_static_mixed_promote`, `__rt_reference_static_mixed_release` | `reference_cells/static_cells.rs` | Read, promote and retire the canonical cell backing a static property. |
 | `__rt_reference_validation_coerce` | `reference_cells/validation_coercion.rs` | Run declaration coercion below a protected native Throwable boundary. |
 | `__rt_reference_validation_identical`, `__rt_reference_validation_is_current`, `__rt_reference_validation_release` | `reference_cells/validation_ops.rs` | Probe current physical storage, compare PHP identity and retire validation owners. |
 | `__rt_reference_validation_pin_enter`, `__rt_reference_validation_pin_leave`, `__rt_reference_validation_pin_take` | `reference_cells/validation_pins.rs` | Enter, remove or transfer validation roots without changing PHP alias sharing. |
+| `__rt_addcslashes` | `strings/addcslashes.rs` | Escape selected bytes, including byte ranges and control bytes, and report invalid range syntax. |
 | `__rt_mb_is_ascii` | `strings/mbstring/ascii_case.rs` | Screen a subject for allocation-free ASCII case-conversion paths. |
 | `__rt_mb_strstr_len_utf8` | `strings/mbstring/ascii_strstr_len.rs` | Compute an admitted UTF-8 ASCII substring result length without building the string. |
 | `__rt_mbstring_callback_resolve_body` | `strings/mbstring/callback/resolve.rs` | Resolve and transfer one callback owner into the protected mbregex arena. |
@@ -1934,6 +1983,7 @@ they are internal assembly interfaces.
 | `__rt_str_transient_base` | `strings/str_persist.rs` | Authenticate an exact live transient-string payload base before adopting it. |
 | `__rt_str_dup_owned` | `strings/strcopy.rs` | Allocate an independent owned copy of string bytes. |
 | `__rt_trim_warning` | `strings/trim_warnings.rs` | Build the caller-named invalid character-range warning. |
+| `__rt_preg_compile`, `__rt_preg_match_compiled`, `__rt_preg_free` | `system/preg_compiled.rs` | Prepare, reuse and release the PCRE2 pattern handle used by compiled `preg_grep()`. |
 | `__rt_unser_allowed_classes_entry_metadata_error`, `__rt_unser_allowed_classes_entry_null_error`, `__rt_unser_allowed_classes_entry_object_error`, `__rt_unser_allowed_classes_entry_type_error`, `__rt_unser_allowed_classes_policy_type_error`, `__rt_unser_options_type_error` | `system/unserialize/allowed_classes_aarch64.rs` | Raise the AArch64 allowed_classes and options validation errors before hydration. |
 | `__rt_unser_depth_fatal` | `system/unserialize/decoder_aarch64.rs` | Raise the guarded AArch64 unserialize depth failure. |
 | `__rt_unser_type_error_ready`, `__rt_unser_type_error_ready_x` | `system/unserialize/diagnostics.rs` | Enter the prepared target-specific unserialize TypeError path. |
@@ -1942,7 +1992,7 @@ they are internal assembly interfaces.
 
 **File:** `src/codegen_support/runtime/emitters.rs`
 
-The `emit_runtime()` function calls the target-aware routine emitters in a fixed order. Each runtime module owns the shared helper surface and dispatches internally when AArch64 and Linux `x86_64` need different instruction sequences or ABI setup. A `RuntimeFeatures` argument gates the optional groups: the regex family is emitted when selected, and mbstring helpers are emitted for direct mbstring use or dynamic eval, the eval bridge/scope helpers only when the final EIR module requires them, and the `--web` flag selects the web-aware bodies of `__rt_stdout_write`, `__rt_php_input`, `__rt_http_response_code`, and `__rt_header`.
+The `emit_runtime()` function calls the target-aware routine emitters in a fixed order. Each runtime module owns the shared helper surface and dispatches internally when AArch64 and Linux `x86_64` need different instruction sequences or ABI setup. A `RuntimeFeatures` argument gates the optional groups: the regex family is emitted when selected, and mbstring helpers are emitted for direct mbstring use or dynamic eval, the eval bridge/scope helpers only when the final EIR module requires them, and the `--web` flag selects the web-aware bodies of `__rt_stdout_write`, `__rt_php_input`, `__rt_http_response_code`, and `__rt_header`. `user_stream_wrapper` similarly gates the synthetic-wrapper metadata tables, `__rt_stream_get_meta_data`'s wrapper branch, the wrapper-backed `file_get_contents()` reader, and the metadata update `__rt_fopen` performs after a wrapper open; a program that cannot register or reach a wrapper carries neither those helpers nor their roughly 74 KiB of zeroed `.bss`.
 
 ```rust
 pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
@@ -1992,6 +2042,8 @@ The tables above document the public runtime operations. The emitters also split
 - **GC, cleanup, exceptions, and diagnostics:** `__rt_backtrace_print_arg`, `__rt_call_object_destructor_body`, `__rt_cleanup_call`, `__rt_cleanup_chain_previous`, `__rt_cleanup_invoke`, `__rt_cleanup_preserve_exception`, `__rt_destructor_throw_mixed`, `__rt_diag_reset`, `__rt_diag_write`, `__rt_dispatch_uncaught_exception`, `__rt_error_handler_invoke`, `__rt_error_handler_restore`, `__rt_exception_chain`, `__rt_gc_collect_cycles_explicit`, `__rt_gc_collector_begin`, `__rt_gc_collector_end`, `__rt_gc_destructor_begin`, `__rt_gc_destructor_end`, `__rt_gc_destructors`, `__rt_gc_disable`, `__rt_gc_drop_pins`, `__rt_gc_enable`, `__rt_gc_enabled`, `__rt_gc_eval_object_children`, `__rt_gc_free_begin`, `__rt_gc_mem_caches`, `__rt_gc_protected_destructor`, `__rt_gc_request_start`, `__rt_gc_rethrow_pending`, `__rt_gc_status_metric`, `__rt_gc_unpin_reachable`, `__rt_heap_debug_live_blocks`, `__rt_magic_set_guard_pop`, `__rt_magic_set_guard_push`, `__rt_throw_boxed_destructor_exception`, `__rt_throwable_append_previous`, `__rt_throwable_box_owned`, `__rt_throwable_initialize`, `__rt_throwable_previous`, `__rt_throwable_previous_slot`, `__rt_throwable_take_boxed`, `__rt_warning_cleanup`, and `__rt_wrapper_unbox_int`.
 - **Curl and iconv bridge adapters:** `__rt_curl_easy_body`, `__rt_curl_easy_str_op`, `__rt_curl_invoke_callback`, `__rt_curl_rethrow_pending`, `__rt_curl_version`, `__rt_iconv_build_array`, `__rt_iconv_call`, `__rt_iconv_call_bool`, `__rt_iconv_invoke`, `__rt_iconv_materialize`, `__rt_iconv_mime_option`, `__rt_iconv_option_table`, and `__rt_iconv_release_block`.
 - **Serialization and formatting internals:** `__rt_implode_cast_string`, `__rt_serialize_magic_body`, `__rt_serialize_sleep_body`, `__rt_sprintf_throw_string_error`, `__rt_sprintf_throw_string_error_x64`, `__rt_sprintf_warn_array_to_string`, `__rt_sprintf_warn_array_to_string_x64`, `__rt_sprintf_warn_object_numeric`, `__rt_sprintf_warn_object_numeric_x64`, `__rt_str_numeric_value`, `__rt_unser_allowed_object_to_string`, `__rt_unser_throw_object_string_error`, `__rt_unser_throw_type_error`, `__rt_unser_validate_at`, `__rt_unser_validate_key`, `__rt_unser_validate_uint`, `__rt_unserialize_class_allowed`, `__rt_unserialize_defer_data`, `__rt_unserialize_detach_data`, `__rt_unserialize_end`, `__rt_unserialize_finish_data`, `__rt_unserialize_register_array`, `__rt_unserialize_set_options`, `__rt_unserialize_set_options_indexed`, and `__rt_unserialize_set_options_mixed`.
+- **ctype, typed property references, and startup diagnostics:** `__rt_ctype_string`, `__rt_ctype_byte`, `__rt_ctype_int`, `__rt_ctype_check`, `__rt_ctype_object`, `__rt_ctype_deprecated`, `__rt_property_reference_cell_new`, `__rt_property_reference_store_guard`, `__rt_property_reference_numeric`, `__rt_warn_nan_coerced_string`, and `__rt_mbstring_startup_status`.
+  The ctype helpers scan strings under the active `LC_CTYPE` locale, apply php-src's deprecated integer fallback (`0..255`, `-128..-1`, `allow_digits` and `allow_minus`), and dispatch boxed operands by runtime tag before writing the `will be interpreted as string in the future` deprecation through the shared warning dispatcher. A typed-property reference cell keeps the ordinary two-word payload plus four metadata words (diagnostic suffix and declared-type acceptance code); its store guard validates writes through a by-reference call temporary before coercion and raises PHP's reference-form `TypeError`. `__rt_warn_nan_coerced_string` reports PHP 8.5's `unexpected NAN value was coerced to string` warning ahead of float-to-string conversion. `__rt_mbstring_startup_status` publishes the mbstring bridge's startup configuration diagnostics at program entry.
 - **Resources, eval objects, files, and display:** `__rt_eval_object_release_children`, `__rt_file_put_contents_maybe_phar_flagged`, `__rt_get_resources`, `__rt_ob_release_eval_handler`, `__rt_resource_inventory_close`, `__rt_resource_inventory_insert`, `__rt_resource_inventory_register`, `__rt_resource_inventory_reset`, `__rt_resource_inventory_retire`, `__rt_resource_type_selector`, and `__rt_var_dump_emit_callable`.
 
 Compiled **executables** dead-strip unreachable runtime helpers at link time. On Linux each `__rt_*` helper is emitted in its own `.text.<name>` section and collected with `--gc-sections`; on macOS the runtime object carries a `.subsections_via_symbols` footer so each helper is a separately collectable atom dropped by `-dead_strip` (internal cross-helper labels stay assembler-local `L`-locals, with the few helpers reached by a `b`/`bl` from another atom marked `.alt_entry` so they remain live symbols). Combined with the AST-side control-flow pruning and dead-code elimination elephc already does before codegen, only the helpers a program actually reaches are linked. Shared libraries (`--emit cdylib`) keep the full runtime so every exported entry stays callable.

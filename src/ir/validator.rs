@@ -789,6 +789,7 @@ fn validate_instruction_immediate(
         | LoadStaticPropertyRefCell
         | EvalFunctionCallArray | EvalFunctionExists | EvalClassExists | EvalConstantExists
         | EvalConstantFetch
+        | EvalConstantFetchOrGlobal
         | EvalStaticMethodCall
         | EnumBackingStringToInt
         | ArgumentStringToInt
@@ -800,6 +801,7 @@ fn validate_instruction_immediate(
         | PackedFieldMixedToFloat
         | PackedFieldMixedToBool
         | ReturnBoundaryMixedToInt
+        | ScalarParamGuard
         | PropertyBoundaryCheckedToInt
         | StaticPropInitialized
         | ReflectionStaticPropertyInitialized => {
@@ -829,7 +831,8 @@ fn validate_instruction_immediate(
         PropUnset => require_immediate(inst_id, inst, "property name or initializer physical slot", |imm| {
             matches!(imm, Imm::Data(_) | Imm::PropertyRef { .. })
         }),
-        StrAppend | LoadLocal | StoreLocal | UnsetLocal | ZeroLocalSlot | LoadRefCell | LoadRefCellValue | StoreRefCell
+        StrAppend | LoadLocal | StoreLocal | UnsetLocal | ZeroLocalSlot | LoadRefCell | LoadLocalRefCellPtr
+        | LoadRefCellValue | StoreRefCell
         | ReleaseLocalRefCell | AcquireRefCell
         | ReleaseLocalSlot | ReleaseRawLocalSlot | PushCallOperandOwner | PopCallOperandOwner
         | LoadStaticLocal | StoreStaticLocal | InitStaticLocal | StaticLocalUninitialized => require_immediate(inst_id, inst, "local slot", |imm| {
@@ -844,7 +847,10 @@ fn validate_instruction_immediate(
         BindRefCellPtr => require_immediate(inst_id, inst, "reference alias slot or alias/owner pair", |imm| {
             matches!(imm, Imm::LocalSlot(_) | Imm::LocalSlotPair { .. })
         }),
-        PromoteLocalRefCell | AliasLocalRefCell | RetainLocalRefCell | AdoptRefCellPtr => require_immediate(inst_id, inst, "local slot pair", |imm| {
+        PromoteLocalRefCell => require_immediate(inst_id, inst, "local slot pair", |imm| {
+            matches!(imm, Imm::LocalSlotPair { .. } | Imm::PropertyRefCell { .. })
+        }),
+        AliasLocalRefCell | RetainLocalRefCell | AdoptRefCellPtr => require_immediate(inst_id, inst, "local slot pair", |imm| {
             matches!(imm, Imm::LocalSlotPair { .. })
         }),
         EvalScopeGet | EvalScopeSet | GlobalRefCell | UnsetGlobal => require_immediate(inst_id, inst, "global name", |imm| {
@@ -1037,7 +1043,7 @@ fn validate_opcode_rules(
                 _ => Err(ValidationError::UnexpectedImmediate(inst_id)),
             }
         }
-        FirstClassCallableNew | CallableValueNew => check_count_at_most(inst_id, inst, 1, "0 or 1"),
+        FirstClassCallableNew | CallableValueNew | CallableArrayNew => check_count_at_most(inst_id, inst, 1, "0 or 1"),
         ObjectNew => Ok(()),
         EvalStaticMethodCall => Ok(()),
         IAdd | ISub | IMul | IDiv | ISDiv | ISMod | IPow | IBitAnd | IBitOr | IBitXor
@@ -1121,10 +1127,12 @@ fn validate_opcode_rules(
             Ok(())
         }
         LoadLocal
+        | LoadLocalRefCellPtr
         | LoadRefCell
         | LoadGlobal
         | GlobalRefCell
         | UnsetGlobal
+        | LoadGlobalRefCell
         | LoadStaticLocal
         | StaticLocalUninitialized
         | LoadStaticProperty

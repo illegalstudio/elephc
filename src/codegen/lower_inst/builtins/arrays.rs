@@ -728,7 +728,7 @@ pub(super) fn store_hash_sort_result(
 }
 
 /// Reports whether `value` is the hash already made unique and installed by a Mixed-cell helper.
-fn hash_sort_source_is_published_mixed_cell(
+pub(super) fn hash_sort_source_is_published_mixed_cell(
     ctx: &FunctionContext<'_>,
     value: ValueId,
 ) -> Result<bool> {

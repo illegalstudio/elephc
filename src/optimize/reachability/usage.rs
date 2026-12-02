@@ -37,6 +37,9 @@ pub struct Usage {
     pub(crate) instantiated_subclass_roots: HashSet<String>,
     pub(crate) required_libraries: HashSet<String>,
     pub(crate) class_alias_targets: HashSet<String>,
+    /// Libraries whose bridge runtime a builtin call reaches; a subset of
+    /// `required_libraries` that excludes identity-only requirements.
+    pub(crate) runtime_bridge_libraries: HashSet<String>,
     pub(crate) global_aliases: HashSet<String>,
     /// Variables called as `$f(...)` whose every binding in the scanned scope is a known
     /// callable (closure, first-class callable, or an alias of one). Such a call
@@ -79,6 +82,7 @@ impl Usage {
             .extend(other.instantiated_subclass_roots);
         self.required_libraries.extend(other.required_libraries);
         self.class_alias_targets.extend(other.class_alias_targets);
+        self.runtime_bridge_libraries.extend(other.runtime_bridge_libraries);
         self.global_aliases.extend(other.global_aliases);
         self.resolved_callable_calls.extend(other.resolved_callable_calls);
         self.dynamic_global_alias |= other.dynamic_global_alias;

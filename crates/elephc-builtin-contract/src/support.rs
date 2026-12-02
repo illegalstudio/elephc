@@ -172,7 +172,7 @@ pub fn eval_support(contract: &BuiltinContract) -> BackendSupport {
     if matches!(
         contract.kind,
         BuiltinKind::PreludeProvided | BuiltinKind::NameResolverRewrite
-    ) && !matches!(contract.area, Area::Curl | Area::Xml | Area::Tidy)
+    ) && !matches!(contract.area, Area::Curl | Area::Xml | Area::Tidy | Area::Filter)
         && !EVAL_IMPLEMENTED_PRELUDE_SURFACES.contains(&contract.name)
     {
         return BackendSupport::Unsupported(UnsupportedReason::EvalImplementationPending);
@@ -228,6 +228,7 @@ const EVAL_IMPLEMENTED_PRELUDE_SURFACES: &[&str] = &[
     "password_needs_rehash",
     "password_verify",
     "preg_filter",
+    "preg_grep",
     "preg_replace_callback_array",
     "proc_close",
     "proc_get_status",
@@ -465,9 +466,9 @@ mod tests {
             }
         }
 
-        // The thirty-four prelude-provided `curl_*` contracts are published only
+        // The thirty-five prelude-provided `curl_*` contracts are published only
         // with the `curl` feature; see `crate::catalog_curl`'s module doc.
-        let curl_surface = if cfg!(feature = "curl") { 34 } else { 0 };
+        let curl_surface = if cfg!(feature = "curl") { 35 } else { 0 };
         // The shared INI helper is internal but participates in both runtime registries.
         // The sixty-four `xml_*` / `xmlwriter_*` contracts, which eval binds
         // through forwarding homes (see `eval_support`), the twenty-four `tidy_*`
@@ -477,13 +478,16 @@ mod tests {
         // raw-memory builtins and `buffer_ptr`, bound in eval through their own registry homes.
         // The tokenizer location helper also uses the shared runtime registry.
         // Five native heap metric bindings share the boxed runtime dispatcher.
-        // The seven additional ctype contracts join the eval registry, and the locale
-        // prelude exposes setlocale/nl_langinfo through forwarding eval homes.
-        // Plus the Symfony branch's contracts (the three response-header runtime builtins, the
-        // sodium/password/array/preg prelude surfaces, and the eleven array names no longer
-        // eval-pending): main's 792 + the branch's +90 over the merge base. Estimated at the
-        // merge; re-measure when the merged catalogs compile.
-        assert_eq!(eval_registry, 878 + curl_surface);
+        // The branch's Symfony surfaces (the three response-header runtime builtins, the
+        // sodium/password/array/preg prelude surfaces, the eleven array names no longer
+        // eval-pending) add +86 over the merge base on top of main's own growth. ESTIMATED at the
+        // merge (main 811 + branch +86); re-measure when the merged catalogs compile.
+        // The seven additional ctype contracts join the eval registry, the locale
+        // prelude exposes setlocale/nl_langinfo through forwarding eval homes,
+        // `preg_grep`, `preg_last_error`, and `preg_last_error_msg` have eval homes,
+        // the filter surface adds its seven forwarding homes, and seven ext/posix bindings
+        // run through the PCNTL interpreter adapter.
+        assert_eq!(eval_registry, 897 + curl_surface);
         // 83 compiler-internal registry helpers plus the 17 `_`-prefixed helper functions the
         // image prelude declares for its own use, plus the ELEVEN
         // `__elephc_opcache_rt_*` runtime script-cache helpers this branch adds.
@@ -502,17 +506,22 @@ mod tests {
         //
         // None of the eleven is callable from eval'd code. Nor are the four internal aliases
         // the extension-hosting prelude calls (`__elephc_ptr_get`, `__elephc_zval_*`).
-        // Also includes the SimpleXML allocation and diagnostic adapters, and
+        // Also includes the SimpleXML allocation and diagnostic adapters,
         // `__elephc_reflection_class_build` / `__elephc_eval_reflection_class_build`, which
         // only compiled reflector getters call. The two internal libc setlocale helpers and
         // the internal nl_langinfo helper join the internal eval inventory, as does the
-        // random prelude's `__elephc_call_strict_types` reader. Estimated at the merge
-        // (main's 142 + the branch's +16 over the merge base); re-measure when it compiles.
-        assert_eq!(eval_internal, 158);
-        // Registry builtins awaiting eval homes, plus the PHP-visible prelude-provided
-        // and name-resolver-rewritten functions eval does not reach (see `eval_support`).
-        // Estimated at the merge (main's 381 + the branch's -19); re-measure when it compiles.
-        assert_eq!(eval_pending, 359);
+        // random prelude's `__elephc_call_strict_types` reader and the tokenizer prelude's
+        // two line-aware diagnostic helpers, the internal memory limit setter, the
+        // three compiled-pattern helpers the `preg_grep()` prelude calls, the internal
+        // `parse_str()` query parser, and the internal unserialize property store and
+        // PHAR validity probe.
+        assert_eq!(eval_internal, 171);
+        // 30 registry builtins awaiting eval homes, plus the PHP-visible prelude-provided
+        // and name-resolver-rewritten functions eval does not reach (see `eval_support`);
+        // the ten deprecated `zip_*` procedures and `pack` are part of that latter group.
+        assert_eq!(eval_pending, 371);
+        // ESTIMATED at the merge: main 155 / 393 plus the branch's +16 / -22 over the merge base;
+        // re-measure when it compiles.
         // The shared mbstring catalog adds sixty-four registry contracts, including
         // its internal INI helper, to the prior compiler registry surface; the eleven
         // `__elephc_opcache_rt_*` runtime script-cache helpers rolled through above add the rest.
@@ -524,16 +533,22 @@ mod tests {
         // The PHP 8.5 array value-edge pair adds two AOT-only registry entries, and the
         // compiled and eval `ReflectionClass` builder calls two more. The seven ctype
         // contracts, two internal setlocale helpers, the internal nl_langinfo helper, and
-        // the random prelude's `__elephc_call_strict_types` reader join the AOT registry.
-        // Estimated at the merge (main's 839 + the branch's +47); re-measure when it compiles.
-        assert_eq!(aot_registry, 878);
-        // Compiler transforms, constructs, dedicated syntax, preludes, and
-        // name-resolver rewrites remain outside the ordinary AOT registry. The two
+        // the random prelude's `__elephc_call_strict_types` reader join the AOT registry,
+        // with two line-aware tokenizer helpers, two PCRE error readers,
+        // `__elephc_set_memory_limit`, the `preg_grep()` prelude's three internal
+        // compiled-pattern helpers, the internal `parse_str()` query parser, the internal
+        // unserialize property store and PHAR validity probe, and the seven ext/posix bridge
+        // builtins as ordinary PCNTL registry operations.
+        assert_eq!(aot_registry, 902);
+        // Compiler transforms, constructs, dedicated syntax, preludes (now including
+        // `preg_grep`, the filter surface, `pack`, and the ten deprecated `zip_*` procedures),
+        // and name-resolver rewrites remain outside the ordinary AOT registry. The two
         // PHP-visible locale functions are prelude-provided.
-        // Estimated at the merge (main's 476 + the branch's +38); re-measure when it compiles.
-        assert_eq!(aot_external, 515 + curl_surface);
+        assert_eq!(aot_external, 535 + curl_surface);
         // The two tick registrars (`AOT_IMPLEMENTATION_PENDING`).
         assert_eq!(aot_unsupported, 2);
+        // ESTIMATED at the merge: main 863 / 496 plus the branch's +39 / +39 over the merge base;
+        // re-measure when it compiles.
     }
 
     /// Verifies representative exceptional routes are attached to their contracts.
@@ -577,7 +592,7 @@ mod tests {
             }
         }
 
-        let curl_surface = if cfg!(feature = "curl") { 34 } else { 0 };
+        let curl_surface = if cfg!(feature = "curl") { 35 } else { 0 };
         // Includes the internal tokenizer ParseError location operation.
         // Includes the five native heap metric operations, and the two response-header runtime
         // builtins `headers_list` / `header_remove`.
@@ -586,17 +601,22 @@ mod tests {
         // one for its by-reference out-parameters.
         assert_eq!(hybrid_adapter, 5);
         // Includes the four float pointer builtins and `buffer_ptr`, which eval runs through
-        // interpreter adapters, plus the GMP, SimpleXML, tidy, ctype, and locale
-        // forwarding homes. `serialize` / `unserialize` are among them (see `eval_execution`).
-        // Estimated at the merge (main's 697 + the branch's +89); re-measure when it compiles.
-        assert_eq!(interpreter_adapter, 782 + curl_surface);
+        // interpreter adapters, plus the GMP, SimpleXML, tidy, ctype, locale, and filter
+        // forwarding homes, plus the `preg_grep` / `preg_last_error*` eval homes.
+        // The seven ext/posix bridge builtins are served by the PCNTL adapter.
+        assert_eq!(interpreter_adapter, 801 + curl_surface);
         // Includes the eleven `__elephc_opcache_rt_*` helpers: they lower to an eval-bridge
         // call from AOT code and have no eval execution route of their own. So do the four
         // internal aliases the extension-hosting prelude calls, the two setlocale helpers,
-        // the internal nl_langinfo helper, and the random prelude's
-        // `__elephc_call_strict_types` reader.
-        // Estimated at the merge (main's 523 + the branch's -3); re-measure when it compiles.
-        assert_eq!(unsupported, 517);
+        // the internal nl_langinfo helper, the random prelude's
+        // `__elephc_call_strict_types` reader, the tokenizer prelude's two line-aware
+        // diagnostic helpers, `__elephc_set_memory_limit`, the `preg_grep()` prelude's
+        // three internal compiled-pattern helpers, the internal `parse_str()` parser, and
+        // the internal unserialize property store and PHAR validity probe, plus the ten
+        // deprecated `zip_*` procedures and `pack`, whose eval implementations do not exist.
+        assert_eq!(unsupported, 542);
+        // ESTIMATED at the merge: main 716 / 548 plus the branch's +85 / -6 over the merge base;
+        // re-measure when it compiles.
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
             Some(EvalExecution::Adapter {

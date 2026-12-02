@@ -73,8 +73,6 @@ pub(in crate::interpreter) enum EvalValuesHook {
     GetDebugType,
     /// Dispatches `levenshtein(...)`.
     Levenshtein,
-    /// Dispatches `addcslashes(...)`.
-    AddCSlashes,
     /// Dispatches `version_compare(...)`.
     VersionCompare,
     /// Dispatches `strtok(...)`.
@@ -226,6 +224,8 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Locale,
     /// Forwards the tidy surface to the compiled host prelude.
     Tidy,
+    /// Forwards the filter surface to the compiled host prelude.
+    Filter,
     /// Dispatches `number_format(...)`.
     NumberFormat,
     /// Dispatches the bridge-backed OpenSSL cipher builtins.
@@ -323,6 +323,7 @@ pub(in crate::interpreter) enum EvalValuesHook {
     /// Dispatches by-value `settype(...)` callable calls.
     Settype,
     /// Dispatches `addslashes(...)` and `stripslashes(...)`.
+    Addcslashes,
     Slashes,
     /// Dispatches `strip_tags(...)`.
     StripTags,
@@ -467,7 +468,6 @@ impl EvalValuesHook {
             Self::SubstrCount => eval_substr_count_values(evaluated_args, context, values),
             Self::GetDebugType => eval_get_debug_type_values(evaluated_args, context, values),
             Self::Levenshtein => eval_levenshtein_values(evaluated_args, context, values),
-            Self::AddCSlashes => eval_addcslashes_values(evaluated_args, context, values),
             Self::VersionCompare => eval_version_compare_values(evaluated_args, context, values),
             Self::Strtok => eval_strtok_values(evaluated_args, context, values),
             Self::HashPbkdf2 => eval_hash_pbkdf2_values(evaluated_args, context, values),
@@ -624,6 +624,7 @@ impl EvalValuesHook {
             Self::Locale => eval_locale_values_result(name, evaluated_args, context, values),
             Self::Xml => eval_xml_values_result(name, evaluated_args, context, values),
             Self::Tidy => eval_tidy_values_result(name, evaluated_args, context, values),
+            Self::Filter => eval_filter_values_result(name, evaluated_args, context, values),
             Self::NumberFormat => {
                 eval_number_format_declared_values_result(evaluated_args, values)
             }
@@ -657,19 +658,7 @@ impl EvalValuesHook {
                 }
                 _ => Err(EvalStatus::RuntimeFatal),
             },
-            Self::PregLastError => {
-                if !evaluated_args.is_empty() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                eval_preg_last_error_result(values)
-            }
-            Self::PregLastErrorMsg => {
-                if !evaluated_args.is_empty() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                eval_preg_last_error_msg_result(values)
-            }
-            Self::PregMatch => eval_preg_match_values_result(evaluated_args, values),
+            Self::PregMatch => eval_preg_match_values_result(evaluated_args, context, values),
             Self::PregMatchAll => eval_preg_match_all_values_result(evaluated_args, context, values),
             Self::PregReplace => eval_preg_replace_values_result(evaluated_args, context, values),
             Self::PregFilter => eval_preg_filter_values_result(evaluated_args, context, values),
@@ -684,6 +673,18 @@ impl EvalValuesHook {
                     context,
                     values,
                 )
+            }
+            Self::PregLastError => {
+                if !evaluated_args.is_empty() {
+                    return Err(EvalStatus::RuntimeFatal);
+                }
+                eval_preg_last_error_result(values)
+            }
+            Self::PregLastErrorMsg => {
+                if !evaluated_args.is_empty() {
+                    return Err(EvalStatus::RuntimeFatal);
+                }
+                eval_preg_last_error_msg_result(values)
             }
             Self::PregSplit => eval_preg_split_values_result(evaluated_args, values),
             Self::BufferFree => eval_buffer_free_values_result(evaluated_args, values),
@@ -712,6 +713,7 @@ impl EvalValuesHook {
             Self::Settype => eval_settype_values_result(evaluated_args, values),
             Self::Sin => one_arg(evaluated_args, values, eval_sin_result),
             Self::Sinh => one_arg(evaluated_args, values, eval_sinh_result),
+            Self::Addcslashes => two_args(evaluated_args, values, eval_addcslashes_result),
             Self::Slashes => one_arg(evaluated_args, values, |value, values| match name {
                 "addslashes" => eval_addslashes_result(value, values),
                 "stripslashes" => eval_stripslashes_result(value, values),

@@ -52,6 +52,7 @@ pub(super) fn lower_reflection_class_new_instance(
         expr.span,
     );
     let class_name_pins = pin_in_flight_owners(ctx, &[class_name.value], expr.span);
+    let reference_property_guard_mark = ctx.reference_property_guards.len();
     begin_call_argument_evaluation(ctx);
     let mut arg_values = lower_args_with_signature(ctx, constructor_sig.as_ref(), &args);
     let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut arg_values);
@@ -81,6 +82,11 @@ pub(super) fn lower_reflection_class_new_instance(
         Some(expr.span),
     );
     stage_call_result(ctx, result_staging.as_ref(), object, expr.span);
+    super::enum_argument_guards::drain_reference_property_guards(
+        ctx,
+        reference_property_guard_mark,
+        expr.span,
+    );
     release_owned_call_arg_temporaries_with_roots(
         ctx,
         &arg_values,
@@ -158,12 +164,40 @@ pub(super) fn lower_reflection_class_new_instance_args(
 /// Lowers `ReflectionClass::newInstanceWithoutConstructor()` to constructorless allocation.
 pub(super) fn lower_reflection_class_new_instance_without_constructor(
     ctx: &mut LoweringContext<'_, '_>,
+    object_expr: Option<&Expr>,
     object: LoweredValue,
     args: &[Expr],
     expr: &Expr,
 ) -> LoweredValue {
     if !args.is_empty() {
         return lower_reflection_class_new_instance_without_constructor_unsupported(ctx, expr);
+    }
+    if let Some(class_name) = object_expr.and_then(|object| reflection_class_reflected_class(ctx, object)) {
+        if is_final_internal_class(&class_name) {
+            let message = format!(
+                "Class {} is an internal class marked as final that cannot be instantiated without invoking its constructor",
+                class_name.trim_start_matches('\\')
+            );
+            let exception = Expr::new(
+                ExprKind::NewObject {
+                    class_name: Name::unqualified("ReflectionException"),
+                    args: vec![Expr::new(ExprKind::StringLiteral(message), expr.span)],
+                },
+                expr.span,
+            );
+            let placeholder = lower_null(ctx, expr);
+            let exception = lower_expr(ctx, &exception);
+            ctx.builder.terminate(Terminator::Throw {
+                value: exception.value,
+            });
+            // A value-context call still lowers the surrounding expression. Continue in an
+            // unreachable block so the caller has a well-formed insertion point.
+            let unreachable = ctx
+                .builder
+                .create_named_block("reflection_without_constructor_unreachable", Vec::new());
+            ctx.builder.position_at_end(unreachable);
+            return placeholder;
+        }
     }
     let class_name = lower_property_get_from_value(ctx, object, "__name", Op::PropGet, expr);
     let pins = pin_in_flight_owners(ctx, &[class_name.value], expr.span);
@@ -178,6 +212,14 @@ pub(super) fn lower_reflection_class_new_instance_without_constructor(
     unpin_in_flight_owners(ctx, pins, expr.span);
     release_reflected_class_name(ctx, class_name, expr);
     result
+}
+
+/// Returns whether `class_name` is one of the contract's internal-final classes.
+fn is_final_internal_class(class_name: &str) -> bool {
+    let key = php_symbol_key(class_name.trim_start_matches('\\'));
+    elephc_builtin_contract::INTERNAL_FINAL_CLASSES
+        .iter()
+        .any(|name| php_symbol_key(name) == key)
 }
 
 /// Lowers live static-property value access for statically-known `ReflectionClass` calls.
@@ -357,14 +399,18 @@ pub(super) fn lower_reflection_builtin_function_call(
     let operands = lower_builtin_call_args(ctx, function_name, Some(signature), args);
     let php_type = registry_builtin_result_type(ctx, function_name, args, &operands, expr.span)
         .unwrap_or_else(|| call_return_type(ctx, function_name, &operands));
-    emit_builtin_call_value(
+    let call = emit_builtin_call_value(
         ctx,
         function_name,
         operands,
         php_type,
         expr.span,
         None,
-    )
+    );
+    // `usort` and `array_unshift` of an int-keyed hash ran on a packed copy; the local takes
+    // its rebuilt hash right after the call, before anything else reads it.
+    super::int_keyed_hash_adapters::restore_pending_receiver_hash(ctx, expr.span);
+    call
 }
 
 /// Returns direct `ReflectionFunction::invoke(...$args)` arguments after static spread expansion.
