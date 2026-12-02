@@ -130,7 +130,9 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
     // A trailing `r`: the operands after the checked value are owned temporaries no cleanup
     // root covers, so the refusal releases them before throwing. A receiver the per-class
     // table reads is the last operand and is never released here.
-    let receiver_operand = dispatch.as_ref().is_some_and(|dispatch| !dispatch.late_static);
+    // Decided from the encoding alone (as the receiver-lease pass does), not from whether a
+    // group's classes survived into this module: the last operand is never a release operand.
+    let receiver_operand = crate::ir::scalar_param_guard_reads_receiver(&encoded);
     let releases: Vec<crate::ir::ValueId> = if mode.chars().nth(1) == Some('r') {
         let end = inst.operands.len() - usize::from(receiver_operand);
         inst.operands[1..end].to_vec()

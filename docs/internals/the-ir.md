@@ -1703,8 +1703,10 @@ used as iterator storage. `receiver_local_roots` also admits an ordinary object
 local with exactly one owned, matching-type store in the entry block, dominating
 every read. Parameters, main, exception handlers, entry-block re-execution,
 address escapes and every other operation naming that local fail this local-owner
-proof. The acquired value must feed only its hidden root and
-ordinary method receiver operands. The pass removes that extra retain together
+proof. The acquired value must feed only its hidden root, ordinary method
+receiver operands and the last operand of an `Op::ScalarParamGuard` whose override
+table reads the receiver (`scalar_param_guard_reads_receiver`): that guard only
+loads the receiver's class id on its cold path and never releases it. The pass removes that extra retain together
 with its root store, publication and retirement, and forwards the method call to
 the original frame-owner load. Eval-capable modules keep the original roots. The
 parameter proof in `src/ir/parameter_roots.rs` is shared with caller-visible effect
