@@ -1983,6 +1983,16 @@ impl Checker {
                             &format!("{} parameter ${}", callee_desc, param_name),
                         )?;
                     }
+                    // A `string` handed to a function that declares a `callable` return may come
+                    // back as that callable (`return $name;`), so a literal name there is a
+                    // callable literal too: the runtime dispatch has to link its builtin, as PHP
+                    // would call it.
+                    if !supplied_reference
+                        && (sig.return_type.is_callable_like() || sig.return_type.declares_callable())
+                        && expected_ty.codegen_repr() == PhpType::Str
+                    {
+                        self.record_declared_callable_literal_name(arg, caller_env);
+                    }
                     if !proven_callable_array && !runtime_descriptor_projection
                         && !literal_str_replace_search
                     {
