@@ -654,7 +654,7 @@ mod tests {
     fn zip_detection_covers_php_name_positions() {
         for source in [
             "<?php zip_read($zip);",
-            "<?php echo +zip_entry_size($entry);",
+            "<?php echo +zip_entry_filesize($entry);",
             "<?php namespace App; zip_open();",
             "<?php use ZipArchive as Info; new Info();",
             "<?php use function zip_open as open; open();",
