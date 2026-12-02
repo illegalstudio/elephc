@@ -1275,6 +1275,22 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
         "forbidden": ("add x0, x4, #24", "lea rdi, [r8 + 24]"),
     },
+    "src/codegen/lower_inst/builtins/arrays/values.rs": {
+        "required": (
+            "Option<elephc_memoir::ValueTag>",
+            "packed_slots::emit_append_string_value_aarch64(",
+            "packed_slots::emit_append_word_value_aarch64(",
+            "packed_slots::emit_append_string_value_x86_64(",
+            "packed_slots::emit_append_word_value_x86_64(",
+        ),
+        "forbidden": (
+            "fn converted_scalar_tag(target: &PhpType) -> Option<u8>",
+            'emit_append_string_value_aarch64(ctx,',
+            'emit_append_word_value_aarch64(ctx,',
+            'emit_append_string_value_x86_64(ctx,',
+            'emit_append_word_value_x86_64(ctx,',
+        ),
+    },
     "src/codegen/lower_inst/runtime_calls.rs": {
         "required": ("hash_layout::emit_value_address_from_entry(",),
         "forbidden": ("add x0, x4, #24", "lea rdi, [r8 + 24]"),
@@ -1296,6 +1312,68 @@ MIGRATED_SOURCE_CONTRACTS = {
             "hash_layout::emit_entry_value(",
         ),
         "forbidden": ("[x10, #16]", "[x10, #24]", "[r10 + 16]", "[r10 + 24]"),
+    },
+    "src/codegen_support/runtime/arrays/array_pad.rs": {
+        "required": (
+            "hash_layout::emit_load_header_field(",
+            "hash_layout::emit_entry_address_from_storage(",
+            "hash_layout::emit_load_entry_field(",
+            "packed_slots::emit_store_indexed_word(",
+            "packed_slots::emit_publish_length(",
+            "emit_load_value_tag(",
+        ),
+        "forbidden": (
+            "[r10 + 40]", "[r10 + 24]", "[rax + 24]", "[rax + 56]",
+            "[x10, #40]", "[x10, #24]", "[x14, #24]", "[x14, #56]",
+            'instruction("shl rax, 6")', "lsl #6",
+        ),
+    },
+    "src/codegen_support/runtime/arrays/array_walk.rs": {
+        "required": (
+            "packed_slots::emit_load_length(",
+            "packed_slots::emit_load_indexed_word(",
+        ),
+        "forbidden": (
+            "emit_packed_payload_aarch64(",
+            "[x1, x20, lsl #3]",
+            "[r10 + r13 * 8 + 24]",
+        ),
+    },
+    "src/codegen_support/runtime/arrays/hash_sort.rs": {
+        "required": (
+            "layout::emit_branch_if_null_container(",
+            "hash_layout::emit_load_header_field(",
+            "native_words::emit_allocate_frame_vector(",
+            "native_words::emit_release_frame_vector(",
+        ),
+        "forbidden": (
+            "NULL_SENTINEL", "QWORD PTR [rdi]", "ldr x0, [x0]",
+            'bl_c("malloc")', 'bl_c("free")',
+        ),
+    },
+    "src/codegen_support/runtime/arrays/hash_sort/aarch64.rs": {
+        "required": (
+            "hash_layout::emit_load_entry_field(",
+            "hash_layout::emit_store_entry_field(",
+            "hash_layout::emit_load_header_field(",
+            "hash_layout::emit_store_header_field(",
+        ),
+        "forbidden": ("[x0, #8]", "[x1, #8]", "[x0, #24]", "[x1, #24]"),
+    },
+    "src/codegen_support/runtime/arrays/hash_sort/x86_64.rs": {
+        "required": (
+            "hash_layout::emit_load_entry_field(",
+            "hash_layout::emit_store_entry_field(",
+            "hash_layout::emit_load_header_field(",
+            "hash_layout::emit_store_header_field(",
+        ),
+        "forbidden": (
+            "[rdi + 8]", "[rsi + 8]", "[rdi + 24]", "[rsi + 24]",
+        ),
+    },
+    "src/codegen_support/runtime/system/preg_match_all_capture_window.rs": {
+        "required": ("native_words::emit_release_stack_vector(",),
+        "forbidden": ('bl_c("free")',),
     },
     "crates/elephc-memoir/src/hash_may_have_cyclic_values.rs": {
         "required": (
