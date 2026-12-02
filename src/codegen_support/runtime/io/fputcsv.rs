@@ -16,6 +16,8 @@
 //! - A real failure of the raw write (recorded by `__rt_fd_write`) returns -1 after
 //!   publishing errno, the record's requested length, and the descriptor for
 //!   `__rt_stream_write_notice`, so `fputcsv()` reports PHP's notice and `false`.
+//!   Otherwise the published errno is cleared, so a negative user-wrapper total still
+//!   becomes `false` but never reuses an earlier `fwrite()` failure's notice.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -179,7 +181,12 @@ pub fn emit_fputcsv(emitter: &mut Emitter) {
     abi::emit_store_reg_to_symbol(emitter, "x10", WRITE_LEN_SYMBOL, 0);
     abi::emit_store_reg_to_symbol(emitter, "x19", WRITE_FD_SYMBOL, 0);
     emitter.instruction("mov x26, #-1");                                        // negative result: the lowering emits the notice and boxes false
+    emitter.instruction("b __rt_fputcsv_return");                               // keep the published failure record
     emitter.label("__rt_fputcsv_ok");
+    // -- the raw write did not fail: drop any errno a wrapper's nested fwrite() left behind,
+    //    so a negative wrapper total is reported as plain false without a stale notice --
+    abi::emit_store_zero_to_symbol(emitter, WRITE_ERRNO_SYMBOL, 0);
+    emitter.label("__rt_fputcsv_return");
     emitter.instruction("mov x0, x26");                                         // return the written byte count (or -1)
     emitter.instruction("ldp x19, x20, [sp, #0]");                              // restore callee-saved x19/x20
     emitter.instruction("ldp x21, x22, [sp, #16]");                             // restore callee-saved x21/x22
@@ -356,7 +363,12 @@ fn emit_fputcsv_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // descriptor the record targeted
     abi::emit_store_reg_to_symbol(emitter, "r10", WRITE_FD_SYMBOL, 0);
     emitter.instruction("mov r15, -1");                                         // negative result: the lowering emits the notice and boxes false
+    emitter.instruction("jmp __rt_fputcsv_return_x86");                         // keep the published failure record
     emitter.label("__rt_fputcsv_ok_x86");
+    // -- the raw write did not fail: drop any errno a wrapper's nested fwrite() left behind,
+    //    so a negative wrapper total is reported as plain false without a stale notice --
+    abi::emit_store_zero_to_symbol(emitter, WRITE_ERRNO_SYMBOL, 0);
+    emitter.label("__rt_fputcsv_return_x86");
     emitter.instruction("mov rax, r15");                                        // return the written byte count (or -1)
     emitter.instruction("add rsp, 24");                                         // release the fd/eol slots
     emitter.instruction("pop r15");                                             // restore callee-saved r15

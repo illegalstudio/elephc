@@ -390,3 +390,78 @@ for ($i = 0; $i < 20000; $i++) { echo str_repeat("y", 99), "\n"; }
     assert_eq!(output.len(), 2_000_000);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// fputcsv() keeps its own failure record isolated: a negative user-wrapper total is plain
+/// false without reusing an earlier fwrite() errno, a nested fputcsv() failure inside
+/// stream_write() does not leak into the outer record (PHP: int(2)), and a full
+/// non-blocking socket reports int(0) like PHP's EAGAIN handling. PHP 8.5 also prints its
+/// `$escape` deprecation for each two-argument fputcsv() call, which elephc does not model.
+#[test]
+fn fputcsv_failure_record_is_isolated_like_php() {
+    let dir = make_test_dir("elephc_sigpipe_csv_record");
+    let bin = compile(
+        &dir,
+        r#"<?php
+class Neg {
+    public $context;
+    function stream_open($p, $m, $o, &$op) { return true; }
+    function stream_write($d) { return -1; }
+}
+class Nest {
+    public $context;
+    function stream_open($p, $m, $o, &$op) { return true; }
+    function stream_write($d) { $h = popen("true", "w"); usleep(100000); @fputcsv($h, ["inner"]); pclose($h); return 1; }
+}
+stream_wrapper_register("neg", "Neg");
+stream_wrapper_register("nest", "Nest");
+$p = popen('true', 'w');
+usleep(200000);
+var_dump(@fwrite($p, "zz"));
+var_dump(fputcsv(fopen("neg://x", "w"), ["a"]));
+var_dump(fputcsv(fopen("nest://x", "w"), ["a"]));
+$srv = stream_socket_server("tcp://127.0.0.1:0");
+$name = stream_socket_get_name($srv, false);
+$c = stream_socket_client("tcp://$name");
+$peer = stream_socket_accept($srv);
+stream_set_blocking($c, false);
+$n = 0;
+while (true) {
+    $r = fwrite($c, str_repeat("x", 65536));
+    $n++;
+    if ($r === false || $r === 0 || $n > 2000) { break; }
+}
+for ($k = 4096; $k >= 1; $k = intdiv($k, 2)) { while (fwrite($c, str_repeat("y", $k)) > 0) {} }
+var_dump(fputcsv($c, ["a", "b"]));
+echo "end\n";
+"#,
+        "csv_record",
+    );
+    let (status, stdout, stderr) = run_capture(&dir, &bin, "csv_record");
+    assert_eq!(status, "code=0", "stderr: {stderr}");
+    assert_eq!(stdout, "bool(false)\nbool(false)\nint(2)\nint(0)\nend\n");
+    assert_eq!(stderr, "");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// SplFileObject::fwrite()/fputcsv() return PHP's false (not int 0) when the write fails.
+/// elephc's notice names the underlying `fwrite()`/`fputcsv()` where PHP names the
+/// `SplFileObject::` method, so only the return values are pinned here.
+#[test]
+fn spl_file_object_write_failure_returns_false() {
+    let dir = make_test_dir("elephc_sigpipe_spl");
+    fs::write(dir.join("ro.txt"), "x\n").unwrap();
+    let bin = compile(
+        &dir,
+        r#"<?php
+$o = new SplFileObject(__DIR__ . "/ro.txt", "r");
+var_dump(@$o->fwrite("ab"));
+var_dump(@$o->fputcsv(["a", "b"]));
+echo "end\n";
+"#,
+        "spl_write",
+    );
+    let (status, stdout, stderr) = run_capture(&dir, &bin, "spl_write");
+    assert_eq!(status, "code=0", "stderr: {stderr}");
+    assert_eq!(stdout, "bool(false)\nbool(false)\nend\n");
+    let _ = fs::remove_dir_all(&dir);
+}
