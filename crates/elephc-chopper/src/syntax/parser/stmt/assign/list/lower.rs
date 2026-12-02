@@ -20,6 +20,9 @@ use super::{ListEntry, ListPattern, ListTarget};
 /// Returns a single `ListUnpack` stmt when the pattern contains only `$var` targets in
 /// positional order; otherwise emits a chain of assignments through synthetic temporaries.
 pub(super) fn lower_list_unpack(pattern: ListPattern, value: Expr, span: Span) -> Stmt {
+    if let Some(destructure) = super::runtime_destructure(&pattern, &value, span) {
+        return Stmt::new(StmtKind::ExprStmt(destructure), span);
+    }
     if let Some(vars) = simple_local_positional_vars(&pattern) {
         // `ListUnpack` reads each element straight out of `value`, so a pattern that ASSIGNS the
         // variable it is reading from destroys the source mid-way: `[$m, $z] = $m;` stored element

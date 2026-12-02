@@ -212,13 +212,20 @@ fn lower_statement(scope: &Scope<'_>, stmt: Stmt, statements: &mut Vec<EvalStmt>
                 body: lower_branch(scope, body)?,
             },
             StmtKind::Foreach { array, key_var, value_var, value_by_ref, body } => {
-                EvalStmt::Foreach {
-                    array: lower_expression(scope, array)?,
-                    key_name: key_var,
-                    value_name: value_var,
-                    value_by_ref,
-                    body: lower_branch(scope, body)?,
-                }
+                let array = lower_expression(scope, array)?;
+                let key_name = match key_var {
+                    Some(name) => Some(local_name(name)?),
+                    None => None,
+                };
+                let value_name = local_name(value_var)?;
+                let body = lower_branch(scope, body)?;
+                // The hidden row and key are dropped with the loop: left in scope, the last row
+                // would stay alive (and its destructors would not run) until the scope ends.
+                let hidden: Vec<String> = [Some(value_name.clone()), key_name.clone()]
+                    .into_iter().flatten().filter(|name| name.starts_with('\0')).collect();
+                statements.push(EvalStmt::Foreach { array, key_name, value_name, value_by_ref, body });
+                statements.extend(hidden.into_iter().map(|name| EvalStmt::UnsetVar { name }));
+                return Some(());
             }
             StmtKind::Break(levels) => EvalStmt::Break(u32::try_from(levels).ok()?),
             StmtKind::Continue(levels) => EvalStmt::Continue(u32::try_from(levels).ok()?),
@@ -269,6 +276,13 @@ fn lower_statement(scope: &Scope<'_>, stmt: Stmt, statements: &mut Vec<EvalStmt>
                     let RuntimeExpr::Write { target, operation } = *write else { unreachable!() };
                     writes::lower_write(scope, target, operation, statements)?;
                     return Some(());
+                }
+                ExprKind::Runtime(destructure) if matches!(destructure.as_ref(), RuntimeExpr::Destructure { .. }) => {
+                    let RuntimeExpr::Destructure { pattern, value } = *destructure else { unreachable!() };
+                    EvalStmt::ArrayDestructure {
+                        targets: members::lower_destructure_pattern(scope, pattern)?,
+                        value: lower_expression(scope, value)?,
+                    }
                 }
                 ExprKind::Closure { .. } => return None,
                 ExprKind::PreIncrement(name) | ExprKind::PostIncrement(name) => EvalStmt::IncDecVar {
@@ -415,6 +429,10 @@ fn lower_clause(scope: &Scope<'_>, stmt: Option<Box<Stmt>>) -> Option<Vec<EvalSt
 }
 
 /// Keeps compiler-generated temporaries out of the caller's dynamic symbol table.
+///
+/// A temporary the shared grammar introduced (a `foreach` pattern's row, say) keeps a hidden
+/// name: the leading NUL cannot appear in a PHP variable, so user code and `get_defined_vars()`
+/// never see it.
 fn local_name(name: String) -> Option<String> {
     (!elephc_chopper::syntax::names::is_generated_local_name(&name)).then_some(name)
 }
