@@ -24,7 +24,7 @@ mod recovery;
 use crate::syntax::parser::validation_only;
 use crate::syntax::errors::CompileError;
 use crate::syntax::lexer::{SpannedToken, Token};
-use crate::syntax::parser::ast::{AttributeGroup, ExprKind, Stmt, StmtKind};
+use crate::syntax::parser::ast::{AttributeGroup, Expr, ExprKind, Stmt, StmtKind};
 use crate::syntax::parser::control;
 use crate::syntax::parser::expr::parse_expr;
 use crate::syntax::span::Span;
@@ -446,6 +446,25 @@ fn parse_stmt_dispatch(
             let levels = parse_loop_exit_level("continue", tokens, pos)?;
             expect_semicolon(tokens, pos)?;
             Ok(Stmt::new(StmtKind::Continue(levels), span))
+        }
+        // Inline HTML between a close tag and the next open tag is PHP output: an Echo of
+        // the raw text. The empty marker emitted for the close tag itself echoes nothing.
+        Token::InlineHtml(text) => {
+            *pos += 1;
+            Ok(Stmt::new(
+                StmtKind::Echo(Expr::new(ExprKind::StringLiteral(text.clone()), span)),
+                span,
+            ))
+        }
+        // A re-entry `<?php`/`<?=` after a close tag is a no-op in code mode: it produces no
+        // statement, exactly like a lone `;`. Returning an empty synthetic — rather than
+        // recursing into the next token — is what lets the enclosing loop see the following
+        // token: a block's own `}` ends the block, and `foreach … { ?> <html> <?php } ?>` is
+        // valid PHP. (A `<?php` reached WITHOUT an intervening close tag is not PHP — the
+        // lexer only emits these tokens across the close/re-open boundary.)
+        Token::OpenTag => {
+            *pos += 1;
+            Ok(Stmt::new(StmtKind::Synthetic(Vec::new()), span))
         }
         other => Err(CompileError::new(
             span,

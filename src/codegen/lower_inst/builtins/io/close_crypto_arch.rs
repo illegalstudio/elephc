@@ -213,6 +213,7 @@ pub(super) fn lower_stream_socket_enable_crypto_attach_aarch64(
     ctx.emitter.instruction(&format!("b {}", done_label));                      // skip the failure result
     ctx.emitter.label(&fail_label);
     ctx.emitter.instruction("mov x0, #0");                                      // return false after TLS attach failure
+    ctx.emitter.instruction(&format!("b {done_label}"));                        // return the false result
 }
 
 /// Emits the x86_64 TLS attach path for `stream_socket_enable_crypto(true)`.
@@ -304,5 +305,6 @@ pub(super) fn lower_stream_socket_enable_crypto_attach_x86_64(
     ctx.emitter.instruction(&format!("jmp {}", done_label));                    // skip the failure result
     ctx.emitter.label(&fail_label);
     ctx.emitter.instruction("xor eax, eax");                                    // return false after TLS attach failure
+    ctx.emitter.instruction(&format!("jmp {done_label}"));                      // return the false result
 }
 

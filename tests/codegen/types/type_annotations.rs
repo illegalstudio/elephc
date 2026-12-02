@@ -817,3 +817,22 @@ echo $box->self_or_null(true)->v;
     );
     assert_eq!(out, "42|int|null|9");
 }
+
+/// `gettype()` and `get_debug_type()` name a closed stream's state, while
+/// `get_resource_type()` keeps PHP's separate `"Unknown"` answer.
+#[test]
+fn closed_stream_type_names_round_trip() {
+    let out = compile_and_run(
+        r#"<?php
+$h = fopen("php://temp", "w+");
+echo gettype($h), "|", get_debug_type($h), "|";
+fclose($h);
+echo gettype($h), "|", get_debug_type($h), "|", get_resource_type($h), "|";
+echo is_resource($h) ? "open" : "closed";
+"#,
+    );
+    assert_eq!(
+        out,
+        "resource|resource (stream)|resource (closed)|resource (closed)|Unknown|closed"
+    );
+}

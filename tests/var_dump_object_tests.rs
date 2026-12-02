@@ -1969,3 +1969,22 @@ object(Mine)#1 (1) {
 }
 "#);
 }
+
+/// A property captured by reference still renders its underlying value. The reference
+/// flag lives on the shared property tag serialization consumes, so var_dump's value
+/// dispatch must keep reading the payload instead of treating the flagged tag as NULL.
+#[test]
+fn referenced_property_values_remain_visible() {
+    let out = run_php(
+        "vd_ref_property",
+        r#"<?php
+class RefProp { public int $x = 5; public string $s = "hi"; }
+$object = new RefProp();
+$number = &$object->x;
+$text = &$object->s;
+var_dump($object);
+"#,
+    );
+    assert!(out.contains("int(5)"), "{out}");
+    assert!(out.contains("string(2) \"hi\""), "{out}");
+}

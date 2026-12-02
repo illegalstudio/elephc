@@ -152,6 +152,10 @@ fn ipv6_matches_php() {
     assert!(!ip(b"fffffffffffffffffffffffffffffffffffff::", IPV6));
     assert!(ip(b"2001:db8:3333:4444:5555:6666:1.2.3.4", IPV6));
     assert!(ip(b"::ffff:1.2.3.4", 0));
+    assert!(ip(b"::", IPV6));
+    assert!(!ip(b":::1", IPV6));
+    assert!(!ip(b"1:::", IPV6));
+    assert!(!ip(b"1:2:3:4:5:6:7:8:-v4-", IPV6));
 }
 
 /// Verifies a dotted IPv4 tail keeps the IPv6 prefix instead of collapsing to an

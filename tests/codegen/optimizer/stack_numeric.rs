@@ -87,8 +87,10 @@ fn run_with_oracle(source: &str, php_source: &str, optimized: bool) -> (String, 
         "status {}: {}",
         result.status, String::from_utf8_lossy(&result.stderr)
     );
-    let stdout = String::from_utf8(result.stdout).unwrap();
-    let stderr = String::from_utf8(result.stderr).unwrap();
+    let (stdout, stderr) = split_display_diagnostics(
+        String::from_utf8(result.stdout).unwrap(),
+        String::from_utf8(result.stderr).unwrap(),
+    );
     assert!(
         stderr.contains("HEAP DEBUG: leak summary: clean"),
         "{stderr}"

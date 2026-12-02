@@ -206,7 +206,15 @@ namespace {
     assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
     let output = run_binary_with_args(&dir.join("main"), dir, &[]);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(String::from_utf8(output.stdout).unwrap(), "43\n1\n2147483647\n7\n2147483647\n");
+    let (stdout, stderr) = split_display_diagnostics(
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    );
+    assert_eq!(stdout, "43\n1\n2147483647\n7\n2147483647\n");
+    assert!(
+        stderr.contains("Function lcg_value() is deprecated since 8.4"),
+        "{stderr}"
+    );
 }
 
 /// GMP used only from an autoloaded class compiles and prints the successor.

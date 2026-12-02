@@ -45,6 +45,16 @@ pub fn emit_object_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
     emitter.instruction("cmp x0, x10");                                         // is the object at or beyond the heap end?
     emitter.instruction("b.hs __rt_object_free_deep_done");                     // skip invalid pointers
 
+    // A caught builtin throw publishes a synthetic `serialize(Object(...))` frame keyed on
+    // the throwable payload address. Retire it when that throwable is freed, before the
+    // allocator can recycle the address for an unrelated exception.
+    abi::emit_symbol_address(emitter, "x10", "_uncaught_internal_frame_owner");
+    emitter.instruction("ldr x10, [x10]");                                      // load the payload that published the frame
+    emitter.instruction("cmp x0, x10");                                         // is this the frame's owner being freed?
+    emitter.instruction("b.ne __rt_object_free_deep_no_internal_frame");        // another object leaves the pending frame alone
+    abi::emit_store_zero_to_symbol(emitter, "_uncaught_internal_frame_valid", 0);
+    emitter.label("__rt_object_free_deep_no_internal_frame");
+
     // -- set up stack frame --
     // Stack layout:
     //   [sp, #0]  = object pointer
@@ -370,6 +380,13 @@ fn emit_object_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFe
     emitter.instruction("jne __rt_object_free_deep_done");                      // other heap kinds must not be released through the object deep-free helper
 
     emitter.label("__rt_object_free_deep_kind_ok");
+    // Retire the synthetic builtin frame when its owning throwable is freed, before the
+    // allocator can hand the same address to an unrelated exception.
+    abi::emit_symbol_address(emitter, "r10", "_uncaught_internal_frame_owner");
+    emitter.instruction("cmp rax, QWORD PTR [r10]");                            // is this the frame's owner being freed?
+    emitter.instruction("jne __rt_object_free_deep_no_internal_frame");         // another object leaves the pending frame alone
+    abi::emit_store_zero_to_symbol(emitter, "_uncaught_internal_frame_valid", 0);
+    emitter.label("__rt_object_free_deep_no_internal_frame");
     abi::emit_frame_prologue(emitter, 64);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the object pointer across nested helper calls while releasing properties
     super::deep_cleanup::begin(emitter);

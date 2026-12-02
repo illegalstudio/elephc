@@ -78,6 +78,22 @@ pub(crate) fn compile_is_web_sapi() -> bool {
     COMPILE_PROFILE.with(|profile| profile.get().1)
 }
 
+/// Resolves php's compiled `display_errors` mode from the `--ini` overrides.
+///
+/// php applies the last assignment to a directive, so the last one wins. Without an
+/// override the CLI default is `1`: the display copy renders through the output layer.
+/// `0` disables it and `2` (`stderr`) renders it on the diagnostic stream.
+pub fn display_errors_mode() -> u8 {
+    ini_overrides()
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "display_errors")
+        .map(|(_, value)| {
+            elephc_builtin_contract::mbstring_abi::ini::core::display_errors_mode(value.as_bytes())
+        })
+        .unwrap_or(1)
+}
+
 /// Records the output target of the current compilation.
 pub fn set_compile_target(target: crate::codegen_support::platform::Target) {
     COMPILE_TARGET.with(|slot| slot.set(Some(target)));

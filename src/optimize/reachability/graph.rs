@@ -124,7 +124,8 @@ pub fn compute(
             .iter()
             .copied()
             .chain(crate::builtins::gmp::prelude_helpers_for(&key))
-            .chain(crate::builtins::sodium::prelude_helpers_for(&key));
+            .chain(crate::builtins::sodium::prelude_helpers_for(&key))
+            .chain(crate::builtins::system::prelude_helpers_for(&key).iter().copied());
         for helper in helpers {
             let helper = php_symbol_key(helper);
             state.reach.functions.insert(helper.clone());
