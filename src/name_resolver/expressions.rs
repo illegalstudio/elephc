@@ -1498,6 +1498,10 @@ fn closure_from_literal_callable(
                 }
                 match &receiver.kind {
                     ExprKind::StringLiteral(class) => static_target(class, method),
+                    // `$object->m(...)` of a method the class lacks is php's Error, where the factory
+                    // raises a TypeError: a closed world keeps `[$object, 'm']` on the factory, whose
+                    // lowering checks the method when the closure is created.
+                    _ if crate::closed_world::is_enabled() => None,
                     _ => Some(ExprKind::FirstClassCallable(CallableTarget::Method {
                         object: Box::new(receiver.clone()),
                         method: php_symbol_key(method),

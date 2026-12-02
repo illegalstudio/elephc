@@ -1039,13 +1039,15 @@ fn wrapper_result_ownership(
             Ok(Ownership::Borrowed)
         }
         BuiltinResultOwnership::MayAliasArguments
-            if matches!(return_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) =>
+            if matches!(return_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+                && (name.eq_ignore_ascii_case("max") || name.eq_ignore_ascii_case("min")) =>
         {
-            // `max('a', 'b')` over boxed operands may hand back one of the argument cells or a
-            // cell it built. Borrowed is the convention that is safe on both paths, as for the
-            // string result above: the wrapper's caller retains what it keeps, and a cell nothing
-            // else owns is the only thing that can stay unreleased.
-            Ok(Ownership::Borrowed)
+            // The contract says `MayAliasArguments` because a string, object or array result can
+            // borrow its operand's storage. A boxed `Mixed` answer is never that: `lower_min_max`
+            // boxes the scalar it selected, and the container reduction materializes an
+            // independent cell (`min_max_array`), so the box is the caller's alone. Exact for
+            // these two; every other builtin that may alias still needs its own marker.
+            Ok(Ownership::Owned)
         }
         BuiltinResultOwnership::MayAliasArguments => {
             Err(CodegenIrError::invalid_module(format!(

@@ -133,3 +133,31 @@ b("strrev"); b();
     );
     assert_eq!(out, "s\nint(4)\ns\nstring(4) \"Four\"\nstring(4) \"ruof\"\n");
 }
+
+/// `max()` and `min()` named by a stored string callable run through their builtin wrapper, whose
+/// boxed result is the caller's alone on every path: a scalar pick, a string pick (persisted into
+/// its box) and a reduction over an array. Heap debug proves neither path leaks nor frees twice.
+#[test]
+fn test_stored_string_callable_naming_max_and_min_owns_its_result_on_every_path() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Holder { public function __construct(public $cb) {} }
+$holders = [new Holder("max"), new Holder("min")];
+$last = [];
+for ($i = 0; $i < 40; $i++) {
+    $last = [];
+    foreach ($holders as $holder) {
+        $f = $holder->cb;
+        $last[] = $f(3, 9, 4);
+        $last[] = $f(["apple", "pear"]);
+        $last[] = $f([5, 8, 2]);
+        $last[] = $f(...[[1.5, 2.5]]);
+    }
+}
+echo implode("|", $last), "\n";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "9|pear|8|2.5|3|apple|2|1.5\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

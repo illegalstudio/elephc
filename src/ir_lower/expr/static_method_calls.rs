@@ -207,7 +207,7 @@ pub(super) fn lower_static_method_call_bound(
                 // scope, as php does, while the run-time `is_callable()` sees public methods only
                 // (`[$this, 'getEnv']` names a protected method Symfony's container converts).
                 let refuse = |message: Expr| s_throw(e_new("TypeError", vec![message]));
-                let pair = e_binop(
+                let array_pair = e_binop(
                     e_call("is_array", vec![e_var(callable_value_name)]),
                     crate::parser::ast::BinOp::And,
                     e_binop(
@@ -216,6 +216,15 @@ pub(super) fn lower_static_method_call_bound(
                         crate::synthetic_class::e_int(2),
                     ),
                 );
+                // A `"Class::method"` string names a method the calling scope may reach even where
+                // the public `is_callable()` probe cannot (`'Cls::privateStatic'` inside `Cls`), so it
+                // is left to the conversion below, like the array pair.
+                let scoped_name = e_binop(
+                    e_call("is_string", vec![e_var(callable_value_name)]),
+                    crate::parser::ast::BinOp::And,
+                    e_call("str_contains", vec![e_var(callable_value_name), e_str("::")]),
+                );
+                let pair = e_binop(array_pair, crate::parser::ast::BinOp::Or, scoped_name);
                 let guard = s_if(
                         e_binop(
                             e_not(e_call("is_callable", vec![e_var(callable_value_name)])),

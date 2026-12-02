@@ -2014,6 +2014,16 @@ impl Checker {
                     {
                         self.record_declared_callable_literal_name(arg, caller_env);
                     }
+                    // A literal handed to a gradual (`mixed`) parameter of a user function can flow
+                    // on to a `callable` parameter (`forward("strtoupper", ..)` calling
+                    // `call(callable $c, ..)`), where the runtime dispatch resolves the name: the
+                    // builtin it names has to be linked, as for a literal written at that boundary.
+                    if !supplied_reference
+                        && expected_ty.codegen_repr() == PhpType::Mixed
+                        && matches!(arg.kind, crate::parser::ast::ExprKind::StringLiteral(_))
+                    {
+                        self.record_declared_callable_literal_name(arg, caller_env);
+                    }
                     if !proven_callable_array && !runtime_descriptor_projection
                         && !literal_str_replace_search
                     {
