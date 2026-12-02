@@ -1144,8 +1144,10 @@ impl SharedCodegenState {
     ) -> String {
         // The queue and its `_eir_callable_selector_<n>` labels are module state, not a keyed
         // helper: a body emitted by a codegen worker would queue the selector on the worker's own
-        // copy and the module would call a label nobody emits. Counting it as an unkeyed touch
-        // sends such a body to the serial pass.
+        // copy and the module would call a label nobody emits. The label is the key's index in
+        // this state's list, so two workers would also hand different keys the same
+        // `_eir_callable_selector_0`. Counting the request as an unkeyed touch sends such a body
+        // to the serial pass, where the list is one.
         self.touch_cache();
         // A selector expands the module's runtime-callable inventory, which can include the
         // `addcslashes()` builtin wrapper even when no direct EIR call names it.
