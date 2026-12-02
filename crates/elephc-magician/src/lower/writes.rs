@@ -105,7 +105,10 @@ fn reference_bind_statements(target: EvalExpr, source: EvalExpr, statements: &mu
             statements.push(EvalStmt::ArrayAppendReferenceBind { target: *target, source });
         }
         target @ EvalExpr::ArrayGet { .. } => {
-            statements.push(EvalStmt::ArrayReferenceBind { target, source });
+            statements.push(EvalStmt::Expr(EvalExpr::ReferenceBind {
+                target: Box::new(target),
+                source: Box::new(source),
+            }));
         }
         EvalExpr::LoadVar(name) => statements.push(match source {
             EvalExpr::LoadVar(source) => EvalStmt::ReferenceAssign { target: name, source },

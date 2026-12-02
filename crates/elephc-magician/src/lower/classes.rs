@@ -264,6 +264,8 @@ pub(super) fn lower_method(scope: &Scope<'_>, mut method: ClassMethod) -> Option
 
 /// Lowers a method signature and executable body without constructing its template metadata.
 fn lower_method_body(scope: &Scope<'_>, method: ClassMethod) -> Option<EvalClassMethod> {
+    let class_scope = scope.in_class_body();
+    let scope = &class_scope;
     let signature = lower_signature(
         scope,
         method.params,

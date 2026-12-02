@@ -243,11 +243,14 @@ pub(super) fn parse_attributed_closure(
 ) -> Result<Expr, CompileError> {
     // PHP 8.0 allows `#[Foo] function() {…}`, `#[Foo] fn() => …`, and the
     // static variants. Attributes parse for shape only and are discarded.
-    crate::syntax::parser::consume_attribute_lists(tokens, pos)?;
+    let groups = crate::syntax::parser::parse_attribute_lists(tokens, pos)?;
     let span = tokens
         .get(*pos)
         .map(|(_, metadata)| metadata.span)
         .unwrap_or(span);
+    if crate::syntax::parser::runtime_fragment() {
+        crate::syntax::parser::record_closure_attributes(span, groups);
+    }
     match tokens.get(*pos).map(|(t, _)| t) {
         Some(Token::Function) => parse_closure(tokens, pos, span, false),
         Some(Token::Fn) => parse_arrow_closure(tokens, pos, span, false),

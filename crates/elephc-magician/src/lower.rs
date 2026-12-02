@@ -431,5 +431,9 @@ fn lower_clause(scope: &Scope<'_>, stmt: Option<Box<Stmt>>) -> Option<Vec<EvalSt
 /// name: the leading NUL cannot appear in a PHP variable, so user code and `get_defined_vars()`
 /// never see it.
 fn local_name(name: String) -> Option<String> {
-    (!elephc_chopper::syntax::names::is_generated_local_name(&name)).then_some(name)
+    Some(if elephc_chopper::syntax::names::is_generated_local_name(&name) {
+        format!("\0{name}")
+    } else {
+        name
+    })
 }

@@ -32,7 +32,7 @@ pub(super) fn lower_closure(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr> {
         return None;
     };
 
-    let signature = lower_signature(scope, params, variadic, variadic_by_ref, variadic_type, return_type, false)?;
+    let signature = lower_signature(scope, params, variadic, variadic_by_ref, variadic_type, return_type, scope.in_class)?;
     let mut lowered_captures: Vec<EvalClosureCapture> = Vec::with_capacity(captures.len());
     // The shared parser leaves an arrow function's captures empty; they come from the body.
     for name in captures.into_iter().filter(|_| !is_arrow) {
@@ -50,12 +50,14 @@ pub(super) fn lower_closure(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr> {
         }
     }
     let span = expr.span;
+    let closure_attributes = elephc_chopper::syntax::parser::take_closure_attributes(span);
     let parameter_attributes = param_attributes
         .into_iter()
         .map(|groups| lower_attributes(scope, groups))
         .collect();
     let function = EvalFunction::new(crate::parser::state::next_closure_function_name(), signature.names, body)
         .with_source_location(EvalSourceLocation::new(i64::from(span.line), i64::from(span.end_line)))
+        .with_attributes(lower_attributes(scope, closure_attributes))
         .with_parameter_attributes(parameter_attributes)
         .with_parameter_types(signature.types)
         .with_parameter_defaults(signature.defaults)
