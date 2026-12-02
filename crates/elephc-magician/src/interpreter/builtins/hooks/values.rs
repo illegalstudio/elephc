@@ -98,7 +98,6 @@ pub(in crate::interpreter) enum EvalValuesHook {
     /// Dispatches filesystem and path builtins.
     Filesystem,
     /// Dispatches `filter_var(...)`.
-    FilterVar,
     /// Dispatches the whole `ext/curl` easy-interface family (behind the `curl` Cargo
     /// feature; see `crate::interpreter::builtins::curl`'s module doc). One shared
     /// variant with internal name dispatch, mirroring `HashContext`/`Openssl`.
@@ -495,7 +494,6 @@ impl EvalValuesHook {
             Self::Deg2rad => one_arg(evaluated_args, values, eval_deg2rad_result),
             Self::Exp => one_arg(evaluated_args, values, eval_exp_result),
             Self::Filesystem => eval_filesystem_values_result(name, evaluated_args, context, values),
-            Self::FilterVar => eval_filter_var_values_result(evaluated_args, values),
             #[cfg(feature = "curl")]
             Self::Curl => eval_curl_declared_values_result(name, evaluated_args, context, values),
             Self::Gettype => one_arg(evaluated_args, values, eval_gettype_result),

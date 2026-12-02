@@ -97,7 +97,6 @@ pub(in crate::interpreter) enum EvalDirectHook {
     /// Dispatches filesystem and path builtins.
     Filesystem,
     /// Dispatches `filter_var(...)`.
-    FilterVar,
     /// Dispatches the whole `ext/curl` easy-interface family (behind the `curl` Cargo
     /// feature; see `crate::interpreter::builtins::curl`'s module doc). One shared
     /// variant with internal name dispatch, mirroring `HashContext`/`Openssl` above.
@@ -464,7 +463,6 @@ impl EvalDirectHook {
             Self::Gmp => eval_builtin_gmp_expr_call(name, args, context, scope, values),
             Self::Extract => eval_builtin_extract(args, context, scope, values),
             Self::Filesystem => eval_builtin_filesystem_call(name, args, context, scope, values),
-            Self::FilterVar => eval_builtin_filter_var(args, context, scope, values),
             #[cfg(feature = "curl")]
             Self::Curl => eval_builtin_curl_declared_call(name, args, context, scope, values),
             Self::Gettype => eval_builtin_gettype(args, context, scope, values),
