@@ -820,6 +820,7 @@ pub(super) fn emit_dynamic_new_mixed_constructor_call(
 ) -> Result<()> {
     let object_reg = abi::nested_call_reg(ctx.emitter);
     abi::emit_load_temporary_stack_slot(ctx.emitter, object_reg, object_stack_offset);
+    let constructor_args = constructor.declared_args(constructor_args);
     let mut operands = Vec::with_capacity(constructor_args.len() + 1);
     operands.push(dummy_receiver_operand);
     operands.extend(constructor_args.iter().copied());
