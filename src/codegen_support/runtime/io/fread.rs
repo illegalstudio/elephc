@@ -94,8 +94,9 @@ pub fn emit_fread(emitter: &mut Emitter) {
     // -- TLS dispatch: route through elephc_tls_read when fd has an
     //    attached session (Phase 11 B3). --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload fd for the TLS check
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x13", "_tls_sessions");
-    emitter.instruction("ldr x14, [x13, x0, lsl #3]");                          // _tls_sessions[fd] handle (0 = plain TCP)
+    elephc_memoir::buffers::stream_tables::emit_load_tls_session(
+        emitter, "x14", "x0", "x13",
+    );
     emitter.instruction("cbz x14, __rt_fread_do_syscall");                      // no TLS attached → fall through to read syscall
     emitter.instruction("mov x0, x14");                                         // handle as first arg
     emitter.instruction("ldr x1, [sp, #16]");                                   // buf ptr
@@ -227,8 +228,9 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     // -- TLS dispatch: route through elephc_tls_read when fd has an
     //    attached session (Phase 11 B3). --
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload fd for the TLS table lookup
-    abi::emit_symbol_address(emitter, "r11", "_tls_sessions");                  // load runtime data address
-    emitter.instruction("mov r12, QWORD PTR [r11 + r10 * 8]");                  // _tls_sessions[fd] handle (0 = plain TCP)
+    elephc_memoir::buffers::stream_tables::emit_load_tls_session(
+        emitter, "r12", "r10", "r11",
+    );
     emitter.instruction("test r12, r12");                                       // check whether the runtime value is zero
     emitter.instruction("jz __rt_fread_do_syscall_x86");                        // no TLS attached → use libc read
     emitter.instruction("mov rdi, r12");                                        // handle as first arg

@@ -122,8 +122,9 @@ fn emit_apple_option_restore_arm64(emitter: &mut Emitter) {
         let flag = if bit == 0 { "//TRANSLIT" } else { "//IGNORE" };
         emitter.comment(&format!("restore this descriptor's own {flag} on the shared pair"));
         emitter.instruction("ldr x9, [sp, #0]");                                // reload the file descriptor
-        abi::emit_symbol_address(emitter, "x10", "_iconv_write_options");
-        emitter.instruction("ldrb w11, [x10, x9]");                             // this descriptor's recorded option bits
+        elephc_memoir::buffers::stream_tables::emit_load_iconv_write_options(
+            emitter, "w11", "x9", "x10",
+        );
         emitter.instruction(&format!("ubfx w11, w11, #{bit}, #1"));             // isolate this option's on/off flag
         emitter.instruction("str w11, [sp, #32]");                              // iconvctl reads the flag through a pointer
         elephc_memoir::buffers::stream_tables::ICONV_HANDLES.emit_load_indexed_word(emitter, "x0", "x9", "x10");
@@ -238,9 +239,10 @@ fn emit_arm64<F>(
     elephc_memoir::buffers::stream_tables::ICONV_HANDLES.emit_store_indexed_word(emitter, "x0", "x1", "x9");
     if emitter.target.platform == Platform::MacOS {
         // -- record this filter's own //TRANSLIT and //IGNORE for the fwrite helper to restore --
-        abi::emit_symbol_address(emitter, "x9", "_iconv_write_options");
         emitter.instruction(&format!("mov w10, #{option_bits}"));               // this filter's option bits (1 = //TRANSLIT, 2 = //IGNORE)
-        emitter.instruction("strb w10, [x9, x1]");                              // record them for this descriptor
+        elephc_memoir::buffers::stream_tables::emit_store_iconv_write_options(
+            emitter, "w10", "x1", "x9",
+        );
     }
     emitter.instruction("mov w10, #12");                                        // write-filter id 12 = convert.iconv write
     stream_tables::WRITE_FILTERS.emit_store_indexed_byte(emitter, "w10", "x1", "x9");

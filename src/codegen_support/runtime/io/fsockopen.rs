@@ -36,7 +36,7 @@ pub fn emit_fsockopen(emitter: &mut Emitter) {
     emitter.instruction("str x2, [sp, #16]");                                   // save the port
 
     // -- copy the "tcp://" scheme prefix into the address buffer --
-    abi::emit_symbol_address(emitter, "x3", "_fsockopen_addr");
+    elephc_memoir::buffers::io_scratch::FSOCKOPEN_ADDRESS.emit_address(emitter, "x3");
     abi::emit_symbol_address(emitter, "x4", "_ftp_tcp_prefix");
     emitter.instruction("mov x5, #0");                                          // address write index
     emitter.label("__rt_fsockopen_pfx");
@@ -86,7 +86,7 @@ pub fn emit_fsockopen(emitter: &mut Emitter) {
     emitter.label("__rt_fsockopen_port_done");
 
     // -- connect to the assembled tcp://host:port address --
-    abi::emit_symbol_address(emitter, "x0", "_fsockopen_addr");
+    elephc_memoir::buffers::io_scratch::FSOCKOPEN_ADDRESS.emit_address(emitter, "x0");
     emitter.instruction("mov x1, x5");                                          // total assembled address length
     emitter.instruction("bl __rt_stream_socket_client");                        // connect, x0 = fd or -1
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
@@ -109,7 +109,7 @@ fn emit_fsockopen_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the port
 
     // -- copy the "tcp://" scheme prefix into the address buffer --
-    abi::emit_symbol_address(emitter, "r8", "_fsockopen_addr");                 // address buffer base
+    elephc_memoir::buffers::io_scratch::FSOCKOPEN_ADDRESS.emit_address(emitter, "r8");
     abi::emit_symbol_address(emitter, "r9", "_ftp_tcp_prefix");                 // \"tcp://\" prefix base
     emitter.instruction("xor rcx, rcx");                                        // address write index
     emitter.label("__rt_fsockopen_pfx_x86");
@@ -158,7 +158,7 @@ fn emit_fsockopen_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_fsockopen_port_done_x86");
 
     // -- connect to the assembled tcp://host:port address --
-    abi::emit_symbol_address(emitter, "rdi", "_fsockopen_addr");                // assembled address pointer
+    elephc_memoir::buffers::io_scratch::FSOCKOPEN_ADDRESS.emit_address(emitter, "rdi");
     emitter.instruction("mov rsi, rcx");                                        // total assembled address length
     emitter.instruction("call __rt_stream_socket_client");                      // connect, rax = fd or -1
     emitter.instruction("add rsp, 32");                                         // release the helper frame

@@ -14,7 +14,10 @@ pub(super) fn lower_load_global_ref_cell(ctx: &mut FunctionContext<'_>, inst: &I
     let data = expect_global_name(inst)?;
     let symbol = ir_global_symbol(ctx.global_name_data(data)?);
     // The second word is reserved for the same persistent reference wrapper protocol as statics.
-    ctx.data.add_comm(symbol.clone(), 16);
+    ctx.data.add_dynamic_storage(
+        symbol.clone(),
+        elephc_memoir::data::DynamicStorage::VALUE_PAIR,
+    );
     abi::emit_symbol_address(ctx.emitter, abi::int_result_reg(ctx.emitter), &symbol);
     store_if_result(ctx, inst)
 }
@@ -28,8 +31,7 @@ pub(super) fn lower_load_global(ctx: &mut FunctionContext<'_>, inst: &Instructio
         .result
         .ok_or_else(|| CodegenIrError::invalid_module("load_global missing result value"))?;
     let ty = ctx.value_php_type(result)?;
-    ctx.data
-        .add_comm(symbol.clone(), ty.codegen_repr().stack_size().max(8));
+    ctx.data.add_value_storage(symbol.clone(), &ty);
     abi::emit_load_symbol_to_result(ctx.emitter, &symbol, &ty);
     store_if_result(ctx, inst)
 }
@@ -60,7 +62,14 @@ pub(super) fn lower_store_global(ctx: &mut FunctionContext<'_>, inst: &Instructi
     };
     let referenced = store_ty == PhpType::Mixed
         && ctx.shared.global_has_reference(ctx.module, &name);
-    ctx.data.add_comm(symbol.clone(), if referenced { 16 } else { store_ty.codegen_repr().stack_size().max(8) });
+    if referenced {
+        ctx.data.add_dynamic_storage(
+            symbol.clone(),
+            elephc_memoir::data::DynamicStorage::VALUE_PAIR,
+        );
+    } else {
+        ctx.data.add_value_storage(symbol.clone(), &store_ty);
+    }
     if referenced {
         let prefix = ctx.next_label("global_reference_publish");
         crate::codegen_support::runtime::reference_cells::publish_mixed_symbol(

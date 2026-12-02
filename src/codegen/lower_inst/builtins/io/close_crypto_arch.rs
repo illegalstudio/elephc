@@ -14,8 +14,9 @@ pub(super) fn emit_tls_session_teardown_for_current_fd(ctx: &mut FunctionContext
     let skip = ctx.next_label("tls_teardown_skip");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_symbol_address(ctx.emitter, "x9", "_tls_sessions");
-            ctx.emitter.instruction("ldr x10, [x9, x0, lsl #3]");               // load the TLS session handle for this descriptor
+            elephc_memoir::buffers::stream_tables::emit_load_tls_session(
+                ctx.emitter, "x10", "x0", "x9",
+            );
             ctx.emitter.instruction(&format!("cbz x10, {}", skip));             // skip close_notify when no TLS session is attached
             abi::emit_push_reg(ctx.emitter, "x0");
             ctx.emitter.instruction("mov x0, x10");                             // pass the TLS handle to the close helper
@@ -23,13 +24,15 @@ pub(super) fn emit_tls_session_teardown_for_current_fd(ctx: &mut FunctionContext
             ctx.emitter.instruction("ldr x9, [x9]");                            // load the published TLS close function pointer
             ctx.emitter.instruction("blr x9");                                  // close the TLS session and send close_notify
             abi::emit_pop_reg(ctx.emitter, "x0");
-            abi::emit_symbol_address(ctx.emitter, "x9", "_tls_sessions");
-            ctx.emitter.instruction("str xzr, [x9, x0, lsl #3]");               // clear the per-fd TLS session slot
+            elephc_memoir::buffers::stream_tables::emit_clear_tls_session(
+                ctx.emitter, "x0", "x9",
+            );
             ctx.emitter.label(&skip);
         }
         Arch::X86_64 => {
-            abi::emit_symbol_address(ctx.emitter, "r9", "_tls_sessions");       // TLS session table base
-            ctx.emitter.instruction("mov r10, QWORD PTR [r9 + rax*8]");         // load the TLS session handle for this descriptor
+            elephc_memoir::buffers::stream_tables::emit_load_tls_session(
+                ctx.emitter, "r10", "rax", "r9",
+            );
             ctx.emitter.instruction("test r10, r10");                           // test whether a TLS session is attached
             ctx.emitter.instruction(&format!("je {}", skip));                   // skip close_notify when no TLS session is attached
             abi::emit_push_reg(ctx.emitter, "rax");
@@ -37,8 +40,9 @@ pub(super) fn emit_tls_session_teardown_for_current_fd(ctx: &mut FunctionContext
             abi::emit_load_symbol_to_reg(ctx.emitter, "r9", "_elephc_tls_close_fn", 0); // load the published TLS close function pointer
             ctx.emitter.instruction("call r9");                                 // close the TLS session and send close_notify
             abi::emit_pop_reg(ctx.emitter, "rax");
-            abi::emit_symbol_address(ctx.emitter, "r9", "_tls_sessions");       // TLS session table base
-            ctx.emitter.instruction("mov QWORD PTR [r9 + rax*8], 0");           // clear the per-fd TLS session slot
+            elephc_memoir::buffers::stream_tables::emit_clear_tls_session(
+                ctx.emitter, "rax", "r9",
+            );
             ctx.emitter.label(&skip);
         }
     }
@@ -200,8 +204,9 @@ pub(super) fn lower_stream_socket_enable_crypto_attach_aarch64(
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     ctx.emitter.instruction("cmp x0, #0");                                      // negative handles indicate TLS attach failure
     ctx.emitter.instruction(&format!("b.lt {}", fail_label));                   // return false when attach failed
-    abi::emit_symbol_address(ctx.emitter, "x11", "_tls_sessions");
-    ctx.emitter.instruction("str x0, [x11, x10, lsl #3]");                      // store the TLS session handle for this fd
+    elephc_memoir::buffers::stream_tables::emit_store_tls_session(
+        ctx.emitter, "x0", "x10", "x11",
+    );
     ctx.emitter.instruction("mov x0, #1");                                      // return true after successful TLS attach
     ctx.emitter.instruction(&format!("b {}", done_label));                      // skip the failure result
     ctx.emitter.label(&fail_label);
@@ -289,8 +294,9 @@ pub(super) fn lower_stream_socket_enable_crypto_attach_x86_64(
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     ctx.emitter.instruction("cmp rax, 0");                                      // negative handles indicate TLS attach failure
     ctx.emitter.instruction(&format!("jl {}", fail_label));                     // return false when attach failed
-    abi::emit_symbol_address(ctx.emitter, "r11", "_tls_sessions");
-    ctx.emitter.instruction("mov QWORD PTR [r11 + r10 * 8], rax");              // store the TLS session handle for this fd
+    elephc_memoir::buffers::stream_tables::emit_store_tls_session(
+        ctx.emitter, "rax", "r10", "r11",
+    );
     ctx.emitter.instruction("mov eax, 1");                                      // return true after successful TLS attach
     ctx.emitter.instruction(&format!("jmp {}", done_label));                    // skip the failure result
     ctx.emitter.label(&fail_label);

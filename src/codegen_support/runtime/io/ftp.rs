@@ -47,8 +47,9 @@ pub fn emit_ftp(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #0]");                                    // save the control descriptor
 
     // -- write phase: TLS-aware dispatch --
-    abi::emit_symbol_address(emitter, "x13", "_tls_sessions");
-    emitter.instruction("ldr x14, [x13, x0, lsl #3]");                          // _tls_sessions[fd] handle (0 = plain TCP)
+    elephc_memoir::buffers::stream_tables::emit_load_tls_session(
+        emitter, "x14", "x0", "x13",
+    );
     emitter.instruction("cbz x14, __rt_ftp_sr_plain_write");                    // no TLS → plain write syscall
     emitter.instruction("mov x0, x14");                                         // TLS handle as first arg (x1/x2 still hold cmd ptr/len)
     abi::emit_symbol_address(emitter, "x9", "_elephc_tls_write_fn");
@@ -61,8 +62,9 @@ pub fn emit_ftp(emitter: &mut Emitter) {
     // -- read phase: TLS-aware dispatch into _ftp_resp_buf --
     emitter.label("__rt_ftp_sr_read_phase");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload control fd
-    abi::emit_symbol_address(emitter, "x13", "_tls_sessions");
-    emitter.instruction("ldr x14, [x13, x0, lsl #3]");                          // load runtime value
+    elephc_memoir::buffers::stream_tables::emit_load_tls_session(
+        emitter, "x14", "x0", "x13",
+    );
     emitter.instruction("cbz x14, __rt_ftp_sr_plain_read");                     // no TLS → plain read syscall
     emitter.instruction("mov x0, x14");                                         // TLS handle as first arg
     io_scratch::FTP_RESPONSE.emit_address(emitter, "x1");
@@ -102,7 +104,7 @@ pub fn emit_ftp(emitter: &mut Emitter) {
     emitter.instruction("cmp w2, #40");                                         // is it '('?
     emitter.instruction("b.ne __rt_ftp_pp_find");                               // keep scanning for the tuple
 
-    abi::emit_symbol_address(emitter, "x3", "_ftp_data_addr");
+    elephc_memoir::buffers::io_scratch::FTP_DATA_ADDRESS.emit_address(emitter, "x3");
     abi::emit_symbol_address(emitter, "x4", "_ftp_tcp_prefix");
     emitter.instruction("mov x5, #0");                                          // data-address write index
     emitter.label("__rt_ftp_pp_pfx");
@@ -242,8 +244,9 @@ pub fn emit_ftp(emitter: &mut Emitter) {
     emitter.instruction("cmp x0, #0");                                          // compare runtime values for the next branch
     emitter.instruction("b.lt __rt_ftp_open_fail");                             // TLS handshake failed
     emitter.instruction("ldr x10, [sp, #0]");                                   // fd
-    abi::emit_symbol_address(emitter, "x11", "_tls_sessions");
-    emitter.instruction("str x0, [x11, x10, lsl #3]");                          // _tls_sessions[fd] = handle
+    elephc_memoir::buffers::stream_tables::emit_store_tls_session(
+        emitter, "x0", "x10", "x11",
+    );
     emitter.label("__rt_ftp_open_skip_auth_tls");
 
     emitter.instruction("ldr x0, [sp, #0]");                                    // control descriptor for the USER command
@@ -284,7 +287,7 @@ pub fn emit_ftp(emitter: &mut Emitter) {
     emitter.instruction("cmp x0, #0");                                          // did the passive-mode reply parse?
     emitter.instruction("b.lt __rt_ftp_open_fail");                             // propagate the failure
     emitter.instruction("mov x1, x0");                                          // data-address length into argument 1
-    abi::emit_symbol_address(emitter, "x0", "_ftp_data_addr");
+    elephc_memoir::buffers::io_scratch::FTP_DATA_ADDRESS.emit_address(emitter, "x0");
     emitter.instruction("bl __rt_stream_socket_client");                        // connect the data socket, x0 = fd
     emitter.instruction("cmp x0, #0");                                          // did the data connection fail?
     emitter.instruction("b.lt __rt_ftp_open_fail");                             // propagate the failure
@@ -302,8 +305,9 @@ pub fn emit_ftp(emitter: &mut Emitter) {
     emitter.instruction("cmp x0, #0");                                          // compare runtime values for the next branch
     emitter.instruction("b.lt __rt_ftp_open_fail");                             // data-channel TLS handshake failed
     emitter.instruction("ldr x10, [sp, #24]");                                  // data fd
-    abi::emit_symbol_address(emitter, "x11", "_tls_sessions");
-    emitter.instruction("str x0, [x11, x10, lsl #3]");                          // _tls_sessions[data_fd] = handle
+    elephc_memoir::buffers::stream_tables::emit_store_tls_session(
+        emitter, "x0", "x10", "x11",
+    );
     emitter.label("__rt_ftp_open_skip_data_tls");
 
     // -- optional REST <N>\r\n send when stream_context_options['ftp']['resume_pos'] is set --
@@ -383,8 +387,9 @@ fn emit_ftp_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save command length (call write may clobber rdx)
 
     // -- write phase: TLS-aware dispatch --
-    abi::emit_symbol_address(emitter, "r10", "_tls_sessions");                  // load runtime data address
-    emitter.instruction("mov r11, QWORD PTR [r10 + rdi * 8]");                  // _tls_sessions[fd] handle (0 = plain TCP)
+    elephc_memoir::buffers::stream_tables::emit_load_tls_session(
+        emitter, "r11", "rdi", "r10",
+    );
     emitter.instruction("test r11, r11");                                       // check whether the runtime value is zero
     emitter.instruction("jz __rt_ftp_sr_plain_write_x");                        // branch when the checked value is zero or equal
     emitter.instruction("mov rdi, r11");                                        // TLS handle as first arg
@@ -397,8 +402,9 @@ fn emit_ftp_linux_x86_64(emitter: &mut Emitter) {
     // -- read phase: TLS-aware dispatch into _ftp_resp_buf --
     emitter.label("__rt_ftp_sr_read_phase_x");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload control fd
-    abi::emit_symbol_address(emitter, "r10", "_tls_sessions");                  // load runtime data address
-    emitter.instruction("mov r11, QWORD PTR [r10 + rdi * 8]");                  // _tls_sessions[fd] handle
+    elephc_memoir::buffers::stream_tables::emit_load_tls_session(
+        emitter, "r11", "rdi", "r10",
+    );
     emitter.instruction("test r11, r11");                                       // check whether the runtime value is zero
     emitter.instruction("jz __rt_ftp_sr_plain_read_x");                         // branch when the checked value is zero or equal
     emitter.instruction("mov rdi, r11");                                        // TLS handle
@@ -437,7 +443,7 @@ fn emit_ftp_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp al, 40");                                          // is it '('?
     emitter.instruction("jne __rt_ftp_pp_find_x86");                            // keep scanning for the tuple
 
-    abi::emit_symbol_address(emitter, "rdi", "_ftp_data_addr");                 // data-address buffer base
+    elephc_memoir::buffers::io_scratch::FTP_DATA_ADDRESS.emit_address(emitter, "rdi");
     abi::emit_symbol_address(emitter, "r8", "_ftp_tcp_prefix");                 // \"tcp://\" prefix base
     emitter.instruction("xor r9, r9");                                          // data-address write index
     emitter.label("__rt_ftp_pp_pfx_x86");
@@ -569,8 +575,9 @@ fn emit_ftp_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, 0");                                          // compare runtime values for the next branch
     emitter.instruction("jl __rt_ftp_open_fail_x86");                           // TLS handshake failed
     emitter.instruction("mov rcx, QWORD PTR [rbp - 8]");                        // fd
-    abi::emit_symbol_address(emitter, "r10", "_tls_sessions");                  // load runtime data address
-    emitter.instruction("mov QWORD PTR [r10 + rcx * 8], rax");                  // _tls_sessions[fd] = handle
+    elephc_memoir::buffers::stream_tables::emit_store_tls_session(
+        emitter, "rax", "rcx", "r10",
+    );
     emitter.label("__rt_ftp_open_skip_auth_tls_x");
 
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // control descriptor for the USER command
@@ -611,7 +618,7 @@ fn emit_ftp_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, 0");                                          // did the passive-mode reply parse?
     emitter.instruction("jl __rt_ftp_open_fail_x86");                           // propagate the failure
     emitter.instruction("mov rsi, rax");                                        // data-address length into argument 1
-    abi::emit_symbol_address(emitter, "rdi", "_ftp_data_addr");                 // data-address pointer into argument 0
+    elephc_memoir::buffers::io_scratch::FTP_DATA_ADDRESS.emit_address(emitter, "rdi");
     emitter.instruction("call __rt_stream_socket_client");                      // connect the data socket, rax = fd
     emitter.instruction("cmp rax, 0");                                          // did the data connection fail?
     emitter.instruction("jl __rt_ftp_open_fail_x86");                           // propagate the failure
@@ -629,8 +636,9 @@ fn emit_ftp_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, 0");                                          // compare runtime values for the next branch
     emitter.instruction("jl __rt_ftp_open_fail_x86");                           // data-channel TLS handshake failed
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // data fd
-    abi::emit_symbol_address(emitter, "r10", "_tls_sessions");                  // load runtime data address
-    emitter.instruction("mov QWORD PTR [r10 + rcx * 8], rax");                  // _tls_sessions[data_fd] = handle
+    elephc_memoir::buffers::stream_tables::emit_store_tls_session(
+        emitter, "rax", "rcx", "r10",
+    );
     emitter.label("__rt_ftp_open_skip_data_tls_x");
 
     // -- optional REST <N>\r\n send when stream_context_options['ftp']['resume_pos'] is set --

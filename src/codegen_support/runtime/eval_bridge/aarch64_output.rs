@@ -165,8 +165,9 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
     emitter.instruction("b __rt_incref");                                       // retain one eval-owned boxed Mixed cell
 
     label_c_global(emitter, "__elephc_eval_pcntl_aot_signal_handler");
-    abi::emit_symbol_address(emitter, "x9", "__rt_pcntl_handler_value");
-    emitter.instruction("ldr x0, [x9, x0, lsl #3]");                            // load the AOT table's original boxed PHP handler
+    elephc_memoir::pcntl_handlers::emit_load_field(
+        emitter, elephc_memoir::pcntl_handlers::Field::Value, "x0", "x0", "x9",
+    );
     emitter.instruction("cbz x0, __elephc_eval_pcntl_aot_signal_handler_none"); // untouched entries have no handler owner
     emitter.instruction("b __rt_incref");                                       // give eval an independent owner of the handler value
     emitter.label("__elephc_eval_pcntl_aot_signal_handler_none");

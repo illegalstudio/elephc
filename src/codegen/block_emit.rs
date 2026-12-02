@@ -233,9 +233,8 @@ pub(super) fn emit_module(
     // would otherwise be missing from the object, so reserve storage up front.
     if web {
         let sg_type = crate::superglobals::superglobal_type();
-        let sg_size = sg_type.codegen_repr().stack_size().max(8);
         for name in crate::superglobals::SUPERGLOBALS {
-            data.add_comm(crate::names::ir_global_symbol(name), sg_size);
+            data.add_value_storage(crate::names::ir_global_symbol(name), &sg_type);
         }
     }
     // A folded candidate keeps its EIR function — so a caller still resolves its parameter types

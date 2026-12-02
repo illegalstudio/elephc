@@ -931,11 +931,11 @@ pub(super) fn emit_date_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // load the UTC-vs-local flag
     emitter.instruction("test rax, rax");                                       // gmdate()?
     emitter.instruction("jnz __rt_date_e_utc_linux_x86_64");                    // yes → always report UTC
-    emitter.instruction("lea rsi, [rip + _php_default_tz_len]");                // address of the configured identifier length
+    elephc_memoir::buffers::system_scratch::TIMEZONE_LENGTH.emit_address(emitter, "rsi");
     emitter.instruction("mov rdx, QWORD PTR [rsi]");                            // load the configured identifier length
     emitter.instruction("test rdx, rdx");                                       // none configured?
     emitter.instruction("jz __rt_date_e_utc_linux_x86_64");                     // yes → UTC
-    emitter.instruction("lea rsi, [rip + _php_tz_env]");                        // address of the configured TZ env buffer
+    elephc_memoir::buffers::system_scratch::TIMEZONE_ENV.emit_address(emitter, "rsi");
     emitter.instruction("add rsi, 3");                                          // skip the "TZ=" prefix → identifier pointer
     emitter.instruction("jmp __rt_date_e_copy_linux_x86_64");                   // copy the configured identifier
     emitter.label("__rt_date_e_utc_linux_x86_64");

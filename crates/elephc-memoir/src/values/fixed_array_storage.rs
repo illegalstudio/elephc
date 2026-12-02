@@ -130,14 +130,48 @@ pub fn emit_unset_slot(emitter: &mut impl Emitter) {
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction("add x11, x9, #24");                            // point at the fixed-array payload
-            emitter.instruction("ldr x0, [x11, x10, lsl #3]");                   // take the existing Mixed owner
-            emitter.instruction("str xzr, [x11, x10, lsl #3]");                  // clear the slot before dropping the owner
+            emitter.instruction("ldr x0, [x11, x10, lsl #3]");                  // take the existing Mixed owner
+            emitter.instruction("str xzr, [x11, x10, lsl #3]");                 // clear the slot before dropping the owner
         }
         Arch::X86_64 => {
             emitter.instruction("lea r11, [r9 + 24]");                          // point at the fixed-array payload
-            emitter.instruction("mov rax, QWORD PTR [r11 + r10 * 8]");           // take the existing Mixed owner
-            emitter.instruction("mov QWORD PTR [r11 + r10 * 8], 0");             // clear the slot before dropping the owner
+            emitter.instruction("mov rax, QWORD PTR [r11 + r10 * 8]");          // take the existing Mixed owner
+            emitter.instruction("mov QWORD PTR [r11 + r10 * 8], 0");            // clear the slot before dropping the owner
         }
     }
     emitter.emit_call_label("__rt_decref_mixed");
+}
+
+/// Retains the non-null Mixed owner already loaded in the native result register.
+pub fn emit_retain_loaded_slot(emitter: &mut impl Emitter) {
+    emitter.emit_call_label("__rt_incref");
+}
+
+/// Replaces a fixed-array slot with an independently retained borrowed Mixed owner.
+pub fn emit_replace_with_borrowed_mixed<E: Emitter>(
+    emitter: &mut E,
+    load_displaced: impl FnOnce(&mut E, &str),
+    load_borrowed: impl FnOnce(&mut E, &str),
+    publish: impl FnOnce(&mut E, &str),
+) {
+    let result = emitter.int_result_reg();
+    load_displaced(emitter, result);
+    emitter.emit_call_label("__rt_decref_mixed");
+    load_borrowed(emitter, result);
+    emitter.emit_call_label("__rt_incref");
+    publish(emitter, result);
+}
+
+/// Replaces a fixed-array slot with an owned Mixed value materialized by the host.
+pub fn emit_replace_with_materialized_mixed<E: Emitter>(
+    emitter: &mut E,
+    load_displaced: impl FnOnce(&mut E, &str),
+    materialize_owned: impl FnOnce(&mut E, &str),
+    publish: impl FnOnce(&mut E, &str),
+) {
+    let result = emitter.int_result_reg();
+    load_displaced(emitter, result);
+    emitter.emit_call_label("__rt_decref_mixed");
+    materialize_owned(emitter, result);
+    publish(emitter, result);
 }

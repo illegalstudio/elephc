@@ -153,8 +153,9 @@ pub fn emit_fwrite(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #16]");                                   // payload length
     // -- TLS dispatch: route through elephc_tls_write when fd has an
     //    attached session (Phase 11 B3). --
-    abi::emit_symbol_address(emitter, "x13", "_tls_sessions");
-    emitter.instruction("ldr x14, [x13, x0, lsl #3]");                          // _tls_sessions[fd] handle (0 = plain TCP)
+    elephc_memoir::buffers::stream_tables::emit_load_tls_session(
+        emitter, "x14", "x0", "x13",
+    );
     emitter.instruction("cbz x14, __rt_fwrite_syscall");                        // no TLS attached → write syscall
     emitter.instruction("mov x0, x14");                                         // handle as first arg
     abi::emit_symbol_address(emitter, "x9", "_elephc_tls_write_fn");
@@ -291,8 +292,9 @@ fn emit_fwrite_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // payload pointer (original or filtered)
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // payload length
     // -- TLS dispatch (Phase 11 B3) --
-    abi::emit_symbol_address(emitter, "r10", "_tls_sessions");                  // load runtime data address
-    emitter.instruction("mov r11, QWORD PTR [r10 + rdi * 8]");                  // _tls_sessions[fd] handle
+    elephc_memoir::buffers::stream_tables::emit_load_tls_session(
+        emitter, "r11", "rdi", "r10",
+    );
     emitter.instruction("test r11, r11");                                       // check whether the runtime value is zero
     emitter.instruction("jz __rt_fwrite_syscall_x86");                          // plain TCP → libc write
     emitter.instruction("mov rdi, r11");                                        // handle as first arg

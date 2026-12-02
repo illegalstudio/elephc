@@ -1617,7 +1617,7 @@ impl<'a> FunctionContext<'a> {
         let name = self.global_name_data(data)?.to_string();
         let symbol = crate::names::ir_global_symbol(&name);
         let ty = self.value_php_type(value)?;
-        self.data.add_comm(symbol.clone(), ty.codegen_repr().stack_size().max(8));
+        self.data.add_value_storage(symbol.clone(), &ty);
         self.load_value_to_result(value)?;
         abi::emit_store_result_to_symbol(self.emitter, &symbol, &ty, false);
         Ok(())

@@ -15,7 +15,6 @@
 
 use elephc_memoir::buffers::io_scratch;
 
-use crate::codegen_support::abi::emit_symbol_address;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 /// stream_get_line: read up to a length or an ending delimiter from a stream.
@@ -119,7 +118,7 @@ pub fn emit_stream_get_line(emitter: &mut Emitter) {
     //    occupy). [sp,#48] = drain-buf base, [sp,#56] = running length. Stops at
     //    the byte budget, the ending delimiter (stripped), or EOF. --
     emitter.label("__rt_sgl_wrapper_entry");
-    emit_symbol_address(emitter, "x12", "_user_wrapper_drain_buf");
+    io_scratch::WRAPPER_DRAIN.emit_address(emitter, "x12");
     emitter.instruction("str x12, [sp, #48]");                                  // result start = drain-buf base
     emitter.label("__rt_sgl_wrapper_loop");
     emitter.instruction("ldr x10, [sp, #56]");                                  // running total

@@ -1768,7 +1768,7 @@ fn emit_branch_if_hash_value_tag(
 ) {
     elephc_memoir::emit_compare_value_tag(emitter, raw_tag_reg, tag);
     match emitter.target.arch {
-        Arch::AArch64 => emitter.instruction(&format!("b.eq {}", label)),      // branch when the hash value carries that tag
+        Arch::AArch64 => emitter.instruction(&format!("b.eq {}", label)),       // branch when the hash value carries that tag
         Arch::X86_64 => emitter.instruction(&format!("je {}", label)),          // branch when the hash value carries that tag
     }
 }
@@ -3176,35 +3176,23 @@ fn emit_empty_string_result(emitter: &mut Emitter) {
 /// Releases a preserved Mixed value after coercion.
 fn release_preserved_mixed_after_arg_coercion(emitter: &mut Emitter, pushed_ty: &PhpType) {
     if matches!(pushed_ty.codegen_repr(), PhpType::Void | PhpType::Never) {
-        // Null has no pushed result slot; the preserved source is already at the stack top.
-        abi::emit_pop_reg(emitter, abi::int_result_reg(emitter));
-        abi::emit_decref_if_refcounted(emitter, &PhpType::Mixed);
-        abi::emit_load_int_immediate(emitter, abi::int_result_reg(emitter), 0);
+        elephc_memoir::values::mixed_transfer::emit_retire_stacked_owned_box_to_null(emitter);
         return;
     }
-    abi::emit_push_result_value(emitter, pushed_ty);
-    abi::emit_load_temporary_stack_slot(emitter, abi::int_result_reg(emitter), 16);
-    abi::emit_decref_if_refcounted(emitter, &PhpType::Mixed);
-    restore_pushed_value_after_release(emitter, pushed_ty);
-    abi::emit_release_temporary_stack(emitter, 16);
-}
-
-/// Restores a pushed result using the registers for its own ABI representation.
-fn restore_pushed_value_after_release(emitter: &mut Emitter, pushed_ty: &PhpType) {
-    match pushed_ty.codegen_repr() {
-        PhpType::Float => abi::emit_pop_float_reg(emitter, abi::float_result_reg(emitter)),
-        PhpType::Str => {
-            let (ptr_reg, len_reg) = abi::string_result_regs(emitter);
-            abi::emit_pop_reg_pair(emitter, ptr_reg, len_reg);
-        }
-        PhpType::TaggedScalar => {
-            let payload = abi::int_result_reg(emitter);
-            let tag = crate::codegen_support::sentinels::tagged_scalar_tag_reg(emitter);
-            abi::emit_pop_reg_pair(emitter, payload, tag);
-        }
-        PhpType::Void | PhpType::Never => {}
-        _ => abi::emit_pop_reg(emitter, abi::int_result_reg(emitter)),
-    }
+    use elephc_memoir::values::mixed_transfer::ResultShape;
+    let result = abi::int_result_reg(emitter);
+    let shape = match pushed_ty.codegen_repr() {
+        PhpType::Float => ResultShape::Float,
+        PhpType::Str => ResultShape::String,
+        PhpType::TaggedScalar => ResultShape::Pair(
+            result,
+            crate::codegen_support::sentinels::tagged_scalar_tag_reg(emitter),
+        ),
+        _ => ResultShape::Word,
+    };
+    elephc_memoir::values::mixed_transfer::emit_retire_stacked_owned_box_preserving_result(
+        emitter, shape,
+    );
 }
 
 /// Pushes captures loaded from the runtime descriptor as hidden arguments.
