@@ -111,3 +111,33 @@ fn checked_managed_buffer_local_receiver_roots_on_all_targets() {
         }
     }
 }
+
+/// A scalar parameter guard whose per-class override table reads the receiver only borrows it:
+/// the receiver lease is still removed, so the checked call keeps the unchecked call's cost.
+#[test]
+fn borrowed_receiver_roots_accept_the_receiver_an_override_guard_reads_on_all_targets() {
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let mut module = crate::ir_lower::tests::lower_source_at_for_target(r#"<?php
+class Base { public function m(string $s): int { return strlen($s); } }
+class Renamed extends Base { public function m(string $renamed): int { return 0; } }
+function checked(Base $receiver, mixed $value): int { return $receiver->m($value); }
+echo checked(new Renamed(), "x");
+"#, Path::new("main.php"), Path::new("."), Target::parse(target).unwrap());
+        let pass = BorrowedReceiverRoots::new(&module);
+        let function = module.functions.iter_mut().find(|function| function.name == "checked").unwrap();
+        let guard = function.instructions.iter().find(|inst| inst.op == Op::ScalarParamGuard)
+            .expect("the mixed argument is guarded");
+        let call = function.instructions.iter().find(|inst| inst.op == Op::MethodCall).unwrap();
+        assert_eq!(guard.operands.last(), call.operands.first(), "{target}: the guard reads the receiver");
+        assert_eq!(receiver_op(function), Op::Acquire, "{target}");
+        assert!(pass.run(function, &mut module.data), "{target}");
+        assert_eq!(receiver_op(function), Op::LoadLocal, "{target}");
+        let guard = function.instructions.iter().find(|inst| inst.op == Op::ScalarParamGuard).unwrap();
+        let call = function.instructions.iter().find(|inst| inst.op == Op::MethodCall).unwrap();
+        assert_eq!(guard.operands.last(), call.operands.first(), "{target}: both read the parameter");
+        assert!(!function.instructions.iter().any(|inst| inst.op == Op::Acquire
+            && matches!(inst.result_php_type, crate::types::PhpType::Object(_))), "{target}");
+        crate::ir::validate_function(function).unwrap();
+        crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+    }
+}
