@@ -161,6 +161,22 @@ fn unopenable_file_reports_stream_warning() {
     elephc_proc_builder_free(builder);
 }
 
+/// An invalid `fopen()` mode reports php-src's mode refusal, not an errno text.
+#[test]
+fn invalid_file_mode_reports_php_src_text() {
+    for (mode, quoted) in [(c"z", "z"), (c"", "")] {
+        let builder = elephc_proc_builder_new();
+        let result =
+            unsafe { elephc_proc_builder_file(builder, 1, c"/dev/null".as_ptr(), mode.as_ptr()) };
+        assert_eq!(result, 0);
+        assert_eq!(
+            last_error(),
+            format!("proc_open(/dev/null): Failed to open stream: `{quoted}' is not a valid mode for fopen")
+        );
+        elephc_proc_builder_free(builder);
+    }
+}
+
 /// A normal exit is cached by the first observation and reported again afterwards.
 #[test]
 fn normal_exit_is_cached() {

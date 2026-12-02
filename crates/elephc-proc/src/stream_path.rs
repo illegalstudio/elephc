@@ -139,9 +139,9 @@ fn open_flags(mode: &str) -> Option<c_int> {
 /// Opens a filesystem path with fopen-mode semantics.
 fn open_plain(path: &CStr, mode: &str, display: &str) -> Result<c_int, String> {
     let Some(flags) = open_flags(mode) else {
+        // php-src's `php_stream_parse_fopen_modes()` refusal, raised before any open(2).
         return Err(format!(
-            "proc_open({display}): Failed to open stream: {}",
-            strerror(libc::EINVAL)
+            "proc_open({display}): Failed to open stream: `{mode}' is not a valid mode for fopen"
         ));
     };
     let fd = unsafe { libc::open(path.as_ptr(), flags, 0o666 as libc::c_uint) };
