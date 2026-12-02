@@ -144,7 +144,7 @@ pub(super) fn binds_alike(named: &FunctionSig, selected: &FunctionSig, args: &[E
 }
 
 /// Whether two literal defaults are the same value; floats compare by bits (`-0.0` is not `0.0`).
-fn same_literal_default(a: &Expr, b: &Expr) -> bool {
+pub(super) fn same_literal_default(a: &Expr, b: &Expr) -> bool {
     match (&a.kind, &b.kind) {
         (ExprKind::FloatLiteral(a), ExprKind::FloatLiteral(b)) => a.to_bits() == b.to_bits(),
         (ExprKind::Negate(a), ExprKind::Negate(b)) => same_literal_default(a, b),
@@ -185,6 +185,23 @@ pub(super) fn evaluate_arguments_first(ctx: &mut LoweringContext<'_, '_>, args: 
     evaluated
 }
 
+/// Releases the locals `evaluate_arguments_first` staged, once the call has returned: PHP frees
+/// a call's argument values then, so a destructor or a weak reference must not see them live
+/// until the caller's frame ends. `evaluated` and `args` are the staged and the source lists.
+pub(super) fn release_evaluated_arguments(
+    ctx: &mut LoweringContext<'_, '_>, evaluated: &[Expr], args: &[Expr], span: Span,
+) {
+    for (staged, source) in evaluated.iter().zip(args) {
+        if std::ptr::eq(staged, source) || staged == source { continue; }
+        let ExprKind::Variable(name) = &staged.kind else { continue; };
+        let Some(slot) = ctx.local_slots.get(name).copied() else { continue; };
+        ctx.emit_void(Op::ReleaseLocalSlot, Vec::new(), Some(Immediate::LocalSlot(slot)),
+            Op::ReleaseLocalSlot.default_effects(), Some(span));
+        ctx.emit_void(Op::ZeroLocalSlot, Vec::new(), Some(Immediate::LocalSlot(slot)),
+            Op::ZeroLocalSlot.default_effects(), Some(span));
+    }
+}
+
 /// A default that evaluates to the same value whichever class declares it.
 fn is_literal_default(default: &Expr) -> bool {
     match &default.kind {
@@ -214,6 +231,7 @@ fn dispatch(
         register_owned_call_operand(ctx, ctx.local_slots[&result], span);
     }
     let (object, owner) = root_owned_call_operand(ctx, object, span);
+    let original_args = args;
     let evaluated = if evaluate_first { evaluate_arguments_first(ctx, args) } else { args.to_vec() };
     let args = evaluated.as_slice();
     let initial = ctx.initialized_slots_snapshot();
@@ -269,6 +287,7 @@ fn dispatch(
     let merged = merged.map_or_else(|| slots.clone(), |previous| previous.intersection(&slots).copied().collect());
     ctx.builder.position_at_end(merge);
     ctx.restore_initialized_slots(merged);
+    if evaluate_first { release_evaluated_arguments(ctx, args, original_args, span); }
     if let Some(owner) = owner { retire_owned_call_operand(ctx, owner, span); }
     if result_needs_owner {
         unregister_owned_call_operand(ctx, ctx.local_slots[&result], span);
