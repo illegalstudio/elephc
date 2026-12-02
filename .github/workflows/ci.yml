@@ -1428,13 +1428,18 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
-      - name: Cache managed native libmagic and pcre2
+      - name: Cache managed native libmagic, pcre2 and libzip
         uses: actions/cache@v6
         with:
           path: |
             ~/.cache/elephc/native/artifacts/libmagic
             ~/.cache/elephc/native/artifacts/pcre2
-          key: fileinfo-native-linux-x86_64-${{ hashFiles('examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/pcre2.rs', 'src/native_deps/recipe.rs') }}
+            ~/.cache/elephc/native/artifacts/libzip
+            ~/.cache/elephc/native/artifacts/bzip2
+            ~/.cache/elephc/native/artifacts/xz
+            ~/.cache/elephc/native/artifacts/zlib
+            ~/.cache/elephc/native/artifacts/openssl
+          key: fileinfo-native-linux-x86_64-${{ hashFiles('examples/fileinfo/elephc.lock', 'examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/pcre2.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipe.rs') }}
           restore-keys: |
             fileinfo-native-linux-x86_64-
       - name: Restore shared compiler
@@ -1457,13 +1462,28 @@ jobs:
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources
 
-      - name: Materialize managed libmagic
+      - name: Ensure cmake for the managed libzip build
+        # The pinned CI image predates the Dockerfile's cmake entry, and the
+        # managed libzip recipe is CMake-only. Fetch the pinned Kitware binary
+        # and publish it to the following steps.
+        run: |
+          cmake_bin="$(sh scripts/ci/ensure_cmake.sh --print-path)"
+          if [ -n "$cmake_bin" ]; then
+            test -x "$cmake_bin/cmake"
+            echo "ELEPHC_CI_EXTRA_PATH=$cmake_bin" >> "$GITHUB_ENV"
+            echo "ELEPHC_CMAKE=$cmake_bin/cmake" >> "$GITHUB_ENV"
+            echo "$cmake_bin" >> "$GITHUB_PATH"
+          fi
+      - name: Materialize managed libmagic and libzip
         run: |
           ./target/debug/elephc native install --locked \
             --manifest-path examples/fileinfo/elephc.toml
+          ./target/debug/elephc native install --locked \
+            --manifest-path examples/zip/elephc.toml
       - name: Run the ext/fileinfo php-src corpus
         env:
           ELEPHC_TEST_REQUIRE_FILEINFO_NATIVE: "1"
+          ELEPHC_TEST_REQUIRE_ZIP_NATIVE: "1"
           # php-src's SKIPIF marks the cve-2014-3538 variants performance-sensitive; their
           # two-second timing assertion is load-sensitive under parallel test runs.
           SKIP_PERF_SENSITIVE: "1"
