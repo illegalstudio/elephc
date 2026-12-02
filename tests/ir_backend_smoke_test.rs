@@ -2304,7 +2304,7 @@ try {
 /// Verifies invalid dynamic `instanceof` targets raise an uncaught runtime `Error`.
 #[test]
 fn ir_backend_raises_error_on_invalid_dynamic_instanceof_target() {
-    let run = compile_ir_backend_and_run_with_managed_pcre2(
+    let run = compile_ir_backend_and_run_with_fixture(
         "invalid_dynamic_instanceof_target",
         r#"<?php
 class User {}
@@ -2312,7 +2312,10 @@ $user = new User();
 $target = 42;
 echo ($user instanceof $target) ? "T" : "F";
 "#,
+        // php displays the report on stdout (display_errors=1).
+        &["--ini", "display_errors=1"],
         &[],
+        true,
     );
     assert!(
         !run.status.success(),
@@ -4127,7 +4130,14 @@ fn ir_backend_handles_isset_builtin() {
 /// The catchable side lives in `error_class_hierarchy_tests`.
 #[test]
 fn ir_backend_handles_intdiv_division_by_zero() {
-    let run = compile_ir_backend_and_run("intdiv_zero", "<?php echo intdiv(1, 0);", &[]);
+    // php displays the report on stdout (display_errors=1), so this fixture opts out of the
+    // harness's stderr default.
+    let run = compile_ir_backend_and_run_with_compile_args(
+        "intdiv_zero",
+        "<?php echo intdiv(1, 0);",
+        &["--ini", "display_errors=1"],
+        &[],
+    );
     assert!(
         !run.status.success(),
         "IR backend intdiv zero fixture unexpectedly succeeded"

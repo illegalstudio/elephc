@@ -73,9 +73,14 @@ pub(super) fn runtime_cache_key_with_build_identity_and_boundary(
     // select a different runtime object even when the reservation is unchanged.
     let memory_limit = crate::codegen_support::memory_limit_bytes()
         .map_or(heap_size, |limit| limit.min(heap_size));
+    // `__rt_throwable_message_box` is emitted only for a program whose Throwable message slot is
+    // boxed, so that fact names the runtime object like a feature bit does: without it a program
+    // that boxes the slot linked the object another program cached and lost the routine.
+    let message_boxed = crate::codegen_support::throwable_layout::message_slot_is_boxed();
     let mut identity = format!(
-        "{}:{php_version_id}:{heap_size}:{memory_limit}:{feature_bits}:",
-        target.as_str()
+        "{}:{php_version_id}:{heap_size}:{memory_limit}:{feature_bits}:{}:",
+        target.as_str(),
+        message_boxed as u8
     )
     .into_bytes();
     identity.extend_from_slice(build_identity);
