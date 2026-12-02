@@ -395,12 +395,12 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.instruction("b __rt_hsort_cmp_done");                               // return that result
     emitter.label("__rt_hsort_cmp_user");
     emitter.instruction("tbnz x2, #1, __rt_hsort_cmp_user_value");              // bit 1 selects entry values; otherwise the comparator sees keys
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load the left integer key
-    emitter.instruction("ldr x1, [x1, #8]");                                    // load the right integer key
+    hash_layout::emit_load_entry_field(emitter, "x9", "x0", hash_layout::EntryField::KeyLow);
+    hash_layout::emit_load_entry_field(emitter, "x1", "x1", hash_layout::EntryField::KeyLow);
     emitter.instruction("b __rt_hsort_cmp_user_call");                          // call the comparator with the two keys
     emitter.label("__rt_hsort_cmp_user_value");
-    emitter.instruction("ldr x9, [x0, #24]");                                   // load the left value payload word
-    emitter.instruction("ldr x1, [x1, #24]");                                   // load the right value payload word
+    hash_layout::emit_load_entry_field(emitter, "x9", "x0", hash_layout::EntryField::ValueLow);
+    hash_layout::emit_load_entry_field(emitter, "x1", "x1", hash_layout::EntryField::ValueLow);
     emitter.label("__rt_hsort_cmp_user_call");
     emitter.instruction("mov x0, x9");                                          // pass the left operand in the first argument register
     emitter.instruction("cbz x20, __rt_hsort_cmp_user_go");                     // keep the two-argument ABI when the comparator captures nothing

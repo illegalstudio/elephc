@@ -389,12 +389,12 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.label("__rt_hsort_cmp_user");
     emitter.instruction("test rdx, 2");                                         // bit 1 selects entry values; otherwise the comparator sees keys
     emitter.instruction("jnz __rt_hsort_cmp_user_value");                       // load value payload words for uasort
-    emitter.instruction("mov rax, QWORD PTR [rdi + 8]");                        // load the left integer key
-    emitter.instruction("mov rsi, QWORD PTR [rsi + 8]");                        // load the right integer key
+    hash_layout::emit_load_entry_field(emitter, "rax", "rdi", hash_layout::EntryField::KeyLow);
+    hash_layout::emit_load_entry_field(emitter, "rsi", "rsi", hash_layout::EntryField::KeyLow);
     emitter.instruction("jmp __rt_hsort_cmp_user_call");                        // call the comparator with the two keys
     emitter.label("__rt_hsort_cmp_user_value");
-    emitter.instruction("mov rax, QWORD PTR [rdi + 24]");                       // load the left value payload word
-    emitter.instruction("mov rsi, QWORD PTR [rsi + 24]");                       // load the right value payload word
+    hash_layout::emit_load_entry_field(emitter, "rax", "rdi", hash_layout::EntryField::ValueLow);
+    hash_layout::emit_load_entry_field(emitter, "rsi", "rsi", hash_layout::EntryField::ValueLow);
     emitter.label("__rt_hsort_cmp_user_call");
     emitter.instruction("mov rdi, rax");                                        // pass the left operand in the first argument register
     emitter.instruction("test r13, r13");                                       // check whether this comparator captures an environment
