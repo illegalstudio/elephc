@@ -168,7 +168,7 @@ fn emit_offset_get_aarch64(emitter: &mut Emitter) {
     packed_slots::emit_packed_payload(emitter, "x11", "x9");                                    // point at first storage slot
     emitter.instruction("ldr x0, [x11, x10, lsl #3]");                          // load selected Mixed cell
     emitter.instruction("cbz x0, __rt_spl_fixed_offset_get_null_loaded");       // unset slots read as null
-    emitter.instruction("bl __rt_incref");                                      // retain selected Mixed cell for caller
+    elephc_memoir::values::fixed_array_storage::emit_retain_loaded_slot(emitter);
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release offset frame
     emitter.instruction("ret");                                                 // return retained Mixed cell
@@ -224,14 +224,14 @@ fn emit_offset_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_spl_fixed_offset_set_done");                    // finish offsetSet
     emitter.label("__rt_spl_fixed_offset_set_type_throw");
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload rejected owned Mixed value
-    emitter.instruction("bl __rt_decref_mixed");                                // release rejected value before throwing
+    elephc_memoir::values::mixed_transfer::emit_discard_owned_box(emitter);
     emitter.instruction("ldr x2, [sp, #32]");                                   // the rejected offset's type-name row
     emitter.instruction("ldp x29, x30, [sp, #96]");                             // restore frame pointer before throwing
     emitter.instruction("add sp, sp, #112");                                    // release offset-set frame before throwing
     emit_fixed_offset_type_throw_aarch64(emitter);
     emitter.label("__rt_spl_fixed_offset_set_range_throw");
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload rejected owned Mixed value
-    emitter.instruction("bl __rt_decref_mixed");                                // release rejected value
+    elephc_memoir::values::mixed_transfer::emit_discard_owned_box(emitter);
     emitter.instruction("ldp x29, x30, [sp, #96]");                             // restore frame pointer before throwing
     emitter.instruction("add sp, sp, #112");                                    // release offset-set frame before throwing
     emit_throw_exception_aarch64(
@@ -448,20 +448,27 @@ fn emit_copy_from_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x11, [sp, #24]");                                  // reload source length
     emitter.instruction("cmp x10, x11");                                        // have all source slots been copied?
     emitter.instruction("b.ge __rt_spl_fixed_copy_from_array_done");            // finish once every slot is imported
-    emitter.instruction("ldr x9, [sp, #32]");                                   // reload destination storage
-    packed_slots::emit_packed_payload(emitter, "x12", "x9");                                    // point at destination slot base
-    emitter.instruction("ldr x0, [x12, x10, lsl #3]");                          // load existing destination Mixed cell
-    emitter.instruction("str x10, [sp, #40]");                                  // preserve cursor across release
-    emitter.instruction("bl __rt_decref_mixed");                                // release any overwritten destination cell
-    emitter.instruction("ldr x10, [sp, #40]");                                  // reload copy cursor after release
-    emitter.instruction("ldr x9, [sp, #8]");                                    // reload source array
-    packed_slots::emit_packed_payload(emitter, "x9", "x9");                                     // point at source Mixed slot base
-    emitter.instruction("ldr x0, [x9, x10, lsl #3]");                           // load source Mixed cell
-    emitter.instruction("bl __rt_incref");                                      // retain source cell for fixed-array storage
-    emitter.instruction("ldr x10, [sp, #40]");                                  // reload copy cursor after retain
-    emitter.instruction("ldr x9, [sp, #32]");                                   // reload destination storage after retain
-    packed_slots::emit_packed_payload(emitter, "x12", "x9");                                    // point at destination slot base
-    emitter.instruction("str x0, [x12, x10, lsl #3]");                          // store retained Mixed cell into fixed-array slot
+    elephc_memoir::values::fixed_array_storage::emit_replace_with_borrowed_mixed(
+        emitter,
+        |emitter, result| {
+            emitter.instruction("ldr x9, [sp, #32]");                           // reload destination storage
+            packed_slots::emit_packed_payload(emitter, "x12", "x9");          // point at destination slot base
+            emitter.instruction(&format!("ldr {result}, [x12, x10, lsl #3]"));  // load existing destination Mixed cell
+            emitter.instruction("str x10, [sp, #40]");                          // preserve cursor across release
+        },
+        |emitter, result| {
+            emitter.instruction("ldr x10, [sp, #40]");                          // reload copy cursor after release
+            emitter.instruction("ldr x9, [sp, #8]");                            // reload source array
+            packed_slots::emit_packed_payload(emitter, "x9", "x9");           // point at source Mixed slot base
+            emitter.instruction(&format!("ldr {result}, [x9, x10, lsl #3]"));   // load source Mixed cell
+        },
+        |emitter, result| {
+            emitter.instruction("ldr x10, [sp, #40]");                          // reload copy cursor after retain
+            emitter.instruction("ldr x9, [sp, #32]");                           // reload destination storage after retain
+            packed_slots::emit_packed_payload(emitter, "x12", "x9");          // point at destination slot base
+            emitter.instruction(&format!("str {result}, [x12, x10, lsl #3]"));  // publish retained Mixed cell
+        },
+    );
     emitter.instruction("add x10, x10, #1");                                    // advance copy cursor
     emitter.instruction("str x10, [sp, #40]");                                  // save updated copy cursor
     emitter.instruction("b __rt_spl_fixed_copy_from_array_loop");               // continue copying source slots
@@ -535,27 +542,35 @@ fn emit_copy_from_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x5, [sp, #72]");                                   // save hash value runtime tag
     emitter.instruction("ldr x10, [sp, #40]");                                  // reload preserved destination index
     emitter.label("__rt_spl_fixed_copy_hash_store");
-    emitter.instruction("ldr x9, [sp, #32]");                                   // reload destination storage
-    packed_slots::emit_packed_payload(emitter, "x12", "x9");                                    // point at destination slot base
-    emitter.instruction("ldr x0, [x12, x10, lsl #3]");                          // load existing destination Mixed cell
-    emitter.instruction("str x10, [sp, #80]");                                  // preserve destination index across release
-    emitter.instruction("bl __rt_decref_mixed");                                // release any overwritten destination cell
-    emitter.instruction("ldr x5, [sp, #72]");                                   // reload hash value runtime tag
-    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);                                          // is the hash value already a boxed Mixed cell?
-    emitter.instruction("b.eq __rt_spl_fixed_copy_hash_retain_mixed");          // retain existing boxes instead of nesting them
-    emitter.instruction("mov x0, x5");                                          // pass runtime tag to mixed boxing helper
-    emitter.instruction("ldr x1, [sp, #56]");                                   // pass value low payload to mixed boxing helper
-    emitter.instruction("ldr x2, [sp, #64]");                                   // pass value high payload to mixed boxing helper
-    emitter.instruction("bl __rt_mixed_from_value");                            // box and retain/persist the hash value for fixed storage
-    emitter.instruction("b __rt_spl_fixed_copy_hash_store_box");                // skip existing-box retain path
-    emitter.label("__rt_spl_fixed_copy_hash_retain_mixed");
-    emitter.instruction("ldr x0, [sp, #56]");                                   // load existing boxed Mixed value
-    emitter.instruction("bl __rt_incref");                                      // retain existing boxed Mixed value for fixed storage
-    emitter.label("__rt_spl_fixed_copy_hash_store_box");
-    emitter.instruction("ldr x10, [sp, #80]");                                  // reload destination index after boxing
-    emitter.instruction("ldr x9, [sp, #32]");                                   // reload destination storage after boxing
-    packed_slots::emit_packed_payload(emitter, "x12", "x9");                                    // point at destination slot base
-    emitter.instruction("str x0, [x12, x10, lsl #3]");                          // store owned Mixed value into fixed-array slot
+    elephc_memoir::values::fixed_array_storage::emit_replace_with_materialized_mixed(
+        emitter,
+        |emitter, result| {
+            emitter.instruction("ldr x9, [sp, #32]");                           // reload destination storage
+            packed_slots::emit_packed_payload(emitter, "x12", "x9");          // point at destination slot base
+            emitter.instruction(&format!("ldr {result}, [x12, x10, lsl #3]"));  // load existing destination Mixed cell
+            emitter.instruction("str x10, [sp, #80]");                          // preserve destination index across release
+        },
+        |emitter, result| {
+            emitter.instruction("ldr x5, [sp, #72]");                           // reload hash value runtime tag
+            elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED); // is the hash value already boxed?
+            emitter.instruction("b.eq __rt_spl_fixed_copy_hash_retain_mixed");  // retain existing boxes instead of nesting them
+            emitter.instruction(&format!("mov {result}, x5"));                  // pass runtime tag to mixed boxing helper
+            emitter.instruction("ldr x1, [sp, #56]");                           // pass value low payload to mixed boxing helper
+            emitter.instruction("ldr x2, [sp, #64]");                           // pass value high payload to mixed boxing helper
+            emitter.instruction("bl __rt_mixed_from_value");                    // box and retain/persist the hash value for fixed storage
+            emitter.instruction("b __rt_spl_fixed_copy_hash_store_box");        // skip existing-box retain path
+            emitter.label("__rt_spl_fixed_copy_hash_retain_mixed");
+            emitter.instruction(&format!("ldr {result}, [sp, #56]"));           // load existing boxed Mixed value
+            elephc_memoir::values::fixed_array_storage::emit_retain_loaded_slot(emitter);
+            emitter.label("__rt_spl_fixed_copy_hash_store_box");
+        },
+        |emitter, result| {
+            emitter.instruction("ldr x10, [sp, #80]");                          // reload destination index after boxing
+            emitter.instruction("ldr x9, [sp, #32]");                           // reload destination storage after boxing
+            packed_slots::emit_packed_payload(emitter, "x12", "x9");          // point at destination slot base
+            emitter.instruction(&format!("str {result}, [x12, x10, lsl #3]"));  // publish owned Mixed value
+        },
+    );
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload preserveKeys flag
     emitter.instruction("cbnz x9, __rt_spl_fixed_copy_hash_preserve_loop");     // preserved imports keep source numeric keys
     emitter.instruction("ldr x10, [sp, #40]");                                  // reload packed destination index
@@ -709,7 +724,7 @@ fn emit_offset_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [r11 + r10 * 8]");                  // load selected Mixed cell
     emitter.instruction("test rax, rax");                                       // is the slot unset?
     emitter.instruction("jz __rt_spl_fixed_offset_get_null_loaded");            // unset slots read as null
-    emitter.instruction("call __rt_incref");                                    // retain selected Mixed cell for caller
+    elephc_memoir::values::fixed_array_storage::emit_retain_loaded_slot(emitter);
     emitter.instruction("add rsp, 48");                                         // release offset frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return retained Mixed cell
@@ -765,14 +780,14 @@ fn emit_offset_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_spl_fixed_offset_set_done");                  // finish offsetSet
     emitter.label("__rt_spl_fixed_offset_set_type_throw");
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload rejected owned Mixed value
-    emitter.instruction("call __rt_decref_mixed");                              // release rejected value before throwing
+    elephc_memoir::values::mixed_transfer::emit_discard_owned_box(emitter);
     emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // the rejected offset's type-name row
     emitter.instruction("add rsp, 96");                                         // release offsetSet frame before throwing
     emitter.instruction("pop rbp");                                             // restore caller frame pointer before throwing
     emit_fixed_offset_type_throw_x86_64(emitter);
     emitter.label("__rt_spl_fixed_offset_set_range_throw");
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload rejected owned Mixed value
-    emitter.instruction("call __rt_decref_mixed");                              // release rejected value
+    elephc_memoir::values::mixed_transfer::emit_discard_owned_box(emitter);
     emitter.instruction("add rsp, 96");                                         // release offsetSet frame before throwing
     emitter.instruction("pop rbp");                                             // restore caller frame pointer before throwing
     emit_throw_exception_x86_64(
@@ -991,18 +1006,25 @@ fn emit_copy_from_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload copy cursor
     emitter.instruction("cmp r10, QWORD PTR [rbp - 32]");                       // have all source slots been copied?
     emitter.instruction("jge __rt_spl_fixed_copy_from_array_done");             // finish once every slot is imported
-    emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                        // reload destination storage
-    packed_slots::emit_packed_payload(emitter, "r12", "r9");                                  // point at destination slot base
-    emitter.instruction("mov rax, QWORD PTR [r12 + r10 * 8]");                  // load existing destination Mixed cell
-    emitter.instruction("call __rt_decref_mixed");                              // release any overwritten destination cell
-    emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload copy cursor after release
-    emitter.instruction("mov r9, QWORD PTR [rbp - 16]");                        // reload source array
-    packed_slots::emit_load_indexed_word(emitter, "r9", "r10", "rax", "r12"); // load source Mixed cell
-    emitter.instruction("call __rt_incref");                                    // retain source cell for fixed-array storage
-    emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload copy cursor after retain
-    emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                        // reload destination storage after retain
-    packed_slots::emit_packed_payload(emitter, "r12", "r9");                                  // point at destination slot base
-    emitter.instruction("mov QWORD PTR [r12 + r10 * 8], rax");                  // store retained Mixed cell into fixed-array slot
+    elephc_memoir::values::fixed_array_storage::emit_replace_with_borrowed_mixed(
+        emitter,
+        |emitter, result| {
+            emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                // reload destination storage
+            packed_slots::emit_packed_payload(emitter, "r12", "r9");          // point at destination slot base
+            emitter.instruction(&format!("mov {result}, QWORD PTR [r12 + r10 * 8]")); // load existing destination Mixed cell
+        },
+        |emitter, result| {
+            emitter.instruction("mov r10, QWORD PTR [rbp - 48]");               // reload copy cursor after release
+            emitter.instruction("mov r9, QWORD PTR [rbp - 16]");                // reload source array
+            packed_slots::emit_load_indexed_word(emitter, "r9", "r10", result, "r12"); // load source Mixed cell
+        },
+        |emitter, result| {
+            emitter.instruction("mov r10, QWORD PTR [rbp - 48]");               // reload copy cursor after retain
+            emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                // reload destination storage after retain
+            packed_slots::emit_packed_payload(emitter, "r12", "r9");          // point at destination slot base
+            emitter.instruction(&format!("mov QWORD PTR [r12 + r10 * 8], {result}")); // publish retained Mixed cell
+        },
+    );
     emitter.instruction("add r10, 1");                                          // advance copy cursor
     emitter.instruction("mov QWORD PTR [rbp - 48], r10");                       // save updated copy cursor
     emitter.instruction("jmp __rt_spl_fixed_copy_from_array_loop");             // continue copying source slots
@@ -1075,26 +1097,34 @@ fn emit_copy_from_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 80], r9");                        // save hash value runtime tag
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload preserved destination index
     emitter.label("__rt_spl_fixed_copy_hash_store_x86");
-    emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                        // reload destination storage
-    packed_slots::emit_packed_payload(emitter, "r12", "r9");                                  // point at destination slot base
-    emitter.instruction("mov rax, QWORD PTR [r12 + r10 * 8]");                  // load existing destination Mixed cell
-    emitter.instruction("mov QWORD PTR [rbp - 88], r10");                       // preserve destination index across release
-    emitter.instruction("call __rt_decref_mixed");                              // release any overwritten destination cell
-    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 80]", elephc_memoir::ValueTag::MIXED);                         // is the hash value already a boxed Mixed cell?
-    emitter.instruction("je __rt_spl_fixed_copy_hash_retain_mixed_x86");        // retain existing boxes instead of nesting them
-    emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // pass runtime tag to mixed boxing helper
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                       // pass value low payload to mixed boxing helper
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 72]");                       // pass value high payload to mixed boxing helper
-    emitter.instruction("call __rt_mixed_from_value");                          // box and retain/persist the hash value for fixed storage
-    emitter.instruction("jmp __rt_spl_fixed_copy_hash_store_box_x86");          // skip existing-box retain path
-    emitter.label("__rt_spl_fixed_copy_hash_retain_mixed_x86");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // load existing boxed Mixed value
-    emitter.instruction("call __rt_incref");                                    // retain existing boxed Mixed value for fixed storage
-    emitter.label("__rt_spl_fixed_copy_hash_store_box_x86");
-    emitter.instruction("mov r10, QWORD PTR [rbp - 88]");                       // reload destination index after boxing
-    emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                        // reload destination storage after boxing
-    packed_slots::emit_packed_payload(emitter, "r12", "r9");                                  // point at destination slot base
-    emitter.instruction("mov QWORD PTR [r12 + r10 * 8], rax");                  // store owned Mixed value into fixed-array slot
+    elephc_memoir::values::fixed_array_storage::emit_replace_with_materialized_mixed(
+        emitter,
+        |emitter, result| {
+            emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                // reload destination storage
+            packed_slots::emit_packed_payload(emitter, "r12", "r9");          // point at destination slot base
+            emitter.instruction(&format!("mov {result}, QWORD PTR [r12 + r10 * 8]")); // load existing destination Mixed cell
+            emitter.instruction("mov QWORD PTR [rbp - 88], r10");               // preserve destination index across release
+        },
+        |emitter, result| {
+            elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 80]", elephc_memoir::ValueTag::MIXED); // is the hash value already boxed?
+            emitter.instruction("je __rt_spl_fixed_copy_hash_retain_mixed_x86"); // retain existing boxes instead of nesting them
+            emitter.instruction(&format!("mov {result}, QWORD PTR [rbp - 80]")); // pass runtime tag to mixed boxing helper
+            emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");               // pass value low payload to mixed boxing helper
+            emitter.instruction("mov rsi, QWORD PTR [rbp - 72]");               // pass value high payload to mixed boxing helper
+            emitter.instruction("call __rt_mixed_from_value");                  // box and retain/persist the hash value for fixed storage
+            emitter.instruction("jmp __rt_spl_fixed_copy_hash_store_box_x86");  // skip existing-box retain path
+            emitter.label("__rt_spl_fixed_copy_hash_retain_mixed_x86");
+            emitter.instruction(&format!("mov {result}, QWORD PTR [rbp - 64]")); // load existing boxed Mixed value
+            elephc_memoir::values::fixed_array_storage::emit_retain_loaded_slot(emitter);
+            emitter.label("__rt_spl_fixed_copy_hash_store_box_x86");
+        },
+        |emitter, result| {
+            emitter.instruction("mov r10, QWORD PTR [rbp - 88]");               // reload destination index after boxing
+            emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                // reload destination storage after boxing
+            packed_slots::emit_packed_payload(emitter, "r12", "r9");          // point at destination slot base
+            emitter.instruction(&format!("mov QWORD PTR [r12 + r10 * 8], {result}")); // publish owned Mixed value
+        },
+    );
     emitter.instruction("cmp QWORD PTR [rbp - 24], 0");                         // was this a preserveKeys import?
     emitter.instruction("jne __rt_spl_fixed_copy_hash_preserve_loop_x86");      // preserved imports keep source numeric keys
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload packed destination index

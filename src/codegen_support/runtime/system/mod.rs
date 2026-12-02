@@ -160,7 +160,6 @@ pub(crate) use shell_exec::emit_shell_exec;
 pub(crate) use startup_locale::{emit_startup_locale, emit_startup_locale_call, C_UTF8_LOCALE_NAME};
 pub(crate) use strtotime::emit_strtotime;
 pub(crate) use strtotime::emit_strtotime_data;
-pub(crate) use strtotime::STRTOTIME_ISO_PAD_BUF_LEN;
 pub(crate) use time::emit_time;
 pub(crate) use unserialize::emit_unserialize;
 

@@ -18,8 +18,7 @@ pub(crate) fn lower_define(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
     let flag_symbol = ctx.data.add_comm(define_seen_symbol(&constant_name), 8);
     let global_symbol = ir_global_symbol(&constant_name);
     let value_ty = ctx.value_php_type(value)?;
-    ctx.data
-        .add_comm(global_symbol.clone(), value_ty.codegen_repr().stack_size().max(8));
+    ctx.data.add_value_storage(global_symbol.clone(), &value_ty);
 
     let first_label = ctx.next_label("define_first");
     let done_label = ctx.next_label("define_done");

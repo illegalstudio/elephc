@@ -57,7 +57,7 @@ fn emit_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("csel x19, x2, x4, ls");                                // x19 = min(len, 250)
 
     // -- write the "TZ=" prefix into the static env buffer --
-    emit_symbol_address(emitter, "x3", "_php_tz_env");
+    elephc_memoir::buffers::system_scratch::TIMEZONE_ENV.emit_address(emitter, "x3");
     emitter.instruction("mov w4, #84");                                         // 'T'
     emitter.instruction("strb w4, [x3]");                                       // _php_tz_env[0] = 'T'
     emitter.instruction("mov w4, #90");                                         // 'Z'
@@ -79,12 +79,12 @@ fn emit_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("strb wzr, [x6, x19]");                                 // NUL-terminate the env string
 
     // -- apply via libc and re-read the zone --
-    emit_symbol_address(emitter, "x0", "_php_tz_env");
+    elephc_memoir::buffers::system_scratch::TIMEZONE_ENV.emit_address(emitter, "x0");
     emitter.bl_c("putenv");                                                     // putenv("TZ=<id>")
     emitter.bl_c("tzset");                                                      // re-read TZ so localtime uses it
 
     // -- record the identifier length for date_default_timezone_get and return true --
-    emit_symbol_address(emitter, "x3", "_php_default_tz_len");
+    elephc_memoir::buffers::system_scratch::TIMEZONE_LENGTH.emit_address(emitter, "x3");
     emitter.instruction("str x19, [x3]");                                       // _php_default_tz_len = identifier length
     emitter.instruction("mov x0, #1");                                          // PHP true
     emitter.instruction("ldr x19, [sp]");                                       // restore x19
@@ -100,10 +100,10 @@ fn emit_get_aarch64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: date_default_timezone_get ---");
     emitter.label_global("__rt_date_default_timezone_get");
 
-    emit_symbol_address(emitter, "x3", "_php_default_tz_len");
+    elephc_memoir::buffers::system_scratch::TIMEZONE_LENGTH.emit_address(emitter, "x3");
     emitter.instruction("ldr x2, [x3]");                                        // load the stored identifier length
     emitter.instruction("cbz x2, __rt_ddtz_get_default");                       // none set → default to "UTC"
-    emit_symbol_address(emitter, "x1", "_php_tz_env");
+    elephc_memoir::buffers::system_scratch::TIMEZONE_ENV.emit_address(emitter, "x1");
     emitter.instruction("add x1, x1, #3");                                      // skip the "TZ=" prefix → identifier ptr
     emitter.instruction("ret");                                                 // return ptr in x1, len in x2
     emitter.label("__rt_ddtz_get_default");
@@ -133,7 +133,7 @@ fn emit_set_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_ddtz_set_x86_len_ok");
 
     // -- write the "TZ=" prefix into the static env buffer --
-    emit_symbol_address(emitter, "rsi", "_php_tz_env");
+    elephc_memoir::buffers::system_scratch::TIMEZONE_ENV.emit_address(emitter, "rsi");
     emitter.instruction("mov BYTE PTR [rsi], 84");                              // _php_tz_env[0] = 'T'
     emitter.instruction("mov BYTE PTR [rsi + 1], 90");                          // _php_tz_env[1] = 'Z'
     emitter.instruction("mov BYTE PTR [rsi + 2], 61");                          // _php_tz_env[2] = '='
@@ -152,12 +152,12 @@ fn emit_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov BYTE PTR [rdi + rbx], 0");                         // NUL-terminate the env string
 
     // -- apply via libc and re-read the zone --
-    emit_symbol_address(emitter, "rdi", "_php_tz_env");
+    elephc_memoir::buffers::system_scratch::TIMEZONE_ENV.emit_address(emitter, "rdi");
     emitter.instruction("call putenv");                                         // putenv("TZ=<id>")
     emitter.instruction("call tzset");                                          // re-read TZ so localtime uses it
 
     // -- record the identifier length for date_default_timezone_get and return true --
-    emit_symbol_address(emitter, "rsi", "_php_default_tz_len");
+    elephc_memoir::buffers::system_scratch::TIMEZONE_LENGTH.emit_address(emitter, "rsi");
     emitter.instruction("mov QWORD PTR [rsi], rbx");                            // _php_default_tz_len = identifier length
     emitter.instruction("mov rax, 1");                                          // PHP true
     emitter.instruction("add rsp, 8");                                          // undo the alignment padding
@@ -173,11 +173,11 @@ fn emit_get_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: date_default_timezone_get ---");
     emitter.label_global("__rt_date_default_timezone_get");
 
-    emit_symbol_address(emitter, "rsi", "_php_default_tz_len");
+    elephc_memoir::buffers::system_scratch::TIMEZONE_LENGTH.emit_address(emitter, "rsi");
     emitter.instruction("mov rdx, QWORD PTR [rsi]");                            // load the stored identifier length
     emitter.instruction("test rdx, rdx");                                       // any zone set?
     emitter.instruction("jz __rt_ddtz_get_x86_default");                        // none → default to "UTC"
-    emit_symbol_address(emitter, "rax", "_php_tz_env");
+    elephc_memoir::buffers::system_scratch::TIMEZONE_ENV.emit_address(emitter, "rax");
     emitter.instruction("add rax, 3");                                          // skip the "TZ=" prefix → identifier ptr
     emitter.instruction("ret");                                                 // return ptr in rax, len in rdx
     emitter.label("__rt_ddtz_get_x86_default");
@@ -196,7 +196,7 @@ fn emit_tz_init_utc_aarch64(emitter: &mut Emitter) {
     emitter.label_global("__rt_tz_init_utc");
 
     // -- skip if a zone is already configured (user set, or we already defaulted) --
-    emit_symbol_address(emitter, "x3", "_php_default_tz_len");
+    elephc_memoir::buffers::system_scratch::TIMEZONE_LENGTH.emit_address(emitter, "x3");
     emitter.instruction("ldr x2, [x3]");                                        // load the configured default-timezone length
     emitter.instruction("cbnz x2, __rt_tz_init_utc_done");                      // already configured → leave libc's TZ as-is
 
@@ -206,7 +206,7 @@ fn emit_tz_init_utc_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x29, sp");                                         // set the frame pointer
 
     // -- write "TZ=UTC\0" into the static env buffer --
-    emit_symbol_address(emitter, "x3", "_php_tz_env");
+    elephc_memoir::buffers::system_scratch::TIMEZONE_ENV.emit_address(emitter, "x3");
     emitter.instruction("mov w4, #84");                                         // 'T'
     emitter.instruction("strb w4, [x3]");                                       // _php_tz_env[0] = 'T'
     emitter.instruction("mov w4, #90");                                         // 'Z'
@@ -222,12 +222,12 @@ fn emit_tz_init_utc_aarch64(emitter: &mut Emitter) {
     emitter.instruction("strb wzr, [x3, #6]");                                  // NUL-terminate "TZ=UTC"
 
     // -- record length 3 (reports "UTC" and marks the default as initialised) --
-    emit_symbol_address(emitter, "x3", "_php_default_tz_len");
+    elephc_memoir::buffers::system_scratch::TIMEZONE_LENGTH.emit_address(emitter, "x3");
     emitter.instruction("mov x4, #3");                                          // length of "UTC"
     emitter.instruction("str x4, [x3]");                                        // _php_default_tz_len = 3
 
     // -- apply via libc --
-    emit_symbol_address(emitter, "x0", "_php_tz_env");
+    elephc_memoir::buffers::system_scratch::TIMEZONE_ENV.emit_address(emitter, "x0");
     emitter.bl_c("putenv");                                                     // putenv("TZ=UTC")
     emitter.bl_c("tzset");                                                      // re-read TZ so localtime resolves UTC
     emitter.instruction("ldp x29, x30, [sp]");                                  // restore frame pointer and return address
@@ -245,7 +245,7 @@ fn emit_tz_init_utc_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_tz_init_utc");
 
     // -- skip if a zone is already configured (user set, or we already defaulted) --
-    emit_symbol_address(emitter, "rsi", "_php_default_tz_len");
+    elephc_memoir::buffers::system_scratch::TIMEZONE_LENGTH.emit_address(emitter, "rsi");
     emitter.instruction("mov rax, QWORD PTR [rsi]");                            // load the configured default-timezone length
     emitter.instruction("test rax, rax");                                       // a zone already configured?
     emitter.instruction("jnz __rt_tz_init_utc_done");                           // yes → leave libc's TZ as-is
@@ -256,7 +256,7 @@ fn emit_tz_init_utc_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 16");                                         // 16-byte align rsp for the libc calls
 
     // -- write "TZ=UTC\0" into the static env buffer --
-    emit_symbol_address(emitter, "rsi", "_php_tz_env");
+    elephc_memoir::buffers::system_scratch::TIMEZONE_ENV.emit_address(emitter, "rsi");
     emitter.instruction("mov BYTE PTR [rsi], 84");                              // _php_tz_env[0] = 'T'
     emitter.instruction("mov BYTE PTR [rsi + 1], 90");                          // _php_tz_env[1] = 'Z'
     emitter.instruction("mov BYTE PTR [rsi + 2], 61");                          // _php_tz_env[2] = '='
@@ -266,11 +266,11 @@ fn emit_tz_init_utc_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov BYTE PTR [rsi + 6], 0");                           // NUL-terminate "TZ=UTC"
 
     // -- record length 3 (reports "UTC" and marks the default as initialised) --
-    emit_symbol_address(emitter, "rsi", "_php_default_tz_len");
+    elephc_memoir::buffers::system_scratch::TIMEZONE_LENGTH.emit_address(emitter, "rsi");
     emitter.instruction("mov QWORD PTR [rsi], 3");                              // _php_default_tz_len = 3
 
     // -- apply via libc --
-    emit_symbol_address(emitter, "rdi", "_php_tz_env");
+    elephc_memoir::buffers::system_scratch::TIMEZONE_ENV.emit_address(emitter, "rdi");
     emitter.instruction("call putenv");                                         // putenv("TZ=UTC")
     emitter.instruction("call tzset");                                          // re-read TZ so localtime resolves UTC
     emitter.instruction("add rsp, 16");                                         // undo the alignment padding

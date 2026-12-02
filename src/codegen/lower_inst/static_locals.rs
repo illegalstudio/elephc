@@ -186,8 +186,14 @@ fn resolve_static_local_slot(
     let php_type = local.php_type.codegen_repr();
     let symbol = crate::names::static_local_symbol(&ctx.function.name, &name);
     let init_symbol = crate::names::static_local_init_symbol(&ctx.function.name, &name);
-    ctx.data.add_comm(symbol.clone(), 16);
-    ctx.data.add_comm(init_symbol.clone(), 8);
+    ctx.data.add_dynamic_storage(
+        symbol.clone(),
+        elephc_memoir::data::DynamicStorage::VALUE_PAIR,
+    );
+    ctx.data.add_dynamic_storage(
+        init_symbol.clone(),
+        elephc_memoir::data::DynamicStorage::WORD,
+    );
     // Record this static so the `--web` `__rt_web_reset` routine can release and
     // zero it between requests. Deduped by symbol inside the recorder, so the
     // repeated resolves on every load/store/init of this static cost nothing.

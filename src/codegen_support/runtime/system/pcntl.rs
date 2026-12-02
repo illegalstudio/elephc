@@ -362,7 +362,7 @@ fn emit_pcntl_dispatch_pending_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x10, [sp, #96]");                                  // default the returned success value to true
     abi::emit_load_symbol_to_reg(emitter, "x10", "_exc_handler_top", 0);
     abi::emit_store_reg_to_symbol(emitter, "x10", "__rt_pcntl_dispatch_handler", 0);
-    abi::emit_symbol_address(emitter, "x0", "__rt_pcntl_dispatch_mask");
+    elephc_memoir::pcntl_handlers::emit_dispatch_mask_address(emitter, "x0");
     abi::emit_symbol_address(emitter, "x9", "__rt_pcntl_dispatch_begin_fn");
     emitter.instruction("ldr x9, [x9]");                                        // load the bridge mask-begin callback
     emitter.instruction("cbz x9, __rt_pcntl_dispatch_failed");                  // an uninitialized bridge cannot dispatch safely
@@ -379,12 +379,14 @@ fn emit_pcntl_dispatch_pending_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_pcntl_dispatch_finish");                     // finish after consuming the masked snapshot
     emitter.instruction("b.lt __rt_pcntl_dispatch_failed_masked");              // a bridge read error returns false
     emitter.instruction("ldr x1, [sp]");                                        // x1 = signal number from the stable record
-    abi::emit_symbol_address(emitter, "x9", "__rt_pcntl_handler_kind");
-    emitter.instruction("ldr x10, [x9, x1, lsl #3]");                           // load the registered handler kind
+    elephc_memoir::pcntl_handlers::emit_load_field(
+        emitter, elephc_memoir::pcntl_handlers::Field::Kind, "x10", "x1", "x9",
+    );
     emitter.instruction("cmp x10, #2");                                         // kind two owns a callable descriptor
     emitter.instruction("b.ne __rt_pcntl_dispatch_loop");                       // ignored/default records need no PHP call
-    abi::emit_symbol_address(emitter, "x9", "__rt_pcntl_handler_descriptor");
-    emitter.instruction("ldr x0, [x9, x1, lsl #3]");                            // x0 = retained callable descriptor
+    elephc_memoir::pcntl_handlers::emit_load_field(
+        emitter, elephc_memoir::pcntl_handlers::Field::Descriptor, "x0", "x1", "x9",
+    );
     emitter.instruction("cbz x0, __rt_pcntl_dispatch_loop");                    // tolerate an empty descriptor slot defensively
     emitter.instruction("mov x2, sp");                                          // x2 = stable siginfo record
     emitter.instruction("bl __rt_pcntl_invoke_descriptor");                     // invoke handler(signal, info)
@@ -392,7 +394,7 @@ fn emit_pcntl_dispatch_pending_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_pcntl_dispatch_failed_masked");
     emitter.instruction("str xzr, [sp, #96]");                                  // remember the queue-pop failure
     emitter.label("__rt_pcntl_dispatch_finish");
-    abi::emit_symbol_address(emitter, "x0", "__rt_pcntl_dispatch_mask");
+    elephc_memoir::pcntl_handlers::emit_dispatch_mask_address(emitter, "x0");
     abi::emit_symbol_address(emitter, "x9", "__rt_pcntl_dispatch_end_fn");
     emitter.instruction("ldr x9, [x9]");                                        // load the bridge mask-restore callback
     emitter.instruction("cbz x9, __rt_pcntl_dispatch_clear");                   // preserve the current failure result when unavailable
@@ -432,7 +434,7 @@ fn emit_pcntl_dispatch_pending_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rsp + 96], 1");                         // default the returned success value to true
     abi::emit_load_symbol_to_reg(emitter, "r10", "_exc_handler_top", 0);
     abi::emit_store_reg_to_symbol(emitter, "r10", "__rt_pcntl_dispatch_handler", 0);
-    abi::emit_symbol_address(emitter, "rdi", "__rt_pcntl_dispatch_mask");
+    elephc_memoir::pcntl_handlers::emit_dispatch_mask_address(emitter, "rdi");
     abi::emit_symbol_address(emitter, "r9", "__rt_pcntl_dispatch_begin_fn");
     emitter.instruction("mov r9, QWORD PTR [r9]");                              // load the bridge mask-begin callback
     emitter.instruction("test r9, r9");                                         // is the PCNTL bridge initialized?
@@ -452,11 +454,14 @@ fn emit_pcntl_dispatch_pending_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_pcntl_dispatch_finish_x86");                   // finish after consuming the masked snapshot
     emitter.instruction("js __rt_pcntl_dispatch_failed_masked_x86");            // a bridge read error returns false
     emitter.instruction("mov rsi, QWORD PTR [rsp]");                            // rsi = signal number from the stable record
-    abi::emit_symbol_address(emitter, "r9", "__rt_pcntl_handler_kind");
-    emitter.instruction("cmp QWORD PTR [r9 + rsi*8], 2");                       // kind two owns a callable descriptor
+    elephc_memoir::pcntl_handlers::emit_load_field(
+        emitter, elephc_memoir::pcntl_handlers::Field::Kind, "r10", "rsi", "r9",
+    );
+    emitter.instruction("cmp r10, 2");                                          // kind two owns a callable descriptor
     emitter.instruction("jne __rt_pcntl_dispatch_loop_x86");                    // ignored/default records need no PHP call
-    abi::emit_symbol_address(emitter, "r9", "__rt_pcntl_handler_descriptor");
-    emitter.instruction("mov rdi, QWORD PTR [r9 + rsi*8]");                     // rdi = retained callable descriptor
+    elephc_memoir::pcntl_handlers::emit_load_field(
+        emitter, elephc_memoir::pcntl_handlers::Field::Descriptor, "rdi", "rsi", "r9",
+    );
     emitter.instruction("test rdi, rdi");                                       // tolerate an empty descriptor slot defensively
     emitter.instruction("jz __rt_pcntl_dispatch_loop_x86");                     // tolerate an empty descriptor slot defensively
     emitter.instruction("mov rdx, rsp");                                        // rdx = stable siginfo record
@@ -465,7 +470,7 @@ fn emit_pcntl_dispatch_pending_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_pcntl_dispatch_failed_masked_x86");
     emitter.instruction("mov QWORD PTR [rsp + 96], 0");                         // remember the queue-pop failure
     emitter.label("__rt_pcntl_dispatch_finish_x86");
-    abi::emit_symbol_address(emitter, "rdi", "__rt_pcntl_dispatch_mask");
+    elephc_memoir::pcntl_handlers::emit_dispatch_mask_address(emitter, "rdi");
     abi::emit_symbol_address(emitter, "r9", "__rt_pcntl_dispatch_end_fn");
     emitter.instruction("mov r9, QWORD PTR [r9]");                              // load the bridge mask-restore callback
     emitter.instruction("test r9, r9");                                         // preserve failure when the callback is absent
@@ -514,7 +519,7 @@ fn emit_pcntl_abort_dispatch_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmp x0, #1");                                          // did the pipe provide another complete record?
     emitter.instruction("b.eq __rt_pcntl_abort_dispatch_drain");                // keep discarding the original masked snapshot
     emitter.label("__rt_pcntl_abort_dispatch_restore");
-    abi::emit_symbol_address(emitter, "x0", "__rt_pcntl_dispatch_mask");
+    elephc_memoir::pcntl_handlers::emit_dispatch_mask_address(emitter, "x0");
     abi::emit_symbol_address(emitter, "x9", "__rt_pcntl_dispatch_end_fn");
     emitter.instruction("ldr x9, [x9]");                                        // load the bridge mask-restore callback
     emitter.instruction("cbz x9, __rt_pcntl_abort_dispatch_clear");             // clear state if no restore callback is available
@@ -554,7 +559,7 @@ fn emit_pcntl_abort_dispatch_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, 1");                                          // did the pipe provide another complete record?
     emitter.instruction("je __rt_pcntl_abort_dispatch_drain_x86");              // keep discarding the original masked snapshot
     emitter.label("__rt_pcntl_abort_dispatch_restore_x86");
-    abi::emit_symbol_address(emitter, "rdi", "__rt_pcntl_dispatch_mask");
+    elephc_memoir::pcntl_handlers::emit_dispatch_mask_address(emitter, "rdi");
     abi::emit_symbol_address(emitter, "r9", "__rt_pcntl_dispatch_end_fn");
     emitter.instruction("mov r9, QWORD PTR [r9]");                              // load the bridge mask-restore callback
     emitter.instruction("test r9, r9");                                         // skip restoration when no bridge was initialized
@@ -710,13 +715,8 @@ fn emit_pcntl_release_handlers_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #96]");                                   // reload the current signal-table index
     emitter.instruction("cmp x9, #128");                                        // detect the end of the fixed handler table
     emitter.instruction("b.hs __rt_pcntl_release_handlers_state");              // finish with global dispatch state
-    elephc_memoir::guarded_owners::emit_branch_if_indexed_record_present(
+    elephc_memoir::pcntl_handlers::emit_branch_if_record_present(
         emitter,
-        &[
-            "__rt_pcntl_handler_kind",
-            "__rt_pcntl_handler_descriptor",
-            "__rt_pcntl_handler_value",
-        ],
         "x9",
         "x10",
         "x11",
@@ -724,8 +724,9 @@ fn emit_pcntl_release_handlers_aarch64(emitter: &mut Emitter) {
         "__rt_pcntl_release_handlers_next",
     );
     emitter.label("__rt_pcntl_release_handlers_active");
-    abi::emit_symbol_address(emitter, "x10", "__rt_pcntl_handler_kind");
-    emitter.instruction("ldr x11, [x10, x9, lsl #3]");                          // inspect the registered handler kind
+    elephc_memoir::pcntl_handlers::emit_load_field(
+        emitter, elephc_memoir::pcntl_handlers::Field::Kind, "x11", "x9", "x10",
+    );
     emitter.instruction("cbz x11, __rt_pcntl_release_handlers_take");           // a default disposition needs no OS update
     emitter.instruction("mov x0, x9");                                          // bridge arg0 = signal number
     emitter.instruction("mov x1, #0");                                          // bridge arg1 = default disposition
@@ -736,32 +737,10 @@ fn emit_pcntl_release_handlers_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cbz x10, __rt_pcntl_release_handlers_take");           // detach metadata if no bridge is available
     emitter.instruction("blr x10");                                             // restore the OS default disposition
     emitter.label("__rt_pcntl_release_handlers_take");
-    elephc_memoir::symbol_owners::emit_replace_owner_record(
+    elephc_memoir::pcntl_handlers::emit_take_record(
         emitter,
-        3,
-        |emitter, word, result| {
-            emitter.instruction("ldr x9, [sp, #128]");                          // recover the table index above Memoir's snapshot
-            abi::emit_symbol_address(emitter, "x10", match word {
-                0 => "__rt_pcntl_handler_kind",
-                1 => "__rt_pcntl_handler_descriptor",
-                _ => "__rt_pcntl_handler_value",
-            });
-            elephc_memoir::guarded_owners::emit_load_indexed_owner(
-                emitter, "x10", "x9", result,
-            );
-        },
-        |emitter| {
-            emitter.instruction("ldr x9, [sp, #128]");                          // recover the stable table index
-            elephc_memoir::guarded_owners::emit_clear_indexed_record(
-                emitter,
-                &[
-                    "__rt_pcntl_handler_kind",
-                    "__rt_pcntl_handler_descriptor",
-                    "__rt_pcntl_handler_value",
-                ],
-                "x9",
-                "x10",
-            );
+        |emitter, index| {
+            emitter.instruction(&format!("ldr {index}, [sp, #128]"));           // recover the table index above Memoir's snapshot
         },
         |emitter, displaced| {
             displaced.emit_load(emitter, 0, "x0");
@@ -818,13 +797,8 @@ fn emit_pcntl_release_handlers_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, QWORD PTR [rbp - 104]");                       // reload the current signal-table index
     emitter.instruction("cmp r9, 128");                                         // detect the end of the fixed handler table
     emitter.instruction("jae __rt_pcntl_release_handlers_state_x86");           // finish with global dispatch state
-    elephc_memoir::guarded_owners::emit_branch_if_indexed_record_present(
+    elephc_memoir::pcntl_handlers::emit_branch_if_record_present(
         emitter,
-        &[
-            "__rt_pcntl_handler_kind",
-            "__rt_pcntl_handler_descriptor",
-            "__rt_pcntl_handler_value",
-        ],
         "r9",
         "r10",
         "r11",
@@ -832,8 +806,10 @@ fn emit_pcntl_release_handlers_x86_64(emitter: &mut Emitter) {
         "__rt_pcntl_release_handlers_next_x86",
     );
     emitter.label("__rt_pcntl_release_handlers_active_x86");
-    abi::emit_symbol_address(emitter, "r10", "__rt_pcntl_handler_kind");
-    emitter.instruction("cmp QWORD PTR [r10 + r9*8], 0");                       // inspect the registered handler kind
+    elephc_memoir::pcntl_handlers::emit_load_field(
+        emitter, elephc_memoir::pcntl_handlers::Field::Kind, "r11", "r9", "r10",
+    );
+    emitter.instruction("cmp r11, 0");                                          // inspect the registered handler kind
     emitter.instruction("je __rt_pcntl_release_handlers_take_x86");             // a default disposition needs no OS update
     emitter.instruction("mov rdi, r9");                                         // bridge arg0 = signal number
     emitter.instruction("xor esi, esi");                                        // bridge arg1 = default disposition
@@ -845,32 +821,10 @@ fn emit_pcntl_release_handlers_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_pcntl_release_handlers_take_x86");             // detach metadata if no bridge is available
     emitter.instruction("call r10");                                            // restore the OS default disposition
     emitter.label("__rt_pcntl_release_handlers_take_x86");
-    elephc_memoir::symbol_owners::emit_replace_owner_record(
+    elephc_memoir::pcntl_handlers::emit_take_record(
         emitter,
-        3,
-        |emitter, word, result| {
-            emitter.instruction("mov r9, QWORD PTR [rbp - 104]");               // recover the stable table index
-            abi::emit_symbol_address(emitter, "r10", match word {
-                0 => "__rt_pcntl_handler_kind",
-                1 => "__rt_pcntl_handler_descriptor",
-                _ => "__rt_pcntl_handler_value",
-            });
-            elephc_memoir::guarded_owners::emit_load_indexed_owner(
-                emitter, "r10", "r9", result,
-            );
-        },
-        |emitter| {
-            emitter.instruction("mov r9, QWORD PTR [rbp - 104]");               // recover the stable table index
-            elephc_memoir::guarded_owners::emit_clear_indexed_record(
-                emitter,
-                &[
-                    "__rt_pcntl_handler_kind",
-                    "__rt_pcntl_handler_descriptor",
-                    "__rt_pcntl_handler_value",
-                ],
-                "r9",
-                "r10",
-            );
+        |emitter, index| {
+            emitter.instruction(&format!("mov {index}, QWORD PTR [rbp - 104]")); // recover the stable table index
         },
         |emitter, displaced| {
             displaced.emit_load(emitter, 0, "rax");

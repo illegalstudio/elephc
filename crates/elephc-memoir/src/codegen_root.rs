@@ -103,3 +103,4 @@ pub mod handler_owners;
 pub mod coroutine_storage;
 
 pub mod callback_result;
+pub mod pcntl_handlers;

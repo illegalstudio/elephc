@@ -11,6 +11,15 @@
 use crate::layout::{x86_64_heap_kind_word, REFERENCE_CELL_SIZE};
 use crate::{Arch, Emitter, TargetAbi, abi};
 
+/// High-word representation published beside a retained property owner.
+#[derive(Clone, Copy)]
+pub enum RetainedPropertyHighWord {
+    /// The low word is a complete boxed owner, so the high word stays empty.
+    Empty,
+    /// The low word is an unboxed refcounted payload identified by this tag.
+    Tag(crate::ValueTag),
+}
+
 /// Header flag distinguishing a typed-property reference cell from an ordinary owned cell.
 ///
 /// The bit sits above the payload tag and the collector pin, so every existing cell kind and
@@ -144,6 +153,39 @@ pub fn emit_store_owned_string_property<E: TargetAbi>(
     reload_object(emitter);
     abi::emit_store_to_address(emitter, cell_reg, object_reg, offset);
     abi::emit_store_zero_to_address(emitter, object_reg, offset + 8);
+}
+
+/// Retains an owner and publishes it into a two-word object property.
+///
+/// The host reloads the value and object from stable storage. Memoir owns the temporary lease,
+/// retain ordering, and the final low/high publication protocol.
+pub fn emit_publish_retained_owner_property<E: TargetAbi>(
+    emitter: &mut E,
+    low_offset: usize,
+    high_offset: usize,
+    high_word: RetainedPropertyHighWord,
+    load_value: impl Fn(&mut E, &str),
+    load_object: impl Fn(&mut E, &str),
+) {
+    let result = abi::int_result_reg(emitter);
+    load_value(emitter, result);
+    abi::emit_push_reg(emitter, result);
+    abi::emit_call_label(emitter, "__rt_incref");
+    let value = abi::secondary_scratch_reg(emitter);
+    abi::emit_pop_reg(emitter, value);
+    let object = abi::tertiary_scratch_reg(emitter);
+    load_object(emitter, object);
+    abi::emit_store_to_address(emitter, value, object, low_offset);
+    match high_word {
+        RetainedPropertyHighWord::Empty => {
+            abi::emit_store_zero_to_address(emitter, object, high_offset);
+        }
+        RetainedPropertyHighWord::Tag(tag) => {
+            let high = abi::secondary_scratch_reg(emitter);
+            crate::emit_load_value_tag(emitter, high, tag);
+            abi::emit_store_to_address(emitter, high, object, high_offset);
+        }
+    }
 }
 
 /// Replaces the property cell and leaves its previous owner in the caller's retirement slot.
