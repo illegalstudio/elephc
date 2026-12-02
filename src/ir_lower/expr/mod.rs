@@ -788,7 +788,8 @@ fn closure_bind_to_as_static_bind(
     // A `mixed` receiver holding a closure (`$m = H::$hs["k"] ??= static function () {...}`) binds
     // the same way, but only in a world where nothing else answers `bindTo()`: an object of a
     // class declaring its own `bindTo` must keep its method call.
-    let receiver_repr = materialized_expr_type_for_merge(ctx, object).codegen_repr();
+    let receiver_type = materialized_expr_type_for_merge(ctx, object);
+    let receiver_repr = receiver_type.codegen_repr();
     let class_answers_bind_to = ctx
         .classes
         .iter()
@@ -817,7 +818,11 @@ fn closure_bind_to_as_static_bind(
             expr.span,
         ));
     }
-    let mixed_closure_receiver = receiver_repr == PhpType::Mixed && !class_answers_bind_to;
+    // A DECLARED `callable` value is stored boxed (its codegen repr is `Mixed`) but is still a
+    // callable value, which keeps the instance form below.
+    let mixed_closure_receiver = receiver_repr == PhpType::Mixed
+        && !class_answers_bind_to
+        && !matches!(receiver_type, PhpType::Callable | PhpType::DeclaredCallable);
     // A `callable` receiver keeps the instance form: `lower_closure_bind_method` classifies the
     // scope itself, and only the instance form retires a temporary receiver AFTER the receiver and
     // scope arguments, the order php destroys them in (`f()->bindTo(new A, new S)` runs `S`'s
