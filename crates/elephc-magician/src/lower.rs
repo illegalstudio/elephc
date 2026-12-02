@@ -168,8 +168,17 @@ fn lower_statement(scope: &Scope<'_>, stmt: Stmt, statements: &mut Vec<EvalStmt>
                 value: lower_expression(scope, value)?,
             },
             StmtKind::RefAssign { target, source } => {
-                let ExprKind::Variable(source) = source.kind else { return None };
-                EvalStmt::ReferenceAssign { target: local_name(target)?, source: local_name(source)? }
+                match source.kind {
+                    ExprKind::Variable(source) => {
+                        EvalStmt::ReferenceAssign { target: local_name(target)?, source: local_name(source)? }
+                    }
+                    // A property, element, static property or by-reference call is aliased
+                    // through its reference target at run time.
+                    _ => EvalStmt::VarReferenceBind {
+                        target: local_name(target)?,
+                        source: lower_expression(scope, source)?,
+                    },
+                }
             }
             StmtKind::If { condition, then_body, elseif_clauses, else_body } => {
                 // Lowered in source order so line markers follow the written lines.
