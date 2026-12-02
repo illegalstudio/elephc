@@ -1125,10 +1125,10 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
     emitter.label("__rt_date_fmt_e");
     emitter.instruction("ldr x4, [sp, #56]");                                   // load the UTC-vs-local flag
     emitter.instruction("cbnz x4, __rt_date_e_utc");                            // gmdate() always reports UTC
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x3", "_php_default_tz_len");
+    elephc_memoir::buffers::system_scratch::TIMEZONE_LENGTH.emit_address(emitter, "x3");
     emitter.instruction("ldr x2, [x3]");                                        // load the configured identifier length
     emitter.instruction("cbz x2, __rt_date_e_utc");                             // none configured → UTC
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_php_tz_env");
+    elephc_memoir::buffers::system_scratch::TIMEZONE_ENV.emit_address(emitter, "x1");
     emitter.instruction("add x1, x1, #3");                                      // skip the "TZ=" prefix → identifier pointer
     emitter.instruction("b __rt_date_e_copy");                                  // copy the configured identifier
     emitter.label("__rt_date_e_utc");

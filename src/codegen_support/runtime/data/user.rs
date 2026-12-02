@@ -25,7 +25,6 @@ use elephc_memoir::buffers::stream_tables::{
     UserWrapperMethod, UserWrapperVtable,
 };
 
-use crate::codegen_support::data_section::comm_directive;
 use crate::codegen_support::platform::Target;
 use crate::codegen_support::sentinels::SERPROP_FALSE_ONLY_BIT;
 use crate::codegen_support::source_method_adapters::{self, MethodAbiPlan, MethodKind};
@@ -128,22 +127,26 @@ pub(crate) fn emit_runtime_data_user(
     let mut sorted_globals: Vec<&String> = global_var_names.iter().collect();
     sorted_globals.sort();
     for name in sorted_globals {
-        out.push_str(&comm_directive(&format!("_gvar_{}", name), 16, target));
+        elephc_memoir::data::DynamicStorage::VALUE_PAIR.append_named(
+            &mut out,
+            &target,
+            &format!("_gvar_{name}"),
+        );
     }
 
     let mut sorted_statics: Vec<&(String, String)> = static_vars.keys().collect();
     sorted_statics.sort();
     for (func_name, var_name) in sorted_statics {
-        out.push_str(&comm_directive(
+        elephc_memoir::data::DynamicStorage::VALUE_PAIR.append_named(
+            &mut out,
+            &target,
             &format!("_static_{}_{}", mangle_fqn(func_name), var_name),
-            16,
-            target,
-        ));
-        out.push_str(&comm_directive(
+        );
+        elephc_memoir::data::DynamicStorage::WORD.append_named(
+            &mut out,
+            &target,
             &format!("_static_{}_{}_init", mangle_fqn(func_name), var_name),
-            8,
-            target,
-        ));
+        );
     }
 
     let mut static_property_symbols = HashSet::new();
@@ -163,8 +166,11 @@ pub(crate) fn emit_runtime_data_user(
     let mut static_property_symbols: Vec<String> = static_property_symbols.into_iter().collect();
     static_property_symbols.sort();
     for symbol in static_property_symbols {
-        out.push_str(&comm_directive(&symbol,
-            crate::codegen_support::runtime::reference_cells::STATIC_BINDING_BYTES, target));
+        elephc_memoir::data::DynamicStorage::STATIC_BINDING.append_named(
+            &mut out,
+            &target,
+            &symbol,
+        );
     }
 
     let mut sorted_enum_names: Vec<&String> = enums.keys().collect();
@@ -174,11 +180,11 @@ pub(crate) fn emit_runtime_data_user(
             continue;
         };
         for case in &enum_info.cases {
-            out.push_str(&comm_directive(
+            elephc_memoir::data::DynamicStorage::WORD.append_named(
+                &mut out,
+                &target,
                 &enum_case_symbol(*enum_name, &case.name),
-                8,
-                target,
-            ));
+            );
         }
     }
 

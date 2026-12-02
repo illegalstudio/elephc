@@ -8,7 +8,7 @@
 //! Key details:
 //! - Fixed symbols are cached across compilations, with target and PHP-profile inputs covered by the cache key.
 
-use elephc_memoir::buffers::io_scratch;
+use elephc_memoir::buffers::{io_scratch, system_scratch};
 
 use super::{
     RANGE_SIZE_MSG,
@@ -88,7 +88,7 @@ pub(crate) fn emit_runtime_data_fixed(
     elephc_memoir::data::append_string_scratch_capacity(&mut out, heap_size);
 
     elephc_memoir::strings::format_windows::append_spill_rings(&mut out, &target);
-    out.push_str(&comm_directive("_mbstring_catalog_array", 8, target));
+    elephc_memoir::strings::mbstring_catalog::OWNER.storage().append(&mut out, &target);
     crate::codegen_support::runtime::strings::append_deferred_capture_storage(
         &mut out,
         &target,
@@ -373,17 +373,13 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_strtotime_clock", 8, target));
     // Scratch copy a one-digit-month/day ISO date (`2020-1-5`) is zero-padded into before the
     // fixed-offset ISO parser reads it (see `system::strtotime::iso_date`).
-    out.push_str(&comm_directive(
-        "_strtotime_iso_buf",
-        system::STRTOTIME_ISO_PAD_BUF_LEN,
-        target,
-    ));
+    system_scratch::STRTOTIME_ISO.append(&mut out, &target);
     // Default-timezone state: the "TZ=<id>" env buffer (kept alive for putenv), the stored
     // identifier length (0 = none set → date_default_timezone_get returns "UTC"), and the
     // "UTC" literal returned in that default case.
-    out.push_str(&comm_directive("_php_tz_env", 264, target));
-    out.push_str(&comm_directive("_php_default_tz_len", 8, target));
-    out.push_str(&comm_directive("_php_tz_save", 264, target));
+    system_scratch::TIMEZONE_ENV.append(&mut out, &target);
+    system_scratch::TIMEZONE_LENGTH.append(&mut out, &target);
+    system_scratch::TIMEZONE_SAVE.append(&mut out, &target);
     out.push_str(".globl _php_tz_utc\n");
     out.push_str("_php_tz_utc:\n");
     out.push_str("    .ascii \"UTC\"\n");
@@ -452,7 +448,7 @@ pub(crate) fn emit_runtime_data_fixed(
     }
     elephc_memoir::cleanup_preserve::append_storage(&mut out, &target);
     out.push_str(&comm_directive("_fiber_current", 8, target));
-    out.push_str(&comm_directive("_magic_set_guard_head", 8, target));
+    elephc_memoir::reference_cells::magic_set_guard::HEAD_STORAGE.append(&mut out, &target);
     for symbol in elephc_memoir::coroutine_storage::main_context_symbols() {
         out.push_str(&comm_directive(symbol, 8, target));
     }
@@ -1077,8 +1073,9 @@ pub(crate) fn emit_runtime_data_fixed(
     // macOS); the per-fd iconv_t table is the growable `_iconv_handles`.
     out.push_str(&comm_directive("_iconv_fwrite_fn", 8, target));
     out.push_str(&comm_directive("_iconv_close_fn", 8, target));
+
     io_scratch::FTP_RESPONSE.append(&mut out, &target);
-    out.push_str(&comm_directive("_ftp_data_addr", 64, target));
+    io_scratch::FTP_DATA_ADDRESS.append(&mut out, &target);
     // _ftp_use_tls: set to 1 by fopen("ftps://...") before __rt_ftp_open is
     // invoked. The handshake helper interprets it as "perform AUTH TLS on the
     // control connection, PBSZ 0 + PROT P after USER/PASS, and elephc-tls-
@@ -1494,11 +1491,11 @@ pub(crate) fn emit_runtime_data_fixed(
     // the http_stream lowering when context options can override the
     // default method.
     io_scratch::HTTP_REQUEST.append(&mut out, &target);
-    out.push_str(&comm_directive("_fgc_url_addr", 512, target));
-    out.push_str(&comm_directive("_fgc_url_retr", 2048, target));
+    io_scratch::URL_SOCKET_ADDRESS.append(&mut out, &target);
+    io_scratch::URL_FTP_RETR.append(&mut out, &target);
     out.push_str(".globl _fgc_url_slash\n_fgc_url_slash:\n    .ascii \"/\"\n");
     io_scratch::HTTPS_RESPONSE.append(&mut out, &target);
-    out.push_str(&comm_directive("_fsockopen_addr", 512, target));
+    io_scratch::FSOCKOPEN_ADDRESS.append(&mut out, &target);
     // _user_wrappers: USER_WRAPPER_REGISTRATIONS_CAP = 64 scheme→class
     // registrations, each entry 32 bytes (protocol_ptr/len + class_ptr/len).
     // Slot is free when protocol_ptr is null. 64 × 32 = 2048 bytes.

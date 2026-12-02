@@ -8,7 +8,44 @@
 //! - The replacement is visible before cleanup can run destructors or reenter the same symbol.
 //! - Consumers select semantic marker updates and the release helper for their owner type.
 
-use crate::{abi, Arch, Emitter};
+use crate::{abi, Arch, Emitter, data::StaticStorage};
+
+/// One fixed native symbol that owns a managed runtime value.
+#[derive(Clone, Copy)]
+pub struct StaticOwnerSlot {
+    storage: StaticStorage,
+}
+
+impl StaticOwnerSlot {
+    /// Defines one owner slot and its stable backing symbol.
+    pub const fn new(symbol: &'static str) -> Self {
+        Self { storage: StaticStorage { symbol, bytes: 8 } }
+    }
+
+    /// Returns the physical storage descriptor used by fixed data emission.
+    pub const fn storage(self) -> StaticStorage { self.storage }
+
+    /// Loads the currently published owner.
+    pub fn emit_load(self, emitter: &mut impl Emitter, destination: &str) {
+        emitter.emit_load_symbol_to_reg(destination, self.storage.symbol, 0);
+    }
+
+    /// Publishes an already acquired owner without changing its refcount.
+    pub fn emit_publish(self, emitter: &mut impl Emitter, source: &str) {
+        emitter.emit_store_reg_to_symbol(source, self.storage.symbol, 0);
+    }
+
+    /// Clears the slot without releasing the detached owner.
+    pub fn emit_clear(self, emitter: &mut impl Emitter) {
+        emitter.emit_store_zero_to_symbol(self.storage.symbol, 0);
+    }
+
+    /// Detaches the current owner into `destination` and clears the slot first.
+    pub fn emit_take(self, emitter: &mut impl Emitter, destination: &str) {
+        self.emit_load(emitter, destination);
+        self.emit_clear(emitter);
+    }
+}
 
 /// Stable stack snapshot of the owners displaced by a multi-word publication.
 #[derive(Clone, Copy)]

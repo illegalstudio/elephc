@@ -3067,7 +3067,7 @@ fn store_argc_global_if_needed(ctx: &mut FunctionContext<'_>) {
         return;
     }
     let symbol = ir_global_symbol("argc");
-    ctx.data.add_comm(symbol.clone(), PhpType::Mixed.stack_size().max(8));
+    ctx.data.add_value_storage(symbol.clone(), &PhpType::Mixed);
     let result_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_load_symbol_to_reg(ctx.emitter, result_reg, "_global_argc", 0);
     emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
@@ -3081,7 +3081,7 @@ fn store_argv_global_if_needed(ctx: &mut FunctionContext<'_>) {
     }
     let symbol = ir_global_symbol("argv");
     let array_ty = argv_array_type();
-    ctx.data.add_comm(symbol.clone(), array_ty.stack_size().max(8));
+    ctx.data.add_value_storage(symbol.clone(), &array_ty);
     ctx.emitter.comment("build global $argv array from OS argv");
     abi::emit_call_label(ctx.emitter, "__rt_build_argv");
     crate::codegen_support::emit_box_current_owned_value_as_mixed(ctx.emitter, &array_ty);

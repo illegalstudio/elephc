@@ -116,7 +116,7 @@ pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bo
     emitter.instruction("str x14, [sp, #24]");                                  // save host/header length
 
     // -- build tcp://host[:port] in _fgc_url_addr, adding :80 when absent --
-    abi::emit_symbol_address(emitter, "x9", "_fgc_url_addr");
+    elephc_memoir::buffers::io_scratch::URL_SOCKET_ADDRESS.emit_address(emitter, "x9");
     abi::emit_symbol_address(emitter, "x10", "_ftp_tcp_prefix");
     emitter.instruction("mov x15, #0");                                         // address write index
     emitter.label("__rt_fgc_url_http_tcp_prefix");
@@ -163,7 +163,7 @@ pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bo
     emitter.instruction("ldr x3, [sp, #40]");                                   // path length
     emitter.instruction("bl __rt_http_build_request");                          // build request into _http_req_scratch, returning length
     emitter.instruction("mov x3, x0");                                          // request length for __rt_http_open
-    abi::emit_symbol_address(emitter, "x0", "_fgc_url_addr");
+    elephc_memoir::buffers::io_scratch::URL_SOCKET_ADDRESS.emit_address(emitter, "x0");
     emitter.instruction("ldr x1, [sp, #48]");                                   // TCP address length
     io_scratch::HTTP_REQUEST.emit_address(emitter, "x2");
     emitter.instruction("bl __rt_http_open");                                   // open HTTP response-body fd
@@ -438,7 +438,7 @@ pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bo
     emitter.instruction("str x12, [sp, #16]");                                  // save host pointer
     emitter.instruction("str x14, [sp, #24]");                                  // save host length
 
-    abi::emit_symbol_address(emitter, "x9", "_fgc_url_addr");
+    elephc_memoir::buffers::io_scratch::URL_SOCKET_ADDRESS.emit_address(emitter, "x9");
     abi::emit_symbol_address(emitter, "x10", "_ftp_tcp_prefix");
     emitter.instruction("mov x15, #0");                                         // address write index
     emitter.label("__rt_fgc_url_ftp_tcp_prefix");
@@ -478,7 +478,7 @@ pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bo
     emitter.label("__rt_fgc_url_ftp_addr_done");
     emitter.instruction("str x15, [sp, #48]");                                  // save TCP address length
 
-    abi::emit_symbol_address(emitter, "x9", "_fgc_url_retr");
+    elephc_memoir::buffers::io_scratch::URL_FTP_RETR.emit_address(emitter, "x9");
     emitter.instruction("mov w12, #0x52");                                      // 'R'
     emitter.instruction("strb w12, [x9, #0]");                                  // RETR byte 0
     emitter.instruction("mov w12, #0x45");                                      // 'E'
@@ -509,9 +509,9 @@ pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bo
     emitter.instruction("strb w12, [x9, x15]");                                 // append LF
     emitter.instruction("add x15, x15, #1");                                    // RETR command length
 
-    abi::emit_symbol_address(emitter, "x0", "_fgc_url_addr");
+    elephc_memoir::buffers::io_scratch::URL_SOCKET_ADDRESS.emit_address(emitter, "x0");
     emitter.instruction("ldr x1, [sp, #48]");                                   // TCP control address length
-    abi::emit_symbol_address(emitter, "x2", "_fgc_url_retr");
+    elephc_memoir::buffers::io_scratch::URL_FTP_RETR.emit_address(emitter, "x2");
     emitter.instruction("mov x3, x15");                                         // RETR command length
     emitter.instruction("bl __rt_ftp_open");                                    // open FTP data fd
     emitter.instruction("cmp x0, #0");                                          // did the FTP open fail?
@@ -645,7 +645,7 @@ fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wr
     emitter.instruction("mov QWORD PTR [rbp - 24], r11");                       // save host/header pointer
     emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // save host/header length
 
-    abi::emit_symbol_address(emitter, "r10", "_fgc_url_addr");                  // TCP address scratch buffer
+    elephc_memoir::buffers::io_scratch::URL_SOCKET_ADDRESS.emit_address(emitter, "r10");
     abi::emit_symbol_address(emitter, "r11", "_ftp_tcp_prefix");                // "tcp://" prefix source
     emitter.instruction("xor rcx, rcx");                                        // address write index
     emitter.label("__rt_fgc_url_http_tcp_prefix_x86");
@@ -688,7 +688,7 @@ fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wr
     emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // path pointer
     emitter.instruction("mov rcx, QWORD PTR [rbp - 48]");                       // path length
     emitter.instruction("call __rt_http_build_request");                        // build request into _http_req_scratch, returning length
-    abi::emit_symbol_address(emitter, "rdi", "_fgc_url_addr");                  // TCP address pointer
+    elephc_memoir::buffers::io_scratch::URL_SOCKET_ADDRESS.emit_address(emitter, "rdi");
     emitter.instruction("mov rsi, QWORD PTR [rbp - 56]");                       // TCP address length
     io_scratch::HTTP_REQUEST.emit_address(emitter, "rdx");              // HTTP request pointer
     emitter.instruction("mov rcx, rax");                                        // HTTP request length
@@ -944,7 +944,7 @@ fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wr
     emitter.instruction("mov QWORD PTR [rbp - 24], r11");                       // save host pointer
     emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // save host length
 
-    abi::emit_symbol_address(emitter, "r10", "_fgc_url_addr");                  // TCP address scratch buffer
+    elephc_memoir::buffers::io_scratch::URL_SOCKET_ADDRESS.emit_address(emitter, "r10");
     abi::emit_symbol_address(emitter, "r11", "_ftp_tcp_prefix");                // "tcp://" prefix source
     emitter.instruction("xor rcx, rcx");                                        // address write index
     emitter.label("__rt_fgc_url_ftp_tcp_prefix_x86");
@@ -982,7 +982,7 @@ fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wr
     emitter.label("__rt_fgc_url_ftp_addr_done_x86");
     emitter.instruction("mov QWORD PTR [rbp - 56], rcx");                       // save TCP address length
 
-    abi::emit_symbol_address(emitter, "r10", "_fgc_url_retr");                  // RETR command scratch buffer
+    elephc_memoir::buffers::io_scratch::URL_FTP_RETR.emit_address(emitter, "r10");
     emitter.instruction("mov BYTE PTR [r10 + 0], 0x52");                        // 'R'
     emitter.instruction("mov BYTE PTR [r10 + 1], 0x45");                        // 'E'
     emitter.instruction("mov BYTE PTR [r10 + 2], 0x54");                        // 'T'
@@ -1005,9 +1005,9 @@ fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wr
     emitter.instruction("mov BYTE PTR [r10 + rcx], 0x0a");                      // append LF
     emitter.instruction("inc rcx");                                             // RETR command length
 
-    abi::emit_symbol_address(emitter, "rdi", "_fgc_url_addr");                  // TCP control address pointer
+    elephc_memoir::buffers::io_scratch::URL_SOCKET_ADDRESS.emit_address(emitter, "rdi");
     emitter.instruction("mov rsi, QWORD PTR [rbp - 56]");                       // TCP control address length
-    abi::emit_symbol_address(emitter, "rdx", "_fgc_url_retr");                  // RETR command pointer
+    elephc_memoir::buffers::io_scratch::URL_FTP_RETR.emit_address(emitter, "rdx");
     emitter.instruction("call __rt_ftp_open");                                  // open FTP data fd (rcx already holds command length)
     emitter.instruction("cmp rax, 0");                                          // did the FTP open fail?
     emitter.instruction("jl __rt_fgc_url_ftp_fail_x86");                        // failed open returns PHP false

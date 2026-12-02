@@ -189,8 +189,9 @@ pub(super) fn emit_x86_64_output(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_incref");                                     // retain one eval-owned boxed Mixed cell
 
     label_c_global(emitter, "__elephc_eval_pcntl_aot_signal_handler");
-    abi::emit_symbol_address(emitter, "r10", "__rt_pcntl_handler_value");
-    emitter.instruction("mov rax, QWORD PTR [r10 + rdi*8]");                    // load the AOT table's original boxed PHP handler
+    elephc_memoir::pcntl_handlers::emit_load_field(
+        emitter, elephc_memoir::pcntl_handlers::Field::Value, "rax", "rdi", "r10",
+    );
     emitter.instruction("test rax, rax");                                       // untouched entries have no handler owner
     emitter.instruction("jz __elephc_eval_pcntl_aot_signal_handler_none_x86");  // return null for an empty table entry
     emitter.instruction("jmp __rt_incref");                                     // give eval an independent owner of the handler value

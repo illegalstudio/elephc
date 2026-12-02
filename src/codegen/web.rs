@@ -96,7 +96,7 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     // A normal or throwing `__set` call unlinks its stack-backed recursion node locally. The web
     // reset is the final backstop for non-Throwable request escapes, before the retired request
     // stack can be reused and before any reset destructor performs another property write.
-    abi::emit_store_zero_to_symbol(emitter, "_magic_set_guard_head", 0);
+    elephc_memoir::reference_cells::magic_set_guard::emit_clear_head(emitter);
     abi::emit_store_zero_to_symbol(emitter, elephc_memoir::coroutine_storage::MAIN_SAVED_MAGIC_SET_GUARD, 0);
     // The remaining transient owners point into the request heap. Clear them before the static
     // and global cleanup below can run user destructors: a destructor that echoes, throws, or
