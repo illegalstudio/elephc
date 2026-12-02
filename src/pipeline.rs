@@ -1333,13 +1333,6 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     if prelude_inventory.groups.contains_key("array_merge") {
         forced_groups.insert("array_merge".to_string());
     }
-    let ast = crate::filter_var_prelude::inject_if_used(ast, &mut prelude_inventory);
-    if prelude_inventory
-        .groups
-        .contains_key(crate::filter_var_prelude::FILTER_VAR_GROUP)
-    {
-        forced_groups.insert(crate::filter_var_prelude::FILTER_VAR_GROUP.to_string());
-    }
     // Computed-key `$GLOBALS[$name]` accesses become snapshot reads and helper calls, which the
     // backend-gap prelude then declares.
     let mut ast = ast;

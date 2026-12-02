@@ -503,9 +503,6 @@ fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, 
     if let Some(value) = lower_eval_class_probe(ctx, canonical, args, expr) {
         return value;
     }
-    if let Some(value) = lower_static_filter_var(ctx, canonical, args, expr) {
-        return value;
-    }
     let extension_builtin = source_prefers_extension_builtin(canonical);
     // A call the compiler built itself (the `$_SERVER` seeding calls `getenv()`) names the
     // builtin, never a program's `extern` (or its function-table entry) of the same name.

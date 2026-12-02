@@ -91,7 +91,6 @@ pub mod error_log;
 pub mod error_reporting;
 pub mod exec;
 pub mod extension_loaded;
-pub mod filter_var;
 pub mod get_cfg_var;
 pub mod gc_collect_cycles;
 pub mod gc_disable;

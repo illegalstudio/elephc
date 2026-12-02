@@ -34,7 +34,6 @@ pub(crate) mod fibers;
 /// The identifiers themselves are catalogued; this module is the compiler's own lookup table
 /// for folding a `FILTER_*` literal and for parsing the static `options` array, which the
 /// catalog has no shape for.
-pub(crate) mod filter_constants;
 /// C FFI type mapping utilities.
 mod ffi;
 /// PHP parameter-binding rules: coercive scalar binding and callable-name strings.

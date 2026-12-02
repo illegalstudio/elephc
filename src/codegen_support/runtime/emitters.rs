@@ -12,7 +12,7 @@ mod managed;
 mod platform;
 
 use super::{
-    bcmath, callables, curl, diagnostics, exceptions, filter, generators, numeric, round_mode,
+    bcmath, callables, curl, diagnostics, exceptions, generators, numeric, round_mode,
     strings, system,
 };
 use crate::codegen_support::emit::Emitter;
@@ -339,13 +339,6 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
 
     managed::emit_managed_runtime(emitter, features);
     platform::emit_platform_runtime(emitter, features);
-    filter::emit_filter_trim_ws(emitter);
-    filter::emit_filter_int_range(emitter);
-    filter::emit_filter_validate_int(emitter);
-    filter::emit_filter_validate_float(emitter);
-    filter::emit_filter_validate_bool_str(emitter);
-    filter::emit_filter_validate_ip4(emitter);
-    filter::emit_filter_validate_ip6(emitter);
 }
 
 #[cfg(test)]

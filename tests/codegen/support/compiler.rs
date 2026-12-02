@@ -672,10 +672,6 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     let resolved = elephc::array_ucompare_prelude::inject_if_used(resolved, &mut prelude_inventory);
     let resolved = elephc::attribute_prelude::inject_if_used(resolved, &mut prelude_inventory);
     let resolved = elephc::array_merge_prelude::inject_if_used(resolved, &mut prelude_inventory);
-    // Mirrors `pipeline::compile`, which injects this between `array_merge` and the backend
-    // gap prelude. Omitting it here left the harness unable to compile any `filter_var()`
-    // call with a runtime `$filter`, so that whole path had no test coverage at all.
-    let resolved = elephc::filter_var_prelude::inject_if_used(resolved, &mut prelude_inventory);
     // Mirrors `pipeline::compile`: the error-handling surface (`trigger_error()`,
     // `set_error_handler()`, `error_reporting()`, ...) is injected when the program names it,
     // or defines a constant under a computed name, whose prelude warns through it. Without it a
@@ -807,12 +803,6 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
         .contains_key(elephc::error_handling_prelude::SHUTDOWN_RUN_GROUP)
     {
         forced_groups.insert(elephc::error_handling_prelude::SHUTDOWN_RUN_GROUP.to_string());
-    }
-    if prelude_inventory
-        .groups
-        .contains_key(elephc::filter_var_prelude::FILTER_VAR_GROUP)
-    {
-        forced_groups.insert(elephc::filter_var_prelude::FILTER_VAR_GROUP.to_string());
     }
     let optimized = elephc::optimize::prune_unreachable_declarations(
         optimized,

@@ -83,7 +83,6 @@ pub(crate) mod stream_args_prelude;
 /// Narrow PHP-level fallbacks for builtin shapes not handled natively yet.
 pub mod backend_gap_prelude;
 mod standard_gap_prelude;
-mod filter_ext_prelude;
 mod string_bitnot_prelude;
 mod strnatcmp_prelude;
 mod strtok_prelude;
@@ -123,7 +122,6 @@ mod eval_aot;
 /// `#[Export]` attribute scan for cdylib emission.
 pub mod exports;
 /// Dynamic-filter dispatch prelude used by source-sensitive `filter_var()` lowering.
-pub mod filter_var_prelude;
 /// Fast non-cryptographic hash-map aliases for the compiler's internal keying.
 pub mod fast_hash;
 /// PHP variadic-argument introspection (`func_num_args`/`func_get_args`/`func_get_arg`) desugaring.

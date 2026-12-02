@@ -33,8 +33,6 @@ mod eval_scope;
 mod exceptions;
 pub(crate) use exceptions::deep_cleanup::Scope as CleanupScope;
 mod fibers;
-/// `ext/filter` parsers used by `filter_var()` specialized lowering.
-mod filter;
 /// Runtime helpers for generator state management (yield, resume, stack frames).
 pub(crate) mod generators;
 mod io;

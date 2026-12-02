@@ -36,7 +36,6 @@ mod constants;
 mod dynamic_callable_factory;
 mod array_merge_values;
 use array_merge_values::lower_array_value_for_merge;
-mod filter;
 mod late_bound_call;
 mod nullsafe_chain;
 mod ref_place_args;
@@ -189,7 +188,6 @@ mod array_splice;
 use array_splice::lower_array_splice_args;
 
 use scalar_literals::*;
-use filter::*;
 use numeric_binary::*;
 use string_concat::*;
 use comparisons::*;
