@@ -96,7 +96,7 @@ pub(in crate::ir_lower::expr) fn int_keyed_hash_receiver_type(
     sig: Option<&FunctionSig>,
     args: &[Expr],
 ) -> Option<PhpType> {
-    let receiver = visible_array_receiver(sig, args)?;
+    let receiver = visible_array_receiver(sig, args, ctx.semantic_profile)?;
     let ExprKind::Variable(name) = &receiver.kind else {
         return None;
     };
@@ -118,7 +118,7 @@ pub(in crate::ir_lower::expr) fn reindex_lowered_splice_receiver(
     args: &[Expr],
     operands: &mut [crate::ir::ValueId],
 ) {
-    let Some(receiver) = visible_array_receiver(sig, args) else {
+    let Some(receiver) = visible_array_receiver(sig, args, ctx.semantic_profile) else {
         return;
     };
     let ExprKind::Variable(name) = &receiver.kind else {
@@ -363,7 +363,7 @@ pub(super) fn int_keyed_hash_local(
     sig: Option<&FunctionSig>,
     args: &[Expr],
 ) -> Option<(String, PhpType, crate::span::Span)> {
-    let receiver = visible_array_receiver(sig, args)?;
+    let receiver = visible_array_receiver(sig, args, ctx.semantic_profile)?;
     let ExprKind::Variable(name) = &receiver.kind else {
         return None;
     };
@@ -396,9 +396,13 @@ pub(super) fn emit_array_values(
 }
 
 /// Returns the array variable passed as parameter 0 when it is not buried in a spread.
-pub(super) fn visible_array_receiver(sig: Option<&FunctionSig>, args: &[Expr]) -> Option<Expr> {
+pub(super) fn visible_array_receiver(
+    sig: Option<&FunctionSig>,
+    args: &[Expr],
+    profile: elephc_semantics::SemanticProfile,
+) -> Option<Expr> {
     if let Some(sig) = sig {
-        if let Some(plan) = plan_key_sort_args(sig, args, ctx.semantic_profile) {
+        if let Some(plan) = plan_key_sort_args(sig, args, profile) {
             return plan
                 .into_iter()
                 .find_map(|(slot, arg)| (slot == 0).then_some(arg))
