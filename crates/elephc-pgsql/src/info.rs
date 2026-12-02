@@ -5,7 +5,7 @@
 //! - The PHP pgsql metadata and prepared statement functions.
 //!
 //! Key details:
-//! - OID lookups use the originating connection when available.
+//! - Field names are cached per request. A miss queries the originating connection.
 //! - Column and row indices are validated before conversion to libpq integers.
 
 use super::*;
@@ -68,20 +68,53 @@ fn remember(text: &CStr) -> *const c_char {
     })
 }
 
-/// Wraps a single libpq result lookup in the same wait monitor used for queries.
-unsafe fn scalar(conn: Conn, sql: &CStr) -> *const c_char {
+/// Runs a metadata query and keeps nonempty tuple results alive for the caller.
+unsafe fn query_rows(conn: Conn, sql: &CStr) -> Option<QueryResult> {
     if discard_pending(conn) < 0 {
-        return ptr::null();
+        return None;
     }
     let raw = hooks().timed(|| ffi::PQexec(conn, sql.as_ptr()));
     if raw.is_null() {
-        return ptr::null();
+        return None;
     }
-    let r = QueryResult(raw);
-    if ffi::PQresultStatus(r.0) != 2 || ffi::PQntuples(r.0) == 0 {
-        return ptr::null();
+    let result = QueryResult(raw);
+    (ffi::PQresultStatus(raw) == 2 && ffi::PQntuples(raw) > 0).then_some(result)
+}
+
+/// Copies the first cell before releasing the temporary result.
+unsafe fn scalar(conn: Conn, sql: &CStr) -> *const c_char {
+    query_rows(conn, sql).map_or(ptr::null(), |r| {
+        remember(CStr::from_ptr(ffi::PQgetvalue(r.0, 0, 0)))
+    })
+}
+
+/// PHP loads every type on a type miss, but only the requested table on a table miss.
+unsafe fn field_name(s: &mut Handles, key: i64, oid: c_uint, is_type: bool) -> *const c_char {
+    let names = if is_type { &mut s.field_types } else { &mut s.field_tables };
+    if let Some(name) = names.get(&oid) {
+        return remember(name);
     }
-    remember(CStr::from_ptr(ffi::PQgetvalue(r.0, 0, 0)))
+    let Some(conn) = s.result_connections.get(&key).and_then(|id| s.connections.get(id)) else {
+        return ptr::null();
+    };
+    let table_query;
+    let sql = if is_type {
+        c"SELECT oid, typname FROM pg_catalog.pg_type"
+    } else {
+        table_query = CString::new(format!("SELECT oid, relname FROM pg_catalog.pg_class WHERE oid={oid}")).unwrap();
+        &table_query
+    };
+    let Some(result) = query_rows(conn.0, sql) else {
+        return ptr::null();
+    };
+    for row in 0..ffi::PQntuples(result.0) {
+        let id = CStr::from_ptr(ffi::PQgetvalue(result.0, row, 0));
+        if let Some(id) = id.to_str().ok().and_then(|v| v.parse::<c_uint>().ok()) {
+            let name = CStr::from_ptr(ffi::PQgetvalue(result.0, row, 1));
+            names.insert(id, name.to_owned());
+        }
+    }
+    names.get(&oid).map_or(ptr::null(), |name| remember(name))
 }
 
 /// Returns named connection details, including session parameters and JIT settings.
@@ -294,7 +327,7 @@ pub unsafe extern "C" fn elephc_pg_result_text(
     op: *const c_char,
     field: i64,
 ) -> *const c_char {
-    HANDLES.with_borrow(|s| {
+    HANDLES.with_borrow_mut(|s| {
         let Some(r) = s.results.get(&key) else {
             return ptr::null();
         };
@@ -307,25 +340,9 @@ pub unsafe extern "C" fn elephc_pg_result_text(
             b"field_type" | b"field_table"
                 if (0..i64::from(ffi::PQnfields(r))).contains(&field) =>
             {
-                let Some(c) = s
-                    .result_connections
-                    .get(&key)
-                    .and_then(|id| s.connections.get(id))
-                else {
-                    return ptr::null();
-                };
-                let sql = if op == b"field_type" {
-                    format!(
-                        "SELECT typname FROM pg_catalog.pg_type WHERE oid={}",
-                        PQftype(r, field as i32)
-                    )
-                } else {
-                    format!(
-                        "SELECT relname FROM pg_catalog.pg_class WHERE oid={}",
-                        PQftable(r, field as i32)
-                    )
-                };
-                scalar(c.0, &CString::new(sql).unwrap())
+                let is_type = op == b"field_type";
+                let oid = if is_type { PQftype(r, field as i32) } else { PQftable(r, field as i32) };
+                field_name(s, key, oid, is_type)
             }
             _ => ptr::null(),
         }

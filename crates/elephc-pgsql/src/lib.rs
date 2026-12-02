@@ -68,6 +68,8 @@ struct Handles {
     pool: HashMap<Vec<u8>, Rc<Connection>>,
     results: HashMap<i64, QueryResult>,
     result_connections: HashMap<i64, i64>,
+    field_types: HashMap<u32, CString>,
+    field_tables: HashMap<u32, CString>,
     error: CString,
 }
 

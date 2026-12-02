@@ -9,3 +9,7 @@ bool(true)
 bool(false)
 bool(false)
 bool(true)
+int4 pgsql_state_probe
+text pgsql_state_probe
+int4 pgsql_state_probe
+string(2) "42"

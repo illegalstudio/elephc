@@ -134,7 +134,9 @@ pub extern "C" fn elephc_pg_request_end() {
             *conn.1.borrow_mut() = Weak::new();
         }
     });
-    HANDLES.with_borrow(|s| {
+    HANDLES.with_borrow_mut(|s| {
+        s.field_types.clear();
+        s.field_tables.clear();
         for notices in s.notices.values() {
             notices.borrow_mut().clear();
         }
