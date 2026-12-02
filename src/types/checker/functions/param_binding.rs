@@ -2065,4 +2065,23 @@ echo apply($argc > 0 ? ($m = "addslashes") : "trim"), apply($argc > 0 ? ($s[0] =
             assert!(!names.contains(name), "unexpected {name} in {names:?}");
         }
     }
+
+    /// Verifies a literal handed to a `string` parameter of a function that declares a
+    /// `callable` return is recorded (the string may come back as the callable), while the same
+    /// call to a function returning `string` records nothing.
+    #[test]
+    fn records_literals_handed_to_a_callable_returning_function() {
+        let names = recorded_names(
+            r#"<?php
+function named(string $name): callable { return $name; }
+function plain(string $name): string { return $name; }
+$f = named($argc > 0 ? "strtoupper" : "strtolower");
+echo $f("a"), plain("ucwords");
+"#,
+        );
+        for name in ["strtoupper", "strtolower"] {
+            assert!(names.contains(name), "missing {name} in {names:?}");
+        }
+        assert!(!names.contains("ucwords"), "unexpected ucwords in {names:?}");
+    }
 }
