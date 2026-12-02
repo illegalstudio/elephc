@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -67,6 +68,17 @@ class RecoveryStates(unittest.TestCase):
         self.assertEqual(prepare("downloaded", "retryable-transfer", "curl"), "retryable-transfer")
         self.assertEqual(attempt_status("retryable-transfer", "skipped"), "retryable-transfer")
         self.assertEqual(attempt_status("ready", "success"), "passed")
+        with tempfile.TemporaryDirectory(prefix=".shard-attempt.", dir=ROOT) as tmp:
+            output_path = Path(tmp) / "output"
+            env = {**os.environ, "PREPARED": "ready", "TESTS_OUTCOME": "failure",
+                   "GITHUB_OUTPUT": str(output_path)}
+            result = subprocess.run(
+                [sys.executable, "-B", "scripts/ci/shard_recovery.py", "attempt"],
+                cwd=ROOT, env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(output_path.read_text(), "status=failed\n")
+            self.assertIn("no successful test execution", result.stderr)
         for prepared, tests in (("ready", "skipped"), ("ready", "failure"),
                                 ("retryable-transfer", "success"), ("", "success")):
             with self.assertRaises(ValueError):
@@ -74,7 +86,7 @@ class RecoveryStates(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare("downloaded", "skipped", "curl")
 
-    def test_only_two_verdict_combinations_can_pass(self):
+    def test_verdict_accepts_only_passed_or_one_recovery(self):
         """Run the actual checkout-free workflow gate against every result combination."""
         workflow = read_yaml(ROOT / ".github/workflows/ci-test-shard.yml")
         script = workflow["jobs"]["verdict"]["steps"][0]["run"]
@@ -86,19 +98,28 @@ class RecoveryStates(unittest.TestCase):
                                     capture_output=True, text=True)
             return result.returncode == 0
 
+        def startup_recovered(first, state, second, recovered):
+            """A container pull dies with no status; one fresh runner may then pass."""
+            return (first == "failure" and state == "" and second == "success" and recovered == "passed")
+
         results = ("success", "failure", "cancelled", "skipped", "")
-        statuses = ("passed", "retryable-transfer", "", "ready")
+        statuses = ("passed", "retryable-transfer", "failed", "", "ready")
         for first in results:
             for state in statuses:
                 for second in results:
                     for recovered in statuses:
                         primary = {"result": first, "outputs": {"status": state}}
                         recovery = {"result": second, "outputs": {"status": recovered}}
-                        expected = first == "success" and (
+                        expected = (first == "success" and (
                             (state == "passed" and second == "skipped") or
-                            (state == "retryable-transfer" and second == "success" and recovered == "passed"))
+                            (state == "retryable-transfer" and second == "success" and recovered == "passed")
+                        )) or startup_recovered(first, state, second, recovered)
                         self.assertEqual(verdict(primary, recovery), expected, (primary, recovery))
         self.assertFalse(verdict({"result": "success"}, {"result": "skipped"}))
+        self.assertTrue(verdict(
+            {"result": "failure", "outputs": {}},
+            {"result": "success", "outputs": {"status": "passed"}},
+        ))
 
     @patch("shard_recovery.subprocess.check_output", return_value="a" * 40 + "\n")
     def test_checkout_and_producer_identity_are_frozen(self, _head):

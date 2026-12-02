@@ -78,7 +78,13 @@ jobs:
   recovery:
     name: recovery runner
     needs: primary
-    if: '!cancelled() && needs.primary.result == ''success'' && needs.primary.outputs.status == ''retryable-transfer'''
+    # A transfer failure is reported by a successful primary job. A Linux container
+    # pull that dies before any step leaves result=failure and an empty status;
+    # that gets the same one fresh runner. A published `failed` status does not.
+    if: >-
+      !cancelled() &&
+      ((needs.primary.result == 'success' && needs.primary.outputs.status == 'retryable-transfer') ||
+       (needs.primary.result == 'failure' && needs.primary.outputs.status == ''))
     runs-on: ${{ inputs.target == 'macos-aarch64' && 'macos-15' || (inputs.target == 'linux-aarch64' && 'ubuntu-24.04-arm'
       || 'ubuntu-24.04') }}
     timeout-minutes: ${{ inputs.job-timeout }}
@@ -122,8 +128,11 @@ jobs:
           ATTEMPTS: ${{ toJSON(needs) }}
         run: |
           jq -e '
-            .primary.result == "success" and
-            ((.primary.outputs.status == "passed" and .recovery.result == "skipped") or
-             (.primary.outputs.status == "retryable-transfer" and
-              .recovery.result == "success" and .recovery.outputs.status == "passed"))
+            (.primary.result == "success" and
+             ((.primary.outputs.status == "passed" and .recovery.result == "skipped") or
+              (.primary.outputs.status == "retryable-transfer" and
+               .recovery.result == "success" and .recovery.outputs.status == "passed"))) or
+            (.primary.result == "failure" and
+             (.primary.outputs.status == null or .primary.outputs.status == "") and
+             .recovery.result == "success" and .recovery.outputs.status == "passed")
           ' <<< "$ATTEMPTS"

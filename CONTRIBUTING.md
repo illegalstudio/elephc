@@ -252,8 +252,11 @@ on the same runner.
 The 21 sharded host test jobs use `ci-test-shard.yml`, which runs the same
 `test-shard-attempt` action on the original runner and, when needed, one fresh
 runner. Recovery requires all three downloads to have positively classified
-transport failures. Authentication errors, missing artifacts, completed-body
-digest errors, archive validation errors and test failures are not eligible.
+transport failures, or a Linux job that dies before any step (the runner's
+container image pull fails and publishes no status). Authentication errors,
+missing artifacts, completed-body digest errors, archive validation errors and
+test failures are not eligible. A test failure publishes `failed` before the
+step exits, so it does not receive that fresh runner.
 The source SHA, producer run and attempt, partition, worker limits and Linux image
 digest stay fixed. Setup and tests are shared by both executions.
 

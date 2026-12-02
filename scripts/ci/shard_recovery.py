@@ -69,7 +69,15 @@ def main():
     elif action == "prepare":
         output(prepare(os.environ["ARCHIVE_STATUS"], os.environ["CURL_STATUS"], os.environ["FAMILY"]))
     elif action == "attempt":
-        output(attempt_status(os.environ["PREPARED"], os.environ["TESTS_OUTCOME"]))
+        try:
+            status = attempt_status(os.environ["PREPARED"], os.environ["TESTS_OUTCOME"])
+        except ValueError as error:
+            # Publish before failing so a test failure is distinct from a job that
+            # died before any step, such as the runner's container image pull.
+            output("failed")
+            print(error, file=sys.stderr)
+            raise
+        output(status)
     else:
         raise ValueError("Unknown shard recovery operation")
 

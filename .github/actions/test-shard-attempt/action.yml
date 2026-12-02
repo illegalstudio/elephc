@@ -30,7 +30,7 @@ inputs:
     required: true
 outputs:
   status:
-    description: passed or retryable-transfer; all other outcomes fail this action
+    description: passed, retryable-transfer, or failed; a missing status means the job died before any step
     value: ${{ steps.result.outputs.status }}
 runs:
   using: composite
