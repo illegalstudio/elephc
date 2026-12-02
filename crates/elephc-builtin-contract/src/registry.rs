@@ -212,7 +212,7 @@ mod tests {
         // +5: the password_* provider functions.
         // +1: the internal `__elephc_str_zero` payload-wipe helper.
         // +4: the internal `__elephc_ptr*` aliases the pack prelude calls.
-        assert_eq!(contracts().len(), 1475 + curl_surface);
+        assert_eq!(contracts().len(), 1485 + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }

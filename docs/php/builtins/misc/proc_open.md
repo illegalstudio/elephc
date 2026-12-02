@@ -6,7 +6,7 @@ description: "Executes a command and opens file pointers for input/output."
 ## proc_open()
 
 ```php
-function proc_open(array|string $command, array $descriptor_spec, mixed $pipes, ?string $cwd = null, ?array $env_vars = null, ?array $options = null): mixed
+function proc_open(array|string $command, array $descriptor_spec, mixed &$pipes, ?string $cwd = null, ?array $env_vars = null, ?array $options = null): mixed
 ```
 
 Executes a command and opens file pointers for input/output.

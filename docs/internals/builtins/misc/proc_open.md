@@ -35,7 +35,7 @@ description: "Compiler internals for proc_open(): lowering path, type checks, an
 ## Signature summary
 
 ```php
-function proc_open(array|string $command, array $descriptor_spec, mixed $pipes, ?string $cwd = null, ?array $env_vars = null, ?array $options = null): mixed
+function proc_open(array|string $command, array $descriptor_spec, mixed &$pipes, ?string $cwd = null, ?array $env_vars = null, ?array $options = null): mixed
 ```
 
 ## What the type checker enforces

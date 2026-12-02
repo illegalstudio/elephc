@@ -444,14 +444,15 @@ mod tests {
         // two line-aware diagnostic helpers, the internal memory limit setter, the
         // three compiled-pattern helpers the `preg_grep()` prelude calls, the internal
         // `parse_str()` query parser, the internal unserialize property store, the PHAR
-        // validity probe, and the internal `__elephc_str_zero` payload-wipe helper.
-        assert_eq!(eval_internal, 156);
-        // 30 registry builtins awaiting eval homes, plus the PHP-visible prelude-provided
-        // and name-resolver-rewritten functions eval does not reach (see `eval_support`);
-        // the ten deprecated `zip_*` procedures, `pack`, the sodium procedures outside the
-        // eight by-reference mutators, and the five password provider functions are part of
-        // that latter group.
-        assert_eq!(eval_pending, 398);
+        // validity probe, and the internal `__elephc_str_zero` payload-wipe helper. The proc
+        // prelude's five resource helpers too.
+        assert_eq!(eval_internal, 161);
+        // 35 registry builtins awaiting eval homes (the five `proc_*` functions among them),
+        // plus the PHP-visible prelude-provided and name-resolver-rewritten functions eval
+        // does not reach (see `eval_support`); the ten deprecated `zip_*` procedures, `pack`,
+        // the sodium procedures outside the eight by-reference mutators, and the five password
+        // provider functions are part of that latter group.
+        assert_eq!(eval_pending, 403);
         // The shared mbstring catalog adds sixty-four registry contracts, including
         // its internal INI helper, to the prior compiler registry surface; the eleven
         // `__elephc_opcache_rt_*` runtime script-cache helpers rolled through above add the rest.
@@ -469,7 +470,7 @@ mod tests {
         // compiled-pattern helpers, the internal `parse_str()` query parser, the internal
         // unserialize property store and PHAR validity probe, the seven ext/posix bridge
         // builtins as ordinary PCNTL registry operations, and `__elephc_str_zero`.
-        assert_eq!(aot_registry, 966);
+        assert_eq!(aot_registry, 976);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces, and the
         // ten deprecated `zip_*` procedures), and name-resolver rewrites remain outside the
@@ -538,8 +539,9 @@ mod tests {
         // three internal compiled-pattern helpers, the internal `parse_str()` parser, the
         // internal unserialize property store and PHAR validity probe, the ten deprecated
         // `zip_*` procedures and `pack`, whose eval implementations do not exist, the sodium
-        // procedures outside the eight mutators, and the five password provider functions.
-        assert_eq!(unsupported, 554);
+        // procedures outside the eight mutators, the five password provider functions, and
+        // the five `proc_*` functions with their five internal resource helpers.
+        assert_eq!(unsupported, 564);
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
             Some(EvalExecution::Adapter {
