@@ -133,6 +133,22 @@ pub(super) fn lower_type_in_scope(
             let variants = lower_type_variant(scope, *atom, relative)?.into_iter().collect();
             EvalParameterType::new(variants, true)
         }
+        // `(A&B)|null` and `null|(A&B)`: every atom of the group matches, or the value is null.
+        TypeExpr::Union(members)
+            if members.len() == 2
+                && members.iter().any(|member| matches!(member, TypeExpr::Intersection(_)))
+                && members.iter().any(|member| matches!(member,
+                    TypeExpr::Named(name) if name.kind == NameKind::Unqualified && name.as_str().eq_ignore_ascii_case("null"))) =>
+        {
+            let group = members.into_iter().find_map(|member| match member {
+                TypeExpr::Intersection(group) => Some(group),
+                _ => None,
+            })?;
+            let variants = group.into_iter()
+                .map(|member| lower_type_variant(scope, member, relative).flatten())
+                .collect::<Option<_>>()?;
+            EvalParameterType::intersection_allowing_null(variants, true)
+        }
         TypeExpr::Union(members) => {
             let mut nullable = false;
             let mut variants = Vec::with_capacity(members.len());
