@@ -7850,6 +7850,29 @@ fclose($f);
     );
 }
 
+/// Verifies `fclose()` of a php://memory/temp stream forgets its origin in a CLI build.
+///
+/// Expected stdout is PHP 8.5's verbatim output for this program. The `_stream_origin`
+/// stamp was only retired by the web-application close path, so in an ordinary build the
+/// next descriptor to reuse the closed number (a `php://stdin` duplicate, a socket pair)
+/// reported `MEMORY` / `TEMP` from `stream_get_meta_data()`.
+#[test]
+fn test_fclose_php_memory_does_not_leak_origin_to_reused_descriptor() {
+    let out = compile_and_run(
+        r#"<?php
+$m = fopen('php://memory', 'w+');
+fclose($m);
+$in = fopen('php://stdin', 'r');
+var_dump(stream_get_meta_data($in)['stream_type'] !== 'MEMORY');
+fclose($in);
+fclose(fopen('php://temp', 'r'));
+$p = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+var_dump(stream_get_meta_data($p[0])['stream_type'] !== 'TEMP');
+"#,
+    );
+    assert_eq!(out, "bool(true)\nbool(true)\n");
+}
+
 /// Verifies a throwing wrapper read closes its hidden file_get_contents() handle.
 ///
 /// Without exceptional cleanup, repeated caught failures fill all 256 wrapper handle
