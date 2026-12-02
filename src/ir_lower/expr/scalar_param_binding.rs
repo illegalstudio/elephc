@@ -22,6 +22,7 @@
 use super::*;
 
 /// Where a parameter binding happens, for the `TypeError` PHP raises when it refuses a value.
+#[allow(dead_code)] // Built by binding sites outside call argument lowering.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ParamBindingSite<'a> {
     /// The callee as PHP names it in the message: `f`, `C::m`, `C::__construct`.
@@ -46,6 +47,7 @@ pub(crate) fn scalar_union_param_declaration(declared: &PhpType) -> bool {
 /// parameter's storage. Throws PHP's `TypeError` for a refused value, using `site` for the text.
 ///
 /// Returns `value` unchanged when `declared` is not such a union or `value` is not boxed.
+#[allow(dead_code)] // The entry point for binding sites outside call argument lowering.
 pub(crate) fn bind_scalar_union_param(
     ctx: &mut LoweringContext<'_, '_>,
     value: LoweredValue,
