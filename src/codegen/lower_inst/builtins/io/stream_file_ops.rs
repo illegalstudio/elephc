@@ -136,6 +136,15 @@ fn retire_fd_metadata(ctx: &mut FunctionContext<'_>) {
     // -- retire the independently persisted connection host while preserving the descriptor --
     let fd = abi::int_result_reg(ctx.emitter);
     let base = if ctx.emitter.target.arch == Arch::AArch64 { "x9" } else { "r9" };
+    // -- the per-descriptor tables cover descriptors 0..255; a larger one has no entries --
+    let retired = ctx.next_label("fd_metadata_retired");
+    if ctx.emitter.target.arch == Arch::AArch64 {
+        ctx.emitter.instruction("cmp x0, #256");                                // does the descriptor index the per-fd tables?
+        ctx.emitter.instruction(&format!("b.hs {retired}"));                    // larger descriptors have no metadata to retire
+    } else {
+        ctx.emitter.instruction("cmp rax, 256");                                // does the descriptor index the per-fd tables?
+        ctx.emitter.instruction(&format!("jae {retired}"));                     // larger descriptors have no metadata to retire
+    }
     abi::emit_push_reg(ctx.emitter, fd);
     abi::emit_symbol_address(ctx.emitter, base, "_stream_connect_host");
     ctx.emitter.instruction(if ctx.emitter.target.arch == Arch::AArch64 { "add x9, x9, x0, lsl #4" } else { "shl rax, 4" }); // derive the connection-host pair index
@@ -156,6 +165,7 @@ fn retire_fd_metadata(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(if ctx.emitter.target.arch == Arch::AArch64 { "strb wzr, [x9, x0]" } else { "mov BYTE PTR [r9 + rax], 0" }); // retire filter IDs, EOF state and php:// origin with this descriptor
         }
     }
+    ctx.emitter.label(&retired);
 }
 
 /// Publishes an assembly-only callback so implicit close never enters PHP through a Rust frame.

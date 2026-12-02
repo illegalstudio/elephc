@@ -265,6 +265,8 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
     emitter.label("__rt_fopen_opened");
     abi::emit_symbol_address(emitter, "x9", "_eof_flags");
     emitter.instruction("strb wzr, [x9, x0]");                                  // clear stale EOF state for the newly opened descriptor
+    emitter.instruction("cmp x0, #256");                                        // the origin table covers descriptors 0..255
+    emitter.instruction("b.hs __rt_fopen_return");                              // larger descriptors carry no origin stamp
     abi::emit_symbol_address(emitter, "x9", "_stream_origin");
     emitter.instruction("strb wzr, [x9, x0]");                                  // a plain file open carries no php:// origin
     emitter.label("__rt_fopen_return");
@@ -524,6 +526,8 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
     emitter.instruction("cdqe");                                                // normalize the successful C int fd into the runtime's 64-bit descriptor value
     abi::emit_symbol_address(emitter, "r10", "_eof_flags");                     // materialize the eof-flag table for the newly opened descriptor
     emitter.instruction("mov BYTE PTR [r10 + rax], 0");                         // clear stale EOF state before returning the descriptor
+    emitter.instruction("cmp rax, 256");                                        // the origin table covers descriptors 0..255
+    emitter.instruction("jae __rt_fopen_return_x86");                           // larger descriptors carry no origin stamp
     abi::emit_symbol_address(emitter, "r10", "_stream_origin");                 // materialize the php:// origin table for the newly opened descriptor
     emitter.instruction("mov BYTE PTR [r10 + rax], 0");                         // a plain file open carries no php:// origin
     emitter.label("__rt_fopen_return_x86");
