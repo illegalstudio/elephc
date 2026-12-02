@@ -211,7 +211,7 @@ fn assoc_array_values_target(inst: &Instruction, source_value: &PhpType) -> PhpT
 }
 
 /// Returns the runtime tag a converted scalar entry must carry to be copied as it is.
-fn converted_scalar_tag(target: &PhpType) -> Option<u8> {
+fn converted_scalar_tag(target: &PhpType) -> Option<elephc_memoir::ValueTag> {
     matches!(target, PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str)
         .then(|| crate::codegen::runtime_value_tag(target))
 }
@@ -371,11 +371,15 @@ fn emit_assoc_array_converted_append_aarch64(ctx: &mut FunctionContext<'_>, targ
     if matches!(target, PhpType::Str) {
         ctx.emitter.instruction("ldp x1, x2, [sp, #16]");                       // reload the owned persisted string
         ctx.emitter.instruction("add sp, sp, #32");                             // drop the conversion slots before the fixed-layout append
-        emit_append_string_value_aarch64(ctx, "x1", "x2");
+        elephc_memoir::values::packed_slots::emit_append_string_value_aarch64(
+            ctx.emitter,
+            "x1",
+            "x2",
+        );
     } else {
         ctx.emitter.instruction("ldr x0, [sp, #16]");                           // reload the converted scalar word
         ctx.emitter.instruction("add sp, sp, #32");                             // drop the conversion slots before the fixed-layout append
-        emit_append_word_value_aarch64(ctx, "x0");
+        elephc_memoir::values::packed_slots::emit_append_word_value_aarch64(ctx.emitter, "x0");
     }
 }
 
@@ -491,11 +495,15 @@ fn emit_assoc_array_converted_append_x86_64(ctx: &mut FunctionContext<'_>, targe
         ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 16]");               // reload the owned persisted string pointer
         ctx.emitter.instruction("mov rdx, QWORD PTR [rsp + 24]");               // reload the persisted string length
         ctx.emitter.instruction("add rsp, 32");                                 // drop the conversion slots before the fixed-layout append
-        emit_append_string_value_x86_64(ctx, "rax", "rdx");
+        elephc_memoir::values::packed_slots::emit_append_string_value_x86_64(
+            ctx.emitter,
+            "rax",
+            "rdx",
+        );
     } else {
         ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 16]");               // reload the converted scalar word
         ctx.emitter.instruction("add rsp, 32");                                 // drop the conversion slots before the fixed-layout append
-        emit_append_word_value_x86_64(ctx, "rax");
+        elephc_memoir::values::packed_slots::emit_append_word_value_x86_64(ctx.emitter, "rax");
     }
 }
 

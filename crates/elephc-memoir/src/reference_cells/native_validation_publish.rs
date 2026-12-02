@@ -161,4 +161,3 @@ fn enter_pin(emitter: &mut impl Emitter, record: usize, value: usize) {
     abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter, 1), value);
     abi::emit_call_label(emitter, "__rt_reference_validation_pin_enter");
 }
-
