@@ -101,12 +101,22 @@ pub(super) fn reflection_class_method_names(ctx: &FunctionContext<'_>, class_nam
         // Anything the declarations did not cover keeps its table order after them,
         // level by level up the parent chain.
         for (level_name, level) in &chain {
+            // A method no declaration carries (an enum's `cases`, `from`, `tryFrom`) keeps the
+            // order php registers it in, which the schema records in `reflection_methods`.
+            let registered = level.reflection_methods.iter().filter(|method| {
+                let key = crate::names::php_symbol_key(method);
+                let is_static = !level.methods.contains_key(&key);
+                (level.methods.contains_key(&key) || level.static_methods.contains_key(&key))
+                    && visible(level, level_name, &key, is_static)
+            });
+            push_unique_method_names(registered, &mut names, &mut seen);
             for (map, is_static) in [(&level.methods, false), (&level.static_methods, true)] {
-                push_unique_method_names(
-                    map.keys().filter(|method| visible(level, level_name, method, is_static)),
-                    &mut names,
-                    &mut seen,
-                );
+                let mut rest: Vec<&String> = map
+                    .keys()
+                    .filter(|method| visible(level, level_name, method, is_static))
+                    .collect();
+                rest.sort();
+                push_unique_method_names(rest.into_iter(), &mut names, &mut seen);
             }
         }
     }
