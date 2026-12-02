@@ -1388,6 +1388,17 @@ pieces must stay in agreement:
    `bound_reference_calls.rs` reads the receiver back from the descriptor
    (`CallableReceiver`) and lowers a typed method call, with one branch per
    override that declares other parameters or defaults.
+   An override that binds the arguments differently (another parameter type
+   or representation, another default for an omitted parameter, or other
+   parameter names under named arguments) needs more than a message: its
+   arguments are bound for its own signature. `selected_override_dispatch.rs`
+   lowers `$o->m()` as an `InstanceOf` ladder, one arm per such implementing
+   class (deepest first) that lowers the call with that class as the receiver
+   type, and the ordinary call as the fallback; only the selected arm
+   evaluates the arguments. `static::s()` uses the late-static arms of
+   `private_late_static_calls.rs` (`try_lower_override_late_static_call`):
+   once one redeclaration binds differently, every redeclaration gets an arm.
+   A by-reference parameter whose type differs keeps the ordinary call.
    `new $class($v)` and `new static($v)` dispatch on the class name: when the
    checker records a runtime-typed positional argument (`new $class` records
    every `mixed`/union one, since its constructor is unknown), each class whose
