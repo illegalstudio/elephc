@@ -1377,6 +1377,13 @@ fn emit_inline_mixed_callable_descriptor_value(
             abi::emit_jump(ctx.emitter, &selected_label);
         }
         ctx.emitter.label(&static_label);
+        emit_object_receiver_static_selection(
+            ctx,
+            &static_cases,
+            (retain_existing_descriptor && !fresh_closure)
+                .then_some(callable_descriptor::CALLABLE_DESC_ORIGIN_ARRAY),
+            &static_selected_label,
+        )?;
         for case in static_cases.iter() {
             let next_label = ctx.next_label("mixed_callable_value_array_static_next");
             emit_branch_if_mixed_static_case_mismatch(ctx, case, &next_label);
@@ -4040,6 +4047,9 @@ fn emit_mixed_callable_array_descriptor_dispatch(
         abi::emit_jump(ctx.emitter, &instance_ready);
         ctx.emitter.label(&next_label);
     }
+    // An object receiver may name a static method: `[$object, 'staticName']`.
+    let object_static_ready = ctx.next_label("callable_array_object_static_selected");
+    emit_object_receiver_static_selection(ctx, static_cases, None, &object_static_ready)?;
     for case in static_cases {
         let next_label = ctx.next_label("callable_array_static_next");
         emit_branch_if_mixed_static_case_mismatch(ctx, case, &next_label);
@@ -4049,6 +4059,9 @@ fn emit_mixed_callable_array_descriptor_dispatch(
         ctx.emitter.label(&next_label);
     }
     abi::emit_jump(ctx.emitter, &miss_label);
+    ctx.emitter.label(&object_static_ready);
+    abi::emit_reg_move(ctx.emitter, abi::nested_call_reg(ctx.emitter), abi::int_result_reg(ctx.emitter));
+    abi::emit_jump(ctx.emitter, &static_ready);
 
     ctx.emitter.label(&miss_label);
     if super::builtins::has_eval_context(ctx) {
@@ -5642,6 +5655,70 @@ fn emit_object_selector_static_arms(
         abi::emit_jump(ctx.emitter, done_label);
         ctx.emitter.label(&next_label);
     }
+    Ok(())
+}
+
+/// Lets an OBJECT receiver of a saved callable-array selector reach a static method.
+///
+/// `[$object, 'staticName']` is a valid php callable, and the instance table names only instance
+/// methods. A match selects the ordinary static descriptor (no receiver is bound) and jumps to
+/// `selected_label`; anything else falls through. Past `INLINE_LOOKUP_LIMIT` cases the search is
+/// the composite table shared per case set, so the cost does not grow per site.
+fn emit_object_receiver_static_selection(
+    ctx: &mut FunctionContext<'_>,
+    cases: &[callable_dispatch::RuntimeStaticMethodCallableCase],
+    origin: Option<u64>,
+    selected_label: &str,
+) -> Result<()> {
+    if cases.is_empty() {
+        return Ok(());
+    }
+    let skip_label = ctx.next_label("callable_array_object_static_skip");
+    emit_branch_if_stack_tag_mismatch(ctx, MIXED_RECEIVER_TAG_OFFSET, MIXED_TAG_OBJECT, &skip_label);
+    emit_branch_if_stack_tag_mismatch(ctx, MIXED_METHOD_TAG_OFFSET, MIXED_TAG_STRING, &skip_label);
+    if cases.len() > INLINE_LOOKUP_LIMIT {
+        let table_miss = ctx.next_label("callable_array_object_static_table_miss");
+        emit_runtime_object_static_lookup_table(
+            ctx,
+            cases,
+            MIXED_RECEIVER_PAYLOAD_OFFSET,
+            MIXED_METHOD_PAYLOAD_OFFSET,
+            MIXED_METHOD_PAYLOAD_OFFSET + 8,
+            &table_miss,
+        )?;
+        emit_branch_if_lookup_missed(ctx, &table_miss);
+        abi::emit_jump(ctx.emitter, selected_label);
+        ctx.emitter.label(&table_miss);
+    } else {
+        for case in cases {
+            let Some(class_id) = ctx
+                .module
+                .class_infos
+                .get(case.class_name.trim_start_matches('\\'))
+                .map(|class_info| class_info.class_id)
+            else {
+                continue;
+            };
+            let next_label = ctx.next_label("callable_array_object_static_next");
+            emit_branch_if_saved_receiver_class_id_mismatch(
+                ctx,
+                class_id,
+                MIXED_RECEIVER_PAYLOAD_OFFSET,
+                &next_label,
+            );
+            emit_branch_if_stack_string_mismatch(
+                ctx,
+                MIXED_METHOD_PAYLOAD_OFFSET,
+                MIXED_METHOD_PAYLOAD_OFFSET + 8,
+                case.method_name.as_bytes(),
+                &next_label,
+            );
+            emit_descriptor_address_with_origin(ctx, &case.case.descriptor_label, origin);
+            abi::emit_jump(ctx.emitter, selected_label);
+            ctx.emitter.label(&next_label);
+        }
+    }
+    ctx.emitter.label(&skip_label);
     Ok(())
 }
 
