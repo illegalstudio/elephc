@@ -2131,7 +2131,8 @@ pub(super) fn coerce_operands_to_params_guarded(
 /// `sources` decides the scalar checks as in [`coerce_operands_to_params_guarded`].
 ///
 /// A parameter in `prechecked` was already checked at its turn
-/// (`check_boxed_slot_object_param`): it is only unboxed here, so nothing is checked twice.
+/// (`check_boxed_slot_object_param`): named-class storage is only unboxed here, while generic
+/// `object` keeps its Mixed box, so nothing is checked twice.
 pub(super) fn coerce_boxed_operands_to_params(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
@@ -2151,7 +2152,10 @@ pub(super) fn coerce_boxed_operands_to_params(
         coerce_operands_to_params_with_checks(ctx, sig, operands, Some(sources), false, &object_checks);
     for index in (0..limit).filter(|index| boxed_slot_object_param(sig, *index) && checked(*index)) {
         let param_ty = sig.params[index].1.clone();
-        if !matches!(param_ty, PhpType::Object(_)) || callee_reflects_boxed_object(ctx) {
+        if !matches!(param_ty, PhpType::Object(_))
+            || param_ty.uses_boxed_object_storage()
+            || callee_reflects_boxed_object(ctx)
+        {
             continue;
         }
         let value = lowered_value_from_id(ctx, operands[index]);
