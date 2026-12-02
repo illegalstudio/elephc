@@ -425,7 +425,7 @@ pub(crate) struct ListingSlice<'a> {
     /// Every distinct relocation target of the slice, in order of first use. The join renames a
     /// promoted temporary here, once per name, instead of in every relocation.
     names: Vec<&'a str>,
-    section_sizes: [usize; 2],
+    section_sizes: [usize; 3],
     reloc_count: usize,
     spill: std::fs::File,
 }
@@ -462,7 +462,7 @@ fn spill_slice<'a>(assembled: Assembled<'a>) -> Result<ListingSlice<'a>> {
     for section in &sections {
         writer.write_all(section).map_err(spill_error)?;
     }
-    let section_sizes = [sections[0].len(), sections[1].len()];
+    let section_sizes = sections.each_ref().map(Vec::len);
     drop(sections);
     let reloc_count = relocs.len();
     for reloc in &relocs {
@@ -474,7 +474,7 @@ fn spill_slice<'a>(assembled: Assembled<'a>) -> Result<ListingSlice<'a>> {
         record[0..8].copy_from_slice(&reloc.offset.to_le_bytes());
         record[8..16].copy_from_slice(&reloc.addend.to_le_bytes());
         record[16..20].copy_from_slice(&slot.to_le_bytes());
-        record[20] = reloc.sect as u8;
+        record[20] = reloc.sect as u8; // 0 text, 1 data, 2 call-site table
         record[21] = reloc.r_type;
         record[22] = u8::from(reloc.r_pcrel);
         record[23] = reloc.r_length;
@@ -547,7 +547,7 @@ pub(crate) fn write_slice(slice: ListingSlice<'_>) -> Result<Vec<u8>> {
     let ListingSlice { layout, names, section_sizes, reloc_count, spill, .. } = slice;
     let mut reader = std::io::BufReader::with_capacity(1 << 20, &spill);
     reader.rewind().map_err(spill_error)?;
-    let mut sections = [Vec::new(), Vec::new()];
+    let mut sections: [Vec<u8>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     for (section, size) in sections.iter_mut().zip(section_sizes) {
         section.resize(size, 0);
         reader.read_exact(section).map_err(spill_error)?;
@@ -558,7 +558,12 @@ pub(crate) fn write_slice(slice: ListingSlice<'_>) -> Result<Vec<u8>> {
         reader.read_exact(&mut record).map_err(spill_error)?;
         let slot = u32::from_le_bytes(record[16..20].try_into().expect("four bytes")) as usize;
         relocs.push(PendingReloc {
-            sect: if record[20] == 0 { Sect::Text } else { Sect::Data },
+            sect: match record[20] {
+                0 => Sect::Text,
+                1 => Sect::Data,
+                2 => Sect::NumSite,
+                other => return Err(Unsupported(format!("slice spill: unknown section {other} in a relocation"))),
+            },
             offset: u64::from_le_bytes(record[0..8].try_into().expect("eight bytes")),
             target: names[slot],
             addend: i64::from_le_bytes(record[8..16].try_into().expect("eight bytes")),
@@ -707,6 +712,32 @@ mod tests {
             }
         }
         eprintln!("slices differing from system as: {different:?} (kept in {})", dir.display());
+    }
+
+    /// A listing whose functions each record a numeric call site in `__DATA,__numsite`, so the
+    /// third section and its relocations (two relocated words per site) are present.
+    fn numsite_listing(functions: usize) -> String {
+        let mut text = String::new();
+        for index in 0..functions {
+            text.push_str(&format!(".p2align 2\n.globl _f{index}\n_f{index}:\n    bl _f{}\n", (index + 1) % functions));
+            text.push_str(&format!("Lret{index}:\n.pushsection __DATA,__numsite,regular,live_support\n.p2align 3\n"));
+            text.push_str(&format!("    .quad Lret{index}\n    .quad Lrecord\n.popsection\n    ret\n"));
+        }
+        text.push_str(".data\n.p2align 3\nLrecord:\n    .quad _f0\n");
+        text
+    }
+
+    /// The call-site table survives the spill file: same object as from memory, and the table
+    /// is really there (its relocations carry section 2).
+    #[test]
+    fn spilled_slice_keeps_the_numeric_call_site_table() {
+        let text = numsite_listing(40);
+        let resident = assemble_one_pass(&[text.as_str()], Names::IDENTITY).expect("assembles");
+        assert!(resident.sections[2].len() >= 40 * 16 && resident.relocs.iter().any(|reloc| reloc.sect == Sect::NumSite));
+        let expected = write_object(&resident.layout, resident.sections, resident.relocs).expect("writes");
+        let spilled = spill_slice(assemble_one_pass(&[text.as_str()], Names::IDENTITY).expect("assembles")).expect("spills");
+        assert_eq!(spilled.section_sizes[2], 40 * 16);
+        assert_eq!(write_slice(spilled).expect("writes"), expected);
     }
 
     /// A slice that went through the spill file writes the very object it would have written from
