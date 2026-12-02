@@ -297,8 +297,7 @@ fn chopper_accepts_trailing_commas_in_runtime_lists() {
 #[test]
 fn chopper_rejects_invalid_runtime_fragments() {
     for source in [
-        "while ($a) break 1;",
-        "for ($i = 0, $j = 0; $i < 3; $i = $i + 1) {}",
+        "while ($a) { break $a; }",
         "try { echo 1; } catch (Exception) echo 2;",
         "function sample($x = f()) {}",
         "enum();",

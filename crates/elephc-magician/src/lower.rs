@@ -422,9 +422,6 @@ fn lower_declare(scope: &Scope<'_>, marker: Stmt, body: Vec<Stmt>, statements: &
 
 /// Lowers a possibly empty for-loop clause in the eval grammar's single-effect form.
 fn lower_clause(scope: &Scope<'_>, stmt: Option<Box<Stmt>>) -> Option<Vec<EvalStmt>> {
-    if matches!(stmt.as_deref().map(|stmt| &stmt.kind), Some(StmtKind::Synthetic(stmts)) if stmts.len() > 1) {
-        return None;
-    }
     lower_branch(scope, stmt.into_iter().map(|stmt| *stmt).collect())
 }
 

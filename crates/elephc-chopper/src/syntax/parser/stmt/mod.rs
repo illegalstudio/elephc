@@ -626,7 +626,7 @@ fn parse_loop_exit_level(
     tokens: &[SpannedToken],
     pos: &mut usize,
 ) -> Result<usize, CompileError> {
-    if crate::syntax::parser::runtime_fragment() || tokens[*pos].0 == Token::Semicolon {
+    if tokens[*pos].0 == Token::Semicolon {
         return Ok(1);
     }
 

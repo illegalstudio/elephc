@@ -893,14 +893,6 @@ fn parse_for_clause(
     let clause_span = tokens[start].1.span;
     let mut stmts = Vec::new();
     let pieces = split_top_level_commas(&tokens[start..end]);
-    if crate::syntax::parser::runtime_fragment() && pieces.len() > 1 {
-        let span = tokens[start + pieces[0].len()].1.span;
-        return Err(if *terminator == Token::Semicolon {
-            CompileError::expected_semicolon(span)
-        } else {
-            CompileError::new(span, "Expected ')' after for update")
-        });
-    }
     for piece in pieces {
         let Some((_, first)) = piece.first() else {
             return Err(CompileError::new(
