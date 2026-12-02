@@ -334,7 +334,7 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_rt_stream_write_errno", 8, target));
     out.push_str(&comm_directive("_rt_stream_write_len", 8, target));
     out.push_str(&comm_directive("_rt_stream_write_fd", 8, target));
-    // __rt_fd_write's own failure record (first real errno, requested byte total),
+    // __rt_fd_write's own failure record (latest real errno, requested byte total),
     // consumed by fputcsv(), which writes one record as several segments.
     out.push_str(&comm_directive("_rt_fd_write_errno", 8, target));
     out.push_str(&comm_directive("_rt_fd_write_len", 8, target));
