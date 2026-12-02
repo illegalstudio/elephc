@@ -9,6 +9,28 @@
 
 use crate::support::*;
 
+/// A by-reference parameter of a callable loaded from an array literal binds an array element, as
+/// `php -n` 8.5 does (output measured with php): the checker used to refuse it.
+#[test]
+fn test_array_loaded_callable_binds_an_array_element_by_reference() {
+    let out = compile_and_run(
+        r#"<?php
+class Writer { public function write(mixed &$value): void { $value = "w:" . $value; } }
+$writer = new Writer();
+$callbacks = [$writer->write(...)];
+$a = ["k" => 1];
+$callbacks[0]($a["k"]);
+echo $a["k"], "\n";
+function w(mixed &$v): void { $v = 9; }
+$cbs = [w(...)];
+$b = ["z" => 1];
+$cbs[0]($b["z"]);
+echo $b["z"], "\n";
+"#,
+    );
+    assert_eq!(out, "w:1\n9\n");
+}
+
 /// Opaque eval converts boxed native method callbacks without shifting overflow arguments.
 #[test]
 fn test_opaque_eval_native_method_descriptors_preserve_stack_arguments() {

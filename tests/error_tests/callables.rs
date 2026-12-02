@@ -565,12 +565,13 @@ fn test_error_branch_selected_descriptor_ref_param_rejects_array_element() {
     );
 }
 
-/// Array-loaded callable descriptors apply the same by-reference element restriction.
+/// A callable loaded from an array literal of first-class callables resolves to its known target,
+/// so the by-reference element binds directly, exactly as `php -n` runs it (the result is pinned in
+/// `codegen::callables::boxed_calls`). It used to be refused as a descriptor-dispatch restriction.
 #[test]
 fn test_error_array_loaded_descriptor_ref_param_rejects_array_element() {
-    expect_error(
+    expect_no_error(
         "<?php class Writer { public function write(mixed &$value): void {} } $writer = new Writer(); $callbacks = [$writer->write(...)]; $a = [\"k\" => 1]; $callbacks[0]($a[\"k\"]);",
-        "cannot bind an array element by reference through callable descriptor dispatch",
     );
 }
 
