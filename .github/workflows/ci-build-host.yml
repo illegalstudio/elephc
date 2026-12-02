@@ -156,7 +156,10 @@ jobs:
         # $RUNNER_TEMP/elephc-consumer-bin to PATH. Append the same directory
         # here, without the cargo wrapper (this job builds with the real cargo),
         # so the packages materialized below sit under the fingerprint the
-        # codegen shards compute and are reused instead of rebuilt.
+        # codegen shards compute and are reused instead of rebuilt. On macOS the
+        # install-action directory of the cargo-nextest step is already on PATH
+        # before this step; test-shard-attempt publishes the same directory in the
+        # shards, in the same order (this directory first, install-action second).
         shell: bash
         run: |
           directory="$RUNNER_TEMP/elephc-consumer-bin"
@@ -598,7 +601,10 @@ jobs:
         # $RUNNER_TEMP/elephc-consumer-bin to PATH. Append the same directory
         # here, without the cargo wrapper (this job builds with the real cargo),
         # so the packages materialized below sit under the fingerprint the
-        # codegen shards compute and are reused instead of rebuilt.
+        # codegen shards compute and are reused instead of rebuilt. On macOS the
+        # install-action directory of the cargo-nextest step is already on PATH
+        # before this step; test-shard-attempt publishes the same directory in the
+        # shards, in the same order (this directory first, install-action second).
         shell: bash
         run: |
           directory="$RUNNER_TEMP/elephc-consumer-bin"
@@ -1034,7 +1040,10 @@ jobs:
         # $RUNNER_TEMP/elephc-consumer-bin to PATH. Append the same directory
         # here, without the cargo wrapper (this job builds with the real cargo),
         # so the packages materialized below sit under the fingerprint the
-        # codegen shards compute and are reused instead of rebuilt.
+        # codegen shards compute and are reused instead of rebuilt. On macOS the
+        # install-action directory of the cargo-nextest step is already on PATH
+        # before this step; test-shard-attempt publishes the same directory in the
+        # shards, in the same order (this directory first, install-action second).
         shell: bash
         run: |
           directory="$RUNNER_TEMP/elephc-consumer-bin"

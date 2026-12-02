@@ -79,7 +79,9 @@ def check_native_reuse(before, after, env):
             f"shard's, so the restored artifacts cannot be used. The fingerprint covers PATH, "
             f"TMPDIR, TMP and TEMP; compare the producer's environment (ci-build-host.yml, "
             f"the steps before 'Materialize managed native ...') with the shard's, including "
-            f"the directory added by forbid-consumer-builds.\nShard environment:\n{values}")
+            f"the directory added by forbid-consumer-builds and, on macOS, the install-action "
+            f"directory published by the producer's cargo-nextest step "
+            f"(see test-shard-attempt).\nShard environment:\n{values}")
     cold = sorted({parts[0] for parts in after - before})
     if cold:
         print(f"Managed native packages without a cached artifact were built in this shard: {', '.join(cold)}")
