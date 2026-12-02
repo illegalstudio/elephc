@@ -87,7 +87,9 @@ impl Checker {
     ///
     /// Each pass type-checks every non-abstract method body, collecting return types and
     /// errors. If a pass changes `self.classes` (e.g., via inferred return types), another
-    /// pass runs. Iteration stops when types stabilize or `2 * class_count + 1` passes
+    /// pass runs. Once a pass changes nothing, `unify_override_return_slots` gives every
+    /// vtable slot whose overrides disagree one shared return type; if that widened anything,
+    /// passes resume. Iteration stops when types stabilize or `2 * class_count + 1` passes
     /// are exhausted.
     ///
     /// For non-static methods, `$this` is inserted into the per-method `TypeEnv` as an
@@ -339,8 +341,14 @@ impl Checker {
             if self.promotable_view_denied.len() != view_denials_before_pass {
                 continue;
             }
-            let stabilized = self.classes == classes_before_pass;
+            let mut stabilized = self.classes == classes_before_pass;
             let out_of_passes = method_passes_remaining == 0;
+            // Inference has converged with every body's own return type. A vtable slot whose
+            // overrides disagree now gets one shared return type; that changes what callers
+            // and bodies see, so inference runs again until nothing widens any more.
+            if (stabilized || out_of_passes) && self.unify_override_return_slots(true) {
+                stabilized = false;
+            }
             if stabilized || out_of_passes {
                 errors.extend(pass_errors);
                 break;
@@ -556,6 +564,12 @@ impl Checker {
             inferred_return
         };
         let method_key = php_symbol_key(&method.name);
+        // A slot whose overrides disagree returns its shared physical type from every member.
+        let effective_return = self
+            .override_return_slot_types
+            .get(&(class.name.clone(), method_key.clone(), method.is_static))
+            .cloned()
+            .unwrap_or(effective_return);
         // A subclass copies the method signature before body inference runs. Calls through
         // that subclass must use the implementing method's return ABI, or a boxed result can
         // be read as a scalar even though both names dispatch to the same body.

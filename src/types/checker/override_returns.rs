@@ -1,0 +1,365 @@
+//! Purpose:
+//! Gives every member of a class vtable slot one physical return type once method
+//! inference has converged. A call through an ancestor dispatches to whichever override
+//! the object carries, so all of them must hand back the representation the caller reads.
+//!
+//! Called from:
+//! - `crate::types::checker::method_pass::type_check_methods_until_stable()`.
+//! - `crate::types::checker::driver::check_types_pass()`, provisionally, before bodies are checked.
+//!
+//! Key details:
+//! - A slot is a method key plus the topmost non-private ancestor declaring it; private
+//!   methods never join an inherited slot.
+//! - Agreeing members are left alone (object returns may narrow to a subclass). An abstract
+//!   untyped member has no body to infer from and takes the agreed type.
+//! - Disagreeing members all return the root's declared type, or `Mixed` when the root is
+//!   untyped. Declared members keep their own type in `ClassInfo::override_return_guards`
+//!   so EIR lowering still verifies it before converting to the shared representation.
+//! - Widening is recorded in `Checker::override_return_slot_types` and never undone, which
+//!   keeps the surrounding fixed point monotone.
+//! - A provisional pass on syntactic signatures runs before function bodies are checked,
+//!   because those bodies are not walked again after the method pass.
+
+use std::collections::BTreeMap;
+
+use crate::parser::ast::Visibility;
+use crate::types::{ClassInfo, FunctionSig, PhpType};
+
+use super::Checker;
+
+/// One slot: `(root class, method key, is_static)`.
+type SlotKey = (String, String, bool);
+
+/// What one class contributes to a slot.
+struct SlotMember {
+    class_name: String,
+    /// The class whose body runs for this class, or `None` for an abstract declaration.
+    impl_class: Option<String>,
+    declared: bool,
+    /// The member's own return type (its declared type for a declared member), or `None`
+    /// for an untyped abstract member, whose return is unknown.
+    own_type: Option<PhpType>,
+}
+
+impl Checker {
+    /// Unifies the return type of every inherited vtable slot whose members disagree.
+    ///
+    /// With `permanent`, a disagreeing slot is widened for good: every member's signature and
+    /// body return the shared physical type. Without it (the provisional pass that runs on
+    /// syntactic signatures before any body is checked), only the untyped members' published
+    /// signatures widen, so function bodies checked before the method pass read a disagreeing
+    /// slot's result as `Mixed` rather than as one member's narrower type; the method pass then
+    /// re-infers every concrete member and the permanent pass decides.
+    ///
+    /// Returns `true` when any class signature changed, so the caller re-runs method inference
+    /// with the widened signatures.
+    pub(super) fn unify_override_return_slots(&mut self, permanent: bool) -> bool {
+        let mut slots: BTreeMap<SlotKey, Vec<String>> = BTreeMap::new();
+        for (class_name, info) in &self.classes {
+            for is_static in [false, true] {
+                let (methods, visibilities) = method_tables(info, is_static);
+                for key in methods.keys() {
+                    if visibilities.get(key) == Some(&Visibility::Private) {
+                        continue;
+                    }
+                    let root = self.override_slot_root(class_name, key, is_static);
+                    slots
+                        .entry((root, key.clone(), is_static))
+                        .or_default()
+                        .push(class_name.clone());
+                }
+            }
+        }
+        let mut changed = false;
+        for ((root, key, is_static), classes) in slots {
+            if classes.len() > 1 {
+                changed |=
+                    self.unify_override_return_slot(&root, &key, is_static, &classes, permanent);
+            }
+        }
+        changed
+    }
+
+    /// Walks up from `class_name` to the topmost ancestor whose non-private `key` this
+    /// class's method overrides or inherits.
+    fn override_slot_root(&self, class_name: &str, key: &str, is_static: bool) -> String {
+        let mut root = class_name.to_string();
+        let mut seen = std::collections::HashSet::new();
+        while seen.insert(root.clone()) {
+            let Some(parent) = self.classes.get(&root).and_then(|info| info.parent.clone()) else {
+                break;
+            };
+            let Some(parent_info) = self.classes.get(&parent) else {
+                break;
+            };
+            let (methods, visibilities) = method_tables(parent_info, is_static);
+            if !methods.contains_key(key) || visibilities.get(key) == Some(&Visibility::Private) {
+                break;
+            }
+            root = parent;
+        }
+        root
+    }
+
+    /// Unifies one slot; returns `true` when a signature changed.
+    fn unify_override_return_slot(
+        &mut self,
+        root: &str,
+        key: &str,
+        is_static: bool,
+        classes: &[String],
+        permanent: bool,
+    ) -> bool {
+        let mut members = Vec::with_capacity(classes.len());
+        for class_name in classes {
+            let Some(member) = self.override_slot_member(class_name, key, is_static) else {
+                // A reference-returning, generator, generic or internal member keeps its
+                // own contract; the slot is left exactly as it was.
+                return false;
+            };
+            members.push(member);
+        }
+        let slot_already_widened = members.iter().any(|member| {
+            member.impl_class.as_ref().is_some_and(|impl_class| {
+                self.override_return_slot_types.contains_key(&(
+                    impl_class.clone(),
+                    key.to_string(),
+                    is_static,
+                ))
+            })
+        });
+        let agreed = if slot_already_widened {
+            None
+        } else {
+            self.agreed_override_return(&members)
+        };
+        let mut changed = false;
+        match agreed {
+            Some(agreed) => {
+                // Only an untyped abstract member has no type of its own to keep.
+                let Some(agreed) = agreed else {
+                    return false;
+                };
+                for member in members.iter().filter(|member| member.own_type.is_none()) {
+                    changed |= self.set_override_return(&member.class_name, key, is_static, &agreed);
+                }
+            }
+            None if !permanent => {
+                for member in members.iter().filter(|member| !member.declared) {
+                    changed |= self.set_override_return(
+                        &member.class_name,
+                        key,
+                        is_static,
+                        &PhpType::Mixed,
+                    );
+                }
+            }
+            None => {
+                // PHP's override rules make every member's type a subtype of a declared root's,
+                // so that type holds them all. A declared `array` may carry a body-refined
+                // element type, which is not such a bound, so container roots box instead.
+                let physical = members
+                    .iter()
+                    .find(|member| member.class_name == root)
+                    .filter(|member| member.declared)
+                    .and_then(|member| member.own_type.clone())
+                    .filter(|ty| !matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. }))
+                    .unwrap_or(PhpType::Mixed);
+                for member in &members {
+                    changed |=
+                        self.set_override_return(&member.class_name, key, is_static, &physical);
+                    let (Some(impl_class), Some(own_type)) = (&member.impl_class, &member.own_type)
+                    else {
+                        continue;
+                    };
+                    if member.declared && own_type != &physical {
+                        if let Some(info) = self.classes.get_mut(&member.class_name) {
+                            info.override_return_guards
+                                .insert((key.to_string(), is_static), own_type.clone());
+                        }
+                    }
+                    self.override_return_slot_types.insert(
+                        (impl_class.clone(), key.to_string(), is_static),
+                        physical.clone(),
+                    );
+                }
+            }
+        }
+        changed
+    }
+
+    /// Describes `class_name`'s contribution to a slot, or `None` when the slot must not be
+    /// rewritten because this member's return contract is not a plain value.
+    fn override_slot_member(
+        &self,
+        class_name: &str,
+        key: &str,
+        is_static: bool,
+    ) -> Option<SlotMember> {
+        let info = self.classes.get(class_name)?;
+        let (methods, _) = method_tables(info, is_static);
+        let sig = methods.get(key)?;
+        let is_abstract = if is_static {
+            info.abstract_static_methods.contains(key)
+        } else {
+            info.abstract_methods.contains(key)
+        };
+        let impl_class = if is_abstract {
+            None
+        } else {
+            let impl_map = if is_static {
+                &info.static_method_impl_classes
+            } else {
+                &info.method_impl_classes
+            };
+            Some(impl_map.get(key).cloned().unwrap_or_else(|| class_name.to_string()))
+        };
+        let owner = impl_class.as_deref().unwrap_or(class_name);
+        let owner_info = self.classes.get(owner)?;
+        if !override_return_is_plain_value(sig)
+            || owner_info.is_internal
+            || info.is_internal
+            || owner.contains('<')
+        {
+            return None;
+        }
+        let own_type = if sig.declared_return {
+            Some(
+                info.override_return_guards
+                    .get(&(key.to_string(), is_static))
+                    .cloned()
+                    .unwrap_or_else(|| sig.return_type.clone()),
+            )
+        } else if is_abstract {
+            None
+        } else {
+            Some(sig.return_type.clone())
+        };
+        Some(SlotMember {
+            class_name: class_name.to_string(),
+            impl_class,
+            declared: sig.declared_return,
+            own_type,
+        })
+    }
+
+    /// Returns `Some(agreed)` when every member already returns a representation its
+    /// ancestors' callers read correctly; the inner value is the single known type an untyped
+    /// abstract member should take, or `None` when no member has one to offer or the known
+    /// types differ only by object narrowing. Returns `None` when the slot must widen.
+    fn agreed_override_return(&self, members: &[SlotMember]) -> Option<Option<PhpType>> {
+        let by_class: BTreeMap<&str, &SlotMember> = members
+            .iter()
+            .map(|member| (member.class_name.as_str(), member))
+            .collect();
+        for member in members {
+            let Some(child_type) = &member.own_type else {
+                continue;
+            };
+            let mut current = self
+                .classes
+                .get(&member.class_name)
+                .and_then(|info| info.parent.clone());
+            let mut seen = std::collections::HashSet::new();
+            while let Some(ancestor) = current {
+                if !seen.insert(ancestor.clone()) {
+                    break;
+                }
+                let Some(ancestor_member) = by_class.get(ancestor.as_str()) else {
+                    break;
+                };
+                if let Some(ancestor_type) = &ancestor_member.own_type {
+                    if !self.override_return_fits(child_type, ancestor_type) {
+                        return None;
+                    }
+                }
+                current = self.classes.get(&ancestor).and_then(|info| info.parent.clone());
+            }
+        }
+        let has_unknown = members.iter().any(|member| member.own_type.is_none());
+        if !has_unknown {
+            return Some(None);
+        }
+        // An untyped abstract member is called with whatever its descendants return, so they
+        // must agree exactly (a `never` member returns nothing and agrees with anything).
+        let mut known = members
+            .iter()
+            .filter_map(|member| member.own_type.as_ref())
+            .filter(|ty| **ty != PhpType::Never);
+        let Some(first) = known.next() else {
+            return Some(None);
+        };
+        if known.all(|ty| ty == first) {
+            Some(Some(first.clone()))
+        } else {
+            None
+        }
+    }
+
+    /// Whether a caller expecting `ancestor` reads a `child` return correctly: the same type,
+    /// `never`, or an object of the same class family.
+    fn override_return_fits(&self, child: &PhpType, ancestor: &PhpType) -> bool {
+        if child == ancestor || *child == PhpType::Never {
+            return true;
+        }
+        match (child, ancestor) {
+            (PhpType::Object(child_class), PhpType::Object(ancestor_class)) => {
+                self.is_subclass_of(child_class, ancestor_class)
+                    || self.classes.get(child_class).is_some_and(|info| {
+                        info.interfaces.iter().any(|name| name == ancestor_class)
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// Sets the published return type of `class_name::key`; returns `true` when it changed.
+    fn set_override_return(
+        &mut self,
+        class_name: &str,
+        key: &str,
+        is_static: bool,
+        return_type: &PhpType,
+    ) -> bool {
+        let Some(info) = self.classes.get_mut(class_name) else {
+            return false;
+        };
+        let methods = if is_static {
+            &mut info.static_methods
+        } else {
+            &mut info.methods
+        };
+        match methods.get_mut(key) {
+            Some(sig) if sig.return_type != *return_type => {
+                sig.return_type = return_type.clone();
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The method signatures and visibilities of one dispatch kind.
+fn method_tables(
+    info: &ClassInfo,
+    is_static: bool,
+) -> (
+    &std::collections::HashMap<String, FunctionSig>,
+    &std::collections::HashMap<String, Visibility>,
+) {
+    if is_static {
+        (&info.static_methods, &info.static_method_visibilities)
+    } else {
+        (&info.methods, &info.method_visibilities)
+    }
+}
+
+/// Whether a member returns an ordinary value this pass may re-represent. Reference returns
+/// carry a cell, and generators return a coroutine whose body ABI is fixed elsewhere.
+fn override_return_is_plain_value(sig: &FunctionSig) -> bool {
+    !sig.by_ref_return && !sig.is_generator
+}
+
+#[cfg(test)]
+#[path = "override_returns_tests.rs"]
+mod tests;

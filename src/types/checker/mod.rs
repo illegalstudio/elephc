@@ -42,6 +42,7 @@ mod finally_flow;
 mod function_names;
 mod loop_backedges;
 mod method_pass;
+mod override_returns;
 mod member_receivers;
 mod local_values;
 mod binding_flow;
@@ -184,6 +185,10 @@ pub(crate) struct Checker {
     /// argument retypes that slot in every class sharing it, which used to scan the whole class
     /// table per argument of every `new`.
     pub property_sharers_index: Option<(usize, HashMap<(String, String), Vec<String>>)>,
+    /// Physical return type of each method implementation `(class, method key, is_static)`
+    /// that belongs to a vtable slot whose members disagree on their return representation.
+    /// Filled by `unify_override_return_slots`; only ever widens, so the method pass converges.
+    pub override_return_slot_types: HashMap<(String, String, bool), PhpType>,
     /// Untyped interface positions whose implementation uses a stable boxed ABI.
     pub interface_method_boxed_params: HashSet<(String, usize)>,
     /// Every generic instantiation a call site asked for, as (template name, type arguments).

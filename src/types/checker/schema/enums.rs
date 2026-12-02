@@ -737,6 +737,7 @@ pub(crate) fn insert_enum_metadata(
             vtable_methods: Vec::new(),
             vtable_slots: HashMap::new(),
             narrowed_vtable_slots: HashMap::new(),
+            override_return_guards: HashMap::new(),
             static_method_visibilities,
             final_static_methods,
             static_method_declaring_classes,

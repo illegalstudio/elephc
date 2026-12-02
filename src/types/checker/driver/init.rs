@@ -73,6 +73,7 @@ impl Checker {
             method_impl_users_index: None,
             property_sharers_index: None,
             interface_method_boxed_params: HashSet::new(),
+            override_return_slot_types: HashMap::new(),
             requested_instantiations: Vec::new(),
             requested_promotable_clones: Vec::new(),
             generic_call_sites: HashMap::new(),
