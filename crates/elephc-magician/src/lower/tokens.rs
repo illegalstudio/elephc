@@ -109,6 +109,7 @@ fn shared_token(kind: &TokenKind, previous: Option<&TokenKind>, next: Option<&To
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("match") => Token::Match,
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("switch") => Token::Switch,
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("case") => Token::Case,
+        TokenKind::Ident(name) if name.eq_ignore_ascii_case("enddeclare") => Token::EndDeclare,
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("endswitch") => Token::EndSwitch,
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("endif") => Token::EndIf,
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("endfor") => Token::EndFor,

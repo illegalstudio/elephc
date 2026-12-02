@@ -187,7 +187,8 @@ fn chopper_ast_handles_long_eval_fragments() {
 fn chopper_ast_lowers_supported_eval_fragments() {
     let strict = parse_fragment(b"declare(strict_types=1);").unwrap();
     assert!(strict.strict_types());
-    assert!(strict.statements().is_empty());
+    // The directive reaches the interpreter as a statement: the coercion gate reads it there.
+    assert_eq!(strict.statements(), &[crate::eval_ir::EvalStmt::DeclareStrictTypes(true)]);
 
     for source in [
         "$value = 3; echo $value, 5; return ($value + 1) * 2;",
@@ -311,7 +312,6 @@ fn chopper_rejects_invalid_runtime_fragments() {
         "function sample() { const NESTED = 1; }",
         "if (true) { const NESTED = 1; }",
         "$f = function () { const NESTED = 1; };",
-        "declare(ticks=1); return 8;",
         "declare(strict_types=1, ticks=1); return 8;",
         "declare(strict_types=1) { return 8; }",
     ] {

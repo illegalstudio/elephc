@@ -61,6 +61,7 @@ fn html_open_tag_code_start(bytes: &[u8], start: usize) -> Option<usize> {
 }
 
 /// Finds the next PHP closing tag at code level after `start`.
+#[cfg(test)]
 pub(crate) fn find_php_close_tag(bytes: &[u8], start: usize) -> Option<usize> {
     find_php_tag(bytes, start, b"?>", true)
 }

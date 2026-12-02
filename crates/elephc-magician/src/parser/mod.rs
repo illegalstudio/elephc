@@ -86,6 +86,9 @@ impl SharedParseFailure {
 /// `<?php` met in code lexes as `<` then `?`, which the grammar refuses as PHP does
 /// (`eval('<?php echo 1;')` is a parse error there too).
 pub fn parse_fragment(code: &[u8]) -> Result<EvalProgram, EvalParseError> {
+    if crate::lexer::contains_php_open_tag(code) {
+        return Err(EvalParseError::PhpOpenTag);
+    }
     with_parser_stack(|| {
         let source = crate::lexer::normalize_binary_source(code);
         parse_runtime_tokens(tokenize(&source)?, code.len(), false).map_err(|diagnostic| diagnostic.error())
@@ -155,6 +158,11 @@ fn with_parser_stack<R>(parse: impl FnOnce() -> R) -> R {
 /// Parses an eval fragment the interpreter will run: statements carry their source lines and a
 /// refusal names the line and token it stopped on.
 pub fn parse_eval_fragment(code: &[u8]) -> Result<EvalProgram, crate::errors::EvalParseDiagnostic> {
+    if crate::lexer::contains_php_open_tag(code) {
+        return Err(crate::errors::EvalParseDiagnostic::at_source_end(
+            EvalParseError::PhpOpenTag, code, "token \"<\"",
+        ));
+    }
     let source = crate::lexer::normalize_binary_source(code);
     let tokens = tokenize(&source).map_err(|error| crate::errors::EvalParseDiagnostic::new(error, 1, ""))?;
     parse_tokens_tracked(tokens, code.len())

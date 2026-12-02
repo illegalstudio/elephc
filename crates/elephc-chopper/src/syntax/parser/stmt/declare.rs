@@ -18,7 +18,7 @@ use crate::syntax::parser::validation_only;
 use crate::syntax::errors::CompileError;
 use crate::syntax::lexer::{SpannedToken, Token};
 use crate::syntax::parser::expr::parse_expr;
-use crate::syntax::parser::ast::{Stmt, StmtKind};
+use crate::syntax::parser::ast::{Expr, ExprKind, Stmt, StmtKind};
 use crate::syntax::span::Span;
 
 use super::{
@@ -35,15 +35,17 @@ pub(super) fn parse_declare(
     *pos += 1;
 
     expect_token(tokens, pos, &Token::LParen, "Expected '(' after 'declare'")?;
-    let strict_types = parse_directives(tokens, pos, span)?;
+    let mut directive = None;
+    let strict_types = parse_directives(tokens, pos, span, &mut directive)?;
     expect_token(
         tokens,
         pos,
         &Token::RParen,
         "Expected ')' after declare directives",
     )?;
-    if crate::syntax::parser::runtime_fragment() && strict_types.is_none() {
-        return Err(CompileError::new(span, "Expected declare(strict_types=0|1) in eval"));
+    let runtime = crate::syntax::parser::runtime_fragment();
+    if runtime && directive.is_none() {
+        return Err(CompileError::new(span, "Expected a literal declare value in eval"));
     }
 
     // A doc comment is not a statement: `/** License */ declare(strict_types=1);` is how many
@@ -69,14 +71,12 @@ pub(super) fn parse_declare(
                 && crate::syntax::source::current_strict_types();
             crate::syntax::source::declare_strict_types(enabled || already_strict);
         }
-        return Ok(Stmt::new(StmtKind::Synthetic(Vec::new()), span));
+        return Ok(Stmt::new(StmtKind::Synthetic(runtime_marker(directive, false, span)), span));
     }
 
     if strict_types.is_some() {
-        return Err(CompileError::new(
-            span,
-            "strict_types declaration must not use block mode",
-        ));
+        let message = "strict_types declaration must not use block mode";
+        return Err(if runtime { CompileError::runtime_unsupported(span, message) } else { CompileError::new(span, message) });
     }
 
     let body = match tokens.get(*pos).map(|(token, _)| token) {
@@ -110,7 +110,33 @@ pub(super) fn parse_declare(
         },
     };
 
-    Ok(Stmt::new(StmtKind::Synthetic(body), span))
+    let mut group = runtime_marker(directive, true, span);
+    group.extend(body);
+    Ok(Stmt::new(StmtKind::Synthetic(group), span))
+}
+
+/// Name of the marker call a runtime fragment's `declare` lowers through.
+///
+/// The marker is the first statement of the declare's `Synthetic` group: `(directive, value,
+/// has_body)`. Magician's lowering turns the group into `EvalStmt::DeclareStrictTypes`,
+/// `DeclareTicks` or `DeclareDirective`; a compiled program never sees it.
+pub const RUNTIME_DECLARE_MARKER: &str = "__elephc_eval_declare";
+
+/// Builds the marker statement for a runtime fragment, and nothing for a compiled file.
+fn runtime_marker(directive: Option<(String, Expr)>, has_body: bool, span: Span) -> Vec<Stmt> {
+    let Some((name, value)) = directive.filter(|_| crate::syntax::parser::runtime_fragment()) else {
+        return Vec::new();
+    };
+    let args = vec![
+        Expr::new(ExprKind::StringLiteral(name), span),
+        value,
+        Expr::new(ExprKind::BoolLiteral(has_body), span),
+    ];
+    let call = Expr::new(
+        ExprKind::FunctionCall { name: crate::syntax::names::Name::unqualified(RUNTIME_DECLARE_MARKER), args },
+        span,
+    );
+    vec![Stmt::new(StmtKind::ExprStmt(call), span)]
 }
 
 /// Parses one or more directive/literal pairs.
@@ -122,6 +148,7 @@ fn parse_directives(
     tokens: &[SpannedToken],
     pos: &mut usize,
     declare_span: Span,
+    directive: &mut Option<(String, Expr)>,
 ) -> Result<Option<bool>, CompileError> {
     let mut strict_types = None;
 
@@ -143,12 +170,21 @@ fn parse_directives(
             &Token::Assign,
             "Expected '=' after declare directive name",
         )?;
+        let literal = tokens.get(*pos).map(|(token, metadata)| (token.clone(), metadata.span));
         let integer_value = if validation_only() {
             let _ = parse_expr(tokens, pos)?;
             None
         } else {
             parse_literal_value(tokens, pos, &name, name_span)?
         };
+        if crate::syntax::parser::runtime_fragment() {
+            let value = match literal {
+                Some((Token::IntLiteral(value), span)) => Some(Expr::new(ExprKind::IntLiteral(value), span)),
+                Some((Token::StringLiteral(value), span)) => Some(Expr::new(ExprKind::StringLiteral(value), span)),
+                _ => None,
+            };
+            *directive = value.map(|value| (name.clone(), value));
+        }
 
         if !matches!(
             tokens.get(*pos).map(|(token, _)| token),
