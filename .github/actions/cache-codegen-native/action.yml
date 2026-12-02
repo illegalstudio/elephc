@@ -29,7 +29,7 @@ runs:
           ~/.cache/elephc/native/artifacts/xz
           ~/.cache/elephc/native/artifacts/zlib
           ~/.cache/elephc/native/artifacts/openssl
-        key: libzip-native-v2-${{ inputs.target }}-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+        key: libzip-native-v3-${{ inputs.target }}-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
     - name: Cache managed native libsodium
       uses: actions/cache@v6
       with:

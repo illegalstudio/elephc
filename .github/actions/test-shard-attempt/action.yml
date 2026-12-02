@@ -71,9 +71,10 @@ runs:
         FAMILY: ${{ inputs.family }}
       run: python3 -B scripts/ci/shard_recovery.py prepare
     - name: Ensure cmake for the managed libzip build
-      # Cached native artifacts are restored from the host build. Expose the same
-      # pinned CMake directory through PATH so the toolchain fingerprint matches
-      # the producer, and a cold or evicted cache can rebuild libzip in this shard.
+      # Cached native artifacts are restored from the host build. ELEPHC_CMAKE names
+      # the same pinned CMake as the producer, so a cold or evicted cache can rebuild
+      # libzip in this shard. The PATH line below does not reach the effective PATH of
+      # container steps, so the fingerprint does not depend on it.
       if: inputs.family == 'codegen' && runner.os == 'Linux'
       shell: bash
       run: |

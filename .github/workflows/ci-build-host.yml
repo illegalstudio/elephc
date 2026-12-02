@@ -156,9 +156,7 @@ jobs:
         # $RUNNER_TEMP/elephc-consumer-bin to PATH. Append the same directory
         # here, without the cargo wrapper (this job builds with the real cargo),
         # so the packages materialized below sit under the fingerprint the
-        # codegen shards compute and are reused instead of rebuilt. Keep this
-        # step before the cmake step so the order matches the shards: cmake, guard
-        # directory, then the rest.
+        # codegen shards compute and are reused instead of rebuilt.
         shell: bash
         run: |
           directory="$RUNNER_TEMP/elephc-consumer-bin"
@@ -166,9 +164,11 @@ jobs:
           echo "$directory" >> "$GITHUB_PATH"
 
       - name: Ensure cmake for managed native fingerprints
-        # PATH participates in every native artifact's toolchain fingerprint. The
-        # codegen shards expose the same pinned CMake directory, so materialize
-        # every cached package here with it rather than only in the libzip step.
+        # Provides ELEPHC_CMAKE, which the libzip recipe reads to find the pinned
+        # CMake (src/native_deps/recipes/libzip.rs). The PATH line written to
+        # GITHUB_ENV below does not reach the effective PATH of container steps
+        # (measured: neither the producer nor the shards see the CMake directory
+        # on PATH), so do not rely on it; the codegen shards run the same step.
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -334,7 +334,7 @@ jobs:
             ~/.cache/elephc/native/artifacts/xz
             ~/.cache/elephc/native/artifacts/zlib
             ~/.cache/elephc/native/artifacts/openssl
-          key: libzip-native-v2-macos-aarch64-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+          key: libzip-native-v3-macos-aarch64-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libsodium
         if: inputs.scope == 'tests'
@@ -405,12 +405,18 @@ jobs:
         # A no-op on the warm cache restored above; otherwise the pinned
         # examples/zip/elephc.lock builds libzip + bzip2 + xz + zlib + openssl.
         run: |
-          if ! command -v cmake >/dev/null 2>&1; then
+          # This step must run with the same PATH as every other materialize step
+          # and as the codegen shards: PATH is in the toolchain fingerprint, so a
+          # PATH change here builds the whole libzip chain under a fingerprint no
+          # shard computes. The build finds cmake through ELEPHC_CMAKE instead.
+          if [ ! -x "${ELEPHC_CMAKE:-}" ] && ! command -v cmake >/dev/null 2>&1; then
             # The pinned image predates the Dockerfile's cmake entry. Fetch the
             # pinned Kitware binary into RUNNER_TEMP instead of mutating that
             # image with a package install.
             if [ "$(uname -s)" = Linux ]; then
-              export PATH="$(sh scripts/ci/ensure_cmake.sh --print-path):$PATH"
+              cmake_bin="$(sh scripts/ci/ensure_cmake.sh --print-path)"
+              test -x "$cmake_bin/cmake"
+              export ELEPHC_CMAKE="$cmake_bin/cmake"
             else
               echo "cmake is required to build the managed libzip package" >&2
               exit 1
@@ -592,9 +598,7 @@ jobs:
         # $RUNNER_TEMP/elephc-consumer-bin to PATH. Append the same directory
         # here, without the cargo wrapper (this job builds with the real cargo),
         # so the packages materialized below sit under the fingerprint the
-        # codegen shards compute and are reused instead of rebuilt. Keep this
-        # step before the cmake step so the order matches the shards: cmake, guard
-        # directory, then the rest.
+        # codegen shards compute and are reused instead of rebuilt.
         shell: bash
         run: |
           directory="$RUNNER_TEMP/elephc-consumer-bin"
@@ -602,9 +606,11 @@ jobs:
           echo "$directory" >> "$GITHUB_PATH"
 
       - name: Ensure cmake for managed native fingerprints
-        # PATH participates in every native artifact's toolchain fingerprint. The
-        # codegen shards expose the same pinned CMake directory, so materialize
-        # every cached package here with it rather than only in the libzip step.
+        # Provides ELEPHC_CMAKE, which the libzip recipe reads to find the pinned
+        # CMake (src/native_deps/recipes/libzip.rs). The PATH line written to
+        # GITHUB_ENV below does not reach the effective PATH of container steps
+        # (measured: neither the producer nor the shards see the CMake directory
+        # on PATH), so do not rely on it; the codegen shards run the same step.
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -769,7 +775,7 @@ jobs:
             ~/.cache/elephc/native/artifacts/xz
             ~/.cache/elephc/native/artifacts/zlib
             ~/.cache/elephc/native/artifacts/openssl
-          key: libzip-native-v2-linux-x86_64-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+          key: libzip-native-v3-linux-x86_64-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libsodium
         if: inputs.scope == 'tests'
@@ -840,12 +846,18 @@ jobs:
         # A no-op on the warm cache restored above; otherwise the pinned
         # examples/zip/elephc.lock builds libzip + bzip2 + xz + zlib + openssl.
         run: |
-          if ! command -v cmake >/dev/null 2>&1; then
+          # This step must run with the same PATH as every other materialize step
+          # and as the codegen shards: PATH is in the toolchain fingerprint, so a
+          # PATH change here builds the whole libzip chain under a fingerprint no
+          # shard computes. The build finds cmake through ELEPHC_CMAKE instead.
+          if [ ! -x "${ELEPHC_CMAKE:-}" ] && ! command -v cmake >/dev/null 2>&1; then
             # The pinned image predates the Dockerfile's cmake entry. Fetch the
             # pinned Kitware binary into RUNNER_TEMP instead of mutating that
             # image with a package install.
             if [ "$(uname -s)" = Linux ]; then
-              export PATH="$(sh scripts/ci/ensure_cmake.sh --print-path):$PATH"
+              cmake_bin="$(sh scripts/ci/ensure_cmake.sh --print-path)"
+              test -x "$cmake_bin/cmake"
+              export ELEPHC_CMAKE="$cmake_bin/cmake"
             else
               echo "cmake is required to build the managed libzip package" >&2
               exit 1
@@ -1022,9 +1034,7 @@ jobs:
         # $RUNNER_TEMP/elephc-consumer-bin to PATH. Append the same directory
         # here, without the cargo wrapper (this job builds with the real cargo),
         # so the packages materialized below sit under the fingerprint the
-        # codegen shards compute and are reused instead of rebuilt. Keep this
-        # step before the cmake step so the order matches the shards: cmake, guard
-        # directory, then the rest.
+        # codegen shards compute and are reused instead of rebuilt.
         shell: bash
         run: |
           directory="$RUNNER_TEMP/elephc-consumer-bin"
@@ -1032,9 +1042,11 @@ jobs:
           echo "$directory" >> "$GITHUB_PATH"
 
       - name: Ensure cmake for managed native fingerprints
-        # PATH participates in every native artifact's toolchain fingerprint. The
-        # codegen shards expose the same pinned CMake directory, so materialize
-        # every cached package here with it rather than only in the libzip step.
+        # Provides ELEPHC_CMAKE, which the libzip recipe reads to find the pinned
+        # CMake (src/native_deps/recipes/libzip.rs). The PATH line written to
+        # GITHUB_ENV below does not reach the effective PATH of container steps
+        # (measured: neither the producer nor the shards see the CMake directory
+        # on PATH), so do not rely on it; the codegen shards run the same step.
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -1199,7 +1211,7 @@ jobs:
             ~/.cache/elephc/native/artifacts/xz
             ~/.cache/elephc/native/artifacts/zlib
             ~/.cache/elephc/native/artifacts/openssl
-          key: libzip-native-v2-linux-aarch64-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+          key: libzip-native-v3-linux-aarch64-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache managed native libsodium
         if: inputs.scope == 'tests'
@@ -1270,12 +1282,18 @@ jobs:
         # A no-op on the warm cache restored above; otherwise the pinned
         # examples/zip/elephc.lock builds libzip + bzip2 + xz + zlib + openssl.
         run: |
-          if ! command -v cmake >/dev/null 2>&1; then
+          # This step must run with the same PATH as every other materialize step
+          # and as the codegen shards: PATH is in the toolchain fingerprint, so a
+          # PATH change here builds the whole libzip chain under a fingerprint no
+          # shard computes. The build finds cmake through ELEPHC_CMAKE instead.
+          if [ ! -x "${ELEPHC_CMAKE:-}" ] && ! command -v cmake >/dev/null 2>&1; then
             # The pinned image predates the Dockerfile's cmake entry. Fetch the
             # pinned Kitware binary into RUNNER_TEMP instead of mutating that
             # image with a package install.
             if [ "$(uname -s)" = Linux ]; then
-              export PATH="$(sh scripts/ci/ensure_cmake.sh --print-path):$PATH"
+              cmake_bin="$(sh scripts/ci/ensure_cmake.sh --print-path)"
+              test -x "$cmake_bin/cmake"
+              export ELEPHC_CMAKE="$cmake_bin/cmake"
             else
               echo "cmake is required to build the managed libzip package" >&2
               exit 1
