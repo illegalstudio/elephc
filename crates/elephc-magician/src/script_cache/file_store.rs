@@ -110,8 +110,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Format 35 adds the `@` and `throw` expressions, `const` statements, the `@` token, and the
 /// by-reference return flag of eval functions and closures.
 /// Format 36 adds the enum-case receiver check of property fetches in `const` initializers.
-/// Format 37 combines the Chopper payload and its semantic profile with those AST changes.
-pub(crate) const FORMAT_VERSION: u32 = 37;
+/// Format 38 combines the profiled Chopper payload with the rebased AST,
+/// including the ignored parameter modifiers retained by Chopper.
+pub(crate) const FORMAT_VERSION: u32 = 38;
 
 /// Identifies the writer, so one build never reads another's entries.
 ///
