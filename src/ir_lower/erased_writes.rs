@@ -242,6 +242,9 @@ pub(super) fn eligible(
         || ctx.has_local_slot(crate::names::CLOSURE_SCOPE_LOCAL)
         || ctx.in_own_property_accessor(property)
         || !erased(ctx, &ctx.builder.value_php_type(receiver.value))
+        // An owning temporary receiver keeps its own lowering: its write probes the child that
+        // can outlive the parent (`native_property_children`), which a borrowed parameter cannot.
+        || ctx.value_is_owning_temporary(receiver)
         || value.is_some() != form.has_value()
         || value.is_some_and(|value| !boxable(ctx, value))
         || key.is_some_and(|key| !boxable(ctx, key))

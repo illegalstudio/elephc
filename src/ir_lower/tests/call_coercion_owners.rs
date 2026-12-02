@@ -300,7 +300,8 @@ echo get_class($object), ":", get_parent_class($object);
                 .lines()
                 .rev()
                 .find(|line| !line.starts_with([' ', '\t']) && line.ends_with(':'))
-                .is_some_and(|label| label.contains("eir_main"))
+                // The main body's labels are scoped by its `{main}` name (`L_eir__main__...`).
+                .is_some_and(|label| label.contains("eir__main_"))
         })
         .collect();
     assert_eq!(calls.len(), 2, "{target}: both Mixed operands must use the eval bridge");

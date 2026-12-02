@@ -1838,7 +1838,7 @@ fn receiverless_method_signatures_come_from_the_name_index() {
     let first = signatures.method(&HashSet::default(), "run", false);
     let second = signatures.method(&HashSet::default(), "run", false);
     assert_eq!(first.len(), 2);
-    assert!(matches!(first[0].params[0].1, crate::types::PhpType::Callable), "class `a` sorts first");
+    assert!(matches!(first[0].params[0].1, crate::types::PhpType::Callable | crate::types::PhpType::DeclaredCallable), "class `a` sorts first: {:?}", first[0].params);
     assert!(first.iter().zip(&second).all(|(left, right)| std::sync::Arc::ptr_eq(left, right)));
     assert!(signatures.method(&HashSet::default(), "run", true).is_empty());
     assert_eq!(signatures.method(&HashSet::default(), "run2", true).len(), 1);

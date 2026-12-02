@@ -367,7 +367,8 @@ fn lower_array_reference_assignment(
     key_already_diagnosed: bool,
     incdec: Option<bool>,
     auto_viv: Option<PhpType>,
-) {
+    marker: bool,
+) -> bool {
     // A container that was not loaded up front is chosen from the representation it would load
     // with, so a boxed receiver never holds an early load that the writer below loads again.
     let storage = array_set_op(match array_value {
@@ -383,6 +384,10 @@ fn lower_array_reference_assignment(
         && ctx.local_can_own_reference_cell(source_name)
         && (!ctx.is_ref_bound_local(source_name)
             || ctx.local_type(source_name).codegen_repr() == PhpType::Mixed);
+    if marker && !(matches!(storage, Op::HashSet | Op::ArraySet) && bindable_source) {
+        // The marker's own writer takes the element, exactly as before this rebinding existed.
+        return false;
+    }
     if matches!(storage, Op::HashSet | Op::ArraySet) && bindable_source {
         let array_value = match array_value {
             Some(container) => container,
@@ -397,7 +402,7 @@ fn lower_array_reference_assignment(
             span,
             auto_viv,
         );
-        return;
+        return true;
     }
     // A boxed PHP array stores references through the nested persistent-cell ABI, and an
     // interior element alias owns no cell this frame may hand out. Keep the established
@@ -427,6 +432,7 @@ fn lower_array_reference_assignment(
         Some(span),
     );
     ctx.bind_owned_local_ref_cell_ptr(source_name, cell, element_ty, Some(span));
+    true
 }
 
 /// Rebinds one concrete hash entry to the source local's managed reference cell.
@@ -587,13 +593,21 @@ fn lower_array_assign_from_value(
     index: &Expr, value: &Expr, span: Span, key_already_diagnosed: bool, incdec: Option<bool>,
     auto_viv: Option<PhpType>,
 ) {
-    if let ExprKind::Reference(source) = &value.kind {
+    // `ArrayReference` is the parser's marker for an element that shares its place's cell: the
+    // same rebinding as `Reference`, kept on its own writer when the source cannot be bound in place.
+    let reference = match &value.kind {
+        ExprKind::Reference(source) => Some((source, false)),
+        ExprKind::ArrayReference(source) => Some((source, true)),
+        _ => None,
+    };
+    if let Some((source, marker)) = reference {
         if let ExprKind::Variable(source_name) = &source.kind {
-            lower_array_reference_assignment(
+            if lower_array_reference_assignment(
                 ctx, array, array_value, index, source, source_name, span,
-                key_already_diagnosed, incdec, auto_viv,
-            );
-            return;
+                key_already_diagnosed, incdec, auto_viv.clone(), marker,
+            ) {
+                return;
+            }
         }
     }
     if let Some(increment) = incdec {

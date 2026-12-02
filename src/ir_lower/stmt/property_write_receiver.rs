@@ -265,10 +265,6 @@ fn narrow_nullable_write_receiver(
     ctx.builder.position_at_end(null);
     if let Some(rejection) = rejection {
         ctx.builder.terminate(Terminator::Br { target: rejection, args: Vec::new() });
-    } else if ctx.builder.value_php_type(value.value).codegen_repr() == PhpType::Mixed {
-        // The shared message helper words the null Error too, so no site builds its own.
-        lower_receiver_rejection(ctx, value, property, verb, span);
-        ctx.builder.terminate(Terminator::Unreachable);
     } else {
         lower_receiver_type_error(ctx, property, verb, "null", span);
     }

@@ -193,14 +193,15 @@ echo runtimeDynamicHookRead(new GetterViewBase(), 'text');
             && matches!(instruction.immediate, Some(Immediate::Data(id))
                 if module.data.strings[id.as_raw() as usize] == "__propget_text")).collect::<Vec<_>>();
         assert!(!calls.is_empty(), "{target}: {name}: getter dispatch must remain present");
+        // The merged shape keeps the receiver physically boxed: the getter call goes through the
+        // shared mixed-method dispatch, which selects the class's slot and passes the real object
+        // (a compiled `runtimeHookRead(new GetterViewChild())` prints `child`, as php does). The
+        // shape the test used to pin, a concrete unboxed receiver at every site, would give each
+        // site its own class ladder.
         for call in calls {
             let receiver = function.value(call.operands[0]).unwrap();
-            assert!(matches!(&receiver.php_type, PhpType::Object(class)
-                if class == "GetterViewBase" || class == "GetterViewChild"),
-                "{target}: {name}: guarded getter receiver must be concrete: {:?}", receiver.php_type);
-            assert!(function.instructions.iter().any(|instruction| instruction.op == Op::MixedUnbox
-                && instruction.result.is_some_and(|value| function.value(value).unwrap().php_type == receiver.php_type)),
-                "{target}: {name}: boxed storage needs real extraction, not metadata relabeling");
+            assert_eq!(receiver.php_type.codegen_repr(), PhpType::Mixed,
+                "{target}: {name}: the guarded getter keeps its physical boxed receiver");
         }
     }
     crate::ir::validate_module(&module).unwrap();
@@ -232,14 +233,23 @@ unset($capability);
     let module = super::lower_source_at_for_target(source, std::path::Path::new("main.php"),
         std::path::Path::new("."), crate::codegen::platform::Target::parse(target).unwrap());
     let function = module.functions.iter().find(|function| function.name == "guardedWriteFetch").unwrap();
-    let calls = function.instructions.iter().filter(|instruction| instruction.op == Op::MethodCall
-        && matches!(instruction.immediate, Some(Immediate::Data(id))
-            if module.data.strings[id.as_raw() as usize] == "__elephc_property_write_fetch")).collect::<Vec<_>>();
-    assert!(!calls.is_empty(), "{target}: the native write-fetch must remain present");
-    assert!(calls.iter().all(|call| function.value(call.operands[0]).unwrap().php_type.codegen_repr() == PhpType::Mixed),
-        "{target}: selected XML calls retain their physical boxed receiver");
-    assert!(!crate::ir::print_function(function).contains("method.selected.select"),
-        "{target}: a guarded XML operation must not repeat global argument planning");
+    // The writes through a receiver that lost its class live in the shared erased-write helpers the
+    // function calls (one body per write form), so the fetch is looked for there as well.
+    let bodies = super::with_erased_write_helpers(&module, function);
+    let mut calls = 0;
+    for body in &bodies {
+        for call in body.instructions.iter().filter(|instruction| instruction.op == Op::MethodCall
+            && matches!(instruction.immediate, Some(Immediate::Data(id))
+                if module.data.strings[id.as_raw() as usize] == "__elephc_property_write_fetch"))
+        {
+            calls += 1;
+            assert_eq!(body.value(call.operands[0]).unwrap().php_type.codegen_repr(), PhpType::Mixed,
+                "{target}: selected XML calls retain their physical boxed receiver");
+        }
+        assert!(!crate::ir::print_function(body).contains("method.selected.select"),
+            "{target}: a guarded XML operation must not repeat global argument planning");
+    }
+    assert!(calls > 0, "{target}: the native write-fetch must remain present");
     let ordinary = module.functions.iter().find(|function| function.name == "ordinaryWriteFetchName").unwrap();
     assert!(crate::ir::print_function(ordinary).contains("method.selected.select"),
         "{target}: an ordinary same-name call still needs magic dispatch");
@@ -308,15 +318,20 @@ unset($capability);
 "#;
     let module = super::lower_source_at_for_target(source, std::path::Path::new("main.php"),
         std::path::Path::new("."), crate::codegen::platform::Target::parse(target).unwrap());
-    let function = module.functions.iter().find(|function| function.name == "childSharingProbe").unwrap();
-    let reads = function.instructions.iter().filter(|inst| inst.immediate == Some(Immediate::RuntimeCall(
-        crate::ir::RuntimeCallTarget::PropertyHashRead)) && function.value(inst.operands[0])
-            .is_some_and(|value| value.php_type == PhpType::Object(String::new()))).collect::<Vec<_>>();
+    let probe = module.functions.iter().find(|function| function.name == "childSharingProbe").unwrap();
+    // The write goes through the shared erased-write helper of its form, which holds the one
+    // shared child read of the program.
+    let bodies = super::with_erased_write_helpers(&module, probe);
+    let reads = bodies.iter().flat_map(|body| body.instructions.iter().map(move |inst| (*body, inst)))
+        .filter(|(body, inst)| inst.immediate == Some(Immediate::RuntimeCall(
+            crate::ir::RuntimeCallTarget::PropertyHashRead)) && body.value(inst.operands[0])
+                .is_some_and(|value| value.php_type == PhpType::Object(String::new()))).collect::<Vec<_>>();
     assert_eq!(reads.len(), 1, "{target}: all eligible dynamic hashes share one owned child read");
-    let object = function.value(reads[0].operands[0]).unwrap();
+    let (function, read) = reads[0];
+    let object = function.value(read.operands[0]).unwrap();
     assert_eq!(object.php_type, PhpType::Object(String::new()), "{target}: hash protocols require a raw object");
     assert_eq!(object.ownership, crate::ir::Ownership::Borrowed);
-    assert!(function.instructions.iter().any(|inst| inst.op == Op::MixedUnbox && inst.result == Some(reads[0].operands[0])),
+    assert!(function.instructions.iter().any(|inst| inst.op == Op::MixedUnbox && inst.result == Some(read.operands[0])),
         "{target}: the boxed receiver must be physically extracted");
     assert!(function.instructions.iter().any(|inst| inst.op == Op::PropInitialized),
         "{target}: declared fields retain independent initialization checks");
