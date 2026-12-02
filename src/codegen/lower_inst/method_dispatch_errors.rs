@@ -217,7 +217,7 @@ fn emit_bool_member_error(ctx: &mut FunctionContext<'_>, method_name: &str, fals
 }
 
 /// Throws `Call to undefined method Class::method()` using the receiver's runtime class.
-fn emit_undefined_method_fatal(
+pub(super) fn emit_undefined_method_fatal(
     ctx: &mut FunctionContext<'_>,
     receiver_reg: &str,
     method_name: &str,

@@ -1594,7 +1594,7 @@ fn ladder_body_size(source: &str) -> (usize, usize) {
     let main = module
         .functions
         .iter()
-        .find(|function| function.name == "main")
+        .find(|function| function.flags.is_main)
         .expect("a main body");
     (main.locals.len(), main.instructions.len())
 }

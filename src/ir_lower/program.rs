@@ -332,6 +332,7 @@ fn lower_on_compiler_stack(
         &fiber_return_sigs,
     )?;
     super::erased_writes::lower_requested(&mut module);
+    super::write_receiver_message::lower_requested(&mut module);
     crate::mem_stats::mark("lower: erased writes");
     super::boxed_operators::lower_requested(&mut module);
     crate::mem_stats::mark("lower: boxed operators");

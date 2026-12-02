@@ -2557,6 +2557,9 @@ fn guard_runtime_object_param(
     arg: &Expr,
 ) -> Option<LoweredValue> {
     let (_, param_ty) = sig.params.get(index)?;
+    // A parameter without a declaration has no type for PHP to refuse: its class-like type is
+    // only what the program was inferred to pass, so no site builds a TypeError for it.
+    if !sig.declared_params.get(index).copied().unwrap_or(false) { return None; }
     let boundary = runtime_object_param_boundary(ctx, param_ty, value.value, arg)?;
     // The re-reading guard tests `instanceof`, which a closure passes for a bare `object`
     // parameter; this one keeps closures out of that raw object storage.

@@ -742,7 +742,6 @@ pub(super) fn lower_mixed_method_candidate_call(
             receiver_reg,
             slot,
             candidate.target.source_abi,
-            &candidate.class_name,
             method_name,
         );
     }
@@ -832,7 +831,6 @@ fn guard_dynamic_method_slot(
     receiver_reg: &str,
     slot: usize,
     source_abi: bool,
-    class_name: &str,
     method_name: &str,
 ) {
     let arm = ctx.emitter.target.arch == Arch::AArch64;
@@ -862,10 +860,9 @@ fn guard_dynamic_method_slot(
         ctx.emitter.instruction(&format!("test {table_reg}, {table_reg}"));     // a populated slot keeps the normal dispatch
         ctx.emitter.instruction(&format!("jnz {present}"));                     // a populated slot keeps the normal dispatch
     }
-    super::exceptions::emit_error(
-        ctx,
-        &format!("Call to undefined method {class_name}::{method_name}()"),
-    );
+    // The class is named from the receiver at run time, so the failure tail is the same text in
+    // every arm of the ladder and identical arms still merge into one.
+    super::method_dispatch_errors::emit_undefined_method_fatal(ctx, receiver_reg, method_name);
     ctx.emitter.label(&present);
 }
 
