@@ -161,18 +161,6 @@ pub(super) fn lower_static_method_call_bound(
         );
         return lower_null(ctx, expr);
     }
-    // `Closure::fromCallable($closure)` is the closure itself (the checker typed it `callable`
-    // only when the argument already was one).
-    if let StaticReceiver::Named(name) = receiver {
-        if name.trim_start_matches('\\') == "Closure"
-            && php_symbol_key(method) == "fromcallable"
-            && args.len() == 1
-            && !matches!(args[0].kind, ExprKind::NamedArg { .. } | ExprKind::Spread(_))
-            && materialized_expr_type_for_merge(ctx, &args[0]).codegen_repr() == PhpType::Callable
-        {
-            return lower_expr(ctx, &args[0]);
-        }
-    }
     // `Closure::fromCallable($value)` of a gradual (`mixed`) value in a closed-world build: the
     // callable normalization every callable-typed boundary already uses turns the value into a
     // callable descriptor (a Closure here), raising php's TypeError when it is not callable.
@@ -288,16 +276,15 @@ pub(super) fn lower_static_method_call_bound(
                     let missing_method = s_if(missing, vec![refuse(message)], vec![], None);
                     super::super::stmt::lower_stmt(ctx, &missing_method);
                 }
-                let value = lower_expr(ctx, &e_var(callable_value_name));
-                let callable = crate::ir_lower::gradual_coercions::coerce_gradual_value_to_boundary(
+                // The factory wraps what the value names in a Closure of its own: converting it with
+                // the plain callable boundary kept the string or array it was spelled as, which
+                // `get_class()` reported back instead of "Closure".
+                let callable = super::dynamic_callable_factory::lower(
                     ctx,
-                    value,
-                    &PhpType::Callable,
-                    Some(expr.span),
+                    &[e_var(callable_value_name)],
+                    method,
+                    expr,
                 );
-                // The normalization retains the payload it extracts from the boxed value; this
-                // result claims that lease so its consumer releases it.
-                ctx.builder.set_value_ownership(callable.value, Ownership::Owned);
                 super::lazy_isset::release_evaluated_once(ctx, scratch, expr.span);
                 return callable;
             }
