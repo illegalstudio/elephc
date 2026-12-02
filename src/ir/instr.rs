@@ -1553,6 +1553,9 @@ pub enum Op {
     /// coercive `string`/`int`/`float`/`bool` rule (any scalar, plus a `Stringable` object for
     /// `string`) and the upper-case letter for `strict_types=1` (the exact scalar, plus `int`
     /// for `float`). The message is `<prefix>` + PHP's value-type name + `<suffix>`.
+    /// A call whose receiver selects an override at run time appends `\u{1e}` and a per-class
+    /// table to `<suffix>`; an `o` table makes the receiver the guard's last operand, which the
+    /// cold path only reads (see [`scalar_param_guard_reads_receiver`]).
     ScalarParamGuard,
     /// Narrows a checked integer add/sub/mul result stored into a DECLARED `int` property.
     /// The operand can only hold an int or the float promoted by overflow (boxed Mixed, or a
@@ -1678,6 +1681,18 @@ pub enum Op {
     Borrow,
     EnsureOwned,
     Nop,
+}
+
+/// Whether an `Op::ScalarParamGuard` immediate (`"<mode>\u{1f}<prefix>\u{1f}<suffix>"`) carries
+/// a receiver-selected override table (`\u{1e}o` after the suffix). Its receiver is then the
+/// guard's last operand: the cold path loads its class id and never releases it, unlike the
+/// owned operands a refusal releases. Shared by codegen and the receiver-lease pass.
+pub fn scalar_param_guard_reads_receiver(encoded: &str) -> bool {
+    encoded
+        .splitn(3, '\u{1f}')
+        .nth(2)
+        .and_then(|suffix| suffix.split_once('\u{1e}'))
+        .is_some_and(|(_, table)| table.split('\u{1d}').next() == Some("o"))
 }
 
 impl Op {
