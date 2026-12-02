@@ -304,6 +304,7 @@ fn emit_extension_request_state_reset(emitter: &mut Emitter) {
         ("_user_wrappers", 2_048),
         ("_user_wrapper_handles", 2_048),
         ("_user_filter_registry", 4_096),
+        ("_stream_origin", 256),
     ] {
         emit_zero_symbol_bytes(emitter, symbol, byte_len);
     }

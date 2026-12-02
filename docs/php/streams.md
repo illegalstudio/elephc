@@ -408,7 +408,7 @@ wrapper exposes glob matches through the same directory-stream API.
 | `stream_isatty()` | `stream_isatty(resource $stream): bool` | Report whether the stream is connected to an interactive terminal. |
 | `stream_is_local()` | `stream_is_local(resource\|string $stream): bool` | Return `true` for local streams. |
 | `stream_supports_lock()` | `stream_supports_lock(resource $stream): bool` | Return `true` when a stream supports `flock()`. |
-| `stream_get_meta_data()` | `stream_get_meta_data(resource $stream): array` | Return metadata keys `timed_out`, `blocked`, `eof`, `unread_bytes`, `stream_type`, `wrapper_type`, `mode`, `seekable`, and `uri`. |
+| `stream_get_meta_data()` | `stream_get_meta_data(resource $stream): array` | Return metadata keys `timed_out`, `blocked`, `eof`, `wrapper_type`, `stream_type`, `mode`, `unread_bytes`, `seekable`, and `uri`, in PHP's order and with PHP's per-stream key set. |
 
 Closing a stream makes `is_resource($handle)` return `false` and
 `gettype($handle)` return `"resource (closed)"`. After `fclose()`,
@@ -421,9 +421,22 @@ close. Open stream handles share the type name `"stream"`; PHP's further
 names (`"stream-context"`, `"stream filter"`) are not distinguished yet.
 
 `stream_get_meta_data()` derives `eof`, `seekable`, `blocked`, and `mode` from
-the live descriptor. `stream_type` is `"STDIO"` for seekable streams and
-`"tcp_socket"` for non-seekable streams. `wrapper_type` is reported as
-`"plainfile"` and `uri` as the empty string for ordinary file descriptors, which
-do not track their open paths. Registered userspace wrappers report their actual
-`mode`, `wrapper_type` (`"user-space"`), and `uri`; saved metadata owns a copy of
-the URI so recycling the wrapper handle slot cannot rewrite it.
+the live descriptor for ordinary streams. `stream_type` is `"STDIO"` for
+seekable streams and `"tcp_socket"` for non-seekable streams. `wrapper_type` is
+reported as `"plainfile"` and `uri` as the empty string for ordinary file
+descriptors, which do not track their open paths. Registered userspace wrappers
+report their actual `mode`, `wrapper_type` (`"user-space"`), and `uri`; saved
+metadata owns a copy of the URI so recycling the wrapper handle slot cannot
+rewrite it.
+
+Like PHP, `php://memory` and `php://temp` streams (literal or runtime URL)
+report `wrapper_type` `"PHP"`, `stream_type` `"MEMORY"` / `"TEMP"`, and PHP's
+normalized `mode`: `"a+b"` when the requested mode contains `a`, otherwise
+`"w+b"` when it contains `w` or `+`, otherwise `"rb"`. `TEMP` streams omit the
+`timed_out`, `blocked`, and `eof` keys exactly like PHP. Their `uri` is the
+canonical `"php://memory"` / `"php://temp"`: elephc does not keep the
+original spelling, so `php://temp/maxmemory:64` or `PHP://MEMORY` report the
+canonical form where PHP echoes the URL as given. `opendir()` handles report
+PHP's eight-key directory shape without `uri`: `"plainfile"` / `"dir"`, or
+`"glob"` / `"glob"` for `glob://` directories, with mode `"r"` and `eof`
+always `false`. `tmpfile()` still reports a plain `"STDIO"` stream.

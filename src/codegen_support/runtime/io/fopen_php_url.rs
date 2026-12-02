@@ -13,7 +13,13 @@
 //!   case-insensitive matching: `temp` is a prefix match (so `temp/maxmemory:N` is
 //!   accepted and the limit ignored), `memory`/`output`/`input`/`stdin`/`stdout`/`stderr`
 //!   are exact matches, `fd/N` requires an all-digit descriptor.
-//! - `memory` and `temp` open an unlinked temporary file through `__rt_tmpfile`.
+//! - `memory` and `temp` open an unlinked temporary file through `__rt_tmpfile`, then
+//!   stamp `_stream_origin[fd]` with the stream kind (bits 0-1: 1 = MEMORY, 2 = TEMP) and
+//!   PHP's normalized mode class (bits 2-3: 0 = `rb`, 1 = `w+b`, 2 = `a+b`: any `a` means
+//!   append, else any `w` or `+` means read-write), which `stream_get_meta_data()` reads
+//!   back. `__rt_tmpfile` itself clears the stamp, so plain `tmpfile()` keeps reporting a
+//!   `STDIO` stream. The compile-time literal `php://memory` / `php://temp` lowering also
+//!   calls this helper so both spellings share one stamp.
 //! - Standard streams and `fd/N` return an independently owned `dup()` of the descriptor,
 //!   like the literal lowering, so `fclose()` never closes the process's own stdio.
 //! - `filter/...` keeps the previous behaviour (falls through to `__rt_fopen`, which
@@ -59,7 +65,7 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
     }
 
     // Frame (64 bytes): [0]=rest ptr [8]=rest len [16]=mode ptr [24]=mode len
-    //                   [32]=url ptr [40]=url len [48]=x29 [56]=x30
+    //                   [32]=url ptr / origin stamp [40]=url len [48]=x29 [56]=x30
     emitter.blank();
     emitter.comment("--- runtime: fopen_php_url ---");
     emitter.label_global("__rt_fopen_php_url");
@@ -147,10 +153,43 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
     emitter.instruction("add sp, sp, #64");                                     // release the dispatch frame
     emitter.instruction("b __rt_fopen");                                        // tail-call the generic open with the original arguments
 
-    // -- php://memory and php://temp: an unlinked temporary file --
+    // -- php://memory and php://temp: temp file plus an origin stamp --
     emitter.label("__rt_fopen_php_url_memory");
+    emitter.instruction("mov x12, #1");                                         // origin kind 1 = MEMORY
+    emitter.instruction("b __rt_fopen_php_url_memtemp");                        // share the memory/temp open path
     emitter.label("__rt_fopen_php_url_temp");
+    emitter.instruction("mov x12, #2");                                         // origin kind 2 = TEMP
+    emitter.label("__rt_fopen_php_url_memtemp");
+    emitter.instruction("ldp x3, x4, [sp, #16]");                               // reload the fopen mode pointer and length
+    emitter.instruction("mov x9, #0");                                          // mode byte index
+    emitter.instruction("mov x10, #0");                                         // mode class 0 = read-only "rb"
+    emitter.label("__rt_fopen_php_url_mode_loop");
+    emitter.instruction("cmp x9, x4");                                          // every mode byte inspected?
+    emitter.instruction("b.hs __rt_fopen_php_url_mode_done");                   // yes: the mode class is final
+    emitter.instruction("ldrb w11, [x3, x9]");                                  // load the next mode byte
+    emitter.instruction("add x9, x9, #1");                                      // advance past it
+    emitter.instruction("cmp w11, #0x61");                                      // 'a' selects php-src's append mode
+    emitter.instruction("b.eq __rt_fopen_php_url_mode_append");                 // append wins over every other flag
+    emitter.instruction("cmp w11, #0x77");                                      // 'w' makes the stream read-write
+    emitter.instruction("b.eq __rt_fopen_php_url_mode_rw");                     // record the read-write class
+    emitter.instruction("cmp w11, #0x2b");                                      // '+' makes the stream read-write
+    emitter.instruction("b.ne __rt_fopen_php_url_mode_loop");                   // other bytes do not change the class
+    emitter.label("__rt_fopen_php_url_mode_rw");
+    emitter.instruction("mov x10, #1");                                         // mode class 1 = "w+b"
+    emitter.instruction("b __rt_fopen_php_url_mode_loop");                      // keep looking for an append flag
+    emitter.label("__rt_fopen_php_url_mode_append");
+    emitter.instruction("mov x10, #2");                                         // mode class 2 = "a+b"
+    emitter.label("__rt_fopen_php_url_mode_done");
+    emitter.instruction("orr x12, x12, x10, lsl #2");                           // origin stamp = kind | mode class << 2
+    emitter.instruction("str x12, [sp, #32]");                                  // keep the stamp across the temp-file call
     emitter.instruction("bl __rt_tmpfile");                                     // x0 = unlinked temp-file descriptor or -1
+    emitter.instruction("cmp x0, #0");                                          // did the temp file open?
+    emitter.instruction("b.lt __rt_fopen_php_url_ret");                         // failure returns -1 unchanged
+    emitter.instruction("cmp x0, #256");                                        // is the descriptor inside the origin table?
+    emitter.instruction("b.hs __rt_fopen_php_url_ret");                         // larger descriptors keep the default STDIO metadata
+    emitter.instruction("ldr x12, [sp, #32]");                                  // reload the origin stamp
+    abi::emit_symbol_address(emitter, "x9", "_stream_origin");
+    emitter.instruction("strb w12, [x9, x0]");                                  // _stream_origin[fd] = kind and mode class
 
     emitter.label("__rt_fopen_php_url_ret");
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
@@ -161,7 +200,7 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
 /// Emits the Linux x86_64 variant of `__rt_fopen_php_url`.
 fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     // Frame (rbp-relative): [-8]=rest ptr [-16]=rest len [-24]=mode ptr [-32]=mode len
-    //                       [-40]=url ptr [-48]=url len
+    //                       [-40]=url ptr / origin stamp [-48]=url len
     emitter.blank();
     emitter.comment("--- runtime: fopen_php_url ---");
     emitter.label_global("__rt_fopen_php_url");
@@ -258,10 +297,45 @@ fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("jmp __rt_fopen");                                      // tail-call the generic open with the original arguments
 
-    // -- php://memory and php://temp: an unlinked temporary file --
+    // -- php://memory and php://temp: temp file plus an origin stamp --
     emitter.label("__rt_fopen_php_url_memory_x86");
+    emitter.instruction("mov r11d, 1");                                         // origin kind 1 = MEMORY
+    emitter.instruction("jmp __rt_fopen_php_url_memtemp_x86");                  // share the memory/temp open path
     emitter.label("__rt_fopen_php_url_temp_x86");
+    emitter.instruction("mov r11d, 2");                                         // origin kind 2 = TEMP
+    emitter.label("__rt_fopen_php_url_memtemp_x86");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // reload the fopen mode pointer
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // reload the fopen mode length
+    emitter.instruction("xor r9d, r9d");                                        // mode byte index
+    emitter.instruction("xor r10d, r10d");                                      // mode class 0 = read-only "rb"
+    emitter.label("__rt_fopen_php_url_mode_loop_x86");
+    emitter.instruction("cmp r9, rsi");                                         // every mode byte inspected?
+    emitter.instruction("jae __rt_fopen_php_url_mode_done_x86");                // yes: the mode class is final
+    emitter.instruction("movzx ecx, BYTE PTR [rdi + r9]");                      // load the next mode byte
+    emitter.instruction("add r9, 1");                                           // advance past it
+    emitter.instruction("cmp ecx, 0x61");                                       // 'a' selects php-src's append mode
+    emitter.instruction("je __rt_fopen_php_url_mode_append_x86");               // append wins over every other flag
+    emitter.instruction("cmp ecx, 0x77");                                       // 'w' makes the stream read-write
+    emitter.instruction("je __rt_fopen_php_url_mode_rw_x86");                   // record the read-write class
+    emitter.instruction("cmp ecx, 0x2b");                                       // '+' makes the stream read-write
+    emitter.instruction("jne __rt_fopen_php_url_mode_loop_x86");                // other bytes do not change the class
+    emitter.label("__rt_fopen_php_url_mode_rw_x86");
+    emitter.instruction("mov r10d, 1");                                         // mode class 1 = "w+b"
+    emitter.instruction("jmp __rt_fopen_php_url_mode_loop_x86");                // keep looking for an append flag
+    emitter.label("__rt_fopen_php_url_mode_append_x86");
+    emitter.instruction("mov r10d, 2");                                         // mode class 2 = "a+b"
+    emitter.label("__rt_fopen_php_url_mode_done_x86");
+    emitter.instruction("shl r10, 2");                                          // move the mode class above the kind bits
+    emitter.instruction("or r11, r10");                                         // origin stamp = kind | mode class << 2
+    emitter.instruction("mov QWORD PTR [rbp - 40], r11");                       // keep the stamp across the temp-file call
     emitter.instruction("call __rt_tmpfile");                                   // rax = unlinked temp-file descriptor or -1
+    emitter.instruction("test rax, rax");                                       // did the temp file open?
+    emitter.instruction("js __rt_fopen_php_url_ret_x86");                       // failure returns -1 unchanged
+    emitter.instruction("cmp rax, 256");                                        // is the descriptor inside the origin table?
+    emitter.instruction("jae __rt_fopen_php_url_ret_x86");                      // larger descriptors keep the default STDIO metadata
+    emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // reload the origin stamp
+    abi::emit_symbol_address(emitter, "r10", "_stream_origin");
+    emitter.instruction("mov BYTE PTR [r10 + rax], r11b");                      // _stream_origin[fd] = kind and mode class
 
     emitter.label("__rt_fopen_php_url_ret_x86");
     emitter.instruction("add rsp, 48");                                         // release the dispatch slots

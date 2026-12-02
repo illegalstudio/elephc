@@ -168,6 +168,20 @@ fn retire_fd_metadata(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(if arm { "strb wzr, [x9]" } else { "mov BYTE PTR [r9], 0" }); // retire filter IDs, EOF and php:// wrapper state with this descriptor
         }
     }
+    // -- forget a php://memory / php://temp origin (a flat table covering descriptors 0..255) --
+    let no_origin = ctx.next_label("fclose_no_stream_origin");
+    if arm {
+        ctx.emitter.instruction("cmp x0, #256");                                // the origin table covers descriptors 0..255
+        ctx.emitter.instruction(&format!("b.hs {no_origin}"));                  // larger descriptors carry no origin stamp
+        abi::emit_symbol_address(ctx.emitter, "x9", "_stream_origin");
+        ctx.emitter.instruction("strb wzr, [x9, x0]");                          // retire the php:// origin with this descriptor
+    } else {
+        ctx.emitter.instruction("cmp rax, 256");                                // the origin table covers descriptors 0..255
+        ctx.emitter.instruction(&format!("jae {no_origin}"));                   // larger descriptors carry no origin stamp
+        abi::emit_symbol_address(ctx.emitter, "r9", "_stream_origin");
+        ctx.emitter.instruction("mov BYTE PTR [r9 + rax], 0");                  // retire the php:// origin with this descriptor
+    }
+    ctx.emitter.label(&no_origin);
 }
 
 /// Publishes an assembly-only callback so implicit close never enters PHP through a Rust frame.

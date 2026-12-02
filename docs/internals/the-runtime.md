@@ -1632,7 +1632,7 @@ The first table covers the file/filesystem core; the subsections after it cover 
 | `__rt_stream_set_blocking` / `__rt_stream_set_timeout` | Per-descriptor blocking mode and read timeout |
 | `__rt_stream_get_contents` / `__rt_stream_get_contents_bounded` / `__rt_stream_get_line` | Bulk and line-delimited stream reads |
 | `__rt_stream_copy_to_stream` | Copy bytes between two descriptors |
-| `__rt_stream_get_meta_data` | Build the `stream_get_meta_data()` associative array |
+| `__rt_stream_get_meta_data` | Build the `stream_get_meta_data()` associative array in php-src key order; `_glob_handles` / `_dir_handles` entries take the directory shape and a `_stream_origin` stamp the `php://memory` / `php://temp` shape |
 | `__rt_stream_context_set_option_4` | Store context options consumed by the open/transfer helpers |
 | `__rt_stream_isatty` | TTY detection for descriptors |
 | `__rt_data_stream` | `data://` stream payload decoding |
@@ -1662,7 +1662,7 @@ A `convert.iconv.*` write filter keeps its libc `iconv_t` open across writes. Ap
 | Routine | What it does |
 |---|---|
 | `__rt_fopen_maybe_phar` / `__rt_file_get_contents_maybe_phar` | Route dynamic `fopen()` `php://` URLs to `__rt_fopen_php_url`, dynamic `phar://` read paths to archive entry reads and write-mode `fopen()` paths to PHAR write streams, falling through to plain file I/O otherwise |
-| `__rt_fopen_php_url` | Open a runtime `php://` URL with php-src's ASCII case-insensitive names: `memory` / `temp[/...]` through `__rt_tmpfile`, `stdin` / `input` / `stdout` / `output` / `stderr` / `fd/N` as an owned `dup()`; an unknown name warns `Invalid php:// URL specified` and returns `-1`, and `filter/...` falls through to `__rt_fopen` |
+| `__rt_fopen_php_url` | Open a `php://` URL with php-src's ASCII case-insensitive names (literal `php://memory` / `php://temp` lowering calls it too): `memory` / `temp[/...]` through `__rt_tmpfile`, then stamp `_stream_origin[fd]` with the kind and PHP's normalized mode class (cleared again by `__rt_fopen`, `__rt_tmpfile`, `fclose()` and implicit scope-exit close), `stdin` / `input` / `stdout` / `output` / `stderr` / `fd/N` as an owned `dup()`; an unknown name warns `Invalid php:// URL specified` and returns `-1`, and `filter/...` falls through to `__rt_fopen` |
 | `__rt_phar_read_entry` | Locate and read one entry from a PHAR URL through the `elephc-phar` bridge, which handles native PHAR, tar, and ZIP containers and authenticates OpenSSL signatures with `<archive>.pubkey`; missing/invalid keys and a missing bridge fail closed rather than entering the legacy unauthenticated assembly parser |
 | `__rt_phar_write_open` / `__rt_phar_write_open_url` / `__rt_phar_write_append` / `__rt_phar_write_finalize` / `__rt_file_put_contents_maybe_phar` | Buffer `phar://` write entries in bridge-owned descriptor slots, then finalize each through the `elephc-phar` bridge so native PHAR, tar, and ZIP archives preserve existing entries; runtime-built `file_put_contents()` and `fopen()` write URLs call a bridge variant that splits the full `phar://` URL; the assembly fallback still emits a single-entry SHA1-signed native archive |
 
