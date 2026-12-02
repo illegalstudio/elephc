@@ -3,7 +3,8 @@
 //! selects, when that override binds them differently from the method the call names.
 //!
 //! Called from:
-//! - `method_calls::lower_method_call` and `nullable_method_calls::lower_method_call_with_receiver`.
+//! - `method_calls::lower_method_call`, `nullable_method_calls::lower_method_call_with_receiver`
+//!   and the class fallback of `enum_interface_calls::lower_enum_interface_call`.
 //!
 //! Key details:
 //! - Without it, a call binds every argument with the signature of the receiver's static class
@@ -14,7 +15,10 @@
 //!   hierarchy; arms are tested deepest first with `InstanceOf`, and each lowers the call with
 //!   that class as the receiver type, so its own signature binds the arguments (defaults,
 //!   parameter names, scalar checks under the caller's `strict_types`).
-//! - Only the selected arm evaluates the arguments, so PHP's evaluation order holds. Classes
+//! - A positional by-value argument list is evaluated once, in source order, into hidden
+//!   temporaries before the ladder (PHP has already selected the method then); each arm binds
+//!   those. Otherwise only the selected arm evaluates the arguments. Either way PHP's evaluation
+//!   order holds, and nested calls do not multiply the ladder per arm. Classes
 //!   that bind like the named method, `null` receivers and eval-declared classes keep the
 //!   ordinary call in the fallback arm.
 
@@ -41,7 +45,8 @@ pub(super) fn lower(
     let named = method_signature(ctx, object.value, method)?;
     let arms = plan(ctx, &receiver_class, method, &named, args);
     if arms.is_empty() { return None; }
-    Some(dispatch(ctx, object, method, args, op, expr, &arms))
+    let evaluate_first = can_evaluate_arguments_first(&named, args);
+    Some(dispatch(ctx, object, method, args, op, expr, &arms, evaluate_first))
 }
 
 /// Returns the implementing classes that need their own arm, deepest first.
@@ -133,9 +138,51 @@ pub(super) fn binds_alike(named: &FunctionSig, selected: &FunctionSig, args: &[E
     let supplied = if named_arguments || args.iter().any(is_spread_arg) { 0 } else { args.len() };
     named.defaults.iter().zip(&selected.defaults).skip(supplied).all(|(a, b)| match (a, b) {
         (None, None) => true,
-        (Some(a), Some(b)) => a == b && is_literal_default(a),
+        (Some(a), Some(b)) => same_literal_default(a, b),
         _ => false,
     })
+}
+
+/// Whether two literal defaults are the same value; floats compare by bits (`-0.0` is not `0.0`).
+fn same_literal_default(a: &Expr, b: &Expr) -> bool {
+    match (&a.kind, &b.kind) {
+        (ExprKind::FloatLiteral(a), ExprKind::FloatLiteral(b)) => a.to_bits() == b.to_bits(),
+        (ExprKind::Negate(a), ExprKind::Negate(b)) => same_literal_default(a, b),
+        (ExprKind::ArrayLiteral(a), ExprKind::ArrayLiteral(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_literal_default(a, b))
+        }
+        _ => is_literal_default(a) && a == b,
+    }
+}
+
+/// Whether the call's arguments can be evaluated once before the arms: positional, no unpacking,
+/// and no by-reference parameter (whose place each arm must bind itself).
+pub(super) fn can_evaluate_arguments_first(named: &FunctionSig, args: &[Expr]) -> bool {
+    !crate::types::call_args::has_named_args(args)
+        && !args.iter().any(is_spread_arg)
+        && named.variadic.is_none()
+        && !named.ref_params.iter().any(|by_ref| *by_ref)
+}
+
+/// Evaluates each non-literal argument, in source order, into a synthetic local and returns the
+/// argument list reading those locals (with the original spans, so recorded scalar checks still
+/// apply). The locals follow user-assignment ownership (`declare_synthetic_php_local`): each arm
+/// reads them as borrowed variables, exactly like `$t = <arg>; $o->m($t)`, and an overwrite or
+/// the function's exit releases them.
+pub(super) fn evaluate_arguments_first(ctx: &mut LoweringContext<'_, '_>, args: &[Expr]) -> Vec<Expr> {
+    let mut evaluated = Vec::with_capacity(args.len());
+    for arg in args {
+        if is_literal_default(arg) {
+            evaluated.push(arg.clone());
+            continue;
+        }
+        let value = lower_expr(ctx, arg);
+        let ty = ctx.builder.value_php_type(value.value);
+        let name = ctx.declare_synthetic_php_local(ty.clone());
+        store_value_into_temp(ctx, &name, ty, value, arg.span);
+        evaluated.push(Expr::new(ExprKind::Variable(name), arg.span));
+    }
+    evaluated
 }
 
 /// A default that evaluates to the same value whichever class declares it.
@@ -152,7 +199,7 @@ fn is_literal_default(default: &Expr) -> bool {
 /// Emits the `InstanceOf` ladder: one arm per class in `arms`, then the ordinary call.
 fn dispatch(
     ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, method: &str,
-    args: &[Expr], op: Op, expr: &Expr, arms: &[String],
+    args: &[Expr], op: Op, expr: &Expr, arms: &[String], evaluate_first: bool,
 ) -> LoweredValue {
     let span = expr.span;
     let object_type = ctx.builder.value_php_type(object.value);
@@ -167,6 +214,8 @@ fn dispatch(
         register_owned_call_operand(ctx, ctx.local_slots[&result], span);
     }
     let (object, owner) = root_owned_call_operand(ctx, object, span);
+    let evaluated = if evaluate_first { evaluate_arguments_first(ctx, args) } else { args.to_vec() };
+    let args = evaluated.as_slice();
     let initial = ctx.initialized_slots_snapshot();
     let merge = ctx.builder.create_named_block("method.override.merge", Vec::new());
     let mut merged: Option<HashSet<LocalSlotId>> = None;
