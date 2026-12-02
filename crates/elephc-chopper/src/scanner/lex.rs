@@ -709,7 +709,7 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
             }
             return;
         }
-        if !C::ACTIVE && !self.runtime && matches!(c, b'b' | b'B')
+        if !C::ACTIVE && matches!(c, b'b' | b'B')
             && self
                 .source
                 .get(self.i + 1)
@@ -732,11 +732,11 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
             return;
         }
 
-        if !C::ACTIVE && !self.runtime && matches!(c, b'b' | b'B') && self.source.get(self.i + 1..self.i + 4) == Some(b"<<<") {
+        if !C::ACTIVE && matches!(c, b'b' | b'B') && self.source.get(self.i + 1..self.i + 4) == Some(b"<<<") {
             self.scan_heredoc_open_at(self.i, self.i + 1);
             return;
         }
-        if !self.runtime && c == b'<' && self.source.get(self.i + 1..self.i + 3) == Some(b"<<") {
+        if c == b'<' && self.source.get(self.i + 1..self.i + 3) == Some(b"<<") {
             if C::ACTIVE {
                 self.emit_compiler(CompilerLexeme::Heredoc, self.i + 3);
             } else {
@@ -806,14 +806,24 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
 
     /// Identifies the first byte of a name in the active source profile.
     fn name_start(&self, byte: u8) -> bool {
-        is_label_start(byte) && (!self.runtime || byte.is_ascii())
+        is_label_start(byte)
     }
 
     /// Returns the length of a name segment in the active source profile.
     fn name_len(&self, start: usize) -> usize {
         let source = &self.source[start..];
         if self.runtime {
-            source.iter().take_while(|&&byte| byte == b'_' || byte.is_ascii_alphanumeric()).count()
+            // The runtime reads a no-break space (C2 A0) as the whitespace the eval grammar
+            // always treated it as, so a name ends before it.
+            let mut len = 0;
+            while let Some(&byte) = source.get(len) {
+                let name_byte = byte == b'_' || byte.is_ascii_alphanumeric() || byte >= 0x80;
+                if !name_byte || source[len..].starts_with(&[0xC2, 0xA0]) {
+                    break;
+                }
+                len += 1;
+            }
+            len
         } else {
             identifier_len(source)
         }

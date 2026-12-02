@@ -419,5 +419,7 @@ fn chopper_scans_tagless_eval_with_runtime_token_boundaries() {
         let tokens = tokenize(source).unwrap();
         assert_eq!(tokens.iter().filter(|token| matches!(token.kind(), TokenKind::Dot)).count(), 1);
     }
-    assert_eq!(tokenize("return $città;"), Err(EvalParseError::UnexpectedToken));
+    // php runs `$città = 1;`: every byte from 0x80 up belongs to a name, a variable's included
+    // (the branch's `non_ascii_identifiers_scan_as_one_name` pins the same rule in the lexer).
+    assert_eq!(tokenize("return $città;").unwrap()[1].kind(), &TokenKind::DollarIdent("città".into()));
 }

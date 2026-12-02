@@ -87,8 +87,8 @@ impl SharedParseFailure {
 /// (`eval('<?php echo 1;')` is a parse error there too).
 pub fn parse_fragment(code: &[u8]) -> Result<EvalProgram, EvalParseError> {
     with_parser_stack(|| {
-        let source = std::str::from_utf8(code).map_err(|_| EvalParseError::InvalidUtf8)?;
-        parse_runtime_tokens(tokenize(source)?, code.len())
+        let source = crate::lexer::normalize_binary_source(code);
+        parse_runtime_tokens(tokenize(&source)?, code.len())
     })
 }
 

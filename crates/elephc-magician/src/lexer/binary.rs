@@ -71,6 +71,11 @@ fn push_marker(byte: u8, output: &mut String) {
     );
 }
 
+/// Returns the raw source byte a marker character stands for.
+pub(crate) fn marker_byte(ch: char) -> Option<u8> {
+    is_marker_char(ch).then(|| u8::try_from(ch as u32 - BINARY_MARKER_BASE).expect("marker holds one byte"))
+}
+
 /// Reports whether `ch` lies in the marker block, whatever the source meant by it.
 pub(crate) fn is_marker_char(ch: char) -> bool {
     (BINARY_MARKER_BASE..=BINARY_MARKER_BASE + 0xFF).contains(&(ch as u32))
