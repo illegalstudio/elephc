@@ -6,7 +6,7 @@
 //!
 //! Key details:
 //! - Captured before extraction at 8730c1a83714e0055cff098127834fa506ddcadc.
-//! - The current baseline includes reviewed storage fixes component-diffed against merge base 151d0b78.
+//! - The current baseline includes reviewed storage fixes rebased through main bf66a889.
 //! - Fingerprints include internal labels and the contiguous C-string data declarations.
 
 use super::{arrays, callables, data, io, strings};
