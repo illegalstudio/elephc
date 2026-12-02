@@ -2452,3 +2452,30 @@ echo "next\n";
     assert_eq!(output.stdout, "A::__construct(): Argument #1 ($s) must be of type string, null given, called in F on line 9\nA::__construct(): Argument #1 ($s) must be of type string, null given, called in F on line 10\nA A[ok] 0\nA A[ok] 2\nB::__construct(): Argument #1 ($n) must be of type int, null given, called in F on line 9\nB 5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx,y\nA::__construct(): Argument #1 ($s) must be of type string, null given, called in F on line 5\nB::__construct(): Argument #1 ($n) must be of type int, array given, called in F on line 5\nC::__construct(): Argument #1 ($s) must be of type string, null given, called in F on line 9\nC [c] 3 0\nnext\n");
     assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
 }
+
+/// A by-value parameter receiver whose override guard reads it keeps no extra lease once
+/// `borrowed_receiver_roots` removes it: refusals from overrides that rename the parameter
+/// release the call's other owned argument but never the caller's receiver (php 8.5 refuses
+/// `null` for all three, `C` running the inherited `A::m()`, so each round adds 430).
+#[test]
+fn test_override_guard_on_a_parameter_receiver_never_releases_the_receiver() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+class A { function m(string $s, array $a): int { return 1; } }
+class B extends A { function m(string $renamed, array $a): int { return 2; } }
+class C extends A {}
+function call(A $o, mixed $v, int $i): int {
+    try { return $o->m($v, [str_repeat("x", 40 + $i)]); } catch (TypeError $e) { return 10; }
+}
+$objects = [new A, new B, new C];
+$n = 0;
+for ($i = 0; $i < 3; $i++) {
+    foreach ($objects as $o) { $n += call($o, json_decode("null"), $i) + call($o, json_decode('"s"'), $i) * 100; }
+}
+echo $n, " ", get_class($objects[1]), "\n";
+"#,
+    );
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "1290 B\n");
+    assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
+}
