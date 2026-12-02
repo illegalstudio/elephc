@@ -169,6 +169,9 @@ pub(super) fn lower_method_call_with_receiver(
     if let Some(call) = selected_native_methods::lower(ctx, object, method, args, op, expr) {
         return call;
     }
+    if let Some(call) = super::selected_override_dispatch::lower(ctx, object, method, args, op, expr) {
+        return call;
+    }
     lower_method_call_with_receiver_direct(ctx, object, method, args, op, expr)
 }
 

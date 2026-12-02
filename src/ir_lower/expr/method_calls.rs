@@ -495,6 +495,10 @@ pub(super) fn lower_method_call(
     if let Some(call) = magic_method_calls::lower(ctx, object, method, args, op, expr) {
         return call;
     }
+    // An override that binds its arguments differently gets them bound for its own signature.
+    if let Some(call) = selected_override_dispatch::lower(ctx, object, method, args, op, expr) {
+        return call;
+    }
     let dispatch_method = method;
     let result_type = method_call_result_type(ctx, object.value, dispatch_method, op, expr);
     let sig = method_call_argument_signature(ctx, object_expr, object.value, dispatch_method);
