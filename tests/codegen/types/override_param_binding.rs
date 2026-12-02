@@ -221,3 +221,19 @@ echo $n, "\n";
 "#);
     assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
 }
+
+/// A `-0.0` default is not the parent's `0.0`: the override's own default binds.
+#[test]
+fn test_negative_zero_default_of_an_override_binds() {
+    let out = compile_and_run(
+        r#"<?php
+class A { function z(float $f = 0.0) { return "A:" . var_export($f, true); } }
+class B extends A { function z(float $f = -0.0) { return "B:" . var_export($f, true); } }
+class C extends A { function z(float $f = 0.0) { return "C:" . var_export($f, true); } }
+function callz(A $o) { return $o->z(); }
+echo callz(new B), " ", callz(new C), " ", callz(new A), "\n";
+"#,
+    );
+    assert_eq!(out, r#"B:-0.0 C:0.0 A:0.0
+"#);
+}
