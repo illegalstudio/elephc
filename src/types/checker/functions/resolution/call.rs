@@ -688,11 +688,12 @@ impl Checker {
                 // TypeError. The CALL still binds against the declaration, which is what
                 // `declare(strict_types=1)` compares.
                 if let Some(declared) = declared_ty.as_ref() {
-                    self.require_strict_types_param_binding(
+                    self.require_strict_types_param_binding_deferred(
                         declared,
                         &ty,
-                        arg.span,
+                        arg,
                         &format!("Function '{}' parameter ${}", name, param_name),
+                        arg_idx + 1,
                     )?;
                 }
                 let declared_ty = if self

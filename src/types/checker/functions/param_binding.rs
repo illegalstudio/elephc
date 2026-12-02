@@ -1253,6 +1253,28 @@ impl Checker {
         }
     }
 
+    /// [`Self::require_strict_types_param_binding`] for an argument whose strict mismatch php
+    /// reports only when the call runs: a definite mismatch is recorded as the run-time
+    /// `TypeError` (like the coercive binding path does) instead of refusing the program.
+    pub(crate) fn require_strict_types_param_binding_deferred(
+        &mut self,
+        expected: &PhpType,
+        actual: &PhpType,
+        arg: &Expr,
+        context: &str,
+        position: usize,
+    ) -> Result<(), CompileError> {
+        let Err(err) = self.require_strict_types_param_binding(expected, actual, arg.span, context)
+        else {
+            return Ok(());
+        };
+        let outer_position = self.binding_position;
+        self.binding_position = position;
+        let deferred = self.defer_definite_param_mismatch(expected, actual, arg, context, false);
+        self.binding_position = outer_position;
+        if deferred { Ok(()) } else { Err(err) }
+    }
+
     /// Applies `declare(strict_types=1)` to the elements of fully static positional unpacks.
     ///
     /// The planned-argument loops keep `...[0]` as one spread node and skip it, so without this
