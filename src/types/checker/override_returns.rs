@@ -297,17 +297,22 @@ impl Checker {
     }
 
     /// Whether a caller expecting `ancestor` reads a `child` return correctly: the same type,
-    /// `never`, or an object of the same class family.
+    /// `never`, an object of the same class family, or a union whose members pair up that way
+    /// (`?Kind` under `?UnitEnum`), which keeps the same representation.
     fn override_return_fits(&self, child: &PhpType, ancestor: &PhpType) -> bool {
         if child == ancestor || *child == PhpType::Never {
             return true;
         }
         match (child, ancestor) {
             (PhpType::Object(child_class), PhpType::Object(ancestor_class)) => {
-                self.is_subclass_of(child_class, ancestor_class)
-                    || self.classes.get(child_class).is_some_and(|info| {
-                        info.interfaces.iter().any(|name| name == ancestor_class)
-                    })
+                self.object_is_a(child_class, ancestor_class)
+            }
+            (PhpType::Union(child_members), PhpType::Union(ancestor_members))
+                if child_members.len() == ancestor_members.len() =>
+            {
+                child_members.iter().zip(ancestor_members).all(|(child, ancestor)| {
+                    child == ancestor || self.override_return_fits(child, ancestor)
+                })
             }
             _ => false,
         }
