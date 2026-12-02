@@ -1385,11 +1385,15 @@ pieces must stay in agreement:
    arguments are bound for its own signature. `selected_override_dispatch.rs`
    lowers `$o->m()` as an `InstanceOf` ladder, one arm per such implementing
    class (deepest first) that lowers the call with that class as the receiver
-   type, and the ordinary call as the fallback; only the selected arm
-   evaluates the arguments. `static::s()` uses the late-static arms of
-   `private_late_static_calls.rs` (`try_lower_override_late_static_call`):
-   once one redeclaration binds differently, every redeclaration gets an arm.
-   A by-reference parameter whose type differs keeps the ordinary call.
+   type, and the ordinary call as the fallback. A positional by-value
+   argument list is evaluated once, in source order, into synthetic locals
+   before the ladder and released when the call returns; otherwise only the
+   selected arm evaluates the arguments. `static::s()` uses the late-static
+   arms of `private_late_static_calls.rs`
+   (`try_lower_override_late_static_call`): once one redeclaration binds
+   differently, every compiled redeclaration gets an arm, and every other
+   called class (an eval-declared one included) keeps the ordinary late-bound
+   call. A by-reference parameter whose type differs keeps the ordinary call.
    `new $class($v)` and `new static($v)` dispatch on the class name: when the
    checker records a runtime-typed positional argument (`new $class` records
    every `mixed`/union one, since its constructor is unknown), each class whose
