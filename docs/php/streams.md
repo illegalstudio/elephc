@@ -83,9 +83,11 @@ The `php://stdin` … `php://temp` names above also work when the URL is a runti
 string (for example taken from an array or a variable), and, like PHP, the
 `php://` scheme and the stream name are matched ASCII case-insensitively
 (`PHP://MEMORY` works). An unknown name such as `php://nope` warns
-`fopen(): Invalid php:// URL specified` and returns `false`. `php://filter` and
-`php://fd/N` failures are reported with the generic `fopen()` warning, and
-`php://filter` still requires a literal URL.
+`fopen(): Invalid php:// URL specified` and returns `false`. `php://fd/N`
+fails like PHP, with PHP's warning text, when `N` is not below the descriptor
+table size (`getdtablesize()`) or names a descriptor that is not open; a
+non-digit `N` gets the generic `fopen()` warning. `php://filter` still requires
+a literal URL.
 
 `phar://` write streams buffer one uncompressed entry in memory. `fclose()` and
 `file_put_contents("phar://archive.phar/entry", $data)` insert or replace that

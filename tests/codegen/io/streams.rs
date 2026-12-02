@@ -7873,6 +7873,34 @@ var_dump(stream_get_meta_data($p[0])['stream_type'] !== 'TEMP');
     assert_eq!(out, "bool(true)\nbool(true)\n");
 }
 
+/// Verifies `php://fd/N` failures return false with php-src's warning text.
+///
+/// The warning prefixes are PHP 8.5's verbatim text; the range limit printed after
+/// "smaller than" is `getdtablesize()`, which differs between hosts, so only the prefix
+/// is asserted. N = 4294967297 used to be truncated to `dup(1)` and succeed, and an
+/// unopened N = 200 used to fail silently. Both the runtime and the literal spellings
+/// are covered.
+#[test]
+fn test_fopen_php_fd_out_of_range_and_unopened_warn_like_php() {
+    let out = compile_and_run_capture(
+        r#"<?php
+$big = $argc > 0 ? 'php://fd/4294967297' : 'x';
+var_dump(fopen($big, 'w'));
+$closed = $argc > 0 ? 'php://fd/200' : 'x';
+var_dump(fopen($closed, 'w'));
+var_dump(fopen('php://fd/4294967297', 'w'));
+var_dump(fopen('php://fd/200', 'w'));
+var_dump(@fopen($closed, 'w'));
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "bool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\n");
+    let range = "Warning: fopen(php://fd/4294967297): Failed to open stream: The file descriptors must be non-negative numbers smaller than ";
+    let dup = "Warning: fopen(php://fd/200): Failed to open stream: Error duping file descriptor 200; possibly it doesn't exist: [9]: Bad file descriptor";
+    assert_eq!(out.stderr.matches(range).count(), 2, "{}", out.stderr);
+    assert_eq!(out.stderr.matches(dup).count(), 2, "{}", out.stderr);
+}
+
 /// Verifies a throwing wrapper read closes its hidden file_get_contents() handle.
 ///
 /// Without exceptional cleanup, repeated caught failures fill all 256 wrapper handle

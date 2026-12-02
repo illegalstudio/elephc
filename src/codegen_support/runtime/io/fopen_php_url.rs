@@ -21,13 +21,20 @@
 //!   `STDIO` stream. The compile-time literal `php://memory` / `php://temp` lowering also
 //!   calls this helper so both spellings share one stamp.
 //! - Standard streams and `fd/N` return an independently owned `dup()` of the descriptor,
-//!   like the literal lowering, so `fclose()` never closes the process's own stdio.
+//!   so `fclose()` never closes the process's own stdio, tagged in `_php_wrapper_fds` (read
+//!   without the plain-file greedy `fread()`), and clear any stale `_stream_origin` stamp
+//!   left on the reused descriptor number. Literal `php://`
+//!   URLs (other than `filter/`) are lowered to this helper too.
+//! - `fd/N` mirrors php-src's two failures with its exact warning text: N at or above
+//!   `getdtablesize()` (which also covers N > INT_MAX, so a huge N never truncates
+//!   into a valid C int) and a `dup()` failure, reported with errno and `strerror()`.
 //! - `filter/...` keeps the previous behaviour (falls through to `__rt_fopen`, which
-//!   fails with the generic warning); a malformed `fd/` suffix fails with the generic
-//!   warning like the literal path; any other name warns `Invalid php:// URL specified`.
+//!   fails with the generic warning); a non-digit `fd/` suffix fails with the generic
+//!   warning; any other name warns `Invalid php:// URL specified`.
 //! - Input ABI matches `__rt_fopen`: AArch64 x1/x2 = URL, x3/x4 = mode; x86_64
 //!   rax/rdx = URL, rdi/rsi = mode. Output: descriptor, or -1 for PHP false.
 
+use crate::codegen_support::fd_tables::{self, FdTable};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// The fixed warning text emitted for an unknown `php://` stream name.
@@ -64,14 +71,15 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
         return;
     }
 
-    // Frame (64 bytes): [0]=rest ptr [8]=rest len [16]=mode ptr [24]=mode len
-    //                   [32]=url ptr / origin stamp [40]=url len [48]=x29 [56]=x30
+    // Frame (80 bytes): [0]=rest ptr [8]=rest len [16]=mode ptr [24]=mode len
+    //                   [32]=url ptr / origin stamp [40]=url len [48]=fd N / scratch
+    //                   [56]=descriptor limit / errno [64]=x29 [72]=x30
     emitter.blank();
     emitter.comment("--- runtime: fopen_php_url ---");
     emitter.label_global("__rt_fopen_php_url");
-    emitter.instruction("sub sp, sp, #64");                                     // allocate the php:// dispatch frame
-    emitter.instruction("stp x29, x30, [sp, #48]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #48");                                    // establish the helper frame pointer
+    emitter.instruction("sub sp, sp, #80");                                     // allocate the php:// dispatch frame
+    emitter.instruction("stp x29, x30, [sp, #64]");                             // save frame pointer and return address
+    emitter.instruction("add x29, sp, #64");                                    // establish the helper frame pointer
     emitter.instruction("stp x1, x2, [sp, #32]");                               // keep the full URL for the generic-open fallback
     emitter.instruction("stp x3, x4, [sp, #16]");                               // keep the fopen mode for the generic-open fallback
     emitter.instruction("add x9, x1, #6");                                      // skip the already-matched "php://" scheme
@@ -131,7 +139,7 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
     emitter.instruction("mov x11, #10");                                        // decimal base
     emitter.label("__rt_fopen_php_url_fd_loop");
     emitter.instruction("cmp x9, x2");                                          // every digit consumed?
-    emitter.instruction("b.hs __rt_fopen_php_url_dup");                         // yes: duplicate the parsed descriptor
+    emitter.instruction("b.hs __rt_fopen_php_url_fd_check");                    // yes: range-check, then duplicate the parsed descriptor
     emitter.instruction("ldrb w10, [x1, x9]");                                  // load the next descriptor byte
     emitter.instruction("sub w10, w10, #48");                                   // convert an ASCII digit to its value
     emitter.instruction("cmp w10, #9");                                         // unsigned check catches bytes on both sides of '0'..'9'
@@ -140,17 +148,102 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
     emitter.instruction("add x9, x9, #1");                                      // advance to the next digit
     emitter.instruction("b __rt_fopen_php_url_fd_loop");                        // keep parsing
 
+    // -- php://fd/N: N must be below getdtablesize(), as php-src checks before dup() --
+    emitter.label("__rt_fopen_php_url_fd_check");
+    emitter.instruction("str x0, [sp, #48]");                                   // save the parsed descriptor number
+    emitter.bl_c("getdtablesize");                                              // w0 = descriptor table size
+    emitter.instruction("sxtw x0, w0");                                         // widen the C int limit
+    emitter.instruction("str x0, [sp, #56]");                                   // save the limit for the warning text
+    emitter.instruction("ldr x9, [sp, #48]");                                   // reload the parsed descriptor number
+    emitter.instruction("cmp x9, x0");                                          // is N inside the descriptor table? (also rejects N > INT_MAX)
+    emitter.instruction("b.hs __rt_fopen_php_url_fd_range");                    // out-of-range descriptor numbers cannot be duplicated
+    emitter.instruction("mov x0, x9");                                          // descriptor to duplicate
+    emitter.bl_c("dup");                                                        // x0 = owned duplicate descriptor (-1 on failure)
+    emitter.instruction("sxtw x0, w0");                                         // preserve a negative C int failure
+    emitter.instruction("cmp x0, #0");                                          // did dup() succeed?
+    emitter.instruction("b.ge __rt_fopen_php_url_dup_ok");                      // yes: return the owned duplicate
+
+    // -- dup() failed: "Error duping file descriptor N; possibly it doesn't exist: [errno]: text" --
+    let errno_fn = if emitter.platform == crate::codegen_support::platform::Platform::MacOS { "__error" } else { "__errno_location" };
+    emitter.bl_c(errno_fn);                                                     // x0 = address of the thread-local errno
+    emitter.instruction("ldr w9, [x0]");                                        // errno set by the failed dup()
+    emitter.instruction("str x9, [sp, #56]");                                   // keep errno across the warning fragments
+    abi::emit_symbol_address(emitter, "x1", "_diag_fopen_url_prefix");
+    emitter.instruction("mov x2, #15");                                         // fragment byte length
+    emitter.instruction("bl __rt_diag_warning_fragment");                       // append this warning fragment
+    emitter.instruction("ldp x1, x2, [sp, #32]");                               // the URL exactly as the caller passed it
+    emitter.instruction("bl __rt_diag_warning_fragment");                       // append the failing URL
+    abi::emit_symbol_address(emitter, "x1", "_diag_fopen_fd_dup_msg");
+    emitter.instruction("mov x2, #55");                                         // fragment byte length
+    emitter.instruction("bl __rt_diag_warning_fragment");                       // append this warning fragment
+    emitter.instruction("ldr x0, [sp, #48]");                                   // reload the number to print
+    emitter.instruction("bl __rt_itoa");                                        // x1/x2 = decimal text
+    emitter.instruction("bl __rt_diag_warning_fragment");                       // append the decimal text
+    abi::emit_symbol_address(emitter, "x1", "_diag_fopen_fd_dup_mid");
+    emitter.instruction("mov x2, #30");                                         // fragment byte length
+    emitter.instruction("bl __rt_diag_warning_fragment");                       // append this warning fragment
+    emitter.instruction("ldr x0, [sp, #56]");                                   // reload the number to print
+    emitter.instruction("bl __rt_itoa");                                        // x1/x2 = decimal text
+    emitter.instruction("bl __rt_diag_warning_fragment");                       // append the decimal text
+    abi::emit_symbol_address(emitter, "x1", "_diag_fopen_fd_dup_sep");
+    emitter.instruction("mov x2, #3");                                          // fragment byte length
+    emitter.instruction("bl __rt_diag_warning_fragment");                       // append this warning fragment
+    emitter.instruction("ldr x0, [sp, #56]");                                   // errno to describe
+    emitter.bl_c("strerror");                                                   // x0 = C string describing errno
+    emitter.instruction("str x0, [sp, #48]");                                   // keep the description pointer across strlen()
+    emitter.bl_c("strlen");                                                     // x0 = description byte length
+    emitter.instruction("mov x2, x0");                                          // fragment byte length
+    emitter.instruction("ldr x1, [sp, #48]");                                   // description pointer
+    emitter.instruction("bl __rt_diag_warning_fragment");                       // append the errno description
+    abi::emit_symbol_address(emitter, "x1", "_diag_fopen_nl");
+    emitter.instruction("mov x2, #1");                                          // the warning ends with a newline
+    emitter.instruction("bl __rt_diag_warning");                                // finish and dispatch the warning
+    emitter.instruction("mov x0, #-1");                                         // -1 boxes as PHP false
+    emitter.instruction("b __rt_fopen_php_url_ret");                            // share the common epilogue
+
+    // -- N too large: "The file descriptors must be non-negative numbers smaller than LIMIT" --
+    emitter.label("__rt_fopen_php_url_fd_range");
+    abi::emit_symbol_address(emitter, "x1", "_diag_fopen_url_prefix");
+    emitter.instruction("mov x2, #15");                                         // fragment byte length
+    emitter.instruction("bl __rt_diag_warning_fragment");                       // append this warning fragment
+    emitter.instruction("ldp x1, x2, [sp, #32]");                               // the URL exactly as the caller passed it
+    emitter.instruction("bl __rt_diag_warning_fragment");                       // append the failing URL
+    abi::emit_symbol_address(emitter, "x1", "_diag_fopen_fd_range_msg");
+    emitter.instruction("mov x2, #89");                                         // fragment byte length
+    emitter.instruction("bl __rt_diag_warning_fragment");                       // append this warning fragment
+    emitter.instruction("ldr x0, [sp, #56]");                                   // reload the number to print
+    emitter.instruction("bl __rt_itoa");                                        // x1/x2 = decimal text
+    emitter.instruction("bl __rt_diag_warning_fragment");                       // append the decimal text
+    abi::emit_symbol_address(emitter, "x1", "_diag_fopen_nl");
+    emitter.instruction("mov x2, #1");                                          // the warning ends with a newline
+    emitter.instruction("bl __rt_diag_warning");                                // finish and dispatch the warning
+    emitter.instruction("mov x0, #-1");                                         // -1 boxes as PHP false
+    emitter.instruction("b __rt_fopen_php_url_ret");                            // share the common epilogue
+
+    // -- standard streams: an owned duplicate that carries no stale php:// origin --
     emitter.label("__rt_fopen_php_url_dup");
     emitter.bl_c("dup");                                                        // x0 = owned duplicate descriptor (-1 on failure)
     emitter.instruction("sxtw x0, w0");                                         // preserve a negative C int failure for resource boxing
+    emitter.label("__rt_fopen_php_url_dup_ok");
+    emitter.instruction("cmp x0, #0");                                          // did the duplicate open?
+    emitter.instruction("b.lt __rt_fopen_php_url_ret");                         // failure returns -1 unchanged
+    // -- tag the duplicate as a php:// wrapper stream: PHP reads it without the plain-file
+    //    greedy fread(), so a short read must not set EOF --
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::PhpWrapperFds, "x0", "x9");
+    emitter.instruction("mov w10, #1");                                         // php:// wrapper marker value
+    emitter.instruction("strb w10, [x9]");                                      // _php_wrapper_fds[fd] = 1
+    emitter.instruction("cmp x0, #256");                                        // is the descriptor inside the origin table?
+    emitter.instruction("b.hs __rt_fopen_php_url_ret");                         // larger descriptors have no origin entry
+    abi::emit_symbol_address(emitter, "x9", "_stream_origin");
+    emitter.instruction("strb wzr, [x9, x0]");                                  // a reused descriptor number must not inherit MEMORY/TEMP
     emitter.instruction("b __rt_fopen_php_url_ret");                            // return the duplicate
 
     // -- php://filter with a runtime URL keeps the generic open path --
     emitter.label("__rt_fopen_php_url_filter");
     emitter.instruction("ldp x1, x2, [sp, #32]");                               // restore the full URL arguments
     emitter.instruction("ldp x3, x4, [sp, #16]");                               // restore the mode arguments
-    emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #64");                                     // release the dispatch frame
+    emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #80");                                     // release the dispatch frame
     emitter.instruction("b __rt_fopen");                                        // tail-call the generic open with the original arguments
 
     // -- php://memory and php://temp: temp file plus an origin stamp --
@@ -192,8 +285,8 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
     emitter.instruction("strb w12, [x9, x0]");                                  // _stream_origin[fd] = kind and mode class
 
     emitter.label("__rt_fopen_php_url_ret");
-    emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #64");                                     // release the dispatch frame
+    emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #80");                                     // release the dispatch frame
     emitter.instruction("ret");                                                 // return the descriptor or -1
 }
 
@@ -201,12 +294,13 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
 fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     // Frame (rbp-relative): [-8]=rest ptr [-16]=rest len [-24]=mode ptr [-32]=mode len
     //                       [-40]=url ptr / origin stamp [-48]=url len
+    //                       [-56]=fd N / scratch [-64]=descriptor limit / errno
     emitter.blank();
     emitter.comment("--- runtime: fopen_php_url ---");
     emitter.label_global("__rt_fopen_php_url");
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 48");                                         // reserve aligned dispatch slots
+    emitter.instruction("sub rsp, 64");                                         // reserve aligned dispatch slots
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // keep the full URL pointer for the generic-open fallback
     emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // keep the full URL length for the generic-open fallback
     emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // keep the fopen mode pointer for the generic-open fallback
@@ -271,7 +365,7 @@ fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor r9d, r9d");                                        // digit index
     emitter.label("__rt_fopen_php_url_fd_loop_x86");
     emitter.instruction("cmp r9, rcx");                                         // every digit consumed?
-    emitter.instruction("jae __rt_fopen_php_url_dup_x86");                      // yes: duplicate the parsed descriptor
+    emitter.instruction("jae __rt_fopen_php_url_fd_check_x86");                 // yes: range-check, then duplicate the parsed descriptor
     emitter.instruction("movzx r10d, BYTE PTR [rsi + r9]");                     // load the next descriptor byte
     emitter.instruction("sub r10d, 48");                                        // convert an ASCII digit to its value
     emitter.instruction("cmp r10d, 9");                                         // unsigned check catches bytes on both sides of '0'..'9'
@@ -281,10 +375,101 @@ fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add r9, 1");                                           // advance to the next digit
     emitter.instruction("jmp __rt_fopen_php_url_fd_loop_x86");                  // keep parsing
 
+    // -- php://fd/N: N must be below getdtablesize(), as php-src checks before dup() --
+    emitter.label("__rt_fopen_php_url_fd_check_x86");
+    emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // save the parsed descriptor number
+    emitter.instruction("call getdtablesize");                                  // eax = descriptor table size
+    emitter.instruction("movsxd rax, eax");                                     // widen the C int limit
+    emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // save the limit for the warning text
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 56]");                       // reload the parsed descriptor number
+    emitter.instruction("cmp rdi, rax");                                        // is N inside the descriptor table? (also rejects N > INT_MAX)
+    emitter.instruction("jae __rt_fopen_php_url_fd_range_x86");                 // out-of-range descriptor numbers cannot be duplicated
+    emitter.instruction("call dup");                                            // rax = owned duplicate descriptor (-1 on failure)
+    emitter.instruction("movsxd rax, eax");                                     // preserve a negative C int failure
+    emitter.instruction("test rax, rax");                                       // did dup() succeed?
+    emitter.instruction("jns __rt_fopen_php_url_dup_ok_x86");                   // yes: return the owned duplicate
+
+    // -- dup() failed: "Error duping file descriptor N; possibly it doesn't exist: [errno]: text" --
+    emitter.instruction("call __errno_location");                               // rax = address of the thread-local errno
+    emitter.instruction("movsxd rax, DWORD PTR [rax]");                         // errno set by the failed dup()
+    emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // keep errno across the warning fragments
+    abi::emit_symbol_address(emitter, "rdi", "_diag_fopen_url_prefix");
+    emitter.instruction("mov esi, 15");                                         // fragment byte length
+    emitter.instruction("call __rt_diag_warning_fragment");                     // append this warning fragment
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // the URL exactly as the caller passed it
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 48]");                       // URL byte length
+    emitter.instruction("call __rt_diag_warning_fragment");                     // append the failing URL
+    abi::emit_symbol_address(emitter, "rdi", "_diag_fopen_fd_dup_msg");
+    emitter.instruction("mov esi, 55");                                         // fragment byte length
+    emitter.instruction("call __rt_diag_warning_fragment");                     // append this warning fragment
+    emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // reload the number to print
+    emitter.instruction("call __rt_itoa");                                      // rax/rdx = decimal text
+    emitter.instruction("mov rdi, rax");                                        // decimal text pointer
+    emitter.instruction("mov rsi, rdx");                                        // decimal text length
+    emitter.instruction("call __rt_diag_warning_fragment");                     // append the decimal text
+    abi::emit_symbol_address(emitter, "rdi", "_diag_fopen_fd_dup_mid");
+    emitter.instruction("mov esi, 30");                                         // fragment byte length
+    emitter.instruction("call __rt_diag_warning_fragment");                     // append this warning fragment
+    emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // reload the number to print
+    emitter.instruction("call __rt_itoa");                                      // rax/rdx = decimal text
+    emitter.instruction("mov rdi, rax");                                        // decimal text pointer
+    emitter.instruction("mov rsi, rdx");                                        // decimal text length
+    emitter.instruction("call __rt_diag_warning_fragment");                     // append the decimal text
+    abi::emit_symbol_address(emitter, "rdi", "_diag_fopen_fd_dup_sep");
+    emitter.instruction("mov esi, 3");                                          // fragment byte length
+    emitter.instruction("call __rt_diag_warning_fragment");                     // append this warning fragment
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                       // errno to describe
+    emitter.instruction("call strerror");                                       // rax = C string describing errno
+    emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // keep the description pointer across strlen()
+    emitter.instruction("mov rdi, rax");                                        // measure the description
+    emitter.instruction("call strlen");                                         // rax = description byte length
+    emitter.instruction("mov rsi, rax");                                        // fragment byte length
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 56]");                       // description pointer
+    emitter.instruction("call __rt_diag_warning_fragment");                     // append the errno description
+    abi::emit_symbol_address(emitter, "rdi", "_diag_fopen_nl");
+    emitter.instruction("mov esi, 1");                                          // the warning ends with a newline
+    emitter.instruction("call __rt_diag_warning");                              // finish and dispatch the warning
+    emitter.instruction("mov rax, -1");                                         // -1 boxes as PHP false
+    emitter.instruction("jmp __rt_fopen_php_url_ret_x86");                      // share the common epilogue
+
+    // -- N too large: "The file descriptors must be non-negative numbers smaller than LIMIT" --
+    emitter.label("__rt_fopen_php_url_fd_range_x86");
+    abi::emit_symbol_address(emitter, "rdi", "_diag_fopen_url_prefix");
+    emitter.instruction("mov esi, 15");                                         // fragment byte length
+    emitter.instruction("call __rt_diag_warning_fragment");                     // append this warning fragment
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // the URL exactly as the caller passed it
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 48]");                       // URL byte length
+    emitter.instruction("call __rt_diag_warning_fragment");                     // append the failing URL
+    abi::emit_symbol_address(emitter, "rdi", "_diag_fopen_fd_range_msg");
+    emitter.instruction("mov esi, 89");                                         // fragment byte length
+    emitter.instruction("call __rt_diag_warning_fragment");                     // append this warning fragment
+    emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // reload the number to print
+    emitter.instruction("call __rt_itoa");                                      // rax/rdx = decimal text
+    emitter.instruction("mov rdi, rax");                                        // decimal text pointer
+    emitter.instruction("mov rsi, rdx");                                        // decimal text length
+    emitter.instruction("call __rt_diag_warning_fragment");                     // append the decimal text
+    abi::emit_symbol_address(emitter, "rdi", "_diag_fopen_nl");
+    emitter.instruction("mov esi, 1");                                          // the warning ends with a newline
+    emitter.instruction("call __rt_diag_warning");                              // finish and dispatch the warning
+    emitter.instruction("mov rax, -1");                                         // -1 boxes as PHP false
+    emitter.instruction("jmp __rt_fopen_php_url_ret_x86");                      // share the common epilogue
+
+    // -- standard streams: an owned duplicate that carries no stale php:// origin --
     emitter.label("__rt_fopen_php_url_dup_x86");
     emitter.instruction("mov rdi, rax");                                        // descriptor to duplicate
     emitter.instruction("call dup");                                            // rax = owned duplicate descriptor (-1 on failure)
     emitter.instruction("movsxd rax, eax");                                     // preserve a negative C int failure for resource boxing
+    emitter.label("__rt_fopen_php_url_dup_ok_x86");
+    emitter.instruction("test rax, rax");                                       // did the duplicate open?
+    emitter.instruction("js __rt_fopen_php_url_ret_x86");                       // failure returns -1 unchanged
+    // -- tag the duplicate as a php:// wrapper stream: PHP reads it without the plain-file
+    //    greedy fread(), so a short read must not set EOF --
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::PhpWrapperFds, "rax", "r9");
+    emitter.instruction("mov BYTE PTR [r9], 1");                                // _php_wrapper_fds[fd] = 1
+    emitter.instruction("cmp rax, 256");                                        // is the descriptor inside the origin table?
+    emitter.instruction("jae __rt_fopen_php_url_ret_x86");                      // larger descriptors have no origin entry
+    abi::emit_symbol_address(emitter, "r10", "_stream_origin");
+    emitter.instruction("mov BYTE PTR [r10 + rax], 0");                         // a reused descriptor number must not inherit MEMORY/TEMP
     emitter.instruction("jmp __rt_fopen_php_url_ret_x86");                      // return the duplicate
 
     // -- php://filter with a runtime URL keeps the generic open path --
@@ -293,7 +478,7 @@ fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // restore the full URL length
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // restore the mode pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // restore the mode length
-    emitter.instruction("add rsp, 48");                                         // release the dispatch slots
+    emitter.instruction("add rsp, 64");                                         // release the dispatch slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("jmp __rt_fopen");                                      // tail-call the generic open with the original arguments
 
@@ -338,7 +523,7 @@ fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov BYTE PTR [r10 + rax], r11b");                      // _stream_origin[fd] = kind and mode class
 
     emitter.label("__rt_fopen_php_url_ret_x86");
-    emitter.instruction("add rsp, 48");                                         // release the dispatch slots
+    emitter.instruction("add rsp, 64");                                         // release the dispatch slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the descriptor or -1
 }

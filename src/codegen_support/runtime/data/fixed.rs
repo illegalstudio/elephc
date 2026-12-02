@@ -1117,6 +1117,18 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _diag_fgc_wrapper_suffix\n_diag_fgc_wrapper_suffix:\n    .ascii \"): Failed to open stream: operation failed\\n\"\n");
     out.push_str(".globl _diag_fopen_failed_msg\n_diag_fopen_failed_msg:\n    .ascii \"Warning: fopen(): Failed to open stream\\n\"\n");
     out.push_str(".globl _diag_fopen_invalid_php_url_msg\n_diag_fopen_invalid_php_url_msg:\n    .ascii \"Warning: fopen(): Invalid php:// URL specified\\n\"\n");
+    // Fragments of php-src's `php://fd/N` failure warnings, joined at run time with the
+    // URL and numbers by `__rt_fopen_php_url`.
+    for (symbol, text) in [
+        ("_diag_fopen_url_prefix", "Warning: fopen("),
+        ("_diag_fopen_fd_dup_msg", "): Failed to open stream: Error duping file descriptor "),
+        ("_diag_fopen_fd_dup_mid", "; possibly it doesn't exist: ["),
+        ("_diag_fopen_fd_dup_sep", "]: "),
+        ("_diag_fopen_fd_range_msg", "): Failed to open stream: The file descriptors must be non-negative numbers smaller than "),
+        ("_diag_fopen_nl", "\\n"),
+    ] {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{text}\"\n"));
+    }
     // `php://` stream names matched by `__rt_fopen_php_url`, in php-src dispatch order.
     for (symbol, name) in [
         ("_php_url_kw_temp", "temp"),
