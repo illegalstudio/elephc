@@ -20001,6 +20001,31 @@ pub(super) const CASES: &[(&str, u32, Option<FixupKind>)] = &[
     ("sev", 0xd503209f, None),
     ("wfe", 0xd503205f, None),
     ("wfi", 0xd503207f, None),
+    // Character-literal immediates, words produced by Apple `as` (added with the in-tree
+    // assembler's extraction onto main, whose emitter writes `cmp w11, #'0'`).
+    ("cmp w11, #'0'", 0x7100c17f, None),
+    ("cmp w0, #'a'", 0x7101841f, None),
+    ("cmp x1, #' '", 0xf100803f, None),
+    ("mov w0, #'A'", 0x52800820, None),
+    ("mov x2, #'~'", 0xd2800fc2, None),
+    ("add w3, w4, #'!'", 0x11008483, None),
+    ("sub x5, x6, #'9'", 0xd100e4c5, None),
+    ("cmp w9, #'/'", 0x7100bd3f, None),
+    ("cmp w9, #'_'", 0x71017d3f, None),
+    ("cmp w9, #'-'", 0x7100b53f, None),
+    ("cmp w9, #'.'", 0x7100b93f, None),
+    ("cmp w9, #';'", 0x7100ed3f, None),
+    ("cmp w9, #'#'", 0x71008d3f, None),
+    ("cmp w9, #'['", 0x71016d3f, None),
+    ("cmp w9, #']'", 0x7101753f, None),
+    ("cmp w9, #'+'", 0x7100ad3f, None),
+    ("and w1, w1, #'~'", 0x121f1421, None),
+    ("mov w0, #'\\n'", 0x52800140, None),
+    ("mov w0, #'\\t'", 0x52800120, None),
+    ("mov w0, #'\\r'", 0x528001a0, None),
+    ("mov w0, #'\\\\'", 0x52800b80, None),
+    ("mov w0, #'\\''", 0x528004e0, None),
+    ("mov w0, #'\\\"'", 0x52800440, None),
 ];
 
 /// Lines `as` rejects; the encoder must not invent a word for them.

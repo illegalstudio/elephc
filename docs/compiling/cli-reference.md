@@ -1032,7 +1032,7 @@ overrides. Native-package variables select the cache and target C toolchain:
 | `ELEPHC_REGALLOC` | `linear`, `stack` | `--regalloc=` |
 | `ELEPHC_NULL_REPR` | `tagged`, `sentinel` | `--null-repr=` |
 | `ELEPHC_ASM` | `system` | No flag; forces the system assembler (`as`) on macOS AArch64, where the in-tree assembler is the default |
-| `ELEPHC_ASM_VERIFY` | `1` | No flag; assembles with the in-tree and the system assembler and fails the build if the object bytes differ |
+| `ELEPHC_ASM_VERIFY` | `1` | No flag; assembles with the in-tree and the system assembler and fails the build if the objects differ: byte-identical, or equal after ignoring the order of the symbol table (and the `ltmpN` section symbols). `ELEPHC_ASM_VERIFY_KEEP=1` keeps both objects of an order-only difference for `nm`/`cmp` |
 | `ELEPHC_ASM_TRACE` | `1` or a file path | No flag; reports each in-tree assembly and each fallback to `as` with its reason, on stderr or appended to the file |
 | `ELEPHC_NATIVE_CACHE` | absolute or invocation-relative directory | Native artifact/source cache root |
 | `ELEPHC_RUNTIME_CACHE_DIR` | absolute or invocation-relative directory | Prepared runtime objects only (default `$XDG_CACHE_HOME/elephc`); REPL hosts and `elephc test` outputs stay under the cache root |

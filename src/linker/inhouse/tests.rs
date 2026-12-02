@@ -319,6 +319,7 @@ fn trailing_comments_are_stripped_except_in_directives() {
     assert_eq!(strip_trailing_comment("bl _f"), "bl _f");
     assert_eq!(strip_trailing_comment("; only a comment"), "");
     assert_eq!(strip_trailing_comment(".ascii \"a;b//c\""), ".ascii \"a;b//c\"");
+    assert_eq!(strip_trailing_comment("cmp w9, #';'   ; semicolon"), "cmp w9, #';'");
     let object = assemble(".globl _f\n_f:\n    ret   ; done\n").expect("comment after an instruction");
     assert_eq!(object, assemble(".globl _f\n_f:\n    ret\n").expect("without the comment"));
 }

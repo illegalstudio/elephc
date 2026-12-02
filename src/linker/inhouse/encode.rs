@@ -190,6 +190,22 @@ fn imm(text: &str) -> Option<i64> {
         [b'#', ..] => &text[1..],
         _ => text,
     };
+    // A character literal: `#'0'` is 48, `#'\n'` is 10.
+    match text.as_bytes() {
+        [b'\'', c, b'\''] if (b' '..=b'~').contains(c) && !matches!(c, b'\\' | b'\'') => {
+            return Some(i64::from(*c));
+        }
+        [b'\'', b'\\', escape, b'\''] => {
+            return match escape {
+                b'n' => Some(10),
+                b't' => Some(9),
+                b'r' => Some(13),
+                b'\\' | b'\'' | b'"' => Some(i64::from(*escape)),
+                _ => None,
+            };
+        }
+        _ => {}
+    }
     let (negative, digits) = match text.as_bytes() {
         [b'-', ..] => (true, &text[1..]),
         _ => (false, text),

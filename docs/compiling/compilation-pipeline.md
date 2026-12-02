@@ -224,7 +224,10 @@ macOS AArch64 the compiler assembles in its own process (the in-tree assembler,
 `src/linker/inhouse/`), for both the program and the cached runtime object: the
 system `as` spends most of a build's CPU matching each instruction against its
 aliases. The in-tree assembler handles the subset of the assembly language the
-code generator writes and writes the object `as` would write, byte for byte; a
+code generator writes and writes the object `as` would write: byte for byte in
+most programs, and otherwise identical apart from the order of the local symbols
+in the symbol table (`as` lists them in the order it first met them, the in-tree
+writer in address order); a
 listing that uses anything outside that subset, and every other target (iOS,
 Linux, x86-64), goes to the system assembler exactly as before.
 `ELEPHC_ASM=system` forces the system assembler, `ELEPHC_ASM_VERIFY=1`

@@ -119,7 +119,9 @@ fn strip_trailing_comment(line: &str) -> &str {
     let mut from = 0usize;
     while let Some(found) = memchr::memchr2(b';', b'/', &bytes[from..]) {
         let at = from + found;
-        if bytes[at] == b';' || bytes.get(at + 1) == Some(&b'/') {
+        // `#';'` is a character literal, not the start of a comment.
+        let quoted = at > 0 && bytes[at - 1] == b'\'' && bytes.get(at + 1) == Some(&b'\'');
+        if !quoted && (bytes[at] == b';' || bytes.get(at + 1) == Some(&b'/')) {
             return line[..at].trim_ascii_end();
         }
         from = at + 1;
