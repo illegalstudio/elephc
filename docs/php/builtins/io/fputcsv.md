@@ -19,7 +19,7 @@ Format line as CSV and write to file pointer.
 - `$escape` (`string`), default `'\\'`, optional
 - `$eol` (`string`), default `"\n"`, optional
 
-**Returns**: `int`
+**Returns**: `int|false`
 
 ## Availability
 

@@ -156,6 +156,7 @@ mod user_wrapper_stat;
 mod user_wrapper_streams;
 mod values_dispatch;
 mod vfprintf;
+mod write_failure;
 
 pub(in crate::interpreter) use path::*;
 pub(in crate::interpreter) use streams::*;
@@ -170,6 +171,7 @@ pub(in crate::interpreter) use user_wrapper_options::*;
 pub(in crate::interpreter) use user_wrapper_path_ops::*;
 pub(in crate::interpreter) use user_wrapper_stat::*;
 pub(in crate::interpreter) use user_wrapper_streams::*;
+pub(in crate::interpreter) use write_failure::eval_stream_write_outcome;
 pub(in crate::interpreter) use direct_dispatch::eval_builtin_filesystem_call;
 pub(in crate::interpreter) use values_dispatch::eval_filesystem_values_result;
 pub(in crate::interpreter) use flock::{eval_builtin_flock, eval_flock_result};

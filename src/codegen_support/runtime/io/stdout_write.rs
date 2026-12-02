@@ -21,6 +21,8 @@
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
+use super::fwrite::EINTR;
+
 /// Emits the `__rt_stdout_write` runtime helper.
 ///
 /// Inputs: byte pointer in `x0`/`rdi`, length in `x1`/`rsi`. No result.
@@ -268,11 +270,12 @@ fn aborts_on_write_failure(emitter: &Emitter, web: bool) -> bool {
 /// Emits the AArch64 checked `write(1, ptr, len)` loop (incoming x0 = ptr, x1 = len).
 ///
 /// Mirrors php-cli's `sapi_cli_ub_write`: partial writes continue with the remainder,
-/// `EINTR`/`EAGAIN` retry, and any other failure (typically `EPIPE` once `SIGPIPE` is
-/// ignored) runs the hosted-extension exit hook and exits with status 255. macOS reports
+/// `EINTR` retries, `EAGAIN` waits in `poll(POLLOUT)` before retrying, and any other
+/// failure (typically `EPIPE` once `SIGPIPE` is ignored) runs the hosted-extension exit
+/// hook and exits with status 255. macOS reports
 /// failure through the carry flag with a positive errno; Linux returns `-errno`.
 fn emit_checked_write_aarch64(emitter: &mut Emitter) {
-    let (eintr, eagain) = write_retry_errnos(emitter);
+    let (eintr, eagain) = (EINTR, emitter.platform.would_block_errno());
     // -- checked write loop: [sp] = remaining pointer, [sp, #8] = remaining length --
     emitter.instruction("stp x0, x1, [sp, #-16]!");                             // keep the unwritten pointer and length across the syscall
     emitter.label("__rt_stdout_write_retry");
@@ -300,22 +303,36 @@ fn emit_checked_write_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("cmp x0, #{}", eintr));                        // interrupted by a signal before writing?
     emitter.instruction("b.eq __rt_stdout_write_retry");                        // retry the same bytes, as php-cli does
     emitter.instruction(&format!("cmp x0, #{}", eagain));                       // non-blocking stdout is momentarily full?
-    emitter.instruction("b.eq __rt_stdout_write_retry");                        // retry until the reader drains the pipe
+    emitter.instruction("b.eq __rt_stdout_write_wait");                         // wait for room instead of spinning
     // -- unrecoverable stdout failure: PHP aborts the script with status 255 --
     emitter.instruction(&format!("mov x0, #{}", STDOUT_WRITE_FAILURE_STATUS));  // the exit hook is told the exit status
     emitter.instruction("bl __rt_run_exit_hook");                               // shut hosted PHP extensions down before leaving
     emitter.instruction(&format!("mov x0, #{}", STDOUT_WRITE_FAILURE_STATUS));  // PHP exits 255 when echo output cannot be written
     emitter.syscall(1);
+    // -- EAGAIN: block in poll(stdout, POLLOUT) like php-cli's select() wait, then retry --
+    emitter.label("__rt_stdout_write_wait");
+    emitter.instruction("sub sp, sp, #16");                                     // reserve one struct pollfd, keeping sp 16-byte aligned
+    emitter.instruction("mov w9, #1");                                          // pollfd.fd = stdout
+    emitter.instruction("str w9, [sp]");                                        // store the descriptor to wait on
+    emitter.instruction(&format!("mov w9, #{}", POLLOUT));                      // pollfd.events = POLLOUT
+    emitter.instruction("strh w9, [sp, #4]");                                   // wait until stdout accepts more bytes
+    emitter.instruction("strh wzr, [sp, #6]");                                  // pollfd.revents = 0
+    emitter.instruction("mov x0, sp");                                          // fds = the single pollfd
+    emitter.instruction("mov x1, #1");                                          // nfds = 1
+    emitter.instruction("mov x2, #-1");                                         // timeout = infinite
+    emitter.bl_c("poll");                                                       // sleep until stdout is writable (or errors, which the retry reports)
+    emitter.instruction("add sp, sp, #16");                                     // release the pollfd
+    emitter.instruction("b __rt_stdout_write_retry");                           // retry the pending bytes
     emitter.label("__rt_stdout_write_complete");
     emitter.instruction("add sp, sp, #16");                                     // release the remaining-bytes scratch slot
 }
 
 /// Emits the x86_64 Linux checked `write(1, ptr, len)` loop (incoming rdi = ptr, rsi = len).
 ///
-/// Same contract as the AArch64 loop: partial writes continue, `EINTR`/`EAGAIN` retry, any
-/// other `-errno` runs the exit hook and exits with status 255.
+/// Same contract as the AArch64 loop: partial writes continue, `EINTR` retries, `EAGAIN`
+/// polls, any other `-errno` runs the exit hook and exits with status 255.
 fn emit_checked_write_x86_64(emitter: &mut Emitter) {
-    let (eintr, eagain) = write_retry_errnos(emitter);
+    let (eintr, eagain) = (EINTR, emitter.platform.would_block_errno());
     // -- checked write loop: [rsp] = remaining pointer, [rsp + 8] = remaining length --
     emitter.instruction("sub rsp, 16");                                         // reserve the remaining-bytes scratch slot, keeping rsp 16-byte aligned
     emitter.instruction("mov QWORD PTR [rsp], rdi");                            // remember the unwritten pointer across the syscall
@@ -338,24 +355,31 @@ fn emit_checked_write_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("cmp rax, -{}", eintr));                       // interrupted by a signal before writing?
     emitter.instruction("je __rt_stdout_write_retry");                          // retry the same bytes, as php-cli does
     emitter.instruction(&format!("cmp rax, -{}", eagain));                      // non-blocking stdout is momentarily full?
-    emitter.instruction("je __rt_stdout_write_retry");                          // retry until the reader drains the pipe
+    emitter.instruction("je __rt_stdout_write_wait");                           // wait for room instead of spinning
     // -- unrecoverable stdout failure: PHP aborts the script with status 255 --
     emitter.instruction(&format!("mov edi, {}", STDOUT_WRITE_FAILURE_STATUS));  // the exit hook is told the exit status
     emitter.instruction("call __rt_run_exit_hook");                             // shut hosted PHP extensions down before leaving
     emitter.instruction(&format!("mov edi, {}", STDOUT_WRITE_FAILURE_STATUS));  // PHP exits 255 when echo output cannot be written
     emitter.instruction("mov eax, 231");                                        // Linux x86_64 syscall 231 = exit_group
     emitter.instruction("syscall");                                             // terminate the process like an aborted PHP CLI request
+    // -- EAGAIN: block in poll(stdout, POLLOUT) like php-cli's select() wait, then retry --
+    emitter.label("__rt_stdout_write_wait");
+    emitter.instruction("sub rsp, 16");                                         // reserve one struct pollfd, keeping rsp 16-byte aligned
+    emitter.instruction("mov DWORD PTR [rsp], 1");                              // pollfd.fd = stdout
+    emitter.instruction(&format!("mov WORD PTR [rsp + 4], {}", POLLOUT));       // pollfd.events = POLLOUT
+    emitter.instruction("mov WORD PTR [rsp + 6], 0");                           // pollfd.revents = 0
+    emitter.instruction("mov rdi, rsp");                                        // fds = the single pollfd
+    emitter.instruction("mov esi, 1");                                          // nfds = 1
+    emitter.instruction("mov edx, -1");                                         // timeout = infinite
+    emitter.bl_c("poll");                                                       // sleep until stdout is writable (or errors, which the retry reports)
+    emitter.instruction("add rsp, 16");                                         // release the pollfd
+    emitter.instruction("jmp __rt_stdout_write_retry");                         // retry the pending bytes
     emitter.label("__rt_stdout_write_complete");
     emitter.instruction("add rsp, 16");                                         // release the remaining-bytes scratch slot
 }
 
-/// Returns the target's `(EINTR, EAGAIN)` errno values for the stdout retry checks.
-fn write_retry_errnos(emitter: &Emitter) -> (u32, u32) {
-    match emitter.platform {
-        crate::codegen_support::platform::Platform::MacOS => (4, 35),
-        _ => (4, 11),
-    }
-}
+/// `POLLOUT` event bit on every supported target.
+const POLLOUT: u32 = 4;
 
 #[cfg(test)]
 mod tests {
@@ -512,6 +536,21 @@ mod tests {
             let mut lib = Emitter::new_cdylib(Target::new(platform, arch));
             emit_stdout_write(&mut lib, false, false, false);
             assert!(!lib.output().contains("__rt_stdout_write_retry"), "{platform:?}/{arch:?}");
+        }
+    }
+
+    /// A full non-blocking stdout waits in `poll(POLLOUT)` before retrying instead of
+    /// spinning on EAGAIN, using each platform's EAGAIN value.
+    #[test]
+    fn stdout_eagain_waits_in_poll() {
+        for (platform, arch, poll, eagain) in [
+            (Platform::MacOS, Arch::AArch64, "bl _poll", "cmp x0, #35"),
+            (Platform::Linux, Arch::AArch64, "bl poll", "cmp x0, #11"),
+            (Platform::Linux, Arch::X86_64, "call poll", "cmp rax, -11"),
+        ] {
+            let asm = render(platform, arch, false);
+            assert!(asm.contains(poll), "{platform:?}/{arch:?}");
+            assert!(asm.contains(eagain), "{platform:?}/{arch:?}");
         }
     }
 }

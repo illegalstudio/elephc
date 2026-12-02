@@ -710,12 +710,15 @@ of killing the program:
 
 - `echo`, `print`, and every other write to the program's standard output that
   fails aborts the script with exit status 255, like php-cli's aborted
-  connection. Partial writes are completed and `EINTR`/`EAGAIN` are retried
-  first.
-- `fwrite()` returns `false`, and `fprintf()`/`vfprintf()` return the formatted
-  length, each after PHP's notice, for example
-  `Notice: fwrite(): Write of 2 bytes failed with errno=32 Broken pipe`; the
-  script keeps running.
+  connection. Partial writes are completed, `EINTR` is retried, and a full
+  non-blocking stdout is waited on first. `print_r()` output behaves the same.
+- `fwrite()` and `fputcsv()` return `false`, `fprintf()`/`vfprintf()` return the
+  formatted length, and `stream_copy_to_stream()` stops and returns `false`,
+  each after PHP's notice, for example
+  `Notice: fwrite(): Write of 2 bytes failed with errno=32 Broken pipe`
+  (`Send of` for sockets); the script keeps running. Code run through `eval()`
+  reports the same notices for streams it opened itself.
+- A write to a full non-blocking stream returns `0` without a notice, as in PHP.
 - Commands started with `popen()`, `proc_open()`, `exec()`, and friends
   inherit the ignored disposition, so a `yes | head -1` style pipeline ends
   with `EPIPE` in the writer, exactly as under PHP.

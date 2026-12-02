@@ -238,8 +238,9 @@ pub(crate) fn lower_fwrite(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
 /// result, preserving that result in the integer result register.
 ///
 /// The runtime helper reports only failures of a raw descriptor write (it reads the errno
-/// `__rt_fwrite` recorded), so wrapper and filter failures stay silent as before.
-fn emit_write_failure_notice(ctx: &mut FunctionContext<'_>, name: &str) {
+/// `__rt_fwrite`/`__rt_fputcsv` recorded). User-wrapper, phar, TLS, and zlib/bzip2/iconv
+/// filter-helper failures record no errno and stay silent, as do `EAGAIN` and `EINTR`.
+pub(super) fn emit_write_failure_notice(ctx: &mut FunctionContext<'_>, name: &str) {
     let ok_label = ctx.next_label(&format!("{name}_write_ok"));
     let (label, len) = ctx.data.add_string(name.as_bytes());
     match ctx.emitter.target.arch {

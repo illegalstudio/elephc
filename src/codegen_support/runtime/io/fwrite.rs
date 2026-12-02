@@ -14,9 +14,12 @@
 //! - A payload larger than the 64 KiB scratch is written unfiltered; v1 stream
 //!   filters target the common small-write case.
 //! - The raw `write` result is normalized to `-errno` on failure (macOS reports
-//!   errno through the carry flag), and the errno plus attempted length are
-//!   recorded for PHP's "Write of N bytes failed" notice. Wrapper, filter, and
-//!   TLS paths leave the record cleared.
+//!   errno through the carry flag). Like php's `php_stdiop_write`, `EAGAIN`
+//!   returns 0 and `EINTR` fails silently; any other errno is recorded with the
+//!   attempted length and descriptor for PHP's write-failure notice. Only the raw
+//!   syscall path records: user-wrapper, phar, TLS, and the zlib/bzip2/iconv
+//!   filter helpers return their own results, and the wrapper call clears any
+//!   errno a nested `fwrite()` recorded.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::fd_tables::{self, FdTable};
@@ -29,12 +32,20 @@ pub(crate) const WRITE_ERRNO_SYMBOL: &str = "_rt_stream_write_errno";
 /// Runtime word holding the byte count the last failed raw descriptor write attempted.
 pub(crate) const WRITE_LEN_SYMBOL: &str = "_rt_stream_write_len";
 
+/// Runtime word holding the descriptor of the last failed raw descriptor write, so the
+/// notice can say "Send of" for sockets like PHP's socket transport.
+pub(crate) const WRITE_FD_SYMBOL: &str = "_rt_stream_write_fd";
+
+/// `EINTR` on every supported target.
+pub(crate) const EINTR: u32 = 4;
+
 /// fwrite: write a payload to a descriptor, applying a write filter if present.
 /// Input:  AArch64 x0 = fd, x1 = pointer, x2 = length
 ///         x86_64  rdi = fd, rsi = pointer, rdx = length
 /// Output: the number of bytes written, or a negative value on failure. A failed raw
-///         `write` returns `-errno` on every target and records errno/length in
-///         `_rt_stream_write_errno` / `_rt_stream_write_len` for `__rt_stream_write_notice`.
+///         `write` returns `-errno` on every target (`EAGAIN` returns 0) and records
+///         errno/length/fd in `_rt_stream_write_errno` / `_rt_stream_write_len` /
+///         `_rt_stream_write_fd` for `__rt_stream_write_notice`.
 pub fn emit_fwrite(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_fwrite_linux_x86_64(emitter);
@@ -64,7 +75,14 @@ pub fn emit_fwrite(emitter: &mut Emitter) {
     emitter.instruction("lsl w9, w9, #16");                                     // shift into bits 30..16 to form 0x40000000
     emitter.instruction("cmp x0, x9");                                          // is this a synthetic user-wrapper fd?
     emitter.instruction("b.lt __rt_fwrite_real_fd");                            // not a wrapper fd → issue the real write syscall path
-    emitter.instruction("b __rt_user_wrapper_fwrite");                          // wrapper fd: tail-call stream_write (uncond → cross-atom safe)
+    // -- wrapper fd: call stream_write, then drop any errno a nested fwrite() recorded,
+    //    so the outer call never reports the inner descriptor's failure as its own --
+    emitter.instruction("stp x29, x30, [sp, #-16]!");                           // save frame pointer and return address around the wrapper call
+    emitter.instruction("mov x29, sp");                                         // establish a frame pointer for the call
+    emitter.instruction("bl __rt_user_wrapper_fwrite");                         // run the wrapper's stream_write; x0 = its result
+    abi::emit_store_zero_to_symbol(emitter, WRITE_ERRNO_SYMBOL, 0);
+    emitter.instruction("ldp x29, x30, [sp], #16");                             // restore frame pointer and return address
+    emitter.instruction("ret");                                                 // return the wrapper's write result
     emitter.label("__rt_fwrite_real_fd");
 
     // Frame (48 bytes): [0]=fd [8]=pointer [16]=length/result [24]=output owner [32..48]=FP/LR.
@@ -186,10 +204,22 @@ pub fn emit_fwrite(emitter: &mut Emitter) {
     } else {
         emitter.instruction("b.cc __rt_fwrite_return");                         // macOS: carry clear means x0 is the byte count
     }
-    // -- failed raw write: x0 = errno; record it for the PHP notice, return -errno --
+    // -- failed raw write: x0 = errno --
+    let (eintr, eagain) = (EINTR, emitter.platform.would_block_errno());
+    emitter.instruction(&format!("cmp x0, #{}", eagain));                       // would the write block (non-blocking descriptor is full)?
+    emitter.instruction("b.ne __rt_fwrite_not_again");                          // no: a real failure
+    emitter.instruction("mov x0, #0");                                          // PHP reports a transient EAGAIN as zero bytes written, silently
+    emitter.instruction("b __rt_fwrite_return");                                // return the zero byte count
+    emitter.label("__rt_fwrite_not_again");
+    emitter.instruction(&format!("cmp x0, #{}", eintr));                        // interrupted before writing anything?
+    emitter.instruction("b.eq __rt_fwrite_silent_failure");                     // PHP fails an EINTR write without a notice
+    // -- record errno, attempted length, and descriptor for the PHP notice --
     abi::emit_store_reg_to_symbol(emitter, "x0", WRITE_ERRNO_SYMBOL, 0);
     emitter.instruction("ldr x10, [sp, #16]");                                  // byte count the failed write tried to deliver
     abi::emit_store_reg_to_symbol(emitter, "x10", WRITE_LEN_SYMBOL, 0);
+    emitter.instruction("ldr x10, [sp, #0]");                                   // descriptor the failed write targeted
+    abi::emit_store_reg_to_symbol(emitter, "x10", WRITE_FD_SYMBOL, 0);
+    emitter.label("__rt_fwrite_silent_failure");
     emitter.instruction("neg x0, x0");                                          // report the failure as a negative result on every target
     emitter.label("__rt_fwrite_return");
     emitter.instruction("str x0, [sp, #16]");                                   // preserve the byte count or failure across output retirement
@@ -224,7 +254,7 @@ fn emit_fwrite_linux_x86_64(emitter: &mut Emitter) {
     // -- user-wrapper synthetic fd path (Phase 10 step 4) --
     emitter.instruction("mov r9d, 0x40000000");                                 // USER_WRAPPER_FD_BASE
     emitter.instruction("cmp rdi, r9");                                         // is this a synthetic user-wrapper fd?
-    emitter.instruction("jge __rt_user_wrapper_fwrite");                        // dispatch into the wrapper's stream_write instead of issuing a write syscall
+    emitter.instruction("jge __rt_fwrite_wrapper_x86");                         // dispatch into the wrapper's stream_write instead of issuing a write syscall
 
     // Frame (rbp-relative): [-8]=fd [-16]=pointer [-24]=length/result [-32]=output owner.
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
@@ -336,12 +366,22 @@ fn emit_fwrite_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("syscall");                                             // write the payload to the descriptor
     emitter.instruction("test rax, rax");                                       // negative = -errno
     emitter.instruction("jns __rt_fwrite_return_x86");                          // success: rax is the byte count
-    // -- failed raw write: rax = -errno; record errno and length for the PHP notice --
+    // -- failed raw write: rax = -errno --
+    emitter.instruction(&format!("cmp rax, -{}", emitter.platform.would_block_errno())); // would the write block (non-blocking descriptor is full)?
+    emitter.instruction("jne __rt_fwrite_not_again_x86");                       // no: a real failure
+    emitter.instruction("xor eax, eax");                                        // PHP reports a transient EAGAIN as zero bytes written, silently
+    emitter.instruction("jmp __rt_fwrite_return_x86");                          // return the zero byte count
+    emitter.label("__rt_fwrite_not_again_x86");
+    emitter.instruction(&format!("cmp rax, -{}", EINTR));                       // interrupted before writing anything?
+    emitter.instruction("je __rt_fwrite_return_x86");                           // PHP fails an EINTR write without a notice
+    // -- record errno, attempted length, and descriptor for the PHP notice --
     emitter.instruction("mov r10, rax");                                        // copy the negative result before forming errno
     emitter.instruction("neg r10");                                             // r10 = errno
     abi::emit_store_reg_to_symbol(emitter, "r10", WRITE_ERRNO_SYMBOL, 0);
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // byte count the failed write tried to deliver
     abi::emit_store_reg_to_symbol(emitter, "r10", WRITE_LEN_SYMBOL, 0);
+    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // descriptor the failed write targeted
+    abi::emit_store_reg_to_symbol(emitter, "r10", WRITE_FD_SYMBOL, 0);
     emitter.label("__rt_fwrite_return_x86");
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve the byte count or failure across output retirement
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // load the independent user-filter output owner
@@ -353,4 +393,14 @@ fn emit_fwrite_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsp, 32");                                         // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the byte count from write
+
+    // -- wrapper fd: call stream_write, then drop any errno a nested fwrite() recorded,
+    //    so the outer call never reports the inner descriptor's failure as its own --
+    emitter.label("__rt_fwrite_wrapper_x86");
+    emitter.instruction("push rbp");                                            // keep rsp 16-byte aligned for the wrapper call
+    emitter.instruction("mov rbp, rsp");                                        // establish a frame pointer for the call
+    emitter.instruction("call __rt_user_wrapper_fwrite");                       // run the wrapper's stream_write; rax = its result
+    abi::emit_store_zero_to_symbol(emitter, WRITE_ERRNO_SYMBOL, 0);
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    emitter.instruction("ret");                                                 // return the wrapper's write result
 }
