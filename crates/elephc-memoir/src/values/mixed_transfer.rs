@@ -73,15 +73,9 @@ pub fn emit_convert_owned_box<E: Emitter>(
         }
         ResultShape::String => {
             let (pointer, length) = emitter.string_result_regs();
-            emitter.emit_load_temporary_stack_slot(pointer, 0);
-            emitter.emit_load_temporary_stack_slot(length, 8);
-            emitter.emit_release_temporary_stack(16);
+            emitter.emit_pop_reg_pair(pointer, length);
         }
-        ResultShape::Pair(low, high) => {
-            emitter.emit_load_temporary_stack_slot(low, 0);
-            emitter.emit_load_temporary_stack_slot(high, 8);
-            emitter.emit_release_temporary_stack(16);
-        }
+        ResultShape::Pair(low, high) => emitter.emit_pop_reg_pair(low, high),
     }
     emitter.emit_release_temporary_stack(16);
 }
@@ -139,14 +133,8 @@ fn emit_restore_result(emitter: &mut impl Emitter, shape: ResultShape<'_>) {
         }
         ResultShape::String => {
             let (pointer, length) = emitter.string_result_regs();
-            emitter.emit_load_temporary_stack_slot(pointer, 0);
-            emitter.emit_load_temporary_stack_slot(length, 8);
-            emitter.emit_release_temporary_stack(16);
+            emitter.emit_pop_reg_pair(pointer, length);
         }
-        ResultShape::Pair(low, high) => {
-            emitter.emit_load_temporary_stack_slot(low, 0);
-            emitter.emit_load_temporary_stack_slot(high, 8);
-            emitter.emit_release_temporary_stack(16);
-        }
+        ResultShape::Pair(low, high) => emitter.emit_pop_reg_pair(low, high),
     }
 }
