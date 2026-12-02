@@ -132,10 +132,14 @@ fn emit_terminal_arm(emitter: &mut Emitter, web: bool, done_label: &str) {
         emitter.bl_c("elephc_php_write");                                        // park native state while PHP handles output and possible reentry
         crate::codegen_support::cdylib::emit_host_callback_check(emitter, done_label);
     }
-    emitter.instruction("mov x2, x1");                                          // syscall len = incoming length
-    emitter.instruction("mov x1, x0");                                          // syscall buf = incoming byte pointer
-    emitter.instruction("mov x0, #1");                                          // syscall fd = stdout
-    emitter.syscall(4);
+    if aborts_on_write_failure(emitter, web) {
+        emit_checked_write_aarch64(emitter);
+    } else {
+        emitter.instruction("mov x2, x1");                                      // syscall len = incoming length (move before x1 is overwritten)
+        emitter.instruction("mov x1, x0");                                      // syscall buf = incoming byte pointer
+        emitter.instruction("mov x0, #1");                                      // syscall fd = stdout
+        emitter.syscall(4);
+    }
 }
 
 /// Emits the x86_64 Linux variant of the `__rt_stdout_write` runtime helper.
@@ -238,11 +242,119 @@ fn emit_terminal_x86(emitter: &mut Emitter, web: bool, done_label: &str) {
         emitter.bl_c("elephc_php_write");                                        // park native state while PHP handles output and possible reentry
         crate::codegen_support::cdylib::emit_host_callback_check(emitter, done_label);
     }
-    emitter.instruction("mov rdx, rsi");                                        // syscall len = incoming length
-    emitter.instruction("mov rsi, rdi");                                        // syscall buf = incoming byte pointer
+    if aborts_on_write_failure(emitter, web) {
+        emit_checked_write_x86_64(emitter);
+    } else {
+        emitter.instruction("mov rdx, rsi");                                    // syscall len = incoming length (move before rsi is overwritten)
+        emitter.instruction("mov rsi, rdi");                                    // syscall buf = incoming byte pointer
+        emitter.instruction("mov edi, 1");                                      // syscall fd = stdout
+        emitter.instruction("mov eax, 1");                                      // Linux x86_64 syscall 1 = write
+        emitter.instruction("syscall");                                         // write the bytes to stdout
+    }
+}
+
+/// PHP's exit status after the CLI SAPI fails to write echo/print output.
+const STDOUT_WRITE_FAILURE_STATUS: u32 = 255;
+
+/// Returns whether the terminal write path aborts the process on a write failure.
+///
+/// Only standalone executables do: the PHP CLI treats a failed stdout write as an aborted
+/// connection and exits with status 255. Libraries leave their host's process alone, and
+/// `--web` / `--emit phpext` output keeps its own transport semantics.
+fn aborts_on_write_failure(emitter: &Emitter, web: bool) -> bool {
+    !web && !emitter.cdylib_boundary && !emitter.phpext_output
+}
+
+/// Emits the AArch64 checked `write(1, ptr, len)` loop (incoming x0 = ptr, x1 = len).
+///
+/// Mirrors php-cli's `sapi_cli_ub_write`: partial writes continue with the remainder,
+/// `EINTR`/`EAGAIN` retry, and any other failure (typically `EPIPE` once `SIGPIPE` is
+/// ignored) runs the hosted-extension exit hook and exits with status 255. macOS reports
+/// failure through the carry flag with a positive errno; Linux returns `-errno`.
+fn emit_checked_write_aarch64(emitter: &mut Emitter) {
+    let (eintr, eagain) = write_retry_errnos(emitter);
+    // -- checked write loop: [sp] = remaining pointer, [sp, #8] = remaining length --
+    emitter.instruction("stp x0, x1, [sp, #-16]!");                             // keep the unwritten pointer and length across the syscall
+    emitter.label("__rt_stdout_write_retry");
+    emitter.instruction("ldp x1, x2, [sp]");                                    // syscall buf/len = the bytes still waiting to reach stdout
+    emitter.instruction("cbz x2, __rt_stdout_write_complete");                  // everything has been written
+    emitter.instruction("mov x0, #1");                                          // syscall fd = stdout
+    emitter.syscall(4);
+    if emitter.platform.needs_cmp_before_error_branch() {
+        emitter.instruction("cmp x0, #0");                                      // Linux: a negative result is -errno
+        emitter.instruction("b.lt __rt_stdout_write_failed_neg");               // normalize the failure to a positive errno
+    } else {
+        emitter.instruction("b.cs __rt_stdout_write_failed");                   // macOS: carry set means x0 holds a positive errno
+    }
+    emitter.instruction("cbz x0, __rt_stdout_write_complete");                  // a zero-byte write makes no progress: stop instead of spinning
+    emitter.instruction("ldp x1, x2, [sp]");                                    // reload the unwritten pointer and length
+    emitter.instruction("add x1, x1, x0");                                      // skip the bytes the kernel accepted
+    emitter.instruction("sub x2, x2, x0");                                      // shrink the remaining length accordingly
+    emitter.instruction("stp x1, x2, [sp]");                                    // publish the new remainder for the next attempt
+    emitter.instruction("b __rt_stdout_write_retry");                           // write the rest (a full write exits on the zero check)
+    if emitter.platform.needs_cmp_before_error_branch() {
+        emitter.label("__rt_stdout_write_failed_neg");
+        emitter.instruction("neg x0, x0");                                      // turn Linux -errno into errno
+    }
+    emitter.label("__rt_stdout_write_failed");
+    emitter.instruction(&format!("cmp x0, #{}", eintr));                        // interrupted by a signal before writing?
+    emitter.instruction("b.eq __rt_stdout_write_retry");                        // retry the same bytes, as php-cli does
+    emitter.instruction(&format!("cmp x0, #{}", eagain));                       // non-blocking stdout is momentarily full?
+    emitter.instruction("b.eq __rt_stdout_write_retry");                        // retry until the reader drains the pipe
+    // -- unrecoverable stdout failure: PHP aborts the script with status 255 --
+    emitter.instruction(&format!("mov x0, #{}", STDOUT_WRITE_FAILURE_STATUS));  // the exit hook is told the exit status
+    emitter.instruction("bl __rt_run_exit_hook");                               // shut hosted PHP extensions down before leaving
+    emitter.instruction(&format!("mov x0, #{}", STDOUT_WRITE_FAILURE_STATUS));  // PHP exits 255 when echo output cannot be written
+    emitter.syscall(1);
+    emitter.label("__rt_stdout_write_complete");
+    emitter.instruction("add sp, sp, #16");                                     // release the remaining-bytes scratch slot
+}
+
+/// Emits the x86_64 Linux checked `write(1, ptr, len)` loop (incoming rdi = ptr, rsi = len).
+///
+/// Same contract as the AArch64 loop: partial writes continue, `EINTR`/`EAGAIN` retry, any
+/// other `-errno` runs the exit hook and exits with status 255.
+fn emit_checked_write_x86_64(emitter: &mut Emitter) {
+    let (eintr, eagain) = write_retry_errnos(emitter);
+    // -- checked write loop: [rsp] = remaining pointer, [rsp + 8] = remaining length --
+    emitter.instruction("sub rsp, 16");                                         // reserve the remaining-bytes scratch slot, keeping rsp 16-byte aligned
+    emitter.instruction("mov QWORD PTR [rsp], rdi");                            // remember the unwritten pointer across the syscall
+    emitter.instruction("mov QWORD PTR [rsp + 8], rsi");                        // remember the unwritten length across the syscall
+    emitter.label("__rt_stdout_write_retry");
+    emitter.instruction("mov rsi, QWORD PTR [rsp]");                            // syscall buf = the bytes still waiting to reach stdout
+    emitter.instruction("mov rdx, QWORD PTR [rsp + 8]");                        // syscall len = the remaining byte count
+    emitter.instruction("test rdx, rdx");                                       // has everything been written?
+    emitter.instruction("jz __rt_stdout_write_complete");                       // yes: leave the loop
     emitter.instruction("mov edi, 1");                                          // syscall fd = stdout
     emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 = write
-    emitter.instruction("syscall");                                             // write the bytes to stdout
+    emitter.instruction("syscall");                                             // write the remaining bytes to stdout
+    emitter.instruction("test rax, rax");                                       // negative = -errno, zero = no progress
+    emitter.instruction("js __rt_stdout_write_failed");                         // inspect the failure
+    emitter.instruction("jz __rt_stdout_write_complete");                       // a zero-byte write makes no progress: stop instead of spinning
+    emitter.instruction("add QWORD PTR [rsp], rax");                            // skip the bytes the kernel accepted
+    emitter.instruction("sub QWORD PTR [rsp + 8], rax");                        // shrink the remaining length accordingly
+    emitter.instruction("jmp __rt_stdout_write_retry");                         // write the rest (a full write exits on the zero check)
+    emitter.label("__rt_stdout_write_failed");
+    emitter.instruction(&format!("cmp rax, -{}", eintr));                       // interrupted by a signal before writing?
+    emitter.instruction("je __rt_stdout_write_retry");                          // retry the same bytes, as php-cli does
+    emitter.instruction(&format!("cmp rax, -{}", eagain));                      // non-blocking stdout is momentarily full?
+    emitter.instruction("je __rt_stdout_write_retry");                          // retry until the reader drains the pipe
+    // -- unrecoverable stdout failure: PHP aborts the script with status 255 --
+    emitter.instruction(&format!("mov edi, {}", STDOUT_WRITE_FAILURE_STATUS));  // the exit hook is told the exit status
+    emitter.instruction("call __rt_run_exit_hook");                             // shut hosted PHP extensions down before leaving
+    emitter.instruction(&format!("mov edi, {}", STDOUT_WRITE_FAILURE_STATUS));  // PHP exits 255 when echo output cannot be written
+    emitter.instruction("mov eax, 231");                                        // Linux x86_64 syscall 231 = exit_group
+    emitter.instruction("syscall");                                             // terminate the process like an aborted PHP CLI request
+    emitter.label("__rt_stdout_write_complete");
+    emitter.instruction("add rsp, 16");                                         // release the remaining-bytes scratch slot
+}
+
+/// Returns the target's `(EINTR, EAGAIN)` errno values for the stdout retry checks.
+fn write_retry_errnos(emitter: &Emitter) -> (u32, u32) {
+    match emitter.platform {
+        crate::codegen_support::platform::Platform::MacOS => (4, 35),
+        _ => (4, 11),
+    }
 }
 
 #[cfg(test)]
@@ -380,5 +492,26 @@ mod tests {
         let linux_x86 = render(Platform::Linux, Arch::X86_64, false);
         assert!(linux_x86.contains("mov eax, 1"));
         assert!(linux_x86.contains("syscall"));
+    }
+
+    /// Executables abort with status 255 on a failed stdout write (php-cli's aborted
+    /// connection); library and `--web` runtimes keep the unchecked single write so a
+    /// host process or server worker is never terminated by echo.
+    #[test]
+    fn only_executables_abort_on_stdout_write_failure() {
+        for (platform, arch) in [
+            (Platform::MacOS, Arch::AArch64),
+            (Platform::Linux, Arch::AArch64),
+            (Platform::Linux, Arch::X86_64),
+        ] {
+            let exe = render(platform, arch, false);
+            assert!(exe.contains("__rt_stdout_write_retry"), "{platform:?}/{arch:?}");
+            assert!(exe.contains("call __rt_run_exit_hook") || exe.contains("bl __rt_run_exit_hook"));
+            assert!(!render(platform, arch, true).contains("__rt_stdout_write_retry"));
+            assert!(render_ffi(platform, arch, false).contains("__rt_stdout_write_retry"));
+            let mut lib = Emitter::new_cdylib(Target::new(platform, arch));
+            emit_stdout_write(&mut lib, false, false, false);
+            assert!(!lib.output().contains("__rt_stdout_write_retry"), "{platform:?}/{arch:?}");
+        }
     }
 }

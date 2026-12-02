@@ -701,3 +701,28 @@ bypasses output buffers, matching PHP. Known divergences: the first-class
 callable of a named function reports that function's name (PHP reports
 `Closure::__invoke`), and `ob_get_status()` omits PHP's internal 0x2000
 disabled bit.
+
+## Broken pipes
+
+A compiled executable ignores `SIGPIPE` at startup, as the PHP CLI does, so a
+write to a pipe or socket whose reader has gone away fails with `EPIPE` instead
+of killing the program:
+
+- `echo`, `print`, and every other write to the program's standard output that
+  fails aborts the script with exit status 255, like php-cli's aborted
+  connection. Partial writes are completed and `EINTR`/`EAGAIN` are retried
+  first.
+- `fwrite()` returns `false`, and `fprintf()`/`vfprintf()` return the formatted
+  length, each after PHP's notice, for example
+  `Notice: fwrite(): Write of 2 bytes failed with errno=32 Broken pipe`; the
+  script keeps running.
+- Commands started with `popen()`, `proc_open()`, `exec()`, and friends
+  inherit the ignored disposition, so a `yes | head -1` style pipeline ends
+  with `EPIPE` in the writer, exactly as under PHP.
+
+`pcntl_signal(SIGPIPE, SIG_DFL)` restores the default disposition. Libraries
+built with `--emit cdylib`, `--emit staticlib`, or `--emit phpext` leave the
+host's disposition unchanged, and `--web` servers ignore `SIGPIPE` in the
+server bridge. Known divergence: on the aborted-output exit, PHP still runs
+`__destruct()` methods of live objects; elephc exits without running them, like
+its `exit()` path.

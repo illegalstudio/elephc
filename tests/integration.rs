@@ -122,6 +122,8 @@ mod resource_id_and_hash_context_tests;
 mod runtime_promoted_array_reader_tests;
 #[path = "runtime_string_capacity_tests.rs"]
 mod runtime_string_capacity_tests;
+#[path = "sigpipe_tests.rs"]
+mod sigpipe_tests;
 #[path = "static_property_string_ownership_tests.rs"]
 mod static_property_string_ownership_tests;
 #[path = "uncaught_exception_report_tests.rs"]
