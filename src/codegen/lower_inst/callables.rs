@@ -506,7 +506,7 @@ pub(in crate::codegen) fn lower_mixed_callable_descriptor_invoke_inline(
         );
     }
 
-    let instance_targets = runtime_array_instance_method_targets_for_descriptor(ctx);
+    let instance_targets = scoped_array_instance_targets(ctx);
     let invokable_targets = instance_targets
         .iter()
         .filter(|target| &*target.method_key == "__invoke")
@@ -788,7 +788,7 @@ fn lower_open_mixed_callable_descriptor_invoke_via_value(
         None,
         None,
         Some(inaccessible),
-        false,
+        ctx.lexical_class().is_some(),
         false,
     )?;
     let descriptor_reg = abi::nested_call_reg(ctx.emitter).to_string();
@@ -2493,7 +2493,7 @@ fn emit_inaccessible_method_throw(ctx: &mut FunctionContext<'_>, error: &Inacces
             super::exceptions::emit_type_error_from_string_result(ctx);
         }
         _ => {
-            let scope = match ctx.function.lexical_class.as_deref() {
+            let scope = match ctx.lexical_class() {
                 Some(class) => format!("() from scope {}", class.trim_start_matches('\\')),
                 None => "() from global scope".to_string(),
             };
@@ -4284,7 +4284,7 @@ fn emit_mixed_callable_array_descriptor_value(
     op_name: &str,
     inaccessible: &InaccessibleMethodError,
 ) -> Result<()> {
-    let instance_targets = runtime_array_instance_method_targets_for_descriptor(ctx);
+    let instance_targets = scoped_array_instance_targets(ctx);
     let static_cases = runtime_static_method_descriptor_cases(ctx, None);
     // With the eval bridge linked, no compiled candidate is still a lowerable program: every
     // receiver in the array can legitimately be a runtime-declared class, which only the
@@ -4435,7 +4435,7 @@ fn scope_private_method_overrides(
 ) {
     let mut targets = Vec::new();
     let mut shadowed = crate::fast_hash::FastSet::default();
-    let Some(scope) = ctx.function.lexical_class.as_deref() else {
+    let Some(scope) = ctx.lexical_class() else {
         return (targets, shadowed);
     };
     let scope = scope.trim_start_matches('\\');
@@ -4509,6 +4509,22 @@ fn scope_private_method_overrides(
 /// can call, ordered after the public candidates so a public method keeps its first-match
 /// position in the dispatch ladder. A private shadow replaces the child's public row for the
 /// same receiver class and method, so the order between distinct rows does not change a match.
+/// The instance candidates of [`scoped_array_descriptor_inventory`] alone: the calling scope decides which
+/// methods an instance callable array may name, public ones first.
+fn scoped_array_instance_targets(
+    ctx: &FunctionContext<'_>,
+) -> Vec<RuntimeArrayInstanceMethodTarget> {
+    let public_instance = runtime_array_instance_method_targets_with_scope(ctx, false);
+    if ctx.lexical_class().is_none() {
+        return public_instance.to_vec();
+    }
+    let mut instance = runtime_array_instance_method_targets_with_scope(ctx, true).to_vec();
+    instance.sort_by_key(|target| {
+        !public_instance.iter().any(|public| shared_selector::same_instance_target(public, target))
+    });
+    instance
+}
+
 fn scoped_array_descriptor_inventory(
     ctx: &mut FunctionContext<'_>,
 ) -> (Vec<RuntimeArrayInstanceMethodTarget>, Vec<callable_dispatch::RuntimeStaticMethodCallableCase>) {
@@ -4550,7 +4566,7 @@ fn runtime_array_instance_method_targets_with_scope(
     if !scoped {
         return runtime_array_instance_method_targets_for_descriptor(ctx);
     }
-    ctx.shared.instance_method_targets_for_scope(ctx.function.lexical_class.as_deref(), || {
+    ctx.shared.instance_method_targets_for_scope(ctx.lexical_class(), || {
         build_runtime_array_instance_method_targets(ctx)
     })
 }
@@ -4649,7 +4665,7 @@ pub(in crate::codegen) struct InstanceTargetSplit {
 /// `instance_method_reachable_here` can answer yes for (a reflection or closure-factory scope
 /// reaches every one).
 fn reachable_non_public_targets(ctx: &FunctionContext<'_>, split: &InstanceTargetSplit) -> Vec<usize> {
-    let Some(scope) = ctx.function.lexical_class.as_deref() else {
+    let Some(scope) = ctx.lexical_class() else {
         return Vec::new();
     };
     let scope = scope.trim_start_matches('\\');
@@ -4924,7 +4940,7 @@ fn closure_from_callable_case(
 fn runtime_scope_visible_static_method_cases(
     ctx: &mut FunctionContext<'_>,
 ) -> Vec<callable_dispatch::RuntimeStaticMethodCallableCase> {
-    let Some(scope) = ctx.function.lexical_class.clone() else {
+    let Some(scope) = ctx.lexical_class().map(str::to_string) else {
         return Vec::new();
     };
     let scope = scope.trim_start_matches('\\').to_string();
@@ -5024,7 +5040,7 @@ fn instance_method_reachable_here(
     if matches!(visibility, Visibility::Public) {
         return true;
     }
-    let Some(scope) = ctx.function.lexical_class.as_deref() else {
+    let Some(scope) = ctx.lexical_class() else {
         return false;
     };
     let scope = scope.trim_start_matches('\\');
@@ -5480,6 +5496,36 @@ fn emit_load_callable_array_base(
     }
 }
 
+/// Branches to `bail_label` unless a boxed callable array has exactly two elements.
+///
+/// The creation-scope candidates only try to ADD a match: an array of another shape is left to the
+/// public selector behind them, which words php's refusal (`array callback must have exactly two
+/// members`) with the builtin's own prefix.
+pub(super) fn emit_branch_unless_callable_array_pair(
+    ctx: &mut FunctionContext<'_>,
+    source: &CallableArraySource,
+    bail_label: &str,
+) -> Result<()> {
+    let array_reg = abi::symbol_scratch_reg(ctx.emitter);
+    emit_load_callable_array_base(ctx, source, array_reg)?;
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cbz {}, {}", array_reg, bail_label)); // a null array holds no pair
+            ctx.emitter.instruction(&format!("ldr x10, [{}]", array_reg));      // load the callable-array element count
+            ctx.emitter.instruction("cmp x10, #2");                             // require exactly [receiver, method]
+            ctx.emitter.instruction(&format!("b.ne {}", bail_label));           // leave any other shape to the public selector
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("test {}, {}", array_reg, array_reg)); // a null array holds no pair
+            ctx.emitter.instruction(&format!("je {}", bail_label));             // leave it to the public selector
+            ctx.emitter.instruction(&format!("mov r10, QWORD PTR [{}]", array_reg)); // load the callable-array element count
+            ctx.emitter.instruction("cmp r10, 2");                              // require exactly [receiver, method]
+            ctx.emitter.instruction(&format!("jne {}", bail_label));            // leave any other shape to the public selector
+        }
+    }
+    Ok(())
+}
+
 /// Verifies a mixed callable-array source has exactly two elements before any
 /// selector slot is read, preventing short arrays from reading past allocation.
 fn emit_require_mixed_callable_array_pair(
@@ -5834,7 +5880,7 @@ pub(in crate::codegen) fn emit_callable_array_lookup_helper(
         }
         CallableResolverMiss::DirectCall => InaccessibleMethodError::DirectCall,
     };
-    let instance_targets = runtime_array_instance_method_targets_for_descriptor(&ctx);
+    let instance_targets = scoped_array_instance_targets(&ctx);
     let static_cases = runtime_static_method_descriptor_cases(&mut ctx, None);
     let miss_label = ctx.next_label("callable_array_lookup_miss");
     let done_label = ctx.next_label("callable_array_lookup_found");
@@ -6548,7 +6594,7 @@ fn emit_invalid_callback_throw(ctx: &mut FunctionContext<'_>) {
         // A plain call words its reachability errors with the caller's scope ("from scope X");
         // the helper reads the class after the marker, the empty text is the global scope.
         let scoped;
-        let text = match ctx.function.lexical_class.as_deref() {
+        let text = match ctx.lexical_class() {
             Some(class) if text.is_empty() => {
                 scoped = format!("{}{}", crate::invalid_callback_prelude::SCOPE_MARKER, class.trim_start_matches('\\'));
                 scoped.as_str()
@@ -6755,7 +6801,7 @@ pub(super) fn emit_descriptor_reg_invoker_mixed_result_with_args(
     move_reg_to_arg(ctx, descriptor_reg, 0);
     let arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
     abi::emit_load_temporary_stack_slot(ctx.emitter, arg_reg, 0);
-    emit_owned_descriptor_args_boundary(ctx, release_runtime_descriptor);
+    emit_owned_descriptor_args_boundary(ctx, release_runtime_descriptor)?;
     abi::emit_release_temporary_stack(ctx.emitter, 32);
     Ok(())
 }
@@ -6895,7 +6941,7 @@ fn emit_descriptor_reg_invoker_mixed_result_with_prebuilt_mixed_arg(
     move_reg_to_arg(ctx, descriptor_reg, 0);
     let arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
     abi::emit_load_temporary_stack_slot(ctx.emitter, arg_reg, 0);
-    emit_owned_descriptor_args_boundary(ctx, release_runtime_descriptor);
+    emit_owned_descriptor_args_boundary(ctx, release_runtime_descriptor)?;
     abi::emit_release_temporary_stack(ctx.emitter, 32);
     Ok(())
 }
@@ -6926,13 +6972,13 @@ fn emit_descriptor_reg_invoker_mixed_result_with_normalized_arg(
     move_reg_to_arg(ctx, descriptor_reg, 0);
     let arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
     abi::emit_load_temporary_stack_slot(ctx.emitter, arg_reg, 0);
-    emit_owned_descriptor_args_boundary(ctx, release_runtime_descriptor);
+    emit_owned_descriptor_args_boundary(ctx, release_runtime_descriptor)?;
     abi::emit_release_temporary_stack(ctx.emitter, 32);
     Ok(())
 }
 
 /// Transfers normalized arguments and any temporary descriptor to the bounded invocation helper.
-fn emit_owned_descriptor_args_boundary(ctx: &mut FunctionContext<'_>, owns_descriptor: bool) {
+fn emit_owned_descriptor_args_boundary(ctx: &mut FunctionContext<'_>, owns_descriptor: bool) -> Result<()> {
     let entry = if owns_descriptor {
         "__rt_callable_invoke_owned_descriptor_args"
     } else {
@@ -6940,12 +6986,30 @@ fn emit_owned_descriptor_args_boundary(ctx: &mut FunctionContext<'_>, owns_descr
     };
     // The descriptor itself may have escaped from another scope. Transport the scope of this
     // invocation as hidden ABI state instead of capturing descriptor-creation context.
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        abi::int_arg_reg_name(ctx.emitter.target, 2),
-        ctx.callable_invocation_profile(),
-    );
+    let profile_reg = abi::int_arg_reg_name(ctx.emitter.target, 2);
+    abi::emit_load_int_immediate(ctx.emitter, profile_reg, ctx.callable_invocation_profile());
+    if crate::codegen::shared_mixed_callable::is_shared_helper_name(&ctx.function.name) {
+        // One helper serves `$callback(...)` and `call_user_func*()` sites alike: only the
+        // latter pass their arguments by value, so php's by-reference warning follows the kind
+        // the site handed over at run time.
+        let kind_reg = abi::int_arg_reg_name(ctx.emitter.target, 5);
+        ctx.load_value_to_reg(crate::codegen::shared_mixed_callable::kind_value(), kind_reg)?;
+        let direct = ctx.next_label("shared_invoke_direct_kind");
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction(&format!("cbz {kind_reg}, {direct}"));  // a direct call binds by reference: no warning
+                ctx.emitter.instruction(&format!("orr {profile_reg}, {profile_reg}, #{}", super::super::runtime_callable_invoker::CALLABLE_PROFILE_WARN_BY_REF)); // call_user_func*() requests the by-value warning
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction(&format!("test {kind_reg}, {kind_reg}")); // is the site a direct call?
+                ctx.emitter.instruction(&format!("jz {direct}"));               // a direct call binds by reference: no warning
+                ctx.emitter.instruction(&format!("or {profile_reg}, {}", super::super::runtime_callable_invoker::CALLABLE_PROFILE_WARN_BY_REF)); // call_user_func*() requests the by-value warning
+            }
+        }
+        ctx.emitter.label(&direct);
+    }
     abi::emit_call_label(ctx.emitter, entry);
+    Ok(())
 }
 
 /// Returns the branch-ready label name for a descriptor invoker callsite.

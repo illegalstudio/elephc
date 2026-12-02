@@ -290,6 +290,7 @@ pub(super) fn emit_scope_extras(
 
     if let Some(label) = &array_label {
         ctx.emitter.label(label);
+        emit_branch_unless_callable_array_pair(ctx, &CallableArraySource::BoxedArray(callable), &public_label)?;
         emit_mixed_callable_array_selector_slots_with_error(
             ctx, &CallableArraySource::BoxedArray(callable), policy.invalid_type_error,
         )?;

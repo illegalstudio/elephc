@@ -2156,7 +2156,19 @@ pub(crate) fn check_call_user_func(
                 span,
                 env,
             )?;
-            return checker.check_known_callable_call_allowing_by_ref_spread(
+            // `call_user_func()` never binds caller storage: a literal or other non-variable
+            // reaches a by-reference parameter as a temporary copy and php only warns. Only a
+            // spread keeps the by-reference-spread rules.
+            if args[1..].iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_))) {
+                return checker.check_known_callable_call_allowing_by_ref_spread(
+                    &sig,
+                    &args[1..],
+                    span,
+                    env,
+                    "call_user_func() callback",
+                );
+            }
+            return checker.check_known_callable_call_by_value(
                 &sig,
                 &args[1..],
                 span,

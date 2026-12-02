@@ -1374,11 +1374,20 @@ pub(super) fn lower_nullable_regular_method_call(
         Op::IsNull.default_effects(),
         Some(expr.span),
     );
+    // A plain `mixed` receiver may hold any scalar, not only false: the dispatch below names the
+    // run-time type (`on string`, `on int`) where this block could only say `false`.
+    let non_null_target = if ctx.builder.value_php_type(object.value).codegen_repr() == PhpType::Mixed
+        && !value_may_be_false(ctx, object.value)
+    {
+        call_block
+    } else {
+        false_block
+    };
     ctx.builder.terminate(Terminator::CondBr {
         cond: is_null.value,
         then_target: null_block,
         then_args: Vec::new(),
-        else_target: false_block,
+        else_target: non_null_target,
         else_args: Vec::new(),
     });
 
