@@ -676,11 +676,14 @@ fn expr_refs(expr: &Expr, target: Symbol<'_>) -> Option<Span> {
         // the callee) but NOT for `CallSite` — see [`SymbolKind::CallSite`].
         ExprKind::StringLiteral(value) => match target.collect {
             Some(collect) => {
+                let value = value.trim_start_matches('\\');
                 collect.record(|wanted| value.eq_ignore_ascii_case(wanted));
                 None
             }
             None => (target.kind == SymbolKind::Function
-                && value.eq_ignore_ascii_case(target.name))
+                && value
+                    .trim_start_matches('\\')
+                    .eq_ignore_ascii_case(target.name))
             .then_some(expr.span),
         },
 
