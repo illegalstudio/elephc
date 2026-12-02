@@ -479,6 +479,7 @@ class MigratedSourceContractTests(unittest.TestCase):
             "src/codegen_support/runtime/eval_bridge/reflection_class_flags.rs",
             "src/codegen_support/runtime/objects/new_by_name.rs",
             "src/codegen_support/runtime/exceptions/dynamic_instanceof.rs",
+            "src/codegen_support/runtime/strings/str_persist.rs",
             "src/codegen_support/runtime/io/ob_process.rs",
             "src/codegen_support/runtime/io/stream_wrapper_class.rs",
             "src/codegen_support/runtime/io/zip_stream_meta.rs",
