@@ -346,13 +346,11 @@ impl Checker {
                             if self.method_exists_capability_guarded(object, &method_key) {
                                 return Ok(dynamic_first_class_callable_sig());
                             }
-                            return Err(CompileError::new(
-                                span,
-                                &format!(
-                                    "Undefined method for first-class callable: {}::{}",
-                                    class_name, method
-                                ),
-                            ));
+                            // php resolves the method when the callable is CREATED, so a name the class
+                            // does not declare (or `__call` answers) raises there, as the TypeError of
+                            // `Closure::fromCallable([$object, 'absent'])` that the name resolver
+                            // turns into this target. It is not a compile-time fact.
+                            return Ok(dynamic_first_class_callable_sig());
                         };
                         if let Some(visibility) =
                             class_info.method_visibilities.get(&method_key)
