@@ -19,7 +19,10 @@
 //!   match and returns that SET_ORDER row itself instead of a list of rows.
 
 use elephc_builtin_contract::pcre_errors::PREG_INTERNAL_ERROR;
-use elephc_memoir::values::boxed_offset_row::emit_mixed_header;
+use elephc_memoir::{
+    buffers::native_words::{self, RetireSlot},
+    values::boxed_offset_row::emit_mixed_header,
+};
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -110,8 +113,11 @@ pub(super) fn emit_bad_offset_exit(emitter: &mut Emitter, s: &CaptureWindowSlots
             abi::emit_store_reg_to_symbol(emitter, "x9", "_preg_exec_error", 0);
             emitter.instruction(&format!("ldr x0, [sp, #{}]", s.handle_off));   // reload the compiled opaque handle
             emitter.bl_c("elephc_pcre2_v1_free");                               // release compiled regex resources
-            emitter.instruction(&format!("ldr x0, [sp, #{}]", s.regmatches_ptr_off)); // reload the offset-pair buffer
-            emitter.bl_c("free");                                               // release the pair vector
+            native_words::emit_release_stack_vector(
+                emitter,
+                s.regmatches_ptr_off,
+                RetireSlot::Keep,
+            );
             emitter.instruction("mov x0, #0");                                  // empty-array capacity
             emitter.instruction("mov x1, #8");                                  // Mixed slots store boxed pointers
             emitter.instruction("bl __rt_array_new");                           // allocate the empty $matches array
@@ -128,8 +134,11 @@ pub(super) fn emit_bad_offset_exit(emitter: &mut Emitter, s: &CaptureWindowSlots
             abi::emit_store_reg_to_symbol(emitter, "r10", "_preg_exec_error", 0);
             emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", s.handle_off)); // reload the compiled opaque handle
             emitter.bl_c("elephc_pcre2_v1_free");                               // release compiled regex resources
-            emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", s.regmatches_ptr_off)); // reload the offset-pair buffer
-            emitter.bl_c("free");                                               // release the pair vector
+            native_words::emit_release_stack_vector(
+                emitter,
+                s.regmatches_ptr_off,
+                RetireSlot::Keep,
+            );
             emitter.instruction("xor edi, edi");                                // empty-array capacity
             emitter.instruction("mov esi, 8");                                  // Mixed slots store boxed pointers
             emitter.instruction("call __rt_array_new");                         // allocate the empty $matches array
