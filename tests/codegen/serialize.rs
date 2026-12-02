@@ -19,6 +19,8 @@ use elephc::codegen_support::platform::Target;
 mod not_serializable;
 #[path = "serialize/private_slot_shadowing.rs"]
 mod private_slot_shadowing;
+#[path = "serialize/stdclass_dynamic_properties.rs"]
+mod stdclass_dynamic_properties;
 
 /// Verifies `serialize()` formats each scalar type exactly like PHP's wire format.
 #[test]

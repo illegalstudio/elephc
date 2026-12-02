@@ -222,6 +222,62 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("add x13, x13, #1");                                    // advance to the next row
     emitter.instruction("b __rt_obj_store_prop_loop");                          // continue scanning
     emitter.label("__rt_obj_store_prop_done");
+    // -- an undeclared name: a class with a dynamic-property tail keeps it, as PHP creates it --
+    emitter.instruction("ldr x9, [x0]");                                        // class id from the object header
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_class_object_dynamic_prop_flags");
+    emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // does this class reserve a dynamic-property tail?
+    emitter.instruction("cbz x10, __rt_obj_store_prop_ignore");                 // classes without storage keep ignoring the name
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_class_object_payload_sizes");
+    emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // class-declared payload size
+    emitter.instruction("sub x10, x10, #8");                                    // the dynamic-property pointer is the final payload word
+    emitter.instruction("add x4, x0, x10");                                     // address of the tail slot that owns the hash
+    emitter.instruction("stp x29, x30, [sp, #-96]!");                           // open a frame for the hash helpers and the digit buffer
+    emitter.instruction("mov x29, sp");                                         // establish the frame pointer
+    emitter.instruction("stp x1, x2, [sp, #16]");                               // keep the parsed key across the hash helpers
+    emitter.instruction("stp x3, x4, [sp, #32]");                               // keep the value box and the tail slot address
+    emitter.instruction("ldr x0, [x4]");                                        // current dynamic-property hash
+    emitter.instruction("cbnz x0, __rt_obj_store_prop_have_dyn_hash");          // an allocated hash needs no lazy creation
+    emitter.instruction("mov x0, #4");                                          // initial capacity of the dynamic-property hash
+    emitter.instruction("mov x1, #7");                                          // value_type = 7 (boxed Mixed)
+    emitter.instruction("bl __rt_hash_new");                                    // allocate the missing hash
+    emitter.instruction("ldp x1, x2, [sp, #16]");                               // reload the parsed key
+    emitter.instruction("ldp x3, x4, [sp, #32]");                               // reload the value box and the tail slot address
+    emitter.label("__rt_obj_store_prop_have_dyn_hash");
+    // -- an integer wire key names the property by its decimal text, as PHP does --
+    emitter.instruction("cmn x2, #1");                                          // is the key length the -1 integer-key marker?
+    emitter.instruction("b.ne __rt_obj_store_prop_dyn_name_ready");             // string keys already carry their bytes
+    emitter.instruction("mov x5, x1");                                          // magnitude accumulator starts as the key value
+    emitter.instruction("mov x6, #0");                                          // negative-sign flag
+    emitter.instruction("cmp x5, #0");                                          // is the integer key negative?
+    emitter.instruction("b.ge __rt_obj_store_prop_dyn_digits");                 // non-negative keys convert directly
+    emitter.instruction("mov x6, #1");                                          // remember the sign
+    emitter.instruction("neg x5, x5");                                          // magnitude (PHP_INT_MIN stays valid as an unsigned value)
+    emitter.label("__rt_obj_store_prop_dyn_digits");
+    emitter.instruction("add x7, sp, #72");                                     // one past the end of the digit buffer
+    emitter.instruction("mov x8, #10");                                         // decimal base
+    emitter.label("__rt_obj_store_prop_dyn_digit_loop");
+    emitter.instruction("udiv x9, x5, x8");                                     // quotient
+    emitter.instruction("msub x10, x9, x8, x5");                                // remainder digit
+    emitter.instruction("add x10, x10, #48");                                   // ASCII digit
+    emitter.instruction("sub x7, x7, #1");                                      // step back one byte
+    emitter.instruction("strb w10, [x7]");                                      // store the digit
+    emitter.instruction("mov x5, x9");                                          // continue with the quotient
+    emitter.instruction("cbnz x5, __rt_obj_store_prop_dyn_digit_loop");         // until every digit is written
+    emitter.instruction("cbz x6, __rt_obj_store_prop_dyn_digits_done");         // positive keys need no sign
+    emitter.instruction("sub x7, x7, #1");                                      // room for the sign
+    emitter.instruction("mov w10, #45");                                        // ASCII minus
+    emitter.instruction("strb w10, [x7]");                                      // store the sign
+    emitter.label("__rt_obj_store_prop_dyn_digits_done");
+    emitter.instruction("add x2, sp, #72");                                     // end of the digit text
+    emitter.instruction("sub x2, x2, x7");                                      // byte length of the decimal name
+    emitter.instruction("mov x1, x7");                                          // name pointer (the hash persists it)
+    emitter.label("__rt_obj_store_prop_dyn_name_ready");
+    emitter.instruction("bl __rt_unser_store_entry");                           // insert the property, reusing a duplicate key's box
+    emitter.instruction("ldr x4, [sp, #40]");                                   // reload the tail slot address
+    emitter.instruction("str x0, [x4]");                                        // publish the possibly grown hash
+    emitter.instruction("ldp x29, x30, [sp], #96");                             // close the frame
+    emitter.instruction("ret");                                                 // property stored in the dynamic-property hash
+    emitter.label("__rt_obj_store_prop_ignore");
     emitter.instruction("mov x0, x3");                                          // hand the ignored value box to the context owner
     emitter.instruction("b __rt_unserialize_defer_data");                       // keep the unclaimed value alive until the decode completes
 
@@ -356,6 +412,23 @@ mod tests {
             assert!(asm.contains("_unser_property_assign_prefix"), "{name}: {asm}");
             // An accepted int into a float slot is widened, not reinterpreted.
             assert!(asm.contains("scvtf d0, x9"), "{name}: {asm}");
+        }
+    }
+
+    /// An undeclared name is kept in the dynamic-property tail of classes that have one,
+    /// with an integer wire key spelled as its decimal property name.
+    #[test]
+    fn store_prop_keeps_undeclared_names_in_the_dynamic_tail_on_every_aarch64_target() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64"] {
+            let mut emitter = Emitter::new(Target::parse(name).unwrap());
+            emit_object_storage(&mut emitter);
+            let asm = emitter.output();
+            let done = asm.split_once("__rt_obj_store_prop_done:").unwrap().1;
+            assert!(done.contains("_class_object_dynamic_prop_flags"), "{name}");
+            assert!(done.contains("_class_object_payload_sizes"), "{name}");
+            assert!(done.contains("__rt_unser_store_entry"), "{name}");
+            assert!(done.contains("__rt_obj_store_prop_dyn_digit_loop:"), "{name}");
+            assert!(done.contains("__rt_obj_store_prop_ignore:"), "{name}: classes without a tail still drop the name");
         }
     }
 }
