@@ -124,20 +124,23 @@ trap 'exit 143' TERM
 # The corresponding FILEINFO and ZIP variables enable native tests and forbid
 # fileinfo/zip skips.
 # shellcheck disable=SC2016 # Expanded by the container shell.
-DOCKER_TEST_COMMAND='cargo build -p elephc-tls -p elephc-pdo -p elephc-crypto -p elephc-openssl -p elephc-bcmath -p elephc-gmp -p elephc-random -p elephc-mbstring -p elephc-iconv -p elephc-phar -p elephc-tz -p elephc-image -p elephc-web -p elephc-pcntl -p elephc-xml -p elephc-fileinfo -p elephc-tidy -p elephc-tokenizer -p elephc-filter -p elephc-magician -p elephc-reference -p elephc-instr -p elephc-probe -p elephc-curl -p elephc-uri -p elephc-zip -p elephc-zend \
+DOCKER_TEST_COMMAND='cargo build -p elephc-tls -p elephc-pdo -p elephc-crypto -p elephc-openssl -p elephc-bcmath -p elephc-gmp -p elephc-sodium -p elephc-password -p elephc-random -p elephc-mbstring -p elephc-iconv -p elephc-phar -p elephc-tz -p elephc-image -p elephc-web -p elephc-pcntl -p elephc-xml -p elephc-fileinfo -p elephc-tidy -p elephc-tokenizer -p elephc-filter -p elephc-magician -p elephc-reference -p elephc-instr -p elephc-probe -p elephc-curl -p elephc-uri -p elephc-zip -p elephc-zend \
     && cargo build --bin elephc \
     && "$CARGO_TARGET_DIR/debug/elephc" native install --locked --target linux-aarch64 --manifest-path examples/xml/elephc.toml \
     && "$CARGO_TARGET_DIR/debug/elephc" native install --locked --target linux-aarch64 --manifest-path examples/fileinfo/elephc.toml \
     && "$CARGO_TARGET_DIR/debug/elephc" native install --locked --target linux-aarch64 --manifest-path examples/zip/elephc.toml \
     && "$CARGO_TARGET_DIR/debug/elephc" native install --locked --target linux-aarch64 --manifest-path examples/tidy/elephc.toml \
+    && "$CARGO_TARGET_DIR/debug/elephc" native install --locked --target linux-aarch64 --manifest-path examples/sodium/elephc.toml \
     && ELEPHC_XML_LIBXML2_LIB_DIR="$(sh scripts/ci/libxml2_lib_dir.sh linux-aarch64)" \
        ELEPHC_FILEINFO_LIBMAGIC_LIB_DIR="$(sh scripts/ci/libmagic_lib_dir.sh linux-aarch64)" \
        ELEPHC_TIDY_LIBTIDY_LIB_DIR="$(sh scripts/ci/libtidy_lib_dir.sh linux-aarch64)" \
        ELEPHC_ZIP_NATIVE_LIB_DIRS="$(sh scripts/ci/zip_lib_dirs.sh linux-aarch64)" \
+       ELEPHC_SODIUM_LIBSODIUM_LIB_DIR="$(sh scripts/ci/sodium_lib_dir.sh linux-aarch64)" \
        ELEPHC_TEST_REQUIRE_XML_NATIVE=1 \
        ELEPHC_TEST_REQUIRE_FILEINFO_NATIVE=1 \
        ELEPHC_TEST_REQUIRE_TIDY_NATIVE=1 \
        ELEPHC_TEST_REQUIRE_ZIP_NATIVE=1 \
+       ELEPHC_TEST_REQUIRE_SODIUM_NATIVE=1 \
        cargo test "$@"'
 if [ "$TEST_ARG_COUNT" -eq 0 ]; then
     echo "Running all tests on Linux ARM64 using temporary target volume '$TARGET_VOLUME'..."

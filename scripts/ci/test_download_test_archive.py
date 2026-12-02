@@ -182,7 +182,7 @@ global.setTimeout = (callback, delay) => {
             ], cwd=REPO, env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 124, result.stderr)
         self.assertIn(".", result.stdout)
-        self.assertIn("Artifact download exceeded 5 minutes", result.stderr)
+        self.assertIn("Artifact download exceeded 300 seconds", result.stderr)
 
 
 if __name__ == "__main__":

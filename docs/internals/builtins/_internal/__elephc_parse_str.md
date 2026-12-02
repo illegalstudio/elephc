@@ -37,7 +37,7 @@ description: "Compiler internals for __elephc_parse_str(): lowering path, type c
 ## Signature summary
 
 ```php
-function __elephc_parse_str(string $string, mixed $result): int
+function __elephc_parse_str(string $string, mixed &$result): int
 ```
 
 ## What the type checker enforces

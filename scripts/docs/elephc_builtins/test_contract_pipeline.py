@@ -56,8 +56,9 @@ class ContractPipelineTests(unittest.TestCase):
                     # random and fileinfo surfaces, the twenty-four tidy_* functions
                     # of the tidy prelude, the full mysqli procedural surface, `preg_grep`,
                     # the filter surface, `pack`, the ten deprecated procedural zip functions,
-                    # and the remaining injected preludes.
-                    "prelude": 468,
+                    # the eight by-reference sodium mutators, the five password
+                    # functions, and the remaining injected preludes.
+                    "prelude": 481,
                     # Calls rewritten from their enclosing lexical function frame.
                     "compiler-transform": 3,
                     # The date/calendar procedural families rewritten by the name resolver.

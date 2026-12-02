@@ -43,6 +43,8 @@ env:
     -p elephc-openssl
     -p elephc-bcmath
     -p elephc-gmp
+    -p elephc-sodium
+    -p elephc-password
     -p elephc-random
     -p elephc-uri
     -p elephc-mbstring
@@ -319,6 +321,15 @@ jobs:
             ~/.cache/elephc/native/artifacts/openssl
           key: libzip-native-macos-aarch64-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
 
+      - name: Cache managed native libsodium
+        if: inputs.scope == 'tests'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/elephc/native/artifacts/libsodium
+            ~/.cache/elephc/native/sources
+          key: libsodium-native-macos-aarch64-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+
       - name: Cache managed native gmp
         if: inputs.scope == 'tests'
         # The gmp bridge links the managed `gmp` catalog package; keyed on the
@@ -390,6 +401,12 @@ jobs:
         run: |
           command -v m4
 
+      - name: Materialize managed native libsodium
+        if: inputs.scope == 'tests'
+        run: |
+          ./target/debug/elephc native install --locked \
+            --manifest-path examples/sodium/elephc.toml
+
       - name: Materialize managed native gmp
         if: inputs.scope == 'tests'
         # `install --locked` reproduces exactly the version pinned in the committed
@@ -411,6 +428,18 @@ jobs:
           set -e
           gmp_lib_dir=$(sh scripts/ci/gmp_lib_dir.sh macos-aarch64)
           ELEPHC_LIBGMP_DIR="$gmp_lib_dir" cargo test -p elephc-gmp
+
+      - name: Test the sodium bridge against managed libsodium
+        if: inputs.scope == 'tests'
+        run: |
+          set -e
+          sodium_lib_dir=$(sh scripts/ci/sodium_lib_dir.sh macos-aarch64)
+          ELEPHC_SODIUM_LIBSODIUM_LIB_DIR="$sodium_lib_dir" cargo test -p elephc-sodium
+
+      - name: Test the core password bridge
+        if: inputs.scope == 'tests'
+        run: cargo test -p elephc-password
+
       - name: Materialize managed native openssl-crypto/zlib
         if: inputs.scope == 'tests'
         run: |
@@ -702,6 +731,15 @@ jobs:
             ~/.cache/elephc/native/artifacts/openssl
           key: libzip-native-linux-x86_64-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
 
+      - name: Cache managed native libsodium
+        if: inputs.scope == 'tests'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/elephc/native/artifacts/libsodium
+            ~/.cache/elephc/native/sources
+          key: libsodium-native-linux-x86_64-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+
       - name: Cache managed native gmp
         if: inputs.scope == 'tests'
         # The gmp bridge links the managed `gmp` catalog package; keyed on the
@@ -773,6 +811,12 @@ jobs:
         run: |
           command -v m4
 
+      - name: Materialize managed native libsodium
+        if: inputs.scope == 'tests'
+        run: |
+          ./target/debug/elephc native install --locked \
+            --manifest-path examples/sodium/elephc.toml
+
       - name: Materialize managed native gmp
         if: inputs.scope == 'tests'
         # `install --locked` reproduces exactly the version pinned in the committed
@@ -794,6 +838,18 @@ jobs:
           set -e
           gmp_lib_dir=$(sh scripts/ci/gmp_lib_dir.sh linux-x86_64)
           ELEPHC_LIBGMP_DIR="$gmp_lib_dir" cargo test -p elephc-gmp
+
+      - name: Test the sodium bridge against managed libsodium
+        if: inputs.scope == 'tests'
+        run: |
+          set -e
+          sodium_lib_dir=$(sh scripts/ci/sodium_lib_dir.sh linux-x86_64)
+          ELEPHC_SODIUM_LIBSODIUM_LIB_DIR="$sodium_lib_dir" cargo test -p elephc-sodium
+
+      - name: Test the core password bridge
+        if: inputs.scope == 'tests'
+        run: cargo test -p elephc-password
+
       - name: Materialize managed native openssl-crypto/zlib
         if: inputs.scope == 'tests'
         run: |
@@ -1080,6 +1136,15 @@ jobs:
             ~/.cache/elephc/native/artifacts/openssl
           key: libzip-native-linux-aarch64-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
 
+      - name: Cache managed native libsodium
+        if: inputs.scope == 'tests'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/elephc/native/artifacts/libsodium
+            ~/.cache/elephc/native/sources
+          key: libsodium-native-linux-aarch64-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+
       - name: Cache managed native gmp
         if: inputs.scope == 'tests'
         # The gmp bridge links the managed `gmp` catalog package; keyed on the
@@ -1151,6 +1216,12 @@ jobs:
         run: |
           command -v m4
 
+      - name: Materialize managed native libsodium
+        if: inputs.scope == 'tests'
+        run: |
+          ./target/debug/elephc native install --locked \
+            --manifest-path examples/sodium/elephc.toml
+
       - name: Materialize managed native gmp
         if: inputs.scope == 'tests'
         # `install --locked` reproduces exactly the version pinned in the committed
@@ -1172,6 +1243,18 @@ jobs:
           set -e
           gmp_lib_dir=$(sh scripts/ci/gmp_lib_dir.sh linux-aarch64)
           ELEPHC_LIBGMP_DIR="$gmp_lib_dir" cargo test -p elephc-gmp
+
+      - name: Test the sodium bridge against managed libsodium
+        if: inputs.scope == 'tests'
+        run: |
+          set -e
+          sodium_lib_dir=$(sh scripts/ci/sodium_lib_dir.sh linux-aarch64)
+          ELEPHC_SODIUM_LIBSODIUM_LIB_DIR="$sodium_lib_dir" cargo test -p elephc-sodium
+
+      - name: Test the core password bridge
+        if: inputs.scope == 'tests'
+        run: cargo test -p elephc-password
+
       - name: Materialize managed native openssl-crypto/zlib
         if: inputs.scope == 'tests'
         run: |

@@ -1102,6 +1102,7 @@ string(%d) "awk%sscript, ASCII text%A""#);
 #[test]
 fn test_php_src_fileinfo_finfo_file_stream_001() {
     if crate::support::fileinfo_native::skip("test_php_src_fileinfo_finfo_file_stream_001") { return; }
+    if crate::support::zip_native::skip_without_zip_native("test_php_src_fileinfo_finfo_file_stream_001") { return; }
     let out = run_case(r##"<?php
 
 $fp = finfo_open(FILEINFO_MIME_TYPE);

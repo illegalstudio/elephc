@@ -29,6 +29,7 @@ pub mod __elephc_builtin_deprecated;
 pub mod __elephc_builtin_deprecated_at;
 pub mod __elephc_builtin_warning;
 pub mod __elephc_call_strict_types;
+pub mod __elephc_str_zero;
 pub mod __elephc_builtin_warning_at;
 pub mod __elephc_class_has_constructor;
 pub mod __elephc_class_is_abstract;

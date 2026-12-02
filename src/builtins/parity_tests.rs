@@ -39,6 +39,21 @@ fn php_visible_extension_builtins() -> Vec<String> {
     names
 }
 
+/// Returns the sodium mutators whose by-reference storage stays untyped for php-src's own checks.
+fn sodium_by_ref_storage(name: &str) -> bool {
+    matches!(
+        name,
+        "sodium_add"
+            | "sodium_crypto_generichash_final"
+            | "sodium_crypto_generichash_update"
+            | "sodium_crypto_secretstream_xchacha20poly1305_pull"
+            | "sodium_crypto_secretstream_xchacha20poly1305_push"
+            | "sodium_crypto_secretstream_xchacha20poly1305_rekey"
+            | "sodium_increment"
+            | "sodium_memzero"
+    )
+}
+
 /// Every injected prelude's declarations, as the AST the pipeline really injects.
 ///
 /// All are built in Rust except `curl_prelude`, which still tokenizes and parses PHP text
@@ -47,6 +62,8 @@ fn php_visible_extension_builtins() -> Vec<String> {
 fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program)> {
     let mut built = vec![
         ("bcmath_prelude", crate::bcmath_prelude::bcmath_declarations()),
+        ("sodium_prelude", crate::sodium_prelude::declarations()),
+        ("password_prelude", crate::password_prelude::declarations()),
         ("hash_prelude", crate::hash_prelude::hash_declarations()),
         ("core_prelude", crate::core_prelude::core_declarations()),
         (
@@ -451,8 +468,15 @@ fn prelude_contracts_match_their_injected_signatures() {
             // The filter prelude widens every non-`mixed` parameter so its explicit adapter
             // can reproduce internal filter's weak coercion and TypeError ordering.
             let filter_adapter = name.starts_with("filter_") && actual.php_type == "mixed";
+            // `sodium_memzero()` and the incremental-state functions publish a string
+            // reference in the contract, but php-src resets that reference to null. The
+            // prelude keeps the storage untyped so the null writeback is representable;
+            // the PHP-visible contract and generated docs remain the real string signature.
+            let null_reset_storage = sodium_by_ref_storage(name)
+                && param.by_ref
+                && actual.php_type.is_empty();
             assert!(
-                tidy_adapter || filter_adapter || php_type_matches(param.ty, &actual.php_type),
+                tidy_adapter || filter_adapter || null_reset_storage || php_type_matches(param.ty, &actual.php_type),
                 "{at}: declared type `{}` is not the contract's {:?}",
                 actual.php_type,
                 param.ty

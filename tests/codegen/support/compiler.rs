@@ -19,6 +19,7 @@ thread_local! {
     static FORCE_GMP_PRELUDE: Cell<bool> = const { Cell::new(false) };
     /// Compiler INI overrides for the fixture currently compiling on this thread.
     static TEST_INI_OVERRIDES: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    static FORCE_SODIUM_PRELUDE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Resets the one-shot GMP override even when the compile panics.
@@ -58,6 +59,36 @@ pub(crate) fn normalize_diagnostic_text(stderr: &str) -> String {
         normalized.push('\n');
     }
     normalized
+}
+
+/// Resets the one-shot sodium override even when the compile panics.
+struct ForceSodiumGuard;
+
+impl Drop for ForceSodiumGuard {
+    /// Clears the thread-local override on every exit path.
+    fn drop(&mut self) {
+        FORCE_SODIUM_PRELUDE.with(|flag| flag.set(false));
+    }
+}
+
+/// Compiles and runs one corpus fixture with ext/sodium guaranteed to be loaded.
+pub(crate) fn compile_and_run_capture_merged_with_sodium(source: &str) -> ProgramOutput {
+    FORCE_SODIUM_PRELUDE.with(|flag| flag.set(true));
+    let _guard = ForceSodiumGuard;
+    // php-src's CLI runs the corpus with its default 128 MiB memory_limit; Argon2id's
+    // interactive memory limit is 64 MiB and the password-hash tests use it directly.
+    compile_and_run_capture_merged_with_heap(source, 128 * 1024 * 1024)
+}
+
+/// Compiles and runs one corpus fixture with ext/sodium and compiler INI overrides applied.
+pub(crate) fn compile_and_run_capture_merged_with_sodium_and_ini(
+    source: &str,
+    ini: &[(String, String)],
+) -> ProgramOutput {
+    TEST_INI_OVERRIDES.with(|slot| *slot.borrow_mut() = ini.to_vec());
+    elephc::codegen::set_ini_overrides(ini.to_vec());
+    let _guard = IniOverrideGuard;
+    compile_and_run_capture_merged_with_sodium(source)
 }
 
 /// Compiles and runs one corpus fixture with ext/gmp guaranteed to be loaded.
@@ -518,6 +549,9 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     let resolved = elephc::bcmath_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let force_gmp = FORCE_GMP_PRELUDE.with(|flag| flag.replace(false));
     let resolved = elephc::gmp_prelude::inject_if_used(resolved, force_gmp, &mut prelude_inventory);
+    let force_sodium = FORCE_SODIUM_PRELUDE.with(|flag| flag.get());
+    let resolved = elephc::sodium_prelude::inject_if_used(resolved, force_sodium, &mut prelude_inventory);
+    let resolved = elephc::password_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::random_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::testing_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::curl_prelude::inject_if_used(resolved, false, &mut prelude_inventory);

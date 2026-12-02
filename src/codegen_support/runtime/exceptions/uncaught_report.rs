@@ -109,6 +109,15 @@ const UNCAUGHT_NEXT_LEN: usize = 7;
 /// Byte length of `"#"`, the lead-in of every trace line.
 const UNCAUGHT_HASH_LEN: usize = 1;
 
+/// Returns the frame-reader options for an uncaught trace: PHP's
+/// `zend.exception_ignore_args=1` hides argument values, while the default (`0`) prints them.
+fn uncaught_trace_options() -> i64 {
+    let ignore_args = crate::codegen_support::ini_overrides().iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("zend.exception_ignore_args") && value == "1"
+    });
+    if ignore_args { 2 } else { 0 }
+}
+
 /// Byte length of `" {main}"`, the closing trace line after its `#<n>` index.
 const UNCAUGHT_MAIN_LEN: usize = 7;
 
@@ -402,7 +411,7 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_uncaught_write_trace_next");                 // guards are not PHP frames
     emitter.instruction("ldr x10, [x0, #24]");                                  // the frame reader published by the function prologue
     emitter.instruction("cbz x10, __rt_uncaught_write_trace_next");             // a hidden or synthetic frame exposes no reader
-    emitter.instruction("mov x1, #0");                                          // options 0: print the arguments
+    emitter.instruction(&format!("mov x1, #{}", uncaught_trace_options()));     // pass the configured exception trace options
     emitter.instruction("ldr x2, [sp, #8]");                                    // the zero-based output index of this frame
     emitter.instruction("blr x10");                                             // print `#<n> file(line): call(args)` for the suspended frame
     emitter.instruction("ldr x2, [sp, #8]");                                    // reload the index: the reader owns every register
@@ -793,7 +802,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rdi + 24]");                       // the frame reader published by the function prologue
     emitter.instruction("test r10, r10");                                       // a hidden or synthetic frame exposes no reader
     emitter.instruction("jz __rt_uncaught_write_trace_next");                   // skip frames without a reader
-    emitter.instruction("xor esi, esi");                                        // options 0: print the arguments
+    emitter.instruction(&format!("mov esi, {}", uncaught_trace_options()));     // pass the configured exception trace options
     emitter.instruction("mov rdx, QWORD PTR [rsp + 8]");                        // the zero-based output index of this frame
     emitter.instruction("call r10");                                            // print `#<n> file(line): call(args)` for the suspended frame
     emitter.instruction("add QWORD PTR [rsp + 8], 1");                          // one more frame printed
