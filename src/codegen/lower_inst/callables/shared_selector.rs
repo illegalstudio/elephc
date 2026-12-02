@@ -320,6 +320,7 @@ pub(super) fn emit_scope_extras(
         ctx.emitter.label(&static_label);
         let static_origin = (policy.retain_existing_descriptor && !policy.fresh_closure)
             .then_some(callable_descriptor::CALLABLE_DESC_ORIGIN_ARRAY);
+        emit_object_receiver_static_selection(ctx, &static_cases, static_origin, &static_selected_label)?;
         for case in &static_cases {
             let next_label = ctx.next_label("scope_callable_array_static_next");
             emit_branch_if_mixed_static_case_mismatch(ctx, case, &next_label);
