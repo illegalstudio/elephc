@@ -1,6 +1,6 @@
 //! Purpose:
 //! Builds the spawning half of the proc prelude: the descriptor-spec walk,
-//! `__elephc_proc_open`, and `__elephc_proc_open_pipes`.
+//! `__elephc_proc_open`, `__elephc_proc_open_pipes`, and `__elephc_proc_open_result`.
 //!
 //! Called from:
 //! - `super::declarations` (the proc prelude helper aggregator).
@@ -14,6 +14,8 @@
 //! - `__elephc_proc_open` converts an int/float/bool/`Stringable` `$command` or `$cwd` to a
 //!   string only when its trailing `$strict` (the calling file's `strict_types`) is false;
 //!   strict mode throws php-src's TypeError before anything is spawned.
+//! - `__elephc_proc_open` answers the raw bridge process id (or false); `proc_open()` boxes
+//!   the pipes before the process so their resource ids precede the process's, as in php-src.
 //! - A stream spec must be a kind 0/1/3 resource with a real descriptor payload
 //!   (below the synthetic-wrapper base `0x40000000`).
 
@@ -88,6 +90,11 @@ pub(super) fn decl_fn_elephc_proc_descriptor() -> Stmt {
             s_if(
                 e_binop(e_call("is_resource", vec![e_var("spec")]), BinOp::Or, e_binop(e_call("__elephc_resource_kind", vec![e_var("spec")]), BinOp::StrictNotEq, e_neg(e_int(1)))),
                 vec![
+                    s_return(e_neg(e_int(1))),
+                        ],
+                        vec![],
+                        None,
+                    ),
                     s_return(e_call("elephc_proc_builder_fd", vec![e_var("builder"), e_var("index"), e_call("__elephc_proc_stream_fd", vec![e_var("spec")])])),
                 ],
                 vec![],
@@ -374,7 +381,28 @@ pub(super) fn decl_fn_elephc_proc_open() -> Stmt {
                 vec![],
                 None,
             ),
-            s_return(e_call("__elephc_proc_resource", vec![e_var("process")])),
+            // The raw bridge id: `proc_open()` boxes it with `__elephc_proc_open_result` after
+            // the pipes, so the pipe streams take their resource ids first, as in php-src.
+            s_return(e_var("process")),
+        ])
+        .build()
+}
+
+/// `__elephc_proc_open_result` — transcribed from the PHP form.
+pub(super) fn decl_fn_elephc_proc_open_result() -> Stmt {
+    function("__elephc_proc_open_result")
+        .param("process", t_mixed())
+        .returns(t_mixed())
+        .body(vec![
+            s_if(
+                e_binop(e_var("process"), BinOp::StrictEq, e_bool(false)),
+                vec![
+                    s_return(e_bool(false)),
+                ],
+                vec![],
+                None,
+            ),
+            s_return(e_call("__elephc_proc_resource", vec![e_cast(CastType::Int, e_var("process"))])),
         ])
         .build()
 }
@@ -394,7 +422,7 @@ pub(super) fn decl_fn_elephc_proc_open_pipes() -> Stmt {
                 vec![],
                 None,
             ),
-            s_assign("id", e_call("__elephc_resource_payload", vec![e_var("process")])),
+            s_assign("id", e_cast(CastType::Int, e_var("process"))),
             s_assign("pipes", e_array(vec![])),
             s_assign("count", e_call("elephc_proc_pipe_count", vec![e_var("id")])),
             s_for(Some(s_assign("position", e_int(0))), Some(e_binop(e_var("position"), BinOp::Lt, e_var("count"))), Some(s_expr(e_post_inc("position"))), vec![

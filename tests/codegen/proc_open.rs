@@ -777,3 +777,22 @@ echo trim(shell_exec('ps -o stat= -o ppid= -A | awk -v parent=' . getmypid() . '
     );
     assert_eq!(out, "0");
 }
+
+/// `get_resource_id()` accepts a process resource (it is not a stream builtin), and the
+/// pipe streams take their ids before the process, as in php-src (php 8.5 prints 1|1|1|0).
+#[test]
+fn test_proc_open_resource_ids_follow_php_creation_order() {
+    let out = compile_and_run(
+        r#"<?php
+$p = proc_open('cat', [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], $pipes);
+$in = get_resource_id($pipes[0]);
+$out = get_resource_id($pipes[1]);
+$id = get_resource_id($p);
+echo $out - $in, "|", $id - $out, "|", (int)($id === (int)$p), "|";
+fclose($pipes[0]);
+echo stream_get_contents($pipes[1]);
+echo proc_close($p);
+"#,
+    );
+    assert_eq!(out, "1|1|1|0");
+}

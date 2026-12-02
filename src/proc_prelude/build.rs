@@ -312,6 +312,7 @@ pub(super) fn declarations() -> Vec<Stmt> {
             open::decl_fn_elephc_proc_descriptor(),
             open::decl_fn_elephc_proc_open(),
             open::decl_fn_elephc_proc_open_pipes(),
+            open::decl_fn_elephc_proc_open_result(),
             decl_fn_elephc_proc_close(),
             decl_fn_elephc_proc_get_status(),
             decl_fn_elephc_proc_terminate(),

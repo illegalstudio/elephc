@@ -24,7 +24,8 @@
 //! - `proc_open()` then calls `__elephc_proc_open_pipes($process, $previous)` and stores
 //!   its answer into the caller's `$pipes` with `store_operand_local`: the new pipes
 //!   array, or — when the spawn failed — the variable's previous value, so a failed call
-//!   leaves it as PHP does.
+//!   leaves it as PHP does. Only then does `__elephc_proc_open_result($process)` box the
+//!   raw process id, so the pipe streams take the lower resource ids, as in php-src.
 
 use crate::builtins::semantics::{
     callable_accepts_any_source, BuiltinArgumentLowering, BuiltinCallablePolicy,
@@ -56,6 +57,9 @@ const PROC_REQUIREMENTS: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("e
 /// The prelude helper `proc_open()` calls to collect the pipes array it stores.
 pub(crate) const OPEN_PIPES_HELPER: &str = "__elephc_proc_open_pipes";
 
+/// The prelude helper that boxes `proc_open()`'s raw process id once its pipes are stored.
+pub(crate) const OPEN_RESULT_HELPER: &str = "__elephc_proc_open_result";
+
 /// Returns the prelude helpers a public proc builtin's lowering calls, so a runtime callable
 /// wrapper is only emitted when the proc prelude was injected (see
 /// `crate::builtins::registry::dynamic_wrapper_prelude_callees`); empty for any other name.
@@ -64,7 +68,7 @@ pub(crate) fn dynamic_wrapper_helpers(name: &str) -> &'static [&'static str] {
         "proc_close" => &["__elephc_proc_close"],
         "proc_get_status" => &["__elephc_proc_get_status"],
         "proc_nice" => &["__elephc_proc_nice"],
-        "proc_open" => &["__elephc_proc_open", OPEN_PIPES_HELPER],
+        "proc_open" => &["__elephc_proc_open", OPEN_PIPES_HELPER, OPEN_RESULT_HELPER],
         "proc_terminate" => &["__elephc_proc_terminate"],
         _ => &[],
     }
@@ -197,15 +201,24 @@ fn lower(
         .chain(strict)
         .collect();
     let helper = format!("__elephc_{}", call.name);
-    let result = ctx.emit_user_call_owning(
-        &helper, operands, &boxes, call.result_type.clone(), Some(call.span),
-    );
-    if let Some(target) = pipes_target {
-        let mut previous_box = Vec::new();
-        let previous = boxed_operand(ctx, target, &mut previous_box, call);
-        store_pipes(ctx, target, result.value, previous, &previous_box, call)?;
-    }
-    Ok(result)
+    let Some(target) = pipes_target else {
+        return Ok(ctx.emit_user_call_owning(
+            &helper, operands, &boxes, call.result_type.clone(), Some(call.span),
+        ));
+    };
+    // `__elephc_proc_open` answers the raw process id (or false): the pipes are boxed first
+    // and the process last, so their resource ids come in php-src's order.
+    let process = ctx.emit_user_call_owning(&helper, operands, &boxes, PhpType::Mixed, Some(call.span));
+    let mut previous_box = Vec::new();
+    let previous = boxed_operand(ctx, target, &mut previous_box, call);
+    store_pipes(ctx, target, process.value, previous, &previous_box, call)?;
+    Ok(ctx.emit_user_call_owning(
+        OPEN_RESULT_HELPER,
+        vec![process.value],
+        &[process.value],
+        call.result_type.clone(),
+        Some(call.span),
+    ))
 }
 
 /// Returns whether a descriptor-spec array stores its resources as raw native
