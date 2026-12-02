@@ -68,12 +68,13 @@ pub(super) fn decl_fn_elephc_ftp_reply_warning() -> Stmt {
         .param("handle", TypeExpr::Int)
         .param("function", TypeExpr::Str)
         .param_default("during_exception", TypeExpr::Bool, e_bool(false))
+        .param_default("warn_on_empty", TypeExpr::Bool, e_bool(false))
         .returns(TypeExpr::Void)
         .body(vec![
             s_assign("_length", e_call("elephc_ftp_response", vec![e_var("handle")])),
             s_if(
                 e_binop(
-                    e_binop(e_var("_length"), BinOp::Gt, e_int(0)),
+                    e_binop(e_binop(e_var("_length"), BinOp::Gt, e_int(0)), BinOp::Or, e_var("warn_on_empty")),
                     BinOp::And,
                     e_binop(
                         e_not(e_var("during_exception")),
@@ -91,24 +92,29 @@ pub(super) fn decl_fn_elephc_ftp_reply_warning() -> Stmt {
         .build()
 }
 
-/// Closes the local download stream and reports a failed transfer after removing the output.
-pub(super) fn decl_fn_elephc_ftp_finish_download() -> Stmt {
-    function("__elephc_ftp_finish_download")
+/// Closes a local stream, optionally removes a failed download, and reports the reply.
+pub(super) fn decl_fn_elephc_ftp_finish_local_transfer() -> Stmt {
+    function("__elephc_ftp_finish_local_transfer")
         .param("stream", t_mixed())
-        .param("path", TypeExpr::Str)
         .param("handle", TypeExpr::Int)
         .param("function", TypeExpr::Str)
-        .param("remove", TypeExpr::Bool)
         .param("warn", TypeExpr::Bool)
+        .param("remove_path", t_nullable(TypeExpr::Str))
+        .param("warn_on_empty", TypeExpr::Bool)
         .returns(TypeExpr::Void)
         .body(vec![
             s_try(
                 vec![s_try(
-                    vec![s_expr(e_call("fclose", vec![e_var("stream")]))],
+                    vec![s_if(
+                        e_call("is_resource", vec![e_var("stream")]),
+                        vec![s_expr(e_call("fclose", vec![e_var("stream")]))],
+                        vec![],
+                        None,
+                    )],
                     vec![],
                     Some(vec![s_if(
-                        e_var("remove"),
-                        vec![s_expr(e_call("elephc_ftp_unlink", vec![e_var("path"), e_call("strlen", vec![e_var("path")])]))],
+                        e_binop(e_var("remove_path"), BinOp::StrictNotEq, e_null()),
+                        vec![s_expr(e_call("elephc_ftp_unlink", vec![e_var("remove_path"), e_call("strlen", vec![e_var("remove_path")])]))],
                         vec![],
                         None,
                     )]),
@@ -116,7 +122,7 @@ pub(super) fn decl_fn_elephc_ftp_finish_download() -> Stmt {
                 vec![(vec!["\\Throwable"], Some("_close_error"), vec![
                     s_if(
                         e_var("warn"),
-                        vec![s_expr(e_call("__elephc_ftp_reply_warning", vec![e_var("handle"), e_var("function"), e_bool(true)]))],
+                        vec![s_expr(e_call("__elephc_ftp_reply_warning", vec![e_var("handle"), e_var("function"), e_bool(true), e_var("warn_on_empty")]))],
                         vec![],
                         None,
                     ),
@@ -126,7 +132,7 @@ pub(super) fn decl_fn_elephc_ftp_finish_download() -> Stmt {
             ),
             s_if(
                 e_var("warn"),
-                vec![s_expr(e_call("__elephc_ftp_reply_warning", vec![e_var("handle"), e_var("function")]))],
+                vec![s_expr(e_call("__elephc_ftp_reply_warning", vec![e_var("handle"), e_var("function"), e_bool(false), e_var("warn_on_empty")]))],
                 vec![],
                 None,
             ),
@@ -562,7 +568,19 @@ pub(super) fn decl_fn_elephc_ftp_open() -> Stmt {
                 None,
             ),
             s_if(
-                e_binop(e_var("timeout"), BinOp::GtEq, e_int(18446744073709)),
+                e_binop(
+                    e_binop(e_var("timeout"), BinOp::GtEq, e_int(18446744073709)),
+                    BinOp::And,
+                    e_binop(
+                        e_binop(e_const("PHP_VERSION_ID"), BinOp::GtEq, e_int(80400)),
+                        BinOp::Or,
+                        e_binop(
+                            e_binop(e_const("PHP_VERSION_ID"), BinOp::GtEq, e_int(80300)),
+                            BinOp::And,
+                            e_binop(e_var("ssl"), BinOp::StrictEq, e_int(0)),
+                        ),
+                    ),
+                ),
                 vec![
                     s_throw(e_new("ValueError", vec![e_binop(e_var("function"), BinOp::Concat, e_str("(): Argument #3 ($timeout) must be less than 18446744073709"))])),
                 ],
@@ -605,7 +623,11 @@ pub(super) fn decl_fn_elephc_ftp_shutdown() -> Stmt {
                 None,
             ),
             s_if(
-                e_binop(e_call("elephc_ftp_state", vec![e_var("_handle"), e_int(0)]), BinOp::StrictEq, e_int(1)),
+                e_binop(
+                    e_binop(e_const("PHP_VERSION_ID"), BinOp::GtEq, e_int(80400)),
+                    BinOp::And,
+                    e_binop(e_call("elephc_ftp_state", vec![e_var("_handle"), e_int(0)]), BinOp::StrictEq, e_int(1)),
+                ),
                 vec![
                     s_throw(e_new("Error", vec![e_str("Cannot close FTP\\Connection while a transfer is in progress")])),
                 ],

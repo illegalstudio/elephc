@@ -203,33 +203,35 @@ function __elephc_ftp_warnings(string $function): void
  * php-src's `if (*ftp->inbuf) php_error_docref(NULL, E_WARNING, "%s", ftp->inbuf)`:
  * the server's last reply text becomes the warning of a failed call.
  */
-function __elephc_ftp_reply_warning(int $handle, string $function, bool $during_exception = false): void
+function __elephc_ftp_reply_warning(int $handle, string $function, bool $during_exception = false, bool $warn_on_empty = false): void
 {
     $_length = elephc_ftp_response($handle);
-    if ($_length > 0 && (!$during_exception || elephc_runtime_has_warning_handler() === 0)) {
+    if (($_length > 0 || $warn_on_empty) && (!$during_exception || elephc_runtime_has_warning_handler() === 0)) {
         __elephc_builtin_warning($function . "(): " . __elephc_ftp_out($_length));
     }
 }
 
-/** Closes the local download stream, then cleans up and reports a failed transfer. */
-function __elephc_ftp_finish_download(mixed $stream, string $path, int $handle, string $function, bool $remove, bool $warn): void
+/** Closes a local stream, optionally removes a failed download, and reports the reply. */
+function __elephc_ftp_finish_local_transfer(mixed $stream, int $handle, string $function, bool $warn, ?string $remove_path, bool $warn_on_empty): void
 {
     try {
         try {
-            fclose($stream);
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
         } finally {
-            if ($remove) {
-                elephc_ftp_unlink($path, strlen($path));
+            if ($remove_path !== null) {
+                elephc_ftp_unlink($remove_path, strlen($remove_path));
             }
         }
     } catch (\Throwable $_close_error) {
         if ($warn) {
-            __elephc_ftp_reply_warning($handle, $function, true);
+            __elephc_ftp_reply_warning($handle, $function, true, $warn_on_empty);
         }
         throw $_close_error;
     }
     if ($warn) {
-        __elephc_ftp_reply_warning($handle, $function);
+        __elephc_ftp_reply_warning($handle, $function, false, $warn_on_empty);
     }
 }
 
@@ -447,7 +449,7 @@ function __elephc_ftp_open(string $function, string $hostname, int $port, int $t
     if ($timeout <= 0) {
         throw new ValueError($function . '(): Argument #3 ($timeout) must be greater than 0');
     }
-    if ($timeout >= 18446744073709) {
+    if ($timeout >= 18446744073709 && (PHP_VERSION_ID >= 80400 || (PHP_VERSION_ID >= 80300 && $ssl === 0))) {
         throw new ValueError($function . '(): Argument #3 ($timeout) must be less than 18446744073709');
     }
     $_handle = elephc_ftp_connect($hostname, strlen($hostname), $port, $timeout, $ssl, PHP_VERSION_ID);
@@ -469,7 +471,7 @@ function __elephc_ftp_shutdown(mixed $ftp, string $function): bool
     if ($_handle === 0) {
         return true;
     }
-    if (elephc_ftp_state($_handle, 0) === 1) {
+    if (PHP_VERSION_ID >= 80400 && elephc_ftp_state($_handle, 0) === 1) {
         throw new Error("Cannot close FTP\\Connection while a transfer is in progress");
     }
     $_status = elephc_ftp_quit($_handle);
@@ -804,7 +806,7 @@ function __elephc_ftp_nb_upload(\__elephc_ftp_session $session, string $function
  */
 function __elephc_ftp_nb_busy(int $handle, string $function): bool
 {
-    if (elephc_ftp_state($handle, 0) !== 1) {
+    if (PHP_VERSION_ID < 80400 || elephc_ftp_state($handle, 0) !== 1) {
         return false;
     }
     if (PHP_VERSION_ID >= 80600) {
@@ -1018,7 +1020,7 @@ function ftp_get(mixed $ftp, string $local_filename, string $remote_filename, in
         $_done = __elephc_ftp_download($_handle, "ftp_get", $_stream, $remote_filename, $mode, $_offset);
         $_failed = !$_done;
     } finally {
-        __elephc_ftp_finish_download($_stream, $local_filename, $_handle, "ftp_get", !$_done, $_failed);
+        __elephc_ftp_finish_local_transfer($_stream, $_handle, "ftp_get", $_failed, !$_done ? $local_filename : null, false);
     }
     return $_done;
 }
@@ -1048,7 +1050,7 @@ function ftp_nb_get(mixed $ftp, string $local_filename, string $remote_filename,
     } finally {
         if ($_status !== FTP_MOREDATA) {
             $_session->stream = null;
-            __elephc_ftp_finish_download($_stream, $local_filename, $_handle, "ftp_nb_get", $_status === FTP_FAILED, $_failed);
+            __elephc_ftp_finish_local_transfer($_stream, $_handle, "ftp_nb_get", $_failed, $_status === FTP_FAILED ? $local_filename : null, false);
         }
     }
     return $_status;
@@ -1063,23 +1065,23 @@ function ftp_nb_continue(mixed $ftp): int
         return FTP_FAILED;
     }
     $_status = FTP_FAILED;
+    $_failed = false;
     try {
         if ($_session->direction) {
             $_status = __elephc_ftp_nb_write($_session, "ftp_nb_continue");
         } else {
             $_status = __elephc_ftp_nb_read($_session, "ftp_nb_continue");
         }
+        $_failed = $_status === FTP_FAILED;
     } finally {
-        if ($_status !== FTP_MOREDATA && $_session->closestream) {
-            $_stream = $_session->stream;
-            $_session->stream = null;
-            if (is_resource($_stream)) {
-                fclose($_stream);
+        if ($_status !== FTP_MOREDATA) {
+            $_stream = null;
+            if ($_session->closestream) {
+                $_stream = $_session->stream;
+                $_session->stream = null;
             }
+            __elephc_ftp_finish_local_transfer($_stream, $_handle, "ftp_nb_continue", $_failed, null, true);
         }
-    }
-    if ($_status === FTP_FAILED) {
-        __elephc_builtin_warning("ftp_nb_continue(): " . __elephc_ftp_out(elephc_ftp_response($_handle)));
     }
     return $_status;
 }
@@ -1142,10 +1144,7 @@ function ftp_put(mixed $ftp, string $remote_filename, string $local_filename, in
         $_offset = __elephc_ftp_seek_upload($_handle, "ftp_put", $_stream, $remote_filename, $offset);
         $_done = __elephc_ftp_upload($_handle, "ftp_put", false, $_stream, $remote_filename, $mode, $_offset);
     } finally {
-        fclose($_stream);
-        if (!$_done) {
-            __elephc_ftp_reply_warning($_handle, "ftp_put");
-        }
+        __elephc_ftp_finish_local_transfer($_stream, $_handle, "ftp_put", !$_done, null, false);
     }
     return $_done;
 }
@@ -1165,10 +1164,7 @@ function ftp_append(mixed $ftp, string $remote_filename, string $local_filename,
     try {
         $_done = __elephc_ftp_upload($_handle, "ftp_append", true, $_stream, $remote_filename, $mode, 0);
     } finally {
-        fclose($_stream);
-        if (!$_done) {
-            __elephc_ftp_reply_warning($_handle, "ftp_append");
-        }
+        __elephc_ftp_finish_local_transfer($_stream, $_handle, "ftp_append", !$_done, null, false);
     }
     return $_done;
 }
@@ -1201,10 +1197,7 @@ function ftp_nb_put(mixed $ftp, string $remote_filename, string $local_filename,
             fclose($_stream);
         } elseif ($_status !== FTP_MOREDATA) {
             $_session->stream = null;
-            fclose($_stream);
-            if ($_status === FTP_FAILED) {
-                __elephc_builtin_warning("ftp_nb_put(): " . __elephc_ftp_out(elephc_ftp_response($_handle)));
-            }
+            __elephc_ftp_finish_local_transfer($_stream, $_handle, "ftp_nb_put", $_status === FTP_FAILED, null, true);
         }
     }
     return $_status;
@@ -1268,7 +1261,7 @@ function ftp_set_option(mixed $ftp, int $option, $value): bool
         if ($value <= 0) {
             throw new ValueError('ftp_set_option(): Argument #3 ($value) must be greater than 0 for the FTP_TIMEOUT_SEC option');
         }
-        if ($value >= 18446744073709) {
+        if (PHP_VERSION_ID >= 80400 && $value >= 18446744073709) {
             throw new ValueError('ftp_set_option(): Argument #3 ($value) must be less than 18446744073709 for the FTP_TIMEOUT_SEC option');
         }
         elephc_ftp_set_option($_handle, 2, $value);

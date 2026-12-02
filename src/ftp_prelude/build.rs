@@ -85,7 +85,7 @@ pub(crate) fn ftp_declarations() -> Program {
             helpers::decl_fn_elephc_ftp_out(),
             helpers::decl_fn_elephc_ftp_warnings(),
             helpers::decl_fn_elephc_ftp_reply_warning(),
-            helpers::decl_fn_elephc_ftp_finish_download(),
+            helpers::decl_fn_elephc_ftp_finish_local_transfer(),
             helpers::decl_fn_elephc_ftp_result(),
             helpers::decl_fn_elephc_ftp_string_result(),
             helpers::decl_fn_elephc_ftp_type_name(),

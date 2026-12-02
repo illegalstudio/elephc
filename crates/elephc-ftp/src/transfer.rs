@@ -182,6 +182,11 @@ pub(crate) fn translate_nb_ascii(chunk: &[u8], lastch: &mut u8, out: &mut Vec<u8
 }
 
 impl Session {
+    /// PHP 8.4 and later reject reentrant transfers while a callback is active.
+    fn transfer_is_busy(&self) -> bool {
+        self.php_version >= 80400 && self.in_use
+    }
+
     /// Closes the data connection and clears `in_use`: the `bail` label of the
     /// blocking transfers.
     pub(crate) fn transfer_bail(&mut self) {
@@ -220,7 +225,7 @@ impl Session {
     /// Sets `in_use`, selects the transfer type, opens the data connection,
     /// optionally restarts at `resumepos`, and sends `RETR`.
     pub(crate) fn get_open(&mut self, path: &[u8], transfer_type: i64, resumepos: i64) -> bool {
-        if self.in_use {
+        if self.transfer_is_busy() {
             self.warn(IN_USE_WARNING);
             return false;
         }
@@ -292,7 +297,7 @@ impl Session {
         transfer_type: i64,
         startpos: i64,
     ) -> bool {
-        if self.in_use {
+        if self.transfer_is_busy() {
             self.warn(IN_USE_WARNING);
             return false;
         }
@@ -326,7 +331,7 @@ impl Session {
     /// `None` is PHP's `false`. A `226` reply to the command itself means an
     /// empty listing without a data connection.
     pub(crate) fn list(&mut self, kind: ListKind, path: &[u8]) -> Option<Vec<Vec<u8>>> {
-        if self.in_use {
+        if self.transfer_is_busy() {
             self.warn(IN_USE_WARNING);
             return None;
         }
@@ -388,7 +393,7 @@ impl Session {
     /// connection and consuming its final reply. Unlike the blocking form this
     /// does not set `in_use`; each continuation sets it around its own work.
     pub(crate) fn nb_get_open(&mut self, path: &[u8], transfer_type: i64, resumepos: i64) -> bool {
-        if self.in_use {
+        if self.transfer_is_busy() {
             self.warn(IN_USE_WARNING);
             return false;
         }
@@ -421,7 +426,7 @@ impl Session {
     /// in between so a re-entrant transfer is refused.
     pub(crate) fn nb_read_step(&mut self, out: &mut Vec<u8>) -> NbReadStep {
         out.clear();
-        if self.in_use {
+        if self.transfer_is_busy() {
             self.warn(IN_USE_WARNING);
             return NbReadStep::Busy;
         }
@@ -482,7 +487,7 @@ impl Session {
 
     /// Starts a non-blocking upload: `ftp_nb_put()` up to its first continuation.
     pub(crate) fn nb_put_open(&mut self, path: &[u8], transfer_type: i64, startpos: i64) -> bool {
-        if self.in_use {
+        if self.transfer_is_busy() {
             self.warn(IN_USE_WARNING);
             return false;
         }
@@ -503,7 +508,7 @@ impl Session {
     /// Enters one non-blocking upload step: the checks of
     /// `ftp_nb_continue_write()` before it reads the stream.
     pub(crate) fn nb_write_begin(&mut self) -> NbWriteStep {
-        if self.in_use {
+        if self.transfer_is_busy() {
             self.warn(IN_USE_WARNING);
             return NbWriteStep::Busy;
         }

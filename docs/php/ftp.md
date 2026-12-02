@@ -137,13 +137,17 @@ ftp_pwd(): Argument #1 ($ftp) must be of type FTP\Connection, string given
 
 ## PHP version profiles
 
-The surface is the same on every `--php-version`. Two behaviors follow the
-selected profile, as they changed in PHP 8.6:
+The surface is the same on every `--php-version`. Transfer guards and timeout
+validation follow the maintained PHP minor branches:
 
-- Starting an `ftp_nb_*` transfer while another transfer is running on the same
-  connection throws `Error: Cannot start a transfer while another transfer is in
-  progress`. Earlier profiles raise the warning `FTP\Connection is already in
-  use` and return `false`.
+- PHP 8.4 and later reject closing a connection while a stream callback is
+  handling a transfer. In PHP 8.4 and 8.5, starting an `ftp_nb_*` transfer during
+  that callback raises the warning `FTP\Connection is already in use` and returns
+  `false`. PHP 8.6 throws `Error: Cannot start a transfer while another transfer
+  is in progress`. Older profiles allow the call to proceed.
+- All profiles require a positive timeout. The upper limit applies to
+  `ftp_connect()` from PHP 8.3 and to `ftp_ssl_connect()` and
+  `ftp_set_option(FTP_TIMEOUT_SEC)` from PHP 8.4.
 - A blocking `FTP_ASCII` download keeps a carriage return that is not followed
   by a line feed. Earlier profiles drop it.
 
@@ -165,10 +169,6 @@ selected profile, as they changed in PHP 8.6:
   of up to 4096 bytes per step. The prelude bounds each read to the space
   available after conversion. PHP reads line by line, so user stream wrappers
   can observe different read request sizes.
-- The stack trace of an exception raised by an `ftp_*` function lists the internal
-  `__elephc_ftp_*` helper frames, with synthetic line numbers, before the frame of
-  the function the program called. The exception class, message, file and line
-  match PHP.
 - User stream wrapper methods need declared parameter and return types
   (`stream_write(string $data): int`), as everywhere in elephc.
 - Inside `eval()`, pass `ftp_fget()`, `ftp_fput()`, `ftp_nb_fget()` and

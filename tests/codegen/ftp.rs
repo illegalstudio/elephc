@@ -1078,6 +1078,248 @@ var_dump(ftp_pwd($ftp), ftp_close($ftp));
     }
 }
 
+/// A stream callback sees the public FTP frame without the prelude's implementation frames.
+#[test]
+fn test_ftp_callback_backtrace_hides_implementation_frames() {
+    let run = run_ftp(
+        r#"<?php
+class FtpCloseTraceWrapper {
+    public mixed $context;
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened_path): bool {
+        return true;
+    }
+
+    public function stream_close(): void {
+        foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
+            echo 'frame ', $frame['function'], "\n";
+        }
+    }
+}
+stream_wrapper_register('ftpclosetrace', FtpCloseTraceWrapper::class);
+$ftp = ftp_connect('127.0.0.1', {PORT});
+ftp_login($ftp, 'user', 'pass');
+@ftp_get($ftp, 'ftpclosetrace://file', 'absent');
+ftp_close($ftp);
+"#,
+        FtpScenario::default(),
+    );
+    assert!(run.success, "{}", run.output);
+    assert!(run.output.lines().any(|line| line == "frame ftp_get"), "{}", run.output);
+    assert!(!run.output.contains("frame __elephc_"), "{}", run.output);
+}
+
+/// Local uploads report the failed command even when stream_close throws.
+#[test]
+fn test_ftp_failed_upload_warns_when_local_stream_close_throws() {
+    let run = run_ftp(
+        r#"<?php
+class FtpFailingUploadCloseWrapper {
+    public mixed $context;
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened_path): bool {
+        return true;
+    }
+
+    public function stream_close(): void {
+        throw new Exception('upload close failed');
+    }
+}
+stream_wrapper_register('ftpuploadclose', FtpFailingUploadCloseWrapper::class);
+$ftp = ftp_connect('127.0.0.1', {PORT});
+ftp_login($ftp, 'user', 'pass');
+try {
+    ftp_put($ftp, 'remote.txt', 'ftpuploadclose://file');
+} catch (Exception $error) {
+    echo $error->getMessage(), "\n";
+}
+try {
+    ftp_append($ftp, 'remote.txt', 'ftpuploadclose://file');
+} catch (Exception $error) {
+    echo $error->getMessage(), "\n";
+}
+try {
+    ftp_nb_put($ftp, 'remote.txt', 'ftpuploadclose://file');
+} catch (Exception $error) {
+    echo $error->getMessage(), "\n";
+}
+ftp_close($ftp);
+"#,
+        FtpScenario { reject_uploads: true, ..FtpScenario::default() },
+    );
+    assert_expectf(
+        &run.output,
+        "Warning: ftp_put(): Upload refused. in %stest.php on line %d\n\
+         upload close failed\n\n\
+         Warning: ftp_append(): Upload refused. in %stest.php on line %d\n\
+         upload close failed\n\n\
+         Warning: ftp_nb_put(): Upload refused. in %stest.php on line %d\n\
+         upload close failed",
+    );
+}
+
+/// A failed non-blocking continuation closes its owned stream and reports the final reply.
+#[test]
+fn test_ftp_failed_continuation_warns_when_local_stream_close_throws() {
+    let run = run_ftp(
+        r#"<?php
+class FtpFailingContinueCloseWrapper {
+    public mixed $context;
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened_path): bool {
+        return true;
+    }
+
+    public function stream_write(string $data): int { return strlen($data); }
+
+    public function stream_close(): void {
+        throw new Exception('continuation close failed');
+    }
+}
+stream_wrapper_register('ftpcontinueclose', FtpFailingContinueCloseWrapper::class);
+$ftp = ftp_connect('127.0.0.1', {PORT});
+ftp_login($ftp, 'user', 'pass');
+$status = ftp_nb_get($ftp, 'ftpcontinueclose://file', 'a story.txt');
+var_dump($status === FTP_MOREDATA);
+try {
+    while ($status === FTP_MOREDATA) {
+        $status = ftp_nb_continue($ftp);
+    }
+} catch (Exception $error) {
+    echo $error->getMessage(), "\n";
+}
+var_dump(ftp_pwd($ftp), ftp_close($ftp));
+"#,
+        FtpScenario { final_data_reply: Some(b"451 Transfer halted.\r\n"), ..FtpScenario::default() },
+    );
+    assert_expectf(
+        &run.output,
+        "bool(true)\n\nWarning: ftp_nb_continue(): Transfer halted. in %stest.php on line %d\n\
+         continuation close failed\nstring(1) \"/\"\nbool(true)",
+    );
+}
+
+/// Reflection refuses to allocate the final internal connection without its constructor.
+#[test]
+fn test_ftp_reflection_refuses_constructorless_connection() {
+    let run = run_ftp_program(
+        r#"<?php
+$reflect = new ReflectionClass('FTP\Connection');
+var_dump($reflect->isReadOnly(), count($reflect->getStaticProperties()));
+var_dump($reflect->getStaticPropertyValue('__elephc_minting', 'hidden'));
+try {
+    $reflect->newInstanceWithoutConstructor();
+} catch (ReflectionException $error) {
+    echo "constructor required\n";
+}
+$code = 'try {
+    (new ReflectionClass("FTP\\\\Connection"))->newInstanceWithoutConstructor();
+} catch (ReflectionException $error) {
+    echo "eval constructor required\n";
+}';
+eval($argc > 0 ? $code : '');
+"#,
+        None,
+        PhpVersion::default(),
+    );
+    assert!(run.success, "{}", run.output);
+    assert_expect(&run.output, "bool(false)\nint(0)\nstring(6) \"hidden\"\nconstructor required\neval constructor required");
+}
+
+/// The legacy profiles let a stream callback finish after closing its FTP connection.
+#[test]
+fn test_ftp_legacy_close_during_stream_callback() {
+    let run = run_ftp_program(
+        r#"<?php
+class FtpLegacyCloseWrapper {
+    public mixed $context;
+    public static mixed $connection;
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened_path): bool {
+        return true;
+    }
+
+    public function stream_write(string $data): int {
+        ftp_close(self::$connection);
+        echo "callback continued\n";
+        return strlen($data);
+    }
+}
+stream_wrapper_register('ftplegacyclose', FtpLegacyCloseWrapper::class);
+$ftp = ftp_connect('127.0.0.1', {PORT});
+ftp_login($ftp, 'user', 'pass');
+FtpLegacyCloseWrapper::$connection = $ftp;
+@ftp_get($ftp, 'ftplegacyclose://file', 'a story.txt');
+var_dump(ftp_close($ftp));
+"#,
+        Some(FtpScenario::default()),
+        PhpVersion::Php83,
+    );
+    assert!(run.success, "{}", run.output);
+    assert_expect(&run.output, "callback continued\nbool(true)");
+    assert_eq!(run.commands.iter().filter(|command| command.as_str() == "QUIT").count(), 1);
+}
+
+/// PHP 8.3 allows a callback to start a new non-blocking transfer.
+#[test]
+fn test_ftp_legacy_callback_can_start_another_transfer() {
+    let run = run_ftp_program(
+        r#"<?php
+class FtpLegacyRestartWrapper {
+    public mixed $context;
+    public static mixed $connection;
+    public static bool $started = false;
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened_path): bool {
+        return true;
+    }
+
+    public function stream_write(string $data): int {
+        if (!self::$started) {
+            self::$started = true;
+            var_dump(ftp_nb_get(self::$connection, 'legacy-restart.tmp', 'a story.txt'));
+        }
+        return strlen($data);
+    }
+}
+stream_wrapper_register('ftplegacyrestart', FtpLegacyRestartWrapper::class);
+$ftp = ftp_connect('127.0.0.1', {PORT});
+ftp_login($ftp, 'user', 'pass');
+FtpLegacyRestartWrapper::$connection = $ftp;
+@ftp_get($ftp, 'ftplegacyrestart://file', 'a story.txt');
+ftp_close($ftp);
+"#,
+        Some(FtpScenario::default()),
+        PhpVersion::Php83,
+    );
+    assert!(run.success, "{}", run.output);
+    assert_eq!(run.commands.iter().filter(|command| command.starts_with("RETR ")).count(), 2,
+        "commands: {:?}\noutput: {}", run.commands, run.output);
+    assert_expect(&run.output, "int(2)");
+}
+
+/// PHP 8.3 permits a large FTPS timeout and PHP 8.4 validates its upper bound.
+#[test]
+fn test_ftp_timeout_ceiling_tracks_the_php_profile() {
+    let source = r#"<?php
+try {
+    $ftp = ftp_ssl_connect('127.0.0.1', {PORT}, PHP_INT_MAX);
+    var_dump(ftp_set_option($ftp, FTP_TIMEOUT_SEC, PHP_INT_MAX));
+    var_dump(ftp_get_option($ftp, FTP_TIMEOUT_SEC) === PHP_INT_MAX);
+    ftp_set_option($ftp, FTP_TIMEOUT_SEC, 2);
+    ftp_close($ftp);
+} catch (ValueError $error) {
+    echo $error->getMessage(), "\n";
+}
+"#;
+    let legacy = run_ftp_program(source, Some(FtpScenario::default()), PhpVersion::Php83);
+    assert!(legacy.success, "{}", legacy.output);
+    assert_expect(&legacy.output, "bool(true)\nbool(true)");
+    let modern = run_ftp_program(source, None, PhpVersion::Php84);
+    assert!(modern.success, "{}", modern.output);
+    assert_expect(&modern.output, "ftp_ssl_connect(): Argument #3 ($timeout) must be less than 18446744073709");
+}
+
 /// The first non-blocking ASCII upload consumes only the input that fits after CRLF expansion.
 #[test]
 fn test_ftp_review_ascii_upload_consumes_one_chunk() {

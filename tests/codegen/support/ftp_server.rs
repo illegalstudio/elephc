@@ -78,6 +78,10 @@ pub struct FtpScenario {
     pub no_session_tickets: bool,
     /// Extension: close TLS data connections without `close_notify`.
     pub abrupt_tls_close: bool,
+    /// Reply sent after an otherwise successful data transfer.
+    pub final_data_reply: Option<&'static [u8]>,
+    /// Reject STOR and APPE before opening the data channel.
+    pub reject_uploads: bool,
 }
 
 /// A running fake server.
@@ -646,7 +650,7 @@ impl Session {
         drop(wire);
         match outcome {
             Ok(()) => {
-                self.reply(b"226 Closing data Connection.\r\n");
+                self.reply(self.scenario.final_data_reply.unwrap_or(b"226 Closing data Connection.\r\n"));
                 Flow::Continue
             }
             Err(message) => {
@@ -857,6 +861,10 @@ impl Session {
         }
         let is_store_name =
             |byte: u8| is_word(byte) || byte == b'/' || byte == b'.' || byte == b'-';
+        if self.scenario.reject_uploads && (line.starts_with(b"STOR ") || line.starts_with(b"APPE ")) {
+            self.reply(b"550 Upload refused.\r\n");
+            return Flow::Continue;
+        }
         if let Some(name) = exact_argument(line, b"STOR ", is_store_name) {
             let name = String::from_utf8_lossy(name).to_string();
             return self.with_data_connection(DataAction::Store(name));

@@ -657,7 +657,11 @@ pub(super) fn decl_fn_elephc_ftp_nb_busy() -> Stmt {
         .returns(TypeExpr::Bool)
         .body(vec![
             s_if(
-                e_binop(e_call("elephc_ftp_state", vec![e_var("handle"), e_int(0)]), BinOp::StrictNotEq, e_int(1)),
+                e_binop(
+                    e_binop(e_const("PHP_VERSION_ID"), BinOp::Lt, e_int(80400)),
+                    BinOp::Or,
+                    e_binop(e_call("elephc_ftp_state", vec![e_var("handle"), e_int(0)]), BinOp::StrictNotEq, e_int(1)),
+                ),
                 vec![
                     s_return(e_bool(false)),
                 ],

@@ -453,7 +453,11 @@ pub(super) fn decl_fn_ftp_set_option() -> Stmt {
                         None,
                     ),
                     s_if(
-                        e_binop(e_var("value"), BinOp::GtEq, e_int(18446744073709)),
+                        e_binop(
+                            e_binop(e_const("PHP_VERSION_ID"), BinOp::GtEq, e_int(80400)),
+                            BinOp::And,
+                            e_binop(e_var("value"), BinOp::GtEq, e_int(18446744073709)),
+                        ),
                         vec![
                             s_throw(e_new("ValueError", vec![e_str("ftp_set_option(): Argument #3 ($value) must be less than 18446744073709 for the FTP_TIMEOUT_SEC option")])),
                         ],
