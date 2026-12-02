@@ -106,7 +106,7 @@ fn lower_contract(scope: &Scope<'_>, property: ClassProperty) -> Option<EvalInte
 
 /// Converts a method signature that has no interface implementation body.
 fn lower_interface_method(scope: &Scope<'_>, method: ClassMethod) -> Option<EvalInterfaceMethod> {
-    if method.has_body || method.is_final || method.by_ref_return
+    if method.has_body || method.is_final
         || method.visibility != Visibility::Public || !method.type_params.is_empty()
     {
         return None;
@@ -122,5 +122,6 @@ fn lower_interface_method(scope: &Scope<'_>, method: ClassMethod) -> Option<Eval
         .with_parameter_defaults(signature.defaults)
         .with_parameter_by_ref_flags(signature.by_ref)
         .with_parameter_variadic_flags(signature.is_variadic)
+        .with_returns_by_ref(method.by_ref_return)
         .with_return_type(signature.return_type))
 }

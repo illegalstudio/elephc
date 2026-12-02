@@ -1802,6 +1802,23 @@ fn parse_new_variable_chain(
                     ),
                 };
             }
+            // `new $object::$class`: the static property of the object's class names the class.
+            Some(Token::DoubleColon)
+                if crate::syntax::parser::runtime_fragment()
+                    && matches!(tokens.get(*pos + 1), Some((Token::Variable(_), _))) =>
+            {
+                let colon_span = tokens[*pos].1.span;
+                let Some((Token::Variable(property), _)) = tokens.get(*pos + 1) else { unreachable!() };
+                let property = property.clone();
+                *pos += 2;
+                expression = Expr::new(
+                    ExprKind::Runtime(Box::new(crate::syntax::parser::ast::RuntimeExpr::StaticMember {
+                        class: crate::syntax::parser::ast::RuntimeClassReceiver::Computed(expression),
+                        member: crate::syntax::parser::ast::RuntimeClassMember::Property(property),
+                    })),
+                    colon_span,
+                );
+            }
             _ => break,
         }
     }
