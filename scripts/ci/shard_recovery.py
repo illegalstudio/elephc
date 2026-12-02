@@ -45,6 +45,25 @@ def prepare(archive, curl, family):
     return "ready"
 
 
+# Step outcomes the result step must see. A failure here is not a container-pull
+# death: the job already started, so recovery must not run.
+SETUP_OUTCOMES = (
+    "GUARD_OUTCOME",
+    "VALIDATE_OUTCOME",
+    "ARCHIVE_OUTCOME",
+    "CURL_OUTCOME",
+    "PREPARE_OUTCOME",
+    "CMAKE_OUTCOME",
+    "BREW_OUTCOME",
+    "CACHE_OUTCOME",
+)
+
+
+def failed_setup_steps():
+    """Return env names of setup steps whose outcome is failure or cancelled."""
+    return [name for name in SETUP_OUTCOMES if os.environ.get(name) in {"failure", "cancelled"}]
+
+
 def attempt_status(prepared, tests):
     """A skipped test phase is valid only when a transfer recovery is required."""
     if prepared == "retryable-transfer" and tests == "skipped":
@@ -69,11 +88,18 @@ def main():
     elif action == "prepare":
         output(prepare(os.environ["ARCHIVE_STATUS"], os.environ["CURL_STATUS"], os.environ["FAMILY"]))
     elif action == "attempt":
+        blocked = failed_setup_steps()
+        if blocked:
+            # cmake can fail after prepare already returned retryable-transfer.
+            # That pair would otherwise look recoverable.
+            output("failed")
+            print("Shard step failed: " + ", ".join(blocked), file=sys.stderr)
+            raise SystemExit(1)
         try:
             status = attempt_status(os.environ["PREPARED"], os.environ["TESTS_OUTCOME"])
         except ValueError as error:
-            # Publish before failing so a test failure is distinct from a job that
-            # died before any step, such as the runner's container image pull.
+            # Publish before failing so an in-job failure is distinct from a job
+            # that died before any step, such as the runner's container image pull.
             output("failed")
             print(error, file=sys.stderr)
             raise

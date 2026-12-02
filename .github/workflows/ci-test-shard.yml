@@ -78,9 +78,10 @@ jobs:
   recovery:
     name: recovery runner
     needs: primary
-    # A transfer failure is reported by a successful primary job. A Linux container
-    # pull that dies before any step leaves result=failure and an empty status;
-    # that gets the same one fresh runner. A published `failed` status does not.
+    # A transfer failure is reported by a successful primary job. A job that dies
+    # before any step (runner container pull, or a lost runner) leaves
+    # result=failure and an empty status and gets one fresh runner. status=failed
+    # is an in-job failure and does not match either arm.
     if: >-
       !cancelled() &&
       ((needs.primary.result == 'success' && needs.primary.outputs.status == 'retryable-transfer') ||

@@ -251,22 +251,27 @@ on the same runner.
 
 The 21 sharded host test jobs use `ci-test-shard.yml`, which runs the same
 `test-shard-attempt` action on the original runner and, when needed, one fresh
-runner. Recovery requires all three downloads to have positively classified
-transport failures, or a Linux job that dies before any step (the runner's
-container image pull fails and publishes no status). Authentication errors,
-missing artifacts, completed-body digest errors, archive validation errors and
-test failures are not eligible. A test failure publishes `failed` before the
-step exits, so it does not receive that fresh runner.
+runner. Recovery runs when all three downloads positively classified transport
+failures, or when the job dies before any step and publishes no status (the
+runner's container image pull, or a lost runner). The result step uses
+`if: ${{ !cancelled() }}`, so it still runs after an earlier step failure.
+Validate, prepare, cmake, brew, cache, a hard download failure, and a real test
+failure all publish `failed`. That value does not match the recovery condition
+and does not pass the shard verdict. Authentication errors, missing artifacts,
+completed-body digest errors, and archive validation errors are in that
+`failed` set.
 The source SHA, producer run and attempt, partition, worker limits and Linux image
 digest stay fixed. Setup and tests are shared by both executions.
 
 A recoverable download returns `retryable-transfer` without running tests. The
-shard verdict accepts only `passed` from the original execution, or `passed` from
-its one recovery after that transfer-only result. Unknown, cancelled, skipped and
-exhausted recovery states fail. `Build & Test` waits for this verdict under its
-existing required-check name. The workflow remains active until recovery and the
-verdict finish, so the existing retention policy preserves its inputs. Other
-artifact consumers retain the downloader's normal failure behavior.
+shard verdict accepts `passed` from the original execution, `passed` from the
+one recovery after that transfer-only result, or `passed` from the one recovery
+after a primary that published no status. A `failed` status does not pass.
+Unknown, cancelled, skipped and exhausted recovery states fail. `Build & Test`
+waits for this verdict under its existing required-check name. The workflow
+remains active until recovery and the verdict finish, so the existing retention
+policy preserves its inputs. Other artifact consumers retain the downloader's
+normal failure behavior.
 
 Artifact API calls made through `fetch` participate in the same transport-failure
 classification as the archive transfer. Explicit transient HTTP responses and
