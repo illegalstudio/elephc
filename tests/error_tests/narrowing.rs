@@ -394,13 +394,19 @@ final class Copy extends Holder { public function __clone() {} }",
 fn test_union_store_narrowing_rejects_the_wrong_member() {
     for (body, got) in [
         ("$tz = 'UTC'; return $tz;", "got string"),
-        ("if (\\is_string($tz)) { $tz = 'UTC'; } return $tz;", "got DateTimeZone|string"),
-        ("if ($flag) { $tz = new \\DateTimeZone('UTC'); } return $tz;", "got DateTimeZone|string"),
-        ("$tz = new \\DateTimeZone('UTC'); if ($flag) { $tz = 'UTC'; } return $tz;", "got DateTimeZone|string"),
     ] {
         let source = format!("<?php function z(\\DateTimeZone|string $tz, bool $flag): \\DateTimeZone {{ {body} }}");
         let error = check_source(&source).expect_err(body);
         assert!(error.contains(&format!("return type expects DateTimeZone, {got}")), "{body}: {error}");
+    }
+    // A union that may still hold the wrong member is php's run-time `TypeError`, not a refusal.
+    for body in [
+        "if (\\is_string($tz)) { $tz = 'UTC'; } return $tz;",
+        "if ($flag) { $tz = new \\DateTimeZone('UTC'); } return $tz;",
+        "$tz = new \\DateTimeZone('UTC'); if ($flag) { $tz = 'UTC'; } return $tz;",
+    ] {
+        let source = format!("<?php function z(\\DateTimeZone|string $tz, bool $flag): \\DateTimeZone {{ {body} }}");
+        expect_php_accepts(&source, "return type expects DateTimeZone, got DateTimeZone|string");
     }
 }
 
@@ -411,7 +417,7 @@ fn test_union_store_narrowing_keeps_storage_and_reference_contracts() {
         "<?php function z(\\DateTimeZone|string $tz): \\DateTimeZone { $tz = 5; return $tz; }",
         "return type expects DateTimeZone, got int",
     );
-    expect_error(
+    expect_php_accepts(
         "<?php function z(\\DateTimeZone|string &$tz): \\DateTimeZone { $tz = new \\DateTimeZone('UTC'); return $tz; }",
         "return type expects DateTimeZone, got DateTimeZone|string",
     );
@@ -428,8 +434,7 @@ fn test_nested_store_narrowing_rejects_a_path_that_keeps_null() {
     ] {
         let source = format!("<?php function takes(string $m): string {{ return $m; }}
 function f(?string $m, ?string $path): string {{ if (null === $m) {{ {body} }} return takes($m); }}");
-        let error = check_source(&source).expect_err(body);
-        assert!(error.contains("parameter $m expects string, got string|null"), "{body}: {error}");
+        expect_php_accepts(&source, "parameter $m expects string, got string|null");
     }
 }
 
@@ -443,9 +448,7 @@ fn test_if_else_join_does_not_keep_the_last_arm_store() {
             "\\DateTimeZone"),
     ] {
         let source = format!("<?php function z(\\DateTimeZone|string $tz, bool $flag): {returns} {{ {body} }}");
-        let error = check_source(&source).expect_err(body);
-        assert!(error.contains("return type expects") && error.contains("DateTimeZone")
-            && error.contains("got ") && error.contains('|'), "{body}: {error}");
+        expect_php_accepts(&source, "return type expects ... got DateTimeZone|string");
     }
 }
 
@@ -455,8 +458,7 @@ fn test_if_else_join_does_not_keep_the_last_arm_store() {
 fn test_union_store_narrowing_needs_a_non_null_proof() {
     for body in ["$x = $a[99];", "$x = \\is_int($x) ? $a[99] : $x;"] {
         let source = format!("<?php function f(int|string $x): string {{ $a = ['ok']; {body} return $x; }}");
-        let error = check_source(&source).expect_err(body);
-        assert!(error.contains("return type expects string, got int|string"), "{body}: {error}");
+        expect_php_accepts(&source, "return type expects string, got int|string");
     }
 }
 
@@ -484,16 +486,16 @@ fn test_elseif_chain_join_rejects_an_exit_that_keeps_a_wider_member() {
         // A write through a reference after the store.
         ("int|string|array $v",
             "if (\\is_int($v)) { $v = [$v]; } elseif (\\is_string($v)) { $v = [$v]; $r = &$v; $r = 5; }"),
-        // A wider store after the chain.
-        ("int|string|array $v",
-            "if (\\is_int($v)) { $v = [$v]; } elseif (\\is_string($v)) { $v = [$v]; } $v = 'x';"),
     ] {
         let source = format!("<?php function f({params}): array {{ {body} return $v; }}");
-        let error = check_source(&source).expect_err(body);
-        assert!(error.contains("return type expects array, got "), "{body}: {error}");
+        expect_php_accepts(&source, "return type expects array, got ");
     }
+    // A wider store after the chain is a definite mismatch at the return: still refused.
+    let source = "<?php function f(int|string|array $v): array { if (\\is_int($v)) { $v = [$v]; } elseif (\\is_string($v)) { $v = [$v]; } $v = 'x'; return $v; }";
+    let error = check_source(source).expect_err("a wider store after the chain");
+    assert!(error.contains("return type expects array, got "), "{error}");
     // A by-reference parameter keeps its declared union: the caller can write it.
-    expect_error(
+    expect_php_accepts(
         "<?php function f(int|string|array &$v): array { if (\\is_int($v)) { $v = [$v]; } elseif (\\is_string($v)) { $v = [$v]; } return $v; }",
         "return type expects array, got ",
     );
@@ -508,8 +510,7 @@ fn test_elseif_chain_join_keeps_the_traversable_half_of_iterable() {
         "if (\\is_string($v)) { $v = [$v]; } elseif ($v instanceof \\ArrayIterator) { $v = iterator_to_array($v, false); }",
     ] {
         let source = format!("<?php function f(string|iterable $v): array {{ {body} return $v; }}");
-        let error = check_source(&source).expect_err(body);
-        assert!(error.contains("return type expects array, got "), "{body}: {error}");
+        expect_php_accepts(&source, "return type expects array, got ");
     }
 }
 
@@ -533,12 +534,15 @@ fn test_nullable_lazy_local_elseif_join_rejects_nullable_exits() {
         "if ($service === null) { $service = new Service(); } elseif (wipe($service) === null) { echo 1; }",
         "if ($service === null) { $service = new Service(); } elseif ($flag) { unset($service); }",
         "if ($service === null) { $service = new Service(); } elseif ($flag) { $f = function () use (&$service) { $service = null; }; $f(); }",
-        "if ($service === null) { $service = new Service(); } elseif ($flag) { $service->poke(); } $service = null;",
     ] {
         let source = format!("<?php class Service {{ public function poke(): void {{}} }}
 function wipe(?Service &$x): void {{ $x = null; }}
 function get(?Service $service, ?Service $replacement, bool $flag, bool $other): Service {{ {branch} return $service; }}");
-        let error = check_source(&source).expect_err(branch);
-        assert!(error.contains("return type expects Service, got Service|null"), "{branch}: {error}");
+        expect_php_accepts(&source, "return type expects Service, got Service|null");
     }
+    // A null store after the chain is a definite mismatch at the return: still refused.
+    let source = "<?php class Service { public function poke(): void {} }
+function get(?Service $service, bool $flag): Service { if ($service === null) { $service = new Service(); } elseif ($flag) { $service->poke(); } $service = null; return $service; }";
+    let error = check_source(source).expect_err("a null store after the chain");
+    assert!(error.contains("return type expects Service, got null"), "{error}");
 }

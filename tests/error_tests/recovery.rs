@@ -244,17 +244,13 @@ fn test_failed_list_unpack_inference_targets_no_undefined_cascade() {
     );
 }
 
-/// Regression for #597: a failed reference assignment still names its target. Poisoning an
-/// unbound target prevents the undefined source diagnostic from cascading to later target reads.
+/// Regression for #597: a reference assignment binds its target even when the source was never
+/// assigned. php creates `$missing` as null by reference (no diagnostic), so the program compiles
+/// and `count(null)` is a run-time `TypeError`; nothing cascades into an undefined target.
 #[test]
 fn test_failed_reference_assignment_target_no_undefined_cascade() {
-    let messages =
-        checker_error_messages("<?php $target =& $missing; echo count($target);");
-    assert_eq!(
-        messages,
-        vec!["Undefined variable: $missing".to_string()],
-        "failed reference assignment must not leave its target undefined",
-    );
+    check_source_full("<?php $target =& $missing; echo count($target);")
+        .expect("php accepts a reference to an unassigned variable");
 }
 
 /// Regression for #597: a static local whose initializer fails must still be present in the local

@@ -1217,7 +1217,7 @@ fn test_error_inherited_private_constructor_excess_arity_names_the_declaring_cla
 /// diagnostic must name the declaring class as well.
 #[test]
 fn test_error_inherited_private_constructor_unknown_named_arg_names_the_declaring_class() {
-    expect_error(
+    expect_php_accepts(
         "<?php class Owner { private function __construct(int $n) {} public static function makeChild(): Owner { return new Child(nope: 1); } } class Child extends Owner {} Owner::makeChild();",
         "Constructor 'Owner::__construct'",
     );

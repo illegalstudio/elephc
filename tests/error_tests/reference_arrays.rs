@@ -16,9 +16,10 @@ use super::*;
 fn reference_array_element_requires_a_variable() {
     expect_error(
         "<?php $refs = [&1];",
-        "Reference array elements must reference a variable",
+        "Reference elements in array literals currently require a variable",
     );
-    expect_error(
+    // php accepts an element of an undefined array here: it creates the element as a reference.
+    expect_php_accepts(
         "<?php $refs = [&$items[0]];",
         "Reference array elements must reference a variable",
     );
@@ -33,10 +34,10 @@ fn bare_reference_after_spread_is_rejected() {
     );
 }
 
-/// Rejects reference assignment to a property slot, including an undeclared one.
+/// php accepts reference assignment to a property slot, including an undeclared one.
 #[test]
-fn dynamic_property_reference_is_rejected() {
-    expect_error(
+fn dynamic_property_reference_matches_php() {
+    expect_php_accepts(
         "<?php $o = new stdClass(); $o->p = &$value;",
         "Reference assignment to a property is not supported",
     );
@@ -51,14 +52,14 @@ fn globals_reference_element_is_rejected() {
     );
 }
 
-/// Rejects reference appends until the writer can allocate the new element key and cell.
+/// php accepts a reference append: the new element is created as a reference.
 #[test]
-fn reference_append_is_rejected() {
-    expect_error(
+fn reference_append_matches_php() {
+    expect_php_accepts(
         "<?php $array = []; $value = 1; $array[] = &$value;",
         "Reference append (`$array[] = &$value`) is not supported",
     );
-    expect_error(
+    expect_php_accepts(
         "<?php $array = [[1]]; $value = 1; $array[0][] = &$value;",
         "Reference append (`$array[] = &$value`) is not supported",
     );
@@ -66,8 +67,8 @@ fn reference_append_is_rejected() {
 
 /// The reverse property direction stays rejected until the writer can replace property storage.
 #[test]
-fn property_reference_assignment_is_rejected() {
-    expect_error(
+fn property_reference_assignment_matches_php() {
+    expect_php_accepts(
         "<?php class Box { public mixed $value; } $box = new Box(); $value = 1; $box->value = &$value;",
         "Reference assignment to a property is not supported",
     );
@@ -84,8 +85,8 @@ fn static_property_reference_assignment_is_rejected() {
 
 /// A nested element needs a temporary intermediate cell the two-step lowering cannot bind.
 #[test]
-fn nested_array_element_reference_assignment_is_rejected() {
-    expect_error(
+fn nested_array_element_reference_assignment_matches_php() {
+    expect_php_accepts(
         "<?php $array = [[1]]; $value = 1; $array[0][0] = &$value;",
         "Reference assignment to a nested array element is not supported",
     );
@@ -93,8 +94,8 @@ fn nested_array_element_reference_assignment_is_rejected() {
 
 /// A property array element cannot expose its entry's storage to the reference writer.
 #[test]
-fn property_array_element_reference_assignment_is_rejected() {
-    expect_error(
+fn property_array_element_reference_assignment_matches_php() {
+    expect_php_accepts(
         "<?php class Box { public array $items = [1]; } $box = new Box(); $value = 1; $box->items[0] = &$value;",
         "Reference assignment to a property array element is not supported",
     );
@@ -118,10 +119,11 @@ fn globals_reference_assignment_is_rejected() {
     );
 }
 
-/// A string offset is not reference storage in PHP.
+/// A string offset is not reference storage in PHP: the assignment compiles and throws
+/// `Error: Cannot create references to/from string offsets` when it runs.
 #[test]
 fn string_offset_reference_assignment_is_rejected() {
-    expect_error(
+    expect_php_accepts(
         "<?php $text = \"abc\"; $value = \"Z\"; $text[0] = &$value;",
         "Cannot create references to/from string offsets",
     );
@@ -129,8 +131,8 @@ fn string_offset_reference_assignment_is_rejected() {
 
 /// A scoped receiver is parsed before the diagnostic, so the property shape is named.
 #[test]
-fn scoped_receiver_property_reference_assignment_is_rejected() {
-    expect_error(
+fn scoped_receiver_property_reference_assignment_matches_php() {
+    expect_php_accepts(
         "<?php class Factory { public static function make(): object { return new stdClass; } } $value = 1; Factory::make()->slot = &$value;",
         "Reference assignment to a property is not supported",
     );

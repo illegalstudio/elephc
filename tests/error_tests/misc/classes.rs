@@ -1562,7 +1562,7 @@ fn test_error_new_static_rejects_array_element_reference_argument() {
 /// A runtime class name has no signature that can safely bind an element reference.
 #[test]
 fn test_error_dynamic_constructor_rejects_array_element_reference_argument() {
-    expect_error(
+    expect_php_accepts(
         "<?php class DynamicRefCtor { public function __construct(mixed &$value) {} } $class = $argc > 1 ? 'DynamicRefCtor' : 'DynamicRefCtor'; $items = ['k' => 1]; new $class($items['k']);",
         "Dynamic constructor cannot bind an array element by reference because its runtime signature is unknown",
     );

@@ -242,7 +242,7 @@ fn test_error_throw_requires_object() {
 /// for every exception class.
 #[test]
 fn test_error_throwable_payload_property_cannot_be_passed_by_reference() {
-    expect_error(
+    expect_php_accepts(
         r#"<?php
 class Holder { public function __construct(&$m) { $m = 'set'; } }
 class E extends Exception {

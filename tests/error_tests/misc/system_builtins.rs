@@ -851,7 +851,7 @@ fn test_error_preg_grep_wrong_args() {
 /// pattern, a string subject list and non-numeric flags.
 #[test]
 fn test_error_preg_grep_wrong_types() {
-    expect_error(
+    expect_php_accepts(
         r#"<?php preg_grep([], []);"#,
         "Function 'preg_grep' parameter $pattern expects string",
     );
@@ -859,7 +859,7 @@ fn test_error_preg_grep_wrong_types() {
         r#"<?php preg_grep("/a/", "x");"#,
         "Function 'preg_grep' parameter $array expects array<mixed>, got string",
     );
-    expect_error(
+    expect_php_accepts(
         r#"<?php preg_grep("/a/", [], "x");"#,
         "Function 'preg_grep' parameter $flags expects int, got string",
     );

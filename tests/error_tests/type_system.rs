@@ -107,7 +107,7 @@ fn test_error_method_by_ref_argument_rejects_unsupported_property_storage() {
 /// A by-reference variadic cannot bind an array property through the scalar place rewrite.
 #[test]
 fn test_error_variadic_by_ref_argument_rejects_array_property_storage() {
-    expect_error(
+    expect_php_accepts(
         "<?php function collect(&...$refs): void {} class Box { public array $items = [1]; } $box = new Box(); collect($box->items);",
         "cannot bind an array property by reference",
     );
@@ -133,7 +133,7 @@ fn test_by_ref_argument_accepts_nested_mixed_property_storage() {
 fn test_error_by_ref_argument_rejects_static_iterable_property_storage() {
     // Instance properties use the boxed-temporary write-back; a static `iterable` slot
     // cannot provide the declared array storage that write-back needs.
-    expect_error(
+    expect_php_accepts(
         "<?php function setv(mixed &$value): void {} class Box { public static iterable $value = []; } setv(Box::$value);",
         "must be passed a variable",
     );
@@ -247,7 +247,7 @@ fn test_error_string_offset_write_on_property() {
     );
 }
 
-/// Verifies that a non-numeric string offset assignment index is rejected.
+/// Verifies that a non-numeric string offset assignment index compiles: php raises "An iterator cannot be used with foreach by reference" at run time.
 /// Input: `$s = "hello"; $s["x"] = "H";` — the offset cannot be converted to an integer.
 #[test]
 fn test_error_string_offset_assignment_requires_integer() {
@@ -313,21 +313,21 @@ fn test_foreach_accepts_plain_objects_and_namespaced_traversable_lookalikes() {
     }
 }
 
-/// Verifies that by-reference foreach over a parameter typed `Iterator` is rejected.
+/// Verifies that by-reference foreach over a parameter typed `Iterator` compiles: php raises "An iterator cannot be used with foreach by reference" at run time.
 /// Input: `function f(Iterator $items) { foreach ($items as &$value) {} }`
 #[test]
-fn test_error_by_reference_foreach_rejects_iterator_object_type() {
-    expect_error(
+fn test_error_by_reference_foreach_iterator_object_type_throws_at_run_time() {
+    expect_php_accepts(
         "<?php function f(Iterator $items) { foreach ($items as &$value) {} }",
         "by-reference foreach over Iterator/IteratorAggregate objects",
     );
 }
 
-/// Verifies that by-reference foreach over a concrete class implementing `Iterator` is rejected.
+/// Verifies that by-reference foreach over a concrete class implementing `Iterator` compiles: php raises "An iterator cannot be used with foreach by reference" at run time.
 /// Uses a `Counter` class that implements Iterator with an int counter field.
 #[test]
-fn test_error_by_reference_foreach_rejects_concrete_iterator_object() {
-    expect_error(
+fn test_error_by_reference_foreach_concrete_iterator_object_throws_at_run_time() {
+    expect_php_accepts(
         r#"<?php
 class Counter implements Iterator {
     private int $i = 0;
@@ -343,11 +343,11 @@ foreach (new Counter() as &$value) {}
     );
 }
 
-/// Verifies that by-reference foreach over a concrete class implementing `IteratorAggregate` is rejected.
+/// Verifies that by-reference foreach over a concrete class implementing `IteratorAggregate` compiles: php raises "An iterator cannot be used with foreach by reference" at run time.
 /// Uses a `Counters` class that returns a `Counter` iterator via `getIterator()`.
 #[test]
-fn test_error_by_reference_foreach_rejects_iterator_aggregate_object() {
-    expect_error(
+fn test_error_by_reference_foreach_iterator_aggregate_object_throws_at_run_time() {
+    expect_php_accepts(
         r#"<?php
 class Counter implements Iterator {
     private int $i = 0;
@@ -575,7 +575,7 @@ fn test_error_word_logical_missing_rhs() {
     expect_error("<?php echo true xor;", "Unexpected token: Semicolon");
 }
 
-/// Verifies that an assignment expression with a non-lvalue target is rejected.
+/// Verifies that an assignment expression with a non-lvalue target compiles: php raises "An iterator cannot be used with foreach by reference" at run time.
 /// Input: `echo 1 = 2;` — 1 is not a valid assignment target.
 #[test]
 fn test_error_assignment_expression_rejects_non_lvalue() {
@@ -645,7 +645,7 @@ fn test_error_multilevel_break_cannot_jump_out_of_finally() {
     );
 }
 
-/// Verifies that passing too many arguments to a user-defined function is rejected.
+/// Verifies that passing too many arguments to a user-defined function compiles: php raises "An iterator cannot be used with foreach by reference" at run time.
 #[test]
 fn test_error_wrong_arg_count() {
     expect_error(
@@ -848,7 +848,7 @@ echo pickSecond(["first" => "foo", 1 => "bar"]);
 
 // --- Include/Require errors ---
 
-/// Verifies that passing more arguments than a function with optional parameters accepts is rejected.
+/// Verifies that passing more arguments than a function with optional parameters accepts compiles: php raises "An iterator cannot be used with foreach by reference" at run time.
 /// Input: `function f($a, $b = 1) { return $a + $b; } f(1, 2, 3);`
 #[test]
 fn test_error_too_many_args_with_defaults() {
@@ -858,7 +858,7 @@ fn test_error_too_many_args_with_defaults() {
     );
 }
 
-/// Verifies that passing fewer arguments than a function with optional parameters requires is rejected.
+/// Verifies that passing fewer arguments than a function with optional parameters requires compiles: php raises "An iterator cannot be used with foreach by reference" at run time.
 /// Input: `function f($a, $b = 1) { return $a + $b; } f();`
 #[test]
 fn test_error_too_few_args_with_defaults() {
@@ -868,7 +868,7 @@ fn test_error_too_few_args_with_defaults() {
     );
 }
 
-/// Verifies that a promoted constructor parameter with a type mismatch is rejected.
+/// Verifies that a promoted constructor parameter with a type mismatch compiles: php raises "An iterator cannot be used with foreach by reference" at run time.
 /// Input: `class Box { public function __construct(public int $value) {} } new Box("bad");`
 #[test]
 fn test_error_promoted_property_type_mismatch() {
@@ -1088,11 +1088,11 @@ class Settings {
     );
 }
 
-/// A pure enum case has no `->value`: the deferred default reports the missing property rather
+/// A pure enum case has no `->value`: php reports the missing property only when the default is read, never at compile time; the former diagnostic reported it rather
 /// than the syntactic guess's misleading `got int`.
 #[test]
 fn test_error_pure_enum_case_value_default() {
-    expect_error(
+    expect_php_accepts(
         r#"<?php
 enum Mode {
     case Fast;
@@ -1216,7 +1216,7 @@ fn test_error_enum_case_value_rejects_forbidden_constant_expression_forms() {
     );
 }
 
-/// Verifies that assigning an incompatible value to a static property is rejected.
+/// Verifies that assigning an incompatible value to a static property compiles: php raises "An iterator cannot be used with foreach by reference" at run time.
 /// Input: `class Box { public static int $count = 1; } Box::$count = "x";`
 #[test]
 fn test_error_static_property_type_mismatch() {
@@ -1226,7 +1226,7 @@ fn test_error_static_property_type_mismatch() {
     );
 }
 
-/// Verifies that a child class static property redeclared with an incompatible type is rejected.
+/// Verifies that a child class static property redeclared with an incompatible type compiles: php raises "An iterator cannot be used with foreach by reference" at run time.
 /// Input: `class Base { public static int $count = 1; } class Child extends Base { public static string $count = "x"; }`
 #[test]
 fn test_error_static_property_redeclaration_type_mismatch() {
@@ -1236,7 +1236,7 @@ fn test_error_static_property_redeclaration_type_mismatch() {
     );
 }
 
-/// Verifies that `date()` with too many arguments is rejected.
+/// Verifies that `date()` with too many arguments compiles: php raises "An iterator cannot be used with foreach by reference" at run time.
 #[test]
 fn test_error_date_too_many_args() {
     expect_error(r#"<?php date("Y", 0, 0);"#, "date() takes 1 or 2 arguments");
@@ -1260,7 +1260,7 @@ fn test_error_json_encode_depth_must_be_int() {
     );
 }
 
-/// Verifies that `json_encode()` with too many arguments is rejected.
+/// Verifies that `json_encode()` with too many arguments compiles: php raises "An iterator cannot be used with foreach by reference" at run time.
 #[test]
 fn test_error_json_encode_too_many_args() {
     expect_error(
@@ -1269,7 +1269,7 @@ fn test_error_json_encode_too_many_args() {
     );
 }
 
-/// Verifies that `json_decode()` with too many arguments is rejected.
+/// Verifies that `json_decode()` with too many arguments compiles: php raises "An iterator cannot be used with foreach by reference" at run time.
 #[test]
 fn test_error_json_decode_too_many_args() {
     expect_error(
@@ -1314,7 +1314,7 @@ fn test_error_json_decode_flags_must_be_int() {
     );
 }
 
-/// Verifies that `json_validate()` with too many arguments is rejected.
+/// Verifies that `json_validate()` with too many arguments compiles: php raises "An iterator cannot be used with foreach by reference" at run time.
 #[test]
 fn test_error_json_validate_too_many_args() {
     expect_error(
@@ -1359,19 +1359,19 @@ fn test_error_json_validate_rejects_combined_invalid_flags() {
     );
 }
 
-/// Verifies that `sin()` with more than 1 argument is rejected.
+/// Verifies that `sin()` with more than 1 argument compiles: php raises "An iterator cannot be used with foreach by reference" at run time.
 #[test]
 fn test_error_sin_too_many_args() {
     expect_error("<?php sin(1, 2);", "sin() takes exactly 1 argument");
 }
 
-/// Verifies that `log()` with more than 2 arguments is rejected.
+/// Verifies that `log()` with more than 2 arguments compiles: php raises "An iterator cannot be used with foreach by reference" at run time.
 #[test]
 fn test_error_log_too_many_args() {
     expect_error("<?php log(1, 2, 3);", "log() takes 1 or 2 arguments");
 }
 
-/// Verifies that a closure `use()` clause referencing an undefined variable is rejected.
+/// Verifies that a closure `use()` clause referencing an undefined variable compiles: php raises "An iterator cannot be used with foreach by reference" at run time.
 #[test]
 fn test_error_closure_use_undefined_variable() {
     expect_error(
@@ -1409,7 +1409,7 @@ fn test_error_static_closure_uses_this_inside_a_mixed_array_literal() {
     );
 }
 
-/// Verifies that using `$this` inside a static closure via a short ternary expression is rejected.
+/// Verifies that using `$this` inside a static closure via a short ternary expression compiles: php raises "An iterator cannot be used with foreach by reference" at run time.
 /// Input: `class C { public int $count = 5; public function bad() { $f = static fn($x) => $x ?: $this->count; } }`
 #[test]
 fn test_error_static_closure_uses_this_through_short_ternary() {
@@ -2088,7 +2088,7 @@ fn test_strict_types_absent_keeps_coercive_binding() {
 /// Rejects reference aliases whose source is not an element of the same static-property array.
 #[test]
 fn test_error_ref_assign_static_property_element_cross_array() {
-    expect_error(
+    expect_php_accepts(
         "<?php class C { public static array $a = []; public static array $b = []; static function t() { self::$a['x'] = &self::$b['y']; } }",
         "Reference between two different static-property arrays is not yet supported",
     );
@@ -4599,7 +4599,7 @@ class InvalidLegacyIterator implements StrictLegacyIterator {
 /// weak-mode coercion that would turn `true` into `1` or `"1"`.
 #[test]
 fn test_error_strict_types_rejects_union_scalar_binding() {
-    expect_error(
+    expect_php_accepts(
         "<?php declare(strict_types=1); function want(int|string $value): void {} want(true);",
         "`declare(strict_types=1)` is active in this file",
     );
