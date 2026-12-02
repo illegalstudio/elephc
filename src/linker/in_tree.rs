@@ -364,26 +364,28 @@ mod tests {
         assert_eq!(counters(), before);
     }
 
-    /// A directive the in-tree assembler does not model is refused, counted under its category
-    /// and handed to the system closure, whose object is the one left behind.
+    /// A directive the in-tree assembler does not model (`.cfi_startproc`, in a balanced frame
+    /// that `as` accepts silently) is refused, counted as a fallback and handed to the system
+    /// closure, whose non-empty object is the one left behind.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
     fn an_unsupported_directive_falls_back_to_the_system_assembler() {
         let _guard = LOCK.lock().unwrap();
         let dir = scratch("fallback");
         let object = dir.join("out.o");
-        let listing = ".globl _main\n.p2align 2\n_main:\n    ret\n.cfi_startproc\n";
+        let listing =
+            ".globl _main\n.p2align 2\n_main:\n.cfi_startproc\n    ret\n.cfi_endproc\n";
         let before = counters();
-        let outcome = assemble_text(mac_arm(), listing, &object, AsmMode::Auto);
+        let outcome = assemble_text(mac_arm(), listing, &object, AsmMode::Auto)
+            .unwrap_or_else(|error| panic!("{error}"));
         let after = counters();
-        // `as` may itself reject the directive on Mach-O; the refusal and the hand-off are
-        // what is asserted here.
+        assert!(!outcome.in_tree);
+        let reason = outcome.fallback_reason.expect("the refusal is reported");
+        assert_eq!(reason, "directive: .cfi_startproc");
         assert_eq!(after.in_tree, before.in_tree);
         assert_eq!(after.fallbacks, before.fallbacks + 1);
-        if let Ok(outcome) = outcome {
-            assert!(!outcome.in_tree);
-            assert!(outcome.fallback_reason.is_some());
-        }
+        let size = std::fs::metadata(&object).expect("the system assembler wrote the object").len();
+        assert!(size > 0, "the object is empty");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
