@@ -21,6 +21,7 @@ use crate::lexer::TokenKind;
 use crate::parser::SharedParseFailure;
 
 pub(crate) mod attributes;
+mod arrow_captures;
 mod classes;
 mod class_like;
 mod constant_expressions;

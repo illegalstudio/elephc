@@ -23,7 +23,7 @@ pub(super) fn lower_closure(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr> {
         variadic_type,
         return_type,
         body,
-        is_arrow: false,
+        is_arrow,
         is_static,
         by_ref_return,
         captures,
@@ -34,7 +34,8 @@ pub(super) fn lower_closure(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr> {
 
     let signature = lower_signature(scope, params, variadic, variadic_by_ref, variadic_type, return_type, false)?;
     let mut lowered_captures: Vec<EvalClosureCapture> = Vec::with_capacity(captures.len());
-    for name in captures {
+    // The shared parser leaves an arrow function's captures empty; they come from the body.
+    for name in captures.into_iter().filter(|_| !is_arrow) {
         if signature.names.contains(&name) || lowered_captures.iter().any(|capture| capture.name() == name) {
             return None;
         }
@@ -43,6 +44,11 @@ pub(super) fn lower_closure(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr> {
     }
     let body = lower_branch(scope, body)?;
     super::validate_body_jumps(scope, &body)?;
+    if is_arrow {
+        if let [crate::eval_ir::EvalStmt::Return(Some(value))] = body.as_slice() {
+            lowered_captures = super::arrow_captures::infer_arrow_closure_captures(value, &signature.names);
+        }
+    }
     let span = expr.span;
     let parameter_attributes = param_attributes
         .into_iter()
