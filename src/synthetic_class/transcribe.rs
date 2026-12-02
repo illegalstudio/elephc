@@ -956,11 +956,6 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
                 cases
             )
         }
-        StmtKind::NestedArrayAssign { target, value } => format!(
-            "Stmt::new(StmtKind::NestedArrayAssign {{ target: {}, value: {} }}, Span::dummy())",
-            expr(target, depth),
-            expr(value, depth)
-        ),
         other => panic!("transcribe: unmodelled statement {:?}", other),
     }
 }
