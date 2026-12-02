@@ -22,6 +22,23 @@ pub(super) fn adapt_fragment(tokens: &[TokenKind], lines: &[i64]) -> Option<Vec<
     }
     let mut input = Vec::with_capacity(tokens.len());
     for (index, (kind, line)) in tokens.iter().zip(lines).enumerate() {
+        if let TokenKind::DocComment(text) = kind {
+            // php's `zendlex()` treats a doc comment as whitespace and parks its text for the
+            // next declaration. Chopper's scanner keeps one only where a declaration can begin,
+            // and the nearest contiguous one wins; everywhere else it is trivia.
+            let span = Span::new(u32::try_from(*line).ok()?, u32::try_from(index).ok()?.checked_add(1)?);
+            match input.last().map(|(token, _): &SpannedToken| token) {
+                Some(Token::DocComment(_)) => {
+                    input.pop();
+                    input.push(spanned(Token::DocComment(text.clone()), span));
+                }
+                None | Some(Token::Semicolon | Token::LBrace | Token::RBrace) => {
+                    input.push(spanned(Token::DocComment(text.clone()), span));
+                }
+                _ => {}
+            }
+            continue;
+        }
         let token = shared_token(kind, index.checked_sub(1).map(|index| &tokens[index]), tokens.get(index + 1))?;
         // In a braced interpolation the expression's line token retains its own
         // fragment-relative value even though token metadata belongs to the outer string.
@@ -37,6 +54,22 @@ pub(super) fn adapt_fragment(tokens: &[TokenKind], lines: &[i64]) -> Option<Vec<
             }
             _ => spanned(token, span),
         });
+    }
+    // A docblock directly before a token that closes or continues a construct (`}`, `else`,
+    // `catch`, `;`, `)`, ...) documents nothing; the scanner drops the same ones.
+    let mut index = 0;
+    while index + 1 < input.len() {
+        if matches!(input[index].0, Token::DocComment(_)) && matches!(
+            input[index + 1].0,
+            Token::RBrace | Token::Eof | Token::Else | Token::ElseIf | Token::Catch | Token::Finally
+                | Token::While | Token::Default | Token::EndIf | Token::EndWhile | Token::EndFor
+                | Token::EndForeach | Token::EndSwitch | Token::EndDeclare | Token::Semicolon
+                | Token::RParen | Token::RBracket | Token::Comma
+        ) {
+            input.remove(index);
+        } else {
+            index += 1;
+        }
     }
     Some(input)
 }
