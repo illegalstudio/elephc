@@ -438,6 +438,28 @@ ArrayObject
 "#);
 }
 
+/// Dynamic unpack keeps generic `object` arguments boxed for Closure and ordinary objects.
+#[test]
+fn test_dynamic_unpack_preserves_generic_object_boxes() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function keepObject(object $value): object { return $value; }
+$closure = fn(): int => 1;
+$ordinary = new stdClass();
+$closureArgs = ['value' => $closure];
+$ordinaryArgs = ['value' => $ordinary];
+$mixedClosure = keepObject(...[...$closureArgs]);
+$mixedOrdinary = keepObject(...[...$ordinaryArgs]);
+echo get_class($mixedClosure), '|', (int) ($mixedClosure === $closure), "\n";
+echo get_class($mixedOrdinary), '|', (int) ($mixedOrdinary === $ordinary), "\n";
+unset($mixedClosure, $mixedOrdinary, $closureArgs, $ordinaryArgs, $closure, $ordinary);
+"#,
+    );
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "Closure|1\nstdClass|1\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// PHP evaluates every argument before it checks a declared parameter type, so a rejected
 /// `mixed` argument still lets a later argument's side effects run, positional or named; a
 /// named-class declaration still receives the unboxed object when the check passes.
