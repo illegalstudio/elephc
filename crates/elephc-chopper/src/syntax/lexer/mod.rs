@@ -15,6 +15,7 @@ mod literals;
 /// Rewrites reserved words that are segments of a qualified name into identifiers.
 mod qualified_names;
 mod scan;
+pub(crate) use scan::{drop_undocumenting_doc_comments, retain_declaration_doc_comment};
 /// Lexer token module.
 pub mod token;
 

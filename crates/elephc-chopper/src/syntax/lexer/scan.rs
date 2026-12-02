@@ -55,6 +55,13 @@ pub(super) fn scan_tokens_in_source(
     // follows, and the statement loops would otherwise parse it as the start of one. The same
     // holds in front of a token that continues the construct before it rather than starting a
     // statement (`} /** x */ else`, `} /** x */ catch`, `do {} /** x */ while`, `default:`).
+    drop_undocumenting_doc_comments(&mut tokens);
+    super::qualified_names::identify_reserved_name_segments(&mut tokens);
+    Ok(tokens)
+}
+
+/// Removes every retained docblock that sits in front of a token documenting nothing.
+pub(crate) fn drop_undocumenting_doc_comments(tokens: &mut Vec<SpannedToken>) {
     let mut index = 0;
     while index + 1 < tokens.len() {
         if matches!(tokens[index].0, Token::DocComment(_))
@@ -65,8 +72,6 @@ pub(super) fn scan_tokens_in_source(
             index += 1;
         }
     }
-    super::qualified_names::identify_reserved_name_segments(&mut tokens);
-    Ok(tokens)
 }
 
 /// Whether a retained docblock directly in front of `next` can be dropped: `next` closes a block
@@ -104,7 +109,7 @@ fn doc_comment_documents_nothing_before(next: &Token) -> bool {
 /// consumes them as declaration metadata, so retaining them after an open tag, statement
 /// terminator, or block boundary preserves class reflection while avoiding synthetic syntax in
 /// ordinary PHP constructs such as `function (/** @var T */ T $value)`.
-fn retain_declaration_doc_comment(tokens: &mut Vec<SpannedToken>, doc_comment: SpannedToken) {
+pub(crate) fn retain_declaration_doc_comment(tokens: &mut Vec<SpannedToken>, doc_comment: SpannedToken) {
     match tokens.last().map(|(token, _)| token) {
         Some(Token::DocComment(_)) => {
             // PHP exposes the nearest contiguous docblock as declaration metadata.
