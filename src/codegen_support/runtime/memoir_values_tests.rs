@@ -6,7 +6,7 @@
 //!
 //! Key details:
 //! - Includes the APM fixed-data slots from main 8fd1043dbe.
-//! - The current baseline includes reviewed value-ownership fixes component-diffed against merge base 151d0b78.
+//! - The current baseline includes reviewed value-ownership fixes rebased through main 3faa35c4d9.
 //! - All supported targets cover independent emission flags and optional memory features.
 //! - Fixed-data bytes and dead-strip label bookkeeping participate in each fingerprint.
 
