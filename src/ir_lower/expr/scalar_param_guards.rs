@@ -26,7 +26,9 @@
 //!   them) and checked without a "called in" suffix under `strict_types=1`.
 //! - A method whose overrides (subclasses, implementors) declare a different parameter is not
 //!   checked: the guard only knows the receiver's static class, PHP binds the selected method.
-//! - `?T`, unions, `mixed` and a `T $p = null` default stay accepting `null`.
+//! - A nullable scalar or scalar union (`?T`, `int|float`) is bound by `Op::ScalarParamBind`
+//!   (`scalar_param_binding`), which converts as PHP does; `mixed` and a `T $p = null` default
+//!   stay accepting `null` unchecked.
 //! - The checker records each such argument (`CheckResult::scalar_guard_arg_sites`) so the AST
 //!   optimizer keeps the call `may_throw`; both sides share `types::param_binding`'s predicates.
 
@@ -226,9 +228,9 @@ pub(super) enum GuardSource {
 
 /// Returns the declared scalar a runtime-typed argument must be checked against.
 ///
-/// `None` means no guard is needed: the call is not a user call, the parameter accepts `null`
-/// or is not a plain scalar (`param_binding::runtime_scalar_guard_param`), the value is not
-/// boxed, or `source` says the value cannot hold a refused type.
+/// `None` means no guard is needed: the call is not a user call, the parameter is not a scalar
+/// or scalar union (`param_binding::runtime_scalar_guard_param`), the value is not boxed, or
+/// `source` says the value cannot hold a refused type. A scalar union is returned whole.
 pub(super) fn guarded_scalar_param(
     ctx: &LoweringContext<'_, '_>,
     sig: &FunctionSig,
@@ -244,9 +246,11 @@ pub(super) fn guarded_scalar_param(
         return None;
     }
     let declared = crate::types::param_binding::runtime_scalar_guard_param(sig, index)?;
-    if matches!(declared, PhpType::Union(_)) {
-        // Scalar unions use the multi-member guard in call argument coercion, not the
-        // single-scalar conversion instruction.
+    // A scalar union (`?string`, `int|float`) is bound by `Op::ScalarParamBind`; any other
+    // union keeps the multi-member acceptance guard in call argument coercion.
+    if matches!(declared, PhpType::Union(_))
+        && !super::scalar_param_binding::scalar_union_param_declaration(declared)
+    {
         return None;
     }
     // The check uses the signature lowering resolved from the receiver's static class, but PHP
@@ -349,6 +353,9 @@ pub(super) fn deferred_guard_source(ctx: &LoweringContext<'_, '_>, arg: &Expr) -
 /// `release_on_refusal`, an owned operand that is not itself published is released before the
 /// throw, together with `also_release`: the call's other unpublished owned operands, which no
 /// cleanup root covers either (they become extra operands the refusal path releases).
+///
+/// A scalar-union parameter instead gets one `Op::ScalarParamBind`, which yields the owned box
+/// (or `?int` pair) PHP binds; `release_on_refusal` and `also_release` do not apply to it.
 pub(super) fn guard_scalar_param(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
@@ -381,10 +388,20 @@ pub(super) fn guard_scalar_param(
     };
     // The instruction's span is the site its diagnostics report: an `int` binding's precision
     // deprecation names the parameter's declaration file and line, as in PHP.
-    let diagnostic_span = match declared {
+    let diagnostic_span = match &declared {
         PhpType::Int => param_decl_site(&callable, index).unwrap_or(span),
+        PhpType::Union(members) if members.contains(&PhpType::Int) => {
+            param_decl_site(&callable, index).unwrap_or(span)
+        }
         _ => span,
     };
+    if matches!(declared, PhpType::Union(_)) {
+        // The binding yields the box (or `?int` pair) the callee receives; a refusal leaves
+        // the operand to its cleanup root, so the union path never takes `release_on_refusal`.
+        return Some(super::scalar_param_binding::emit_scalar_union_bind(
+            ctx, value, &declared, &prefix, &suffix, span, diagnostic_span,
+        ));
+    }
     emit_scalar_guard(
         ctx, value, &declared, &prefix, &suffix, span,
         ScalarGuardEmit { release_on_refusal, also_release: also_release.to_vec(), diagnostic_span },

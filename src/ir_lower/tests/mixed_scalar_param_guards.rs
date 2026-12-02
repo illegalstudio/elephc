@@ -203,3 +203,42 @@ echo walk(["a", "b"]), walkTwo(["a", "b", "c"]);
         && inst.result.is_some_and(|value| value_type(two, value) == Some(crate::ir::IrType::Str))),
         "the first converted string is published before the second check");
 }
+
+/// Counts the scalar-union bindings emitted in one lowered function.
+fn scalar_bindings(module: &crate::ir::Module, name: &str) -> usize {
+    module.functions.iter().find(|function| function.name == name)
+        .unwrap_or_else(|| panic!("missing function {name}"))
+        .instructions.iter().filter(|inst| inst.op == Op::ScalarParamBind).count()
+}
+
+/// A runtime-typed argument bound to a nullable scalar or scalar union is converted by one
+/// `ScalarParamBind`, replacing the acceptance-only guard; a statically typed argument, a plain
+/// scalar parameter and a builtin emit none. Every supported target lowers the instruction.
+#[test]
+fn mixed_argument_to_scalar_union_parameter_is_bound_only_where_needed() {
+    let source = r#"<?php
+function takeNullable(?string $s): string { return (string) $s; }
+function takeUnion(int|float $n): string { return (string) $n; }
+function takeNullableInt(?int $i): int { return (int) $i; }
+function take(string $s): string { return $s; }
+function fromMixed(mixed $v): string { return takeNullable($v) . takeUnion($v) . takeNullableInt($v); }
+function fromTyped(string $v, int $i): string { return takeNullable($v) . takeUnion($i) . take($v); }
+function intoBuiltin(mixed $v): int { return strlen($v); }
+echo fromMixed("1"), fromTyped("b", 1), intoBuiltin("c");
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(
+            source,
+            std::path::Path::new("main.php"),
+            std::path::Path::new("."),
+            crate::codegen::platform::Target::parse(target).unwrap(),
+        );
+        assert_eq!(scalar_bindings(&module, "fromMixed"), 3, "{target}");
+        assert_eq!(scalar_bindings(&module, "fromTyped"), 0, "{target}");
+        assert_eq!(scalar_bindings(&module, "intoBuiltin"), 0, "{target}");
+        let asm = crate::codegen::generate_user_asm_from_ir(&module, false, false)
+            .unwrap_or_else(|error| panic!("{target}: {error:?}"));
+        assert!(asm.contains("takeNullable(): Argument #1 ($s) must be of type ?string, "),
+            "{target}: the refusal names the parameter");
+    }
+}
