@@ -256,10 +256,8 @@ pub fn emit_exit_code_helper(emitter: &mut Emitter) {
         | (super::super::platform::Platform::Linux, Arch::AArch64) => {
             emitter.instruction("mov x19, x0");                                 // stash the exit code in a callee-saved register (this path never returns)
             emitter.instruction("bl __rt_ob_flush_all");                        // drain still-active output buffers to stdout before terminating
-            if emitter.exit_hook.is_some() {
-                emitter.instruction("mov x0, x19");                             // the exit hook is told the exit status (review: it was told whatever the flush left)
-            }
-            emit_exit_hook(emitter);
+            emitter.instruction("mov x0, x19");                                 // the exit hook is told the exit status (review: it was told whatever the flush left)
+            emitter.instruction("bl __rt_run_exit_hook");                       // the hook the program's entry published, if any: this helper lives in a runtime object shared by programs with and without hosted extensions
             emitter.instruction("mov x0, x19");                                 // restore the exit code into the syscall argument register
             emitter.syscall(1);
         }
@@ -267,10 +265,8 @@ pub fn emit_exit_code_helper(emitter: &mut Emitter) {
             emitter.instruction("mov rbx, rdi");                                // stash the exit code in a callee-saved register (this path never returns)
             emitter.instruction("and rsp, -16");                                // realign the stack for the flush call (this path never returns)
             emitter.instruction("call __rt_ob_flush_all");                      // drain still-active output buffers to stdout before terminating
-            if emitter.exit_hook.is_some() {
-                emitter.instruction("mov edi, ebx");                            // the exit hook is told the exit status (review: it was told whatever the flush left)
-            }
-            emit_exit_hook(emitter);
+            emitter.instruction("mov edi, ebx");                                // the exit hook is told the exit status (review: it was told whatever the flush left)
+            emitter.instruction("call __rt_run_exit_hook");                     // the hook the program's entry published, if any: this helper lives in a runtime object shared by programs with and without hosted extensions
             emitter.instruction("mov edi, ebx");                                // move the stashed exit code into the SysV exit argument register
             emitter.instruction("mov eax, 231");                                // Linux x86_64 syscall 231 = exit_group
             emitter.instruction("syscall");                                     // terminate the process through the Linux x86_64 syscall ABI
