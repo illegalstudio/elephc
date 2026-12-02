@@ -526,6 +526,11 @@ pub(crate) struct ModulePreset {
     php_shutdown_drain: Option<bool>,
     mixed_string_sharing: [Option<bool>; 2],
     count_guard_sharing: Option<bool>,
+    /// The immutable source-body facts, decided before codegen releases any body.
+    module_runtime_facts: Option<module_runtime::ModuleRuntimeFacts>,
+    literal_property_read_helpers: Option<super::shared_literal_property_read::ReadPlan>,
+    literal_property_write_helpers: Option<super::shared_literal_property_write::WritePlan>,
+    global_reference_names: Option<std::sync::Arc<std::collections::HashSet<String>>>,
     /// `compatible_class_ids_memo` across chunks: its keys are only known at the sites, so the
     /// first chunk that asks computes and every other one reads.
     compatible_class_ids:
@@ -2035,6 +2040,19 @@ impl SharedCodegenState {
             php_shutdown_drain: self.php_shutdown_drain,
             mixed_string_sharing: self.mixed_string_sharing,
             count_guard_sharing: self.count_guard_sharing,
+            module_runtime_facts: self.module_runtime_facts.get().copied(),
+            literal_property_read_helpers: self
+                .literal_property_read_helpers
+                .as_ref()
+                .map(|plan| plan.labels_only()),
+            literal_property_write_helpers: self
+                .literal_property_write_helpers
+                .as_ref()
+                .map(|plan| plan.labels_only()),
+            global_reference_names: self
+                .global_reference_names
+                .get()
+                .map(|names| std::sync::Arc::new(names.clone())),
             compatible_class_ids: Default::default(),
         })
     }
@@ -2050,6 +2068,16 @@ impl SharedCodegenState {
         self.php_shutdown_drain = preset.php_shutdown_drain;
         self.mixed_string_sharing = preset.mixed_string_sharing;
         self.count_guard_sharing = preset.count_guard_sharing;
+        self.literal_property_read_helpers =
+            preset.literal_property_read_helpers.as_ref().map(|plan| plan.labels_only());
+        self.literal_property_write_helpers =
+            preset.literal_property_write_helpers.as_ref().map(|plan| plan.labels_only());
+        if let Some(facts) = preset.module_runtime_facts {
+            let _ = self.module_runtime_facts.set(facts);
+        }
+        if let Some(names) = &preset.global_reference_names {
+            let _ = self.global_reference_names.set((**names).clone());
+        }
         self.preset = Some(std::sync::Arc::clone(preset));
     }
 

@@ -2751,6 +2751,8 @@ fn module_declares_shutdown_drain(module: &Module) -> bool {
 pub(super) fn prefill_module_facts(module: &Module, shared: &mut SharedCodegenState) {
     use super::lower_inst::MixedStringContextMode;
     shared.module_runtime_facts(module);
+    // Reads every function body, which codegen releases as it emits: decide it up front.
+    shared.global_has_reference(module, "");
     shared.php_shutdown_drain(|| module_declares_shutdown_drain(module));
     super::shared_mixed_string::module_shares_mixed_string_ladder(
         module,

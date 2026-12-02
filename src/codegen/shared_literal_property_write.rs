@@ -38,6 +38,14 @@ pub(super) struct WritePlan {
     labels: HashMap<WriteKey, String>,
 }
 
+impl WritePlan {
+    /// What a codegen worker needs: the labels to call. The helper bodies are emitted once, by
+    /// the serial pass, before the workers start and before any body is released.
+    pub(super) fn labels_only(&self) -> Self {
+        Self { helpers: Vec::new(), labels: self.labels.clone() }
+    }
+}
+
 /// Selects only already evaluated literal writes with a supported borrowed argument ABI.
 fn literal_site(function: &Function, inst: &Instruction) -> Option<(DataId, ValueId)> {
     if function.name.starts_with(PREFIX)

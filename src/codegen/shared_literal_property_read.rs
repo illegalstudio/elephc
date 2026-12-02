@@ -35,6 +35,14 @@ pub(super) struct ReadPlan {
     labels: HashMap<ReadKey, String>,
 }
 
+impl ReadPlan {
+    /// What a codegen worker needs: the labels to call. The helper bodies are emitted once, by
+    /// the serial pass, before the workers start and before any body is released.
+    pub(super) fn labels_only(&self) -> Self {
+        Self { helpers: Vec::new(), labels: self.labels.clone() }
+    }
+}
+
 /// Returns the original ordinary-read default when no explicit fetch mode exists.
 fn fetch_mode(inst: &Instruction) -> PropertyFetchMode {
     match inst.immediate {
