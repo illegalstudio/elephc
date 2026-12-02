@@ -14,8 +14,9 @@
 //!   2. the order of the symbol table (and with it the string table and the symbol numbers
 //!      inside relocations): symbols are compared as a set of
 //!      `(name, type, section, description, value)`;
-//!   3. the `L` assembler-local labels the writer keeps as local symbols where `as` addresses
-//!      the same place as an offset from a neighbouring symbol: every relocation is resolved to
+//!   3. a non-exported `L` assembler-local label kept as a local symbol on one side where the
+//!      other addresses the same place as an offset from a neighbouring symbol: every
+//!      relocation is resolved to
 //!      `(kind, target, addend)`, where a target defined in this object is the place
 //!      (section, offset) it names and an undefined one is its name, so a relocation against
 //!      `Lfoo` and one against `ltmp1 + offset` are the same relocation.
@@ -222,7 +223,9 @@ fn canonicalize(bytes: &[u8]) -> Option<Canonical> {
     }
     let mut symbols: Vec<SymbolRecord> = table
         .iter()
-        .filter(|symbol| !symbol.0.starts_with("ltmp") && !symbol.0.starts_with('L'))
+        .filter(|symbol| {
+            !symbol.0.starts_with("ltmp") && !(symbol.0.starts_with('L') && symbol.1 & 0x01 == 0)
+        })
         .cloned()
         .collect();
     symbols.sort();

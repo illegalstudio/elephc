@@ -45,11 +45,12 @@ fn object_writer_skips_local_labels_and_repeated_pair_targets() {
     let object = assemble(&text).expect("the in-tree assembler handles the listing");
     let hashes = WRITE_NAME_HASHES.with(|cell| cell.get());
     assert!(hashes <= pairs + 10, "{hashes} name hashes for {pairs} address loads");
-    // The symbol string table: the relocated `L` label and every target are named, the branch
-    // targets are not.
+    // The symbol string table: every target is named; neither the branch targets nor the relocated
+    // `L` label are (as `as` does, the label is addressed as an offset from the section's `ltmp`
+    // symbol).
     let names = |name: &str| object.windows(name.len() + 1).any(|window| *window == [name.as_bytes(), b"\0"].concat());
-    assert!(names("_main") && names("Ltable") && names("_sym0") && names("_sym199"));
-    assert!(!names("Lnext0") && !names("Lnext299"));
+    assert!(names("_main") && names("_sym0") && names("_sym199") && names("ltmp1"));
+    assert!(!names("Ltable") && !names("Lnext0") && !names("Lnext299"));
 }
 
 /// An instruction text with no symbolic operand is parsed once per slice: repeats take the word

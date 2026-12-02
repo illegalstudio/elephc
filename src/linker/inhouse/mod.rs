@@ -1078,11 +1078,14 @@ fn write_object(layout: &Layout<'_>, sections: [Vec<u8>; 3], relocs: Vec<Pending
             }
         }
     }
+    // An `L` label a relocation targets is not a symbol: `as` addresses the place as an offset from
+    // the nearest symbol before it in its section (the section's `ltmp` symbol when none precedes).
+    let mut atom_targets: Vec<(u32, Place)> = Vec::new();
     for (&name, &slot) in &slot_of {
         if is_assembler_local(name) && !layout.exported.contains_key(name) {
             hashes += 2;
             if let Some(&place) = layout.labels.get(name) {
-                defined.push((name, place, None, Some(slot)));
+                atom_targets.push((slot, place));
             }
         }
     }
@@ -1101,13 +1104,15 @@ fn write_object(layout: &Layout<'_>, sections: [Vec<u8>; 3], relocs: Vec<Pending
             .filter_map(|sect| section_of(sect).map(|id| (sect, id)))
             .collect();
     let mut section_symbols = 0usize;
+    let mut ltmp_ids: [Option<SymbolId>; 3] = [None; 3];
+    let mut atoms: [Vec<(u64, SymbolId)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     let mut add_section_symbols_through =
         |object: &mut Object<'_>, sect: Option<Sect>| {
             while let Some(&(candidate, id)) = present.get(section_symbols) {
                 if sect.is_some_and(|wanted| (wanted as u8) < (candidate as u8)) {
                     break;
                 }
-                object.add_symbol(Symbol {
+                ltmp_ids[candidate as usize] = Some(object.add_symbol(Symbol {
                     name: format!("ltmp{section_symbols}").into_bytes(),
                     value: 0,
                     size: 0,
@@ -1116,7 +1121,7 @@ fn write_object(layout: &Layout<'_>, sections: [Vec<u8>; 3], relocs: Vec<Pending
                     weak: false,
                     section: SymbolSection::Section(id),
                     flags: SymbolFlags::None,
-                });
+                }));
                 section_symbols += 1;
             }
         };
@@ -1144,11 +1149,29 @@ fn write_object(layout: &Layout<'_>, sections: [Vec<u8>; 3], relocs: Vec<Pending
             section: SymbolSection::Section(section),
             flags: SymbolFlags::None,
         });
+        atoms[place.sect as usize].push((place.offset, id));
         if let Some(slot) = slot {
             slot_symbols[slot as usize] = Some(id);
         }
     }
     add_section_symbols_through(&mut object, None);
+    // Each targeted `L` label becomes an offset from the nearest symbol at or before it.
+    let mut slot_delta = vec![0i64; slot_symbols.len()];
+    for atom_list in &mut atoms {
+        atom_list.sort_by_key(|(offset, _)| *offset);
+    }
+    for (slot, place) in atom_targets {
+        let list = &atoms[place.sect as usize];
+        let (base, id) = match list.partition_point(|(offset, _)| *offset <= place.offset).checked_sub(1) {
+            Some(at) => list[at],
+            None => match ltmp_ids[place.sect as usize] {
+                Some(id) => (0, id),
+                None => return unsupported("relocation in an empty section", "L label"),
+            },
+        };
+        slot_symbols[slot as usize] = Some(id);
+        slot_delta[slot as usize] = (place.offset - base) as i64;
+    }
     // The undefined symbols, sorted by name as `as` lists them: the relocation targets nothing in
     // this object defines, and the common symbols, which `as` writes as undefined externals whose
     // value is the size and whose description holds the alignment (`log2 << 8`). The object
@@ -1204,7 +1227,7 @@ fn write_object(layout: &Layout<'_>, sections: [Vec<u8>; 3], relocs: Vec<Pending
                 Relocation {
                     offset: reloc.offset,
                     symbol,
-                    addend: reloc.addend,
+                    addend: reloc.addend + slot_delta[slot as usize],
                     flags: RelocationFlags::MachO {
                         r_type: reloc.r_type,
                         r_pcrel: reloc.r_pcrel,

@@ -214,7 +214,12 @@ fn verify_against_system(
         Comparison::Equivalent => {
             VERIFIED_NORMALIZED.fetch_add(1, Ordering::Relaxed);
             trace("verified-normalized", &object.len().to_string(), label);
-            let _ = std::fs::remove_file(&reference_path);
+            // `ELEPHC_ASM_VERIFY_KEEP=1` keeps both objects of a normalized pair for `cmp`/`nm`.
+            if std::env::var_os("ELEPHC_ASM_VERIFY_KEEP").is_some() {
+                let _ = std::fs::write(sibling(obj_path, "intree"), object);
+            } else {
+                let _ = std::fs::remove_file(&reference_path);
+            }
             return Ok(());
         }
         Comparison::Different(difference) => difference,
@@ -379,6 +384,28 @@ mod tests {
             assert!(!outcome.in_tree);
             assert!(outcome.fallback_reason.is_some());
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A listing with a directive the in-tree assembler refuses (`.subsections_via_symbols`)
+    /// falls back to `as`, and the object that results still links and runs.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn a_fallback_listing_still_links_and_runs() {
+        let _guard = LOCK.lock().unwrap();
+        let dir = scratch("fallback_run");
+        let object = dir.join("out.o");
+        let listing = ".globl _main\n.p2align 2\n_main:\n    mov x0, #7\n    ret\n.subsections_via_symbols\n";
+        let outcome = assemble_text(mac_arm(), listing, &object, AsmMode::Auto)
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(!outcome.in_tree);
+        let reason = outcome.fallback_reason.expect("the refusal is reported");
+        assert!(reason.contains("subsections_via_symbols"), "{reason}");
+        let exe = dir.join("prog");
+        let link = std::process::Command::new("cc").arg(&object).arg("-o").arg(&exe).output().unwrap();
+        assert!(link.status.success(), "{}", String::from_utf8_lossy(&link.stderr));
+        let run = std::process::Command::new(&exe).status().unwrap();
+        assert_eq!(run.code(), Some(7));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
