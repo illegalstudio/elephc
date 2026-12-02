@@ -124,12 +124,10 @@ fn receiver_uses_only(
 }
 
 /// Whether a scalar parameter guard's last operand is the receiver its per-class override table
-/// reads (an `o` table after the `U+001E` separator). The guard only loads that receiver's class
-/// id on its cold path; it never releases it, unlike the owned operands a refusal releases.
+/// reads ([`crate::ir::scalar_param_guard_reads_receiver`], the decoder codegen uses too).
 fn guard_reads_receiver_operand(instruction: &crate::ir::Instruction, data: &DataPool) -> bool {
     let Some(Immediate::Data(id)) = instruction.immediate else { return false; };
     data.strings
         .get(id.as_raw() as usize)
-        .and_then(|encoded| encoded.split_once('\u{1e}'))
-        .is_some_and(|(_, table)| table.starts_with('o'))
+        .is_some_and(|encoded| crate::ir::scalar_param_guard_reads_receiver(encoded))
 }
