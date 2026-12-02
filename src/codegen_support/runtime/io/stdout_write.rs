@@ -81,8 +81,6 @@ pub fn emit_stdout_write(emitter: &mut Emitter, web: bool, mbstring: bool) {
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_headers_sent");
     emitter.instruction("mov x10, #1");
     emitter.instruction("str x10, [x9]");
-    if mbstring { super::response_metadata::commit(emitter); }
-
     if web {
         // -- web build: route through elephc_web_write when capture is enabled --
         let capture_symbol = emitter.target.extern_symbol("elephc_web_capture");
@@ -95,6 +93,11 @@ pub fn emit_stdout_write(emitter: &mut Emitter, web: bool, mbstring: bool) {
 
     // -- plain write(1, ptr, len) syscall path --
     emitter.label("__rt_stdout_write_syscall");
+    // A captured `--web` response is committed by elephc-web when it streams the first byte, and
+    // `header()` after that point warns there; only bytes that reach the terminal freeze the
+    // response metadata here. Committing at capture made every `header()` after an `echo` fail in
+    // any web program that links the mbstring bridge.
+    if mbstring { super::response_metadata::commit(emitter); }
     if emitter.phpext_output {
         emitter.bl_c("elephc_php_write");                                        // park native state while PHP handles output and possible reentry
         crate::codegen_support::cdylib::emit_host_callback_check(emitter, "__rt_stdout_write_done");
@@ -154,8 +157,6 @@ fn emit_stdout_write_x86_64(emitter: &mut Emitter, web: bool, mbstring: bool) {
     // Real output has escaped every active PHP output buffer.
     crate::codegen_support::abi::emit_symbol_address(emitter, "r11", "_headers_sent");
     emitter.instruction("mov QWORD PTR [r11], 1");
-    if mbstring { super::response_metadata::commit(emitter); }
-
     if web {
         // -- web build: route through elephc_web_write when capture is enabled --
         let capture_symbol = emitter.target.extern_symbol("elephc_web_capture");
@@ -169,6 +170,11 @@ fn emit_stdout_write_x86_64(emitter: &mut Emitter, web: bool, mbstring: bool) {
 
     // -- plain write(1, ptr, len) syscall path --
     emitter.label("__rt_stdout_write_syscall");
+    // A captured `--web` response is committed by elephc-web when it streams the first byte, and
+    // `header()` after that point warns there; only bytes that reach the terminal freeze the
+    // response metadata here. Committing at capture made every `header()` after an `echo` fail in
+    // any web program that links the mbstring bridge.
+    if mbstring { super::response_metadata::commit(emitter); }
     if emitter.phpext_output {
         emitter.bl_c("elephc_php_write");                                        // park native state while PHP handles output and possible reentry
         crate::codegen_support::cdylib::emit_host_callback_check(emitter, "__rt_stdout_write_done");
