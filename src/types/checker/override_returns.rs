@@ -153,6 +153,13 @@ impl Checker {
                 }
                 for member in members.iter().filter(|member| member.own_type.is_none()) {
                     changed |= self.set_override_return(&member.class_name, key, is_static, &agreed);
+                    if permanent {
+                        self.override_unified_abstracts.insert((
+                            member.class_name.clone(),
+                            key.to_string(),
+                            is_static,
+                        ));
+                    }
                 }
             }
             None if !permanent => {
@@ -179,6 +186,13 @@ impl Checker {
                 for member in &members {
                     changed |=
                         self.set_override_return(&member.class_name, key, is_static, &physical);
+                    if member.impl_class.is_none() {
+                        self.override_unified_abstracts.insert((
+                            member.class_name.clone(),
+                            key.to_string(),
+                            is_static,
+                        ));
+                    }
                     let (Some(impl_class), Some(own_type)) = (&member.impl_class, &member.own_type)
                     else {
                         continue;
