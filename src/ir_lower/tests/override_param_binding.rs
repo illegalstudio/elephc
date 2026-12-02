@@ -28,7 +28,8 @@ fn shape(module: &Module, name: &str) -> (Vec<String>, usize) {
 }
 
 /// A wider override gets its own arm, deepest first; an override that only renames its
-/// parameter, a private method, a final class and `parent::` keep the ordinary call.
+/// parameter and a final class keep the ordinary call. (`lower_source` keeps free functions
+/// only; private methods are covered end to end in `mixed_scalar_param_guards`.)
 #[test]
 fn only_overrides_that_bind_differently_get_an_arm() {
     let module = super::lower_source(
@@ -63,12 +64,27 @@ echo wider(new L2, 1), renamed(new R1, "a"), fin(new F, "b"), (new L1)->callP("c
         assert!(!tests.iter().any(|test| !test.eq_ignore_ascii_case("Stringable")), "{name}: {tests:?}");
         assert_eq!(calls, 1, "{name}");
     }
-    let call_p = module.functions.iter().find(|function| function.name.ends_with("callp"))
-        .or_else(|| module.functions.iter().find(|function| function.name.to_lowercase().contains("callp")));
-    if let Some(call_p) = call_p {
-        assert!(!call_p.instructions.iter().any(|inst| inst.op == Op::InstanceOf), "a private method has no override");
-    }
     for function in &module.functions {
         crate::ir::validate_function(function).unwrap_or_else(|error| panic!("{}: {error:?}", function.name));
     }
+}
+
+/// Arguments are evaluated once before the arms, so a call nested in another's argument list
+/// adds its own ladder once instead of once per arm of the enclosing call (which grew as
+/// (arms + 1)^depth).
+#[test]
+fn nested_calls_do_not_repeat_their_ladder_per_arm() {
+    let module = super::lower_source(
+        r#"<?php
+class A { function f(string $s) { return $s . "a"; } }
+class B extends A { function f(?string $s) { return $s . "b"; } }
+class C extends A { function f(mixed $s) { return $s . "c"; } }
+function g(A $o) { return $o->f($o->f($o->f($o->f($o->f($o->f("x")))))); }
+echo g(new B), g(new C), g(new A);
+"#,
+    );
+    let (tests, calls) = shape(&module, "g");
+    let arms = tests.iter().filter(|name| !name.eq_ignore_ascii_case("Stringable")).count();
+    assert_eq!(arms, 6 * 2, "two arms per call: {tests:?}");
+    assert_eq!(calls, 6 * 3, "each call lowered once per arm plus its fallback");
 }
