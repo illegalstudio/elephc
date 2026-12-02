@@ -242,3 +242,23 @@ echo fromMixed("1"), fromTyped("b", 1), intoBuiltin("c");
             "{target}: the refusal names the parameter");
     }
 }
+
+/// A compiler-injected internal class implements PHP's internal argument coercion itself (the
+/// coercive `null` deprecation of `GMP::__construct(string|int $num)` included), so a runtime
+/// value bound to its scalar union is left to it in coercive mode and bound only under
+/// `strict_types=1`.
+#[test]
+fn internal_class_scalar_union_is_bound_only_in_strict_mode() {
+    let body = "function box(mixed $v): mixed { return $v; }\n$g = new GMP(box(null));\necho gmp_strval($g);\n";
+    for (strict, expected) in [(false, 0), (true, 1)] {
+        let source = if strict {
+            format!("<?php\ndeclare(strict_types=1);\n{body}")
+        } else {
+            format!("<?php\n{body}")
+        };
+        let module = super::lower_source(&source);
+        let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
+        let bindings = main.instructions.iter().filter(|inst| inst.op == Op::ScalarParamBind).count();
+        assert_eq!(bindings, expected, "strict_types={strict}");
+    }
+}

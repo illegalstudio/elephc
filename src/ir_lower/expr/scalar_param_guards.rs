@@ -28,9 +28,10 @@
 //!   them) and checked without a "called in" suffix under `strict_types=1`.
 //! - A method whose overrides (subclasses, implementors) declare a different parameter is not
 //!   checked: the guard only knows the receiver's static class, PHP binds the selected method.
-//! - A nullable scalar or scalar union (`?T`, `int|float`) is bound by `Op::ScalarParamBind`
-//!   (`scalar_param_binding`), which converts as PHP does; `mixed` and a `T $p = null` default
-//!   stay accepting `null` unchecked.
+//! - A nullable scalar or scalar union (`?T`, `int|float`, and a `T $p = null` parameter the
+//!   signature widens to `?T`) is bound by `Op::ScalarParamBind` (`scalar_param_binding`), which
+//!   converts as PHP does; a `mixed` parameter is never checked. In coercive mode a union bound
+//!   to a compiler-injected internal class is left to that class's own coercion.
 //! - The checker records each such argument (`CheckResult::scalar_guard_arg_sites`) so the AST
 //!   optimizer keeps the call `may_throw`; both sides share `types::param_binding`'s predicates.
 
@@ -252,6 +253,15 @@ pub(super) fn guarded_scalar_param(
     // union keeps the multi-member acceptance guard in call argument coercion.
     if matches!(declared, PhpType::Union(_))
         && !super::scalar_param_binding::scalar_union_param_declaration(declared)
+    {
+        return None;
+    }
+    // A compiler-injected internal class or extern implements PHP's internal argument
+    // coercion in its own body (the weak-mode `null` deprecation included), so coercive mode
+    // leaves a scalar union to it, as the acceptance guard did; strict mode still binds.
+    if matches!(declared, PhpType::Union(_))
+        && !crate::source::current_strict_types()
+        && super::call_arg_coercion::internal_callee_handles_coercion(ctx)
     {
         return None;
     }

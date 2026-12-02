@@ -102,8 +102,9 @@ pub(crate) fn property_ref_type_code(ty: &PhpType) -> Option<u8> {
 ///
 /// Only a by-value, non-variadic parameter declared `int`, `float`, `string` or `bool`, or a
 /// union of those with `false` and `null` (`?string`, `int|float`), qualifies; `mixed` and
-/// non-scalar declarations do not. A plain scalar whose default is `null` (PHP makes it
-/// implicitly nullable) does not qualify either. EIR lowering emits the check (for a union,
+/// non-scalar declarations do not. An implicitly nullable `T $p = null` is normally widened to
+/// `?T` by the signature and qualifies as that union; a plain scalar still carrying a `null`
+/// default does not. EIR lowering emits the check (for a union,
 /// the `Op::ScalarParamBind` conversion) only for such a parameter and only for an argument the
 /// checker recorded through [`runtime_scalar_guard_needed`].
 pub(crate) fn runtime_scalar_guard_param(
@@ -117,24 +118,10 @@ pub(crate) fn runtime_scalar_guard_param(
         return None;
     }
     let (_, declared) = sig.params.get(index)?;
-    let scalar_union = matches!(declared, PhpType::Union(members)
-        if !members.is_empty()
-            && members.iter().all(|member| matches!(
-                member,
-                PhpType::Int
-                    | PhpType::Float
-                    | PhpType::Str
-                    | PhpType::Bool
-                    | PhpType::False
-                    | PhpType::Void
-            )));
-    if !matches!(
-        declared,
-        PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool
-    ) && !scalar_union
-    {
+    if !runtime_scalar_guard_declaration(declared) {
         return None;
     }
+    let scalar_union = matches!(declared, PhpType::Union(_));
     // A plain scalar with a `null` default (`string $p = null`) is implicitly nullable and
     // keeps accepting `null`; a scalar union is bound whatever its default.
     if !scalar_union
@@ -143,6 +130,19 @@ pub(crate) fn runtime_scalar_guard_param(
         return None;
     }
     Some(declared)
+}
+
+/// Returns whether a declared parameter type gets the runtime scalar check: `int`, `float`,
+/// `string`, `bool`, or a union of those with `false` and `null` (`?string`, `int|float`).
+pub(crate) fn runtime_scalar_guard_declaration(declared: &PhpType) -> bool {
+    match declared {
+        PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool => true,
+        PhpType::Union(members) => !members.is_empty() && members.iter().all(|member| matches!(
+            member,
+            PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::False | PhpType::Void
+        )),
+        _ => false,
+    }
 }
 
 /// Returns whether an argument of static type `actual` can hold a value PHP rejects for a

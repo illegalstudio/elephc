@@ -1739,7 +1739,7 @@ fn emit_object_param_check(
 ///
 /// Compiler-injected classes implement that coercion in their bodies; an `extern` function has
 /// its own nullable-string rejection path in the FFI lowering.
-fn internal_callee_handles_coercion(ctx: &LoweringContext<'_, '_>) -> bool {
+pub(super) fn internal_callee_handles_coercion(ctx: &LoweringContext<'_, '_>) -> bool {
     let Some(description) = ctx.call_description.as_deref() else {
         return false;
     };
