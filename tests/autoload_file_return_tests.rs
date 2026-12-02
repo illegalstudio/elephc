@@ -82,7 +82,7 @@ fn compile_and_run(prefix: &str) -> String {
 fn compile_and_run_project(prefix: &str, files: &[(&str, &str)]) -> String {
     let dir = make_test_dir(prefix);
     write_project(&dir, files);
-    let output = Command::new(elephc_bin())
+    let output = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
         .current_dir(&dir)
         .arg("entry.php")

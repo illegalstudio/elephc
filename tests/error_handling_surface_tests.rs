@@ -52,6 +52,7 @@ fn compile_cli(dir: &Path, source: &str, stem: &str) -> PathBuf {
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
+    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
     cmd.current_dir(dir);
     // The suite tells diagnostics from program output by stream; php's default `display_errors=1`
@@ -552,7 +553,7 @@ fn a_program_that_names_nothing_emits_no_error_handling_code() {
     let emit_asm = |stem: &str, source: &str| -> String {
         let php = dir.join(format!("{}.php", stem));
         fs::write(&php, source).unwrap();
-        let output = Command::new(elephc_bin())
+        let output = Command::new(elephc_bin()).arg("build")
             .env("XDG_CACHE_HOME", dir.join("cache-root"))
             .current_dir(&dir)
             .arg("--emit-asm")

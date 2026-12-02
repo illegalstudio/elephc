@@ -66,7 +66,7 @@ fn setlocale_named_only_by_an_autoloaded_class_is_declared() {
     let dir = make_test_dir("locale_autoloaded");
     fs::write(dir.join("src/LocaleDumper.php"), DUMPER).unwrap();
     fs::write(dir.join("entry.php"), ENTRY).unwrap();
-    let output = Command::new(elephc_bin())
+    let output = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
         .current_dir(&dir)
         .arg("entry.php")

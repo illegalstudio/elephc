@@ -109,6 +109,7 @@ fn assert_php_native_with_capabilities(source: &str, include_unit: bool, closed_
         path.join("elephc").to_string_lossy().into_owned()
     });
     let mut command = Command::new(compiler);
+    command.arg("build");
     command.current_dir(&fixture.0);
     if regex {
         managed_pcre2::configure_host_managed_pcre2(&mut command, &fixture.0);

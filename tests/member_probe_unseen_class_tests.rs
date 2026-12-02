@@ -75,7 +75,7 @@ fn property_and_method_exists_autoload_a_class_the_program_never_names() {
     fs::write(dir.join("composer.json"), MANIFEST).unwrap();
     fs::write(dir.join("src/Hidden.php"), HIDDEN).unwrap();
     fs::write(dir.join("entry.php"), ENTRY).unwrap();
-    let output = Command::new(elephc_bin())
+    let output = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
         .current_dir(&dir)
         .arg("entry.php")

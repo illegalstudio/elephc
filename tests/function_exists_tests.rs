@@ -90,7 +90,7 @@ fn compile(dir: &Path, source: &str, stem: &str) -> PathBuf {
 fn compile_binding_conditional_includes(dir: &Path, source: &str, stem: &str) -> PathBuf {
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
-    let output = Command::new(elephc_bin())
+    let output = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
         .env("ELEPHC_BIND_CONDITIONAL_INCLUDE_DECLARATIONS", "1")
         .current_dir(dir)

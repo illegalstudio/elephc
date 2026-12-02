@@ -74,7 +74,7 @@ fn write_project(dir: &Path, files: &[(&str, &str)]) {
 
 /// Runs elephc over `entry` inside `dir`, with `extra` arguments, and returns its stderr.
 fn run_elephc(dir: &Path, entry: &str, extra: &[&str]) -> String {
-    let output = Command::new(elephc_bin())
+    let output = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
         .current_dir(dir)
         .args(extra)

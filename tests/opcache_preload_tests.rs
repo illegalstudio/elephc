@@ -782,6 +782,7 @@ echo json_encode(load("$dir/other.php")), "\n";
 "#,
     );
     let mut cmd = Command::new(elephc_bin());
+    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
     cmd.current_dir(&dir);
     cmd.arg(dir.join("main.php"));
@@ -873,6 +874,7 @@ echo eval('return "e";'), "\n";
     )
     .unwrap();
     let mut cmd = Command::new(elephc_bin());
+    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
     cmd.current_dir(&dir);
     cmd.arg(dir.join("main.php"));
@@ -1100,7 +1102,7 @@ fn assert_preload_script_class_list_is_compiled(with_require: bool) {
         "<?php\n$class = 'Lib\\\\Ext\\\\' . ($argc > 5 ? 'Other' : 'Matcher');\necho (new $class())->value(), \"\\n\";\n",
     )
     .unwrap();
-    let output = Command::new(elephc_bin())
+    let output = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
         .env("ELEPHC_CLOSED_WORLD", "1")
         .current_dir(&dir)
@@ -1270,6 +1272,7 @@ fn assert_stale_container_stub_compiles(with_second_preload: bool) {
     )
     .unwrap();
     let mut command = Command::new(elephc_bin());
+    command.arg("build");
     command
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
         .env("ELEPHC_CLOSED_WORLD", "1")
@@ -1323,7 +1326,7 @@ fn a_class_file_reached_only_from_a_preloaded_method_answers_the_autoloader() {
         "<?php\nspl_autoload_register(function ($c) { echo \"autoload $c\\n\"; include __DIR__.\"/lib/$c.php\"; });\n$n = $argc > 5 ? 'X' : 'I';\nvar_dump(interface_exists($n));\nclass K implements I { public function hi(): string { return 'hi'; } }\necho (new K())->hi(), \"\\n\";\n",
     )
     .unwrap();
-    let output = Command::new(elephc_bin())
+    let output = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
         .env("ELEPHC_CLOSED_WORLD", "1")
         .current_dir(&dir)

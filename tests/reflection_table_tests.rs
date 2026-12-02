@@ -43,6 +43,7 @@ fn elephc_bin() -> String {
 /// Compiles `main.php` of `dir` with `flags`.
 fn compile(dir: &Path, flags: &[&str]) -> Output {
     let mut cmd = Command::new(elephc_bin());
+    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
     // The table-driven reflectors are opt-in in a default build until the per-class path is retired.
     cmd.env("ELEPHC_TABLE_REFLECTION", "1");

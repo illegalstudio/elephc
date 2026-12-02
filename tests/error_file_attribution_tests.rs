@@ -58,7 +58,7 @@ fn check_project(files: &[(&str, &str)]) -> String {
         fs::write(&full, contents).unwrap();
     }
 
-    let output = Command::new(elephc_bin())
+    let output = Command::new(elephc_bin()).arg("build")
         .args(["--check", "main.php"])
         .current_dir(&dir)
         .output()
@@ -227,7 +227,7 @@ fn single_file_program_still_reports_its_own_error() {
     )
     .unwrap();
 
-    let output = Command::new(elephc_bin())
+    let output = Command::new(elephc_bin()).arg("build")
         .args(["--check", "solo.php"])
         .current_dir(&dir)
         .output()

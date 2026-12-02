@@ -56,7 +56,7 @@ fn elephc_bin() -> String {
 fn compile_cli(dir: &Path, source: &str, stem: &str) -> PathBuf {
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
-    let output = Command::new(elephc_bin())
+    let output = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
         .current_dir(dir)
         .arg(&php)
@@ -267,7 +267,7 @@ fn a_program_that_names_nothing_emits_no_shutdown_code() {
     let emit_asm = |stem: &str, source: &str| -> String {
         let php = dir.join(format!("{}.php", stem));
         fs::write(&php, source).unwrap();
-        let output = Command::new(elephc_bin())
+        let output = Command::new(elephc_bin()).arg("build")
             .env("XDG_CACHE_HOME", dir.join("cache-root"))
             .current_dir(&dir)
             .arg("--emit-asm")
@@ -323,7 +323,7 @@ fn naming_a_sibling_surface_does_not_pay_for_the_drain() {
     let dir = make_test_dir("shutdown_sibling");
     let php = dir.join("sibling.php");
     fs::write(&php, "<?php var_dump(error_get_last()); echo 1; exit(0);\n").unwrap();
-    let output = Command::new(elephc_bin())
+    let output = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
         .current_dir(&dir)
         .arg("--emit-asm")

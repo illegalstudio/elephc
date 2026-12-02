@@ -40,6 +40,7 @@ fn elephc_bin() -> String {
 /// Compiles `main.php` of `dir` with `flags`; returns the compiler's output.
 fn compile(dir: &Path, flags: &[&str]) -> Output {
     let mut cmd = Command::new(elephc_bin());
+    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
     cmd.current_dir(dir);
     // `--closed-world` in a test's flags asks for the strict closed world, which elephc reads
@@ -120,6 +121,7 @@ echo (new App\Lib())->hi(), "\n";
 
     // The environment spelling asks for the same mode.
     let mut cmd = Command::new(elephc_bin());
+    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
     cmd.env("ELEPHC_CLOSED_WORLD", "1");
     cmd.current_dir(&dir);
@@ -1092,6 +1094,7 @@ try { echo App\Caster::name(5), "\n"; } catch (Error $e) { echo get_class($e), '
     )
     .unwrap();
     let mut command = Command::new(elephc_bin());
+    command.arg("build");
     command
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
         .env("ELEPHC_TYPECHECK_TIMES", "1")
@@ -1612,6 +1615,7 @@ fn closed_world_rerun_keeps_the_harmless_verdict_of_a_deferred_file() {
     let file = dir.join("src/Browser.php").canonicalize().unwrap();
     let rerun = |harmless: bool| {
         let mut cmd = Command::new(elephc_bin());
+        cmd.arg("build");
         cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
         cmd.env("ELEPHC_DEFERRED_CLASS_FILES", &file);
         if harmless {
@@ -2816,7 +2820,7 @@ fn by_ref_write_back_through_callables_matches_php_closed_and_with_the_interpret
 /// Runs the elephc CLI in `dir` with the user's real cache (the managed libxml2 package lives
 /// there), in the strict closed world; returns the compiler's output.
 fn elephc_strict_in(dir: &Path, args: &[&str]) -> Output {
-    Command::new(elephc_bin())
+    Command::new(elephc_bin()).arg("build")
         .env("ELEPHC_CLOSED_WORLD", "strict")
         .current_dir(dir)
         .args(args)

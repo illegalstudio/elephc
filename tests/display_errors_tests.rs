@@ -52,7 +52,7 @@ fn compile_and_run(prefix: &str, source: &str, extra: &[&str]) -> (String, Strin
     let dir = make_test_dir(prefix);
     let php = dir.join("app.php");
     fs::write(&php, source).unwrap();
-    let compile = Command::new(elephc_bin())
+    let compile = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
         .current_dir(&dir)
         .args(extra)
@@ -198,7 +198,7 @@ fn compile_and_run_fatal(prefix: &str, source: &str, extra: &[&str]) -> (String,
     let dir = make_test_dir(prefix);
     let php = dir.join("app.php");
     fs::write(&php, source).unwrap();
-    let compile = Command::new(elephc_bin())
+    let compile = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
         .current_dir(&dir)
         .args(extra)

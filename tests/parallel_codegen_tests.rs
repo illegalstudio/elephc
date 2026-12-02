@@ -46,7 +46,7 @@ fn fixture_dir(name: &str, source: &str) -> PathBuf {
 
 /// Runs elephc on the fixture with every body sent through a parallel pass of `jobs` threads.
 fn compile_parallel(dir: &Path, jobs: usize, extra: &[&str]) {
-    let output = Command::new(elephc_cli_bin())
+    let output = Command::new(elephc_cli_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
         .env("ELEPHC_CODEGEN_PARALLEL_MIN", "0")
         .env("ELEPHC_CODEGEN_JOBS", jobs.to_string())

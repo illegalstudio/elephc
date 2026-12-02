@@ -51,7 +51,7 @@ fn elephc_bin() -> String {
 fn compile(prefix: &str, source: &str) -> PathBuf {
     let dir = make_test_dir(prefix);
     fs::write(dir.join("main.php"), source).unwrap();
-    let output = Command::new(elephc_bin())
+    let output = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
         .current_dir(&dir)
         .arg(dir.join("main.php"))

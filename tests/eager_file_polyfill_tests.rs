@@ -61,7 +61,7 @@ fn write_project(dir: &Path, files: &[(&str, &str)]) {
 fn compile_and_run_project(prefix: &str, files: &[(&str, &str)], entry: &str) -> String {
     let dir = make_test_dir(prefix);
     write_project(&dir, files);
-    let compiled = Command::new(elephc_bin())
+    let compiled = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
         .current_dir(&dir)
         .arg(entry)
@@ -113,6 +113,7 @@ fn assert_eager_variant_reuse(bootstrap: &str, entry: &str, preload: bool) {
         .output().expect("run PHP reference");
     assert!(php.status.success(), "{}", String::from_utf8_lossy(&php.stderr));
     let mut command = Command::new(elephc_bin());
+    command.arg("build");
     command.current_dir(dir);
     if preload {
         command.args(["--ini", "opcache.enable_cli=1", "--ini"])
@@ -176,7 +177,7 @@ fn eager_file_reuses_include_variant_preserves_distinct_file_error() {
         ("other.php", "<?php function eager_reuse_collision(): int { return 2; }"),
         ("main.php", "<?php require_once __DIR__.'/other.php'; echo eager_reuse_collision();"),
     ]);
-    let compiled = Command::new(elephc_bin()).current_dir(&fixture.0)
+    let compiled = Command::new(elephc_bin()).arg("build").current_dir(&fixture.0)
         .args(["--check", "main.php"]).output().expect("check distinct declarations");
     assert!(!compiled.status.success());
     assert!(String::from_utf8_lossy(&compiled.stderr).contains("Duplicate function declaration"));
