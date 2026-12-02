@@ -69,6 +69,13 @@ pub(super) fn lower_runtime_call(ctx: &mut FunctionContext<'_>, inst: &Instructi
                 crate::codegen::sentinels::emit_tagged_scalar_null(ctx.emitter);
                 return store_if_result(ctx, inst);
             }
+            // A box already narrowed to an int or null (a bound `?int` argument) unboxes into
+            // the payload/tag pair; the box itself stays owned by its EIR value.
+            PhpType::Mixed | PhpType::Union(_) => {
+                ctx.load_value_to_result(value)?;
+                super::direct_calls::emit_mixed_result_as_tagged_scalar(ctx);
+                return store_if_result(ctx, inst);
+            }
             other => {
                 return Err(CodegenIrError::unsupported(format!(
                     "runtime_call from PHP type {:?} to PHP type TaggedScalar",
