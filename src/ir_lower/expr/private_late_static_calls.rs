@@ -108,7 +108,9 @@ pub(super) fn try_lower_override_late_static_call(
         .is_some_and(|context| context.depth == ctx.expression_depth);
     let dynamic_unpack = args.iter().any(is_spread_arg)
         && crate::types::call_args::expand_planned_positional_spreads(args).is_none();
-    if reference_assignment || dynamic_unpack {
+    // An eval()-declared subclass can redeclare the method but has no arm, and the fallback
+    // below binds the scope's method exactly: keep the ordinary late-bound call there.
+    if reference_assignment || dynamic_unpack || crate::ir_lower::program_eval::contains_eval() {
         return None;
     }
     let scope = ctx.current_class.clone()?;
@@ -158,7 +160,14 @@ pub(super) fn try_lower_override_late_static_call(
     if !diverges {
         return None;
     }
-    Some(lower_private_late_static_dispatch(ctx, receiver, method, args, expr, &scope, arms))
+    // Evaluate the arguments once before the arms, as the instance-call selector does, so a
+    // nested `static::` call does not repeat its own arms in every arm of this one.
+    let evaluated = if super::selected_override_dispatch::can_evaluate_arguments_first(&named, args) {
+        super::selected_override_dispatch::evaluate_arguments_first(ctx, args)
+    } else {
+        args.to_vec()
+    };
+    Some(lower_private_late_static_dispatch(ctx, receiver, method, &evaluated, expr, &scope, arms))
 }
 
 /// Encodes the arms of a dispatch codegen can run inside one call, as `Class=id,id;Class=id`,
