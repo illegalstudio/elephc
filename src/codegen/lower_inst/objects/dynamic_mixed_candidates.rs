@@ -224,6 +224,22 @@ pub(super) fn dynamic_new_mixed_refusals(
             });
             continue;
         }
+        // A builtin constructor counts its arguments like any internal function and refuses
+        // surplus ones; a user-declared one ignores them (`dynamic_new_candidate`).
+        if constructor.variadic.is_none()
+            && arg_count > regular
+            && constructor_is_builtin(&ctx.module.class_infos, constructor_class_name)
+        {
+            let declaring = constructor_class_info.method_impl_classes.get(&constructor_key)
+                .map_or(constructor_class_name, String::as_str);
+            refusals.push(DynamicNewRefusal {
+                class_name: class_name.to_string(),
+                class_id: class_info.class_id,
+                message: too_many_arguments_message(declaring, arg_count, regular, required == regular),
+                kind: DynamicNewRefusalKind::ArgumentCount,
+            });
+            continue;
+        }
         // The arity is satisfiable, so the site can still be refused for what the collector
         // DECLARES. A scalar one is handled by the thunk, which casts in PHP and raises its own
         // `TypeError` for a value php would refuse; a collector of objects or arrays has no cast
@@ -419,6 +435,25 @@ fn too_few_arguments_message(
         "Too few arguments to function {}::__construct(), {} passed in {} on line {} and {} {} expected",
         class_name, given, source_path, line, bound, required
     )
+}
+
+/// Whether the constructor `owner` runs is a builtin class's (declared there or inherited from
+/// one by a user subclass that does not redeclare it).
+pub(super) fn constructor_is_builtin(
+    classes: &std::collections::HashMap<String, crate::types::ClassInfo>,
+    owner: &str,
+) -> bool {
+    let declaring = classes.get(owner)
+        .and_then(|info| info.method_impl_classes.get(&php_symbol_key("__construct")))
+        .map_or(owner, String::as_str);
+    known_dynamic_new_builtin_class_names().contains(&declaring)
+}
+
+/// php's wording for a builtin constructor the site passes too many arguments to.
+fn too_many_arguments_message(class_name: &str, given: usize, accepted: usize, exact: bool) -> String {
+    let bound = if exact { "exactly" } else { "at most" };
+    let plural = if accepted == 1 { "argument" } else { "arguments" };
+    format!("{class_name}::__construct() expects {bound} {accepted} {plural}, {given} given")
 }
 
 /// elephc's wording for a collector no cast can fill.
