@@ -1104,6 +1104,25 @@ impl Checker {
                         Self::types_compatible(expected_member, actual_member)
                     })
                 }),
+            // A declared `callable` keeps the value PHP passed (a string, an array or an object), so
+            // a union that names one of those shapes (`string|array|object`) takes it; php checks
+            // the value that actually arrives.
+            (PhpType::Union(members), PhpType::DeclaredCallable)
+                if members.iter().any(|member| {
+                    matches!(
+                        member,
+                        PhpType::Str
+                            | PhpType::Array(_)
+                            | PhpType::AssocArray { .. }
+                            | PhpType::Object(_)
+                            | PhpType::Callable
+                            | PhpType::DeclaredCallable
+                            | PhpType::Iterable
+                    )
+                }) =>
+            {
+                true
+            }
             (PhpType::Union(members), _) => members
                 .iter()
                 .any(|member| Self::types_compatible(member, actual)),
@@ -1604,7 +1623,9 @@ impl Checker {
     ///
     /// The callback signature may declare by-reference parameters, but PHP's helpers never bind
     /// caller storage: each one receives a temporary copy and the engine warns. Skipping the
-    /// lvalue and boxed-storage rules here mirrors that runtime contract.
+    /// lvalue and boxed-storage rules here mirrors that runtime contract. The arity is advisory:
+    /// the signature is the callable's as elephc has seen it flow here, and PHP ignores the
+    /// surplus arguments of a userland callee (builtin names are checked before this point).
     pub(crate) fn check_known_callable_call_by_value(
         &mut self,
         sig: &FunctionSig,
@@ -1621,7 +1642,7 @@ impl Checker {
             callee_desc,
             true,
             false,
-            false,
+            true,
             true,
             false,
             true,
