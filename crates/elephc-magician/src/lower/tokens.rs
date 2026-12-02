@@ -116,6 +116,8 @@ fn shared_token(kind: &TokenKind, previous: Option<&TokenKind>, next: Option<&To
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("declare") => Token::Declare,
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("use") => Token::Use,
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("const") => Token::Const,
+        TokenKind::Ident(name) if name.eq_ignore_ascii_case("yield") => Token::Yield,
+        TokenKind::Ident(name) if name.eq_ignore_ascii_case("fn") => Token::Fn,
         TokenKind::ReservedNameHead(name) => Token::Identifier(name.clone()),
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("final") => Token::Final,
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("return") => Token::Return,
