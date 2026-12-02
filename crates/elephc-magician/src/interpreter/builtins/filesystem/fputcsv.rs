@@ -77,10 +77,8 @@ pub(in crate::interpreter) fn eval_fputcsv_result(
     let separator = eval_optional_delimiter(separator, b',', values)?;
     let enclosure = eval_optional_delimiter(enclosure, b'"', values)?;
     let output = eval_format_csv_record(fields, separator, enclosure, values)?;
-    match context.stream_resources_mut().write(id, &output) {
-        Some(written) => values.int(i64::try_from(written).map_err(|_| EvalStatus::RuntimeFatal)?),
-        None => values.bool_value(false),
-    }
+    let outcome = context.stream_resources_mut().write_reporting_errno(id, &output);
+    eval_stream_write_outcome("fputcsv", id, output.len(), outcome, None, context, values)
 }
 /// Formats one PHP array-like value as a CSV record ending in LF.
 fn eval_format_csv_record(
