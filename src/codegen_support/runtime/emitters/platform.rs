@@ -216,6 +216,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_fd_write(emitter);
     io::emit_phar_write(emitter);
     io::emit_phar_read(emitter);
+    io::emit_fopen_php_url(emitter);
     io::emit_file_get_contents_url(emitter, features.user_stream_wrapper);
     if features.user_stream_wrapper {
         io::emit_file_get_contents_wrapper(emitter);
