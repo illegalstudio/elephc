@@ -873,6 +873,7 @@ preserves PHP exponentiation result rules.
 | `ArrayToPointerWords` | owned array bound to a pointer-array slot | `Heap(Array)` with raw `?ptr<T>` words | `reads_heap`, `writes_heap`, `alloc_heap`, `refcount_op` |
 | `MixedCastBool`, `MixedCastInt`, `MixedCastFloat`, `MixedCastString` | `Heap(Mixed)` | scalar/string | `reads_heap`, maybe `alloc_concat`, `may_warn` |
 | `ScalarParamGuard` | `Heap(Mixed)` bound to a declared `int`/`float`/`string`/`bool` | converted `I64`/`F64` for `int`/`float`, none otherwise | `reads_heap`, `alloc_heap`, `may_throw` |
+| `ScalarParamBind` | `Heap(Mixed)` bound to a declared nullable scalar or scalar union (`?string`, `int\|float`) | owned `Heap(Mixed)` box (the member PHP binds; an exact member retained) | `reads_heap`, `writes_heap`, `alloc_heap`, `alloc_concat`, `refcount_op`, `may_warn`, `may_throw` |
 
 A boxed operand written as a container element is first projected to the type
 the checker proved for it. A hash `foreach` binding, a guard-narrowed `mixed`
@@ -1276,14 +1277,17 @@ observable order:
 #### Runtime scalar parameter checks
 
 A value the checker types as `mixed` (or as a union a scalar parameter can
-refuse) that reaches a declared non-nullable `int`, `float`, `string` or `bool`
-parameter of a user callable is checked at run time, so `null`, arrays and
-non-`Stringable` objects throw PHP's `TypeError` instead of being coerced. The
-pieces must stay in agreement:
+refuse) that reaches a declared `int`, `float`, `string` or `bool` parameter of a
+user callable is checked at run time, so `null`, arrays and non-`Stringable`
+objects throw PHP's `TypeError` instead of being coerced. A nullable scalar or
+scalar-union parameter (`?string`, `int|float`, `string|false`) is bound
+instead: the value is converted to the member PHP selects. The pieces must stay
+in agreement:
 
 1. **One rule.** `types::param_binding::runtime_scalar_guard_param` picks the
-   qualifying parameters (declared, by value, not variadic, exactly one of the
-   four scalars, no `= null` default) and `runtime_scalar_guard_needed` decides
+   qualifying parameters (declared, by value, not variadic, one of the four
+   scalars or a union of them with `false`/`null`; a plain scalar keeping a
+   `= null` default is excluded) and `runtime_scalar_guard_needed` decides
    whether an argument type can hold a refused value in coercive or
    `strict_types` mode. The checker, the optimizer, EIR lowering and the
    callable invoker all call these two predicates.
@@ -1321,7 +1325,16 @@ pieces must stay in agreement:
    ownership flow; a `c` flag means the prefix is the complete message, thrown
    without the given type and suffix (a typed local's `Typed local $t expects T`).
    For `int`/`float` the result is the converted scalar and an owned temporary
-   box is released after it.
+   box is released after it. A scalar-union parameter gets one
+   `ScalarParamBind` instead (`scalar_param_binding`), whose data immediate is
+   `"<w|s>\u{1f}<members>\u{1f}<prefix>\u{1f}<suffix>"` (members spelled
+   `i`/`f`/`s`/`b`/`F`/`n`). Codegen reuses the typed-property tag plan
+   (`mixed_property_type_guard::param_binding`): an exact member is retained, a
+   coerced one is boxed fresh, and a refusal throws with the parameter message.
+   The result is an owned box; a `?int` parameter stored as a tagged scalar is
+   unboxed into that pair and the box released. In coercive mode a union bound
+   to a compiler-injected internal class is left to the class's own coercion.
+   The callable invoker does not bind unions (see `docs/php/types.md`).
 5. **Order.** PHP evaluates every argument before it checks parameters in
    order. Positional lowering keeps a guarded `mixed` boxed and
    `call_arg_coercion::coerce_operands_to_params_guarded` runs the checks during
