@@ -113,9 +113,10 @@ connections are protected with `PROT P`. A data connection resumes the TLS sessi
 of the control connection, which servers such as vsftpd require
 (`require_ssl_reuse`).
 
-As in PHP, `ftp_ssl_connect()` encrypts the session but does not verify the
-server's certificate, and it does not send a server name (SNI). Use it for
-confidentiality on a trusted network path, not to authenticate the server.
+As in PHP, `ftp_ssl_connect()` verifies the handshake signature against the key
+in the certificate presented by the server. It skips certificate trust and
+hostname checks and omits the server name (SNI). The session provides
+confidentiality on a trusted network path without authenticating the server.
 
 ## The connection object
 

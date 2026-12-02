@@ -76,7 +76,7 @@ MYQgldWOaXCRMQsHgapn+orK7iF89zA+4UDACVNiHEYS9q8CGynLckruklWdiyi3
 ";
 
 /// Returns the TLS identity of the fake server.
-fn identity() -> FtpTls {
+pub(super) fn identity() -> FtpTls {
     FtpTls {
         cert_pem: TEST_CERT_PEM,
         key_pem: TEST_KEY_PEM,

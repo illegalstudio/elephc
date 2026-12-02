@@ -11,7 +11,8 @@
 //! - php-src creates its `SSL_CTX` without any verification settings, so OpenSSL
 //!   runs with `SSL_VERIFY_NONE`: `ftp_ssl_connect()` encrypts the channel but
 //!   never authenticates the peer. The verifier here accepts every certificate
-//!   for the same reason, and no SNI is sent because php-src never sets one.
+//!   for the same reason, while still verifying the handshake signature with
+//!   the key in that certificate. No SNI is sent because php-src never sets one.
 //! - php-src refuses a protected data connection when the control connection
 //!   produced no reusable session. `SessionLedger` records whether rustls ever
 //!   stored one so that check has the same trigger.
@@ -22,12 +23,15 @@ use std::sync::Arc;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{ClientSessionMemoryCache, ClientSessionStore, Resumption};
+use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, WebPkiSupportedAlgorithms};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, NamedGroup, SignatureScheme};
 
 /// Certificate verifier matching OpenSSL's `SSL_VERIFY_NONE`.
 #[derive(Debug)]
-struct AcceptAnyCertificate;
+struct AcceptAnyCertificate {
+    algorithms: WebPkiSupportedAlgorithms,
+}
 
 impl ServerCertVerifier for AcceptAnyCertificate {
     /// Accepts the presented chain without building or checking it.
@@ -42,43 +46,29 @@ impl ServerCertVerifier for AcceptAnyCertificate {
         Ok(ServerCertVerified::assertion())
     }
 
-    /// Accepts a TLS 1.2 handshake signature; an unauthenticated peer proves nothing by it.
+    /// Verifies the TLS 1.2 signature against the key in the supplied certificate.
     fn verify_tls12_signature(
         &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &DigitallySignedStruct,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Ok(HandshakeSignatureValid::assertion())
+        verify_tls12_signature(message, cert, dss, &self.algorithms)
     }
 
-    /// Accepts a TLS 1.3 handshake signature; an unauthenticated peer proves nothing by it.
+    /// Verifies the TLS 1.3 signature against the key in the supplied certificate.
     fn verify_tls13_signature(
         &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &DigitallySignedStruct,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Ok(HandshakeSignatureValid::assertion())
+        verify_tls13_signature(message, cert, dss, &self.algorithms)
     }
 
-    /// Advertises every scheme a server certificate may sign with.
+    /// Advertises the schemes supported by the configured crypto provider.
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        vec![
-            SignatureScheme::ECDSA_NISTP256_SHA256,
-            SignatureScheme::ECDSA_NISTP384_SHA384,
-            SignatureScheme::ECDSA_NISTP521_SHA512,
-            SignatureScheme::ED25519,
-            SignatureScheme::ED448,
-            SignatureScheme::RSA_PSS_SHA256,
-            SignatureScheme::RSA_PSS_SHA384,
-            SignatureScheme::RSA_PSS_SHA512,
-            SignatureScheme::RSA_PKCS1_SHA256,
-            SignatureScheme::RSA_PKCS1_SHA384,
-            SignatureScheme::RSA_PKCS1_SHA512,
-            SignatureScheme::RSA_PKCS1_SHA1,
-            SignatureScheme::ECDSA_SHA1_Legacy,
-        ]
+        self.algorithms.supported_schemes()
     }
 }
 
@@ -166,6 +156,9 @@ impl TlsContext {
     /// when the server announces a different passive address.
     pub(crate) fn new(peer: IpAddr) -> Option<Self> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let verifier = AcceptAnyCertificate {
+            algorithms: provider.signature_verification_algorithms,
+        };
         let ledger = Arc::new(SessionLedger {
             cache: Arc::new(ClientSessionMemoryCache::new(8)),
             stored: AtomicBool::new(false),
@@ -174,7 +167,7 @@ impl TlsContext {
             .with_safe_default_protocol_versions()
             .ok()?
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(AcceptAnyCertificate))
+            .with_custom_certificate_verifier(Arc::new(verifier))
             .with_no_client_auth();
         config.enable_sni = false;
         config.resumption = Resumption::store(ledger.clone());
@@ -217,5 +210,47 @@ mod tests {
         assert!(context.connection().is_some());
         assert!(!context.has_session());
         assert!(!context.config.enable_sni);
+    }
+
+    /// Keeps the advertised schemes aligned with the provider's signature verifier.
+    #[test]
+    fn verifier_advertises_the_provider_schemes() {
+        let algorithms = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+        let verifier = AcceptAnyCertificate { algorithms };
+        assert_eq!(verifier.supported_verify_schemes(), algorithms.supported_schemes());
+    }
+
+    /// Both TLS hooks check that a signature covers the supplied handshake message.
+    #[test]
+    fn verifier_rejects_a_signature_for_a_different_message() {
+        use rustls::internal::msgs::codec::Codec;
+
+        let identity = crate::tests::identity();
+        let cert = rustls_pemfile::certs(&mut identity.cert_pem.as_bytes())
+            .next()
+            .expect("fixture certificate")
+            .expect("valid certificate");
+        let private_key = rustls_pemfile::private_key(&mut identity.key_pem.as_bytes())
+            .expect("valid private key")
+            .expect("fixture private key");
+        let provider = rustls::crypto::ring::default_provider();
+        let signing_key = provider.key_provider.load_private_key(private_key).expect("signing key");
+        let signer = signing_key
+            .choose_scheme(&[SignatureScheme::RSA_PSS_SHA256])
+            .expect("RSA-PSS signer");
+
+        let message = b"FTPS handshake signature test";
+        let signature = signer.sign(message).expect("signature");
+        let mut encoded = Vec::new();
+        signer.scheme().encode(&mut encoded);
+        u16::try_from(signature.len()).expect("signature length").encode(&mut encoded);
+        encoded.extend_from_slice(&signature);
+        let signature = DigitallySignedStruct::read_bytes(&encoded).expect("encoded signature");
+        let verifier = AcceptAnyCertificate { algorithms: provider.signature_verification_algorithms };
+
+        assert!(verifier.verify_tls12_signature(message, &cert, &signature).is_ok());
+        assert!(verifier.verify_tls13_signature(message, &cert, &signature).is_ok());
+        assert!(verifier.verify_tls12_signature(b"different message", &cert, &signature).is_err());
+        assert!(verifier.verify_tls13_signature(b"different message", &cert, &signature).is_err());
     }
 }
