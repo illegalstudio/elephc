@@ -38,12 +38,14 @@ def install():
 
 
 def prepare(role, catalog):
-    """Pull once and retain trusted tooling before a possible historical source checkout."""
+    """Pull the pinned image, retrying transient registry errors, then retain trusted tooling."""
+    from pull_ci_image import pull_image
+
     images = json.loads(Path(catalog).read_text())
     image = image_ref(images[role])
-    subprocess.run(["docker", "pull", image], check=True)
+    pull_image(image)
     if role == "pdo-core":
-        subprocess.run(["docker", "pull", image_ref(images["kdc"])], check=True)
+        pull_image(image_ref(images["kdc"]))
     directory = Path(os.environ["RUNNER_TEMP"])
     shutil.copyfile(__file__, directory / "elephc-image-shell.py")
     home = directory / "elephc-image-home"
