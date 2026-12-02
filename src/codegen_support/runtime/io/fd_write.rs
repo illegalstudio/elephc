@@ -14,7 +14,8 @@
 //! - Same ABI as a bare `write(fd, buf, len)`: fd/buf/len in x0/x1/x2 (AArch64)
 //!   or rdi/rsi/rdx (x86_64); returns the byte count in x0/rax. A wrapper fd
 //!   tail-calls `__rt_user_wrapper_fwrite` (so its return / register contract is
-//!   reused unchanged); a normal fd issues the platform `write` syscall.
+//!   reused unchanged); a normal fd issues the platform `write` syscall. A failed
+//!   raw write returns `-errno` on every target (macOS carry-flag errors are negated).
 //! - Leaf helper (no frame): the raw path syscalls then `ret`; the wrapper path
 //!   tail-branches, preserving the caller's return address.
 
@@ -39,6 +40,12 @@ pub fn emit_fd_write(emitter: &mut Emitter) {
     emitter.instruction("b __rt_user_wrapper_fwrite");                          // wrapper fd: tail-call stream_write (uncond → cross-atom safe)
     emitter.label("__rt_fd_write_real_fd");
     emitter.syscall(4);                                                         // normal fd: write(fd, buf, len) → x0 = bytes written
+    if !emitter.platform.needs_cmp_before_error_branch() {
+        // -- macOS reports failure through the carry flag with a positive errno --
+        emitter.instruction("b.cc __rt_fd_write_done");                         // carry clear: x0 is the byte count
+        emitter.instruction("neg x0, x0");                                      // carry set: return -errno like Linux
+        emitter.label("__rt_fd_write_done");
+    }
     emitter.instruction("ret");                                                 // return the byte count
 }
 
