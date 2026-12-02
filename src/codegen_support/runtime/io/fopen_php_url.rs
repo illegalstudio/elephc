@@ -1,7 +1,7 @@
 //! Purpose:
-//! Emits `__rt_fopen_php_url`, the runtime opener for `php://` URLs whose text is
-//! only known at run time (or whose spelling the compile-time literal fast path
-//! does not recognise, such as `PHP://MEMORY`).
+//! Emits `__rt_fopen_php_url`, the opener for every `php://` URL passed to `fopen()`,
+//! literal or runtime, except a literal `php://filter/...` (which the compile-time
+//! lowering handles).
 //!
 //! Called from:
 //! - `__rt_fopen_maybe_phar` (`crate::codegen_support::runtime::io::phar_read`), which
@@ -12,7 +12,8 @@
 //! - Mirrors php-src's `php_stream_url_wrap_php` dispatch order and ASCII
 //!   case-insensitive matching: `temp` is a prefix match (so `temp/maxmemory:N` is
 //!   accepted and the limit ignored), `memory`/`output`/`input`/`stdin`/`stdout`/`stderr`
-//!   are exact matches, `fd/N` requires an all-digit descriptor.
+//!   are exact matches, and `fd/N` is parsed like `strtol` (leading whitespace, a sign,
+//!   leading zeros; a value past 18 significant digits clamps out of range).
 //! - `memory` and `temp` open an unlinked temporary file through `__rt_tmpfile`, then
 //!   stamp `_stream_origin[fd]` with the stream kind (bits 0-1: 1 = MEMORY, 2 = TEMP) and
 //!   PHP's normalized mode class (bits 2-3: 0 = `rb`, 1 = `w+b`, 2 = `a+b`: any `a` means
@@ -23,14 +24,14 @@
 //! - Standard streams and `fd/N` return an independently owned `dup()` of the descriptor,
 //!   so `fclose()` never closes the process's own stdio, tagged in `_php_wrapper_fds` (read
 //!   without the plain-file greedy `fread()`), and clear any stale `_stream_origin` stamp
-//!   left on the reused descriptor number. Literal `php://`
-//!   URLs (other than `filter/`) are lowered to this helper too.
-//! - `fd/N` mirrors php-src's two failures with its exact warning text: N at or above
-//!   `getdtablesize()` (which also covers N > INT_MAX, so a huge N never truncates
-//!   into a valid C int) and a `dup()` failure, reported with errno and `strerror()`.
-//! - `filter/...` keeps the previous behaviour (falls through to `__rt_fopen`, which
-//!   fails with the generic warning); a non-digit `fd/` suffix fails with the generic
-//!   warning; any other name warns `Invalid php:// URL specified`.
+//!   left on the reused descriptor number.
+//! - `fd/N` mirrors php-src's three failures with its exact warning text: an unparsable
+//!   suffix ("must be specified in the form"), N negative or at/above `getdtablesize()`
+//!   (which also covers N > INT_MAX, so a huge N never truncates into a valid C int),
+//!   and a `dup()` failure, reported with errno and `strerror()`.
+//! - A runtime `filter/...` URL keeps the previous behaviour (falls through to
+//!   `__rt_fopen`, which fails with the generic warning); any other unknown name warns
+//!   `Invalid php:// URL specified`.
 //! - Input ABI matches `__rt_fopen`: AArch64 x1/x2 = URL, x3/x4 = mode; x86_64
 //!   rax/rdx = URL, rdi/rsi = mode. Output: descriptor, or -1 for PHP false.
 
@@ -126,27 +127,83 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
     emitter.instruction("mov x0, #2");                                          // php://stderr writes descriptor 2
     emitter.instruction("b __rt_fopen_php_url_dup");                            // open an owned duplicate
 
-    // -- php://fd/N: parse an all-digit descriptor number --
+    // -- php://fd/N: parse N like php-src's ZEND_STRTOL(start, &end, 10) --
     emitter.label("__rt_fopen_php_url_fd");
     emitter.instruction("ldp x1, x2, [sp, #0]");                                // reload the stream name pointer and length
     emitter.instruction("add x1, x1, #3");                                      // skip the "fd/" prefix
-    emitter.instruction("sub x2, x2, #3");                                      // digit count after the prefix
-    emitter.instruction("cbz x2, __rt_fopen_php_url_fail");                     // php://fd/ needs at least one digit
-    emitter.instruction("cmp x2, #18");                                         // keep the decimal accumulator within 64 bits
-    emitter.instruction("b.hi __rt_fopen_php_url_fail");                        // absurdly long descriptor numbers cannot be open
+    emitter.instruction("sub x2, x2, #3");                                      // bytes after the prefix
+    emitter.instruction("mov x9, #0");                                          // scan index
+    // -- strtol skips leading isspace() bytes: ' ' and '\t'..'\r' --
+    emitter.label("__rt_fopen_php_url_fd_ws");
+    emitter.instruction("cmp x9, x2");                                          // nothing but whitespace?
+    emitter.instruction("b.hs __rt_fopen_php_url_fd_form");                     // no number at all: php-src's form warning
+    emitter.instruction("ldrb w10, [x1, x9]");                                  // load the next byte
+    emitter.instruction("cmp w10, #32");                                        // a space?
+    emitter.instruction("b.eq __rt_fopen_php_url_fd_ws_next");                  // skip it
+    emitter.instruction("sub w11, w10, #9");                                    // map tab..carriage return onto 0..4
+    emitter.instruction("cmp w11, #4");                                         // another isspace() byte?
+    emitter.instruction("b.hi __rt_fopen_php_url_fd_sign");                     // no: the number starts here
+    emitter.label("__rt_fopen_php_url_fd_ws_next");
+    emitter.instruction("add x9, x9, #1");                                      // advance past the whitespace
+    emitter.instruction("b __rt_fopen_php_url_fd_ws");                          // keep skipping
+    // -- an optional sign --
+    emitter.label("__rt_fopen_php_url_fd_sign");
+    emitter.instruction("mov x12, #0");                                         // negative flag
+    emitter.instruction("cmp w10, #0x2b");                                      // '+'?
+    emitter.instruction("b.eq __rt_fopen_php_url_fd_signed");                   // consume it
+    emitter.instruction("cmp w10, #0x2d");                                      // '-'?
+    emitter.instruction("b.ne __rt_fopen_php_url_fd_digits");                   // no sign
+    emitter.instruction("mov x12, #1");                                         // remember the minus sign
+    emitter.label("__rt_fopen_php_url_fd_signed");
+    emitter.instruction("add x9, x9, #1");                                      // advance past the sign
+    // -- digits: leading zeros carry no weight; a 19th significant digit overflows --
+    emitter.label("__rt_fopen_php_url_fd_digits");
+    emitter.instruction("mov x13, x9");                                         // first digit index, to detect an empty number
     emitter.instruction("mov x0, #0");                                          // descriptor accumulator
-    emitter.instruction("mov x9, #0");                                          // digit index
+    emitter.instruction("mov x14, #0");                                         // significant digits seen
+    emitter.instruction("mov x15, #0");                                         // overflow flag (strtol would clamp)
     emitter.instruction("mov x11, #10");                                        // decimal base
     emitter.label("__rt_fopen_php_url_fd_loop");
-    emitter.instruction("cmp x9, x2");                                          // every digit consumed?
-    emitter.instruction("b.hs __rt_fopen_php_url_fd_check");                    // yes: range-check, then duplicate the parsed descriptor
-    emitter.instruction("ldrb w10, [x1, x9]");                                  // load the next descriptor byte
+    emitter.instruction("cmp x9, x2");                                          // end of the URL?
+    emitter.instruction("b.hs __rt_fopen_php_url_fd_parsed");                   // yes: the whole suffix was a number
+    emitter.instruction("ldrb w10, [x1, x9]");                                  // load the next byte
     emitter.instruction("sub w10, w10, #48");                                   // convert an ASCII digit to its value
     emitter.instruction("cmp w10, #9");                                         // unsigned check catches bytes on both sides of '0'..'9'
-    emitter.instruction("b.hi __rt_fopen_php_url_fail");                        // a non-digit makes the fd URL malformed
+    emitter.instruction("b.hi __rt_fopen_php_url_fd_form");                     // trailing garbage: php-src's form warning
+    emitter.instruction("cbnz x15, __rt_fopen_php_url_fd_next");                // already overflowed: only validate the rest
     emitter.instruction("madd x0, x0, x11, x10");                               // accumulator = accumulator * 10 + digit
-    emitter.instruction("add x9, x9, #1");                                      // advance to the next digit
+    emitter.instruction("cbz x0, __rt_fopen_php_url_fd_next");                  // still leading zeros
+    emitter.instruction("add x14, x14, #1");                                    // one more significant digit
+    emitter.instruction("cmp x14, #18");                                        // still exact in 64 bits?
+    emitter.instruction("b.ls __rt_fopen_php_url_fd_next");                     // yes
+    emitter.instruction("mov x15, #1");                                         // strtol clamps: N is out of range either way
+    emitter.label("__rt_fopen_php_url_fd_next");
+    emitter.instruction("add x9, x9, #1");                                      // advance to the next byte
     emitter.instruction("b __rt_fopen_php_url_fd_loop");                        // keep parsing
+    emitter.label("__rt_fopen_php_url_fd_parsed");
+    emitter.instruction("cmp x9, x13");                                         // were any digits consumed?
+    emitter.instruction("b.eq __rt_fopen_php_url_fd_form");                     // a bare sign is not a number
+    emitter.instruction("cbnz x15, __rt_fopen_php_url_fd_range_limit");         // overflowed values are never valid descriptors
+    emitter.instruction("cbz x12, __rt_fopen_php_url_fd_check");                // non-negative: range-check, then duplicate
+    emitter.instruction("cbz x0, __rt_fopen_php_url_fd_check");                 // -0 is descriptor 0
+    // -- negative or overflowed N: fetch the limit, then php-src's range warning --
+    emitter.label("__rt_fopen_php_url_fd_range_limit");
+    emitter.bl_c("getdtablesize");                                              // w0 = descriptor table size
+    emitter.instruction("sxtw x0, w0");                                         // widen the C int limit
+    emitter.instruction("str x0, [sp, #56]");                                   // save the limit for the warning text
+    emitter.instruction("b __rt_fopen_php_url_fd_range");                       // report it
+    // -- unparsable N: "php://fd/ stream must be specified in the form php://fd/<orig fd>" --
+    emitter.label("__rt_fopen_php_url_fd_form");
+    abi::emit_symbol_address(emitter, "x1", "_diag_fopen_url_prefix");
+    emitter.instruction("mov x2, #15");                                         // fragment byte length
+    emitter.instruction("bl __rt_diag_warning_fragment");                       // append this warning fragment
+    emitter.instruction("ldp x1, x2, [sp, #32]");                               // the URL exactly as the caller passed it
+    emitter.instruction("bl __rt_diag_warning_fragment");                       // append the failing URL
+    abi::emit_symbol_address(emitter, "x1", "_diag_fopen_fd_form_msg");
+    emitter.instruction("mov x2, #92");                                         // fragment byte length
+    emitter.instruction("bl __rt_diag_warning");                                // finish and dispatch the warning
+    emitter.instruction("mov x0, #-1");                                         // -1 boxes as PHP false
+    emitter.instruction("b __rt_fopen_php_url_ret");                            // share the common epilogue
 
     // -- php://fd/N: N must be below getdtablesize(), as php-src checks before dup() --
     emitter.label("__rt_fopen_php_url_fd_check");
@@ -352,28 +409,90 @@ fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov eax, 2");                                          // php://stderr writes descriptor 2
     emitter.instruction("jmp __rt_fopen_php_url_dup_x86");                      // open an owned duplicate
 
-    // -- php://fd/N: parse an all-digit descriptor number --
+    // -- php://fd/N: parse N like php-src's ZEND_STRTOL(start, &end, 10) --
     emitter.label("__rt_fopen_php_url_fd_x86");
     emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // reload the stream name pointer
     emitter.instruction("add rsi, 3");                                          // skip the "fd/" prefix
     emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // reload the stream name length
-    emitter.instruction("sub rcx, 3");                                          // digit count after the prefix
-    emitter.instruction("jz __rt_fopen_php_url_fail_x86");                      // php://fd/ needs at least one digit
-    emitter.instruction("cmp rcx, 18");                                         // keep the decimal accumulator within 64 bits
-    emitter.instruction("ja __rt_fopen_php_url_fail_x86");                      // absurdly long descriptor numbers cannot be open
+    emitter.instruction("sub rcx, 3");                                          // bytes after the prefix
+    emitter.instruction("xor r9d, r9d");                                        // scan index
+    // -- strtol skips leading isspace() bytes: ' ' and '\t'..'\r' --
+    emitter.label("__rt_fopen_php_url_fd_ws_x86");
+    emitter.instruction("cmp r9, rcx");                                         // nothing but whitespace?
+    emitter.instruction("jae __rt_fopen_php_url_fd_form_x86");                  // no number at all: php-src's form warning
+    emitter.instruction("movzx r10d, BYTE PTR [rsi + r9]");                     // load the next byte
+    emitter.instruction("cmp r10d, 32");                                        // a space?
+    emitter.instruction("je __rt_fopen_php_url_fd_ws_next_x86");                // skip it
+    emitter.instruction("lea r11d, [r10 - 9]");                                 // map tab..carriage return onto 0..4
+    emitter.instruction("cmp r11d, 4");                                         // another isspace() byte?
+    emitter.instruction("ja __rt_fopen_php_url_fd_sign_x86");                   // no: the number starts here
+    emitter.label("__rt_fopen_php_url_fd_ws_next_x86");
+    emitter.instruction("add r9, 1");                                           // advance past the whitespace
+    emitter.instruction("jmp __rt_fopen_php_url_fd_ws_x86");                    // keep skipping
+    // -- an optional sign --
+    emitter.label("__rt_fopen_php_url_fd_sign_x86");
+    emitter.instruction("xor r8d, r8d");                                        // negative flag
+    emitter.instruction("cmp r10d, 0x2b");                                      // '+'?
+    emitter.instruction("je __rt_fopen_php_url_fd_signed_x86");                 // consume it
+    emitter.instruction("cmp r10d, 0x2d");                                      // '-'?
+    emitter.instruction("jne __rt_fopen_php_url_fd_digits_x86");                // no sign
+    emitter.instruction("mov r8d, 1");                                          // remember the minus sign
+    emitter.label("__rt_fopen_php_url_fd_signed_x86");
+    emitter.instruction("add r9, 1");                                           // advance past the sign
+    // -- digits: leading zeros carry no weight; a 19th significant digit overflows --
+    emitter.label("__rt_fopen_php_url_fd_digits_x86");
+    emitter.instruction("mov rdi, r9");                                         // first digit index, to detect an empty number
     emitter.instruction("xor eax, eax");                                        // descriptor accumulator
-    emitter.instruction("xor r9d, r9d");                                        // digit index
+    emitter.instruction("xor r11d, r11d");                                      // significant digits seen
+    emitter.instruction("xor edx, edx");                                        // overflow flag (strtol would clamp)
     emitter.label("__rt_fopen_php_url_fd_loop_x86");
-    emitter.instruction("cmp r9, rcx");                                         // every digit consumed?
-    emitter.instruction("jae __rt_fopen_php_url_fd_check_x86");                 // yes: range-check, then duplicate the parsed descriptor
-    emitter.instruction("movzx r10d, BYTE PTR [rsi + r9]");                     // load the next descriptor byte
+    emitter.instruction("cmp r9, rcx");                                         // end of the URL?
+    emitter.instruction("jae __rt_fopen_php_url_fd_parsed_x86");                // yes: the whole suffix was a number
+    emitter.instruction("movzx r10d, BYTE PTR [rsi + r9]");                     // load the next byte
     emitter.instruction("sub r10d, 48");                                        // convert an ASCII digit to its value
     emitter.instruction("cmp r10d, 9");                                         // unsigned check catches bytes on both sides of '0'..'9'
-    emitter.instruction("ja __rt_fopen_php_url_fail_x86");                      // a non-digit makes the fd URL malformed
+    emitter.instruction("ja __rt_fopen_php_url_fd_form_x86");                   // trailing garbage: php-src's form warning
+    emitter.instruction("test edx, edx");                                       // already overflowed?
+    emitter.instruction("jnz __rt_fopen_php_url_fd_next_x86");                  // only validate the rest
     emitter.instruction("imul rax, rax, 10");                                   // shift the accumulator one decimal place
     emitter.instruction("add rax, r10");                                        // add the new digit
-    emitter.instruction("add r9, 1");                                           // advance to the next digit
+    emitter.instruction("test rax, rax");                                       // still leading zeros?
+    emitter.instruction("jz __rt_fopen_php_url_fd_next_x86");                   // zeros carry no weight
+    emitter.instruction("add r11, 1");                                          // one more significant digit
+    emitter.instruction("cmp r11, 18");                                         // still exact in 64 bits?
+    emitter.instruction("jbe __rt_fopen_php_url_fd_next_x86");                  // yes
+    emitter.instruction("mov edx, 1");                                          // strtol clamps: N is out of range either way
+    emitter.label("__rt_fopen_php_url_fd_next_x86");
+    emitter.instruction("add r9, 1");                                           // advance to the next byte
     emitter.instruction("jmp __rt_fopen_php_url_fd_loop_x86");                  // keep parsing
+    emitter.label("__rt_fopen_php_url_fd_parsed_x86");
+    emitter.instruction("cmp r9, rdi");                                         // were any digits consumed?
+    emitter.instruction("je __rt_fopen_php_url_fd_form_x86");                   // a bare sign is not a number
+    emitter.instruction("test edx, edx");                                       // overflowed?
+    emitter.instruction("jnz __rt_fopen_php_url_fd_range_limit_x86");           // overflowed values are never valid descriptors
+    emitter.instruction("test r8d, r8d");                                       // negative?
+    emitter.instruction("jz __rt_fopen_php_url_fd_check_x86");                  // non-negative: range-check, then duplicate
+    emitter.instruction("test rax, rax");                                       // -0?
+    emitter.instruction("jz __rt_fopen_php_url_fd_check_x86");                  // -0 is descriptor 0
+    // -- negative or overflowed N: fetch the limit, then php-src's range warning --
+    emitter.label("__rt_fopen_php_url_fd_range_limit_x86");
+    emitter.instruction("call getdtablesize");                                  // eax = descriptor table size
+    emitter.instruction("movsxd rax, eax");                                     // widen the C int limit
+    emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // save the limit for the warning text
+    emitter.instruction("jmp __rt_fopen_php_url_fd_range_x86");                 // report it
+    // -- unparsable N: "php://fd/ stream must be specified in the form php://fd/<orig fd>" --
+    emitter.label("__rt_fopen_php_url_fd_form_x86");
+    abi::emit_symbol_address(emitter, "rdi", "_diag_fopen_url_prefix");
+    emitter.instruction("mov esi, 15");                                         // fragment byte length
+    emitter.instruction("call __rt_diag_warning_fragment");                     // append this warning fragment
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // the URL exactly as the caller passed it
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 48]");                       // URL byte length
+    emitter.instruction("call __rt_diag_warning_fragment");                     // append the failing URL
+    abi::emit_symbol_address(emitter, "rdi", "_diag_fopen_fd_form_msg");
+    emitter.instruction("mov esi, 92");                                         // fragment byte length
+    emitter.instruction("call __rt_diag_warning");                              // finish and dispatch the warning
+    emitter.instruction("mov rax, -1");                                         // -1 boxes as PHP false
+    emitter.instruction("jmp __rt_fopen_php_url_ret_x86");                      // share the common epilogue
 
     // -- php://fd/N: N must be below getdtablesize(), as php-src checks before dup() --
     emitter.label("__rt_fopen_php_url_fd_check_x86");

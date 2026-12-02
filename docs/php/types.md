@@ -574,7 +574,7 @@ Because elephc maps the `Closure` type hint onto its callable descriptor type, a
 
 - `stream_get_meta_data()` reports the canonical `uri` `"php://memory"` / `"php://temp"` for those streams; PHP echoes the URL as written (`"php://temp/maxmemory:64"`, `"PHP://MEMORY"`). Ordinary file streams report an empty `uri`, and `tmpfile()` reports mode `"r+"` where PHP reports `"r+b"`.
 
-- `fopen()` of a `php://filter/...` URL works only when the URL is a string literal; a runtime-built filter URL fails with the generic `Warning: fopen(): Failed to open stream`. A non-digit `php://fd/...` suffix also gets that generic warning instead of PHP's `php://fd/ stream must be specified in the form php://fd/<orig fd>`, and an unknown `php://` name's second warning is the generic one rather than PHP's `fopen(php://name): Failed to open stream: operation failed`.
+- `fopen()` of a `php://filter/...` URL works only when the URL is a string literal; a runtime-built filter URL fails with the generic `Warning: fopen(): Failed to open stream`. An unknown `php://` name's second warning is the generic one rather than PHP's `fopen(php://name): Failed to open stream: operation failed`.
 
 - An override or interface implementation may append trailing optional parameters only to an instance method. PHP also accepts them on a static method, accepts an appended variadic, and accepts making an inherited required parameter optional; elephc rejects those overrides at compile time. A widened method called on a `mixed` or untyped receiver whose candidate classes disagree on the parameter count fails at run time with a member-call-on-`null` error; type the receiver with the parent class or interface instead.
 

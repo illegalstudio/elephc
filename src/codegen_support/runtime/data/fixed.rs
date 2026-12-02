@@ -1125,6 +1125,7 @@ pub(crate) fn emit_runtime_data_fixed(
         ("_diag_fopen_fd_dup_mid", "; possibly it doesn't exist: ["),
         ("_diag_fopen_fd_dup_sep", "]: "),
         ("_diag_fopen_fd_range_msg", "): Failed to open stream: The file descriptors must be non-negative numbers smaller than "),
+        ("_diag_fopen_fd_form_msg", "): Failed to open stream: php://fd/ stream must be specified in the form php://fd/<orig fd>\\n"),
         ("_diag_fopen_nl", "\\n"),
     ] {
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{text}\"\n"));

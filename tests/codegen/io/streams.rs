@@ -7876,29 +7876,84 @@ var_dump(stream_get_meta_data($p[0])['stream_type'] !== 'TEMP');
 /// Verifies `php://fd/N` failures return false with php-src's warning text.
 ///
 /// The warning prefixes are PHP 8.5's verbatim text; the range limit printed after
-/// "smaller than" is `getdtablesize()`, which differs between hosts, so only the prefix
-/// is asserted. N = 4294967297 used to be truncated to `dup(1)` and succeed, and an
-/// unopened N = 200 used to fail silently. Both the runtime and the literal spellings
-/// are covered.
+/// "smaller than" is `getdtablesize()` and the unopened descriptor is the first closed
+/// one at or above 3, so both vary by host and only their stable parts are asserted.
+/// N = 4294967297 used to be truncated to `dup(1)` and succeed, and an unopened N used
+/// to fail silently. Both the runtime and the literal spellings are covered.
 #[test]
 fn test_fopen_php_fd_out_of_range_and_unopened_warn_like_php() {
     let out = compile_and_run_capture(
         r#"<?php
+for ($n = 3; $n < 20; $n++) {
+    $h = @fopen("php://fd/$n", 'r');
+    if ($h === false) {
+        break;
+    }
+    fclose($h);
+}
+var_dump($n < 20);
+var_dump(fopen("php://fd/$n", 'r'));
 $big = $argc > 0 ? 'php://fd/4294967297' : 'x';
 var_dump(fopen($big, 'w'));
-$closed = $argc > 0 ? 'php://fd/200' : 'x';
-var_dump(fopen($closed, 'w'));
 var_dump(fopen('php://fd/4294967297', 'w'));
-var_dump(fopen('php://fd/200', 'w'));
-var_dump(@fopen($closed, 'w'));
+var_dump(@fopen("php://fd/$n", 'r'));
 "#,
     );
     assert!(out.success, "{}", out.stderr);
-    assert_eq!(out.stdout, "bool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\n");
+    assert_eq!(out.stdout, "bool(true)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\n");
     let range = "Warning: fopen(php://fd/4294967297): Failed to open stream: The file descriptors must be non-negative numbers smaller than ";
-    let dup = "Warning: fopen(php://fd/200): Failed to open stream: Error duping file descriptor 200; possibly it doesn't exist: [9]: Bad file descriptor";
     assert_eq!(out.stderr.matches(range).count(), 2, "{}", out.stderr);
-    assert_eq!(out.stderr.matches(dup).count(), 2, "{}", out.stderr);
+    let dup = "): Failed to open stream: Error duping file descriptor ";
+    let errno = "; possibly it doesn't exist: [9]: Bad file descriptor";
+    assert_eq!(out.stderr.matches(dup).count(), 1, "{}", out.stderr);
+    assert_eq!(out.stderr.matches(errno).count(), 1, "{}", out.stderr);
+}
+
+/// Verifies `php://fd/N` parses N like php-src's `ZEND_STRTOL`, for runtime and literal URLs.
+///
+/// Expected stdout is PHP 8.5's verbatim output for this program, and the warning lines
+/// are its verbatim text up to the host-dependent descriptor limit. php-src accepts
+/// leading whitespace, a sign and leading zeros; a negative or overflowing N gets the
+/// range warning, and a suffix that is not entirely a number gets the "must be specified
+/// in the form" warning. The digit-only parser rejected `+1`, ` 1` and `-0`, sent 19+
+/// digits to the generic warning, and the literal `php://fd/+1` stopped opening fd 1.
+#[test]
+fn test_fopen_php_fd_parses_like_strtol() {
+    let out = compile_and_run_capture(
+        r#"<?php
+$urls = ['php://fd/+1', 'php://fd/ 1', "php://fd/\t+1", 'php://fd/0000000000000000000001', 'php://fd/-0',
+    'php://fd/-1', 'php://fd/12345678901234567890123', 'php://fd/+', 'php://fd/ ', 'php://fd/1x'];
+foreach ($urls as $i => $u) {
+    $mode = $u === 'php://fd/-0' ? 'r' : 'w';
+    $h = fopen($u, $mode);
+    echo $i, ' ';
+    var_dump($h !== false);
+    if ($h !== false) {
+        if ($mode === 'w') {
+            fwrite($h, "[$i]\n");
+        }
+        fclose($h);
+    }
+}
+var_dump(fopen('php://fd/+1', 'w') !== false);
+var_dump(fopen('php://fd/-1', 'w'));
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "0 bool(true)\n[0]\n1 bool(true)\n[1]\n2 bool(true)\n[2]\n3 bool(true)\n[3]\n4 bool(true)\n\
+         5 bool(false)\n6 bool(false)\n7 bool(false)\n8 bool(false)\n9 bool(false)\nbool(true)\nbool(false)\n"
+    );
+    let range = "): Failed to open stream: The file descriptors must be non-negative numbers smaller than ";
+    assert_eq!(out.stderr.matches("Warning: fopen(php://fd/-1").count(), 2, "{}", out.stderr);
+    assert_eq!(out.stderr.matches(range).count(), 3, "{}", out.stderr);
+    for url in ["php://fd/+", "php://fd/ ", "php://fd/1x"] {
+        let form = format!(
+            "Warning: fopen({url}): Failed to open stream: php://fd/ stream must be specified in the form php://fd/<orig fd>"
+        );
+        assert_eq!(out.stderr.matches(&form).count(), 1, "{url}: {}", out.stderr);
+    }
 }
 
 /// Verifies a throwing wrapper read closes its hidden file_get_contents() handle.
