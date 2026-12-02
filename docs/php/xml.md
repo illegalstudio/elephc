@@ -399,8 +399,8 @@ leaked block and byte totals), not guarantees.
   wrong type or an out-of-range `XML_OPTION_SKIP_TAGSTART`.
 - `XMLWriter::openUri()` reports failures through the stream layer's own
   warning rather than PHP's `Unable to resolve file path` text, and supports
-  plain paths plus `php://output`, `php://stdout` and `php://stderr` — not
-  `file://` URIs or `php://memory`.
+  plain paths and the `php://` streams (`php://memory`, `php://output`,
+  `php://stdout`, ...) — not `file://` URIs.
 - The `xml_set_object()` swap error names a bound method as the caller spelled
   it; PHP prints the method's declared spelling. `xml_parser_free()` called from
   inside a handler returns `false` like PHP but without PHP's warning.
