@@ -16,9 +16,11 @@
 //!   to the descriptor's zero entry, so it reads as "no EOF, no filter, no handle". Clearing
 //!   writes use the same address; storing zero into the zero entry is harmless.
 //! - Writes of a non-zero value first call `__rt_fd_slot_grow`, which reallocates to the next
-//!   power of two above the fd. Descriptors at or above `USER_WRAPPER_FD_BASE` (synthetic
-//!   handles) and allocation failures resolve to `_fd_slot_sink`, a scratch entry no read
-//!   consults, so the value is dropped instead of corrupting adjacent state.
+//!   power of two above the fd. A failed `realloc` is the runtime's out-of-memory fatal
+//!   (`__rt_heap_allocation_failed`, as for the GC candidate queue), so no caller can report
+//!   success for state it did not record. Only descriptors that can never be real (negative,
+//!   or at/above `USER_WRAPPER_FD_BASE`, the synthetic wrapper range) resolve to
+//!   `_fd_slot_sink`, a scratch entry no read consults.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch, platform::Platform, platform::Target};
 
@@ -180,7 +182,7 @@ pub(crate) fn emit_fd_slot_address(emitter: &mut Emitter, table: FdTable, fd: &s
 ///
 /// Calls `__rt_fd_slot_grow`; every register other than `dest` is preserved (the sequence
 /// saves the helper's argument registers and the link register itself) and the stack stays
-/// 16-byte aligned. An fd the helper cannot place yields the shared sink entry. `fd` and
+/// 16-byte aligned. A synthetic or negative fd yields the shared sink entry. `fd` and
 /// `dest` must be 64-bit general registers (they may be the same); flags are clobbered.
 pub(crate) fn emit_fd_slot_grow_address(emitter: &mut Emitter, table: FdTable, fd: &str, dest: &str) {
     match emitter.target.arch {
@@ -236,8 +238,8 @@ pub(crate) fn emit_fd_slot_grow_address(emitter: &mut Emitter, table: FdTable, f
 /// SIMD register is preserved. x86_64: rdi = descriptor, rsi = fd, result in rax; rdi/rsi are
 /// clobbered, everything else is preserved. An fd inside the capacity returns at once;
 /// otherwise the block is reallocated to `max(64, next_pow2(fd + 1))` entries and the new tail
-/// zero-filled. Synthetic fds (>= `USER_WRAPPER_FD_BASE`, or negative) and allocation failures
-/// return `_fd_slot_sink` and leave the table unchanged.
+/// zero-filled. Synthetic fds (>= `USER_WRAPPER_FD_BASE`, or negative) return `_fd_slot_sink`
+/// and leave the table unchanged; a failed `realloc` ends in the out-of-memory fatal.
 pub(crate) fn emit_fd_slot_grow(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: fd_slot_grow ---");
@@ -305,7 +307,7 @@ fn emit_fd_slot_grow_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mul x1, x3, x2");                                      // realloc size = new capacity * stride
     emitter.instruction(&format!("ldr x0, [x0, #{DESC_PTR}]"));                 // realloc pointer = current block (NULL at first)
     emitter.bl_c("realloc");
-    emitter.instruction("cbz x0, __rt_fd_slot_grow_failed");                    // keep the old block when realloc fails
+    emitter.instruction("cbz x0, __rt_fd_slot_grow_failed");                    // libc could not grow the table: fatal, like other runtime metadata
     emitter.instruction(&format!("ldr x9, [sp, #{ARM_DESC_SLOT}]"));            // reload the descriptor
     emitter.instruction(&format!("str x0, [x9, #{DESC_PTR}]"));                 // publish the grown block
     emitter.instruction(&format!("ldr x10, [x9, #{DESC_CAP}]"));                // old capacity
@@ -324,7 +326,7 @@ fn emit_fd_slot_grow_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x9");                                          // descriptor for the shared in-range path
     emitter.instruction("b __rt_fd_slot_grow_restore");                         // restore the preserved registers
     emitter.label("__rt_fd_slot_grow_failed");
-    emitter.instruction("mov x1, #-1");                                         // mark the failure for the shared exit
+    emitter.instruction("b __rt_heap_allocation_failed");                       // unconditional cross-atom branch to the shared out-of-memory fatal
     emitter.label("__rt_fd_slot_grow_restore");
     for (index, pair) in ARM_SAVED_GPRS.chunks(2).enumerate() {
         let offset = 16 + index * 16;
@@ -336,8 +338,7 @@ fn emit_fd_slot_grow_aarch64(emitter: &mut Emitter) {
     }
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore the frame record
     emitter.instruction(&format!("add sp, sp, #{ARM_FRAME}"));                  // release the register-preserving frame
-    emitter.instruction("cmn x1, #1");                                          // did realloc fail?
-    emitter.instruction("b.ne __rt_fd_slot_grow_hit");                          // no: compute the entry inside the grown block
+    emitter.instruction("b __rt_fd_slot_grow_hit");                             // compute the entry inside the grown block
     emitter.label("__rt_fd_slot_grow_sink");
     abi::emit_symbol_address(emitter, "x0", SINK);
     emitter.instruction("ldp x2, x3, [sp], #16");                               // restore the fast-path scratch registers
@@ -394,7 +395,7 @@ fn emit_fd_slot_grow_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rdi, QWORD PTR [rdi + {DESC_PTR}]"));     // realloc arg 0 = current block (NULL at first)
     emitter.bl_c("realloc");
     emitter.instruction("test rax, rax");                                       // did realloc fail?
-    emitter.instruction("jz __rt_fd_slot_grow_failed");                         // keep the old block when realloc fails
+    emitter.instruction("jz __rt_fd_slot_grow_failed");                         // libc could not grow the table: fatal, like other runtime metadata
     emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {X86_DESC_SLOT}]")); // reload the descriptor
     emitter.instruction(&format!("mov QWORD PTR [rcx + {DESC_PTR}], rax"));     // publish the grown block
     emitter.instruction(&format!("mov rdx, QWORD PTR [rcx + {DESC_CAP}]"));     // old capacity
@@ -411,10 +412,9 @@ fn emit_fd_slot_grow_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {X86_DESC_SLOT}]")); // reload the descriptor
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {X86_CAP_SLOT}]")); // reload the new capacity
     emitter.instruction(&format!("mov QWORD PTR [rcx + {DESC_CAP}], rax"));     // publish the new capacity once the tail is zeroed
-    emitter.instruction("xor eax, eax");                                        // success marker for the shared exit
     emitter.instruction("jmp __rt_fd_slot_grow_restore");                       // restore the preserved registers
     emitter.label("__rt_fd_slot_grow_failed");
-    emitter.instruction("mov eax, 1");                                          // failure marker for the shared exit
+    emitter.instruction("jmp __rt_heap_allocation_failed");                     // unconditional cross-atom branch to the shared out-of-memory fatal
     emitter.label("__rt_fd_slot_grow_restore");
     for (index, reg) in X86_SAVED_GPRS.iter().enumerate() {
         emitter.instruction(&format!("mov {reg}, QWORD PTR [rsp + {}]", index * 8)); // restore the caller-visible register
@@ -427,8 +427,7 @@ fn emit_fd_slot_grow_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {X86_FD_SLOT}]"));  // reload the fd for the entry address
     emitter.instruction("mov rsp, rbp");                                        // release the register-preserving frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("test eax, eax");                                       // did realloc fail?
-    emitter.instruction("jz __rt_fd_slot_grow_hit");                            // no: compute the entry inside the grown block
+    emitter.instruction("jmp __rt_fd_slot_grow_hit");                           // compute the entry inside the grown block
     emitter.label("__rt_fd_slot_grow_sink");
     abi::emit_symbol_address(emitter, "rax", SINK);
     emitter.instruction("ret");                                                 // return the sink entry
