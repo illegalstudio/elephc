@@ -57,6 +57,10 @@ fn literal_site(function: &Function, inst: &Instruction) -> Option<(DataId, Valu
     }) { return None; }
     if function.name.starts_with(PREFIX)
         || function.name.contains("::__propget_") || function.name.contains("::__propset_")
+        // A body with a RUNTIME scope (the hidden scope capture) resolves names as the declaring
+        // class would and gates the access on the stamped scope; the helper has neither.
+        || function.locals.iter().any(|local|
+            local.name.as_deref() == Some(crate::names::CLOSURE_SCOPE_LOCAL))
         || !function.value(*inst.operands.first()?).is_some_and(|value| value.php_type == PhpType::Mixed)
     { return None; }
     let (data, value) = match inst.op {

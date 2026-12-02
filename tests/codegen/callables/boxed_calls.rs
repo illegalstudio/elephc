@@ -196,7 +196,8 @@ echo implode(',', $out), "\n";
     assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
     assert_eq!(out.stdout, "p0:2,p0:2,p1:2,p1:2,p2:2,p2:2,p3:2,p3:2,p4:2,p4:2,p5:2,p5:2,p6:2,p6:2,p7:2,p7:2,p8:2,p8:2,hidden:2,secret:2,shown:2,shown:2\n", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-    assert!(asm.contains("callable_array_instance_scope_hit"), "scope table not split out");
+    // main's resolver design splits the scope-only candidates ahead of the shared public selector
+    assert!(asm.contains("scope_callable_array"), "scope table not split out");
 }
 
 /// The tables one function's composite callable lookups load, by the function's symbol part.
