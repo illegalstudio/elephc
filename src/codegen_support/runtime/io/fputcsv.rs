@@ -10,6 +10,8 @@
 //! - A real failure of any raw segment write (recorded by `__rt_fd_write`) returns -1 after
 //!   publishing errno, the record's requested length, and the descriptor for
 //!   `__rt_stream_write_notice`, so `fputcsv()` reports PHP's notice and `false`.
+//!   Otherwise the published errno is cleared, so a negative user-wrapper total still
+//!   becomes `false` but never reuses an earlier `fwrite()` failure's notice.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -215,6 +217,9 @@ pub fn emit_fputcsv(emitter: &mut Emitter) {
     emitter.instruction("mov x0, #-1");                                         // negative result: the lowering emits the notice and boxes false
     emitter.instruction("b __rt_fputcsv_return");                               // skip the byte-count result
     emitter.label("__rt_fputcsv_ok");
+    // -- no raw segment failed: drop any errno a wrapper's nested fwrite() left behind,
+    //    so a negative wrapper total is reported as plain false without a stale notice --
+    abi::emit_store_zero_to_symbol(emitter, WRITE_ERRNO_SYMBOL, 0);
 
     // -- return total bytes written --
     emitter.instruction("ldr x0, [sp, #16]");                                   // return total bytes written
@@ -380,6 +385,9 @@ fn emit_fputcsv_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, -1");                                         // negative result: the lowering emits the notice and boxes false
     emitter.instruction("jmp __rt_fputcsv_return_x86");                         // skip the byte-count result
     emitter.label("__rt_fputcsv_ok_x86");
+    // -- no raw segment failed: drop any errno a wrapper's nested fwrite() left behind,
+    //    so a negative wrapper total is reported as plain false without a stale notice --
+    abi::emit_store_zero_to_symbol(emitter, WRITE_ERRNO_SYMBOL, 0);
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the total number of bytes that fputcsv() emitted through __rt_fd_write()
     emitter.label("__rt_fputcsv_return_x86");
     emitter.instruction("add rsp, 80");                                         // release the CSV writer spill slots before returning to the caller
