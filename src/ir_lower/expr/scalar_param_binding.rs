@@ -6,8 +6,6 @@
 //! Called from:
 //! - `scalar_param_guards::guard_scalar_param`, for every user call path that checks declared
 //!   scalar parameters (positional, named, spread; functions, methods, constructors, closures).
-//! - Any other binding site that knows the callee's declared parameter, through
-//!   [`bind_scalar_union_param`] and a [`ParamBindingSite`].
 //!
 //! Key details:
 //! - Coercive mode converts the value to the member PHP selects (exact member first, then
@@ -21,55 +19,11 @@
 
 use super::*;
 
-/// Where a parameter binding happens, for the `TypeError` PHP raises when it refuses a value.
-#[allow(dead_code)] // Built by binding sites outside call argument lowering.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ParamBindingSite<'a> {
-    /// The callee as PHP names it in the message: `f`, `C::m`, `C::__construct`.
-    pub(crate) callee: &'a str,
-    /// The 1-based argument position PHP reports (`Argument #N`).
-    pub(crate) argument: usize,
-    /// The declared parameter name, without `$`.
-    pub(crate) param_name: &'a str,
-    /// The line PHP's "called in F on line L" names: where the call starts.
-    pub(crate) call_line: usize,
-}
-
 /// Returns whether `declared` is a scalar union this binding implements: two or more members,
 /// all of them `int`, `float`, `string`, `bool`, `false` or `null` (`?T` is `T|null`).
-pub(crate) fn scalar_union_param_declaration(declared: &PhpType) -> bool {
+pub(super) fn scalar_union_param_declaration(declared: &PhpType) -> bool {
     matches!(declared, PhpType::Union(members) if members.len() > 1
         && members.iter().all(|member| member_letter(member).is_some()))
-}
-
-/// Binds a boxed `mixed`/union `value` to a parameter declared `declared` (see
-/// [`scalar_union_param_declaration`]) and returns the value the callee receives, in the
-/// parameter's storage. Throws PHP's `TypeError` for a refused value, using `site` for the text.
-///
-/// Returns `value` unchanged when `declared` is not such a union or `value` is not boxed.
-#[allow(dead_code)] // The entry point for binding sites outside call argument lowering.
-pub(crate) fn bind_scalar_union_param(
-    ctx: &mut LoweringContext<'_, '_>,
-    value: LoweredValue,
-    declared: &PhpType,
-    site: &ParamBindingSite<'_>,
-    span: Span,
-) -> LoweredValue {
-    if !scalar_union_param_declaration(declared)
-        || !matches!(value.ir_type, IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union))
-    {
-        return value;
-    }
-    let prefix = format!(
-        "{}(): Argument #{} (${}) must be of type {}, ",
-        site.callee, site.argument, site.param_name,
-        crate::types::diagnostic_names::php_type_name(declared),
-    );
-    let suffix = format!(
-        " given, called in {} on line {}",
-        ctx.source_path().unwrap_or("unknown"), site.call_line,
-    );
-    emit_scalar_union_bind(ctx, value, declared, &prefix, &suffix, span, span)
 }
 
 /// Emits the binding with a prepared message: `prefix` + the value's PHP type name + `suffix`.
