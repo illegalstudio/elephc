@@ -14,6 +14,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::{ValueTag, hash_layout, values::packed_slots};
 
 /// array_pad: pad an integer array to a specified size with a value.
 /// Input: x0 = array pointer, x1 = size (negative = pad left), x2 = pad value
@@ -298,7 +299,12 @@ fn emit_hash_int_array_pad_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jns __rt_hash_pad_abs_x");                             // a positive magnitude can be compared
     emitter.instruction("xor eax, eax");                                        // clamp that unrepresentable magnitude to zero
     emitter.label("__rt_hash_pad_abs_x");
-    emitter.instruction("mov rcx, QWORD PTR [rdi]");                            // load the live entry count
+    hash_layout::emit_load_header_field(
+        emitter,
+        "rcx",
+        "rdi",
+        hash_layout::HeaderField::Count,
+    );
     emitter.instruction("cmp rax, rcx");                                        // does the request add any elements?
     emitter.instruction("jg __rt_hash_pad_extract_x");                          // padding renumbers the values first
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass the source hash to the shallow clone
@@ -310,24 +316,37 @@ fn emit_hash_int_array_pad_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_array_new");                                 // allocate the renumbered value list
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the packed value list
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the source hash
-    emitter.instruction("mov r8, QWORD PTR [r10 + 40]");                        // borrow the entry storage
-    emitter.instruction("mov r11, QWORD PTR [r10 + 24]");                       // start at the insertion-order head
+    hash_layout::emit_entries(emitter, "r8", "r10");
+    hash_layout::emit_load_header_field(
+        emitter,
+        "r11",
+        "r10",
+        hash_layout::HeaderField::Head,
+    );
     emitter.instruction("xor r9, r9");                                          // no values have been copied yet
     emitter.label("__rt_hash_pad_walk_x");
     emitter.instruction("cmp r11, -1");                                         // has the chain ended?
     emitter.instruction("je __rt_hash_pad_walk_done_x");                        // the packed list now holds every value
-    emitter.instruction("mov rax, r11");                                        // copy the slot index before scaling
-    emitter.instruction("shl rax, 6");                                          // convert the slot to a 64-byte entry offset
-    emitter.instruction("add rax, r8");                                         // address the entry
-    emitter.instruction("mov rdx, QWORD PTR [rax + 24]");                       // load the integer value
+    hash_layout::emit_entry_address_from_storage(emitter, "rax", "r8", "r11");
+    hash_layout::emit_load_entry_field(
+        emitter,
+        "rdx",
+        "rax",
+        hash_layout::EntryField::ValueLow,
+    );
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the packed value list
-    emitter.instruction("mov QWORD PTR [rcx + 24 + r9 * 8], rdx");              // store the value at the next packed slot
-    emitter.instruction("mov r11, QWORD PTR [rax + 56]");                       // follow the original next link
+    packed_slots::emit_store_indexed_word(emitter, "rcx", "r9", "rdx", "r10");
+    hash_layout::emit_load_entry_field(
+        emitter,
+        "r11",
+        "rax",
+        hash_layout::EntryField::Next,
+    );
     emitter.instruction("add r9, 1");                                           // count the copied value
     emitter.instruction("jmp __rt_hash_pad_walk_x");                            // continue until the chain ends
     emitter.label("__rt_hash_pad_walk_done_x");
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the packed value list
-    emitter.instruction("mov QWORD PTR [rax], r9");                             // publish how many values were copied
+    packed_slots::emit_publish_length(emitter, "rax", "r9");
     emitter.instruction("mov rdi, rax");                                        // pass the renumbered list
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // pass the original requested length
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // pass the pad value
@@ -337,7 +356,7 @@ fn emit_hash_int_array_pad_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], r11");                       // save the padded list
     emitter.instruction("call __rt_decref_array");                              // release the extracted list now that its values were copied
     emitter.instruction("mov edi, 16");                                         // initial capacity of the hash that receives the padded list
-    emitter.instruction("mov esi, 7");                                          // runtime tag 7 = mixed, the same seed ArrayToHash uses
+    elephc_memoir::emit_load_value_tag(emitter, "esi", ValueTag::MIXED);
     emitter.instruction("call __rt_hash_new");                                  // allocate the empty union operand
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the empty hash for its release
     emitter.instruction("mov rsi, rax");                                        // pass the empty hash as the right union operand
@@ -375,7 +394,12 @@ fn emit_hash_int_array_pad_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_hash_pad_abs");
     emitter.instruction("mov x3, x1");                                          // the positive length is the magnitude
     emitter.label("__rt_hash_pad_cmp");
-    emitter.instruction("ldr x9, [x0]");                                        // load the live entry count
+    hash_layout::emit_load_header_field(
+        emitter,
+        "x9",
+        "x0",
+        hash_layout::HeaderField::Count,
+    );
     emitter.instruction("cmp x3, x9");                                          // does the request add any elements?
     emitter.instruction("b.gt __rt_hash_pad_extract");                          // padding renumbers the values first
     emitter.instruction("ldr x0, [sp, #0]");                                    // pass the source hash to the shallow clone
@@ -387,23 +411,37 @@ fn emit_hash_int_array_pad_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_array_new");                                   // allocate the renumbered value list
     emitter.instruction("str x0, [sp, #24]");                                   // save the packed value list
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the source hash
-    emitter.instruction("ldr x11, [x10, #40]");                                 // borrow the entry storage
-    emitter.instruction("ldr x12, [x10, #24]");                                 // start at the insertion-order head
+    hash_layout::emit_entries(emitter, "x11", "x10");
+    hash_layout::emit_load_header_field(
+        emitter,
+        "x12",
+        "x10",
+        hash_layout::HeaderField::Head,
+    );
     emitter.instruction("mov x13, #0");                                         // no values have been copied yet
     emitter.label("__rt_hash_pad_walk");
     emitter.instruction("cmn x12, #1");                                         // has the chain ended?
     emitter.instruction("b.eq __rt_hash_pad_walk_done");                        // the packed list now holds every value
-    emitter.instruction("add x14, x11, x12, lsl #6");                           // address the entry
-    emitter.instruction("ldr x15, [x14, #24]");                                 // load the integer value
+    hash_layout::emit_entry_address_from_storage(emitter, "x14", "x11", "x12");
+    hash_layout::emit_load_entry_field(
+        emitter,
+        "x15",
+        "x14",
+        hash_layout::EntryField::ValueLow,
+    );
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload the packed value list
-    emitter.instruction("add x16, x0, #24");                                    // address its payload
-    emitter.instruction("str x15, [x16, x13, lsl #3]");                         // store the value at the next packed slot
-    emitter.instruction("ldr x12, [x14, #56]");                                 // follow the original next link
+    packed_slots::emit_store_indexed_word(emitter, "x0", "x13", "x15", "x16");
+    hash_layout::emit_load_entry_field(
+        emitter,
+        "x12",
+        "x14",
+        hash_layout::EntryField::Next,
+    );
     emitter.instruction("add x13, x13, #1");                                    // count the copied value
     emitter.instruction("b __rt_hash_pad_walk");                                // continue until the chain ends
     emitter.label("__rt_hash_pad_walk_done");
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload the packed value list
-    emitter.instruction("str x13, [x0]");                                       // publish how many values were copied
+    packed_slots::emit_publish_length(emitter, "x0", "x13");
     emitter.instruction("ldr x1, [sp, #8]");                                    // pass the original requested length
     emitter.instruction("ldr x2, [sp, #16]");                                   // pass the pad value
     emitter.instruction("bl __rt_array_pad");                                   // pad the renumbered list
@@ -411,7 +449,7 @@ fn emit_hash_int_array_pad_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #24]");                                   // the extracted list is still owned by this helper
     emitter.instruction("bl __rt_decref_array");                                // release the extracted list now that its values were copied
     emitter.instruction("mov x0, #16");                                         // initial capacity of the hash that receives the padded list
-    emitter.instruction("mov x1, #7");                                          // runtime tag 7 = mixed, the same seed ArrayToHash uses
+    elephc_memoir::emit_load_value_tag(emitter, "x1", ValueTag::MIXED);
     emitter.instruction("bl __rt_hash_new");                                    // allocate the empty union operand
     emitter.instruction("str x0, [sp, #40]");                                   // save the empty hash for its release
     emitter.instruction("mov x1, x0");                                          // pass the empty hash as the right union operand
