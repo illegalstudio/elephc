@@ -751,7 +751,7 @@ what**, and it is ordered deliberately:
 | `T`, `false` / `bool` | `T\|false` / `T\|bool` | same — a sentinel is not a width |
 | anything with `mixed` | `mixed` | `mixed` admits everything |
 | a union with anything | the normalized union | a union already carries its members |
-| two of `int`, `float`, `string` | their union (`int\|string`, `int\|float`, ...) | PHP converts nothing at an unhinted `return` |
+| two different scalars (`int`, `float`, `string`) | `mixed` | PHP converts nothing at an unhinted `return` |
 | otherwise | `mixed` | no honest narrower answer |
 
 **Sentinels are never absorbed by a width.** `string` swallowing `false` inferred plain
@@ -764,18 +764,35 @@ image builtins that reported it (issue #398).
 **No scalar absorbs another one.** `string` and `float` used to absorb the other scalar of
 the pair, following PHP's *coercion* order — but an unhinted `return` performs no coercion, so
 `function f($x) { if ($x) { return 1; } return "a"; }` returned `"1"` and an `int`/`float`
-pair returned `1.0`. They now build the union a declared `: int|string` resolves to.
-`int` beside `bool`/`false` still widens to `mixed`, the same boxed storage. Unhinted closures
-fold their returns the same way, and EIR lowering types a closure or arrow function that
-directly returns a ternary, `?:` or `match` with differently typed scalar arms as `mixed`
+pair returned `1.0`. Two different scalars now widen to `mixed`, which carries each value with
+its own tag. `mixed` rather than the `int|string` union a declared hint spells, because the
+typed sinks convert a `mixed` value at run time the way PHP's coercive mode does (a `string`
+property or return, `number_format()`'s `float` parameter), while a scalar union is refused
+at such a sink at compile time. Unhinted closures fold their returns the same way, and EIR
+lowering types a closure or arrow function that directly returns a ternary, `?:` or `match`
+with differently typed scalar arms (or a scalar beside a container or boxed arm) as `mixed`
 (`direct_closure_return_branch_type` in `src/ir_lower/function.rs`), as the checker's branch
 join does.
 
-A `return f(...)` whose callee is the unhinted function still being resolved (directly or
-through mutual recursion) is skipped by the fold (`fold_inferred_return_infos`): its type is
-only the provisional `int` placeholder of `provisional_return_type`, and the function's own
-return type is the identity of the fold. Without that, `function g($n) { if ($n <= 0) { return
-"x"; } return g($n - 1); }` would widen to `int|string`.
+Two folds keep the old coercing rule (`Checker::coercing_wider_type`, where `string`/`float`
+absorb the other arm):
+
+- **A body that read a provisional return type.** While an unhinted function's body is
+  walked, a call to it (or to a mutual-recursion partner still on the resolution stack) is
+  typed from the provisional `int` placeholder of `provisional_return_type`, not a real type.
+  Every such call bumps `Checker::provisional_return_reads`, and a walk that saw a bump folds
+  coercively, so a `string` base case absorbs a placeholder that reached a `return` directly,
+  through a local or through a ternary. The placeholder is still observable where nothing
+  absorbs it: a mutual-recursion partner resolved inside the walk finishes with it as its own
+  type, so `function st($n) { if ($n <= 0) { return "e"; } return sum2($n); } function
+  sum2($n) { return st($n - 1); }` returns `"0"` where PHP returns `"e"` (a known gap, as
+  before), and a recursive function with an `int` base case beside a `string` one still
+  returns its `int` as a string.
+- **A method sharing an inherited vtable slot with an override.** A call through the ancestor
+  reads whichever member the object carries, so the members must agree on one
+  representation; a child returning `1` and `"c"` must not become `mixed` while the parent
+  returning `"p"` stays `string`. Such methods keep the coercing fold until slot unification
+  gives every member one return type.
 
 **A union is never absorbed either**, which is what makes the fold survive a *third* return.
 The fold is pairwise, so `false`, `"." . $ext`, `$ext` builds `string|false` from the first

@@ -194,11 +194,11 @@ impl Checker {
                 } else {
                     let mut elem_ty = actual_arg_types[regular_param_count].clone();
                     for actual_ty in actual_arg_types.iter().skip(regular_param_count + 1) {
-                        elem_ty = Self::wider_type(&elem_ty, actual_ty);
+                        elem_ty = Self::coercing_wider_type(&elem_ty, actual_ty);
                     }
                     elem_ty = Self::variadic_container_elem_ty(elem_ty);
                     if let Some((_, PhpType::Array(existing_elem_ty))) = stored_sig.params.last_mut() {
-                        **existing_elem_ty = Self::wider_type(existing_elem_ty.as_ref(), &elem_ty);
+                        **existing_elem_ty = Self::coercing_wider_type(existing_elem_ty.as_ref(), &elem_ty);
                     }
                 }
             }
