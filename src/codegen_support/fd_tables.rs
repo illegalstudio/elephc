@@ -240,6 +240,31 @@ pub(crate) fn emit_fd_slot_grow_address(emitter: &mut Emitter, table: FdTable, f
     }
 }
 
+/// Marks fds 0, 1 and 2 in `_php_wrapper_fds` (inline, at process or request start).
+///
+/// PHP's `STDIN`/`STDOUT`/`STDERR` are `php://` streams, so a short `fread()` on them never
+/// takes the greedy plain-file read even when they are redirected from a regular file. The
+/// mark lives in the table rather than in an fd-number check so that a plain file that later
+/// lands on fd 0-2 (after `fclose(STDIN)`, or in a process started with a closed stdio fd) is
+/// greedy again once the close path clears the mark. Clobbers x9-x11 / r9, r11 and flags.
+pub(crate) fn emit_mark_standard_streams(emitter: &mut Emitter) {
+    for fd in 0..3 {
+        match emitter.target.arch {
+            Arch::AArch64 => {
+                emitter.instruction(&format!("mov x11, #{fd}"));                // standard stream descriptor to mark
+                emit_fd_slot_grow_address(emitter, FdTable::PhpWrapperFds, "x11", "x9");
+                emitter.instruction("mov w10, #1");                             // php:// wrapper marker value
+                emitter.instruction("strb w10, [x9]");                          // _php_wrapper_fds[fd] = 1
+            }
+            Arch::X86_64 => {
+                emitter.instruction(&format!("mov r11, {fd}"));                 // standard stream descriptor to mark
+                emit_fd_slot_grow_address(emitter, FdTable::PhpWrapperFds, "r11", "r9");
+                emitter.instruction("mov BYTE PTR [r9], 1");                    // _php_wrapper_fds[fd] = 1
+            }
+        }
+    }
+}
+
 /// Emits `__rt_fd_slot_grow(desc, fd) -> entry address`.
 ///
 /// AArch64: x0 = descriptor, x1 = fd, result in x0; x1 is clobbered, every other general and

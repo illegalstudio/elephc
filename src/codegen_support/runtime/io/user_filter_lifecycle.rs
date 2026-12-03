@@ -179,7 +179,7 @@ fn emit_close_fd_guard(emitter: &mut Emitter) {
     abi::emit_load_int_immediate(emitter, if arm { "x9" } else { "r9" }, -1);
     abi::emit_store_to_address(emitter, if arm { "x9" } else { "r9" }, arg, 24);
     emitter.instruction(if arm { "mov x0, x1" } else { "mov rdi, rax" });       // transfer the descriptor into the native close ABI
-    for table in [FdTable::ReadFilters, FdTable::WriteFilters] {
+    for table in [FdTable::ReadFilters, FdTable::WriteFilters, FdTable::PhpWrapperFds] {
         if arm {
             fd_tables::emit_fd_slot_address(emitter, table, "x0", "x9", "x10");
         } else {

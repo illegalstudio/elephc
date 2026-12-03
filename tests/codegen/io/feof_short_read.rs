@@ -105,3 +105,62 @@ unlink("plain.txt");
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Verifies the standard streams stay non-greedy because they are marked as `php://` streams,
+/// not because of their fd number: a plain file reopened onto fd 0 after `fclose(STDIN)` is
+/// greedy again, while `STDIN` redirected from a regular file still needs a second, empty read
+/// before EOF.
+#[test]
+fn test_fread_standard_stream_marks_follow_the_descriptor() {
+    let (out, dir) = compile_and_run_in_dir(
+        r#"<?php
+function b($v) { return $v ? "T" : "F"; }
+if ($argc > 1) {
+    $r = fread(STDIN, 100); echo "STDIN:", $r, ":", b(feof(STDIN)), "\n";
+    $r = fread(STDIN, 100); echo "STDIN end:", $r, ":", b(feof(STDIN)), "\n";
+} else {
+    file_put_contents("plain.txt", "abc");
+    fclose(STDIN);
+    $h = fopen("plain.txt", "r"); $r = fread($h, 100); echo "fd0 plain:", $r, ":", b(feof($h)), "\n";
+    $r = fread($h, 100); echo "fd0 plain end:", $r, ":", b(feof($h)), "\n"; fclose($h);
+    unlink("plain.txt");
+}
+"#,
+    );
+    assert_eq!(out, "fd0 plain:abc:T\nfd0 plain end::T\n");
+    // Re-run the same binary with STDIN redirected from a regular file (native targets only).
+    if !(target().platform == Platform::Linux && target().arch == Arch::AArch64 && cfg!(target_arch = "x86_64")) {
+        let input = dir.join("in.txt");
+        fs::write(&input, "abc").unwrap();
+        let output = Command::new(dir.join("test"))
+            .arg("read")
+            .current_dir(&dir)
+            .stdin(fs::File::open(&input).unwrap())
+            .output()
+            .expect("failed to run the fixture with redirected stdin");
+        assert!(output.status.success(), "fixture failed: {:?}", output);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "STDIN:abc:F\nSTDIN end::T\n");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Verifies every close path retires a `php://stdin` duplicate's non-greedy marker, so a temp
+/// stream that reuses the descriptor number (after `pclose()`, or after the last owner drops the
+/// resource without `fclose()`) reports EOF after a short read like PHP.
+#[test]
+fn test_fread_php_wrapper_marker_is_cleared_on_every_close_path() {
+    let (out, dir) = compile_and_run_in_dir(
+        r#"<?php
+function b($v) { return $v ? "T" : "F"; }
+$s = fopen("php://stdin", "r"); pclose($s);
+$m = fopen("php://memory", "w+"); fwrite($m, "abc"); rewind($m); $r = fread($m, 100); echo "after pclose:", $r, ":", b(feof($m)), "\n"; fclose($m);
+function drop() { $s = fopen("php://stdin", "r"); return 1; }
+drop();
+$t = tmpfile(); fwrite($t, "abc"); rewind($t); $r = fread($t, 100); echo "after drop:", $r, ":", b(feof($t)), "\n"; fclose($t);
+$a = [fopen("php://stdin", "r")]; $a = null;
+$t = tmpfile(); fwrite($t, "abc"); rewind($t); $r = fread($t, 100); echo "after array drop:", $r, ":", b(feof($t)), "\n"; fclose($t);
+"#,
+    );
+    assert_eq!(out, "after pclose:abc:T\nafter drop:abc:T\nafter array drop:abc:T\n");
+    let _ = fs::remove_dir_all(&dir);
+}

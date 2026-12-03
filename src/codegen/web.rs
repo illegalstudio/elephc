@@ -316,6 +316,8 @@ fn emit_extension_request_state_reset(emitter: &mut Emitter) {
         abi::emit_symbol_address(emitter, arg, table.symbol());
         abi::emit_call_label(emitter, "__rt_fd_table_clear");
     }
+    // The clear above also dropped the standard streams' php:// marks; restore them.
+    crate::codegen_support::fd_tables::emit_mark_standard_streams(emitter);
 }
 
 /// Zero-fills one request-state symbol through libc `memset`.

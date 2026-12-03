@@ -485,6 +485,8 @@ pub(super) fn emit_main_prologue(ctx: &mut FunctionContext<'_>) {
     // ordinary call and clobbers the C-ABI argument registers they arrive in. `main` itself
     // is never guarded — it is the root of every call chain and runs before the floor exists.
     stack_guard::emit_stack_limit_init_call(ctx.emitter);
+    ctx.emitter.comment("STDIN/STDOUT/STDERR are php:// streams: no greedy plain-file fread()");
+    crate::codegen_support::fd_tables::emit_mark_standard_streams(ctx.emitter);
     if module_uses_gc_timing(ctx.module) {
         abi::emit_call_label(ctx.emitter, "__rt_gc_request_start");
     }
@@ -1317,6 +1319,8 @@ pub(super) fn emit_web_entry_stub(
     // request. (A `--no-web-heap-guard` opt-out for benchmarking is a follow-up.)
     ctx.emitter.comment("enable web heap-guard flag");
     abi::emit_enable_web_heap_guard_flag(ctx.emitter);
+    ctx.emitter.comment("STDIN/STDOUT/STDERR are php:// streams: no greedy plain-file fread()");
+    crate::codegen_support::fd_tables::emit_mark_standard_streams(ctx.emitter);
     // `--heap-debug` turns on its validation the same way: once, here in the master, so every
     // forked worker inherits it. `emit_main_prologue` does this for a CLI program, but a `--web`
     // build never runs that prologue, so the flag stayed 0 and `--heap-debug` did nothing.

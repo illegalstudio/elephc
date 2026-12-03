@@ -13,7 +13,9 @@
 //!   exception and heap globals that follow it in BSS.
 //! - A short read of a plain regular file keeps reading until the request is filled or a read
 //!   returns zero bytes (which sets EOF), matching PHP's greedy plain-file `fread()`; pipes,
-//!   sockets, the standard streams and `php://` descriptor wrappers stop after one read.
+//!   sockets, and the standard streams and `php://` descriptor duplicates tagged in
+//!   `_php_wrapper_fds` stop after one read. The `fstat` runs only on short reads; it is not
+//!   cached per fd because a cache would need clearing on every close path, like the tag.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::abi;
@@ -288,11 +290,12 @@ const FSTAT_BUF_SIZE: usize = 144;
 /// backs with a temp file) until it has the requested length or a read returns zero bytes,
 /// and that zero-byte read is what sets EOF: `fread($h, 100)` on a 3-byte file returns the
 /// 3 bytes with `feof()` already true. Pipes and sockets stop after one read without EOF.
-/// So when a read returns fewer bytes than requested, a regular file (per `fstat`) that is
-/// neither a standard stream nor tagged in `_php_wrapper_fds` (PHP's `STDIN`/`STDOUT`/
-/// `STDERR`, `php://stdin` and `php://fd/N` are `php://` streams, which are not greedy even
-/// when redirected from a file) is read again until it fills the
-/// request (no EOF) or a read returns zero bytes or fails (EOF). Full reads take the fast
+/// So when a read returns fewer bytes than requested, a regular file (per `fstat`) that is not
+/// tagged in `_php_wrapper_fds` (PHP's `STDIN`/`STDOUT`/`STDERR`, marked at startup, and
+/// `php://stdin`/`php://fd/N` duplicates are `php://` streams, which are not greedy even when
+/// redirected from a file) is read again until it fills the request (no EOF) or a read
+/// returns zero bytes or fails (EOF). A follow-up read interrupted by EINTR is retried, and
+/// EAGAIN returns the bytes gathered so far without EOF. Full reads take the fast
 /// path with a single compare. On entry x0 = bytes the first read returned (> 0); the
 /// helper falls through to `__rt_fread_read_ok` with x0 = total bytes read.
 fn emit_greedy_tail_arm64(emitter: &mut Emitter) {
@@ -303,11 +306,9 @@ fn emit_greedy_tail_arm64(emitter: &mut Emitter) {
     emitter.instruction("cbz x0, __rt_fread_read_ok");                          // zero-byte read: the common path marks EOF
     emitter.instruction("str x0, [sp, #24]");                                   // save the bytes gathered so far
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the file descriptor
-    emitter.instruction("cmp x9, #2");                                          // is it one of the standard streams (fd 0..2)?
-    emitter.instruction("b.le __rt_fread_short_done");                          // STDIN/STDOUT/STDERR are php:// streams in PHP: one read, no EOF
     fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "x9", "x10", "x11");
     emitter.instruction("ldrb w10, [x10]");                                     // _php_wrapper_fds[fd] (0 past the table)
-    emitter.instruction("cbnz w10, __rt_fread_short_done");                     // php://stdin, php://fd/N, ...: one read, no EOF
+    emitter.instruction("cbnz w10, __rt_fread_short_done");                     // STDIN, php://stdin, php://fd/N, ...: one read, no EOF
 
     // -- fstat the descriptor: only regular files get PHP's greedy plain-file read --
     emitter.instruction(&format!("sub sp, sp, #{}", FSTAT_BUF_SIZE));           // reserve the struct stat buffer below the frame
@@ -333,10 +334,11 @@ fn emit_greedy_tail_arm64(emitter: &mut Emitter) {
     emitter.instruction("sub x2, x2, x10");                                     // only ask for the bytes still missing
     emitter.syscall(3);
     if emitter.platform.needs_cmp_before_error_branch() {
-        emitter.instruction("cmp x0, #0");                                      // Linux: negative read result means failure
-        emitter.instruction("b.le __rt_fread_greedy_eof");                      // zero bytes or a failure ends the plain-file read with EOF
+        emitter.instruction("cmp x0, #0");                                      // Linux: classify the follow-up read result
+        emitter.instruction("b.eq __rt_fread_greedy_eof");                      // zero bytes: the file is exhausted
+        emitter.instruction("b.lt __rt_fread_greedy_failed");                   // negative result: inspect the errno
     } else {
-        emitter.instruction("b.cs __rt_fread_greedy_eof");                      // macOS: a failed follow-up read ends the plain-file read with EOF
+        emitter.instruction("b.cs __rt_fread_greedy_failed");                   // macOS: carry set means x0 holds the errno
         emitter.instruction("cbz x0, __rt_fread_greedy_eof");                   // zero bytes: the file is exhausted
     }
     emitter.instruction("ldr x10, [sp, #24]");                                  // bytes gathered before this read
@@ -346,6 +348,18 @@ fn emit_greedy_tail_arm64(emitter: &mut Emitter) {
     emitter.instruction("cmp x10, x9");                                         // is the request filled now?
     emitter.instruction("b.lt __rt_fread_greedy_loop");                         // still short: read again
     emitter.instruction("b __rt_fread_short_done");                             // filled without hitting EOF
+
+    // -- follow-up read failed: retry EINTR, keep the bytes without EOF on EAGAIN --
+    emitter.label("__rt_fread_greedy_failed");
+    let (cmp, eintr, eagain) = if emitter.platform.needs_cmp_before_error_branch() {
+        ("cmn", 4, emitter.platform.would_block_errno())
+    } else {
+        ("cmp", 4, emitter.platform.would_block_errno())
+    };
+    emitter.instruction(&format!("{cmp} x0, #{eintr}"));                        // EINTR: the read was interrupted before any byte arrived
+    emitter.instruction("b.eq __rt_fread_greedy_loop");                         // retry the interrupted follow-up read
+    emitter.instruction(&format!("{cmp} x0, #{eagain}"));                       // EAGAIN/EWOULDBLOCK from a nonblocking descriptor?
+    emitter.instruction("b.eq __rt_fread_short_done");                          // transient miss: return the bytes so far without EOF
 
     emitter.label("__rt_fread_greedy_eof");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload fd
@@ -360,20 +374,18 @@ fn emit_greedy_tail_arm64(emitter: &mut Emitter) {
 /// Emits the x86_64 short-read continuation of `__rt_fread` (`__rt_fread_syscall_ok_x86`).
 ///
 /// Same PHP plain-file semantics as [`emit_greedy_tail_arm64`]: a short read of a regular,
-/// non-standard descriptor is followed by more `read()` calls until the request is filled
-/// (no EOF) or a read returns zero bytes or fails (EOF). On entry rax = bytes the first read
+/// untagged descriptor is followed by more `read()` calls until the request is filled
+/// (no EOF) or a read returns zero bytes or fails (EOF); EINTR retries, EAGAIN stops without EOF. On entry rax = bytes the first read
 /// returned (> 0); the helper jumps to `__rt_fread_read_ok_x86` with rax = total bytes read.
 fn emit_greedy_tail_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_fread_syscall_ok_x86");
     emitter.instruction("cmp rax, QWORD PTR [rbp - 16]");                       // did the first read fill the whole request?
     emitter.instruction("jge __rt_fread_read_ok_x86");                          // full read: nothing more to fetch, EOF stays clear
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the bytes gathered so far
-    emitter.instruction("cmp QWORD PTR [rbp - 8], 2");                          // is it one of the standard streams (fd 0..2)?
-    emitter.instruction("jle __rt_fread_short_done_x86");                       // STDIN/STDOUT/STDERR are php:// streams in PHP: one read, no EOF
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the fd for the php:// wrapper lookup
     fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "r10", "r11", "rcx");
     emitter.instruction("cmp BYTE PTR [r11], 0");                               // _php_wrapper_fds[fd] (0 past the table)
-    emitter.instruction("jne __rt_fread_short_done_x86");                       // php://stdin, php://fd/N, ...: one read, no EOF
+    emitter.instruction("jne __rt_fread_short_done_x86");                       // STDIN, php://stdin, php://fd/N, ...: one read, no EOF
 
     // -- fstat the descriptor: only regular files get PHP's greedy plain-file read --
     emitter.instruction(&format!("sub rsp, {}", FSTAT_BUF_SIZE));               // reserve the struct stat buffer (keeps rsp 16-byte aligned)
@@ -397,12 +409,22 @@ fn emit_greedy_tail_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rdx, QWORD PTR [rbp - 32]");                       // only ask for the bytes still missing
     emitter.instruction("call read");                                           // read the next part of the regular file
     emitter.instruction("cmp rax, 0");                                          // classify the follow-up read result
-    emitter.instruction("jle __rt_fread_greedy_eof_x86");                       // zero bytes or a failure ends the plain-file read with EOF
+    emitter.instruction("je __rt_fread_greedy_eof_x86");                        // zero bytes: the file is exhausted
+    emitter.instruction("jl __rt_fread_greedy_failed_x86");                     // negative result: inspect errno
     emitter.instruction("add rax, QWORD PTR [rbp - 32]");                       // add the bytes gathered before this read
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the new total
     emitter.instruction("cmp rax, QWORD PTR [rbp - 16]");                       // is the request filled now?
     emitter.instruction("jl __rt_fread_greedy_loop_x86");                       // still short: read again
     emitter.instruction("jmp __rt_fread_read_ok_x86");                          // filled without hitting EOF (rax = total)
+
+    // -- follow-up read failed: retry EINTR, keep the bytes without EOF on EAGAIN --
+    emitter.label("__rt_fread_greedy_failed_x86");
+    emitter.instruction("call __errno_location");                               // fetch errno after libc read() failed
+    emitter.instruction("mov r10d, DWORD PTR [rax]");                           // load the thread-local errno value
+    emitter.instruction("cmp r10d, 4");                                         // EINTR: interrupted before any byte arrived?
+    emitter.instruction("je __rt_fread_greedy_loop_x86");                       // retry the interrupted follow-up read
+    emitter.instruction("cmp r10d, 11");                                        // EAGAIN/EWOULDBLOCK from a nonblocking descriptor?
+    emitter.instruction("je __rt_fread_short_done_x86");                        // transient miss: return the bytes so far without EOF
 
     emitter.label("__rt_fread_greedy_eof_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the file descriptor for the eof-flag table
