@@ -499,3 +499,50 @@ function get(?Service $service, ?Service $replacement, bool $flag, bool $other):
         assert!(error.contains("return type expects Service, got Service|null"), "{branch}: {error}");
     }
 }
+
+/// A later `&&` / `||` operand that only READS the guarded local keeps the earlier guard, even
+/// though it calls a builtin, a user function, a method or a constructor. Each fixture used to
+/// lose the guard at the call and report the unnarrowed type.
+#[test]
+fn test_compound_guard_survives_an_operand_that_only_reads_the_local() {
+    for source in [
+        // `||` with a negated builtin check and an early return.
+        "<?php declare(strict_types=1); function take(string $p): string { return $p; } function g(?string $x): string { if ($x === null || !is_dir($x)) { return 'no'; } return take($x); }",
+        // The `string|false` shape of realpath() with a throwing branch.
+        "<?php declare(strict_types=1); function resolve(string $p): string { $r = realpath($p); if ($r === false || !is_dir($r)) { throw new RuntimeException('bad'); } return $r; }",
+        // `&&` with a builtin: the body assigns the narrowed value to another binding.
+        "<?php declare(strict_types=1); function pick(?string $directory): string { if ($directory === null) { $configured = getenv('ELEPHC_GUARD_REPRO'); if ($configured !== false && str_starts_with($configured, '/')) { $directory = $configured; } else { $directory = '/fallback'; } } return $directory; }",
+        // `&&` with a user function taking the local by value.
+        "<?php declare(strict_types=1); function len(string $s): int { return strlen($s); } function h(string|false $v): string { if ($v !== false && len($v) > 2) { return $v; } return 'short'; }",
+        // `&&` with a method call taking the local by value.
+        "<?php declare(strict_types=1); final class Rule { public function accepts(string $s): bool { return $s !== ''; } } function h(?string $v, Rule $rule): string { if ($v !== null && $rule->accepts($v)) { return $v; } return 'none'; }",
+        // A static method and a constructor taking the local by value.
+        "<?php declare(strict_types=1); final class Rule { public function __construct(public string $s) {} public static function accepts(string $s): bool { return $s !== ''; } } function h(?string $v): string { if ($v !== null && Rule::accepts($v) && (new Rule($v))->s !== '') { return $v; } return 'none'; }",
+        // A by-reference call that writes ANOTHER local leaves this local's guard alone.
+        "<?php declare(strict_types=1); function other(?string &$o): bool { $o = null; return true; } function h(?string $v, ?string $w): string { if ($v === null || !other($w)) { return 'none'; } return $v; }",
+    ] {
+        expect_no_error(source);
+    }
+}
+
+/// A later operand that CAN rebind the guarded place still discards the earlier guard: a
+/// by-reference argument (function, named argument, method, static method, constructor), an
+/// assignment inside the operand, a reference alias, a by-reference closure capture, and any
+/// call when the guarded place is a property.
+#[test]
+fn test_compound_guard_is_dropped_when_the_operand_can_write_the_place() {
+    for source in [
+        "<?php declare(strict_types=1); function clobber(?string &$x): bool { $x = null; return true; } function g(?string $x): string { if ($x === null || !clobber($x)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function clobber(int $n, ?string &$x): bool { $x = null; return true; } function g(?string $x): string { if ($x === null || !clobber(x: $x, n: 1)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); final class W { public function wipe(?string &$x): bool { $x = null; return true; } } function g(?string $x, W $w): string { if ($x === null || !$w->wipe($x)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); final class W { public static function wipe(?string &$x): bool { $x = null; return true; } } function g(?string $x): string { if ($x === null || !W::wipe($x)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); final class W { public bool $ok = true; public function __construct(?string &$x) { $x = null; } } function g(?string $x): string { if ($x === null || !(new W($x))->ok) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function maybe(): ?string { return null; } function g(?string $x): string { if ($x === null || !is_string($x = maybe())) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function maybe(): ?string { return null; } function ok(?string $s): bool { return true; } function g(?string $x): string { if ($x === null || !ok($x = maybe())) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function g(?string $x): string { $alias = &$x; if ($x === null || !is_dir($x)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function g(?string $x): string { $f = function () use (&$x): bool { $x = null; return true; }; if ($x === null || !$f()) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); final class Box { public ?string $v = null; } function poke(Box $b): bool { $b->v = null; return true; } function g(Box $b): string { if ($b->v === null || !poke($b)) { return ''; } return $b->v; }",
+    ] {
+        expect_error(source, "return type expects string, got string|null");
+    }
+}
