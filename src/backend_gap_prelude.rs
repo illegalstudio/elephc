@@ -318,7 +318,7 @@ function __elephc_sort_mixed_direction(mixed &$array, bool $descending, bool $ke
     $values = array_values($array);
     $scalar = true;
     foreach ($values as $value) {
-        if ($value !== null && !is_scalar($value)) {
+        if ($value !== null && !is_scalar($value) && !is_array($value)) {
             $scalar = false;
             break;
         }

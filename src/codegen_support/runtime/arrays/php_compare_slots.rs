@@ -60,6 +60,10 @@ fn emit_mixed_sort_scalar_guard(emitter: &mut Emitter) {
             emitter.instruction("b.ls __rt_mixed_sort_scalar_next");            // accept runtime scalar tags 0 through 3
             emitter.instruction("cmp x12, #8");                                 // is this value PHP null?
             emitter.instruction("b.eq __rt_mixed_sort_scalar_next");            // null is a supported scalar comparison operand
+            emitter.instruction("cmp x12, #4");                                 // is this value an indexed array?
+            emitter.instruction("b.eq __rt_mixed_sort_scalar_next");            // php orders arrays element by element through the shared comparison
+            emitter.instruction("cmp x12, #5");                                 // is this value a hash?
+            emitter.instruction("b.eq __rt_mixed_sort_scalar_next");            // hashes order like indexed arrays
             emitter.instruction("cmp x12, #6");                                 // is this value an object?
             emitter.instruction("b.ne __rt_mixed_sort_non_scalar");             // reject containers, resources, and callables
             // -- objects sort only through a reviewed internal comparison adapter --
@@ -100,6 +104,10 @@ fn emit_mixed_sort_scalar_guard(emitter: &mut Emitter) {
             emitter.instruction("jbe __rt_mixed_sort_scalar_next_x86");         // accept runtime scalar tags 0 through 3
             emitter.instruction("cmp r9, 8");                                   // is this value PHP null?
             emitter.instruction("je __rt_mixed_sort_scalar_next_x86");          // null is a supported scalar comparison operand
+            emitter.instruction("cmp r9, 4");                                   // is this value an indexed array?
+            emitter.instruction("je __rt_mixed_sort_scalar_next_x86");          // php orders arrays element by element through the shared comparison
+            emitter.instruction("cmp r9, 5");                                   // is this value a hash?
+            emitter.instruction("je __rt_mixed_sort_scalar_next_x86");          // hashes order like indexed arrays
             emitter.instruction("cmp r9, 6");                                   // is this value an object?
             emitter.instruction("jne __rt_mixed_sort_non_scalar_x86");          // reject containers, resources, and callables
             // -- objects sort only through a reviewed internal comparison adapter --
@@ -242,6 +250,10 @@ pub fn emit_hash_sort_require_scalars(emitter: &mut Emitter) {
             emitter.instruction("b.ls __rt_hash_sort_scalar_next");             // accept runtime scalar tags 0 through 3
             emitter.instruction("cmp x15, #8");                                 // is this value PHP null?
             emitter.instruction("b.eq __rt_hash_sort_scalar_next");             // null is a supported scalar comparison operand
+            emitter.instruction("cmp x15, #4");                                 // is this value an indexed array?
+            emitter.instruction("b.eq __rt_hash_sort_scalar_next");             // php orders arrays element by element through the shared comparison
+            emitter.instruction("cmp x15, #5");                                 // is this value a hash?
+            emitter.instruction("b.eq __rt_hash_sort_scalar_next");             // hashes order like indexed arrays
             emitter.instruction("cmp x15, #6");                                 // is this value an object?
             emitter.instruction("b.ne __rt_hash_sort_scalar_non_scalar");       // reject containers, resources, and callables
             emitter.instruction("cbz x16, __rt_hash_sort_scalar_inline_object"); // an inline object pointer lives in the entry
@@ -298,6 +310,10 @@ pub fn emit_hash_sort_require_scalars(emitter: &mut Emitter) {
             emitter.instruction("jbe __rt_hash_sort_scalar_next_x86");          // accept runtime scalar tags 0 through 3
             emitter.instruction("cmp r11, 8");                                  // is this value PHP null?
             emitter.instruction("je __rt_hash_sort_scalar_next_x86");           // null is a supported scalar comparison operand
+            emitter.instruction("cmp r11, 4");                                  // is this value an indexed array?
+            emitter.instruction("je __rt_hash_sort_scalar_next_x86");           // php orders arrays element by element through the shared comparison
+            emitter.instruction("cmp r11, 5");                                  // is this value a hash?
+            emitter.instruction("je __rt_hash_sort_scalar_next_x86");           // hashes order like indexed arrays
             emitter.instruction("cmp r11, 6");                                  // is this value an object?
             emitter.instruction("jne __rt_hash_sort_scalar_non_scalar_x86");    // reject containers, resources, and callables
             emitter.instruction("test rdx, rdx");                               // does a box carry this object value?
