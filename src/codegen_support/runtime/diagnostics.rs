@@ -33,6 +33,7 @@ pub(crate) fn emit_diagnostics(emitter: &mut Emitter, features: RuntimeFeatures)
         super::handler_state::emit_handler_state(emitter);
     }
     super::error_handlers::emit_error_handler_invoke(emitter);
+    super::error_handlers::emit_has_warning_handler(emitter);
     super::warning_dispatch::emit_warning_dispatch(emitter);
     if emitter.target.arch == Arch::X86_64 {
         emit_diagnostics_linux_x86_64(emitter);

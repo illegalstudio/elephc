@@ -49,6 +49,12 @@ impl LocalSlotId {
     }
 }
 
+/// EIR name of the synthetic function holding the script's top-level statements.
+///
+/// It matches PHP's own `{main}` frame label and, unlike `main`, cannot be declared by a PHP
+/// program, so name-keyed function tables never confuse the script body with a user function.
+pub const MAIN_FUNCTION_NAME: &str = "{main}";
+
 /// EIR function body and its function-local tables.
 #[derive(Debug, Clone)]
 pub struct Function {

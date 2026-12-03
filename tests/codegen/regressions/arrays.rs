@@ -4210,3 +4210,27 @@ echo count($map), "\n";
     assert_eq!(out.stdout, "12\n");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Verifies a call's list result unpacked into a user variadic binds its values.
+///
+/// The positional spread lowering has no static list type for a call's result. It boxed the
+/// raw list before slicing the variadic tail, so the tail held boxed cells read as integers
+/// (heap addresses) or as strings (a fatal allocation error).
+#[test]
+fn test_call_result_spread_into_a_user_variadic_binds_its_values() {
+    let out = compile_and_run(
+        r#"<?php
+function joined(...$xs) { echo implode(",", $xs), "\n"; }
+function summed(int ...$xs) { echo array_sum($xs), "\n"; }
+function piped(string ...$xs) { echo implode("|", $xs), "\n"; }
+function first_and_rest($first, int ...$rest) { echo $first, ":", implode(",", $rest), "\n"; }
+$a = [30, 10, 20];
+joined(...range(1, 3));
+summed(...range(1, 3));
+piped(...explode(",", "a,b,c"));
+joined(...array_values($a));
+first_and_rest(1, ...array_values($a));
+"#,
+    );
+    assert_eq!(out, "1,2,3\n6\na|b|c\n30,10,20\n1:30,10,20\n");
+}

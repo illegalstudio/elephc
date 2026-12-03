@@ -1321,7 +1321,7 @@ fn class_method_inventory_does_not_expand_one_push_per_name() {
         let module = super::lower_source_at_for_target(
             &source, Path::new("main.php"), Path::new("."), Target::parse(name).unwrap(),
         );
-        let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+        let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
         assert!(!main.instructions.iter().any(|inst| inst.op == Op::ArrayPush), "{name}");
         assert_eq!(main.instructions.iter().filter(|inst| matches!(
             inst.immediate,
@@ -1507,5 +1507,85 @@ echo count($hashLeft), count($arrayLeft);
         }
         crate::codegen::generate_user_asm_from_ir(&module, false, false)
             .unwrap_or_else(|error| panic!("{target}: {error:?}"));
+    }
+}
+
+/// Rebinding an element that already holds a reference writes the hash entry in place.
+///
+/// PHP replaces the element binding instead of writing through its old cell, so lowering must
+/// promote the source local and emit the entry-set runtime call, never a remove-and-reinsert.
+#[test]
+fn array_element_reference_rebinding_binds_the_entry_in_place() {
+    use crate::ir::{Immediate, Op, RuntimeCallTarget};
+    let source = r#"<?php
+$x = 1;
+$y = 2;
+$a = [&$y];
+$a[0] = &$x;
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(
+            source,
+            std::path::Path::new("main.php"),
+            std::path::Path::new("."),
+            crate::codegen::platform::Target::parse(target).unwrap(),
+        );
+        let main = module.functions.iter().find(|function| function.flags.is_main).expect("main");
+        assert!(
+            main.instructions.iter().any(|inst| inst.op == Op::LoadLocalRefCellPtr),
+            "{target}: missing managed source cell load\n{}",
+            print_module(&module)
+        );
+        assert!(
+            main.instructions.iter().any(|inst| inst.op == Op::RuntimeCall
+                && inst.immediate
+                    == Some(Immediate::RuntimeCall(RuntimeCallTarget::HashEntrySetReference))),
+            "{target}: missing in-place entry bind\n{}",
+            print_module(&module)
+        );
+        assert!(
+            !main.instructions.iter().any(|inst| inst.op == Op::HashUnset),
+            "{target}: rebinding must not remove the key\n{}",
+            print_module(&module)
+        );
+    }
+}
+
+/// A spread of a copied reference-entry hash reads its values as the variadic's scalar.
+///
+/// The copy holds boxed entries while the variadic is `int ...`, so lowering asks
+/// `array_values()` for an `array<int>` and every target's backend converts each boxed entry
+/// through `__rt_mixed_cast_int` instead of copying the cell address.
+#[test]
+fn reference_entry_hash_spread_converts_boxed_values_on_every_target() {
+    use crate::ir::{Immediate, Op, RuntimeCallTarget, RuntimeFnId};
+    use crate::types::PhpType;
+    let source = r#"<?php
+function typed(int ...$values) { return count($values); }
+$x = 5;
+$b = [2 => 30, 0 => 10, 1 => 20];
+$b[0] =& $x;
+$c = $b;
+echo typed(...$c);
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(
+            source,
+            std::path::Path::new("main.php"),
+            std::path::Path::new("."),
+            crate::codegen::platform::Target::parse(target).unwrap(),
+        );
+        let main = module.functions.iter().find(|function| function.flags.is_main).expect("main");
+        let converted = main.instructions.iter().any(|inst| {
+            inst.op == Op::RuntimeCall
+                && inst.immediate
+                    == Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(RuntimeFnId::ArrayValues)))
+                && inst.result_php_type == PhpType::Array(Box::new(PhpType::Int))
+        });
+        assert!(converted, "{target}: missing int values copy\n{}", print_module(&module));
+        let asm = crate::codegen::generate_user_asm_from_ir(&module, false, false)
+            .unwrap_or_else(|error| panic!("{target}: {error:?}"));
+        assert!(asm.contains("avals_assoc_boxed_entry"), "{target}: no tag-aware append");
+        assert!(asm.contains("__rt_mixed_cast_int"), "{target}: no int conversion");
     }
 }

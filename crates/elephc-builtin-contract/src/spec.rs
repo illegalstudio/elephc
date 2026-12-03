@@ -57,9 +57,18 @@ pub enum Area {
     Xml,
     /// `ext/tidy` surface declared by the tidy prelude over the `elephc_tidy` bridge.
     Tidy,
+    /// `ext/filter` surface declared by the filter prelude over the `elephc_filter` bridge.
+    Filter,
+    /// `ext/ftp` surface declared by the ftp prelude over the `elephc_ftp` bridge.
+    Ftp,
     /// The `ext/random` surface declared by the random prelude: its procedural functions,
     /// `Random\*` classes, `MT_RAND_*` constants, and internal helpers.
     Random,
+    /// The `ext/sodium` procedural surface backed by the `elephc_sodium` bridge and the
+    /// managed `libsodium` native package.
+    Sodium,
+    /// The core `password` extension's Argon2 provider, implemented over `elephc_sodium`.
+    Password,
 }
 
 /// Describes how a PHP-visible catalog entry reaches executable behavior.

@@ -6,8 +6,9 @@
 //!
 //! Key details:
 //! - Offline mode never invokes the downloader and all bytes are size/SHA verified before publication.
-//! - Online requests retry bounded transient transport, throttling, and server failures.
-//! - Exhausted GitHub gateway failures can use the same pinned asset through the anonymous API.
+//! - Online requests retry bounded transient transport, throttling, server failures, and HTTP 618.
+//! - Exhausted GitHub gateway or HTTP 618 failures can use the same pinned asset through the anonymous API.
+//! - A checksum or size mismatch retries the download before the archive is published.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -185,8 +186,12 @@ mod tests {
         assert!(retryable_download_error(&UreqError::StatusCode(429)));
         assert!(retryable_download_error(&UreqError::StatusCode(500)));
         assert!(retryable_download_error(&UreqError::StatusCode(504)));
+        assert!(retryable_download_error(&UreqError::StatusCode(618)));
+        assert!(!retryable_download_error(&UreqError::StatusCode(302)));
         assert!(!retryable_download_error(&UreqError::StatusCode(400)));
         assert!(!retryable_download_error(&UreqError::StatusCode(404)));
+        assert!(!retryable_download_error(&UreqError::StatusCode(600)));
+        assert!(!retryable_download_error(&UreqError::StatusCode(617)));
     }
 
     /// In-memory fake downloader that records whether network transport was requested.

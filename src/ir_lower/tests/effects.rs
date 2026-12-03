@@ -64,7 +64,7 @@ echo Child::pure();
 echo Child::noisy();
 echo Child::relay();
 "#);
-    let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+    let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
     for (name, expected) in [
         ("Child::pure", Effects::PURE),
         ("Child::noisy", Effects::OUTPUT | Effects::MAY_THROW),
@@ -150,7 +150,7 @@ echo noisy_len("b");
     let main = module
         .functions
         .iter()
-        .find(|function| function.name == "main")
+        .find(|function| function.flags.is_main)
         .expect("missing main EIR");
 
     let pure = named_call(main, &module, "pure_len");
@@ -192,7 +192,7 @@ echo run(new Base());
     let main = module
         .functions
         .iter()
-        .find(|function| function.name == "main")
+        .find(|function| function.flags.is_main)
         .expect("missing main EIR");
     let run = named_call(main, &module, "run");
     let exact = module
@@ -266,7 +266,7 @@ $saved = 0;
 function update(): int { global $saved; $saved = 1; return 1; }
 echo update();
 "#);
-    let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+    let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
     assert!(named_call(main, &module, "update").effects.contains(Effects::WRITES_GLOBAL));
     let update = module.functions.iter().find(|function| function.name == "update").unwrap();
     assert!(update.instructions.iter().any(|instruction| {
@@ -385,7 +385,7 @@ function mutableRoot(RootEffect $value): int {
 }
 echo stableRoot(new RootEffect()), mutableRoot(new RootEffect());
 "#);
-    let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+    let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
     let stable = named_call(main, &module, "stableRoot");
     let mutable = named_call(main, &module, "mutableRoot");
     assert!(!stable.effects.contains(Effects::READS_FS));

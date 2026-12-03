@@ -52,10 +52,15 @@ Standard PHP features supported by elephc. Implemented PHP syntax is intended to
 - [BCMath](php/bcmath.md) — exact arbitrary-precision decimal arithmetic, scale, rounding, and errors
 - [Random](php/random.md) — PHP's random engines, `Random\Randomizer`, interval boundaries, serialization, and procedural API
 - [GMP](php/gmp.md) — arbitrary-precision integers, the final GMP class, operators, casts, serialization and all 51 functions over a pinned libgmp 6.3.0
+- [Sodium](php/sodium.md) — the complete `ext/sodium` surface over a pinned libsodium 1.0.22: 110 functions, 102 constants, `SodiumException`, and the eight by-reference state functions
+- [Password](php/password.md) — the core `password_*` API: bcrypt without libsodium, sodium-gated Argon2i/Argon2id, `password_get_info()`, `password_needs_rehash()` and `password_algos()`
 - [URI](php/uri.md) — PHP 8.5's ext/uri: `Uri\Rfc3986\Uri`, `Uri\WhatWg\Url`, validation errors, and serialization
 - [iconv](php/iconv.md) — character-set conversion, `//TRANSLIT`/`//IGNORE`, character-oriented string functions, RFC 2047 MIME headers, and the encoding trio
 - [PCNTL](php/pcntl.md) — forking, child waits, signals, process replacement, process groups, sessions, daemonization, and target-specific controls
 - [File information](php/fileinfo.md) - MIME types, encodings, custom magic databases and the complete PHP fileinfo surface
+- [Filter](php/filter.md) — validation, sanitization, array filtering, request input, callbacks and the complete FILTER_* constant family
+- [FTP](php/ftp.md) - FTP and explicit FTPS clients: all 36 `ftp_*` functions, `FTP\Connection`, blocking and non-blocking transfers, passive mode and IPv6
+- [Zip](php/zip.md) - `ZipArchive` archives, compression, AES encryption, glob/pattern adds, extraction, and the deprecated procedural API on the managed libzip 1.11.4 package
 - [Tokenizer](php/tokenizer.md): PHP source inspection, lossless tokens, `PhpToken` and `TOKEN_PARSE`.
 - [XML](php/xml.md): the `ext/xml` SAX parser (`XMLParser`, handlers, `xml_parse_into_struct()`, error codes), `ext/xmlwriter` (`XMLWriter`, memory and URI output, DTDs, namespaces), and SimpleXML (live child/attribute views, XPath, namespaces, and DOM imports) on a statically pinned libxml2 2.15.3 from the native catalog (`elephc native add libxml2`)
 - [Tidy](php/tidy.md) — `ext/tidy`: HTML repair, configuration, diagnostics, the `tidy`/`tidyNode` objects and all 161 `TIDY_*` constants on a statically pinned libtidy 5.8.0 from the native catalog (`elephc native add libtidy`)

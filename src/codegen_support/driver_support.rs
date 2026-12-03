@@ -158,6 +158,7 @@ fn generate_runtime_profile(heap_size: usize, target: Target, features: RuntimeF
         heap_size,
         target,
         crate::codegen_support::compile_php_version(),
+        features,
     ));
     output.push_str(&runtime::semantic_guards::data(semantic_profile));
     output.push_str(&runtime::strict_comparators::data(semantic_profile));

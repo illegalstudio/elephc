@@ -36,6 +36,9 @@ impl Checker {
     ) -> Result<FunctionSig, CompileError> {
         match target {
             CallableTarget::Function(name) => {
+                if !self.can_name_function(name.as_str()) {
+                    return Err(self.unresolved_function_call_error(name.as_str(), span));
+                }
                 let canonical_function_name = self
                     .canonical_function_name_folded(name.as_str())
                     .unwrap_or_else(|| name.as_str().to_string());

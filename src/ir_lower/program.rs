@@ -88,6 +88,7 @@ pub(crate) fn lower(
     web: bool,
 ) -> Result<Module, LoweringError> {
     crate::compiler_stack::with_compiler_stack(|| {
+        let _param_lines = super::expr::install_param_decl_lines(program, &check_result.classes);
         lower_on_compiler_stack(program, check_result, target, source_path, web)
     })
 }
@@ -100,6 +101,7 @@ fn lower_on_compiler_stack(
     source_path: Option<&Path>,
     web: bool,
 ) -> Result<Module, LoweringError> {
+    crate::ir_lower::expr::clear_descendant_cache();
     super::diagnostics::begin_collection();
     let _closure_param_hints =
         crate::ir_lower::closure_hints::install(&check_result.closure_param_hints, &check_result.closure_result_types);
@@ -201,6 +203,34 @@ fn lower_on_compiler_stack(
         &constants,
         &fiber_return_sigs,
     )?;
+    // Sodium prelude helpers carry cryptographic operands. php-src strips argument values
+    // from every frame of an exception raised by ext/sodium. The eight by-reference
+    // mutators are public prelude functions, so their helpers stay hidden to avoid a
+    // duplicate frame; every registry builtin has no public AST function, so its helper
+    // publishes the public `sodium_*` name for the internal-function frame php-src prints.
+    const SODIUM_MUTATORS: &[&str] = &[
+        "sodium_add",
+        "sodium_increment",
+        "sodium_memzero",
+        "sodium_crypto_generichash_update",
+        "sodium_crypto_generichash_final",
+        "sodium_crypto_secretstream_xchacha20poly1305_push",
+        "sodium_crypto_secretstream_xchacha20poly1305_pull",
+        "sodium_crypto_secretstream_xchacha20poly1305_rekey",
+    ];
+    for function in &mut module.functions {
+        if let Some(suffix) = function.name.strip_prefix("__elephc_sodium_") {
+            let public = format!("sodium_{suffix}");
+            let is_builtin = elephc_builtin_contract::SODIUM_FUNCTIONS
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(&public));
+            let is_mutator = SODIUM_MUTATORS
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(&public));
+            function.source_name = (is_builtin && !is_mutator).then_some(public);
+            function.flags.is_synthetic = true;
+        }
+    }
     super::boxed_operators::lower_requested(&mut module);
     include_lowered_runtime_features(&mut module);
     super::boxed_array_appends::normalize_module(&mut module);

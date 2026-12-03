@@ -39,10 +39,11 @@ pub(crate) fn build_method_sig(
                 return Ok((n.clone(), PhpType::php_array()));
             }
             let ty = match type_ann {
-                Some(type_ann) => checker.resolve_declared_param_type_hint(
+                Some(type_ann) => checker.resolve_declared_param_storage_hint(
                     type_ann,
                     method.span,
                     &format!("Method parameter ${}", n),
+                    *is_ref,
                 )?,
                 None if *is_ref => PhpType::Mixed,
                 None => default
@@ -126,6 +127,18 @@ pub(crate) fn build_method_sig(
                 *ty = PhpType::Array(Box::new(elem_ty));
             }
         }
+    }
+    if checker.internal_class_decls.contains(declaring_type)
+        || checker
+            .classes
+            .get(declaring_type)
+            .is_some_and(|info| info.is_internal)
+    {
+        crate::fileinfo_prelude::abi::widen_method_params(
+            declaring_type,
+            &method.name,
+            &mut sig.params,
+        );
     }
     Ok(sig)
 }

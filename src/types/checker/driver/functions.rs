@@ -21,6 +21,10 @@ use super::super::{Checker, FnDecl};
 #[path = "function_variant_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "ref_param_storage_tests.rs"]
+mod ref_param_storage_tests;
+
 impl Checker {
     /// Collects top-level function declarations from the program, deduplicating by PHP case-insensitive
     /// symbol key. Emits `DuplicateFunction` for repeats and `CannotRedeclareBuiltin` when a user
@@ -150,20 +154,27 @@ impl Checker {
     /// Returns true if `name` resolves to any declared function: user declaration, variant group, or
     /// extern. Resolution is case-insensitive via PHP symbol key matching.
     pub(crate) fn has_function_decl_folded(&self, name: &str) -> bool {
-        self.indexed_declared_function_name(name).is_some()
+        self.can_name_function(name) && self.indexed_declared_function_name(name).is_some()
     }
 
     /// Returns the canonical (case-matching) name of a user function identified by `name` by
     /// case-insensitive lookup in `functions`, `function_variant_groups`, and `fn_decls`. Returns
     /// `None` if no matching function exists.
     pub(crate) fn canonical_function_name_folded(&self, name: &str) -> Option<String> {
-        self.indexed_function_name(name)
+        self.can_name_function(name).then(|| self.indexed_function_name(name)).flatten()
     }
 
     /// Returns the canonical (case-matching) name of an extern function identified by `name` by
     /// case-insensitive lookup in `extern_functions`. Returns `None` if no matching extern exists.
     pub(crate) fn canonical_extern_function_name_folded(&self, name: &str) -> Option<String> {
-        self.indexed_extern_function_name(name)
+        self.can_name_function(name).then(|| self.indexed_extern_function_name(name)).flatten()
+    }
+
+    /// Keeps injected FTP implementation names out of user function lookup.
+    pub(in crate::types::checker) fn can_name_function(&self, name: &str) -> bool {
+        crate::strict_php::is_internal_source()
+            || !self.internal_class_decls.contains("FTP\\Connection")
+            || !crate::ftp_prelude::is_private_function(name)
     }
 
     /// Resolves type signatures for all user functions that were not already resolved during the
@@ -533,7 +544,12 @@ impl Checker {
         for (index, (_, ty)) in sig.params.iter_mut().enumerate() {
             *ty = match sig.param_type_exprs.get(index).and_then(Option::as_ref) {
                 Some(annotation) => {
-                    let resolved = self.resolve_declared_param_type_hint(annotation, decl.span, &format!("Function '{}' parameter", variant))?;
+                    let resolved = self.resolve_declared_param_storage_hint(
+                        annotation,
+                        decl.span,
+                        &format!("Function '{}' parameter", variant),
+                        decl.ref_params.get(index).copied().unwrap_or(false),
+                    )?;
                     if index == decl.params.len() { crate::types::PhpType::Array(Box::new(resolved)) } else { resolved }
                 }
                 None => crate::types::PhpType::Mixed,

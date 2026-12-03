@@ -1164,8 +1164,15 @@ pub(super) fn static_place_type(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> O
         ExprKind::PropertyAccess { object, property } => {
             let class_name = place_object_class_name(ctx, object)?;
             let class_info = ctx.classes.get(class_name.as_str())?;
-            let (_, (_, property_ty)) = class_info.visible_property(property)?;
-            Some(normalize_value_php_type(property_ty.clone()))
+            if let Some((_, (_, property_ty))) = class_info.visible_property(property) {
+                return Some(normalize_value_php_type(property_ty.clone()));
+            }
+            // An undeclared property on a class that permits dynamic properties has no
+            // static layout. Its live Mixed cell can still be read, mutated through a
+            // hidden reference temporary, and assigned back.
+            (class_info.has_property_hash_storage()
+                || class_name.eq_ignore_ascii_case("stdClass"))
+            .then_some(PhpType::Mixed)
         }
         ExprKind::StaticPropertyAccess { receiver, property } => {
             // Class metadata retains the declared PHP array shape; the ordinary

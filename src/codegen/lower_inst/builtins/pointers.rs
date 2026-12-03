@@ -175,7 +175,9 @@ fn declared_callable_runtime_names(ctx: &FunctionContext<'_>) -> Vec<String> {
         ctx.module
             .functions
             .iter()
-            .filter(|function| !function.flags.is_internal && !function.flags.is_synthetic)
+            .filter(|function| {
+                !function.flags.is_internal && !function.flags.is_synthetic && !function.flags.is_main
+            })
             .map(|function| key(&function.name)),
     );
     for (class_name, info) in &ctx.module.class_infos {

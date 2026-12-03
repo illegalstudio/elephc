@@ -170,6 +170,25 @@ fn probe_detects_fileinfo_in_autoloaded_classes() {
     }
 }
 
+/// ftp calls and the connection class hidden in Composer files both activate the prelude.
+#[test]
+fn probe_detects_ftp_in_autoloaded_classes() {
+    let project = ProbeProject::new();
+    let defines = std::collections::HashSet::new();
+    for body in [
+        r"return \ftp_connect('ftp.example.org');",
+        r"return ftp_ssl_connect('ftp.example.org', 990);",
+        r"return $value instanceof \FTP\Connection;",
+    ] {
+        fs::write(project.0.join("src/Probe.php"), format!(
+            "<?php namespace App; class Probe {{ public function open(mixed $value = null): mixed {{ {body} }} }}",
+        )).unwrap();
+        let (registry, program) = Registry::build(&project.0, parse("<?php new App\\Probe();"));
+        let groups = autoloaded_prelude_groups(&program, &project.0, &registry, &defines);
+        assert!(groups.contains("ftp"), "autoloaded body was missed: {body}");
+    }
+}
+
 /// `$_REQUEST` observers in Composer-loaded classes retain request population.
 #[test]
 fn probe_detects_web_request_observers_in_autoloaded_classes() {
@@ -395,4 +414,22 @@ fn probe_reports_bridge_eval_in_autoloaded_classes() {
         &[("src/Probe.php", "<?php namespace App; class Probe { public function run() { return 1; } }")],
     );
     assert!(!none.has_bridge_eval());
+}
+
+/// Verifies autoloaded files that reference ZipArchive or zip_* still inject the zip prelude.
+#[test]
+fn probe_detects_zip_in_autoloaded_classes() {
+    let project = ProbeProject::new();
+    let defines = std::collections::HashSet::new();
+    for body in [
+        r"return new \ZipArchive();",
+        r"return \zip_open('archive.zip');",
+    ] {
+        fs::write(project.0.join("src/Probe.php"), format!(
+            "<?php namespace App; class Probe {{ public function archive(): mixed {{ {body} }} }}",
+        )).unwrap();
+        let (registry, program) = Registry::build(&project.0, parse("<?php new App\\Probe();"));
+        let groups = autoloaded_prelude_groups(&program, &project.0, &registry, &defines);
+        assert!(groups.contains("zip"), "autoloaded body was missed: {body}");
+    }
 }

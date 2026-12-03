@@ -242,16 +242,18 @@ pub(crate) fn lower_preg_replace_callback(
     };
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
+            // Materialize a boxed/union subject first: scalar coercion uses scratch
+            // registers that would otherwise clobber the already-loaded pattern.
+            load_string_arg(ctx, subject, "x5", "x6", "preg_replace_callback subject")?;
             load_string_arg(ctx, pattern, "x1", "x2", "preg_replace_callback pattern")?;
             abi::emit_symbol_address(ctx.emitter, "x3", &callback_target.entry_label);
             load_static_callback_env_arg(ctx, "x4", env_bytes, env_offset);
-            load_string_arg(ctx, subject, "x5", "x6", "preg_replace_callback subject")?;
         }
         Arch::X86_64 => {
+            load_string_arg(ctx, subject, "r8", "r9", "preg_replace_callback subject")?;
             load_string_arg(ctx, pattern, "rdi", "rsi", "preg_replace_callback pattern")?;
             abi::emit_symbol_address(ctx.emitter, "rdx", &callback_target.entry_label);
             load_static_callback_env_arg(ctx, "rcx", env_bytes, env_offset);
-            load_string_arg(ctx, subject, "r8", "r9", "preg_replace_callback subject")?;
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_preg_replace_callback");
@@ -398,7 +400,7 @@ fn emit_descriptor_callback_wrapper(ctx: &mut FunctionContext<'_>) -> String {
         capture_types: Vec::new(),
         descriptor_prefix_types: Vec::new(),
         descriptor_return_type: Some(PhpType::Str),
-        invocation_scope_class_id: ctx.lexical_class_id(),
+        invocation_scope_class_id: ctx.callable_callback_scope(),
     };
     // Out of line: spliced here, the wrapper's `label_global` opened its own ELF section in the
     // middle of the caller, and `--debug-info` then failed to assemble any function using
@@ -542,8 +544,10 @@ pub(crate) fn lower_preg_split(ctx: &mut FunctionContext<'_>, inst: &Instruction
     let flags = inst.operands.get(3).copied();
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            load_string_arg(ctx, pattern, "x1", "x2", "preg_split pattern")?;
+            // Materialize a boxed/union subject first: scalar coercion uses scratch
+            // registers that would otherwise clobber the already-loaded pattern.
             load_string_arg(ctx, subject, "x3", "x4", "preg_split subject")?;
+            load_string_arg(ctx, pattern, "x1", "x2", "preg_split pattern")?;
             load_limit_arg(ctx, limit, "x5")?;
             load_flags_arg(ctx, flags, "x6")?;
             ctx.emitter
@@ -551,8 +555,8 @@ pub(crate) fn lower_preg_split(ctx: &mut FunctionContext<'_>, inst: &Instruction
             // force boxed-Mixed split slots for EIR result layout
         }
         Arch::X86_64 => {
-            load_string_arg(ctx, pattern, "rdi", "rsi", "preg_split pattern")?;
             load_string_arg(ctx, subject, "rdx", "rcx", "preg_split subject")?;
+            load_string_arg(ctx, pattern, "rdi", "rsi", "preg_split pattern")?;
             load_limit_arg(ctx, limit, "r8")?;
             load_flags_arg(ctx, flags, "r9")?;
             ctx.emitter
@@ -573,12 +577,14 @@ pub(super) fn load_pattern_and_subject(
 ) -> Result<()> {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            load_string_arg(ctx, pattern, "x1", "x2", "preg pattern")?;
-            load_string_arg(ctx, subject, "x3", "x4", "preg subject")
+            // Materialize a boxed/union subject first: scalar coercion uses scratch
+            // registers that would otherwise clobber the already-loaded pattern.
+            load_string_arg(ctx, subject, "x3", "x4", "preg subject")?;
+            load_string_arg(ctx, pattern, "x1", "x2", "preg pattern")
         }
         Arch::X86_64 => {
-            load_string_arg(ctx, pattern, "rdi", "rsi", "preg pattern")?;
-            load_string_arg(ctx, subject, "rdx", "rcx", "preg subject")
+            load_string_arg(ctx, subject, "rdx", "rcx", "preg subject")?;
+            load_string_arg(ctx, pattern, "rdi", "rsi", "preg pattern")
         }
     }
 }
@@ -875,8 +881,7 @@ fn load_string_arg(
     len_reg: &str,
     context: &str,
 ) -> Result<()> {
-    require_string(ctx.value_php_type(value)?, context)?;
-    ctx.load_string_value_to_regs(value, ptr_reg, len_reg)
+    super::strings::load_value_as_string_to_regs(ctx, value, context, ptr_reg, len_reg)
 }
 
 /// Loads the optional `preg_split()` limit, using PHP's default `-1`.
@@ -895,17 +900,6 @@ pub(super) fn load_flags_arg(ctx: &mut FunctionContext<'_>, flags: Option<ValueI
         return Ok(());
     };
     require_integer_like(ctx.load_value_to_reg(flags, reg)?, "preg flags")
-}
-
-/// Verifies that a regex string operand is statically string-shaped.
-fn require_string(ty: PhpType, context: &str) -> Result<()> {
-    if ty == PhpType::Str {
-        return Ok(());
-    }
-    Err(CodegenIrError::unsupported(format!(
-        "{} for PHP type {:?}",
-        context, ty
-    )))
 }
 
 /// Verifies that a regex integer option is statically integer-like.

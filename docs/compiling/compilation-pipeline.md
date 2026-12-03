@@ -21,9 +21,11 @@ Physical source (.php or .lfc)
   -> magic-constants   lower __FILE__, __DIR__, __LINE__, __FUNCTION__, ...
   -> (strict-audit)    reject elephc-only constructs (with --php-only)
   -> (conditional)     apply compiler ifdef branches from --define
+  -> (goto lowering)   validate jumps and rewrite them into structured control flow
   -> autoload-build    discover autoload rules
   -> resolve           resolve include/require and declarations
   -> autoload-prelude-probe detect preludes needed by autoloaded files
+  -> filter-prelude     inject ext/filter declarations and request-input initialization
   -> pdo-prelude        inject the PDO prelude when used
   -> mysqli-prelude     inject the mysqli prelude when used (shares the elephc_pdo bridge)
   -> tz-prelude         inject the timezone-introspection prelude when used
@@ -37,6 +39,7 @@ Physical source (.php or .lfc)
   -> xml-prelude        inject the XML/XMLWriter/SimpleXML prelude when used
   -> tidy-prelude       inject the tidy/tidyNode prelude when used
   -> fileinfo-prelude   inject the finfo class prelude when used
+  -> ftp-prelude        inject the FTP\Connection class and ftp_* prelude when used
   -> locale-prelude     inject the libc-backed setlocale/nl_langinfo prelude when used
   -> dom-html-prelude   inject the DOM HTML fragment-walker prelude when used
   -> web-prelude        inject the web runtime prelude with --web
@@ -93,11 +96,14 @@ Physical source (.php or .lfc)
 - **goto lowering**: each file's `goto` statements and labels are validated and
   rewritten into loops and `continue`, so the passes below only ever see
   structured control flow. Invalid jumps are reported here with PHP's wording.
+- **filter-prelude** runs before other PHP preludes are injected. It detects
+  [Filter](../php/filter.md) use in the user program, including opaque eval,
+  honors `--with-filter`, and installs request-input initialization where needed.
 - **resolve / prelude injection / name-resolve** — `include`/`require` are
   resolved, declarations are discovered, and demand-loaded PHP preludes for PDO,
   mysqli, timezone introspection, `DateTimeZone::listIdentifiers()`, `var_export()`,
   OPcache, image processing, incremental hash contexts, curl, XML/XMLWriter/SimpleXML,
-  [tidy](../php/tidy.md), fileinfo, libc locale queries, `preg_grep()`,
+  [tidy](../php/tidy.md), fileinfo, [FTP](../php/ftp.md), libc locale queries, `preg_grep()`,
   the [DOM HTML subset](../php/dom-html.md),
   object-cast `stdClass`, and the PHP version/SAPI surface are injected only
   when referenced. The web runtime
@@ -126,7 +132,7 @@ Physical source (.php or .lfc)
   a prelude needed only by an autoloaded file would be missed. When autoload
   rules exist, a probe (`src/autoload/prelude_probe.rs`) first runs name
   resolution and the autoload pass on a copy of the program, checks the PDO,
-  mysqli, timezone, image, hash, tokenizer, curl, XML, fileinfo, `var_export`,
+  mysqli, timezone, image, hash, tokenizer, curl, XML, fileinfo, FTP, `var_export`,
   web-environment, Random, BcMath, GMP, `DateTimeZone::listIdentifiers`,
   `preg_grep()`, and Core `WeakMap`/`WeakReference` detectors against
   the result, and restores the thread-local source IDs
@@ -206,8 +212,10 @@ behind a flag.
   discovers and probes the selected PHP 8.5 SDK, compiles the Zend adapter, and
   links the loadable module. This producer path stops here instead of using the
   standalone runtime-cache, assemble, and link phases below.
-- **runtime-cache** — the hand-written runtime is assembled once and cached in
-  `~/.cache/elephc/`, then reused across compiles. See
+- **runtime-cache** reuses an assembled object for identical runtime assembly
+  on the same target. A request alias lets repeated builds skip assembly
+  generation too. A compiler rebuild may require regenerating the assembly to
+  find the existing object. See
   [The Runtime](../internals/the-runtime.md).
 
 ## Tail: assemble and link

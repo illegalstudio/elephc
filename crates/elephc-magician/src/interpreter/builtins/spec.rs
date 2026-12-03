@@ -40,6 +40,8 @@ pub(in crate::interpreter) enum EvalArea {
     Formatting,
     /// `ext/gmp` procedural builtins, forwarded to the compiled GMP prelude helpers.
     Gmp,
+    /// `ext/sodium` procedural builtins, forwarded to the compiled sodium prelude helpers.
+    Sodium,
     /// JSON encoding, decoding, validation, and error-state builtins.
     Json,
     /// Numeric and mathematical builtins.
@@ -60,6 +62,10 @@ pub(in crate::interpreter) enum EvalArea {
     Time,
     /// `ext/tidy` builtins, forwarded to the compiled tidy prelude.
     Tidy,
+    /// `ext/filter` builtins, forwarded to the compiled filter prelude.
+    Filter,
+    /// `ext/ftp` builtins, forwarded to the compiled ftp prelude.
+    Ftp,
     /// Scalar conversion and type-related builtins.
     Types,
     /// `ext/xml` and `ext/xmlwriter` builtins, forwarded to the compiled xml prelude.
@@ -77,6 +83,7 @@ impl EvalArea {
             EvalArea::Filesystem => "filesystem",
             EvalArea::Formatting => "formatting",
             EvalArea::Gmp => "gmp",
+            EvalArea::Sodium => "sodium",
             EvalArea::Json => "json",
             EvalArea::Math => "math",
             EvalArea::NetworkEnv => "network_env",
@@ -89,6 +96,8 @@ impl EvalArea {
             EvalArea::Types => "types",
             EvalArea::Xml => "xml",
             EvalArea::Tidy => "tidy",
+            EvalArea::Filter => "filter",
+            EvalArea::Ftp => "ftp",
         }
     }
 }

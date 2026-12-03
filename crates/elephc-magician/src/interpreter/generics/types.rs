@@ -110,6 +110,7 @@ fn accepts_value(ty: &Type, value: RuntimeCellHandle, candidate: Option<&Referen
         } else { Ok(true) };
     }
     match ty {
+        Type::Atom(name) if name == "true" => Ok(values.type_tag(value)? == EVAL_TAG_BOOL && values.truthy(value)?),
         Type::Intersection(members) => {
             for member in members { if !accepts_value(member, value, candidate, context, values)? { return Ok(false); } }
             Ok(true)

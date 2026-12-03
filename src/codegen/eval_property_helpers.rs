@@ -139,6 +139,9 @@ fn collect_class_property_slots(
     slots: &mut Vec<EvalPropertySlot>,
 ) {
     for (index, (property, ty)) in class_info.properties.iter().enumerate() {
+        if class_info.is_internal && crate::ftp_prelude::owns_private_members(class_name) {
+            continue;
+        }
         let visible_index = class_info.visible_property_index(property);
         let (declaring_class, visibility, is_hidden_shadow) = if visible_index == Some(index) {
             let declaring_class = class_info

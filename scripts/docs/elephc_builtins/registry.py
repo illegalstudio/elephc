@@ -37,6 +37,9 @@ AREAS: list[str] = [
     "Image",
     "XML",
     "Tidy",
+    "Filter",
+    "Sodium",
+    "Password",
 ]
 
 
@@ -56,7 +59,7 @@ REGISTRY_AREA_DEFAULTS: Dict[str, Tuple[str, str]] = {
     #  - the forty-three `internal: true` `__elephc_curl_*` entry points, which the
     #    elephc-PHP wrappers in `src/curl_prelude.rs` call — these contribute only to
     #    docs/internals/builtins, never to a user-facing builtin page;
-    #  - the thirty-four PHP-visible `curl_*` contracts, which are
+    #  - the thirty-five PHP-visible `curl_*` contracts, which are
     #    `BuiltinKind::PreludeProvided`: `aot.kind == "prelude"` (implemented by the
     #    injected curl prelude, so NOT eval-only) and `eval.kind == "registry"`
     #    (Magician's own `eval_builtin!` homes). They render exactly like the four
@@ -88,8 +91,19 @@ REGISTRY_AREA_DEFAULTS: Dict[str, Tuple[str, str]] = {
     # `Area::Tidy`: the 24 `tidy_*` prelude functions and the `tidy`/`tidyNode`
     # classes, on a pinned static libtidy 5.8.0 from the native catalog.
     "tidy": ("Tidy", "Tidy"),
+    # `Area::Filter`: the seven filter_* prelude functions and the two
+    # Filter\* exception classes, over the `elephc_filter` bridge.
+    "filter": ("Filter", "Filter"),
     # `ext/random` procedural functions declared by the random prelude.
     "random": ("Math", "Random"),
+    # `ext/sodium` procedural functions backed by the libsodium bridge.
+    "sodium": ("Sodium", "Sodium"),
+    # The core `password` extension's Argon2 provider on top of the sodium bridge.
+    "password": ("Password", "Password"),
+    # `Area::Ftp`: the 36 `ftp_*` prelude functions over the pure-Rust `elephc_ftp`
+    # bridge. They join the "Network" docs area beside curl; the narrative page is
+    # docs/php/ftp.md.
+    "ftp": ("Network", "FTP"),
 }
 
 
@@ -967,6 +981,7 @@ RETURN_TYPE_OVERRIDES: Dict[str, str] = {
     # would document a contract the compiler does not enforce.
     "curl_copy_handle": "CurlHandle",
     "curl_exec": "string|bool",
+    "curl_file_create": "CURLFile",
     "curl_init": "CurlHandle",
     "curl_multi_get_handles": "array",
     "curl_multi_getcontent": "?string",

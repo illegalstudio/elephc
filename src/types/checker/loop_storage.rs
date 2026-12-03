@@ -852,6 +852,38 @@ pub(crate) fn loop_assigned_local_names(
         .collect()
 }
 
+/// Returns every local a loop may assign the literal `null` on some iteration.
+///
+/// EIR lowering uses it beside [`loop_assigned_local_names`] for the opposite entry shape: a
+/// local that enters holding a raw scalar while the body may store `null`
+/// (`$t = 1; while ($n > 5) { $t = null; }`). Such a slot holds both untagged, and a loop exit
+/// keeps the body's facts, so the read after a loop that never ran saw `null`. See
+/// `ir_lower::stmt::conditionals::apply_null_store_boxing`.
+pub(crate) fn loop_null_assigned_local_names(
+    condition: Option<&Expr>,
+    body: &[Stmt],
+    update: Option<&Stmt>,
+) -> HashSet<String> {
+    let mut assignments = LoopWrites::default();
+    if let Some(condition) = condition {
+        collect_value_assignments_from_expr(condition, &mut assignments);
+    }
+    collect_value_assignments(body, &mut assignments);
+    if let Some(update) = update {
+        collect_value_assignment_stmt(update, &mut assignments);
+    }
+    assignments
+        .values
+        .into_iter()
+        .filter(|(_, value)| match value {
+            AssignedValue::Expr(expr) => matches!(expr.kind, ExprKind::Null),
+            AssignedValue::Known(ty) => ty.codegen_repr() == PhpType::Void,
+            AssignedValue::Opaque | AssignedValue::Increment(_) => false,
+        })
+        .map(|(name, _)| name.to_string())
+        .collect()
+}
+
 /// Collects local assignments from every statement in source traversal order.
 fn collect_value_assignments<'a>(
     statements: &'a [Stmt],

@@ -26,11 +26,16 @@ mod catalog_constants_tokenizer;
 mod catalog_constants_curl;
 mod catalog_data;
 mod catalog_locale;
+mod catalog_filter;
+mod catalog_ftp;
 mod catalog_gmp;
 mod catalog_mbstring;
+mod catalog_password;
 mod catalog_pcntl;
+mod catalog_sodium;
 mod catalog_tidy;
 mod catalog_xml;
+mod catalog_zip;
 #[cfg(feature = "curl")]
 mod catalog_curl;
 mod catalog_surfaces;
@@ -51,6 +56,7 @@ mod type_spec;
 pub mod mbstring_abi;
 pub mod output_abi;
 pub mod pcre_errors;
+pub mod phpinfo;
 pub mod string_literal;
 pub mod reflection_format;
 pub mod reflection_methods;
@@ -86,6 +92,8 @@ pub use object_operators::{
     ObjectShift, BCMATH_NUMBER_OPERATORS, GMP_CASTS, GMP_OPERATORS, TIDY_CASTS, TIDY_OPERATORS,
 };
 pub use catalog_gmp::{FUNCTIONS as GMP_FUNCTIONS, GMP_VERSION};
+pub use catalog_password::FUNCTIONS as PASSWORD_FUNCTIONS;
+pub use catalog_sodium::FUNCTIONS as SODIUM_FUNCTIONS;
 pub use php_version::PhpVersion;
 pub use registry::{contracts, lookup, lookup_id};
 pub use catalog_constants_tokenizer::token_const_id;

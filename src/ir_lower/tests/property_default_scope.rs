@@ -141,7 +141,7 @@ echo (new MethodConsumer())->value(7), MethodConsumer::staticValue(value: 8);
         crate::parser::ast::ExprKind::ScopedConstantAccess {
             receiver: crate::parser::ast::StaticReceiver::Self_, ..
         }), "{target_name}: preserve source-visible constant receiver");
-    let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+    let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
     assert!(main.blocks.iter().any(|block| {
         matches!(block.terminator, Some(crate::ir::Terminator::Throw { .. }))
     }), "{target_name}: lazy lexical defaults lower through ordinary EIR exception control flow");
@@ -295,7 +295,7 @@ class Consumer { use Values; public function __construct(string $value) {} }
 function argument(): string { echo 'argument'; return 'value'; }
 try { new Consumer(argument()); } catch (Error $e) { echo 'caught'; }
 "#);
-    let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+    let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
     assert!(main.instructions.iter().any(|inst| inst.op == crate::ir::Op::TryPushHandler));
     assert!(main.instructions.iter().any(|inst| inst.op == crate::ir::Op::ThrowException));
 }
@@ -317,6 +317,7 @@ try { Consumer::$valid = 'value'; } catch (Error $e) { echo 'write'; }
     let check = crate::types::check(&parsed).unwrap();
     let optimizer = crate::optimize::PostTypecheckOptimizer::new_with_type_metadata(
         &parsed, &check.functions, &check.classes, &check.interfaces,
+        &check.scalar_guard_arg_sites,
     );
     let optimized = optimizer.eliminate_dead_code(parsed, check.local_binding_decision_spans());
     assert_eq!(optimized.iter().filter(|statement| {
@@ -345,6 +346,7 @@ try { Consumer::staticValue(value: 9); } catch (Error $error) { echo 'bad'; }
     let check = crate::types::check(&parsed).unwrap();
     let optimizer = crate::optimize::PostTypecheckOptimizer::new_with_type_metadata(
         &parsed, &check.functions, &check.classes, &check.interfaces,
+        &check.scalar_guard_arg_sites,
     );
     let optimized = optimizer.eliminate_dead_code(parsed, check.local_binding_decision_spans());
     assert_eq!(optimized.iter().filter(|statement| {
@@ -368,6 +370,7 @@ catch (Error $error) {{ echo 'default'; }}
         let check = crate::types::check(&parsed).unwrap();
         let optimizer = crate::optimize::PostTypecheckOptimizer::new_with_type_metadata(
             &parsed, &check.functions, &check.classes, &check.interfaces,
+        &check.scalar_guard_arg_sites,
         );
         let optimized = optimizer.eliminate_dead_code(parsed, check.local_binding_decision_spans());
         assert!(optimized.iter().any(|statement| matches!(&statement.kind,

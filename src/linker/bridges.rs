@@ -80,6 +80,38 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
         monitoring: MonitoringPolicy::GenericTiming,
     },
     BridgeStaticlib {
+        lib_name: "elephc_ftp",
+        env_var: "ELEPHC_FTP_LIB_DIR",
+        crate_name: "elephc-ftp",
+        flag_name: "ftp",
+        whole_archive: false,
+        // Pure Rust: std sockets, libc and rustls with the ring provider. No framework,
+        // no system library and no managed native package.
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        php_extensions: &["ftp"],
+        // Every command and transfer step is outgoing network work. FTP has no header
+        // that could carry a trace context.
+        monitoring: MonitoringPolicy::Io {
+            kind: IoKind::Network,
+            wait: WaitPolicy::Measured,
+            trace_context: TraceContextPolicy::NotApplicable,
+        },
+    },
+    BridgeStaticlib {
+        lib_name: "elephc_filter",
+        env_var: "ELEPHC_FILTER_LIB_DIR",
+        crate_name: "elephc-filter",
+        flag_name: "filter",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        php_extensions: &["filter"],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
         lib_name: "elephc_tls",
         env_var: "ELEPHC_TLS_LIB_DIR",
         crate_name: "elephc-tls",
@@ -190,6 +222,33 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
         needs_libdl: true,
         // The uri bridge implements PHP 8.5's always-compiled `uri` extension.
         php_extensions: &["uri"],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
+        lib_name: "elephc_sodium",
+        env_var: "ELEPHC_SODIUM_LIB_DIR",
+        crate_name: "elephc-sodium",
+        flag_name: "sodium",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        // The bridge is a thin adapter over libsodium (the managed `libsodium`
+        // catalog package) and owns PHP's procedural `sodium` extension surface.
+        php_extensions: &["sodium"],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
+        lib_name: "elephc_password",
+        env_var: "ELEPHC_PASSWORD_LIB_DIR",
+        crate_name: "elephc-password",
+        flag_name: "password",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        // Core `password_*` bcrypt provider; no managed native package.
+        php_extensions: &[],
         monitoring: MonitoringPolicy::GenericTiming,
     },
     BridgeStaticlib {
@@ -354,6 +413,21 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
         needs_libdl: true,
         // The libtidy-backed bridge implements PHP's `tidy` extension.
         php_extensions: &["tidy"],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
+        lib_name: "elephc_zip",
+        env_var: "ELEPHC_ZIP_LIB_DIR",
+        crate_name: "elephc-zip",
+        flag_name: "zip",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        // The bridge is a thin FFI layer over libzip (the managed `libzip` catalog package,
+        // whose bzip2/LZMA/zlib/OpenSSL archives `src/pipeline/backend.rs` splices in whenever
+        // this bridge is planned).
+        php_extensions: &["zip"],
         monitoring: MonitoringPolicy::GenericTiming,
     },
     BridgeStaticlib {
@@ -2361,7 +2435,8 @@ mod tests {
                 LinkItem::StaticArchive { .. }
                 | LinkItem::NamedLibrary { .. }
                 | LinkItem::SearchPath(_)
-                | LinkItem::Framework(_) => None,
+                | LinkItem::Framework(_)
+                | LinkItem::UndefinedSymbol { .. } => None,
             })
             .collect();
 

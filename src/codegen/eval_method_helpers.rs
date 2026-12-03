@@ -271,6 +271,9 @@ fn collect_class_method_slots(
     emitted_methods: &std::collections::HashSet<(String, String, bool)>,
     slots: &mut Vec<EvalMethodSlot>,
 ) {
+    if crate::ftp_prelude::is_session_class(class_name, class_info) {
+        return;
+    }
     collect_hidden_private_ancestor_method_slots(
         module,
         class_name,
@@ -411,6 +414,9 @@ fn collect_class_static_method_slots(
     let mut methods = class_info.static_methods.iter().collect::<Vec<_>>();
     methods.sort_by_key(|(method, _)| method.as_str());
     for (method, sig) in methods {
+        if crate::ftp_prelude::is_connection_factory(class_name, method, class_info) {
+            continue;
+        }
         let visibility = static_method_visibility(class_info, method);
         if !method_visibility_supported(visibility) {
             continue;

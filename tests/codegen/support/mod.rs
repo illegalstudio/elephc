@@ -45,6 +45,7 @@ mod assembly;
 mod phase;
 mod curl_native;
 mod gmp_native;
+mod sodium_native;
 mod native_cache;
 pub(crate) mod fileinfo_native;
 mod native_projects;
@@ -54,6 +55,7 @@ mod projects;
 mod strict;
 pub(crate) mod xml_native;
 pub(crate) mod tidy_native;
+pub(crate) mod zip_native;
 
 pub(crate) use platform::*;
 pub(crate) use runner::*;
@@ -72,6 +74,7 @@ pub(crate) use openssl_native::{
 pub(crate) use projects::*;
 pub(crate) use strict::StrictFixture;
 pub(crate) use gmp_native::{gmp_native_package, skip_without_gmp_native, GmpNativePackage, GMP_NATIVE_PACKAGE};
+pub(crate) use sodium_native::{skip_without_sodium_native, sodium_native_package, SodiumNativePackage, SODIUM_NATIVE_PACKAGE};
 // Named rather than globbed: `xml_native::available()` would otherwise collide with
 // `curl_native::available()` under two `*` imports. Reach it as
 // `support::xml_native::available()`.
@@ -80,3 +83,6 @@ pub(crate) use xml_native::{
     XML_APPLE_LIBRARIES, XML_NATIVE_ARCHIVES, XML_NATIVE_PACKAGE,
 };
 pub(crate) use tidy_native::skip_without_tidy_native;
+pub(crate) use zip_native::{
+    skip_without_zip_native, zip_native_packages, ZipNativePackage,
+};

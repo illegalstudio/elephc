@@ -39,6 +39,21 @@ fn php_visible_extension_builtins() -> Vec<String> {
     names
 }
 
+/// Returns the sodium mutators whose by-reference storage stays untyped for php-src's own checks.
+fn sodium_by_ref_storage(name: &str) -> bool {
+    matches!(
+        name,
+        "sodium_add"
+            | "sodium_crypto_generichash_final"
+            | "sodium_crypto_generichash_update"
+            | "sodium_crypto_secretstream_xchacha20poly1305_pull"
+            | "sodium_crypto_secretstream_xchacha20poly1305_push"
+            | "sodium_crypto_secretstream_xchacha20poly1305_rekey"
+            | "sodium_increment"
+            | "sodium_memzero"
+    )
+}
+
 /// Every injected prelude's declarations, as the AST the pipeline really injects.
 ///
 /// All are built in Rust except `curl_prelude`, which still tokenizes and parses PHP text
@@ -47,8 +62,16 @@ fn php_visible_extension_builtins() -> Vec<String> {
 fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program)> {
     let mut built = vec![
         ("bcmath_prelude", crate::bcmath_prelude::bcmath_declarations()),
+        ("sodium_prelude", crate::sodium_prelude::declarations()),
+        ("password_prelude", crate::password_prelude::declarations()),
         ("hash_prelude", crate::hash_prelude::hash_declarations()),
         ("core_prelude", crate::core_prelude::core_declarations()),
+        (
+            "parse_str_prelude",
+            crate::parse_str_prelude::parse_str_declarations(&Default::default()),
+        ),
+        ("pack_prelude", crate::pack_prelude::pack_declarations()),
+        ("locale_prelude", crate::locale_prelude::locale_declarations()),
         ("random_prelude", crate::random_prelude::random_declarations()),
         ("tz_prelude", crate::tz_prelude::tz_declarations()),
         (
@@ -75,8 +98,18 @@ fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program
         ("xml_prelude", crate::xml_prelude::xml_declarations()),
         ("simplexml_prelude", crate::simplexml_prelude::declarations()),
         ("tidy_prelude", crate::tidy_prelude::tidy_declarations()),
+        (
+            "filter_prelude",
+            crate::filter_prelude::filter_declarations(
+                crate::filter_prelude::request::FilterDefault::default(),
+                true,
+                false,
+            ),
+        ),
         ("fileinfo_prelude", crate::fileinfo_prelude::fileinfo_declarations()),
+        ("ftp_prelude", crate::ftp_prelude::ftp_declarations()),
         ("tokenizer_prelude", crate::tokenizer_prelude::tokenizer_declarations(134_217_728, crate::tokenizer_prelude::IniMemorySource::None)),
+        ("zip_prelude", crate::zip_prelude::zip_declarations()),
         ("testing_prelude", crate::testing_prelude::testing_declarations()),
         (
             "version_prelude",
@@ -218,7 +251,7 @@ fn prelude_sources() -> Vec<(&'static str, String)> {
 /// exception is configuration-bound: the curl slice is feature-gated (`catalog_curl.rs`), so
 /// with the root `curl` feature off the catalog does not claim the curl prelude's surface at
 /// all and "declared implies contracted" is not an invariant of that configuration —
-/// asserting it there would fail on all thirty-four names for no defect.
+/// asserting it there would fail on all thirty-five names for no defect.
 fn catalog_hosted_preludes() -> Vec<(&'static str, String, bool)> {
     prelude_sources()
         .into_iter()
@@ -232,16 +265,6 @@ fn catalog_hosted_preludes() -> Vec<(&'static str, String, bool)> {
 /// PHP-visible functions a catalog-hosted prelude declares WITHOUT a shared contract,
 /// with the reason each exclusion is correct rather than an oversight.
 const UNCONTRACTED_PRELUDE_DECLARATIONS: &[(&str, &str)] = &[
-    (
-        "curl_file_create",
-        "a plain alias of the CURLFile constructor. It has no `builtin!` binding (the prelude \
-         is the whole implementation) and no `eval_builtin!` home either — inside eval() it \
-         resolves through the native-class fallback, see elephc-magician's \
-         interpreter::builtins::curl module doc. A contract would need an eval binding that \
-         does not exist, or an EvalImplementationPending label that would be false because \
-         eval() can already call it. Consequence, accepted: the PHP comparison page counts \
-         the curl module 34/35 rather than 35/35.",
-    ),
     (
         "ob_tidyhandler",
         "the output-buffering callback registered by ob_start('ob_tidyhandler'). php-src \
@@ -367,7 +390,7 @@ struct PreludeParam {
 /// catalog side has the committed `builtin_registry.json` as a review backstop; the
 /// prelude side has none but this test.
 ///
-/// Covers the four `hash_*` contracts in every configuration and the thirty-four `curl_*`
+/// Covers the four `hash_*` contracts in every configuration and the thirty-five `curl_*`
 /// contracts whenever the root `curl` feature publishes them.
 #[test]
 fn prelude_contracts_match_their_injected_signatures() {
@@ -414,7 +437,16 @@ fn prelude_contracts_match_their_injected_signatures() {
             .map(|param| param.name)
             .chain(signature.variadic)
             .collect::<Vec<_>>();
-        let declared_names = declared
+        let declared_visible = declared
+            .iter()
+            .filter(|param| {
+                // A compiler-generated variadic is printed as its stem (the `#gen` marker
+                // starts a PHP comment), so the reserved prefix also identifies it here.
+                !crate::names::is_generated_local_name(&param.name)
+                    && !param.name.starts_with("__elephc_")
+            })
+            .collect::<Vec<_>>();
+        let declared_names = declared_visible
             .iter()
             .map(|param| param.name.as_str())
             .collect::<Vec<_>>();
@@ -423,7 +455,7 @@ fn prelude_contracts_match_their_injected_signatures() {
             "{name} parameter names drifted from {prelude}"
         );
 
-        for (param, actual) in signature.params.iter().zip(declared) {
+        for (param, actual) in signature.params.iter().zip(declared_visible) {
             let at = format!("{name}(${}) in {prelude}", param.name);
             assert_eq!(actual.by_ref, param.by_ref, "{at}: by-reference marker");
             assert!(!actual.variadic, "{at}: fixed parameter declared variadic");
@@ -434,8 +466,18 @@ fn prelude_contracts_match_their_injected_signatures() {
             let tidy_adapter = name.starts_with("tidy_")
                 && matches!(param.name, "config" | "encoding")
                 && actual.php_type == "mixed";
+            // The filter prelude widens every non-`mixed` parameter so its explicit adapter
+            // can reproduce internal filter's weak coercion and TypeError ordering.
+            let filter_adapter = name.starts_with("filter_") && actual.php_type == "mixed";
+            // `sodium_memzero()` and the incremental-state functions publish a string
+            // reference in the contract, but php-src resets that reference to null. The
+            // prelude keeps the storage untyped so the null writeback is representable;
+            // the PHP-visible contract and generated docs remain the real string signature.
+            let null_reset_storage = sodium_by_ref_storage(name)
+                && param.by_ref
+                && actual.php_type.is_empty();
             assert!(
-                tidy_adapter || php_type_matches(param.ty, &actual.php_type),
+                tidy_adapter || filter_adapter || null_reset_storage || php_type_matches(param.ty, &actual.php_type),
                 "{at}: declared type `{}` is not the contract's {:?}",
                 actual.php_type,
                 param.ty
@@ -487,7 +529,7 @@ fn prelude_contracts_match_their_injected_signatures() {
     // not a supported configuration.
     assert_eq!(
         curl_checked,
-        if cfg!(feature = "curl") { 34 } else { 0 },
+        if cfg!(feature = "curl") { 35 } else { 0 },
         "curl prelude contracts audited"
     );
 }

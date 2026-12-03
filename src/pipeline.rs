@@ -36,7 +36,6 @@ pub(crate) use artifact_io::write_artifact;
 mod backend;
 mod eir_output;
 mod frontend;
-mod mbstring_configuration;
 mod output;
 
 use output::{dynamic_eval_capability_warning, output_paths, OutputPaths};
@@ -215,6 +214,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     // `PHP_SAPI`, `phpversion()`), which is baked far below this function's parameter list — in
     // `codegen_support::prescan::collect_constants` and in the `phpversion()` const-fold.
     codegen::set_compile_profile(php_version, web);
+    codegen::set_compile_target(target);
     codegen::set_ini_overrides(ini_overrides.clone());
     crate::superglobals::set_compiling_for_web(web);
     crate::php_only::set_enabled(php_only);
@@ -358,6 +358,23 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     let tidy_clean_output = ini_bool(ini_override(&ini_overrides, "tidy.clean_output"));
 
     let mut prelude_inventory = optimize::reachability::PreludeInventory::new();
+    // Inject the filter surface FIRST, while the AST is still the user program. Later prelude
+    // declarations contain their own introspection (`PDO` calls `is_callable()`/`get_class()`),
+    // and scanning those would mistake an injected extension for user filter reachability and
+    // retain this bridge (plus every method it dynamically dispatches) in unrelated binaries.
+    // The filter initializer is a top-level statement, so prepending it before the other
+    // declaration-only preludes does not change startup order for the user program.
+    crate::progress::phase("filter-prelude");
+    let phase_started = Instant::now();
+    let filter_force = with_crates.contains("filter");
+    let ast = crate::filter_prelude::inject_if_used_with_ini_for_sapi_forced(
+        ast,
+        &ini_overrides,
+        web,
+        filter_force,
+        &mut prelude_inventory,
+    );
+    timings.record_since("filter-prelude", phase_started);
     // `curl` belongs here for the same reason `pdo` does, and NOT listing it is a silent
     // no-op rather than a smaller binary: `--with-curl` force-injects the whole surface for
     // a program that reaches curl only dynamically, and declaration-reachability would then
@@ -372,10 +389,15 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         (with_crates.contains("curl"), "curl"),
         (with_crates.contains("xml"), "xml"),
         (with_crates.contains("tidy"), "tidy"),
+        (with_crates.contains("zip"), "zip"),
         (with_crates.contains("bcmath"), "bcmath"),
         (with_crates.contains("gmp"), "gmp"),
+        (with_crates.contains("sodium"), "sodium"),
+        (with_crates.contains("password"), "password"),
         (with_crates.contains("random"), "random"),
         (with_crates.contains("uri"), "uri"),
+        (with_crates.contains("filter"), "filter"),
+        (with_crates.contains("ftp"), "ftp"),
     ]
     .into_iter()
     .filter_map(|(forced, group)| forced.then_some(group.to_string()))
@@ -620,6 +642,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         autoloaded("weak_reference"),
         &mut prelude_inventory,
     );
+    let ast = crate::parse_str_prelude::inject_if_used(ast, &ini_overrides, &mut prelude_inventory);
     let ast = crate::bcmath_prelude::inject_if_used(
         ast,
         with_crates.contains("bcmath") || autoloaded("bcmath"),
@@ -628,6 +651,16 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     let ast = crate::gmp_prelude::inject_if_used(
         ast,
         with_crates.contains("gmp") || autoloaded("gmp"),
+        &mut prelude_inventory,
+    );
+    let ast = crate::sodium_prelude::inject_if_used(
+        ast,
+        with_crates.contains("sodium") || autoloaded("sodium"),
+        &mut prelude_inventory,
+    );
+    let ast = crate::password_prelude::inject_if_used(
+        ast,
+        with_crates.contains("password") || autoloaded("password"),
         &mut prelude_inventory,
     );
     let ast = crate::random_prelude::inject_if_used(
@@ -700,6 +733,19 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         &mut prelude_inventory,
     );
     timings.record_since("tidy-prelude", phase_started);
+
+    // Inject the `ext/zip` prelude (the `ZipArchive` class and the deprecated `zip_*`
+    // wrappers over the `elephc_zip` extern block) only when the program references that
+    // surface, so zip-free binaries never declare the class and never link the bridge.
+    crate::progress::phase("zip-prelude");
+    let zip_phase_started = Instant::now();
+    let ast = crate::zip_prelude::inject_if_used(
+        ast,
+        with_crates.contains("zip") || autoloaded("zip"),
+        web,
+        &mut prelude_inventory,
+    );
+    timings.record_since("zip-prelude", zip_phase_started);
     let phase_started = Instant::now();
     let fileinfo_force = with_crates.contains("fileinfo") || autoloaded("fileinfo");
     let ast = if php_version == crate::php_version::PhpVersion::default() {
@@ -710,6 +756,24 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         )
     };
     timings.record_since("fileinfo-prelude", phase_started);
+
+    // Inject the `ext/ftp` prelude (the `FTP\Connection` class and the `ftp_*` wrappers
+    // over the `elephc_ftp` externs) only when the program references that surface, so
+    // ftp-free binaries never declare the class and never link `-lelephc_ftp`.
+    // `--with-ftp` forces the injection for opaque dynamic use.
+    crate::progress::phase("ftp-prelude");
+    let phase_started = Instant::now();
+    let ast = crate::ftp_prelude::inject_if_used(
+        ast,
+        with_crates.contains("ftp") || autoloaded("ftp"),
+        &mut prelude_inventory,
+    );
+    timings.record_since("ftp-prelude", phase_started);
+    crate::progress::phase("pack-prelude");
+    let phase_started = Instant::now();
+    let pack_used = crate::pack_prelude::program_uses_pack(&ast);
+    let ast = crate::pack_prelude::inject_if_used(ast, pack_used);
+    timings.record_since("pack-prelude", phase_started);
     crate::progress::phase("locale-prelude");
     let phase_started = Instant::now();
     let locale_used = crate::locale_prelude::program_uses_locale(&ast);
@@ -1146,6 +1210,10 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         &check_result.functions,
         &check_result.classes,
         &check_result.interfaces,
+        // A call that binds a `mixed`/union argument to a declared scalar parameter can throw
+        // `TypeError` at run time even when its callee is pure; the optimizer installs these
+        // around its analyses and every phase.
+        &check_result.scalar_guard_arg_sites,
     );
     // Substituting a literal for a read of a local the checker boxed as `mixed` would hand EIR
     // lowering a concrete type the checker never approved for that name, so the pass is told which

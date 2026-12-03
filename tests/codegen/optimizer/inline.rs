@@ -120,7 +120,7 @@ fn test_inline_emits_no_call_for_typed_scalar_helper() {
     let text = String::from_utf8_lossy(&ir.stdout);
     // Isolate the `main` function body and assert the call was inlined away.
     let main_body = text
-        .split("function main(")
+        .split("function {main}(")
         .nth(1)
         .expect("main function present in IR");
     let main_body = main_body.split("\n  function ").next().unwrap_or(main_body);
@@ -340,7 +340,7 @@ echo calc($argc);
     assert!(ir.status.success(), "emit-ir failed");
     let text = String::from_utf8_lossy(&ir.stdout);
     let main_body = text
-        .split("function main(")
+        .split("function {main}(")
         .nth(1)
         .expect("main present");
     let main_body = main_body.split("\n  function ").next().unwrap_or(main_body);
@@ -406,7 +406,7 @@ fn test_inline_emits_no_call_for_string_helper() {
     assert!(ir.status.success(), "emit-ir failed");
     let text = String::from_utf8_lossy(&ir.stdout);
     let main_body = text
-        .split("function main(")
+        .split("function {main}(")
         .nth(1)
         .expect("main function present in IR");
     let main_body = main_body.split("\n  function ").next().unwrap_or(main_body);
