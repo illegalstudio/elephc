@@ -176,6 +176,7 @@ pub fn emit_mixed_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
 
     // -- user filters see onClose() when their stream is dropped without fclose(), as in PHP --
     super::deep_cleanup::invoke(emitter, "__rt_user_filter_close_fd", "x0");
+    emitter.instruction("cbnz x0, __rt_mixed_free_deep_box");                   // onClose threw: its unwind guard already closed the fd
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the Mixed cell after the close hooks
     emitter.instruction("ldr x0, [x0, #8]");                                    // reload the native fd from the low payload word
     crate::codegen_support::fd_tables::emit_fd_slot_address(emitter, crate::codegen_support::fd_tables::FdTable::PhpWrapperFds, "x0", "x9", "x10");
@@ -207,6 +208,11 @@ pub fn emit_mixed_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
 
         emitter.instruction("b.hs __rt_mixed_free_deep_box");                   // skip release for already-closed pipe handles
 
+        // -- user filters see onClose() when a pipe is dropped without pclose(), as in PHP --
+        super::deep_cleanup::invoke(emitter, "__rt_user_filter_close_fd", "x0");
+        emitter.instruction("cbnz x0, __rt_mixed_free_deep_box");               // onClose threw: its unwind guard already pclosed the pipe
+        emitter.instruction("ldr x0, [sp, #0]");                                // reload the Mixed cell after the close hooks
+        emitter.instruction("ldr x0, [x0, #8]");                                // reload the pipe fd from the low payload word
         emitter.instruction("bl __rt_pclose");                                  // pclose the pipe FILE* and reap the child process
 
         emitter.instruction("b __rt_mixed_free_deep_box");                      // free the mixed box after releasing the pipe
@@ -400,6 +406,8 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFea
 
     // -- user filters see onClose() when their stream is dropped without fclose(), as in PHP --
     super::deep_cleanup::invoke(emitter, "__rt_user_filter_close_fd", "rdi");
+    emitter.instruction("test rax, rax");                                       // did onClose throw?
+    emitter.instruction("jnz __rt_mixed_free_deep_box");                        // its unwind guard already closed the fd
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the Mixed cell after the close hooks
     emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                        // reload the native fd from the low payload word
     crate::codegen_support::fd_tables::emit_fd_slot_address(emitter, crate::codegen_support::fd_tables::FdTable::PhpWrapperFds, "rdi", "r9", "r10");
@@ -431,6 +439,12 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFea
 
         emitter.instruction("jae __rt_mixed_free_deep_box");                    // skip release for already-closed pipe handles
 
+        // -- user filters see onClose() when a pipe is dropped without pclose(), as in PHP --
+        super::deep_cleanup::invoke(emitter, "__rt_user_filter_close_fd", "rdi");
+        emitter.instruction("test rax, rax");                                   // did onClose throw?
+        emitter.instruction("jnz __rt_mixed_free_deep_box");                    // its unwind guard already pclosed the pipe
+        emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                    // reload the Mixed cell after the close hooks
+        emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                    // reload the pipe fd from the low payload word
         emitter.instruction("call __rt_pclose");                                // pclose the pipe FILE* and reap the child process
 
         emitter.instruction("jmp __rt_mixed_free_deep_box");                    // free the mixed box after releasing the pipe
@@ -668,6 +682,32 @@ mod tests {
                      not on some other number:\n{wide}",
                     kind.stamp()
                 );
+            }
+        }
+    }
+
+    /// A throwing onClose() already closed the descriptor in its unwind guard (pclose for a
+    /// pipe), so the implicit release must branch past its own close on the reported throw
+    /// instead of closing a descriptor number that may have been reused.
+    #[test]
+    fn a_throwing_close_hook_skips_the_second_close() {
+        for shapes in LADDERS {
+            let arch = shapes.arch;
+            let wide = emit_for(shapes, RuntimeFeatures::all());
+            let skip = if arch == Arch::AArch64 {
+                "cbnz x0, __rt_mixed_free_deep_box\n"
+            } else {
+                "jnz __rt_mixed_free_deep_box\n"
+            };
+            for (arm, close) in [
+                ("__rt_mixed_free_deep_resource_stream:", "__rt_ra_retire_fd"),
+                ("__rt_mixed_free_deep_resource_popen:", "__rt_pclose"),
+            ] {
+                let body = &wide[wide.find(arm).unwrap()..];
+                let hook = body.find("__rt_user_filter_close_fd").expect("close hook");
+                let guard = hook + body[hook..].find(skip).expect("throw check");
+                let closed = body.find(close).expect("native close");
+                assert!(hook < guard && guard < closed, "{arch:?} {arm} must skip {close} after a throw");
             }
         }
     }
