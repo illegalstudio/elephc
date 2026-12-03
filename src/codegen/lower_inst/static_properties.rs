@@ -1201,7 +1201,7 @@ fn emit_uninitialized_static_property_fatal(
             ctx.emitter.instruction(&format!("mov x9, #{}", message_len));      // load Error message length
             abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::MESSAGE_LENGTH);
             throwable_storage::emit_default_fields(ctx.emitter, "x0");
-            abi::emit_symbol_address(ctx.emitter, "x9", "_exc_value");             // materialize the active exception cell
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_address(ctx.emitter, "x9");             // materialize the active exception cell
             ctx.emitter.instruction("str x0, [x9]");                            // publish the active exception object
             ctx.emitter.instruction("b __rt_throw_current");                    // enter the standard exception unwinder
         }
@@ -1218,7 +1218,7 @@ fn emit_uninitialized_static_property_fatal(
                 &format!("mov QWORD PTR [rax + 16], {}", message_len)
             );
             throwable_storage::emit_default_fields(ctx.emitter, "rax");
-            abi::emit_store_reg_to_symbol(ctx.emitter, "rax", "_exc_value", 0);   // publish the active exception object
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "rax");   // publish the active exception object
             ctx.emitter.instruction("mov rsp, rbp");                            // release helper frame before throwing
             ctx.emitter.instruction("pop rbp");                                 // restore caller frame pointer before throwing
             ctx.emitter.instruction("jmp __rt_throw_current");                  // enter the standard exception unwinder
@@ -1235,7 +1235,7 @@ fn emit_uninitialized_static_property_uncaught_fatal_if_no_handler(
     let throw_label = ctx.next_label("typed_static_property_throw");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(ctx.emitter, "x9");
             ctx.emitter.instruction(&format!("cbnz x9, {}", throw_label));      // keep typed static-property errors catchable when a handler is active
             abi::emit_symbol_address(ctx.emitter, "x1", fatal_label);          // load the specific uninitialized static-property fatal text
             ctx.emitter.instruction(&format!("mov x2, #{}", fatal_len));        // pass the fatal diagnostic byte length to write()
@@ -1244,7 +1244,7 @@ fn emit_uninitialized_static_property_uncaught_fatal_if_no_handler(
             abi::emit_exit(ctx.emitter, 1);
         }
         Arch::X86_64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(ctx.emitter, "r10");
             ctx.emitter.instruction("test r10, r10");                           // is there an active handler that can catch the Error?
             ctx.emitter.instruction(&format!("jne {}", throw_label));           // keep typed static-property errors catchable when a handler is active
             abi::emit_symbol_address(ctx.emitter, "rsi", fatal_label);          // load the specific uninitialized static-property fatal text

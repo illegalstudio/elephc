@@ -59,7 +59,7 @@ use crate::codegen_support::callable_descriptor::CALLABLE_DESC_INVOKER_OFFSET;
 use crate::codegen_support::try_handlers::{
     TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET,
 };
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 use super::slots;
 
@@ -461,7 +461,7 @@ pub fn emit_curl_rethrow_pending(emitter: &mut Emitter) {
 
             emitter.instruction("b.eq __rt_curl_rethrow_pending_none");         // no → nothing to resume
 
-            abi::emit_load_symbol_to_reg(emitter, "x9", "_exc_value", 0);        // the throwable the firewall parked
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x9");        // the throwable the firewall parked
 
             emitter.instruction("cbz x9, __rt_curl_rethrow_pending_none");      // flag set but nothing pending → never throw null
 
@@ -500,7 +500,7 @@ pub fn emit_curl_rethrow_pending(emitter: &mut Emitter) {
 
             emitter.instruction("jz __rt_curl_rethrow_pending_none_x86");       // no → nothing to resume
 
-            abi::emit_load_symbol_to_reg(emitter, "r10", "_exc_value", 0);       // the throwable the firewall parked
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "r10");       // the throwable the firewall parked
 
             emitter.instruction("test r10, r10");                               // is anything actually pending?
 

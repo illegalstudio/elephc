@@ -251,7 +251,7 @@ fn throw_type_error(emitter: &mut Emitter) {
             abi::emit_store_to_address(emitter, "x1", "x0", throwable_storage::MESSAGE_POINTER);
             abi::emit_store_to_address(emitter, "x2", "x0", throwable_storage::MESSAGE_LENGTH);
             throwable_storage::emit_default_fields(emitter, "x0");
-            abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
             emitter.instruction("b __rt_throw_current");                        // unwind argument owners before the PHP catch
         }
         Arch::X86_64 => {
@@ -268,7 +268,7 @@ fn throw_type_error(emitter: &mut Emitter) {
                 "mov QWORD PTR [rax + 16], {diagnostic_len}"
             ));                                                                 // store the diagnostic byte length
             throwable_storage::emit_default_fields(emitter, "rax");
-            abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
             emitter.instruction("jmp __rt_throw_current");                      // unwind argument owners before the PHP catch
         }
     }

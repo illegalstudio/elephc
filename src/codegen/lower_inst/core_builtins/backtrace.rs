@@ -49,7 +49,7 @@ pub(super) fn lower_diagnostic_caller_line(ctx: &mut FunctionContext<'_>) {
     let empty = ctx.next_label("diagnostic_caller_empty");
     let done = ctx.next_label("diagnostic_caller_done");
     // -- initialize the activation cursor and source-coordinate bound --
-    abi::emit_load_symbol_to_reg(ctx.emitter, cursor, "_exc_call_frame_top", 0);
+    elephc_memoir::exception_state::CALL_FRAME_CHAIN.emit_load(ctx.emitter, cursor);
     abi::emit_load_int_immediate(ctx.emitter, limit, i64::from(crate::span::SYNTHETIC_LINE_BASE));
     // -- scan suspended frames for the nearest real PHP call site --
     ctx.emitter.label(&scan);
@@ -309,7 +309,7 @@ fn emit_active_trace(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Resul
     abi::emit_load_symbol_to_reg(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        "_exc_call_frame_top",
+        elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol(),
         0,
     );
     abi::emit_store_to_sp(
@@ -969,7 +969,7 @@ pub(super) fn lower_debug_print_backtrace(
     abi::emit_load_symbol_to_reg(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        "_exc_call_frame_top",
+        elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol(),
         0,
     );
     abi::emit_store_to_sp(

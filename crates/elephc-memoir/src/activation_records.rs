@@ -9,6 +9,7 @@
 //! - Extended records share the visitor field but can use the middle words differently.
 
 use crate::{Arch, AssemblyEmitter, FrameOffset, TargetAbi};
+use crate::exception_state::{CALL_FRAME_CHAIN, HANDLER_CHAIN};
 use crate::owner_layout::ExtendedActivation;
 
 /// Offset of the previous activation link in the shared prefix.
@@ -49,8 +50,8 @@ impl RewindField {
     /// Resolves the saved stack slot and the corresponding runtime global.
     fn location(self) -> (&'static str, usize) {
         match self {
-            Self::Handler => ("_exc_handler_top", 0),
-            Self::CallFrame => ("_exc_call_frame_top", 8),
+            Self::Handler => (HANDLER_CHAIN.symbol(), 0),
+            Self::CallFrame => (CALL_FRAME_CHAIN.symbol(), 8),
             Self::DiagnosticDepth => ("_rt_diag_suppression", crate::layout::TRY_HANDLER_DIAG_DEPTH_OFFSET),
         }
     }
@@ -226,7 +227,7 @@ pub fn emit_save_addressed_try_prefix(emitter: &mut impl TargetAbi, scratch: &st
 
 /// Publishes the address of the initialized rewind record.
 pub fn emit_publish_try_handler(emitter: &mut impl TargetAbi, address: &str) {
-    emitter.emit_store_reg_to_symbol(address, "_exc_handler_top", 0);
+    HANDLER_CHAIN.emit_publish(emitter, address);
 }
 
 /// Updates the owner held by a detached or active guard after its value relocates.

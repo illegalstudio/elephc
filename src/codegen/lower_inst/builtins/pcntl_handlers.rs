@@ -651,11 +651,7 @@ fn emit_replace_handler_table_entry(ctx: &mut FunctionContext<'_>) {
             emitter.label(&skip_value);
         },
     );
-    abi::emit_load_symbol_to_reg(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        "_exc_value",
-        0,
-    );
+    let exception = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(ctx.emitter, exception);
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, "__rt_throw_current");
 }

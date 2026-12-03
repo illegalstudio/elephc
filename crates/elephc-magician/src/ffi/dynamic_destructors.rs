@@ -199,10 +199,9 @@ unsafe fn dynamic_object_destruct_inner(
     object: *mut RuntimeCell,
     throwable_out: *mut *mut RuntimeCell,
 ) -> Result<u64, EvalStatus> {
-    if throwable_out.is_null() {
-        return Err(EvalStatus::RuntimeFatal);
-    }
-    unsafe { *throwable_out = std::ptr::null_mut(); }
+    let throwable_out = unsafe {
+        elephc_memoir::runtime_owner_out::RuntimeOwnerOut::prepare(throwable_out)
+    }.ok_or(EvalStatus::RuntimeFatal)?;
     if object.is_null() {
         return Ok(0);
     }
@@ -238,7 +237,7 @@ unsafe fn dynamic_object_destruct_inner(
     // The collector can still retain or resurrect the receiver. Final runtime
     // release, not destructor execution, retires its class and property metadata.
     if let Some(thrown) = escaped {
-        unsafe { *throwable_out = thrown.as_ptr(); }
+        throwable_out.publish(thrown);
         return Ok(2);
     }
     destruct_result.map(u64::from)
@@ -316,7 +315,9 @@ unsafe fn dynamic_object_property_set_inner(
     let bytes = value_block.cast::<u8>();
     let throwable_out = unsafe { bytes.add(WriteWords::THROWABLE).cast::<*mut RuntimeCell>() };
     let value = unsafe { *bytes.add(WriteWords::VALUE).cast::<*mut RuntimeCell>() };
-    unsafe { *throwable_out = std::ptr::null_mut(); }
+    let throwable_out = unsafe {
+        elephc_memoir::runtime_owner_out::RuntimeOwnerOut::prepare(throwable_out)
+    }.ok_or(EvalStatus::RuntimeFatal)?;
     if object.is_null() || value.is_null() {
         return Ok(0);
     }
@@ -349,7 +350,7 @@ unsafe fn dynamic_object_property_set_inner(
     let escaped =
         finish_bridge_ownership(escaped, previous_throw, object_cell, context, &mut values)?;
     if let Some(thrown) = escaped {
-        unsafe { *throwable_out = thrown.as_ptr(); }
+        throwable_out.publish(thrown);
         return Ok(2);
     }
     written.map(|()| 1)
@@ -407,13 +408,12 @@ unsafe fn dynamic_object_clone_inner(
     clone_out: *mut *mut RuntimeCell,
     throwable_out: *mut *mut RuntimeCell,
 ) -> Result<u64, EvalStatus> {
-    if clone_out.is_null() || throwable_out.is_null() {
-        return Err(EvalStatus::RuntimeFatal);
-    }
-    unsafe {
-        *clone_out = std::ptr::null_mut();
-        *throwable_out = std::ptr::null_mut();
-    }
+    let clone_out = unsafe {
+        elephc_memoir::runtime_owner_out::RuntimeOwnerOut::prepare(clone_out)
+    }.ok_or(EvalStatus::RuntimeFatal)?;
+    let throwable_out = unsafe {
+        elephc_memoir::runtime_owner_out::RuntimeOwnerOut::prepare(throwable_out)
+    }.ok_or(EvalStatus::RuntimeFatal)?;
     if object.is_null() {
         return Ok(0);
     }
@@ -458,11 +458,11 @@ unsafe fn dynamic_object_clone_inner(
     if let Some(thrown) = escaped {
         // The operation already released its own unfinished clone before unwinding, so the
         // Throwable box is the only owner handed back.
-        unsafe { *throwable_out = thrown.as_ptr(); }
+        throwable_out.publish(thrown);
         return Ok(2);
     }
     let clone = clone_result?;
-    unsafe { *clone_out = clone.as_ptr(); }
+    clone_out.publish(clone);
     Ok(1)
 }
 

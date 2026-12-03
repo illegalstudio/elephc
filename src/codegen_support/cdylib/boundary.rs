@@ -475,7 +475,7 @@ fn emit_scalar_export_aarch64(
     emitter.instruction(&format!("cmp x9, #{STATUS_ALLOCATION_FAILURE}"));      // distinguish allocation failure from other boundary escapes
     emitter.instruction(&format!("b.eq {allocation}"));                         // report a recoverable allocation failure
     emitter.instruction(&format!("cbnz x9, {runtime}"));                        // report a non-Throwable runtime escape
-    abi::emit_load_symbol_to_reg(emitter, "x9", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x9");
     emitter.instruction(&format!("cbnz x9, {exception}"));                      // capture an escaping Throwable diagnostic
     emitter.instruction(&format!("b {runtime}"));                               // report a generic runtime escape
 
@@ -484,8 +484,8 @@ fn emit_scalar_export_aarch64(
         emitter, "x0", "x1", "x9",
     );
     emitter.instruction("bl __rt_cdylib_set_error");                            // copy the Throwable diagnostic into stable boundary storage
-    abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x0");
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     emitter.instruction("bl __rt_decref_any");                                  // release the consumed escaping Throwable object
     emit_store_immediate_to_symbol(emitter, BOUNDARY_STATUS, STATUS_PHP_EXCEPTION as i64);
     emit_leave_boundary(emitter, layout.concat_offset);
@@ -567,7 +567,7 @@ fn emit_scalar_export_x86_64(
     emitter.instruction(&format!("je {allocation}"));                           // report a recoverable allocation failure
     emitter.instruction("test r10, r10");                                       // distinguish Throwable propagation from runtime status escapes
     emitter.instruction(&format!("jne {runtime}"));                             // report a non-Throwable runtime escape
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "r10");
     emitter.instruction("test r10, r10");                                       // check whether a Throwable escaped the PHP body
     emitter.instruction(&format!("jne {exception}"));                           // capture an escaping Throwable diagnostic
     emitter.instruction(&format!("jmp {runtime}"));                             // report a generic runtime escape
@@ -577,8 +577,8 @@ fn emit_scalar_export_x86_64(
         emitter, "rdi", "rsi", "r10",
     );
     emitter.instruction("call __rt_cdylib_set_error");                          // copy the Throwable diagnostic into stable boundary storage
-    abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "rax");
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     emitter.instruction("call __rt_decref_any");                                // release the consumed escaping Throwable object
     emit_store_immediate_to_symbol(emitter, BOUNDARY_STATUS, STATUS_PHP_EXCEPTION as i64);
     emit_leave_boundary(emitter, layout.concat_offset);

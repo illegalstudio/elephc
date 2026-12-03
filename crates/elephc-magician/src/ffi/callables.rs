@@ -109,10 +109,9 @@ unsafe fn eval_closure_bind_this_inner(
     new_this: *mut RuntimeCell,
     out: *mut *mut RuntimeCell,
 ) -> u64 {
-    if out.is_null() {
-        return 0;
-    }
-    unsafe { *out = std::ptr::null_mut(); }
+    let Some(out) = (unsafe {
+        elephc_memoir::runtime_owner_out::RuntimeOwnerOut::prepare(out)
+    }) else { return 0; };
     let Some(context) = (unsafe { ctx.as_mut() }) else {
         return 0;
     };
@@ -134,7 +133,7 @@ unsafe fn eval_closure_bind_this_inner(
     let released = values.release(receiver);
     match (bound, released) {
         (Ok(bound), Ok(())) => {
-            unsafe { *out = bound.as_ptr(); }
+            out.publish(bound);
             1
         }
         _ => 0,

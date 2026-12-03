@@ -33,7 +33,7 @@ fn aarch64(emitter: &mut impl Emitter, forced_unwind_class: i8) {
     emitter.instruction("ldr x9, [x20]");                                       // inspect the prior owner before exposing it to PHP exception chains
     emitter.instruction(&format!("cmn x9, #{}", -i16::from(forced_unwind_class))); // private forced-unwind markers are not PHP Throwable ancestors
     emitter.instruction("b.eq __rt_cleanup_chain_previous_duplicate");          // consume the marker through the protected redundant-owner path
-    abi::emit_load_symbol_to_reg(emitter, "x21", "_exc_value", 0);
+    crate::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x21");
     emitter.label("__rt_cleanup_chain_previous_outer");
     emitter.instruction("mov x22, x20");                                        // restart the old ancestor scan for each new-chain node
     emitter.label("__rt_cleanup_chain_previous_inner");
@@ -82,7 +82,7 @@ fn x86_64(emitter: &mut impl Emitter, forced_unwind_class: i8) {
     emitter.instruction("mov r13, rdi");                                        // retain the consumed suspended exception owner
     emitter.instruction(&format!("cmp QWORD PTR [r13], {forced_unwind_class}")); // private forced-unwind markers must never become getPrevious results
     emitter.instruction("je __rt_cleanup_chain_previous_duplicate");            // release the marker while preserving the active cleanup exception
-    abi::emit_load_symbol_to_reg(emitter, "r14", "_exc_value", 0);
+    crate::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "r14");
     emitter.label("__rt_cleanup_chain_previous_outer");
     emitter.instruction("mov r15, r13");                                        // restart the old ancestor scan for this new-chain node
     emitter.label("__rt_cleanup_chain_previous_inner");

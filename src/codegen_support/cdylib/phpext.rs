@@ -179,7 +179,8 @@ fn emit_export(emitter: &mut Emitter, export: &ExportedFunction, heap_debug: boo
     emitter.label(&escaped);
     // The internal unwinder already detached the hidden collector's cleanup record.
     abi::emit_store_zero_to_local_slot(emitter, hidden.unwrap_or(status));
-    abi::emit_load_symbol_to_reg(emitter, abi::int_arg_reg_name(emitter.target, 0), "_exc_value", 0);
+    let exception = abi::int_arg_reg_name(emitter.target, 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, exception);
     abi::emit_load_symbol_to_reg(emitter, abi::int_arg_reg_name(emitter.target, 1), BOUNDARY_STATUS, 0);
     emitter.bl_c("elephc_php_exception");
     match emitter.target.arch {
@@ -191,7 +192,7 @@ fn emit_export(emitter: &mut Emitter, export: &ExportedFunction, heap_debug: boo
     }
     let copy_previous = format!("L_{name}_copy_exception_previous");
     let copied_previous = format!("L_{name}_copied_exception_previous");
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
     abi::emit_call_label(emitter, "__rt_throwable_previous");
     emitter.label(&copy_previous);
     abi::emit_branch_if_int_result_zero(emitter, &copied_previous);
@@ -209,13 +210,13 @@ fn emit_export(emitter: &mut Emitter, export: &ExportedFunction, heap_debug: boo
     abi::emit_call_label(emitter, "__rt_throwable_previous");
     abi::emit_jump(emitter, &copy_previous);
     emitter.label(&copied_previous);
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     abi::emit_call_label(emitter, "__rt_decref_any");
     abi::emit_jump(emitter, &record_error);
     // -- defer partial native allocation cleanup to request-image rollback --
     emitter.label(&rollback);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     for slot in boxes.iter().copied().chain([saved_result]) {
         abi::emit_store_zero_to_local_slot(emitter, slot);
     }

@@ -9,7 +9,9 @@
 //! - Popping an empty stack still clears the active registration.
 //! - Cleanup throws propagate only after sibling owners and the preceding stack node are handled.
 
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use crate::codegen_support::{abi, emit::Emitter};
+#[cfg(test)]
+use crate::codegen_support::platform::Arch;
 
 use elephc_memoir::handler_owners::{self, PENDING};
 
@@ -32,14 +34,11 @@ pub(super) fn emit_handler_state(emitter: &mut Emitter) {
 /// Propagates a pending destructor throw only after the caller has finished its handler cleanup.
 fn emit_finish_cleanup(emitter: &mut Emitter, return_label: &str, frame: usize) {
     let result = abi::int_result_reg(emitter);
-    let older = match emitter.target.arch { Arch::AArch64 => "x1", Arch::X86_64 => "rdi" };
     abi::load_at_offset(emitter, result, PENDING);
     abi::emit_branch_if_int_result_zero(emitter, return_label);
-    abi::emit_load_symbol_to_reg(emitter, older, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
-    abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::emit_chain_pending_from_frame(
+        emitter, elephc_memoir::FrameOffset::new(PENDING),
+    );
     abi::emit_frame_restore(emitter, frame);
     abi::emit_jump(emitter, "__rt_throw_current");
     emitter.label(return_label);

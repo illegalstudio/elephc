@@ -40,7 +40,7 @@ fn activate_owner(ctx: &mut FunctionContext<'_>, owner: LocalSlotId) -> Result<(
         ("x10", "x11", "x9")
     } else { ("r10", "rax", "r11") };
     let offset = ctx.local_offset(owner)?;
-    abi::emit_load_symbol_to_reg(ctx.emitter, cursor, "_exc_call_frame_top", 0);
+    elephc_memoir::exception_state::CALL_FRAME_CHAIN.emit_load(ctx.emitter, cursor);
     abi::emit_frame_slot_address(ctx.emitter, address, offset);
     ctx.emitter.label(&scan);
     match ctx.emitter.target.arch {

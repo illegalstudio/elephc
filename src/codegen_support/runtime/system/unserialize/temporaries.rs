@@ -43,9 +43,9 @@ fn emit_finish_data(emitter: &mut Emitter) {
     abi::emit_frame_prologue(emitter, 64);
     abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 0), 8);
     abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 1), 16);
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
     abi::store_at_offset(emitter, result, 24);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     abi::emit_store_zero_to_local_slot(emitter, 32);
     elephc_memoir::scoped_owners::emit_drain_detached_data(emitter);
     emitter.label("__rt_unserialize_finish_data_done");
@@ -55,12 +55,12 @@ fn emit_finish_data(emitter: &mut Emitter) {
     abi::emit_store_zero_to_local_slot(emitter, 8);
     emit_guarded_cleanup_call(emitter, "__rt_decref_mixed", result, 24);
     abi::load_at_offset(emitter, result, 24);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
     abi::emit_frame_restore(emitter, 64);
     abi::emit_jump(emitter, "__rt_throw_current");
     emitter.label("__rt_unserialize_finish_data_return");
     abi::load_at_offset(emitter, result, 24);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
     abi::load_at_offset(emitter, result, 8);
     abi::emit_frame_restore(emitter, 64);
     abi::emit_return(emitter);

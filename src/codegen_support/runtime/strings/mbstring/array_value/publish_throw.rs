@@ -35,7 +35,7 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x1");                                          // retain object ownership separately from the soon-to-be-released box
     emitter.instruction("bl __rt_incref");                                      // acquire the owner transferred into the pending exception slot
     emitter.instruction("ldr x10, [sp, #8]");                                   // recover the retained pending object
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x10");
     emitter.instruction("b __rt_mbstring_publish_throw_release");               // consume boxed ownership after raw publication
     emitter.label("__rt_mbstring_publish_throw_invalid");
     emitter.instruction("mov x9, #1");                                          // malformed Throwable metadata produces a fatal host status
@@ -75,7 +75,7 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, rdi");                                        // pass the raw object to native reference counting
     emitter.instruction("call __rt_incref");                                    // acquire the independent pending-exception owner
     emitter.instruction("mov r10, QWORD PTR [rsp + 8]");                        // recover the retained raw object
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "r10");
     emitter.instruction("jmp __rt_mbstring_publish_throw_release");             // release the input only after pending ownership is safe
     emitter.label("__rt_mbstring_publish_throw_invalid");
     emitter.instruction("mov QWORD PTR [rsp + 16], 1");                         // preserve validation failure through protected input cleanup

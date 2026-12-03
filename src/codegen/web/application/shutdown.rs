@@ -56,7 +56,7 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     }
     // -- preserve a pending Throwable until the generated PHP catch can log it --
     scope.finish(emitter);
-    abi::emit_load_symbol_to_reg(emitter, value, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, value);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_web_app_shutdown_clean");
     abi::emit_frame_restore(emitter, 64);
     abi::emit_jump(emitter, "__rt_throw_current");

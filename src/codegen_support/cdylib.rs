@@ -19,6 +19,7 @@ use crate::codegen_support::try_handlers::{
     TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET,
 };
 use crate::exports::{is_string_return_signature, ExportedFunction, ELEPHC_ABI_VERSION};
+use elephc_memoir::buffers::library_diagnostic;
 
 mod apm;
 mod boundary;
@@ -71,21 +72,16 @@ pub(crate) fn emit_host_callback_check(emitter: &mut Emitter, done: &str) {
     abi::emit_branch_if_int_result_nonzero(emitter, &status_ready);
     abi::emit_store_imm_to_symbol(emitter, BOUNDARY_STATUS, 0, STATUS_PHP_EXCEPTION as i64);
     emitter.label(&status_ready);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     abi::emit_jump(emitter, "__rt_throw_current");
 }
-const LAST_ERROR_BUFFER: &str = "_elephc_last_error_buffer";
-const LAST_ERROR_LENGTH: &str = "_elephc_last_error_length";
-const LAST_ERROR_PRESENT: &str = "_elephc_last_error_present";
-const LAST_ERROR_CAPACITY: usize = 4096;
-
 /// Reserves the fixed, allocation-free state shared by every library export.
 fn reserve_boundary_data(data: &mut DataSection) {
     data.add_comm(BOUNDARY_ACTIVE.to_string(), 8);
     data.add_comm(BOUNDARY_STATUS.to_string(), 8);
-    data.add_comm(LAST_ERROR_PRESENT.to_string(), 8);
-    data.add_comm(LAST_ERROR_LENGTH.to_string(), 8);
-    data.add_comm(LAST_ERROR_BUFFER.to_string(), LAST_ERROR_CAPACITY);
+    for storage in library_diagnostic::storage() {
+        data.add_static_storage(storage);
+    }
 }
 
 /// Emits all public export trampolines and lifecycle/error helpers.
@@ -189,7 +185,7 @@ fn label_suffix(name: &str) -> String {
 fn emit_boundary_push_aarch64(emitter: &mut Emitter, escaped: &str, handler_base: usize) {
     abi::emit_frame_slot_address(emitter, "x11", handler_base);
     elephc_memoir::activation_records::emit_save_addressed_try_prefix(emitter, "x9", "x11");
-    abi::emit_store_reg_to_symbol(emitter, "x11", "_exc_handler_top", 0);
+    elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "x11");
     emitter.instruction(&format!("add x0, x11, #{TRY_HANDLER_JMP_BUF_OFFSET}")); // materialize the jump buffer embedded in the handler record
     emitter.save_exception_handler();
     emitter.instruction(&format!("cbnz x0, {escaped}"));                        // enter boundary recovery after longjmp returns nonzero
@@ -199,7 +195,7 @@ fn emit_boundary_push_aarch64(emitter: &mut Emitter, escaped: &str, handler_base
 fn emit_boundary_pop_aarch64(emitter: &mut Emitter, handler_base: usize) {
     abi::emit_frame_slot_address(emitter, "x11", handler_base);
     emitter.instruction("ldr x10, [x11]");                                      // restore the previous native exception-handler record
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_handler_top", 0);
+    elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "x10");
     emitter.instruction(&format!("ldr x10, [x11, #{TRY_HANDLER_DIAG_DEPTH_OFFSET}]")); // restore diagnostic-suppression depth
     abi::emit_store_reg_to_symbol(emitter, "x10", "_rt_diag_suppression", 0);
 }
@@ -208,7 +204,7 @@ fn emit_boundary_pop_aarch64(emitter: &mut Emitter, handler_base: usize) {
 fn emit_boundary_push_x86_64(emitter: &mut Emitter, escaped: &str, handler_base: usize) {
     elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "r10", handler_base);
     emitter.instruction(&format!("lea r10, [rbp - {handler_base}]"));           // materialize the current exception-handler record
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_handler_top", 0);
+    elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "r10");
     emitter.instruction(&format!(                                               // pass the embedded jump buffer to setjmp
         "lea rdi, [rbp - {}]",
         handler_base - TRY_HANDLER_JMP_BUF_OFFSET
@@ -221,7 +217,7 @@ fn emit_boundary_push_x86_64(emitter: &mut Emitter, escaped: &str, handler_base:
 /// Restores the previous exception and diagnostic state on x86_64.
 fn emit_boundary_pop_x86_64(emitter: &mut Emitter, handler_base: usize) {
     emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {handler_base}]")); // restore the previous native exception-handler record
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_handler_top", 0);
+    elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "r10");
     emitter.instruction(&format!(                                               // restore diagnostic suppression from the boundary record
         "mov r10, QWORD PTR [rbp - {}]",
         handler_base - TRY_HANDLER_DIAG_DEPTH_OFFSET
@@ -231,68 +227,13 @@ fn emit_boundary_pop_x86_64(emitter: &mut Emitter, handler_base: usize) {
 
 /// Emits the bounded, allocation-free diagnostic copy helper for both targets.
 fn emit_error_helpers(emitter: &mut Emitter, target: Target) {
-    emitter.blank();
-    emitter.comment("--- cdylib: copy borrowed diagnostic into stable storage ---");
-    emitter.label_global("__rt_cdylib_set_error");
-    match target.arch {
-        Arch::AArch64 => {
-            abi::emit_symbol_address(emitter, "x9", LAST_ERROR_BUFFER);
-            emitter.instruction(&format!("mov x10, #{}", LAST_ERROR_CAPACITY - 1)); // cap the copied diagnostic to stable buffer capacity
-            emitter.instruction("cmp x1, x10");                                 // bound the stable diagnostic copy to its recorded length
-            emitter.instruction("csel x1, x1, x10, ls");                        // move bounded diagnostic state between source and stable storage
-            emitter.instruction("mov x11, #0");                                 // move bounded diagnostic state between source and stable storage
-            emitter.label("L_cdylib_error_copy_aarch64");
-            emitter.instruction("cmp x11, x1");                                 // bound the stable diagnostic copy to its recorded length
-            emitter.instruction("b.hs L_cdylib_error_copied_aarch64");          // finish when the bounded diagnostic copy reaches its length
-            emitter.instruction("ldrb w12, [x0, x11]");                         // load one byte from the borrowed diagnostic
-            emitter.instruction("strb w12, [x9, x11]");                         // copy one byte into stable diagnostic storage
-            emitter.instruction("add x11, x11, #1");                            // advance the diagnostic copy cursor
-            emitter.instruction("b L_cdylib_error_copy_aarch64");               // continue the bounded diagnostic copy loop
-            emitter.label("L_cdylib_error_copied_aarch64");
-            emitter.instruction("strb wzr, [x9, x1]");                          // NUL-terminate the stable diagnostic storage
-            abi::emit_store_reg_to_symbol(emitter, "x1", LAST_ERROR_LENGTH, 0);
-            emit_store_immediate_to_symbol(emitter, LAST_ERROR_PRESENT, 1);
-            emitter.instruction("ret");                                         // return to the current C-ABI caller
-        }
-        Arch::X86_64 => {
-            abi::emit_symbol_address(emitter, "r8", LAST_ERROR_BUFFER);
-            emitter.instruction(&format!("mov r9, {}", LAST_ERROR_CAPACITY - 1)); // cap the copied diagnostic to stable buffer capacity
-            emitter.instruction("cmp rsi, r9");                                 // bound the stable diagnostic copy to its recorded length
-            emitter.instruction("cmova rsi, r9");                               // move bounded diagnostic state between source and stable storage
-            emitter.instruction("xor r10d, r10d");                              // move bounded diagnostic state between source and stable storage
-            emitter.label("L_cdylib_error_copy_x86_64");
-            emitter.instruction("cmp r10, rsi");                                // bound the stable diagnostic copy to its recorded length
-            emitter.instruction("jae L_cdylib_error_copied_x86_64");            // finish when the bounded diagnostic copy reaches its length
-            emitter.instruction("movzx r11d, BYTE PTR [rdi + r10]");            // load one byte from the borrowed diagnostic
-            emitter.instruction("mov BYTE PTR [r8 + r10], r11b");               // copy one byte into stable diagnostic storage
-            emitter.instruction("add r10, 1");                                  // advance the diagnostic copy cursor
-            emitter.instruction("jmp L_cdylib_error_copy_x86_64");              // continue the bounded diagnostic copy loop
-            emitter.label("L_cdylib_error_copied_x86_64");
-            emitter.instruction("mov BYTE PTR [r8 + rsi], 0");                  // NUL-terminate the stable diagnostic storage
-            abi::emit_store_reg_to_symbol(emitter, "rsi", LAST_ERROR_LENGTH, 0);
-            emit_store_immediate_to_symbol(emitter, LAST_ERROR_PRESENT, 1);
-            emitter.instruction("ret");                                         // return to the current C-ABI caller
-        }
-    }
+    debug_assert_eq!(target.arch, emitter.target.arch);
+    library_diagnostic::emit_copy_helper(emitter);
 }
 
 /// Clears the stable diagnostic state without touching any C argument registers.
 fn emit_clear_error_inline(emitter: &mut Emitter) {
-    emit_store_immediate_to_symbol(emitter, LAST_ERROR_PRESENT, 0);
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_symbol_address(emitter, "x9", LAST_ERROR_LENGTH);
-            emitter.instruction("str xzr, [x9]");                               // clear the recorded diagnostic length or leading byte
-            abi::emit_symbol_address(emitter, "x9", LAST_ERROR_BUFFER);
-            emitter.instruction("strb wzr, [x9]");                              // clear the recorded diagnostic length or leading byte
-        }
-        Arch::X86_64 => {
-            abi::emit_symbol_address(emitter, "r10", LAST_ERROR_LENGTH);
-            emitter.instruction("mov QWORD PTR [r10], 0");                      // clear the recorded diagnostic length or leading byte
-            abi::emit_symbol_address(emitter, "r10", LAST_ERROR_BUFFER);
-            emitter.instruction("mov BYTE PTR [r10], 0");                       // clear the recorded diagnostic length or leading byte
-        }
-    }
+    library_diagnostic::emit_clear(emitter);
 }
 
 /// Restores the process-global concat scratch cursor between native host calls.
@@ -565,7 +506,7 @@ mod tests {
             saved_host_args < lazy_init && lazy_init < boundary_push,
             "lazy stack init must follow host-argument preservation and precede boundary entry:\n{asm}"
         );
-        assert!(data.emit(target).contains(LAST_ERROR_BUFFER));
+        assert!(data.emit(target).contains(library_diagnostic::storage()[2].symbol));
     }
 
     /// Pins the ABI-v3 Darwin boundary to real iOS device and Simulator targets,
@@ -601,7 +542,7 @@ mod tests {
             );
             assert!(asm.contains("_elephc_abi_version:"));
             assert!(asm.contains(&format!("mov w0, #{ELEPHC_ABI_VERSION}")));
-            assert!(data.emit(target).contains(LAST_ERROR_BUFFER));
+            assert!(data.emit(target).contains(library_diagnostic::storage()[2].symbol));
         }
     }
 
@@ -636,6 +577,40 @@ mod tests {
                 save < call && call < restore,
                 "{target:?} did not preserve the native frame around initialization:\n{init}"
             );
+        }
+    }
+
+    /// Every target emits Memoir's bounded diagnostic publisher and borrowed query path.
+    #[test]
+    fn library_diagnostic_helpers_use_memoir_storage_on_all_targets() {
+        for target in [
+            Target::new(Platform::MacOS, Arch::AArch64),
+            Target::new_apple(Arch::AArch64, AppleVariant::IOS),
+            Target::new_apple(Arch::AArch64, AppleVariant::IOSSimulator),
+            Target::new(Platform::Linux, Arch::AArch64),
+            Target::new(Platform::Linux, Arch::X86_64),
+        ] {
+            let mut emitter = Emitter::new_cdylib(target);
+            let mut data = DataSection::new();
+            let export = string_export();
+            emit_cdylib_exports(&mut emitter, &mut data, target, &[&export], false, None, None);
+            let asm = emitter.output();
+            assert!(asm.contains("__rt_cdylib_set_error:"), "{target:?}");
+            assert!(asm.contains(&format!("{}:", target.extern_symbol("elephc_last_error"))), "{target:?}");
+            for storage in library_diagnostic::storage() {
+                assert!(asm.contains(storage.symbol), "{target:?}: missing {}", storage.symbol);
+                assert!(data.emit(target).contains(storage.symbol), "{target:?}: missing declaration");
+            }
+            match target.arch {
+                Arch::AArch64 => {
+                    assert!(asm.contains("mov x10, #4095"), "{target:?}");
+                    assert!(asm.contains("strb wzr, [x9, x1]"), "{target:?}");
+                }
+                Arch::X86_64 => {
+                    assert!(asm.contains("mov r9, 4095"), "{target:?}");
+                    assert!(asm.contains("mov BYTE PTR [r8 + rsi], 0"), "{target:?}");
+                }
+            }
         }
     }
 
@@ -751,7 +726,7 @@ mod tests {
             let publish = boundary.find("__rt_cleanup_call_operand_owner").unwrap();
             let call_body = boundary.find("_fn_roundtrip").unwrap();
             let detach = boundary[call_body..]
-                .find("_exc_call_frame_top")
+                .find(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol())
                 .map(|offset| offset + call_body)
                 .unwrap();
             let release = boundary[call_body..]

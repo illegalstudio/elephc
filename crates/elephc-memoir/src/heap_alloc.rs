@@ -400,7 +400,7 @@ pub fn emit_heap_alloc(emitter: &mut impl Emitter) {
             0,
             crate::layout::STATUS_ALLOCATION_FAILURE as i64,
         );
-        crate::abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+        crate::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
         emitter.instruction("b __rt_throw_current");                            // unwind to the cdylib handler with allocation status recorded
         emitter.label("__rt_heap_exhausted_fatal");
     }
@@ -790,7 +790,7 @@ fn emit_heap_alloc_linux_x86_64(emitter: &mut impl Emitter) {
             crate::layout::BOUNDARY_STATUS,
             0,
         );
-        crate::abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+        crate::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
         emitter.instruction("jmp __rt_throw_current");                          // unwind to the cdylib handler with allocation status recorded
         emitter.label("__rt_heap_exhausted_fatal");
     }

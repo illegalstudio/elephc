@@ -440,7 +440,7 @@ fn emit_throw_value_error_from_string_result_aarch64(ctx: &mut FunctionContext<'
     abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 8);
     abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::MESSAGE_LENGTH);
     throwable_storage::emit_default_fields(ctx.emitter, "x0");
-    abi::emit_store_reg_to_symbol(ctx.emitter, "x0", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "x0");
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     abi::emit_jump(ctx.emitter, "__rt_throw_current");
 }
@@ -455,7 +455,7 @@ fn emit_throw_value_error_from_string_result_x86_64(ctx: &mut FunctionContext<'_
     abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 8);
     abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::MESSAGE_LENGTH);
     throwable_storage::emit_default_fields(ctx.emitter, "rax");
-    abi::emit_store_reg_to_symbol(ctx.emitter, "rax", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "rax");
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     abi::emit_jump(ctx.emitter, "__rt_throw_current");
 }
@@ -686,7 +686,7 @@ pub(super) fn emit_throw_type_error_from_string_result(ctx: &mut FunctionContext
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 8);
             abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::MESSAGE_LENGTH);
             throwable_storage::emit_default_fields(ctx.emitter, "x0");
-            abi::emit_store_reg_to_symbol(ctx.emitter, "x0", "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "x0");
             abi::emit_release_temporary_stack(ctx.emitter, 16);
             abi::emit_jump(ctx.emitter, "__rt_throw_current");
         }
@@ -699,7 +699,7 @@ pub(super) fn emit_throw_type_error_from_string_result(ctx: &mut FunctionContext
             abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 8);
             abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::MESSAGE_LENGTH);
             throwable_storage::emit_default_fields(ctx.emitter, "rax");
-            abi::emit_store_reg_to_symbol(ctx.emitter, "rax", "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "rax");
             abi::emit_release_temporary_stack(ctx.emitter, 16);
             abi::emit_jump(ctx.emitter, "__rt_throw_current");
         }
@@ -720,7 +720,7 @@ fn emit_throw_enum_from_type_error_aarch64(
     abi::emit_load_int_immediate(ctx.emitter, "x9", message_len as i64);
     abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::MESSAGE_LENGTH);
     throwable_storage::emit_default_fields(ctx.emitter, "x0");
-    abi::emit_store_reg_to_symbol(ctx.emitter, "x0", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "x0");
     abi::emit_jump(ctx.emitter, "__rt_throw_current");
 }
 
@@ -738,7 +738,7 @@ fn emit_throw_enum_from_type_error_x86_64(
     abi::emit_load_int_immediate(ctx.emitter, "r10", message_len as i64);
     abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::MESSAGE_LENGTH);
     throwable_storage::emit_default_fields(ctx.emitter, "rax");
-    abi::emit_store_reg_to_symbol(ctx.emitter, "rax", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "rax");
     abi::emit_jump(ctx.emitter, "__rt_throw_current");
 }
 

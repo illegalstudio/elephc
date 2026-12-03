@@ -14,7 +14,7 @@ use crate::codegen_support::emit::Emitter;
 pub fn emit_exception_cleanup_frames(emitter: &mut Emitter) {
     super::owned_values::emit(emitter);
     super::deep_cleanup::emit(emitter);
-    elephc_memoir::activation_cleanup::emit(emitter, "_exc_call_frame_top");
+    elephc_memoir::activation_cleanup::emit(emitter, elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol());
 }
 
 #[cfg(test)]
@@ -39,7 +39,7 @@ mod tests {
                 let detach = asm.find(detach).unwrap();
                 let call = asm.find(call).unwrap();
                 assert!(detach < call, "{name}, PIC={pic}");
-                assert!(asm[detach..call].contains("_exc_call_frame_top"), "{name}, PIC={pic}");
+                assert!(asm[detach..call].contains(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()), "{name}, PIC={pic}");
             }
         }
     }
@@ -57,7 +57,7 @@ mod tests {
                 elephc_memoir::activation_cleanup::emit(&mut emitter, "__memoir_activation_head");
                 let asm = emitter.output();
                 assert!(asm.contains("__memoir_activation_head"), "{name}, mode={mode}");
-                assert!(!asm.contains("_exc_call_frame_top"), "{name}, mode={mode}");
+                assert!(!asm.contains(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()), "{name}, mode={mode}");
             }
         }
     }

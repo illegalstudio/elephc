@@ -406,8 +406,7 @@ pub(crate) fn emit_runtime_data_fixed(
     }
     out.push_str(&comm_directive("_global_argc", 8, target));
     out.push_str(&comm_directive("_global_argv", 8, target));
-    out.push_str(&comm_directive("_exc_handler_top", 8, target));
-    out.push_str(&comm_directive("_exc_call_frame_top", 8, target));
+    elephc_memoir::exception_state::append_activation_storage(&mut out, &target);
     // Head of the stack-resident boxed-array-walk borrow chain. Each active callback
     // publishes the exact hash-entry value slot it lends as `mixed &$value`, allowing
     // escape boundaries to reject only that unmanaged reference instead of ordinary

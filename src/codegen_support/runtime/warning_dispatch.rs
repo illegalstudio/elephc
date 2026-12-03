@@ -22,7 +22,7 @@ const LENGTH: usize = 712;
 const LEVEL: usize = 720;
 const PREFIX: usize = 728;
 const WARNING_OWNERS: owner_records::Context<'static> = owner_records::Context {
-    head: "_exc_call_frame_top",
+    head: elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol(),
     cleanup: "__rt_warning_cleanup",
     visitor: "__rt_gc_warning_frame_owners",
 };

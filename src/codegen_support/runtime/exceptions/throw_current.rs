@@ -83,7 +83,7 @@ pub fn emit_throw_current(emitter: &mut Emitter) {
     emitter.instruction("stp x19, x20, [sp, #16]");                             // preserve callee-saved registers that hold handler metadata
     emitter.instruction("add x29, sp, #32");                                    // install the throw helper's frame pointer
     emit_instr_throw_hook(emitter);
-    abi::emit_load_symbol_to_reg(emitter, "x19", "_exc_handler_top", 0);
+    elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(emitter, "x19");
     abi::emit_load_symbol_to_reg(emitter, "x10", "_debuginfo_guard", 0);
     emitter.instruction("cbz x10, __rt_throw_current_no_debuginfo");            // no run-time __debugInfo() call in flight: ordinary dispatch
     emitter.instruction("orr x11, x19, #1");                                    // tag the handler top so an empty stack still compares non-zero
@@ -123,7 +123,7 @@ fn emit_throw_current_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push r13");                                            // preserve the scratch callee-saved register used for the fatal path
     emitter.instruction("and rsp, -16");                                        // align nested calls for both called and tail-entered throw paths
     emit_instr_throw_hook(emitter);
-    abi::emit_load_symbol_to_reg(emitter, "r12", "_exc_handler_top", 0);
+    elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(emitter, "r12");
     abi::emit_load_symbol_to_reg(emitter, "r10", "_debuginfo_guard", 0);
     emitter.instruction("test r10, r10");                                       // is a run-time __debugInfo() call in flight?
     emitter.instruction("jz __rt_throw_current_no_debuginfo");                  // no: ordinary dispatch
@@ -157,7 +157,7 @@ fn emit_uncaught_exception_handler_aarch64(emitter: &mut Emitter) {
     abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_callable", 0);
     abi::emit_load_symbol_to_reg(emitter, "x22", "_php_exception_handler_value", 0);
     abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_value", 0);
-    abi::emit_load_symbol_to_reg(emitter, "x21", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x21");
 
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 boxes the thrown object for the handler argument
     emitter.instruction("mov x1, x21");                                         // pass the active Throwable payload
@@ -191,9 +191,9 @@ fn emit_uncaught_exception_handler_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_callable_descriptor_release");                 // static descriptors are ignored, runtime descriptors are decref'd
     emitter.instruction("mov x0, x22");                                         // release the PHP-visible callback cell retained at registration
     emitter.instruction("bl __rt_decref_mixed");                                // drop the callback value after terminal dispatch
-    abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x0");
     emitter.instruction("bl __rt_decref_any");                                  // release the uncaught Throwable after the callback returns
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     emitter.instruction("bl __rt_ob_flush_all");                                // flush output produced by the terminal handler
     abi::emit_exit(emitter, 0);
 }
@@ -208,7 +208,7 @@ fn emit_uncaught_exception_handler_x86_64(emitter: &mut Emitter) {
     abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_callable", 0);
     abi::emit_load_symbol_to_reg(emitter, "r13", "_php_exception_handler_value", 0);
     abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_value", 0);
-    abi::emit_load_symbol_to_reg(emitter, "r15", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "r15");
 
     elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 boxes the thrown object
     emitter.instruction("mov rdi, r15");                                        // pass the active Throwable payload
@@ -241,9 +241,9 @@ fn emit_uncaught_exception_handler_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_callable_descriptor_release");               // static descriptors are ignored, runtime descriptors are decref'd
     emitter.instruction("mov rax, r13");                                        // release the PHP-visible callback cell retained at registration
     emitter.instruction("call __rt_decref_mixed");                              // drop the callback value after terminal dispatch
-    abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "rax");
     emitter.instruction("call __rt_decref_any");                                // release the uncaught Throwable after the callback returns
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     emitter.instruction("call __rt_ob_flush_all");                              // flush output produced by the terminal handler
     abi::emit_exit(emitter, 0);
 }

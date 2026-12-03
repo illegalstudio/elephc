@@ -105,8 +105,8 @@ fn emit_entry(emitter: &mut Emitter) {
 
     emitter.label("__rt_array_walk_boxed_caught");
     restore_entry_borrow_head(emitter);
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     abi::load_at_offset(emitter, value_low_reg(emitter), PENDING);
     abi::store_at_offset(emitter, result, PENDING);
     abi::emit_call_label(emitter, "__rt_exception_chain");
@@ -123,14 +123,14 @@ fn emit_entry(emitter: &mut Emitter) {
     clear_slot(emitter, PREVIOUS);
     abi::emit_call_label(emitter, "__rt_exception_chain");
     abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
     restore_boundary(emitter);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_jump(emitter, "__rt_throw_current");
 
     emitter.label("__rt_array_walk_boxed_return");
     abi::load_at_offset(emitter, result, PREVIOUS);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
     restore_boundary(emitter);
     abi::emit_load_int_immediate(emitter, result, 0);
     abi::emit_frame_restore(emitter, FRAME);

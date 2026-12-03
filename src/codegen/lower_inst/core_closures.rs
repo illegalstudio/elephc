@@ -190,12 +190,8 @@ fn emit_unmanaged_capture_error(
     operands: &[ValueId],
 ) -> Result<()> {
     abi::emit_call_label(ctx.emitter, "__rt_unmanaged_reference_escape_error_new");
-    abi::emit_store_reg_to_symbol(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        "_exc_value",
-        0,
-    );
+    let exception = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, exception);
     for ((_, _, by_ref), operand) in captures.iter().zip(operands.iter()) {
         if *by_ref || !capture_operand_needs_guard_cleanup(ctx, *operand)? {
             continue;
