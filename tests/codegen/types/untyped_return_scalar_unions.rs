@@ -514,3 +514,70 @@ int(2)
 "#);
 }
 
+
+/// Runs `body` three times over temporary array literals of an unhinted `int|string` return
+/// and asserts PHP's output for one round, repeated, with a clean heap.
+fn assert_temporary_operands_heap_clean(body: &str, one_round: &str) {
+    let source = format!(
+        "<?php\nfunction h($x) {{ if ($x) {{ return 7; }} return \"seven\"; }}\nfor ($i = 0; $i < 3; $i++) {{\n{body}\n}}\n"
+    );
+    let out = crate::support::compile_and_run_with_heap_debug(&source);
+    assert_eq!(out.stdout, one_round.repeat(3), "stderr: {}", out.stderr);
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "temporary operands leaked for `{body}`: {}",
+        out.stderr
+    );
+}
+
+/// `array_search()` boxes a fresh index, key or `false`, so a temporary haystack (and needle)
+/// is released after the call on the packed `array<mixed>`, strict and associative paths.
+#[test]
+fn test_array_search_releases_temporary_boxed_operands() {
+    assert_temporary_operands_heap_clean(
+        r#"var_dump(array_search(7, [h(0), h(1)]));
+var_dump(array_search(7, [h(0), h(1)], true));
+var_dump(array_search(h(0), [h(1), h(0)]));
+var_dump(array_search("x", [h(1)]));
+var_dump(array_search(7, ["k" => h(1), "j" => h(0)]));"#,
+        "int(1)\nint(1)\nint(1)\nbool(false)\nstring(1) \"k\"\n",
+    );
+}
+
+/// `array_flip()` over a temporary list of boxed scalars releases its source.
+#[test]
+fn test_array_flip_releases_temporary_boxed_operand() {
+    assert_temporary_operands_heap_clean(
+        "var_dump(array_flip([h(0), h(1)]));",
+        "array(2) {\n  [\"seven\"]=>\n  int(0)\n  [7]=>\n  int(1)\n}\n",
+    );
+}
+
+/// `array_fill_keys()` over a temporary list of boxed keys releases the keys and the value.
+#[test]
+fn test_array_fill_keys_releases_temporary_boxed_operands() {
+    assert_temporary_operands_heap_clean(
+        "var_dump(array_fill_keys([h(0), h(1)], h(1)));",
+        "array(2) {\n  [\"seven\"]=>\n  int(7)\n  [7]=>\n  int(7)\n}\n",
+    );
+}
+
+/// `array_combine()` over temporary boxed keys and values releases both lists; the throwing
+/// length-mismatch path is covered by
+/// `test_array_combine_with_boxed_keys_rejects_mismatched_lengths_heap_clean`.
+#[test]
+fn test_array_combine_releases_temporary_boxed_operands() {
+    assert_temporary_operands_heap_clean(
+        "var_dump(array_combine([h(0), h(1)], [h(1), h(0)]));",
+        "array(2) {\n  [\"seven\"]=>\n  int(7)\n  [7]=>\n  string(5) \"seven\"\n}\n",
+    );
+}
+
+/// `array_unique()` over a temporary list of boxed scalars releases its source.
+#[test]
+fn test_array_unique_releases_temporary_boxed_operand() {
+    assert_temporary_operands_heap_clean(
+        "var_dump(array_unique([h(0), h(1), h(1), h(0)]));",
+        "array(2) {\n  [0]=>\n  string(5) \"seven\"\n  [1]=>\n  int(7)\n}\n",
+    );
+}
