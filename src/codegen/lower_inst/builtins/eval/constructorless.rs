@@ -50,3 +50,33 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_constructorless_fallb
     ctx.emitter.label(&done);
     Ok(())
 }
+
+/// An ordinary pgsql executable has no eval dependency. Only a module with an
+/// eval runtime can import the optional row-class dispatch symbol.
+pub(in crate::codegen::lower_inst) fn lower_pgsql_runtime_fetch(
+    ctx: &mut FunctionContext<'_>, inst: &Instruction,
+) -> Result<()> {
+    if !crate::codegen::eval_callable_helpers::module_needs_eval_callable_descriptor_support(ctx.module) {
+        calls::emit_core_mixed_null_cell(ctx);
+        return store_if_result(ctx, inst);
+    }
+    let stack_bytes = eval_function_call_stack_bytes(inst.operands.len());
+    abi::emit_reserve_temporary_stack(ctx.emitter, stack_bytes);
+    store_eval_function_call_args(ctx, inst, EVAL_STACK_BYTES)?;
+    let target = ctx.emitter.target;
+    abi::emit_temporary_stack_address(ctx.emitter, abi::int_arg_reg_name(target, 0), EVAL_STACK_BYTES);
+    abi::emit_temporary_stack_address(ctx.emitter, abi::int_arg_reg_name(target, 1), 0);
+    abi::emit_call_label(ctx.emitter, &target.extern_symbol("__elephc_eval_pgsql_runtime_fetch_v1"));
+    retire_eval_call_argument_boxes(ctx, &inst.operands, EVAL_STACK_BYTES)?;
+    let missing = ctx.next_label("pgsql_runtime_class_missing");
+    let done = ctx.next_label("pgsql_runtime_class_done");
+    emit_branch_if_eval_c_int_negative(ctx, &missing);
+    emit_eval_status_check(ctx);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), EVAL_RESULT_VALUE_CELL_OFFSET);
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&missing);
+    calls::emit_core_mixed_null_cell(ctx);
+    ctx.emitter.label(&done);
+    abi::emit_release_temporary_stack(ctx.emitter, stack_bytes);
+    store_if_result(ctx, inst)
+}

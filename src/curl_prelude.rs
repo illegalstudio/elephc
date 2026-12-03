@@ -680,11 +680,8 @@ function curl_setopt(CurlHandle $handle, int $option, mixed $value): bool {
 // DIVERGENCE FROM PHP, and it is elephc's stream layer rather than curl's: php answers a
 // DIFFERENT TypeError for a CLOSED stream ("curl_setopt(): supplied resource is not a
 // valid File-Handle resource") than for a value that was never a resource ("supplied
-// argument …"). elephc's `is_resource()` still answers `true` for a stream that has been
-// `fclose()`d — closed-ness is not tracked on the value — so this build cannot tell the
-// two apart and gives the "supplied argument" message for both. The one that matters,
-// rejecting a value that is not a resource at all, is exact. Recorded in
-// `docs/php/curl.md`.
+// argument"). This helper uses the ordinary argument message for both cases.
+// See `docs/php/curl.md`.
 //
 // The guard is also `is_resource()` rather than "is a STREAM resource", which php checks
 // (`php_stream_from_zval_no_verify`). The gap is narrow rather than theoretical-only:

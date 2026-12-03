@@ -1,6 +1,6 @@
 //! Purpose:
 //! Home of the internal `__elephc_proc_resource` builtin.
-//! Boxes a proc-bridge process id as a `process` resource (kind 11).
+//! Boxes a proc-bridge process id as a `process` resource (kind 15).
 //!
 //! Called from:
 //! - The injected proc prelude (`crate::proc_prelude`).

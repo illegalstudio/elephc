@@ -23,6 +23,7 @@ mod filter_regex;
 mod error_handlers;
 mod handler_state;
 mod warning_dispatch;
+pub(crate) use warning_dispatch::{replace_reporting_mask, REPORTING_TEXT_INVALIDATED};
 mod emitters;
 mod bcmath;
 mod eval_bridge;

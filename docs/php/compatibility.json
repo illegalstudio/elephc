@@ -187,15 +187,15 @@
   ],
   "coverage": {
     "classes": {
-      "have": 207,
+      "have": 210,
       "total": 329
     },
     "constants": {
-      "have": 1795,
+      "have": 1871,
       "total": 3189
     },
     "functions": {
-      "have": 1299,
+      "have": 1422,
       "total": 2175
     }
   },
@@ -1241,20 +1241,20 @@
     },
     {
       "classes": {
-        "eval": 0,
-        "have": 0,
+        "eval": 3,
+        "have": 3,
         "total": 3
       },
       "constants": {
-        "eval": 0,
-        "have": 0,
+        "eval": 76,
+        "have": 76,
         "total": 76
       },
-      "docs": null,
+      "docs": "docs/php/pgsql.md#functions",
       "extension": "pgsql",
       "functions": {
-        "eval": 0,
-        "have": 0,
+        "eval": 123,
+        "have": 123,
         "total": 123
       },
       "name": "pgsql",
@@ -1775,6 +1775,10 @@
     "constants": [
       {
         "name": "MYSQLI_OPT_COMPRESS",
+        "since": "8.6"
+      },
+      {
+        "name": "PGSQL_CONNECTION_SSL_STARTUP",
         "since": "8.6"
       }
     ],

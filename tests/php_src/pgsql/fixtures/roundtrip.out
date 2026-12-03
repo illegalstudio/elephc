@@ -1,0 +1,43 @@
+int(3)
+int(1)
+string(8) "implicit"
+string(7) "O'Brien"
+NULL
+string(2) "42"
+bool(false)
+constructor reads O'Brien
+setter label
+setter missing
+setter total
+extra missing
+O'Brien!
+int(42)
+string(8) "implicit"
+Cannot assign string to property PgStoredBase::$total of type int
+bool(true)
+string(7) "O'Brien"
+NULL
+string(2) "42"
+pg_fetch_object(): Argument #3 ($class) must be empty when the specified class (stdClass) does not have a constructor
+pg_fetch_assoc(): Unable to jump to row 4 index bool(true)
+bool(false)
+pg_fetch_array(): Unable to jump to row 4 index bool(true)
+bool(false)
+pg_fetch_row(): Unable to jump to row 4 index bool(true)
+bool(false)
+pg_fetch_object(): Unable to jump to row 4 index bool(true)
+bool(false)
+pg_fetch_result(): Unable to jump to row 4 index bool(true)
+bool(false)
+pg_field_prtlen(): Unable to jump to row 4 index bool(true)
+bool(false)
+pg_field_is_null(): Unable to jump to row 4 index bool(true)
+bool(false)
+pg_result(): Unable to jump to row 4 index bool(true)
+bool(false)
+pg_fetch_array(): Argument #2 ($row) must be greater than or equal to 0
+pg_fetch_array(): Argument #3 ($mode) must be one of PGSQL_ASSOC, PGSQL_NUM, or PGSQL_BOTH
+pg_fetch_object(): Argument #2 ($row) must be greater than or equal to 0
+string(8) "implicit"
+bool(false)
+bool(false)

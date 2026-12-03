@@ -63,6 +63,8 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
         emitter.instruction("str x0, [sp, #32]");                               // save the wrapper EOF flag
         emit_set_bool_slot(emitter, "_meta_key_eof", 3, 32);
         emitter.instruction("ldr w11, [sp, #64]");                              // reload the wrapper kind
+        emitter.instruction("cmp w11, #3");                                     // PostgreSQL socket view?
+        emitter.instruction("b.eq __rt_sgmd_pgsql");                            // return native socket metadata
         emitter.instruction("cmp w11, #0");                                     // generic user wrapper?
         emitter.instruction("b.eq __rt_sgmd_synth_generic");                    // use the user-space metadata shape
         emitter.instruction("cmp w11, #1");                                     // direct zip:// wrapper?
@@ -75,6 +77,13 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
         emit_set_bool_const(emitter, "_meta_key_seekable", 8, 1);
         emit_set_wrapper_str_aarch64(emitter, "_meta_key_uri", 3, "_zip_stream_uri", 8, "_zip_stream_uri_len");
         emitter.instruction("b __rt_sgmd_synth_done");                          // return the completed hash
+
+        emitter.label("__rt_sgmd_pgsql");
+        emit_set_str_const(emitter, "_meta_key_stream_type", 11, "_meta_stype_pgsql", 15);
+        emit_set_str_const(emitter, "_meta_key_mode", 4, "_meta_mode_r", 1);
+        emit_set_int_const(emitter, "_meta_key_unread_bytes", 12);
+        emit_set_bool_const(emitter, "_meta_key_seekable", 8, 0);
+        emitter.instruction("b __rt_sgmd_synth_done");                          // return the PostgreSQL metadata hash
 
         emitter.label("__rt_sgmd_synth_generic");
         emit_set_str_const(emitter, "_meta_key_stream_type", 11, "_meta_stype_userspace", 10);
@@ -287,6 +296,8 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
         emitter.instruction("mov QWORD PTR [rbp - 40], rax");                   // save the wrapper EOF flag
         emit_set_bool_slot_x86(emitter, "_meta_key_eof", 3, 40);
         emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                   // reload the wrapper kind
+        emitter.instruction("cmp rax, 3");                                      // PostgreSQL socket view?
+        emitter.instruction("je __rt_sgmd_pgsql_x86");                          // return native socket metadata
         emitter.instruction("test rax, rax");                                   // generic user wrapper?
         emitter.instruction("jz __rt_sgmd_synth_generic_x86");                  // use the user-space metadata shape
         emitter.instruction("cmp rax, 1");                                      // direct zip:// wrapper?
@@ -299,6 +310,13 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
         emit_set_bool_const_x86(emitter, "_meta_key_seekable", 8, 1);
         emit_set_wrapper_str_x86(emitter, "_meta_key_uri", 3, "_zip_stream_uri", 8, "_zip_stream_uri_len");
         emitter.instruction("jmp __rt_sgmd_synth_done_x86");                    // return the completed hash
+
+        emitter.label("__rt_sgmd_pgsql_x86");
+        emit_set_str_const_x86(emitter, "_meta_key_stream_type", 11, "_meta_stype_pgsql", 15);
+        emit_set_str_const_x86(emitter, "_meta_key_mode", 4, "_meta_mode_r", 1);
+        emit_set_int_const_x86(emitter, "_meta_key_unread_bytes", 12);
+        emit_set_bool_const_x86(emitter, "_meta_key_seekable", 8, 0);
+        emitter.instruction("jmp __rt_sgmd_synth_done_x86");                    // return the PostgreSQL metadata hash
 
         emitter.label("__rt_sgmd_synth_generic_x86");
         emit_set_str_const_x86(emitter, "_meta_key_stream_type", 11, "_meta_stype_userspace", 10);

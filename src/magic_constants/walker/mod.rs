@@ -288,6 +288,12 @@ pub(crate) trait Pass {
         class_name
     }
 
+    /// Rebinds a function referenced by a direct call or a first-class callable.
+    fn transform_function_reference(&self, name: Name) -> Name { name }
+
+    /// Rebinds a named instanceof target independently of generic instantiation.
+    fn transform_instanceof_reference(&self, name: Name) -> Name { name }
+
     /// Transforms the NAME of an instance method call.
     ///
     /// Exists for one caller: `generics::classes` renaming `$b->pickOr(1, 0)` to the

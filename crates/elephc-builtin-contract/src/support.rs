@@ -168,6 +168,7 @@ pub fn eval_support(contract: &BuiltinContract) -> BackendSupport {
         contract.kind,
         BuiltinKind::PreludeProvided | BuiltinKind::NameResolverRewrite
     ) && !matches!(contract.area, Area::Curl | Area::Xml | Area::Tidy | Area::Filter | Area::Ftp)
+        && contract.module != crate::PhpModule::Pgsql
         && !EVAL_IMPLEMENTED_PRELUDE_SURFACES.contains(&contract.name)
     {
         return BackendSupport::Unsupported(UnsupportedReason::EvalImplementationPending);
@@ -310,6 +311,9 @@ pub fn eval_constant_support(constant: &ConstantContract) -> BackendSupport {
     }
     match constant.route {
         ConstantRoute::Predefined => BackendSupport::Implemented(BackendImplementation::Interpreter),
+        ConstantRoute::Prelude if constant.module == crate::PhpModule::Pgsql => {
+            BackendSupport::Implemented(BackendImplementation::Prelude)
+        }
         ConstantRoute::Prelude | ConstantRoute::Dynamic => {
             BackendSupport::Unsupported(UnsupportedReason::EvalImplementationPending)
         }
@@ -416,7 +420,7 @@ mod tests {
         // the filter surface adds its seven forwarding homes, seven ext/posix bindings
         // run through the PCNTL interpreter adapter, and the thirty-six `ftp_*` contracts
         // forward to the compiled ftp prelude.
-        assert_eq!(eval_registry, 949 + curl_surface);
+        assert_eq!(eval_registry, 949 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
         // Includes the sodium mutators, which eval resolves as native prelude declarations.
         assert_eq!(eval_native_prelude, 8);
         // 83 compiler-internal registry helpers plus the 17 `_`-prefixed helper functions the
@@ -446,8 +450,8 @@ mod tests {
         // three compiled-pattern helpers the `preg_grep()` prelude calls, the internal
         // `parse_str()` query parser, the internal unserialize property store, the PHAR
         // validity probe, and the internal `__elephc_str_zero` payload-wipe helper. The proc
-        // prelude's five resource helpers too.
-        assert_eq!(eval_internal, 161);
+        // prelude's five resource helpers and PgSql's five internal helpers too.
+        assert_eq!(eval_internal, 166);
         // 35 registry builtins awaiting eval homes (the five `proc_*` functions among them),
         // plus the PHP-visible prelude-provided and name-resolver-rewritten functions eval
         // does not reach (see `eval_support`); the ten deprecated `zip_*` procedures, `pack`,
@@ -471,13 +475,13 @@ mod tests {
         // compiled-pattern helpers, the internal `parse_str()` query parser, the internal
         // unserialize property store and PHAR validity probe, the seven ext/posix bridge
         // builtins as ordinary PCNTL registry operations, and `__elephc_str_zero`.
-        assert_eq!(aot_registry, 976);
+        assert_eq!(aot_registry, 981);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
         // the ten deprecated `zip_*` procedures, and the 36 `ftp_*` functions), and
         // name-resolver rewrites remain outside the ordinary AOT registry. The two
         // PHP-visible locale functions are also prelude-provided.
-        assert_eq!(aot_external, 545 + curl_surface);
+        assert_eq!(aot_external, 545 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
     }
 
     /// Verifies representative exceptional routes are attached to their contracts.
@@ -531,7 +535,7 @@ mod tests {
         // interpreter adapters, plus the GMP, SimpleXML, tidy, ctype, locale, filter, and ftp
         // forwarding homes, plus the `preg_grep` / `preg_last_error*` eval homes.
         // The seven ext/posix bridge builtins are served by the PCNTL adapter.
-        assert_eq!(interpreter_adapter, 862 + curl_surface);
+        assert_eq!(interpreter_adapter, 862 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
         // Includes the eleven `__elephc_opcache_rt_*` helpers: they lower to an eval-bridge
         // call from AOT code and have no eval execution route of their own. So do the four
         // internal aliases the extension-hosting prelude calls, the two setlocale helpers,
@@ -543,7 +547,7 @@ mod tests {
         // `zip_*` procedures and `pack`, whose eval implementations do not exist, the sodium
         // procedures outside the eight mutators, the five password provider functions, and
         // the five `proc_*` functions with their five internal resource helpers.
-        assert_eq!(unsupported, 564);
+        assert_eq!(unsupported, 569);
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
             Some(EvalExecution::Adapter {

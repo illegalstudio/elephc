@@ -1,0 +1,25 @@
+int4 1 Display label
+bool(true)
+bool(true)
+"item""code" 'O''Brien'
+O''Brien
+4100ff42
+"id","label"
+int(7)
+string(10) "'O''Brien'"
+INSERT INTO "elephc_relational"."items" ("id","label") VALUES (7,'apple');
+INSERT INTO "elephc_relational"."items" DEFAULT VALUES
+INSERT INTO "elephc_relational"."items" (id) VALUES (3+4);
+Array of values must be an associative array with string keys
+bool(true)
+UPDATE "elephc_relational"."items" SET "label"='pear' WHERE "id"=7;
+bool(true)
+pear t 4100ff42
+id,0,label,1,enabled,2,payload,3
+DELETE FROM "elephc_relational"."items" WHERE "label"='pear';
+bool(true)
+array(0) {
+}
+2
+pg_num_rows(): Argument #1 ($result) must be of type PgSql\Result, false given
+pg_query(): Argument #1 ($connection) must be of type PgSql\Connection, false given

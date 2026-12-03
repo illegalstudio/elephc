@@ -782,6 +782,11 @@ pub(crate) fn emit_runtime_data_fixed(
         ".globl _php_error_reporting\n_php_error_reporting:\n    .quad {}\n",
         php_version.error_reporting_mask()
     ));
+    out.push_str(&comm_directive(
+        &target.extern_symbol(crate::codegen_support::runtime::REPORTING_TEXT_INVALIDATED),
+        8,
+        target,
+    ));
     // PHP user-handler state. Each current callback owns one boxed Mixed cell and
     // one normalized callable descriptor. Replacements move the previous state
     // into an unbounded heap-backed linked stack so restore_*_handler() can unwind
@@ -1941,6 +1946,11 @@ pub(crate) fn emit_runtime_data_fixed(
     }
     out.push_str(".globl _resource_type_stream\n_resource_type_stream:\n    .ascii \"stream\"\n");
     out.push_str(".globl _resource_type_stream_context\n_resource_type_stream_context:\n    .ascii \"stream-context\"\n");
+    if features.pgsql_legacy_resources {
+        for (_, symbol, text) in elephc_builtin_contract::PGSQL_LEGACY_RESOURCE_TYPES {
+            out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{text}\"\n"));
+        }
+    }
     out.push_str(".globl _resource_type_stream_filter\n_resource_type_stream_filter:\n    .ascii \"stream filter\"\n");
     out.push_str(".globl _resource_type_process\n_resource_type_process:\n    .ascii \"process\"\n");
     out.push_str(".globl _resource_type_unknown\n_resource_type_unknown:\n    .ascii \"Unknown\"\n");
@@ -2048,6 +2058,8 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _runtime_wrapper_class_empty\n_runtime_wrapper_class_empty:\n    .byte 0\n");
     out.push_str(".globl _meta_stype_zip\n_meta_stype_zip:\n    .ascii \"zip\"\n");
     out.push_str(".globl _meta_wrapper_zip\n_meta_wrapper_zip:\n    .ascii \"zip wrapper\"\n");
+    out.push_str(".globl _meta_pgsql_socket_scheme\n_meta_pgsql_socket_scheme:\n    .ascii \"elephc-pg-socket://\"\n");
+    out.push_str(".globl _meta_stype_pgsql\n_meta_stype_pgsql:\n    .ascii \"PostgreSQL link\"\n");
     out.push_str(".globl _meta_stype_userspace\n_meta_stype_userspace:\n    .ascii \"user-space\"\n");
     out.push_str(".globl _meta_wrapper_userspace\n_meta_wrapper_userspace:\n    .ascii \"user-space\"\n");
     out.push_str(".globl _meta_mode_rb\n_meta_mode_rb:\n    .ascii \"rb\"\n");

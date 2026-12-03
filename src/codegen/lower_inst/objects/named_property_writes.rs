@@ -127,6 +127,7 @@ fn emit_dynamic_plan_write(
             // class the instance really is, so a `Mid`-typed write on a `Leaf` says `Leaf::$p`.
             emit_named_dynamic_property_creation_deprecation(
                 ctx,
+                Some(value),
                 &arm.class_name,
                 property,
                 object,
@@ -198,6 +199,7 @@ fn emit_dynamic_plan_write(
 /// ordinary class.
 fn emit_named_dynamic_property_creation_deprecation(
     ctx: &mut FunctionContext<'_>,
+    value: Option<ValueId>,
     class_name: &str,
     property: &str,
     object: ValueId,
@@ -227,18 +229,36 @@ fn emit_named_dynamic_property_creation_deprecation(
     );
     abi::emit_call_label(ctx.emitter, "__rt_hash_get");
     emit_branch_if_hash_entry_found(ctx, &skip_label);                          // an existing key is a plain write, including false and null
-    emit_property_warning_fragment(
-        ctx,
-        format!(
-            "Deprecated: Creation of dynamic property {}::${} is deprecated",
-            class_name, property
-        )
-        .as_bytes(),
-        false,
-    );
-    emit_property_warning_location(ctx, line);
-    emit_property_warning_fragment(ctx, b"\n", true);
+    emit_named_property_creation_diagnostic(ctx, class_name, property, value, line)?;
     ctx.emitter.label(&skip_label);
+    Ok(())
+}
+
+/// Handles a missing hash key. A readonly class may retain fields supplied by pgsql,
+/// but its missing keys still raise the same Error as an ordinary readonly instance.
+fn emit_named_property_creation_diagnostic(
+    ctx: &mut FunctionContext<'_>,
+    class_name: &str,
+    property: &str,
+    value: Option<ValueId>,
+    line: u32,
+) -> Result<()> {
+    if ctx.module.class_infos.get(class_name).is_some_and(|info| info.readonly_hydration_storage()) {
+        if let Some(value) = value {
+            super::runtime_property_writes::release_unstored_adopted_value(ctx, value)?;
+        }
+        super::super::exceptions::emit_error(
+            ctx, &format!("Cannot create dynamic property {class_name}::${property}"),
+        );
+    } else {
+        emit_property_warning_fragment(
+            ctx,
+            format!("Deprecated: Creation of dynamic property {class_name}::${property} is deprecated").as_bytes(),
+            false,
+        );
+        emit_property_warning_location(ctx, line);
+        emit_property_warning_fragment(ctx, b"\n", true);
+    }
     Ok(())
 }
 
@@ -435,6 +455,7 @@ fn class_dynamic_property_creation_is_deprecated(
 /// reports anything on this class at all.
 pub(super) fn emit_stacked_named_dynamic_property_creation_deprecation(
     ctx: &mut FunctionContext<'_>,
+    value: Option<ValueId>,
     class_name: &str,
     property: &str,
     hash_offset: usize,
@@ -460,17 +481,7 @@ pub(super) fn emit_stacked_named_dynamic_property_creation_deprecation(
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 2), key_len as i64);
     abi::emit_call_label(ctx.emitter, "__rt_hash_get");
     emit_branch_if_hash_entry_found(ctx, &skip_label);                          // an existing key is a plain write, including false and null
-    emit_property_warning_fragment(
-        ctx,
-        format!(
-            "Deprecated: Creation of dynamic property {}::${} is deprecated",
-            class_name, property
-        )
-        .as_bytes(),
-        false,
-    );
-    emit_property_warning_location(ctx, line);
-    emit_property_warning_fragment(ctx, b"\n", true);
+    emit_named_property_creation_diagnostic(ctx, class_name, property, value, line)?;
     ctx.emitter.label(&skip_label);
     Ok(())
 }
@@ -489,7 +500,7 @@ pub(super) fn dynamic_property_mixed_value_adopts_source(
 }
 
 /// Materializes a property value as an owned boxed `Mixed` cell in the result register.
-pub(super) fn materialize_dynamic_property_mixed_value(
+pub(in crate::codegen::lower_inst) fn materialize_dynamic_property_mixed_value(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
     value_ty: &PhpType,
@@ -597,6 +608,7 @@ pub(super) fn emit_property_assign_on_null_fatal(ctx: &mut FunctionContext<'_>, 
 /// itself is released by the applicator's ordinary throwing path.
 pub(super) fn emit_dynamic_property_creation_deprecation(
     ctx: &mut FunctionContext<'_>,
+    value: Option<ValueId>,
     class_name: &str,
     hash_offset: usize,
     receiver_offset: usize,
@@ -625,6 +637,20 @@ pub(super) fn emit_dynamic_property_creation_deprecation(
     );
     abi::emit_call_label(ctx.emitter, "__rt_hash_get");
     emit_branch_if_hash_entry_found(ctx, &skip_label);
+    if ctx.module.class_infos.get(class_name).is_some_and(|info| info.readonly_hydration_storage()) {
+        if let Some(value) = value {
+            super::runtime_property_writes::release_unstored_adopted_value(ctx, value)?;
+        }
+        let (name_ptr, name_len) = abi::string_result_regs(ctx.emitter);
+        abi::emit_load_temporary_stack_slot(ctx.emitter, name_ptr, name_offset);
+        abi::emit_load_temporary_stack_slot(ctx.emitter, name_len, name_offset + 8);
+        super::super::runtime_class_messages::emit_concat_static_prefix(
+            ctx, &format!("Cannot create dynamic property {class_name}::$"),
+        );
+        super::super::exceptions::emit_error_from_string_result(ctx);
+        ctx.emitter.label(&skip_label);
+        return Ok(());
+    }
     emit_property_warning_fragment(
         ctx,
         format!("Deprecated: Creation of dynamic property {}::$", class_name).as_bytes(),

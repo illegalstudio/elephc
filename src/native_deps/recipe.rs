@@ -15,7 +15,7 @@ use crate::codegen_support::platform::Target;
 use super::catalog::PackageVersion;
 use super::error::{NativeError, NativeErrorKind};
 use super::recipes::{
-    bzip2, curl, gmp, libmagic, libssh2, libtidy, libxml2, libzip, nghttp2, oniguruma, openssl,
+    bzip2, curl, gmp, libmagic, libpq, libssh2, libtidy, libxml2, libzip, nghttp2, oniguruma, openssl,
     openssl_crypto, pcre2, sodium, xz, zlib,
 };
 use super::toolchain::NativeToolchain;
@@ -61,6 +61,7 @@ enum BuiltInRecipe {
     Bzip2,
     Xz,
     Libzip,
+    Libpq,
 }
 
 /// Resolves a package and immutable recipe revision to its built-in executor.
@@ -81,6 +82,7 @@ fn built_in_recipe(package: &str, revision: u32) -> Option<BuiltInRecipe> {
         ("libtidy", 1) => Some(BuiltInRecipe::Libtidy),
         ("bzip2", 1) => Some(BuiltInRecipe::Bzip2),
         ("xz", 1) => Some(BuiltInRecipe::Xz),
+        ("libpq", 2) => Some(BuiltInRecipe::Libpq),
         ("libzip", 1) => Some(BuiltInRecipe::Libzip),
         _ => None,
     }
@@ -105,6 +107,7 @@ impl RecipeRunner for CuratedRecipes {
             Some(BuiltInRecipe::Libtidy) => libtidy::build(request),
             Some(BuiltInRecipe::Bzip2) => bzip2::build(request),
             Some(BuiltInRecipe::Xz) => xz::build(request),
+            Some(BuiltInRecipe::Libpq) => libpq::build(request),
             Some(BuiltInRecipe::Libzip) => libzip::build(request),
             None => Err(NativeError::new(
                 NativeErrorKind::Build,

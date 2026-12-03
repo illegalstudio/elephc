@@ -1,0 +1,5 @@
+pg_fetch_object(): Argument #3 ($class) must be a valid class name, PgAbsentRow given
+Fetched row 10
+int(10)
+Rejected row 20
+bool(false)

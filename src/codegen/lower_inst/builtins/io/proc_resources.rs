@@ -10,7 +10,7 @@
 //! - A resource is a tag-9 Mixed cell: low word = native payload, high word = kind.
 //!   The two readers answer -1 for anything that is not a resource, so the prelude can
 //!   raise php-src's own TypeError texts in PHP.
-//! - A process resource is kind 11 (`PROCESS_RESOURCE_KIND`), which `__rt_resource_type_name`
+//! - A process resource is kind 15 (`PROCESS_RESOURCE_KIND`), which `__rt_resource_type_name`
 //!   reports as `process`. Its scope-exit destructor in `__rt_mixed_free_deep` calls
 //!   `elephc_proc_release` through a runtime slot that `__elephc_proc_resource` publishes,
 //!   like php-src's `proc_open_rsrc_dtor`: the pipes are released and the child is reaped

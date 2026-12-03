@@ -125,6 +125,22 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
         monitoring: MonitoringPolicy::GenericTiming,
     },
     BridgeStaticlib {
+        lib_name: "elephc_pgsql",
+        env_var: "ELEPHC_PGSQL_LIB_DIR",
+        crate_name: "elephc-pgsql",
+        flag_name: "pgsql",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        php_extensions: &["pgsql"],
+        monitoring: MonitoringPolicy::Io {
+            kind: IoKind::Database,
+            wait: WaitPolicy::Measured,
+            trace_context: TraceContextPolicy::NotApplicable,
+        },
+    },
+    BridgeStaticlib {
         lib_name: "elephc_pdo",
         env_var: "ELEPHC_PDO_LIB_DIR",
         crate_name: "elephc-pdo",

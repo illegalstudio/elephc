@@ -869,6 +869,8 @@ pub enum CoreBuiltinOp {
     BuiltinDeprecatedAt = 25,
     /// Wipes a uniquely owned PHP string payload before `sodium_memzero` resets it.
     StrZero = 26,
+    /// An engine E_NOTICE raised by an injected PHP extension.
+    BuiltinNotice = 27,
 }
 
 impl CoreBuiltinOp {
@@ -892,7 +894,7 @@ impl CoreBuiltinOp {
             | Self::ErrorReporting
             | Self::RestoreErrorHandler
             | Self::RestoreExceptionHandler
-            | Self::TriggerError | Self::BuiltinWarning | Self::BuiltinDeprecated
+            | Self::TriggerError | Self::BuiltinNotice | Self::BuiltinWarning | Self::BuiltinDeprecated
             | Self::DiagnosticCallerLine
             | Self::PublishCallStrictness
             | Self::CallStrictTypes
@@ -939,6 +941,7 @@ impl CoreBuiltinOp {
             24 => Some(Self::BuiltinWarningAt),
             25 => Some(Self::BuiltinDeprecatedAt),
             26 => Some(Self::StrZero),
+            27 => Some(Self::BuiltinNotice),
             _ => None,
         }
     }
@@ -956,6 +959,7 @@ impl CoreBuiltinOp {
             Self::SetErrorHandler => 3,
             Self::SetExceptionHandler => 2,
             Self::TriggerError
+            | Self::BuiltinNotice
             | Self::BuiltinWarning
             | Self::BuiltinWarningAt
             | Self::BuiltinDeprecatedAt
@@ -1006,7 +1010,7 @@ impl CoreBuiltinOp {
                     | E::REFCOUNT_OP.bits()
                     | E::MAY_THROW.bits(),
             ),
-            Self::DebugPrintBacktrace | Self::TriggerError | Self::BuiltinWarning | Self::BuiltinWarningAt | Self::BuiltinDeprecatedAt | Self::BuiltinDeprecated => E::all(),
+            Self::DebugPrintBacktrace | Self::TriggerError | Self::BuiltinNotice | Self::BuiltinWarning | Self::BuiltinWarningAt | Self::BuiltinDeprecatedAt | Self::BuiltinDeprecated => E::all(),
             Self::ErrorReporting => {
                 Effects::from_bits_retain(E::READS_GLOBAL.bits() | E::WRITES_GLOBAL.bits())
             }

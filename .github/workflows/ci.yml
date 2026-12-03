@@ -55,6 +55,7 @@ env:
     -p elephc-tidy
     -p elephc-fileinfo
     -p elephc-ftp
+    -p elephc-pgsql
     -p elephc-zip
     -p elephc-tokenizer
     -p elephc-filter
@@ -1351,7 +1352,7 @@ jobs:
         uses: ./.github/actions/assert-consumer-builds
 
   zip-ios-compile-link:
-    name: Zip iOS Compile & Link (${{ matrix.elephc_target }})
+    name: Zip and pgsql iOS Compile & Link (${{ matrix.elephc_target }})
     needs: [plan, build-archive-macos-aarch64, build-ios]
     if: needs.plan.outputs.extended == 'true'
     runs-on: macos-15
@@ -1411,6 +1412,11 @@ jobs:
             "${{ matrix.rust_target }}" \
             "${{ matrix.sdk }}" \
             "${{ matrix.clang_target }}"
+
+      - name: Link pgsql with managed libpq and OpenSSL
+        env:
+          ELEPHC_NATIVE_CACHE: ${{ runner.temp }}/elephc-native
+        run: bash scripts/ci/test_pgsql_link.sh "${{ matrix.elephc_target }}"
 
       - name: Audit consumer compilation
         if: always()

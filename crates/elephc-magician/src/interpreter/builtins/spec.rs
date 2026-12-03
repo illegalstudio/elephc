@@ -50,6 +50,8 @@ pub(in crate::interpreter) enum EvalArea {
     NetworkEnv,
     /// Process control, child waiting, and POSIX signal builtins.
     Pcntl,
+    /// PostgreSQL procedural functions.
+    Pgsql,
     /// PCRE-style regex builtins.
     Regex,
     /// Raw pointer and buffer extension builtins.
@@ -87,6 +89,7 @@ impl EvalArea {
             EvalArea::Json => "json",
             EvalArea::Math => "math",
             EvalArea::NetworkEnv => "network_env",
+            EvalArea::Pgsql => "pgsql",
             EvalArea::Pcntl => "pcntl",
             EvalArea::Regex => "regex",
             EvalArea::RawMemory => "raw_memory",
@@ -330,8 +333,9 @@ fn eval_default_value(default: DefaultSpec) -> EvalBuiltinDefaultValue {
                 "DefaultSpec::Constant({name:?}) reached an eval registry binding without a fixed scalar constant"
             ),
         },
-        // Only prelude-provided contracts declare expression defaults, and none of them has
-        // an eval registry binding (see `elephc_builtin_contract::eval_support`).
+        // PHP's overloaded internal functions allow omission without exposing a default.
+        // Host forwarding passes the supplied argument count through to the native wrapper.
+        DefaultSpec::Expr("UNKNOWN") => EvalBuiltinDefaultValue::Unknown,
         DefaultSpec::Expr(source) => panic!(
             "DefaultSpec::Expr({source:?}) reached an eval registry binding; only \
              prelude-provided contracts may declare a non-literal default"

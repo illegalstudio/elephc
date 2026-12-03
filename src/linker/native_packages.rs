@@ -41,6 +41,7 @@ const BRIDGE_NATIVE_PACKAGES: &[(&str, &[&str])] = &[
     ("elephc_openssl", &["openssl-crypto"]),
     // The archive bridge is a thin FFI layer over libzip; the catalog splices in
     // its bzip2/xz/zlib/OpenSSL dependency chain.
+    ("elephc_pgsql", &["libpq"]),
     ("elephc_zip", &["libzip"]),
 ];
 

@@ -47,6 +47,7 @@ pub fn contracts() -> &'static [BuiltinContract] {
                     + crate::catalog_proc::CONTRACTS.len()
                     + crate::catalog_tidy::CONTRACTS.len()
                     + crate::catalog_xml::CONTRACTS.len()
+                    + crate::catalog_pgsql::CONTRACTS.len()
                     + crate::catalog_zip::CONTRACTS.len()
                     + crate::catalog_surfaces::SURFACE_CONTRACTS.len()
                     + curl_capacity,
@@ -63,6 +64,7 @@ pub fn contracts() -> &'static [BuiltinContract] {
             contracts.extend_from_slice(crate::catalog_proc::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_tidy::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_xml::CONTRACTS);
+            contracts.extend_from_slice(crate::catalog_pgsql::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_zip::CONTRACTS);
             contracts.extend_from_slice(crate::catalog_surfaces::SURFACE_CONTRACTS);
             #[cfg(feature = "curl")]
@@ -215,7 +217,8 @@ mod tests {
         // +1: the internal `__elephc_str_zero` payload-wipe helper.
         // +4: the internal `__elephc_ptr*` aliases the pack prelude calls.
         // +36: the ext/ftp prelude contracts.
-        assert_eq!(contracts().len(), 1521 + curl_surface);
+        // PgSql adds its profile-aware catalog, PHP 8.0 resource adapter and internal E_NOTICE; proc adds ten.
+        assert_eq!(contracts().len(), 1526 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }

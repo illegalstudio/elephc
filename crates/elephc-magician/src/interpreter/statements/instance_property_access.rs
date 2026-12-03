@@ -317,9 +317,9 @@ pub(crate) fn eval_property_set_result(
         )? {
             return Ok(());
         }
-        if values
-            .reflection_class_flags(&class_name)?
-            .is_some_and(|flags| flags & EVAL_REFLECTION_CLASS_FLAG_READONLY != 0)
+        if elephc_builtin_contract::internal_class_forbids_dynamic_properties(&class_name)
+            || values.reflection_class_flags(&class_name)?
+                .is_some_and(|flags| flags & EVAL_REFLECTION_CLASS_FLAG_READONLY != 0)
         {
             return eval_throw_dynamic_property_creation_error(
                 &class_name,
@@ -543,7 +543,8 @@ pub(crate) fn eval_property_set_result(
     {
         return Ok(());
     }
-    if !declared_property_found && class_is_readonly {
+    // An internal row factory can seed dynamic keys even on a readonly instance.
+    if !declared_property_found && !existing_public_dynamic && class_is_readonly {
         return eval_throw_dynamic_property_creation_error(
             &object_class_name,
             property_name,

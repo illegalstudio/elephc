@@ -240,6 +240,7 @@ use dynamic_property_read_resolution::*;
 use runtime_property_writes::*;
 #[allow(unused_imports)]
 use named_property_writes::*;
+pub(super) use named_property_writes::materialize_dynamic_property_mixed_value;
 #[allow(unused_imports)]
 use instanceof_entry::*;
 #[allow(unused_imports)]
@@ -297,7 +298,7 @@ pub(super) use property_resolution::{
     raw_value_php_type,
 };
 pub(super) use runtime_property_writes::{
-    lower_dynamic_prop_set, lower_dynamic_prop_unset_runtime, lower_prop_set, lower_prop_unset,
+    emit_pgsql_scoped_property_store, lower_dynamic_prop_set, lower_dynamic_prop_unset_runtime, lower_prop_set, lower_prop_unset,
     lower_reference_argument_type_error,
 };
 pub(super) use clone_and_spl::lower_object_clone_shallow;

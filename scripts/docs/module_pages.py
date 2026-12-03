@@ -24,6 +24,7 @@ MODULE_PAGES: dict[str, str] = {
     "mysqli": "mysqli.md",
     "pcntl": "pcntl.md",
     "pcre": "regex.md",
+    "pgsql": "pgsql.md",
     "pdo": "pdo.md",
     "pdo_dblib": "pdo.md",
     "pdo_firebird": "pdo.md",
