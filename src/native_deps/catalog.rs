@@ -666,6 +666,7 @@ const LIBPQ_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "19c2dc7d8520e10532d082b43c36c4d2dcc6cd9e40506c6f598e7338f84bbde7",
         exact_size: 30_399_584,
         body_limit: 32 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 2,
     dependencies: &["openssl"],
