@@ -1050,6 +1050,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub(crate) reference_bound_statics: HashSet<String>,
     /// This body's `static` locals it also assigns as a whole (`static_refs::reassigned_statics`).
     pub(crate) reassigned_statics: HashSet<String>,
+    /// Locals stored as `&$x` array elements, directly or through alias chains: their reference
+    /// cell is boxed `mixed` from the first promotion (`crate::ir_lower::array_ref_scan`).
+    pub(crate) array_referenced_locals: HashSet<String>,
     /// `true` when lowering for a `--web` compile. Gates whether a bare
     /// request-superglobal name (`$_SERVER`/`$_SESSION`/…) is trusted to
     /// resolve to the fixed `AssocArray{Str, Mixed}` type: only `--web`
@@ -1329,6 +1332,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             runtime_global_bindings: HashSet::default(),
             reference_bound_statics: HashSet::default(),
             reassigned_statics: HashSet::default(),
+            array_referenced_locals: HashSet::default(),
             web,
             owner_name,
             closures: Vec::new(),
@@ -5549,6 +5553,16 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         name: &str,
         span: Option<Span>,
     ) -> LocalSlotId {
+        if self.array_referenced_locals.contains(name)
+            && !self.is_ref_bound_local(name)
+            && self.local_type(name).codegen_repr() != PhpType::Mixed
+        {
+            // The cell will back a reference array element, which reads it as a boxed `mixed`:
+            // decide that representation now, before any alias or reader sees a raw payload.
+            let slot = self.declare_local(name, PhpType::Mixed);
+            self.builder.widen_local_storage_type(slot, PhpType::Mixed);
+            self.set_local_type(name, PhpType::Mixed);
+        }
         let slot = self.declare_local(name, self.local_type(name));
         let fallback_ty = self.builder.local_php_type(slot);
         // A slot pre-declared as boxed Mixed (a closed-world `extract()` target) holds a box

@@ -55,6 +55,7 @@ mod property_default_errors;
 mod reflection_deprecations;
 mod reflection;
 pub(crate) mod static_refs;
+pub(crate) mod array_ref_scan;
 mod stmt;
 mod scoped_writes;
 mod throwable_constructors;
