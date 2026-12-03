@@ -9,11 +9,15 @@
 //! - Diagnostics should map shared planner errors back to source spans without duplicating call semantics.
 
 use crate::errors::CompileError;
-use crate::parser::ast::{Stmt, StmtKind, TypeExpr};
+use crate::parser::ast::{Expr, ExprKind, Stmt, StmtKind, TypeExpr};
 use crate::types::checker::type_compat::unions::normalize_union_members;
 use crate::types::{FunctionSig, PhpType, TypeEnv};
 
 use super::super::Checker;
+
+#[cfg(test)]
+#[path = "returns_tests.rs"]
+mod tests;
 
 /// Holds the inferred type and whether a return statement provided a value.
 /// Used by return-type checking to collect return type information across all paths.
@@ -21,6 +25,25 @@ use super::super::Checker;
 pub(crate) struct ReturnInfo {
     pub ty: PhpType,
     pub has_value: bool,
+    /// `return f(...)` where `f` is an unhinted function still being resolved: `ty` is then
+    /// the provisional `Int` placeholder (see `provisional_return_type`), not a real type.
+    pub provisional: bool,
+}
+
+/// Folds the return types of an unhinted body with [`Checker::wider_type`].
+///
+/// A `return f(...)` whose callee is the in-flight function itself (or a mutual-recursion
+/// partner) yields exactly that function's own return type, so it is the identity of the
+/// fold. Its recorded type is only the `Int` placeholder, though, and folding that in made
+/// `function g($n) { if ($n <= 0) { return "x"; } return g($n - 1); }` an `int|string`
+/// rather than a `string`. Such returns are skipped unless no other return exists.
+pub(crate) fn fold_inferred_return_infos(infos: &[ReturnInfo]) -> Option<PhpType> {
+    let fold = |mut iter: Box<dyn Iterator<Item = &ReturnInfo> + '_>| {
+        let first = iter.next()?.ty.clone();
+        Some(iter.fold(first, |acc, info| Checker::wider_type(&acc, &info.ty)))
+    };
+    fold(Box::new(infos.iter().filter(|info| !info.provisional)))
+        .or_else(|| fold(Box::new(infos.iter())))
 }
 
 /// Adds one scalar member to an inferred return type, the way [`nullable_return_type`] adds
@@ -36,6 +59,17 @@ pub(crate) struct ReturnInfo {
 /// rather than nesting, so folding three or more returns pairwise stays flat.
 fn union_return_type(other: &PhpType, member: PhpType) -> PhpType {
     normalize_union_members(vec![other.clone(), member])
+}
+
+/// Returns true for the scalar types an unhinted return fold keeps side by side in a union.
+///
+/// `bool`/`false` beside a `string` or `float` already have their own arms in
+/// [`Checker::wider_type`]; beside an `int` they keep widening to `Mixed`, the same boxed
+/// storage, so the `int|false` sentinel diagnostics see no new type. Anything else that
+/// disagrees (an array, an object, a callable, a resource, ...) widens to `Mixed`, as a
+/// `match` or ternary join of the same arms does.
+fn is_scalar_return_member(ty: &PhpType) -> bool {
+    matches!(ty, PhpType::Int | PhpType::Float | PhpType::Str)
 }
 
 /// Makes an inferred return type nullable, the way a declared `?T` hint resolves.
@@ -91,6 +125,7 @@ impl Checker {
                     returns.push(ReturnInfo {
                         ty,
                         has_value: true,
+                        provisional: self.is_provisional_recursive_call(expr),
                     });
                 }
             }
@@ -98,6 +133,7 @@ impl Checker {
                 returns.push(ReturnInfo {
                     ty: PhpType::Void,
                     has_value: false,
+                    provisional: false,
                 });
             }
             StmtKind::If {
@@ -317,6 +353,19 @@ impl Checker {
             }
             _ => {}
         }
+    }
+
+    /// Returns true when `expr` is a direct call to an unhinted function whose body is being
+    /// resolved right now, so the call's type is still the provisional placeholder.
+    fn is_provisional_recursive_call(&self, expr: &Expr) -> bool {
+        let ExprKind::FunctionCall { name, .. } = &expr.kind else {
+            return false;
+        };
+        let callee = self
+            .canonical_function_name_folded(name.as_str())
+            .unwrap_or_else(|| name.as_str().to_string());
+        self.resolving_functions.contains(&callee)
+            && self.functions.get(&callee).is_some_and(|sig| !sig.declared_return)
     }
 
     /// Returns true if `body` contains at least one Return statement at any nesting depth,
@@ -619,7 +668,7 @@ impl Checker {
     /// - If equal, returns a clone.
     /// - `Never` is absorbed by the other type (it materializes no value).
     /// - `Void` (elephc's spelling of PHP `null`) makes the other type NULLABLE.
-    /// - Str + anything → Str; Float + anything → Float; otherwise → Mixed.
+    /// - Two different scalars among `int`/`float`/`string` → their union; otherwise → Mixed.
     ///
     /// The `Void` arm must be tested BEFORE `Str`/`Float`, and `Never` before `Void`.
     /// `Void` used to resolve to the other type outright, which silently deleted the null
@@ -658,8 +707,8 @@ impl Checker {
             | (other @ (PhpType::Str | PhpType::Float), PhpType::Bool) => {
                 union_return_type(other, PhpType::Bool)
             }
-            // A union already carries its members distinctly, so `Str`/`Float` below must
-            // not absorb one back into a single scalar. Without this the fold only survived
+            // A union already carries its members distinctly, so the scalar arm below must
+            // not fold one back into a single scalar. Without this the fold only survived
             // TWO returns: a third collapsed the union the first two had correctly built.
             // That applied to the `Void` arm above as well — `null`, `"one"`, `"two"`
             // inferred plain `Str`, and the null arm came back as `""`.
@@ -667,8 +716,14 @@ impl Checker {
             (PhpType::Union(_), _) | (_, PhpType::Union(_)) => {
                 normalize_union_members(vec![a.clone(), b.clone()])
             }
-            (PhpType::Str, _) | (_, PhpType::Str) => PhpType::Str,
-            (PhpType::Float, _) | (_, PhpType::Float) => PhpType::Float,
+            // Two different scalars are each returned as themselves: PHP performs no
+            // conversion at an unhinted `return`, so `1` and `"a"` give `int|string`, and
+            // `1` and `2.5` give `int|float`. `Str`/`Float` used to absorb the other arm
+            // here, so `return 1` came back as `"1"` or `1.0`. The union is the shape a
+            // declared `: int|string` resolves to, which `codegen_repr()` boxes.
+            (left, right) if is_scalar_return_member(left) && is_scalar_return_member(right) => {
+                union_return_type(left, right.clone())
+            }
             _ => PhpType::Mixed,
         }
     }
