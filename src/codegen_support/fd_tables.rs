@@ -85,11 +85,13 @@ pub(crate) enum FdTable {
     /// one byte per fd: PHP reads those like any non-plain stream, without the plain-file
     /// greedy `fread()` that sets EOF on a short read.
     PhpWrapperFds,
+    /// Filtered read-ahead block per fd (libc memory; see `runtime::io::read_ahead`).
+    ReadAhead,
 }
 
 impl FdTable {
     /// Every table, in descriptor emission order.
-    pub(crate) const ALL: [FdTable; 15] = [
+    pub(crate) const ALL: [FdTable; 16] = [
         FdTable::EofFlags,
         FdTable::PopenFiles,
         FdTable::DirHandles,
@@ -105,6 +107,7 @@ impl FdTable {
         FdTable::ConnectHost,
         FdTable::UserFilterInstances,
         FdTable::PhpWrapperFds,
+        FdTable::ReadAhead,
     ];
 
     /// Returns the descriptor symbol of this table.
@@ -125,6 +128,7 @@ impl FdTable {
             FdTable::ConnectHost => "_stream_connect_host",
             FdTable::UserFilterInstances => "_user_filter_instances",
             FdTable::PhpWrapperFds => "_php_wrapper_fds",
+            FdTable::ReadAhead => "_stream_read_ahead",
         }
     }
 

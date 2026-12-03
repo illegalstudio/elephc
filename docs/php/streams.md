@@ -31,7 +31,7 @@ code should guard failed opens before using the handle.
 | `fprintf()` | `fprintf(resource $handle, string $format, ...$values): int` | Format like `sprintf()` and write to the stream. |
 | `vfprintf()` | `vfprintf(resource $handle, string $format, array $values): int` | Like `fprintf()`, with format values supplied as an array. |
 | `fscanf()` | `fscanf(resource $handle, string $format): array` | Read one line and parse it with the `sscanf()` engine. v1 supports the two-argument array-returning form and conversions `%d`, `%f`, `%s`, and `%%`. |
-| `fgets()` | `fgets(resource $handle, int $length = null): string\|false` | Read a line until newline, EOF, or `$length`; returns `false` at EOF. |
+| `fgets()` | `fgets(resource $handle, int $length = null): string\|false` | Read a line until newline, EOF, or `$length`; returns `false` at EOF. Attached read filters are honored. |
 | `fgetc()` | `fgetc(resource $handle): string\|false` | Read one byte, or `false` at EOF/failure. |
 | `feof()` | `feof(resource $handle): bool` | Report whether a read has hit the end of the stream (a zero-byte read, or a short plain-file `fread()`); `fseek()`/`rewind()` clear it. |
 | `fseek()` | `fseek(resource $handle, $offset [, $whence]): int` | Seek a stream. User wrappers route through `stream_seek()`. |
@@ -312,6 +312,17 @@ Classes may extend PHP's `php_user_filter` base class; the fourth
 `onClose(): void` hooks are honored. v1 seeds one input bucket per dispatch;
 `PSFS_FEED_ME` does not request more input, and
 `PSFS_ERR_FATAL` does not propagate as a stream error.
+
+Read filters work through a per-stream read-ahead buffer, as in PHP: the
+descriptor is read in 8 KiB chunks, each chunk passes through the filter once,
+and every reader (`fread()`, `fgetc()`, `fgets()`, `fgetcsv()`, `fscanf()`,
+`stream_get_line()`, `stream_get_contents()`, `fpassthru()`, and
+`stream_copy_to_stream()`) consumes the same filtered bytes, so line and block
+reads can be mixed on one handle. `ftell()` reports the position of the next
+unread byte, `fseek()`/`rewind()` discard the buffered bytes, and bytes filtered
+before `stream_filter_remove()` are still returned afterwards. Built-in filters
+transform each chunk independently, so an encoded group split across an 8 KiB
+chunk boundary is not reassembled.
 
 ## User stream wrappers
 

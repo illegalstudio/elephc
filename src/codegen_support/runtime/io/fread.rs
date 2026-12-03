@@ -16,6 +16,9 @@
 //!   sockets, and the standard streams and `php://` descriptor duplicates tagged in
 //!   `_php_wrapper_fds` stop after one read. The `fstat` runs only on short reads; it is not
 //!   cached per fd because a cache would need clearing on every close path, like the tag.
+//! - A descriptor with a read filter (or unread filtered bytes) tail-calls `__rt_ra_fread`,
+//!   which serves the shared read-ahead buffer; `__rt_fread_direct` (the raw read + filter body)
+//!   is what that buffer refills from.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::abi;
@@ -59,6 +62,14 @@ pub fn emit_fread(emitter: &mut Emitter) {
     emitter.instruction("b.lt __rt_fread_real_fd");                             // not a wrapper fd → issue the real read syscall path
     emitter.instruction("b __rt_user_wrapper_fread");                           // wrapper fd: tail-call stream_read (uncond → cross-atom safe)
     emitter.label("__rt_fread_real_fd");
+
+    // -- filtered or still-buffered descriptors read through the shared read-ahead buffer --
+    super::read_ahead::emit_active_test(emitter, "x0", ["x9", "x10", "x11"], "__rt_fread_read_ahead");
+    emitter.instruction("b __rt_fread_direct_body");                            // plain descriptor: keep the direct read path
+    emitter.label("__rt_fread_read_ahead");
+    emitter.instruction("b __rt_ra_fread");                                     // tail-call the buffered reader (uncond → cross-atom safe)
+    emitter.label("__rt_fread_direct_body");
+    emitter.label_shared("__rt_fread_direct");
 
     // -- set up stack frame --
     emitter.instruction("sub sp, sp, #48");                                     // allocate 48 bytes on the stack
@@ -191,6 +202,13 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // skip the stream read path entirely for invalid file descriptors
 
     emitter.label("__rt_fread_fd_ok_x86");
+    // -- filtered or still-buffered descriptors read through the shared read-ahead buffer --
+    super::read_ahead::emit_active_test(emitter, "rdi", ["r9", "r10", "r11"], "__rt_fread_read_ahead_x86");
+    emitter.instruction("jmp __rt_fread_direct_body_x86");                      // plain descriptor: keep the direct read path
+    emitter.label("__rt_fread_read_ahead_x86");
+    emitter.instruction("jmp __rt_ra_fread");                                   // tail-call the buffered reader
+    emitter.label("__rt_fread_direct_body_x86");
+    emitter.label_shared("__rt_fread_direct");
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer while fread() uses local spill slots
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the saved file descriptor, length, and concat-buffer start pointer
     emitter.instruction("sub rsp, 32");                                         // reserve aligned stack space for the fread() read-path temporaries
@@ -303,7 +321,10 @@ const FSTAT_BUF_SIZE: usize = 144;
 /// `php://stdin`/`php://fd/N` duplicates are `php://` streams, which are not greedy even when
 /// redirected from a file) is read again until it fills the request (no EOF) or a read
 /// returns zero bytes or fails (EOF). A follow-up read interrupted by EINTR is retried, and
-/// EAGAIN returns the bytes gathered so far without EOF. Full reads take the fast
+/// EAGAIN returns the bytes gathered so far without EOF. A descriptor with a read filter is
+/// only reached here through a read-ahead refill: it keeps the single read, because an EOF
+/// set by a greedy follow-up would hide the refill's still-buffered bytes from `feof()`;
+/// `__rt_ra_fread` repeats refills itself for seekable descriptors. Full reads take the fast
 /// path with a single compare. On entry x0 = bytes the first read returned (> 0); the
 /// helper falls through to `__rt_fread_read_ok` with x0 = total bytes read.
 fn emit_greedy_tail_arm64(emitter: &mut Emitter) {
@@ -317,6 +338,10 @@ fn emit_greedy_tail_arm64(emitter: &mut Emitter) {
     fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "x9", "x10", "x11");
     emitter.instruction("ldrb w10, [x10]");                                     // _php_wrapper_fds[fd] (0 past the table)
     emitter.instruction("cbnz w10, __rt_fread_short_done");                     // STDIN, php://stdin, php://fd/N, ...: one read, no EOF
+    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the file descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::ReadFilters, "x9", "x10", "x11");
+    emitter.instruction("ldrb w10, [x10]");                                     // read filter id for this descriptor (0 past the table)
+    emitter.instruction("cbnz w10, __rt_fread_short_done");                     // read-ahead refill: one raw read, __rt_ra_fread does the greedy loop
 
     // -- fstat the descriptor: only regular files get PHP's greedy plain-file read --
     emitter.instruction(&format!("sub sp, sp, #{}", FSTAT_BUF_SIZE));           // reserve the struct stat buffer below the frame
@@ -394,6 +419,10 @@ fn emit_greedy_tail_x86_64(emitter: &mut Emitter) {
     fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "r10", "r11", "rcx");
     emitter.instruction("cmp BYTE PTR [r11], 0");                               // _php_wrapper_fds[fd] (0 past the table)
     emitter.instruction("jne __rt_fread_short_done_x86");                       // STDIN, php://stdin, php://fd/N, ...: one read, no EOF
+    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the fd for the read-filter lookup
+    fd_tables::emit_fd_slot_address(emitter, FdTable::ReadFilters, "r10", "r11", "rcx");
+    emitter.instruction("cmp BYTE PTR [r11], 0");                               // read filter id for this descriptor (0 past the table)
+    emitter.instruction("jne __rt_fread_short_done_x86");                       // read-ahead refill: one raw read, __rt_ra_fread does the greedy loop
 
     // -- fstat the descriptor: only regular files get PHP's greedy plain-file read --
     emitter.instruction(&format!("sub rsp, {}", FSTAT_BUF_SIZE));               // reserve the struct stat buffer (keeps rsp 16-byte aligned)

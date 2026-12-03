@@ -29,6 +29,7 @@ pub fn emit_pclose(emitter: &mut Emitter) {
     emitter.instruction("sub sp, sp, #16");                                     // minimal frame for the libc call
     emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
+    emitter.instruction("bl __rt_ra_release");                                  // drop buffered filtered bytes (x0 = fd preserved)
 
     // -- the next stream on this fd number must not inherit EOF or a chunk size --
     fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "x0", "x9", "x10");
@@ -65,6 +66,8 @@ fn emit_pclose_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
+    emitter.instruction("call __rt_ra_release");                                // drop buffered filtered bytes (rax = fd)
+    emitter.instruction("mov rdi, rax");                                        // keep the fd in the argument register
 
     // -- the next stream on this fd number must not inherit EOF or a chunk size --
     fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "rdi", "r9", "r10");

@@ -67,6 +67,10 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
         ctx.emitter.instruction("mov rdi, rax");                                // pass the descriptor to the user-filter teardown helper
     }
     abi::emit_call_label(ctx.emitter, "__rt_user_filter_close_fd");
+    if matches!(ctx.emitter.target.arch, Arch::X86_64) {
+        ctx.emitter.instruction("mov rdi, rax");                                // pass the descriptor to the read-ahead release helper
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_ra_release");                       // free buffered filtered bytes; the fd comes back in the result register
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ReadFilters, "x0", "x9", "x10");
