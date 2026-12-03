@@ -4038,30 +4038,27 @@ fn emit_mixed_callable_array_descriptor_dispatch(
 ) -> Result<()> {
     let done_label = ctx.next_label("callable_array_runtime_done");
     let miss_label = ctx.next_label(&format!("{}_callable_array_missing", op_name));
-    let instance_ready = ctx.next_label("callable_array_instance_selected");
-    let static_ready = ctx.next_label("callable_array_static_selected");
-    for target in instance_targets.iter() {
-        let next_label = ctx.next_label("callable_array_instance_next");
-        emit_branch_if_runtime_array_instance_mismatch(ctx, target, &next_label);
-        emit_runtime_array_instance_descriptor_value(ctx, target, false)?;
-        abi::emit_jump(ctx.emitter, &instance_ready);
-        ctx.emitter.label(&next_label);
-    }
-    // An object receiver may name a static method: `[$object, 'staticName']`.
-    let object_static_ready = ctx.next_label("callable_array_object_static_selected");
-    emit_object_receiver_static_selection(ctx, static_cases, None, &object_static_ready)?;
-    for case in static_cases {
-        let next_label = ctx.next_label("callable_array_static_next");
-        emit_branch_if_mixed_static_case_mismatch(ctx, case, &next_label);
-        abi::emit_symbol_address(ctx.emitter, abi::nested_call_reg(ctx.emitter),
-            &case.case.descriptor_label);
-        abi::emit_jump(ctx.emitter, &static_ready);
-        ctx.emitter.label(&next_label);
-    }
-    abi::emit_jump(ctx.emitter, &miss_label);
-    ctx.emitter.label(&object_static_ready);
-    abi::emit_reg_move(ctx.emitter, abi::nested_call_reg(ctx.emitter), abi::int_result_reg(ctx.emitter));
-    abi::emit_jump(ctx.emitter, &static_ready);
+    // The search over every descriptor target is one body per scope (the site calls it), not a
+    // ladder per site: it reports the descriptor and whether the site owns it.
+    emit_mixed_callable_array_descriptor_lookup(
+        ctx,
+        instance_targets,
+        static_cases,
+        &miss_label,
+        &invoke_inaccessible_method_error(ctx, inst),
+    )?;
+    let descriptor_reg = abi::nested_call_reg(ctx.emitter);
+    let owned_flag_reg = runtime_descriptor_owned_flag_reg(ctx);
+    abi::emit_reg_move(ctx.emitter, descriptor_reg, abi::int_result_reg(ctx.emitter));
+    emit_descriptor_reg_invoker_call_with_mixed_arg_and_runtime_ownership(
+        ctx,
+        inst,
+        descriptor_reg,
+        owned_flag_reg,
+        arg_mixed,
+        op_name,
+    )?;
+    abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&miss_label);
     if super::builtins::has_eval_context(ctx) {
@@ -4078,16 +4075,6 @@ fn emit_mixed_callable_array_descriptor_dispatch(
     } else {
         emit_runtime_callable_array_no_match_abort(ctx);
     }
-
-    // Selection preserves the existing descriptor lifetime. Only receiver-bound descriptors
-    // transfer an owner; persistent static headers must remain borrowed by the invoker.
-    ctx.emitter.label(&instance_ready);
-    emit_descriptor_reg_invoker_call_with_mixed_arg(ctx, inst,
-        abi::nested_call_reg(ctx.emitter), arg_mixed, op_name, true)?;
-    abi::emit_jump(ctx.emitter, &done_label);
-    ctx.emitter.label(&static_ready);
-    emit_descriptor_reg_invoker_call_with_mixed_arg(ctx, inst,
-        abi::nested_call_reg(ctx.emitter), arg_mixed, op_name, false)?;
 
     ctx.emitter.label(&done_label);
     abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
