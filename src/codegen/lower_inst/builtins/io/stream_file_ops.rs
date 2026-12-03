@@ -79,6 +79,8 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("str xzr, [x9]");                           // nor this stream's configured chunk size
             fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::PhpWrapperFds, "x0", "x9", "x10");
             ctx.emitter.instruction("strb wzr, [x9]");                          // nor its php:// wrapper (non-greedy read) marker
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::StreamMode, "x0", "x9", "x10");
+            ctx.emitter.instruction("stp xzr, xzr, [x9]");                      // nor the fopen() mode string reported by stream_get_meta_data()
             ctx.emitter.label(&native_close_label);
             ctx.emitter.syscall(6);
             ctx.emitter.instruction("cmp x0, #0");                              // test whether close() reported success
@@ -99,6 +101,9 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("mov QWORD PTR [r9], 0");                   // nor this stream's configured chunk size
             fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::PhpWrapperFds, "rax", "r9", "r10");
             ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // nor its php:// wrapper (non-greedy read) marker
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::StreamMode, "rax", "r9", "r10");
+            ctx.emitter.instruction("mov QWORD PTR [r9], 0");                   // nor the low half of the fopen() mode string
+            ctx.emitter.instruction("mov QWORD PTR [r9 + 8], 0");               // nor the high half of the fopen() mode string
             ctx.emitter.label(&native_close_label);
             ctx.emitter.instruction("mov rdi, rax");                            // pass the stream fd to libc close()
             ctx.emitter.instruction("call close");                              // close the requested stream descriptor
@@ -160,9 +165,13 @@ fn retire_fd_metadata(ctx: &mut FunctionContext<'_>) {
         FdTable::EofFlags,
         FdTable::ChunkSize,
         FdTable::PhpWrapperFds,
+        FdTable::StreamMode,
     ] {
         fd_tables::emit_fd_slot_address(ctx.emitter, table, fd, base, scratch);
-        if table == FdTable::ChunkSize {
+        if table == FdTable::StreamMode {
+            abi::emit_store_zero_to_address(ctx.emitter, base, 0);
+            abi::emit_store_zero_to_address(ctx.emitter, base, 8);
+        } else if table == FdTable::ChunkSize {
             ctx.emitter.instruction(if arm { "str xzr, [x9]" } else { "mov QWORD PTR [r9], 0" }); // retire the stream's configured chunk size
         } else {
             ctx.emitter.instruction(if arm { "strb wzr, [x9]" } else { "mov BYTE PTR [r9], 0" }); // retire filter IDs, EOF and php:// wrapper state with this descriptor

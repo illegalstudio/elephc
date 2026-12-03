@@ -7734,6 +7734,68 @@ fclose($f);
     );
 }
 
+/// Verifies fopen() exclusive-create `x` and create-without-truncation `c` modes match PHP 8.5.
+///
+/// `x` creates the file and fails (false) when it exists; `c` keeps existing contents; a `+`
+/// anywhere in the mode (`x+b`, `xb+`, `cb+`) makes the stream readable; `b`/`t` are accepted.
+#[test]
+fn test_fopen_exclusive_and_create_modes_match_php() {
+    let out = compile_and_run(
+        r#"<?php
+$f = "fopen_xc_modes.txt";
+foreach (['x', 'x+', 'xb', 'xt', 'x+b', 'xb+', 'c', 'c+', 'cb', 'ct', 'c+b', 'cb+'] as $m) {
+    if (file_exists($f)) { unlink($f); }
+    if ($m[0] === 'c') { file_put_contents($f, "hello"); }
+    $h = fopen($f, $m);
+    if ($h === false) { echo $m, ": false\n"; continue; }
+    $w = fwrite($h, "Z");
+    $r = "-";
+    if (strpos($m, '+') !== false) { rewind($h); $r = fread($h, 10); }
+    fclose($h);
+    echo $m, ": w=", $w, " r=", $r, " file=", file_get_contents($f), "\n";
+}
+file_put_contents($f, "keep");
+var_dump(@fopen($f, "x"));
+var_dump(@fopen($f, "x+"));
+echo file_get_contents($f), "\n";
+unlink($f);
+"#,
+    );
+    assert_eq!(
+        out,
+        "x: w=1 r=- file=Z\nx+: w=1 r=Z file=Z\nxb: w=1 r=- file=Z\nxt: w=1 r=- file=Z\nx+b: w=1 r=Z file=Z\nxb+: w=1 r=Z file=Z\nc: w=1 r=- file=Zello\nc+: w=1 r=Zello file=Zello\ncb: w=1 r=- file=Zello\nct: w=1 r=- file=Zello\nc+b: w=1 r=Zello file=Zello\ncb+: w=1 r=Zello file=Zello\nbool(false)\nbool(false)\nkeep\n"
+    );
+}
+
+/// Verifies stream_get_meta_data() reports the fopen() mode string verbatim, like PHP 8.5.
+///
+/// PHP keeps the first 15 mode bytes; a descriptor number reused after fclose() must not
+/// inherit the closed stream's recorded mode.
+#[test]
+fn test_stream_get_meta_data_reports_fopen_mode_string() {
+    let out = compile_and_run(
+        r#"<?php
+$f = "fopen_meta_mode.txt";
+foreach (['w+', 'a+', 'x+', 'c+', 'r+', 'w', 'a', 'x', 'c', 'r', 'rb', 'rt', 'w+b', 'rb+', 'xe', 'cb+', 'r+xyz', 'rwwwwwwwwwwwwwwwwwww'] as $m) {
+    if ($m[0] === 'x' && file_exists($f)) { unlink($f); }
+    $h = fopen($f, $m);
+    echo $m, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+}
+$h = fopen($f, "w+");
+fclose($h);
+$d = opendir(".");
+echo "dir after close => ", stream_get_meta_data($d)["mode"], "\n";
+closedir($d);
+unlink($f);
+"#,
+    );
+    assert_eq!(
+        out,
+        "w+ => w+\na+ => a+\nx+ => x+\nc+ => c+\nr+ => r+\nw => w\na => a\nx => x\nc => c\nr => r\nrb => rb\nrt => rt\nw+b => w+b\nrb+ => rb+\nxe => xe\ncb+ => cb+\nr+xyz => r+xyz\nrwwwwwwwwwwwwwwwwwww => rwwwwwwwwwwwwww\ndir after close => r\n"
+    );
+}
+
 /// Verifies a throwing wrapper read closes its hidden file_get_contents() handle.
 ///
 /// Without exceptional cleanup, repeated caught failures fill all 256 wrapper handle
