@@ -128,10 +128,14 @@ impl Checker {
         span: crate::span::Span,
         caller_env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
-        // Taken before any branch, the unresolved and extern ones included: only the call
-        // checked right after its expression statement is set can match, so the span never
-        // reaches a later call.
-        let discarded = self.discarded_call_span.take() == Some(span);
+        // Matched by span and cleared only on that match, before any branch (the unresolved
+        // and extern ones included), so the span never reaches a later call. A call nested in
+        // the statement's arguments (`r(w($n - 1));`) is checked first by the eager argument
+        // pass; clearing on ITS check would leave the statement's own call counted as read.
+        let discarded = self.discarded_call_span == Some(span);
+        if discarded {
+            self.discarded_call_span = None;
+        }
         if !self.can_name_function(name) {
             return Err(self.unresolved_function_call_error(name, span));
         }
