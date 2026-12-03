@@ -495,7 +495,7 @@ pub(super) fn resolve_property_runtime_action(
     ) {
         // `$o->p ?? d` keeps php's accessor order: hash entry, then `__isset` when declared,
         // then `__get`. A get-only class still reads the getter on a miss.
-        if matches!(kind, PropertyAccessKind::DirectRead(PropertyFetchMode::Probe))
+        if matches!(kind, PropertyAccessKind::DirectRead(PropertyFetchMode::Coalesce))
             && class_declares_method(ctx, class_name, "__get")
         {
             return Ok(PropertyRuntimeAction::MagicProbe {
@@ -1023,7 +1023,7 @@ pub(super) fn dynamic_property_runtime_plan_for_class(
         || subtree_answers_from_its_own_hash(ctx, normalized, property)?
         // `??` on a class with `__get` but no `__isset` still reads through the getter on a miss
         // (php's BP_VAR_IS fetch), so it needs the runtime plan's `MagicRead` arm.
-        || (matches!(kind, PropertyAccessKind::DirectRead(PropertyFetchMode::Probe))
+        || (matches!(kind, PropertyAccessKind::DirectRead(PropertyFetchMode::Coalesce))
             && subtree_declares_magic_method(ctx, normalized, "__get"))
         || kind
             .magic_method()

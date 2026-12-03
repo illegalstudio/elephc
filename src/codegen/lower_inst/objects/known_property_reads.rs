@@ -1746,7 +1746,7 @@ fn emit_hash_or_magic_probe_read(
     property: &str,
     hash_offset: Option<usize>,
 ) -> Result<()> {
-    let mode = PropertyFetchMode::Probe;
+    let mode = PropertyFetchMode::Coalesce;
     // Without a callable accessor arm (a getter whose result cannot be boxed, or a by-reference
     // name), keep the previous hash-then-getter lowering rather than answering null.
     let Some(magic) = magic_property_arm(ctx, class_name, mode)? else {
