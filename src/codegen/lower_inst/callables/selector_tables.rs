@@ -83,6 +83,8 @@ pub(super) fn emit_string_case_table_lookup(
         abi::emit_jump(ctx.emitter, miss_label);
         return;
     }
+    #[cfg(test)]
+    STRING_TABLE_BUILDS.with(|count| count.set(count.get() + 1));
     let table = ctx.data.add_words(words);
     let scan = ScanLabels::new(ctx, "callable_name_table");
     emit_scan_start(ctx, &table, rows);
