@@ -174,6 +174,10 @@ pub fn emit_mixed_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
 
     emitter.instruction("b.hs __rt_mixed_free_deep_box");                       // skip close for synthetic/already-closed handles
 
+    // -- user filters see onClose() when their stream is dropped without fclose(), as in PHP --
+    super::deep_cleanup::invoke(emitter, "__rt_user_filter_close_fd", "x0");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the Mixed cell after the close hooks
+    emitter.instruction("ldr x0, [x0, #8]");                                    // reload the native fd from the low payload word
     emitter.instruction("bl __rt_ra_retire_fd");                                // drop read-ahead bytes and filter state before the fd number is recycled
     emitter.syscall(6);                                                         // close(fd) — AArch64 macOS x16=6/svc #0x80, Linux remapped to x8=57/svc #0
     emitter.instruction("b __rt_mixed_free_deep_box");                          // free the mixed box after closing the native fd
@@ -392,6 +396,10 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFea
 
     emitter.instruction("jae __rt_mixed_free_deep_box");                        // skip synthetic/already-closed handles
 
+    // -- user filters see onClose() when their stream is dropped without fclose(), as in PHP --
+    super::deep_cleanup::invoke(emitter, "__rt_user_filter_close_fd", "rdi");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the Mixed cell after the close hooks
+    emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                        // reload the native fd from the low payload word
     emitter.instruction("call __rt_ra_retire_fd");                              // drop read-ahead bytes and filter state before the fd number is recycled
     emitter.instruction("mov rdi, rax");                                        // the retire helper returns the fd for close()
     emitter.instruction("call close");                                          // close(fd) via the C library on x86_64 Linux

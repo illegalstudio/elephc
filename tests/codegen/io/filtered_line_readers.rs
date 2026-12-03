@@ -605,6 +605,44 @@ bool(false)
     );
 }
 
+/// A filtered stream freed without fclose() runs its user filter's onClose() right away instead
+/// of leaving the instance for the next stream that reuses the descriptor number.
+#[test]
+fn test_dropped_filtered_stream_runs_on_close_at_once() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+class rf_noisy extends php_user_filter {
+    public function filter($in, $out, &$consumed, bool $closing): int {
+        while ($b = stream_bucket_make_writeable($in)) { $consumed += $b->datalen; stream_bucket_append($out, $b); }
+        return PSFS_PASS_ON;
+    }
+    public function onClose(): void { echo "onClose ", $this->params, "\n"; }
+}
+stream_filter_register("rf.noisy", "rf_noisy");
+$f = tempnam(sys_get_temp_dir(), "rfn");
+file_put_contents($f, "x\ny\n");
+function drop(string $f) { $h = fopen($f, "r"); stream_filter_append($h, "rf.noisy", STREAM_FILTER_READ, "first"); fgets($h); }
+drop($f);
+echo "dropped\n";
+$g = fopen($f, "r");
+echo json_encode(fgets($g)), "\n";
+fclose($g);
+echo "closed\n";
+unlink($f);
+"#,
+    );
+    assert!(output.success, "{:?}\n{}", output.status, output.stderr);
+    assert_eq!(
+        output.stdout,
+        r#"onClose first
+dropped
+"x\n"
+closed
+"#
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
 /// Refills read stream_set_chunk_size() bytes, so a filter sees PHP-sized buckets.
 #[test]
 fn test_refill_uses_the_stream_chunk_size() {
