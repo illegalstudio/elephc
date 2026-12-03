@@ -7,8 +7,11 @@
 # state), so fetch the official Kitware binary tarball into RUNNER_TEMP instead,
 # verify its pinned SHA-256, and publish its bin/ through GITHUB_PATH.
 #
-# The selected PATH participates in the native toolchain fingerprint, so producer
-# and consumer jobs must expose CMake from this same RUNNER_TEMP directory.
+# The selected PATH participates in the native toolchain fingerprint, so the CI
+# producers and shards use `--print-path` and hand the binary to the libzip recipe
+# through ELEPHC_CMAKE instead of putting the directory on PATH. Only a caller that
+# runs this script without the flag changes PATH, and then every job that shares a
+# native cache with it has to do the same.
 #
 # Usage: sh scripts/ci/ensure_cmake.sh
 set -eu

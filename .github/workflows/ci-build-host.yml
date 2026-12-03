@@ -170,17 +170,20 @@ jobs:
 
       - name: Ensure cmake for managed native fingerprints
         # Provides ELEPHC_CMAKE, which the libzip recipe reads to find the pinned
-        # CMake (src/native_deps/recipes/libzip.rs). The PATH line written to
-        # GITHUB_ENV below does not reach the effective PATH of container steps
-        # (measured: neither the producer nor the shards see the CMake directory
-        # on PATH), so do not rely on it; the codegen shards run the same step.
+        # CMake (src/native_deps/recipes/libzip.rs). Only ELEPHC_CMAKE is
+        # exported: PATH is part of every native artifact's toolchain
+        # fingerprint, and the CMake directory must not appear on it, here or in
+        # the codegen shards (which run the same step). This step used to also
+        # write PATH=<cmake dir>:$PATH to GITHUB_ENV; that never reached the
+        # effective PATH of a container step (the "Show the native fingerprint
+        # environment" output has no CMake directory), and was removed so it
+        # cannot start to apply and shift every Linux fingerprint.
         if: runner.os == 'Linux'
         shell: bash
         run: |
           cmake_bin="$(sh scripts/ci/ensure_cmake.sh --print-path)"
           if [ -n "$cmake_bin" ]; then
             test -x "$cmake_bin/cmake"
-            echo "PATH=$cmake_bin:$PATH" >> "$GITHUB_ENV"
             echo "ELEPHC_CMAKE=$cmake_bin/cmake" >> "$GITHUB_ENV"
           fi
 
@@ -615,17 +618,20 @@ jobs:
 
       - name: Ensure cmake for managed native fingerprints
         # Provides ELEPHC_CMAKE, which the libzip recipe reads to find the pinned
-        # CMake (src/native_deps/recipes/libzip.rs). The PATH line written to
-        # GITHUB_ENV below does not reach the effective PATH of container steps
-        # (measured: neither the producer nor the shards see the CMake directory
-        # on PATH), so do not rely on it; the codegen shards run the same step.
+        # CMake (src/native_deps/recipes/libzip.rs). Only ELEPHC_CMAKE is
+        # exported: PATH is part of every native artifact's toolchain
+        # fingerprint, and the CMake directory must not appear on it, here or in
+        # the codegen shards (which run the same step). This step used to also
+        # write PATH=<cmake dir>:$PATH to GITHUB_ENV; that never reached the
+        # effective PATH of a container step (the "Show the native fingerprint
+        # environment" output has no CMake directory), and was removed so it
+        # cannot start to apply and shift every Linux fingerprint.
         if: runner.os == 'Linux'
         shell: bash
         run: |
           cmake_bin="$(sh scripts/ci/ensure_cmake.sh --print-path)"
           if [ -n "$cmake_bin" ]; then
             test -x "$cmake_bin/cmake"
-            echo "PATH=$cmake_bin:$PATH" >> "$GITHUB_ENV"
             echo "ELEPHC_CMAKE=$cmake_bin/cmake" >> "$GITHUB_ENV"
           fi
 
@@ -1054,17 +1060,20 @@ jobs:
 
       - name: Ensure cmake for managed native fingerprints
         # Provides ELEPHC_CMAKE, which the libzip recipe reads to find the pinned
-        # CMake (src/native_deps/recipes/libzip.rs). The PATH line written to
-        # GITHUB_ENV below does not reach the effective PATH of container steps
-        # (measured: neither the producer nor the shards see the CMake directory
-        # on PATH), so do not rely on it; the codegen shards run the same step.
+        # CMake (src/native_deps/recipes/libzip.rs). Only ELEPHC_CMAKE is
+        # exported: PATH is part of every native artifact's toolchain
+        # fingerprint, and the CMake directory must not appear on it, here or in
+        # the codegen shards (which run the same step). This step used to also
+        # write PATH=<cmake dir>:$PATH to GITHUB_ENV; that never reached the
+        # effective PATH of a container step (the "Show the native fingerprint
+        # environment" output has no CMake directory), and was removed so it
+        # cannot start to apply and shift every Linux fingerprint.
         if: runner.os == 'Linux'
         shell: bash
         run: |
           cmake_bin="$(sh scripts/ci/ensure_cmake.sh --print-path)"
           if [ -n "$cmake_bin" ]; then
             test -x "$cmake_bin/cmake"
-            echo "PATH=$cmake_bin:$PATH" >> "$GITHUB_ENV"
             echo "ELEPHC_CMAKE=$cmake_bin/cmake" >> "$GITHUB_ENV"
           fi
 
