@@ -3089,7 +3089,10 @@ fn web_late_header_and_status_emit_headers_already_sent_warnings() {
         .args(["-TERM", &pid.to_string()])
         .status();
     let _ = child.wait();
-    let diagnostics = fs::read_to_string(&stderr_path).expect("read late-header diagnostics");
+    // Before: the diagnostics were asserted on the worker's stderr. php displays them in the
+    // response body (`php -n -S`), which is where the shared diagnostic path now puts them.
+    let _ = fs::read_to_string(&stderr_path);
+    let diagnostics = raw_response_body(&response).to_string();
 
     assert!(response.starts_with("HTTP/1.1 200"), "late status changed response: {response:?}");
     assert!(!response.to_ascii_lowercase().contains("x-late:"));
