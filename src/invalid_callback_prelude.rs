@@ -104,14 +104,15 @@ struct MethodOwner {
     traits: Vec<String>,
     instance_methods: Vec<String>,
     /// Methods only the class (private) or its family (protected) can reach, with that word.
-    restricted_methods: Vec<(String, &'static str)>,
+    restricted_methods: Vec<(String, &'static str, String)>,
 }
 
 /// The two compile-time method tables the light helper reads with `strpos`.
 struct MethodTables {
     /// `|class::method|...` for every non-static method.
     instance: String,
-    /// `|class::method:private|` and `|class::method:protected|` entries.
+    /// `|class::method:private:Declared|` and `|class::method:protected:Declared|` entries: the
+    /// lower-cased lookup key, then the method's own spelling, which php's reasons quote.
     restricted: String,
 }
 
@@ -156,10 +157,10 @@ fn method_tables(program: &Program) -> MethodTables {
                 .filter_map(|method| match method.visibility {
                     crate::parser::ast::Visibility::Public => None,
                     crate::parser::ast::Visibility::Protected => {
-                        Some((method.name.to_ascii_lowercase(), "protected"))
+                        Some((method.name.to_ascii_lowercase(), "protected", method.name.clone()))
                     }
                     crate::parser::ast::Visibility::Private => {
-                        Some((method.name.to_ascii_lowercase(), "private"))
+                        Some((method.name.to_ascii_lowercase(), "private", method.name.clone()))
                     }
                 })
                 .collect(),
@@ -183,13 +184,10 @@ fn method_tables(program: &Program) -> MethodTables {
                 }
                 instance.push_str(&format!("|{class}::{method}"));
             }
-            for (method, word) in &decl.restricted_methods {
-                // A private method is not part of a subclass; a trait's methods are the using
-                // class's own.
-                if *word == "private" && owner != *class && classes.contains(&owner) {
-                    continue;
-                }
-                restricted.push_str(&format!("|{class}::{method}:{word}"));
+            for (method, word, declared) in &decl.restricted_methods {
+                // php lists an inherited private method under the object's class too: `[$child,
+                // 'priv']` is refused with `cannot access private method Child::priv()`.
+                restricted.push_str(&format!("|{class}::{method}:{word}:{declared}"));
             }
             pending.extend(decl.parent.iter().cloned());
             pending.extend(decl.traits.iter().cloned());
@@ -414,19 +412,32 @@ fn helper(abstract_methods: &[String], classes: &[String], tables: &MethodTables
     // the direct call's `from global scope` tail.
     if !tables.restricted.is_empty() {
         for word in ["private", "protected"] {
+            // No closing bar: the entry goes on with the declared spelling.
             let key = e_concat_all(vec![
                 e_str("|"),
                 e_call("strtolower", vec![e_var("class")]),
                 e_str("::"),
                 e_call("strtolower", vec![e_var("method")]),
-                e_str(&format!(":{word}|")),
+                e_str(&format!(":{word}:")),
+            ]);
+            array_arm.push(s_assign("restricted_at", e_call("strpos", vec![e_str(&tables.restricted), key.clone()])));
+            // php words the refusal with the declaration's own case: `Box::doIt()` for `DOIT`.
+            let start = e_binop(
+                e_var("restricted_at"),
+                BinOp::Add,
+                e_call("strlen", vec![key]),
+            );
+            let declared = e_call("substr", vec![
+                e_str(&tables.restricted),
+                start.clone(),
+                e_binop(
+                    e_call("strpos", vec![e_str(&tables.restricted), e_str("|"), start.clone()]),
+                    BinOp::Sub,
+                    start,
+                ),
             ]);
             array_arm.push(s_if(
-                e_binop(
-                    e_call("strpos", vec![e_str(&tables.restricted), key]),
-                    BinOp::StrictNotEq,
-                    e_bool(false),
-                ),
+                e_binop(e_var("restricted_at"), BinOp::StrictNotEq, e_bool(false)),
                 fail(
                     e_concat_all(vec![
                         e_str(&format!("Call to {word} method ")),
@@ -447,7 +458,7 @@ fn helper(abstract_methods: &[String], classes: &[String], tables: &MethodTables
                         e_str(&format!("cannot access {word} method ")),
                         e_var("class"),
                         e_str("::"),
-                        e_var("method"),
+                        declared,
                         e_str("()"),
                     ]),
                 ),
