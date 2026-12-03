@@ -181,6 +181,8 @@ impl Checker {
         } else {
             (self.narrow_to(&current, &target), self.narrow_complement(&current, &target))
         };
+        let matched = preserve_boxed_resource_view(&current, matched);
+        let complement = preserve_boxed_resource_view(&current, complement);
         // `!` on the condition and a self-negating guard (`isset(...)`, `!== null`) each swap the
         // branches, so two negations cancel out — `negated` is already that XOR.
         let (then_ty, else_ty) = if negated {
@@ -695,6 +697,18 @@ fn guard_matches(checker: &Checker, member: &PhpType, target: &GuardTarget) -> b
             matches!(member, PhpType::Object(_)) && checker.type_accepts(target, member)
         }
         GuardTarget::Exact(PhpType::Bool) => matches!(member, PhpType::Bool | PhpType::False),
+        GuardTarget::Exact(target @ PhpType::Resource(_)) => {
+            PhpType::resource_types_compatible(target, member)
+        }
         GuardTarget::Exact(target) => member == target,
+    }
+}
+
+/// Keeps the resource box and its cleanup ownership when a guard selects its resource value.
+fn preserve_boxed_resource_view(storage: &PhpType, view: PhpType) -> PhpType {
+    if matches!(view, PhpType::Resource(_)) && storage.codegen_repr() == PhpType::Mixed {
+        PhpType::Union(vec![view])
+    } else {
+        view
     }
 }
