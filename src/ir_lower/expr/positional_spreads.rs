@@ -576,16 +576,17 @@ fn lower_positional_spread_tail(
     // variadic's raw ones, so it keeps the source layout and the parameter coercion converts it.
     let expected = variadic_array_type(sig);
     let source_ty = ctx.builder.value_php_type(source.value).codegen_repr();
-    let result_ty = match (&source_ty, expected.codegen_repr()) {
+    let gradual_into_typed = match (&source_ty, expected.codegen_repr()) {
         (PhpType::Array(source_elem), PhpType::Array(expected_elem))
             if source_elem.codegen_repr() == PhpType::Mixed
                 && expected_elem.codegen_repr() != PhpType::Mixed =>
         {
-            source_ty.clone()
+            Some(*expected_elem)
         }
-        _ => expected,
+        _ => None,
     };
-    ctx.emit_value(
+    let result_ty = if gradual_into_typed.is_some() { source_ty.clone() } else { expected.clone() };
+    let sliced = ctx.emit_value(
         Op::RuntimeCall,
         vec![source.value, offset.value],
         Some(Immediate::RuntimeCall(
@@ -594,7 +595,25 @@ fn lower_positional_spread_tail(
         result_ty,
         target.effects(),
         Some(span),
-    )
+    );
+    let Some(element) = gradual_into_typed else {
+        return sliced;
+    };
+    // Boxed slots read as raw ones under the variadic's element type (heap addresses for an
+    // `int ...$values`), so each is narrowed to that type as it moves into the collector.
+    let collector = ctx.emit_value(
+        Op::ArrayNew,
+        Vec::new(),
+        Some(Immediate::Capacity(0)),
+        expected,
+        Op::ArrayNew.default_effects(),
+        Some(span),
+    );
+    super::indexed_array_literals::lower_indexed_array_spread_into_array(
+        ctx, collector, sliced, Some(&element), span,
+    );
+    // The spread helper narrows the slice through `array_values` and releases it itself.
+    collector
 }
 
 /// Builds `array_slice($spread, $offset)` for the values beyond regular parameters.
