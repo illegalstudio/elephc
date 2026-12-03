@@ -124,9 +124,16 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
     // -- create a new file atomically and leave existing files intact --
     emitter.label("__rt_fopen_check_x");
     emitter.instruction("cmp w9, #0x78");                                       // compare with 'x'
-    emitter.instruction("b.ne __rt_fopen_fail");                                // reject unsupported fopen() mode letters
+    emitter.instruction("b.ne __rt_fopen_check_c");                             // try create-without-truncation next
     emitter.instruction(&format!("mov x1, #0x{:X}", emitter.platform.o_wronly_creat_excl())); // O_WRONLY|O_CREAT|O_EXCL
     emitter.instruction("mov x2, #0x1B6");                                      // apply the process umask to 0666 for new files
+    emitter.instruction("b __rt_fopen_check_plus");                             // check for read access as well
+
+    // -- create the file if needed and keep existing contents --
+    emitter.label("__rt_fopen_check_c");
+    emitter.instruction("cmp w9, #0x63");                                       // compare with 'c'
+    emitter.instruction("b.ne __rt_fopen_fail");                                // reject unsupported fopen() mode letters
+    emitter.instruction(&format!("mov x1, #0x{:X}", emitter.platform.o_wronly_creat())); // O_WRONLY|O_CREAT: keep existing contents
 
     // The '+' modifier may follow other modifiers, as in "xb+".
     emitter.label("__rt_fopen_check_plus");
@@ -292,6 +299,7 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
     fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "x0", "x9", "x10");
     emitter.instruction("strb wzr, [x9]");                                      // a plain file open carries no php:// origin
     emitter.instruction("bl __rt_ra_retire_fd");                                // a recycled fd number must not serve stale filtered bytes
+    emit_record_stream_mode_aarch64(emitter);
     emitter.label("__rt_fopen_return");
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // deallocate stack frame
@@ -402,9 +410,16 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
     // -- create a new file atomically and leave existing files intact --
     emitter.label("__rt_fopen_check_x_x86");
     emitter.instruction("cmp r11b, 0x78");                                      // compare with 'x'
-    emitter.instruction("jne __rt_fopen_fail_x86");                             // reject unsupported fopen() mode letters
+    emitter.instruction("jne __rt_fopen_check_c_x86");                          // try create-without-truncation next
     emitter.instruction(&format!("mov esi, 0x{:X}", emitter.platform.o_wronly_creat_excl())); // O_WRONLY|O_CREAT|O_EXCL
     emitter.instruction("mov edx, 0x1B6");                                      // apply the process umask to 0666 for new files
+    emitter.instruction("jmp __rt_fopen_check_plus_x86");                       // check for read access as well
+
+    // -- create the file if needed and keep existing contents --
+    emitter.label("__rt_fopen_check_c_x86");
+    emitter.instruction("cmp r11b, 0x63");                                      // compare with 'c'
+    emitter.instruction("jne __rt_fopen_fail_x86");                             // reject unsupported fopen() mode letters
+    emitter.instruction(&format!("mov esi, 0x{:X}", emitter.platform.o_wronly_creat())); // O_WRONLY|O_CREAT: keep existing contents
 
     emitter.label("__rt_fopen_check_plus_x86");
     emitter.instruction("mov ecx, 1");                                          // skip the base mode letter
@@ -580,11 +595,67 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
     emitter.instruction("mov BYTE PTR [r10], 0");                               // a plain file open carries no php:// origin
     emitter.instruction("mov rdi, rax");                                        // pass the new descriptor to the retire helper
     emitter.instruction("call __rt_ra_retire_fd");                              // a recycled fd number must not serve stale filtered bytes
+    emit_record_stream_mode_x86_64(emitter);
     emitter.label("__rt_fopen_return_x86");
 
     emitter.instruction("add rsp, 32");                                         // release the temporary pathname and mode spill slots before returning the file descriptor
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer after the x86_64 fopen() helper completes
     emitter.instruction("ret");                                                 // return the libc open() file descriptor or negative error value in rax
+}
+
+/// Longest `fopen()` mode prefix kept for `stream_get_meta_data()`: PHP copies the mode into
+/// a 16-byte `stream->mode` buffer with `strlcpy`, so it keeps at most 15 bytes.
+const STREAM_MODE_MAX: usize = 15;
+
+/// Records the mode string of a freshly opened descriptor (x0) in the `StreamMode` fd table.
+///
+/// Reads the elephc mode pair saved at `[sp, #16]`/`[sp, #24]` by `__rt_fopen`, copies at most
+/// `STREAM_MODE_MAX` bytes (stopping at NUL, as PHP's C-string copy does) and NUL-pads the
+/// 16-byte entry. Preserves x0; clobbers x9..x13.
+fn emit_record_stream_mode_aarch64(emitter: &mut Emitter) {
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::StreamMode, "x0", "x9");
+    emitter.instruction("stp xzr, xzr, [x9]");                                  // NUL-pad the whole 16-byte mode entry first
+    emitter.instruction("ldp x10, x11, [sp, #16]");                             // reload the elephc mode pointer and length
+    emitter.instruction(&format!("mov x12, #{}", STREAM_MODE_MAX));             // PHP keeps at most 15 mode bytes
+    emitter.instruction("cmp x11, x12");                                        // is the mode longer than the stored prefix?
+    emitter.instruction("csel x11, x11, x12, ls");                              // copy length = min(mode length, 15)
+    emitter.instruction("mov x12, #0");                                         // start copying at the first mode byte
+    emitter.label("__rt_fopen_mode_copy");
+    emitter.instruction("cmp x12, x11");                                        // copied the whole kept prefix?
+    emitter.instruction("b.ge __rt_fopen_mode_done");                           // yes: the entry is complete
+    emitter.instruction("ldrb w13, [x10, x12]");                                // load the next mode byte
+    emitter.instruction("cbz w13, __rt_fopen_mode_done");                       // PHP's C-string copy stops at NUL
+    emitter.instruction("strb w13, [x9, x12]");                                 // store the byte into this descriptor's mode entry
+    emitter.instruction("add x12, x12, #1");                                    // advance to the following mode byte
+    emitter.instruction("b __rt_fopen_mode_copy");                              // continue copying
+    emitter.label("__rt_fopen_mode_done");
+}
+
+/// Records the mode string of a freshly opened descriptor (rax) in the `StreamMode` fd table.
+///
+/// Reads the elephc mode pair saved at `[rbp - 8]`/`[rbp - 16]` by `__rt_fopen`, copies at most
+/// `STREAM_MODE_MAX` bytes (stopping at NUL, as PHP's C-string copy does) and NUL-pads the
+/// 16-byte entry. Preserves rax; clobbers rcx, r8, r9, r10, r11.
+fn emit_record_stream_mode_x86_64(emitter: &mut Emitter) {
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::StreamMode, "rax", "r10");
+    emitter.instruction("mov QWORD PTR [r10], 0");                              // NUL-pad the low half of the 16-byte mode entry
+    emitter.instruction("mov QWORD PTR [r10 + 8], 0");                          // NUL-pad the high half of the 16-byte mode entry
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 8]");                        // reload the elephc mode pointer
+    emitter.instruction("mov r9, QWORD PTR [rbp - 16]");                        // reload the elephc mode length
+    emitter.instruction(&format!("mov r11d, {}", STREAM_MODE_MAX));             // PHP keeps at most 15 mode bytes
+    emitter.instruction("cmp r9, r11");                                         // is the mode longer than the stored prefix?
+    emitter.instruction("cmova r9, r11");                                       // copy length = min(mode length, 15)
+    emitter.instruction("xor r11d, r11d");                                      // start copying at the first mode byte
+    emitter.label("__rt_fopen_mode_copy_x86");
+    emitter.instruction("cmp r11, r9");                                         // copied the whole kept prefix?
+    emitter.instruction("jae __rt_fopen_mode_done_x86");                        // yes: the entry is complete
+    emitter.instruction("movzx r8d, BYTE PTR [rcx + r11]");                     // load the next mode byte
+    emitter.instruction("test r8b, r8b");                                       // reached the NUL terminator?
+    emitter.instruction("jz __rt_fopen_mode_done_x86");                         // yes: the entry is complete
+    emitter.instruction("mov BYTE PTR [r10 + r11], r8b");                       // store the byte into this descriptor's mode entry
+    emitter.instruction("inc r11");                                             // advance to the following mode byte
+    emitter.instruction("jmp __rt_fopen_mode_copy_x86");                        // continue copying
+    emitter.label("__rt_fopen_mode_done_x86");
 }
 
 /// Emits the fixed "fopen() failed" warning via the diagnostic runtime helper.

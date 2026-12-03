@@ -93,11 +93,13 @@ pub(crate) enum FdTable {
     StreamOrigin,
     /// Filtered read-ahead block per fd (libc memory; see `runtime::io::read_ahead`).
     ReadAhead,
+    /// `fopen()` mode string as passed (at most 15 bytes, NUL-padded), 16 bytes per fd.
+    StreamMode,
 }
 
 impl FdTable {
     /// Every table, in descriptor emission order.
-    pub(crate) const ALL: [FdTable; 17] = [
+    pub(crate) const ALL: [FdTable; 18] = [
         FdTable::EofFlags,
         FdTable::PopenFiles,
         FdTable::DirHandles,
@@ -115,6 +117,7 @@ impl FdTable {
         FdTable::PhpWrapperFds,
         FdTable::StreamOrigin,
         FdTable::ReadAhead,
+        FdTable::StreamMode,
     ];
 
     /// Returns the descriptor symbol of this table.
@@ -137,6 +140,7 @@ impl FdTable {
             FdTable::PhpWrapperFds => "_php_wrapper_fds",
             FdTable::StreamOrigin => "_stream_origin",
             FdTable::ReadAhead => "_stream_read_ahead",
+            FdTable::StreamMode => "_stream_mode",
         }
     }
 
@@ -149,7 +153,7 @@ impl FdTable {
             | FdTable::IconvWriteOptions
             | FdTable::PhpWrapperFds
             | FdTable::StreamOrigin => 0,
-            FdTable::ConnectHost | FdTable::UserFilterInstances => 4,
+            FdTable::ConnectHost | FdTable::UserFilterInstances | FdTable::StreamMode => 4,
             _ => 3,
         }
     }
