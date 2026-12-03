@@ -15,3 +15,5 @@ mod reference_outputs;
 mod array_push_values;
 mod resolution;
 mod returns;
+
+pub(crate) use returns::fold_inferred_return_infos;
