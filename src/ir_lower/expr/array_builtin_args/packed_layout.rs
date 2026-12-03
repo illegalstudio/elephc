@@ -642,7 +642,11 @@ pub(super) fn lower_promoted_spread_key_sort(
         ),
         None => spread_element_expr_for_ir(&spread_expr, 0, None, false, span),
     };
-    let flag = lower_arg_with_signature(ctx, sig, 1, &flag_expr);
+    // The flag is read as the value it is: binding it through the `int` parameter first would
+    // cast a non-numeric string silently, and php throws the `TypeError` that
+    // `coerce_unpacked_sort_flag` raises for it.
+    let flag = lower_expr(ctx, &flag_expr);
+    let flag = root_evaluated_call_argument(ctx, flag, span).value;
     let flag = coerce_unpacked_sort_flag(ctx, canonical, flag, span);
     let receiver_value = if is_indexed_array_ref_arg(ctx, canonical, sig, 0, receiver) {
         lower_indexed_array_ref_arg_to_hash(ctx, sig, 0, receiver)

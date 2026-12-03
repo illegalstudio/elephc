@@ -1392,17 +1392,20 @@ foreach ($a as $key => $value) { echo $key, "=", $value, " "; }
     assert_eq!(out, "10 20 30 \n1=10 2=20 0=30 ");
 }
 
-/// Verifies padding a sorted integer list with a string is refused instead of storing a pointer.
+/// Verifies padding a sorted integer list with a string follows php instead of being refused or
+/// storing a pointer in an integer slot. The test used to expect a compile refusal; php accepts
+/// the call, so the expectation is `php -n`'s exact output (the name is kept).
 #[test]
-#[should_panic(expected = "array_pad value PHP type")]
 fn test_array_pad_rejects_a_string_after_an_integer_sort() {
-    compile_and_run(
+    let out = compile_and_run(
         r#"<?php
 $a = [30, 10, 20];
 asort($a);
-array_pad($a, 4, "hey");
+echo json_encode(array_pad($a, 4, "hey")), "\n";
+echo json_encode($a), "\n";
 "#,
     );
+    assert_eq!(out, "[10,20,30,\"hey\"]\n{\"1\":10,\"2\":20,\"0\":30}\n");
 }
 
 /// Verifies an array that starts associative still chunks and slices.
