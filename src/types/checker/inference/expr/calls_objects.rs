@@ -293,9 +293,15 @@ impl Checker {
             }
             ExprKind::NamedArg { value, .. } => self.infer_type(value, env),
             ExprKind::ClosureCall { var, args } => {
+                if env.get(var.as_str()).is_none_or(|ty| {
+                    matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_) | PhpType::Array(_))
+                }) {
+                    self.mixed_reaches_declared_callable = true;
+                }
                 self.infer_closure_call_type(var, args, expr, env)
             }
             ExprKind::ExprCall { callee, args } => {
+                self.mixed_reaches_declared_callable = true;
                 self.infer_expr_call_type(callee, args, expr, env)
             }
             ExprKind::BinaryOp { left, op, right } => {
