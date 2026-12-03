@@ -20,3 +20,37 @@ echo ($bool ? "Y" : "?") . ":" . $int . ":" . $float . ":" . (function_exists("f
     );
     assert_eq!(out, "Y:42:150:F");
 }
+
+/// Eval's `filter_var()` reads the options array, defaults, range limits and the IP range flags.
+///
+/// php -n 8.5 prints `false,3,false,'8.8.8.8',12,NULL` for these six calls. This is the end to
+/// end form of the interpreter unit test that used FakeOps, which cannot host the compiled
+/// filter prelude eval forwards to.
+#[test]
+fn test_eval_filter_var_reads_options_defaults_ranges_and_ip_flags() {
+    let out = compile_and_run(
+        r#"<?php
+eval('echo var_export(filter_var("7", FILTER_VALIDATE_INT, ["options" => ["min_range" => 10]]), true), ",";
+echo var_export(filter_var("x", FILTER_VALIDATE_INT, ["options" => ["default" => 3]]), true), ",";
+echo var_export(filter_var("10.0.0.1", FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE), true), ",";
+echo var_export(filter_var("8.8.8.8", FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE), true), ",";
+echo var_export(filter_var("12", FILTER_VALIDATE_INT, ["options" => ["min_range" => 10, "max_range" => 20]]), true), ",";
+echo var_export(filter_var("x", FILTER_VALIDATE_INT, ["flags" => FILTER_NULL_ON_FAILURE]), true);');
+"#,
+    );
+    assert_eq!(out, "false,3,false,'8.8.8.8',12,NULL");
+}
+
+/// Every filter the extension has is available to eval, FILTER_VALIDATE_EMAIL included.
+///
+/// php -n 8.5 returns the address itself. The interpreter used to refuse this filter; the
+/// compiled filter prelude implements it.
+#[test]
+fn test_eval_filter_var_validates_an_email_address() {
+    let out = compile_and_run(
+        r#"<?php
+eval('echo var_export(filter_var("a@b.co", FILTER_VALIDATE_EMAIL), true);');
+"#,
+    );
+    assert_eq!(out, "'a@b.co'");
+}
