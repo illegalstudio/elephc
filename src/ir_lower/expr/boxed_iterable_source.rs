@@ -41,8 +41,14 @@ pub(super) fn unbox_boxed_iterator_source(
     let ir_type = ctx.builder.value_type(source);
     if ir_type != IrType::Heap(IrHeapKind::Mixed) { return; }
     let source = LoweredValue { value: source, ir_type };
+    // php names the builtin and its parameter around the runtime type (`prefix\0suffix`).
+    let expected = if canonical == "iterator_apply" { "Traversable" } else { "Traversable|array" };
+    let diagnostic = format!(
+        "{canonical}(): Argument #1 ($iterator) must be of type {expected}, \0 given"
+    );
+    let diagnostic = Some(crate::ir::Immediate::Data(ctx.intern_string(&diagnostic)));
     let unboxed = ctx.emit_owned_value(
-        Op::MixedUnbox, vec![source.value], None, PhpType::Iterable,
+        Op::MixedUnbox, vec![source.value], diagnostic, PhpType::Iterable,
         Op::mixed_unbox_effects(&PhpType::Iterable), Some(span),
     );
     release_coerced_source_if_owned(ctx, source, Some(span));
