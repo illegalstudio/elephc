@@ -547,6 +547,28 @@ fn test_compound_guard_is_dropped_when_the_operand_can_write_the_place() {
     }
 }
 
+/// `unset` is a language construct whose signature has no by-reference parameter, yet it ends
+/// the binding of every place it names. elephc accepts it in expression position, so a later
+/// `||` operand can unset the guarded local: the guard is dropped for that local, including an
+/// element unset and a differently cased or qualified name, and kept for the other locals.
+#[test]
+fn test_compound_guard_is_dropped_when_the_operand_unsets_the_local() {
+    for source in [
+        "<?php declare(strict_types=1); function g(?string $x): string { if ($x === null || unset($x)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function g(?string $x): string { if ($x === null || \\UNSET($x)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function g(?string $x, ?string $y): string { if ($x === null || $y === null || unset($y)) { return ''; } return $y; }",
+    ] {
+        expect_error(source, "return type expects string, got string|null");
+    }
+    expect_error(
+        "<?php declare(strict_types=1); function g(?array $x): array { if ($x === null || unset($x['k'])) { return []; } return $x; }",
+        "return type expects array, got array<mixed>|array<mixed, mixed>|null",
+    );
+    expect_no_error(
+        "<?php declare(strict_types=1); function g(?string $x, ?string $y): string { if ($x === null || $y === null || unset($y)) { return ''; } return $x; }",
+    );
+}
+
 /// A reference element of an array literal aliases the local it is taken from, and the array
 /// carries that alias into any function it is passed to, by value or by reference. The guard
 /// on such a local is dropped across a calling operand: `poke($bucket)` can store `null`

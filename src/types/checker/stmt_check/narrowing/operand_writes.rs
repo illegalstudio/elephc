@@ -8,8 +8,8 @@
 //! Key details:
 //! - The walk is syntactic and conservative: an expression shape it does not know ends the
 //!   analysis, and the caller then drops every earlier guard, as it did before this module.
-//! - Only DIRECT writes are collected: assignments, increments, by-reference arguments and
-//!   by-reference closure captures. Code that runs behind a call can reach a local solely
+//! - Only DIRECT writes are collected: assignments, increments, `unset` operands, by-reference
+//!   arguments and by-reference closure captures. Code that runs behind a call can reach a local solely
 //!   through an alias, which the caller excludes with `Checker::local_binding_is_unaliased`.
 //! - A method or constructor call is resolved by NAME across every known class and interface,
 //!   since the receiver's class is not known here: an argument counts as written when any method
@@ -101,6 +101,11 @@ impl Checker {
                 let canonical = php_symbol_key(name.as_str().trim_start_matches('\\'));
                 if SCOPE_WRITING_BUILTINS.contains(&canonical.as_str()) {
                     return false;
+                }
+                if crate::types::checker::is_unset_call(&canonical) {
+                    // A language construct: its signature has no by-reference flag, yet it
+                    // ends the binding of every place it names.
+                    return self.collect_call_argument_writes(args, None, written);
                 }
                 let ref_params = self.direct_call_ref_params(name.as_str(), &canonical, args);
                 self.collect_call_argument_writes(args, ref_params.as_deref(), written)
