@@ -3192,6 +3192,49 @@ session.use_trans_sid: '0'>'' ''>'' ''>'0' '0'>'off' 'off'>'1' '1'>'1' '1'>'on' 
     assert!(response.ends_with(expected), "boolean session ini text diverged from php: {response:?}");
 }
 
+/// `session_start(['x' => v])` goes through the same text store as `ini_set()`: `ini_get()` reads
+/// back the string php stored (`false` is `""`, `"off"` stays `"off"`). The expected text is the
+/// output of the same script under `php -n` 8.5.10.
+#[test]
+fn session_start_boolean_options_keep_the_string_php_stores() {
+    let dir = make_test_dir("session_bool_start_text");
+    let src = r####"<?php
+ob_start();
+error_reporting(0);
+session_save_path(sys_get_temp_dir());
+$opts = ['use_strict_mode','cookie_httponly','cookie_secure','use_cookies','use_only_cookies','lazy_write','use_trans_sid'];
+$vals = [false, "", "0", "off", true, "1", "on", 0, 1, "yes"];
+$out = [];
+foreach ($opts as $o) {
+    $row = [];
+    foreach ($vals as $v) {
+        session_start([$o => $v]);
+        $row[] = var_export(ini_get('session.' . $o), true);
+        session_write_close();
+    }
+    $out[] = 'session.' . $o . ': ' . implode(' ', $row);
+}
+ob_end_clean();
+echo implode("\n", $out), "\n";
+"####;
+    let bin = compile_web(&dir, src, "app");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{}", port);
+    let mut child = spawn_server(&bin, &addr, "1");
+    let response = http_get(&addr, "/");
+    let _ = child.kill();
+    let _ = child.wait();
+    let expected = r####"session.use_strict_mode: '' '' '0' 'off' '1' '1' 'on' '0' '1' 'yes'
+session.cookie_httponly: '' '' '0' 'off' '1' '1' 'on' '0' '1' 'yes'
+session.cookie_secure: '' '' '0' 'off' '1' '1' 'on' '0' '1' 'yes'
+session.use_cookies: '' '' '0' 'off' '1' '1' 'on' '0' '1' 'yes'
+session.use_only_cookies: '' '' '0' 'off' '1' '1' 'on' '0' '1' 'yes'
+session.lazy_write: '' '' '0' 'off' '1' '1' 'on' '0' '1' 'yes'
+session.use_trans_sid: '' '' '0' 'off' '1' '1' 'on' '0' '1' 'yes'
+"####;
+    assert!(response.ends_with(expected), "session_start boolean option text diverged from php: {response:?}");
+}
+
 /// Verifies `ini_set()` moves the settable `opcache.*` directives under `--web` exactly as
 /// it does on CLI, without disturbing the session directives the web wrapper owns.
 ///
