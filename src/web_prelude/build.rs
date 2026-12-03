@@ -4856,7 +4856,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.cookie_secure")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_cookie_secure", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
+                    s_return(e_call("__elephc_session_bool_text", vec![e_str("session.cookie_secure"), e_call("elephc_web_session_get_cookie_secure", vec![])])),
                 ],
                 vec![],
                 None,
@@ -4864,7 +4864,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.cookie_partitioned")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_cookie_partitioned", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
+                    s_return(e_call("__elephc_session_bool_text", vec![e_str("session.cookie_partitioned"), e_call("elephc_web_session_get_cookie_partitioned", vec![])])),
                 ],
                 vec![],
                 None,
@@ -4872,7 +4872,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.cookie_httponly")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_cookie_httponly", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
+                    s_return(e_call("__elephc_session_bool_text", vec![e_str("session.cookie_httponly"), e_call("elephc_web_session_get_cookie_httponly", vec![])])),
                 ],
                 vec![],
                 None,
@@ -4880,7 +4880,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.use_strict_mode")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_strict_mode", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
+                    s_return(e_call("__elephc_session_bool_text", vec![e_str("session.use_strict_mode"), e_call("elephc_web_session_get_strict_mode", vec![])])),
                 ],
                 vec![],
                 None,
@@ -4888,7 +4888,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.use_cookies")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_use_cookies", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
+                    s_return(e_call("__elephc_session_bool_text", vec![e_str("session.use_cookies"), e_call("elephc_web_session_get_use_cookies", vec![])])),
                 ],
                 vec![],
                 None,
@@ -4896,7 +4896,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.use_only_cookies")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_use_only_cookies", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
+                    s_return(e_call("__elephc_session_bool_text", vec![e_str("session.use_only_cookies"), e_call("elephc_web_session_get_use_only_cookies", vec![])])),
                 ],
                 vec![],
                 None,
@@ -4904,7 +4904,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.lazy_write")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_lazy_write", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
+                    s_return(e_call("__elephc_session_bool_text", vec![e_str("session.lazy_write"), e_call("elephc_web_session_get_lazy_write", vec![])])),
                 ],
                 vec![],
                 None,
@@ -4912,7 +4912,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.use_trans_sid")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_use_trans_sid", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
+                    s_return(e_call("__elephc_session_bool_text", vec![e_str("session.use_trans_sid"), e_call("elephc_web_session_get_use_trans_sid", vec![])])),
                 ],
                 vec![],
                 None,
@@ -5012,6 +5012,57 @@ fn decl_fn_elephc_session_ini_bool() -> Stmt {
             ),
             s_return(e_ternary(e_var("value"), e_int(1), e_int(0))),
         ])
+        .build()
+}
+
+/// `__elephc_session_bool_text(option, flag)`: what `ini_get()` answers for a boolean `session.*`
+/// directive. php stores the string `ini_set()` was given and derives the flag from it, so the
+/// text the script set wins for as long as it still parses to the current flag; otherwise the
+/// canonical `"1"` / `"0"` (php's default for an off directive is `"0"`).
+fn decl_fn_elephc_session_bool_text() -> Stmt {
+    function("__elephc_session_bool_text")
+        .param("option", TypeExpr::Str)
+        .param("flag", TypeExpr::Int)
+        .returns(TypeExpr::Str)
+        .body(vec![
+            s_if(
+                e_binop(e_call("elephc_web_session_bool_text_has", vec![e_var("option")]), BinOp::StrictEq, e_int(1)),
+                vec![
+                    s_assign("text", e_call("elephc_web_session_bool_text_get", vec![e_var("option")])),
+                    s_if(
+                        e_binop(e_call("__elephc_session_ini_bool", vec![e_var("text")]), BinOp::StrictEq, e_var("flag")),
+                        vec![s_return(e_var("text"))],
+                        vec![],
+                        None,
+                    ),
+                ],
+                vec![],
+                None,
+            ),
+            s_return(e_ternary(e_binop(e_var("flag"), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
+        ])
+        .build()
+}
+
+fn decl_extern_session_bool_text_set() -> Stmt {
+    extern_fn("elephc_web_session_bool_text_set", "elephc_web")
+        .param("option", CType::Str)
+        .param("value", CType::Str)
+        .returns(CType::Void)
+        .build()
+}
+
+fn decl_extern_session_bool_text_has() -> Stmt {
+    extern_fn("elephc_web_session_bool_text_has", "elephc_web")
+        .param("option", CType::Str)
+        .returns(CType::Int)
+        .build()
+}
+
+fn decl_extern_session_bool_text_get() -> Stmt {
+    extern_fn("elephc_web_session_bool_text_get", "elephc_web")
+        .param("option", CType::Str)
+        .returns(CType::Str)
         .build()
 }
 
@@ -5488,6 +5539,14 @@ fn decl_fn_ini_set() -> Stmt {
                 e_binop(e_var("option"), BinOp::StrictEq, e_str("session.use_trans_sid")),
                 vec![
                     s_expr(e_call("elephc_web_session_set_use_trans_sid", vec![e_call("__elephc_session_ini_bool", vec![e_var("value")])])),
+                ],
+                vec![],
+                None,
+            ),
+            s_if(
+                e_binop(e_binop(e_binop(e_binop(e_binop(e_binop(e_binop(e_binop(e_var("option"), BinOp::StrictEq, e_str("session.cookie_secure")), BinOp::Or, e_binop(e_var("option"), BinOp::StrictEq, e_str("session.cookie_partitioned"))), BinOp::Or, e_binop(e_var("option"), BinOp::StrictEq, e_str("session.cookie_httponly"))), BinOp::Or, e_binop(e_var("option"), BinOp::StrictEq, e_str("session.use_strict_mode"))), BinOp::Or, e_binop(e_var("option"), BinOp::StrictEq, e_str("session.use_cookies"))), BinOp::Or, e_binop(e_var("option"), BinOp::StrictEq, e_str("session.use_only_cookies"))), BinOp::Or, e_binop(e_var("option"), BinOp::StrictEq, e_str("session.lazy_write"))), BinOp::Or, e_binop(e_var("option"), BinOp::StrictEq, e_str("session.use_trans_sid"))),
+                vec![
+                    s_expr(e_call("elephc_web_session_bool_text_set", vec![e_var("option"), e_cast(CastType::String, e_var("value"))])),
                 ],
                 vec![],
                 None,
@@ -6036,6 +6095,10 @@ pub(crate) fn web_declarations_with_environment(
             decl_fn_ini_get(),
             decl_fn_elephc_session_ini_perdir(),
             decl_fn_elephc_session_ini_bool(),
+            decl_fn_elephc_session_bool_text(),
+            decl_extern_session_bool_text_set(),
+            decl_extern_session_bool_text_has(),
+            decl_extern_session_bool_text_get(),
             decl_fn_elephc_session_name_valid(),
             decl_fn_ini_set(),
             decl_fn_elephc_ini_session_details(),
@@ -6062,6 +6125,10 @@ pub(crate) fn web_declarations_with_environment(
         // (`php -d output_buffering=4096 -S`): the response head stays editable until that many
         // bytes were produced. The value comes from `--ini` at compile time or from the runtime
         // `ELEPHC_INI_output_buffering` environment variable (the runtime one wins).
+        declarations.push(extern_fn("elephc_web_output_buffering", "elephc_web")
+            .param("compiled", CType::Int)
+            .returns(CType::Int)
+            .build());
         declarations.push(crate::shared_ini_prelude::output_buffering_start_decl());
         declarations.push(s_expr(e_call(
             "__elephc_output_buffering_start",
@@ -6125,10 +6192,6 @@ pub(crate) fn session_declarations(
             decl_extern_elephc_web_session_set_serialize_handler(),
             decl_extern_elephc_web_session_get_gc_probability(),
             decl_extern_elephc_web_session_set_gc_probability(),
-        declarations.push(extern_fn("elephc_web_output_buffering", "elephc_web")
-            .param("compiled", CType::Int)
-            .returns(CType::Int)
-            .build());
             decl_extern_elephc_web_session_get_gc_divisor(),
             decl_extern_elephc_web_session_set_gc_divisor(),
             decl_extern_elephc_web_session_get_gc_maxlifetime(),
@@ -6222,6 +6285,10 @@ pub(crate) fn session_declarations(
         declarations.extend([
             decl_fn_elephc_session_ini_perdir(),
             decl_fn_elephc_session_ini_bool(),
+            decl_fn_elephc_session_bool_text(),
+            decl_extern_session_bool_text_set(),
+            decl_extern_session_bool_text_has(),
+            decl_extern_session_bool_text_get(),
             decl_fn_elephc_session_name_valid(),
             decl_fn_elephc_ini_session_details(),
             decl_fn_elephc_ini_session_detail_value(),

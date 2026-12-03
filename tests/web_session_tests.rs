@@ -3150,6 +3150,48 @@ echo implode('#', $parts);"#;
     );
 }
 
+/// php keeps the string `ini_set()` was given for a boolean `session.*` directive and derives the
+/// flag from it, so `false` reads back `""`, `"off"` stays `"off"` and `true` reads `"1"`; the
+/// returned previous value is the stored text too. The expected text is the output of the same
+/// script under `php -n` 8.5.10 (an output buffer keeps the deprecations away from the head).
+#[test]
+fn session_boolean_ini_set_keeps_the_string_php_stores() {
+    let dir = make_test_dir("session_bool_ini_text");
+    let src = r####"<?php
+ob_start();
+error_reporting(0);
+$opts = ['session.use_strict_mode','session.cookie_httponly','session.cookie_secure','session.use_cookies','session.use_only_cookies','session.lazy_write','session.use_trans_sid'];
+$vals = [false, "", "0", "off", true, "1", "on", 0, 1, "yes"];
+$out = [];
+foreach ($opts as $o) {
+    $row = [];
+    foreach ($vals as $v) {
+        $old = ini_set($o, $v);
+        $row[] = var_export($old, true) . '>' . var_export(ini_get($o), true);
+    }
+    $out[] = $o . ': ' . implode(' ', $row);
+}
+ob_end_clean();
+echo implode("\n", $out), "\n";
+"####;
+    let bin = compile_web(&dir, src, "app");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{}", port);
+    let mut child = spawn_server(&bin, &addr, "1");
+    let response = http_get(&addr, "/");
+    let _ = child.kill();
+    let _ = child.wait();
+    let expected = r####"session.use_strict_mode: '0'>'' ''>'' ''>'0' '0'>'off' 'off'>'1' '1'>'1' '1'>'on' 'on'>'0' '0'>'1' '1'>'yes'
+session.cookie_httponly: '0'>'' ''>'' ''>'0' '0'>'off' 'off'>'1' '1'>'1' '1'>'on' 'on'>'0' '0'>'1' '1'>'yes'
+session.cookie_secure: '0'>'' ''>'' ''>'0' '0'>'off' 'off'>'1' '1'>'1' '1'>'on' 'on'>'0' '0'>'1' '1'>'yes'
+session.use_cookies: '1'>'' ''>'' ''>'0' '0'>'off' 'off'>'1' '1'>'1' '1'>'on' 'on'>'0' '0'>'1' '1'>'yes'
+session.use_only_cookies: '1'>'' ''>'' ''>'0' '0'>'off' 'off'>'1' '1'>'1' '1'>'on' 'on'>'0' '0'>'1' '1'>'yes'
+session.lazy_write: '1'>'' ''>'' ''>'0' '0'>'off' 'off'>'1' '1'>'1' '1'>'on' 'on'>'0' '0'>'1' '1'>'yes'
+session.use_trans_sid: '0'>'' ''>'' ''>'0' '0'>'off' 'off'>'1' '1'>'1' '1'>'on' 'on'>'0' '0'>'1' '1'>'yes'
+"####;
+    assert!(response.ends_with(expected), "boolean session ini text diverged from php: {response:?}");
+}
+
 /// Verifies `ini_set()` moves the settable `opcache.*` directives under `--web` exactly as
 /// it does on CLI, without disturbing the session directives the web wrapper owns.
 ///
