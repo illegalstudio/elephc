@@ -1192,7 +1192,11 @@ class XMLWriter {
 
     public static function toStream(mixed $stream): static {
         if (!is_resource($stream)) {
-            throw new TypeError("XMLWriter::toStream(): Argument #1 (\$stream) must be of type resource, " . gettype($stream) . " given");
+            $type = gettype($stream);
+            if ($type === "resource (closed)") {
+                throw new TypeError("XMLWriter::toStream(): supplied resource is not a valid stream resource");
+            }
+            throw new TypeError("XMLWriter::toStream(): Argument #1 (\$stream) must be of type resource, " . $type . " given");
         }
         $writer = new static();
         $writer->__elephc_reset();

@@ -1212,6 +1212,9 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
     emit_eval_context_epilogue_cleanup(ctx);
     // Per-request local teardown may run PHP destructors, so it belongs inside
     // the request's `{main}` frame just like process-exit teardown does.
+    if ctx.module.extern_decls.iter().any(|d| d.name == "elephc_pg_ini_boot") {
+        ctx.emitter.bl_c("elephc_pg_request_end");
+    }
     emit_instr_exit(ctx);
     // Under `--web` the handler returns to the bridge server loop instead of
     // exiting, so the exit-based main epilogue (where `--gc-stats` normally

@@ -64,6 +64,8 @@ mod stream_bucket_arch;
 mod close_crypto_arch;
 mod stream_read_helpers;
 mod context_result_helpers;
+pub(crate) mod pgsql_legacy;
+pub(crate) mod pgsql_weak;
 mod resource_handles;
 mod seek_hash_arch;
 mod boxing_helpers;

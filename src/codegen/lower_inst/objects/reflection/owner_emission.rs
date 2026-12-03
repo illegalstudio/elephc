@@ -100,6 +100,19 @@ pub(super) fn emit_reflection_owner_metadata(
         matches!(class_name, "ReflectionClass" | "ReflectionObject" | "ReflectionEnum");
     if let Some(reflected_name) = metadata.reflected_name.as_deref() {
         emit_reflection_owner_string_property_by_name(ctx, class_name, "__name", reflected_name)?;
+        let module = if is_reflection_class_owner {
+            elephc_builtin_contract::lookup_class(reflected_name).map(|contract| contract.module)
+        } else if class_name == "ReflectionFunction" && reflection_function_or_method_is_internal(ctx, class_name, metadata) {
+            elephc_builtin_contract::lookup(reflected_name).map(|contract| contract.module)
+        } else if class_name == "ReflectionMethod" {
+            metadata.parent_class_name.as_deref().and_then(elephc_builtin_contract::lookup_class)
+                .map(|contract| contract.module)
+        } else {
+            None
+        };
+        if let Some(module) = module.filter(|module| module.is_php()) {
+            emit_reflection_owner_string_property_by_name(ctx, class_name, "__extension_name", module.registered_name())?;
+        }
         let public_name_offset = ctx
             .module
             .class_infos

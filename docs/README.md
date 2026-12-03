@@ -75,6 +75,7 @@ Standard PHP features supported by elephc. Implemented PHP syntax is intended to
 - [Magic Constants](php/magic-constants.md) — `__DIR__`, `__FILE__`, `__LINE__`, `__FUNCTION__`, `__CLASS__`, `__METHOD__`, `__NAMESPACE__`, `__TRAIT__`
 - [Fibers](php/fibers.md) — cooperative coroutines (PHP 8.1+ Fiber): start, suspend, resume, FiberError
 - [Generators](php/generators.md) — `yield`, `yield from`, `Generator::send` / `throw` / `getReturn`, stackful coroutine codegen
+- [PostgreSQL](php/pgsql.md) - procedural queries, parameter binding, results and the managed libpq client
 - [PDO (Databases)](php/pdo.md) — PDO connections, prepared statements, fetch modes, transactions, and PDOException for SQLite, PostgreSQL, and MySQL/MariaDB drivers
 - [mysqli (MySQL / MariaDB)](php/mysqli.md): connections, TLS, streamed and buffered results, reference-bound prepared statements, asynchronous queries, statistics, and the documented differences from mysqlnd
 - [Date and Time](php/datetime.md) — `DateTime`, `DateTimeImmutable`, `DateTimeZone`, `DateInterval`: construct, format, setters, `add`/`sub`, `diff`

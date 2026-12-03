@@ -96,6 +96,7 @@ fn check_source_with_defines_and_options(
     let ast = elephc::xml_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::fileinfo_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::ftp_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = elephc::pgsql_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::tokenizer_prelude::inject_if_used_with_web(ast, false, 134_217_728, false, &mut prelude_inventory);
     let ast = elephc::pcre_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::dom_html_prelude::inject_if_used(ast, false, &mut prelude_inventory);
@@ -141,6 +142,7 @@ fn check_source_full(src: &str) -> Result<elephc::types::CheckResult, elephc::er
     let ast = elephc::xml_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::fileinfo_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::ftp_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = elephc::pgsql_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::tokenizer_prelude::inject_if_used_with_web(ast, false, 134_217_728, false, &mut prelude_inventory);
     let ast = elephc::pcre_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::dom_html_prelude::inject_if_used(ast, false, &mut prelude_inventory);
@@ -536,3 +538,6 @@ mod filter;
 
 #[path = "error_tests/ftp.rs"]
 mod ftp;
+
+#[path = "error_tests/pgsql.rs"]
+mod pgsql;

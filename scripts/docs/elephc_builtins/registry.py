@@ -80,6 +80,7 @@ REGISTRY_AREA_DEFAULTS: Dict[str, Tuple[str, str]] = {
     "date": ("Date", "Date"),
     "calendar": ("Date", "Calendar"),
     "mysqli": ("Database", "mysqli"),
+    "pgsql": ("Database", "PostgreSQL"),
     "pdo": ("Database", "PDO"),
     "web": ("Web", "Web"),
     "image": ("Image", "Image"),

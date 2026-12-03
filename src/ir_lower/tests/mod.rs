@@ -264,6 +264,7 @@ fn try_lower_source_at_for_target_with_reachability(
         crate::resolver::resolve_collecting_includes_with_defines(parsed, parent, &defines)
             .expect("resolver failed");
     let ast = crate::autoload::collect_aliases(ast).expect("alias collection failed");
+    let needs_pgsql = crate::pgsql_prelude::program_uses_surface(&ast);
     let mut prelude_inventory = crate::optimize::reachability::PreludeInventory::new();
     let ast = crate::pdo_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     // Same injection order as `pipeline::compile`: mysqli after PDO, so the
@@ -328,6 +329,12 @@ fn try_lower_source_at_for_target_with_reachability(
         &mut prelude_inventory,
     );
     let ast = crate::pcre_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = if needs_pgsql {
+        let ast = crate::pgsql_prelude::inject_if_used(ast, true, &mut prelude_inventory);
+        crate::pgsql_prelude::ini::route(ast, &mut prelude_inventory)
+    } else {
+        ast
+    };
     let ast = crate::name_resolver::resolve(ast).expect("name resolution failed");
     let (ast, _) = crate::autoload::run_collecting_included_with_defines(
         ast,

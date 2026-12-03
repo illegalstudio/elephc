@@ -36,5 +36,8 @@ pub(in crate::interpreter) fn eval_gettype_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let tag = values.type_tag(value)?;
+    if tag == EVAL_TAG_RESOURCE && (values.raw_value_word(value)? as i64) < 0 {
+        return values.string("resource (closed)");
+    }
     values.string(eval_gettype_name(tag))
 }

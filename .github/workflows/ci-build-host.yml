@@ -56,6 +56,7 @@ env:
     -p elephc-xml
     -p elephc-tidy
     -p elephc-zip
+    -p elephc-pgsql
     -p elephc-fileinfo
     -p elephc-ftp
     -p elephc-tokenizer

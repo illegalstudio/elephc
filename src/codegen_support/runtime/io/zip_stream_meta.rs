@@ -41,6 +41,17 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x21, x2");                                         // x21 = URI length
     emitter.instruction("mov x22, #0");                                         // x22 = kind (0 = generic)
 
+    emitter.instruction("cmp x21, #19");                                        // check the PostgreSQL socket scheme length
+    emitter.instruction("b.lt __rt_zrsm_zip");                                  // shorter names may still identify a ZIP stream
+    emitter.instruction("mov x0, x20");                                         // supply the stream URI
+    abi_symbol(emitter, "x1", "_meta_pgsql_socket_scheme");
+    emitter.instruction("mov x2, #19");                                         // compare exactly the URI scheme
+    emitter.bl_c("memcmp");                                                     // identify a PostgreSQL socket stream
+    emitter.instruction("cbnz w0, __rt_zrsm_zip");                              // try ZIP and generic stream kinds next
+    emitter.instruction("mov x22, #3");                                         // record the PostgreSQL socket kind
+    emitter.instruction("b __rt_zrsm_store");                                   // publish metadata for the selected slot
+    emitter.label("__rt_zrsm_zip");
+
     // -- zip:// prefix --
     emitter.instruction("cmp x21, #6");                                         // at least "zip://" long?
     emitter.instruction("b.lt __rt_zrsm_memory");                               // too short for zip://
@@ -167,6 +178,18 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbx, rcx");                                        // rbx = fopen mode bytes
     emitter.instruction("mov QWORD PTR [rsp], r8");                             // [rsp] = fopen mode length
     emitter.instruction("xor r15d, r15d");                                      // r15 = kind (0 = generic)
+
+    emitter.instruction("cmp r14, 19");                                         // check the PostgreSQL socket scheme length
+    emitter.instruction("jl __rt_zrsm_zip_x86");                                // shorter names may still identify a ZIP stream
+    emitter.instruction("mov rdi, r13");                                        // supply the stream URI
+    abi_symbol(emitter, "rsi", "_meta_pgsql_socket_scheme");
+    emitter.instruction("mov edx, 19");                                         // compare exactly the URI scheme
+    emitter.bl_c("memcmp");                                                     // identify a PostgreSQL socket stream
+    emitter.instruction("test eax, eax");                                       // inspect the prefix comparison
+    emitter.instruction("jnz __rt_zrsm_zip_x86");                               // try ZIP and generic stream kinds next
+    emitter.instruction("mov r15d, 3");                                         // record the PostgreSQL socket kind
+    emitter.instruction("jmp __rt_zrsm_store_x86");                             // publish metadata for the selected slot
+    emitter.label("__rt_zrsm_zip_x86");
 
     // -- zip:// prefix --
     emitter.instruction("cmp r14, 6");                                          // at least "zip://" long?

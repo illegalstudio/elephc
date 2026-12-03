@@ -51,6 +51,7 @@ mod property_members;
 mod property_defaults_fold;
 mod default_members;
 mod parameter_defaults;
+mod pgsql;
 mod object_defaults;
 mod default_export;
 mod names_constants;

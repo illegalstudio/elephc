@@ -3639,7 +3639,8 @@ fn class_serialization_denied(class_name: &str, classes: &HashMap<String, ClassI
         let Some(info) = classes.get(current) else {
             return false;
         };
-        if info.is_internal && NOT_SERIALIZABLE_BUILTIN_CLASSES.contains(&current) {
+        if info.is_internal && (NOT_SERIALIZABLE_BUILTIN_CLASSES.contains(&current)
+            || elephc_builtin_contract::lookup_class(current).is_some_and(|class| class.not_serializable)) {
             return true;
         }
         let Some(parent) = info.parent.as_deref() else {

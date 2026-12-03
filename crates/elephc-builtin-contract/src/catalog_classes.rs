@@ -20,6 +20,7 @@ macro_rules! class {
         $(, targets: $targets:expr)? $(, operators: $operators:expr)?
         $(, cloneable: $cloneable:literal)?
         $(, dynamic_deprecated: $dynamic_deprecated:literal)?
+        $(, no_dynamic: $no_dynamic:literal)? $(, not_serializable: $not_serializable:literal)?
         $(, dynamic_first: $dynamic_first:literal)?
         $(, hidden_properties: $hidden_properties:expr)?
         $(, visible_methods: $visible_methods:expr)? $(,)?
@@ -28,6 +29,8 @@ macro_rules! class {
             cloneable: class!(@cloneable $($cloneable)?),
             operators: class!(@operators $($operators)?),
             dynamic_properties_deprecated: class!(@flag $($dynamic_deprecated)?),
+            no_dynamic_properties: class!(@flag $($no_dynamic)?),
+            not_serializable: class!(@flag $($not_serializable)?),
             dump_dynamic_properties_first: class!(@flag $($dynamic_first)?),
             id: BuiltinId::from_canonical_name($canonical),
             name: $name,
@@ -63,6 +66,9 @@ pub(crate) static CLASSES: &[ClassContract] = &[
     class!("Elephc\\Web\\Request", "elephc\\web\\request", Class, Elephc, Prelude),
     class!("Elephc\\Web\\WorkerApplication", "elephc\\web\\workerapplication", Interface, Elephc, Prelude),
     class!("Elephc\\Web\\Worker", "elephc\\web\\worker", Class, Elephc, Prelude),
+    class!("PgSql\\Connection", "pgsql\\connection", Class, Pgsql, Prelude, since: Php81, cloneable: false, no_dynamic: true, not_serializable: true, hidden_properties: &["handle", "__elephc_row", "__elephc_pending_handle"], visible_methods: &[]),
+    class!("PgSql\\Result", "pgsql\\result", Class, Pgsql, Prelude, since: Php81, cloneable: false, no_dynamic: true, not_serializable: true, hidden_properties: &["handle", "__elephc_row", "__elephc_pending_handle"], visible_methods: &[]),
+    class!("PgSql\\Lob", "pgsql\\lob", Class, Pgsql, Prelude, since: Php81, cloneable: false, no_dynamic: true, not_serializable: true, hidden_properties: &["handle", "__elephc_row", "__elephc_pending_handle"], visible_methods: &[]),
     class!("__ElephcFinfoHandle", "__elephcfinfohandle", Class, Elephc, Prelude, internal: true),
     class!("__ElephcCallableSessionHandler", "__elephccallablesessionhandler", Class, Elephc, Prelude, internal: true),
     class!("__ElephcDOMNodeListIterator", "__elephcdomnodelistiterator", Class, Elephc, Prelude, internal: true),

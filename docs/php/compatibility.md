@@ -10,7 +10,7 @@ sidebar:
 
 Baseline: **PHP 8.5.10** (CLI snapshot of 2026-12-02, 68 extensions, 2175 functions, 329 classes, 3189 constants).
 
-Overall coverage: functions **1294 / 2175** (59%), classes **207 / 329** (63%), constants **1795 / 3189** (56%).
+Overall coverage: functions **1417 / 2175** (65%), classes **210 / 329** (64%), constants **1871 / 3189** (59%).
 
 ## Coverage by PHP module
 
@@ -55,7 +55,7 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | [`pdo_odbc`](./pdo.md#functions) | - | 1 / 1 · 100% | 0 / 1 · 0% |
 | [`pdo_pgsql`](./pdo.md#functions) | - | 1 / 1 · 100% | - |
 | [`pdo_sqlite`](./pdo.md#functions) | - | 1 / 1 · 100% | - |
-| `pgsql` | 0 / 123 · 0% | 0 / 3 · 0% | 0 / 76 · 0% |
+| [`pgsql`](./pgsql.md#functions) | 123 / 123 · 100% | 3 / 3 · 100% | 76 / 76 · 100% |
 | `phar` | - | 3 / 4 · 75% | - |
 | [`posix`](./pcntl.md#functions) | 9 / 41 · 22% | - | 0 / 43 · 0% |
 | `random` | 9 / 9 · 100% | 11 / 11 · 100% | 2 / 2 · 100% |
@@ -111,7 +111,7 @@ In addition, elephc implements 3 PHP language constructs that PHP does not count
 
 elephc also defines 1 constant(s) at runtime that PHP registers only in specific states and never lists statically: `SID`.
 
-elephc also implements 3 symbol(s) that PHP added AFTER this baseline release, so they cannot be counted against it: `MYSQLI_OPT_COMPRESS` (PHP 8.6), `SortDirection` (PHP 8.6), `mysqli_quote_string()` (PHP 8.6).
+elephc also implements 4 symbol(s) that PHP added AFTER this baseline release, so they cannot be counted against it: `MYSQLI_OPT_COMPRESS` (PHP 8.6), `PGSQL_CONNECTION_SSL_STARTUP` (PHP 8.6), `SortDirection` (PHP 8.6), `mysqli_quote_string()` (PHP 8.6).
 
 The baseline PHP build does not expose these platform-dependent symbols, so they are excluded from its coverage percentages: `pcntl_getcpu()` (PHP build guard HAVE_SCHED_GETCPU), `pcntl_getqos_class()` (target-specific), `pcntl_setns()` (PHP build guard HAVE_PIDFD_OPEN), `pcntl_setqos_class()` (target-specific).
 

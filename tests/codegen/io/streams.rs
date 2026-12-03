@@ -6435,11 +6435,12 @@ stream_wrapper_register("ww","W");
 $f=fopen("ww://x","r");
 $x = stream_get_contents($f);
 echo "[$x]";
+echo "|open=" . gettype($f);
 fclose($f);
 echo "|t=" . gettype($f);
 "#,
     );
-    assert_eq!(out, "[hello, world!]|t=resource");
+    assert_eq!(out, "[hello, world!]|open=resource|t=resource (closed)");
 }
 
 /// Verifies compiled PHP output for fopen user wrapper fpassthru writes and counts.
@@ -6461,11 +6462,12 @@ stream_wrapper_register("ww","W");
 $f=fopen("ww://x","r");
 $n=fpassthru($f);
 echo "|n=$n";
+echo "|open=" . gettype($f);
 fclose($f);
 echo "|t=" . gettype($f);
 "#,
     );
-    assert_eq!(out, "Hello, world!|n=13|t=resource");
+    assert_eq!(out, "Hello, world!|n=13|open=resource|t=resource (closed)");
 }
 
 /// Verifies compiled PHP output for fopen user wrapper fgets reads lines.
@@ -6486,11 +6488,12 @@ class W {
 stream_wrapper_register("ww","W");
 $f=fopen("ww://x","r");
 while (($l = fgets($f)) !== false) { echo "[" . rtrim($l, "\n") . "]"; }
+echo "|open=" . gettype($f);
 fclose($f);
 echo "|t=" . gettype($f);
 "#,
     );
-    assert_eq!(out, "[line1][line2][last]|t=resource");
+    assert_eq!(out, "[line1][line2][last]|open=resource|t=resource (closed)");
 }
 
 /// Verifies compiled PHP output for fopen user wrapper fscanf reads through stream read.
@@ -6539,11 +6542,12 @@ $dst=fopen("php://temp","r+");
 $n=stream_copy_to_stream($src,$dst);
 rewind($dst);
 echo "n=$n|got=[" . stream_get_contents($dst) . "]";
+echo "|open=" . gettype($src);
 fclose($src); fclose($dst);
 echo "|st=" . gettype($src);
 "#,
     );
-    assert_eq!(out, "n=13|got=[copy-me-over!]|st=resource");
+    assert_eq!(out, "n=13|got=[copy-me-over!]|open=resource|st=resource (closed)");
 }
 
 /// Verifies compiled PHP output for fopen user wrapper ftell dispatches to stream tell.
@@ -7641,12 +7645,13 @@ $d1 = opendir("cd");
 closedir($d1);
 $d2 = opendir("cd");
 $e = readdir($d2);
+echo (is_resource($d2) ? "open|" : "?|");
 closedir($d2);
-echo (is_resource($d2) ? "r" : "?");
+echo (is_resource($d2) ? "?|" : "closed|");
 echo (is_string($e) ? "ok" : "no");
 "#,
     );
-    assert_eq!(out, "rok");
+    assert_eq!(out, "open|closed|ok");
 }
 
 /// Verifies compiled PHP output for array literal of resources round trips.

@@ -49,9 +49,9 @@ jobs:
             *) exit 1 ;;
           esac
           cargo build --locked --target "$triple" \
-            -p elephc-curl -p elephc-xml -p elephc-tidy -p elephc-fileinfo -p elephc-gmp -p elephc-sodium -p elephc-password \
+            -p elephc-crypto -p elephc-curl -p elephc-xml -p elephc-tidy -p elephc-fileinfo -p elephc-gmp -p elephc-sodium -p elephc-password \
             -p elephc-tokenizer -p elephc-phar -p elephc-tls -p elephc-uri -p elephc-zip \
-            -p elephc-ftp
+            -p elephc-ftp -p elephc-pgsql
           echo "triple=$triple" >> "$GITHUB_OUTPUT"
       - name: Publish iOS bridge outputs
         id: publish
@@ -60,6 +60,7 @@ jobs:
           target: ${{ matrix.target }}
           kind: ios
           files: |
+            target/${{ steps.build.outputs.triple }}/debug/libelephc_crypto.a
             target/${{ steps.build.outputs.triple }}/debug/libelephc_curl.a
             target/${{ steps.build.outputs.triple }}/debug/libelephc_xml.a
             target/${{ steps.build.outputs.triple }}/debug/libelephc_tidy.a
@@ -73,6 +74,7 @@ jobs:
             target/${{ steps.build.outputs.triple }}/debug/libelephc_uri.a
             target/${{ steps.build.outputs.triple }}/debug/libelephc_zip.a
             target/${{ steps.build.outputs.triple }}/debug/libelephc_ftp.a
+            target/${{ steps.build.outputs.triple }}/debug/libelephc_pgsql.a
 
   inventory:
     needs: build

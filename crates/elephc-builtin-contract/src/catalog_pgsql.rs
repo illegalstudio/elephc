@@ -1,0 +1,333 @@
+//! Purpose:
+//! Describes the procedural PostgreSQL functions exposed by the PHP extension.
+//!
+//! Called from:
+//! - The shared builtin registry and the pgsql prelude detector.
+//!
+//! Key details:
+//! - The reference declarations are ext/pgsql/pgsql.stub.php from php-8.5.10.
+//! - The reflection types describe the PHP-visible signature independently of bridge storage.
+
+use crate::{Area, BuiltinContract, BuiltinDeprecation, BuiltinId, BuiltinKind, DefaultSpec as D, ParamSpec, PhpModule, PhpVersion, TypeSpec as T};
+
+/// Returns the internal PostgreSQL declaration for a reflected PHP function name.
+pub fn pgsql_function(name: &str) -> Option<&'static BuiltinContract> {
+    crate::lookup(name.trim_start_matches('\\'))
+        .filter(|function| function.module == PhpModule::Pgsql)
+}
+
+/// Declares a by-value PHP parameter.
+macro_rules! p {
+    ($name:literal, $ty:expr) => { ParamSpec { name: $name, ty: $ty, default: None, by_ref: false } };
+    ($name:literal, $ty:expr, $default:expr) => { ParamSpec { name: $name, ty: $ty, default: Some($default), by_ref: false } };
+}
+
+/// Joins the public signature to its PostgreSQL prelude and eval routes.
+macro_rules! pg {
+    ($name:literal, [$($param:expr),*], $returns:expr, $since:expr, $deprecated:expr, $summary:literal) => {
+        BuiltinContract {
+            id: BuiltinId::from_canonical_name($name), name: $name, area: Area::Io,
+            module: PhpModule::Pgsql, since: $since, kind: BuiltinKind::PreludeProvided,
+            params: &[$($param),*], variadic: None, variadic_by_ref: false, min_args: None,
+            max_args: None, arity_error: None, returns: $returns, by_ref_return: false,
+            summary: $summary, examples: &[], php_manual: None, deprecation: $deprecated,
+            extension: false, internal: false, requirements: &[],
+        }
+    };
+}
+
+/// Returns PostgreSQL functions in the extension's registration order.
+pub fn pgsql_functions() -> &'static [BuiltinContract] {
+    CONTRACTS
+}
+
+/// Concrete argument slots used by the compiled wrappers for PHP's overloaded calls.
+/// PHP uses UNKNOWN for omitted arguments, which has no literal PHP expression.
+/// The wrappers inspect the argument count or connection type to select the overload.
+pub(crate) fn overload_params(name: &str) -> Option<&'static [ParamSpec]> {
+    let params: &'static [ParamSpec] = match name {
+        "pg_query" | "pg_exec" =>
+            &[p!("connection", T::Untyped), p!("query", T::Str, D::Str(""))],
+        "pg_query_params" =>
+            &[p!("connection", T::Untyped), p!("query", T::Untyped), p!("params", T::Array, D::EmptyArray)],
+        "pg_prepare" =>
+            &[p!("connection", T::Untyped), p!("statement_name", T::Untyped), p!("query", T::Untyped, D::Null)],
+        "pg_execute" =>
+            &[p!("connection", T::Untyped), p!("statement_name", T::Untyped), p!("params", T::Untyped, D::Null)],
+        "pg_fetch_result" | "pg_result" | "pg_field_prtlen" | "pg_fieldprtlen" |
+        "pg_field_is_null" | "pg_fieldisnull" =>
+            &[p!("result", T::Class("PgSql\\Result")), p!("row", T::Untyped), p!("field", T::Untyped, D::Null)],
+        "pg_parameter_status" =>
+            &[p!("connection", T::Untyped), p!("name", T::Untyped, D::Null)],
+        "pg_set_client_encoding" | "pg_setclientencoding" =>
+            &[p!("connection", T::Untyped), p!("encoding", T::Untyped, D::Null)],
+        "pg_set_error_verbosity" =>
+            &[p!("connection", T::Untyped), p!("verbosity", T::Untyped, D::Null)],
+        "pg_escape_bytea" | "pg_escape_string" | "pg_escape_identifier" | "pg_escape_literal" =>
+            &[p!("connection", T::Untyped), p!("string", T::Str, D::Str(""))],
+        "pg_put_line" =>
+            &[p!("connection", T::Mixed), p!("query", T::Str, D::Str(""))],
+        "pg_lo_create" | "pg_locreate" =>
+            &[p!("connection", T::Mixed, D::Null), p!("oid", T::Mixed, D::Null)],
+        "pg_lo_export" | "pg_loexport" =>
+            &[p!("connection", T::Mixed), p!("oid", T::Mixed, D::Null), p!("filename", T::Mixed, D::Null)],
+        "pg_lo_import" | "pg_loimport" =>
+            &[p!("connection", T::Mixed), p!("filename", T::Mixed, D::Null), p!("oid", T::Mixed, D::Null)],
+        "pg_lo_open" | "pg_loopen" =>
+            &[p!("connection", T::Mixed), p!("oid", T::Mixed, D::Null), p!("mode", T::Str, D::Str(""))],
+        "pg_lo_unlink" | "pg_lounlink" =>
+            &[p!("connection", T::Mixed), p!("oid", T::Mixed, D::Null)],
+        _ => return None,
+    };
+    Some(params)
+}
+
+/// Public functions and legacy aliases in php-src registration order.
+pub(crate) static CONTRACTS: &[BuiltinContract] = &[
+    pg!("pg_connect", [p!("connection_string", T::Str), p!("flags", T::Int, D::Int(0))],
+        T::Union(&[T::Class("PgSql\\Connection"), T::False]), None, None, "Opens a PostgreSQL connection."),
+    pg!("pg_pconnect", [p!("connection_string", T::Str), p!("flags", T::Int, D::Int(0))],
+        T::Union(&[T::Class("PgSql\\Connection"), T::False]), None, None, "Opens a persistent PostgreSQL connection."),
+    pg!("pg_connect_poll", [p!("connection", T::Class("PgSql\\Connection"))],
+        T::Int, None, None, "Advances an asynchronous connection attempt."),
+    pg!("pg_close", [p!("connection", T::Nullable(&T::Class("PgSql\\Connection")), D::Null)],
+        T::True, None, None, "Releases a PostgreSQL connection."),
+    pg!("pg_dbname", [p!("connection", T::Nullable(&T::Class("PgSql\\Connection")), D::Null)],
+        T::Str, None, None, "Returns the database name."),
+    pg!("pg_last_error", [p!("connection", T::Nullable(&T::Class("PgSql\\Connection")), D::Null)],
+        T::Str, None, None, "Returns the connection's latest error message."),
+    pg!("pg_errormessage", [p!("connection", T::Nullable(&T::Class("PgSql\\Connection")), D::Null)],
+        T::Str, None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_last_error() instead")), "Deprecated alias. Use pg_last_error() instead."),
+    pg!("pg_options", [p!("connection", T::Nullable(&T::Class("PgSql\\Connection")), D::Null)],
+        T::Str, None, None, "Returns the connection's startup options."),
+    pg!("pg_port", [p!("connection", T::Nullable(&T::Class("PgSql\\Connection")), D::Null)],
+        T::Str, None, None, "Returns the port used by the connection."),
+    pg!("pg_tty", [p!("connection", T::Nullable(&T::Class("PgSql\\Connection")), D::Null)],
+        T::Str, None, None, "Returns the legacy TTY connection setting."),
+    pg!("pg_host", [p!("connection", T::Nullable(&T::Class("PgSql\\Connection")), D::Null)],
+        T::Str, None, None, "Returns the host used by the connection."),
+    pg!("pg_version", [p!("connection", T::Nullable(&T::Class("PgSql\\Connection")), D::Null)],
+        T::Array, None, None, "Returns client, protocol and server version information."),
+    pg!("pg_jit", [p!("connection", T::Nullable(&T::Class("PgSql\\Connection")), D::Null)],
+        T::Array, Some(PhpVersion::Php84), None, "Returns the server's JIT provider and JIT setting."),
+    pg!("pg_parameter_status", [p!("connection", T::Untyped), p!("name", T::Str, D::Expr("UNKNOWN"))],
+        T::Union(&[T::Str, T::False]), None, None, "Reads a server parameter reported by libpq."),
+    pg!("pg_ping", [p!("connection", T::Nullable(&T::Class("PgSql\\Connection")), D::Null)],
+        T::Bool, None, None, "Checks server availability and attempts to restore a broken connection."),
+    pg!("pg_query", [p!("connection", T::Untyped), p!("query", T::Str, D::Expr("UNKNOWN"))],
+        T::Union(&[T::Class("PgSql\\Result"), T::False]), None, None, "Executes a SQL command and returns its buffered result."),
+    pg!("pg_exec", [p!("connection", T::Untyped), p!("query", T::Str, D::Expr("UNKNOWN"))],
+        T::Union(&[T::Class("PgSql\\Result"), T::False]), None, None, "Alias of pg_query()."),
+    pg!("pg_query_params", [p!("connection", T::Untyped), p!("query", T::Untyped), p!("params", T::Array, D::Expr("UNKNOWN"))],
+        T::Union(&[T::Class("PgSql\\Result"), T::False]), None, None, "Executes SQL with positional parameters."),
+    pg!("pg_prepare", [p!("connection", T::Untyped), p!("statement_name", T::Str), p!("query", T::Str, D::Expr("UNKNOWN"))],
+        T::Union(&[T::Class("PgSql\\Result"), T::False]), None, None, "Prepares a named statement."),
+    pg!("pg_execute", [p!("connection", T::Untyped), p!("statement_name", T::Untyped), p!("params", T::Array, D::Expr("UNKNOWN"))],
+        T::Union(&[T::Class("PgSql\\Result"), T::False]), None, None, "Executes a prepared statement."),
+    pg!("pg_num_rows", [p!("result", T::Class("PgSql\\Result"))],
+        T::Int, None, None, "Returns the tuple count."),
+    pg!("pg_numrows", [p!("result", T::Class("PgSql\\Result"))],
+        T::Int, None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_num_rows() instead")), "Deprecated alias. Use pg_num_rows() instead."),
+    pg!("pg_num_fields", [p!("result", T::Class("PgSql\\Result"))],
+        T::Int, None, None, "Returns the field count."),
+    pg!("pg_numfields", [p!("result", T::Class("PgSql\\Result"))],
+        T::Int, None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_num_fields() instead")), "Deprecated alias. Use pg_num_fields() instead."),
+    pg!("pg_affected_rows", [p!("result", T::Class("PgSql\\Result"))],
+        T::Int, None, None, "Returns the number of rows changed by the command."),
+    pg!("pg_cmdtuples", [p!("result", T::Class("PgSql\\Result"))],
+        T::Int, None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_affected_rows() instead")), "Deprecated alias. Use pg_affected_rows() instead."),
+    pg!("pg_last_notice", [p!("connection", T::Class("PgSql\\Connection")), p!("mode", T::Int, D::Constant("PGSQL_NOTICE_LAST"))],
+        T::Union(&[T::Array, T::Str, T::Bool]), None, None, "Reads or clears notices received on a connection."),
+    pg!("pg_field_table", [p!("result", T::Class("PgSql\\Result")), p!("field", T::Int), p!("oid_only", T::Bool, D::Bool(false))],
+        T::Union(&[T::Str, T::Int, T::False]), None, None, "Returns the name or OID of a column's source table."),
+    pg!("pg_field_name", [p!("result", T::Class("PgSql\\Result")), p!("field", T::Int)],
+        T::Str, None, None, "Returns a column name by position."),
+    pg!("pg_fieldname", [p!("result", T::Class("PgSql\\Result")), p!("field", T::Int)],
+        T::Str, None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_field_name() instead")), "Deprecated alias. Use pg_field_name() instead."),
+    pg!("pg_field_size", [p!("result", T::Class("PgSql\\Result")), p!("field", T::Int)],
+        T::Int, None, None, "Returns the fixed storage size of a column type, or -1 for variable size."),
+    pg!("pg_fieldsize", [p!("result", T::Class("PgSql\\Result")), p!("field", T::Int)],
+        T::Int, None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_field_size() instead")), "Deprecated alias. Use pg_field_size() instead."),
+    pg!("pg_field_type", [p!("result", T::Class("PgSql\\Result")), p!("field", T::Int)],
+        T::Str, None, None, "Returns the PostgreSQL type name of a column."),
+    pg!("pg_fieldtype", [p!("result", T::Class("PgSql\\Result")), p!("field", T::Int)],
+        T::Str, None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_field_type() instead")), "Deprecated alias. Use pg_field_type() instead."),
+    pg!("pg_field_type_oid", [p!("result", T::Class("PgSql\\Result")), p!("field", T::Int)],
+        T::Union(&[T::Str, T::Int]), None, None, "Returns the PostgreSQL type OID of a column."),
+    pg!("pg_field_num", [p!("result", T::Class("PgSql\\Result")), p!("field", T::Str)],
+        T::Int, None, None, "Looks up a column position by name."),
+    pg!("pg_fieldnum", [p!("result", T::Class("PgSql\\Result")), p!("field", T::Str)],
+        T::Int, None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_field_num() instead")), "Deprecated alias. Use pg_field_num() instead."),
+    pg!("pg_fetch_result", [p!("result", T::Class("PgSql\\Result")), p!("row", T::Untyped), p!("field", T::Union(&[T::Str, T::Int]), D::Expr("UNKNOWN"))],
+        T::Union(&[T::Str, T::False, T::Null]), None, None, "Reads one field of a result row."),
+    pg!("pg_result", [p!("result", T::Class("PgSql\\Result")), p!("row", T::Untyped), p!("field", T::Union(&[T::Str, T::Int]), D::Expr("UNKNOWN"))],
+        T::Union(&[T::Str, T::False, T::Null]), None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_fetch_result() instead")), "Deprecated alias. Use pg_fetch_result() instead."),
+    pg!("pg_fetch_row", [p!("result", T::Class("PgSql\\Result")), p!("row", T::Nullable(&T::Int), D::Null), p!("mode", T::Int, D::Constant("PGSQL_NUM"))],
+        T::Union(&[T::Array, T::False]), None, None, "Reads one result row using numeric field keys by default."),
+    pg!("pg_fetch_assoc", [p!("result", T::Class("PgSql\\Result")), p!("row", T::Nullable(&T::Int), D::Null)],
+        T::Union(&[T::Array, T::False]), None, None, "Reads one result row keyed by field name."),
+    pg!("pg_fetch_array", [p!("result", T::Class("PgSql\\Result")), p!("row", T::Nullable(&T::Int), D::Null), p!("mode", T::Int, D::Constant("PGSQL_BOTH"))],
+        T::Union(&[T::Array, T::False]), None, None, "Reads one result row using the requested key mode."),
+    pg!("pg_fetch_object", [p!("result", T::Class("PgSql\\Result")), p!("row", T::Nullable(&T::Int), D::Null), p!("class", T::Str, D::Str("stdClass")), p!("constructor_args", T::Array, D::EmptyArray)],
+        T::Union(&[T::Object, T::False]), None, None, "Hydrates an object from a result row and invokes its constructor."),
+    pg!("pg_fetch_all", [p!("result", T::Class("PgSql\\Result")), p!("mode", T::Int, D::Constant("PGSQL_ASSOC"))],
+        T::Array, None, None, "Fetches all result rows in the requested key format."),
+    pg!("pg_fetch_all_columns", [p!("result", T::Class("PgSql\\Result")), p!("field", T::Int, D::Int(0))],
+        T::Array, None, None, "Fetches the values of one result column."),
+    pg!("pg_result_seek", [p!("result", T::Class("PgSql\\Result")), p!("row", T::Int)],
+        T::Bool, None, None, "Positions the result cursor at a row."),
+    pg!("pg_field_prtlen", [p!("result", T::Class("PgSql\\Result")), p!("row", T::Untyped), p!("field", T::Union(&[T::Str, T::Int]), D::Expr("UNKNOWN"))],
+        T::Union(&[T::Int, T::False]), None, None, "Returns the byte length of a field in a result row."),
+    pg!("pg_fieldprtlen", [p!("result", T::Class("PgSql\\Result")), p!("row", T::Untyped), p!("field", T::Union(&[T::Str, T::Int]), D::Expr("UNKNOWN"))],
+        T::Union(&[T::Int, T::False]), None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_field_prtlen() instead")), "Deprecated alias. Use pg_field_prtlen() instead."),
+    pg!("pg_field_is_null", [p!("result", T::Class("PgSql\\Result")), p!("row", T::Untyped), p!("field", T::Union(&[T::Str, T::Int]), D::Expr("UNKNOWN"))],
+        T::Union(&[T::Int, T::False]), None, None, "Checks whether a result field contains SQL NULL."),
+    pg!("pg_fieldisnull", [p!("result", T::Class("PgSql\\Result")), p!("row", T::Untyped), p!("field", T::Union(&[T::Str, T::Int]), D::Expr("UNKNOWN"))],
+        T::Union(&[T::Int, T::False]), None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_field_is_null() instead")), "Deprecated alias. Use pg_field_is_null() instead."),
+    pg!("pg_free_result", [p!("result", T::Class("PgSql\\Result"))],
+        T::Bool, None, None, "Releases a buffered query result."),
+    pg!("pg_freeresult", [p!("result", T::Class("PgSql\\Result"))],
+        T::Bool, None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_free_result() instead")), "Deprecated alias. Use pg_free_result() instead."),
+    pg!("pg_last_oid", [p!("result", T::Class("PgSql\\Result"))],
+        T::Union(&[T::Str, T::Int, T::False]), None, None, "Returns the object ID reported by a command."),
+    pg!("pg_getlastoid", [p!("result", T::Class("PgSql\\Result"))],
+        T::Union(&[T::Str, T::Int, T::False]), None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_last_oid() instead")), "Deprecated alias. Use pg_last_oid() instead."),
+    pg!("pg_trace", [p!("filename", T::Str), p!("mode", T::Str, D::Str("w")), p!("connection", T::Nullable(&T::Class("PgSql\\Connection")), D::Null), p!("trace_mode", T::Int, D::Int(0))],
+        T::Bool, None, None, "Writes libpq protocol traces to a file."),
+    pg!("pg_untrace", [p!("connection", T::Nullable(&T::Class("PgSql\\Connection")), D::Null)],
+        T::True, None, None, "Stops libpq protocol tracing."),
+    pg!("pg_lo_create", [p!("connection", T::Untyped, D::Expr("UNKNOWN")), p!("oid", T::Untyped, D::Expr("UNKNOWN"))],
+        T::Union(&[T::Str, T::Int, T::False]), None, None, "Creates a PostgreSQL large object and returns its OID."),
+    pg!("pg_locreate", [p!("connection", T::Untyped, D::Expr("UNKNOWN")), p!("oid", T::Untyped, D::Expr("UNKNOWN"))],
+        T::Union(&[T::Str, T::Int, T::False]), None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_lo_create() instead")), "Deprecated alias. Use pg_lo_create() instead."),
+    pg!("pg_lo_unlink", [p!("connection", T::Untyped), p!("oid", T::Untyped, D::Expr("UNKNOWN"))],
+        T::Bool, None, None, "Deletes a large object by OID."),
+    pg!("pg_lounlink", [p!("connection", T::Untyped), p!("oid", T::Untyped, D::Expr("UNKNOWN"))],
+        T::Bool, None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_lo_unlink() instead")), "Deprecated alias. Use pg_lo_unlink() instead."),
+    pg!("pg_lo_open", [p!("connection", T::Untyped), p!("oid", T::Untyped, D::Expr("UNKNOWN")), p!("mode", T::Str, D::Expr("UNKNOWN"))],
+        T::Union(&[T::Class("PgSql\\Lob"), T::False]), None, None, "Opens a large object for reading or writing."),
+    pg!("pg_loopen", [p!("connection", T::Untyped), p!("oid", T::Untyped, D::Expr("UNKNOWN")), p!("mode", T::Str, D::Expr("UNKNOWN"))],
+        T::Union(&[T::Class("PgSql\\Lob"), T::False]), None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_lo_open() instead")), "Deprecated alias. Use pg_lo_open() instead."),
+    pg!("pg_lo_close", [p!("lob", T::Class("PgSql\\Lob"))],
+        T::Bool, None, None, "Closes an open large-object descriptor."),
+    pg!("pg_loclose", [p!("lob", T::Class("PgSql\\Lob"))],
+        T::Bool, None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_lo_close() instead")), "Deprecated alias. Use pg_lo_close() instead."),
+    pg!("pg_lo_read", [p!("lob", T::Class("PgSql\\Lob")), p!("length", T::Int, D::Int(8192))],
+        T::Union(&[T::Str, T::False]), None, None, "Reads bytes from a large object."),
+    pg!("pg_loread", [p!("lob", T::Class("PgSql\\Lob")), p!("length", T::Int, D::Int(8192))],
+        T::Union(&[T::Str, T::False]), None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_lo_read() instead")), "Deprecated alias. Use pg_lo_read() instead."),
+    pg!("pg_lo_write", [p!("lob", T::Class("PgSql\\Lob")), p!("data", T::Str), p!("length", T::Nullable(&T::Int), D::Null)],
+        T::Union(&[T::Int, T::False]), None, None, "Writes binary data to a large object."),
+    pg!("pg_lowrite", [p!("lob", T::Class("PgSql\\Lob")), p!("data", T::Str), p!("length", T::Nullable(&T::Int), D::Null)],
+        T::Union(&[T::Int, T::False]), None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_lo_write() instead")), "Deprecated alias. Use pg_lo_write() instead."),
+    pg!("pg_lo_read_all", [p!("lob", T::Class("PgSql\\Lob"))],
+        T::Int, None, None, "Writes the remaining contents of a large object to output."),
+    pg!("pg_loreadall", [p!("lob", T::Class("PgSql\\Lob"))],
+        T::Int, None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_lo_read_all() instead")), "Deprecated alias. Use pg_lo_read_all() instead."),
+    pg!("pg_lo_import", [p!("connection", T::Untyped), p!("filename", T::Untyped, D::Expr("UNKNOWN")), p!("oid", T::Untyped, D::Expr("UNKNOWN"))],
+        T::Union(&[T::Str, T::Int, T::False]), None, None, "Creates a large object from a local file."),
+    pg!("pg_loimport", [p!("connection", T::Untyped), p!("filename", T::Untyped, D::Expr("UNKNOWN")), p!("oid", T::Untyped, D::Expr("UNKNOWN"))],
+        T::Union(&[T::Str, T::Int, T::False]), None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_lo_import() instead")), "Deprecated alias. Use pg_lo_import() instead."),
+    pg!("pg_lo_export", [p!("connection", T::Untyped), p!("oid", T::Untyped, D::Expr("UNKNOWN")), p!("filename", T::Untyped, D::Expr("UNKNOWN"))],
+        T::Bool, None, None, "Copies a large object into a local file."),
+    pg!("pg_loexport", [p!("connection", T::Untyped), p!("oid", T::Untyped, D::Expr("UNKNOWN")), p!("filename", T::Untyped, D::Expr("UNKNOWN"))],
+        T::Bool, None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_lo_export() instead")), "Deprecated alias. Use pg_lo_export() instead."),
+    pg!("pg_lo_seek", [p!("lob", T::Class("PgSql\\Lob")), p!("offset", T::Int), p!("whence", T::Int, D::Constant("SEEK_CUR"))],
+        T::Bool, None, None, "Moves a large object's read or write position."),
+    pg!("pg_lo_tell", [p!("lob", T::Class("PgSql\\Lob"))],
+        T::Int, None, None, "Returns the current position in a large object."),
+    pg!("pg_lo_truncate", [p!("lob", T::Class("PgSql\\Lob")), p!("size", T::Int)],
+        T::Bool, None, None, "Resizes a large object to a byte length."),
+    pg!("pg_set_error_verbosity", [p!("connection", T::Untyped), p!("verbosity", T::Int, D::Expr("UNKNOWN"))],
+        T::Union(&[T::Int, T::False]), None, None, "Changes the detail level of libpq error messages."),
+    pg!("pg_set_client_encoding", [p!("connection", T::Untyped), p!("encoding", T::Str, D::Expr("UNKNOWN"))],
+        T::Int, None, None, "Changes the connection's client character encoding."),
+    pg!("pg_setclientencoding", [p!("connection", T::Untyped), p!("encoding", T::Str, D::Expr("UNKNOWN"))],
+        T::Int, None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_set_client_encoding() instead")), "Deprecated alias. Use pg_set_client_encoding() instead."),
+    pg!("pg_client_encoding", [p!("connection", T::Nullable(&T::Class("PgSql\\Connection")), D::Null)],
+        T::Str, None, None, "Returns the active client character encoding."),
+    pg!("pg_clientencoding", [p!("connection", T::Nullable(&T::Class("PgSql\\Connection")), D::Null)],
+        T::Str, None, Some(BuiltinDeprecation::since(PhpVersion::Php80, "use pg_client_encoding() instead")), "Deprecated alias. Use pg_client_encoding() instead."),
+    pg!("pg_end_copy", [p!("connection", T::Nullable(&T::Class("PgSql\\Connection")), D::Null)],
+        T::Bool, None, None, "Completes a COPY operation started by a query."),
+    pg!("pg_put_line", [p!("connection", T::Untyped), p!("query", T::Str, D::Expr("UNKNOWN"))],
+        T::Bool, None, None, "Sends a line to a COPY operation."),
+    pg!("pg_copy_to", [p!("connection", T::Class("PgSql\\Connection")), p!("table_name", T::Str), p!("separator", T::Str, D::Str("\t")), p!("null_as", T::Str, D::Str("\\\\N"))],
+        T::Union(&[T::Array, T::False]), None, None, "Copies table rows into an array of text lines."),
+    pg!("pg_copy_from", [p!("connection", T::Class("PgSql\\Connection")), p!("table_name", T::Str), p!("rows", T::Union(&[T::Class("Traversable"), T::Array])), p!("separator", T::Str, D::Str("\t")), p!("null_as", T::Str, D::Str("\\\\N"))],
+        T::Bool, None, None, "Copies iterable text rows into a table."),
+    pg!("pg_escape_string", [p!("connection", T::Untyped), p!("string", T::Str, D::Expr("UNKNOWN"))],
+        T::Str, None, None, "Escapes the contents of a string for use within SQL quotes."),
+    pg!("pg_escape_bytea", [p!("connection", T::Untyped), p!("string", T::Str, D::Expr("UNKNOWN"))],
+        T::Str, None, None, "Encodes binary bytes for a PostgreSQL bytea value."),
+    pg!("pg_unescape_bytea", [p!("string", T::Str)],
+        T::Str, None, None, "Decodes a PostgreSQL bytea representation into bytes."),
+    pg!("pg_escape_literal", [p!("connection", T::Untyped), p!("string", T::Str, D::Expr("UNKNOWN"))],
+        T::Union(&[T::Str, T::False]), None, None, "Quotes a string as a PostgreSQL literal."),
+    pg!("pg_escape_identifier", [p!("connection", T::Untyped), p!("string", T::Str, D::Expr("UNKNOWN"))],
+        T::Union(&[T::Str, T::False]), None, None, "Quotes a PostgreSQL identifier."),
+    pg!("pg_result_error", [p!("result", T::Class("PgSql\\Result"))],
+        T::Union(&[T::Str, T::False]), None, None, "Returns a result's error message."),
+    pg!("pg_result_error_field", [p!("result", T::Class("PgSql\\Result")), p!("field_code", T::Int)],
+        T::Union(&[T::Str, T::False, T::Null]), None, None, "Reads a specific PostgreSQL diagnostic field."),
+    pg!("pg_connection_status", [p!("connection", T::Class("PgSql\\Connection"))],
+        T::Int, None, None, "Returns the libpq connection status."),
+    pg!("pg_transaction_status", [p!("connection", T::Class("PgSql\\Connection"))],
+        T::Int, None, None, "Returns the connection's transaction state."),
+    pg!("pg_connection_reset", [p!("connection", T::Class("PgSql\\Connection"))],
+        T::Bool, None, None, "Reestablishes a connection with its original parameters."),
+    pg!("pg_cancel_query", [p!("connection", T::Class("PgSql\\Connection"))],
+        T::Bool, None, None, "Requests cancellation of the active command."),
+    pg!("pg_connection_busy", [p!("connection", T::Class("PgSql\\Connection"))],
+        T::Bool, None, None, "Checks whether a result is ready to collect."),
+    pg!("pg_send_query", [p!("connection", T::Class("PgSql\\Connection")), p!("query", T::Str)],
+        T::Union(&[T::Int, T::Bool]), None, None, "Sends SQL for asynchronous execution."),
+    pg!("pg_send_query_params", [p!("connection", T::Class("PgSql\\Connection")), p!("query", T::Str), p!("params", T::Array)],
+        T::Union(&[T::Int, T::Bool]), None, None, "Sends a parameterized query for asynchronous execution."),
+    pg!("pg_send_prepare", [p!("connection", T::Class("PgSql\\Connection")), p!("statement_name", T::Str), p!("query", T::Str)],
+        T::Union(&[T::Int, T::Bool]), None, None, "Starts asynchronous preparation of a named statement."),
+    pg!("pg_send_execute", [p!("connection", T::Class("PgSql\\Connection")), p!("statement_name", T::Str), p!("params", T::Array)],
+        T::Union(&[T::Int, T::Bool]), None, None, "Starts asynchronous execution of a prepared statement."),
+    pg!("pg_get_result", [p!("connection", T::Class("PgSql\\Connection"))],
+        T::Union(&[T::Class("PgSql\\Result"), T::False]), None, None, "Retrieves the next result from an asynchronous query."),
+    pg!("pg_result_status", [p!("result", T::Class("PgSql\\Result")), p!("mode", T::Int, D::Constant("PGSQL_STATUS_LONG"))],
+        T::Union(&[T::Str, T::Int]), None, None, "Returns the result status code or command tag."),
+    pg!("pg_get_notify", [p!("connection", T::Class("PgSql\\Connection")), p!("mode", T::Int, D::Constant("PGSQL_ASSOC"))],
+        T::Union(&[T::Array, T::False]), None, None, "Retrieves a pending PostgreSQL notification."),
+    pg!("pg_get_pid", [p!("connection", T::Class("PgSql\\Connection"))],
+        T::Int, None, None, "Returns the process ID of the server connection."),
+    pg!("pg_socket", [p!("connection", T::Class("PgSql\\Connection"))],
+        T::Untyped, None, None, "Returns a stream for the connection socket."),
+    pg!("pg_consume_input", [p!("connection", T::Class("PgSql\\Connection"))],
+        T::Bool, None, None, "Reads incoming data into libpq's buffer."),
+    pg!("pg_flush", [p!("connection", T::Class("PgSql\\Connection"))],
+        T::Union(&[T::Int, T::Bool]), None, None, "Attempts to send buffered data to the server."),
+    pg!("pg_meta_data", [p!("connection", T::Class("PgSql\\Connection")), p!("table_name", T::Str), p!("extended", T::Bool, D::Bool(false))],
+        T::Union(&[T::Array, T::False]), None, None, "Reads column metadata for a PostgreSQL table."),
+    pg!("pg_convert", [p!("connection", T::Class("PgSql\\Connection")), p!("table_name", T::Str), p!("values", T::Array), p!("flags", T::Int, D::Int(0))],
+        T::Union(&[T::Array, T::False]), None, None, "Converts column values using the table's PostgreSQL types."),
+    pg!("pg_insert", [p!("connection", T::Class("PgSql\\Connection")), p!("table_name", T::Str), p!("values", T::Array), p!("flags", T::Int, D::Constant("PGSQL_DML_EXEC"))],
+        T::Union(&[T::Class("PgSql\\Result"), T::Str, T::Bool]), None, None, "Inserts a row from an associative array of column values."),
+    pg!("pg_update", [p!("connection", T::Class("PgSql\\Connection")), p!("table_name", T::Str), p!("values", T::Array), p!("conditions", T::Array), p!("flags", T::Int, D::Constant("PGSQL_DML_EXEC"))],
+        T::Union(&[T::Str, T::Bool]), None, None, "Updates rows matching the supplied conditions."),
+    pg!("pg_delete", [p!("connection", T::Class("PgSql\\Connection")), p!("table_name", T::Str), p!("conditions", T::Array), p!("flags", T::Int, D::Constant("PGSQL_DML_EXEC"))],
+        T::Union(&[T::Str, T::Bool]), None, None, "Deletes rows matching the supplied column values."),
+    pg!("pg_select", [p!("connection", T::Class("PgSql\\Connection")), p!("table_name", T::Str), p!("conditions", T::Array, D::EmptyArray), p!("flags", T::Int, D::Constant("PGSQL_DML_EXEC")), p!("mode", T::Int, D::Constant("PGSQL_ASSOC"))],
+        T::Union(&[T::Array, T::Str, T::False]), None, None, "Selects rows matching the supplied column values."),
+    pg!("pg_set_error_context_visibility", [p!("connection", T::Class("PgSql\\Connection")), p!("visibility", T::Int)],
+        T::Int, Some(PhpVersion::Php83), None, "Sets when libpq includes context in error messages."),
+    pg!("pg_result_memory_size", [p!("result", T::Class("PgSql\\Result"))],
+        T::Int, Some(PhpVersion::Php84), None, "Returns the memory occupied by a buffered result."),
+    pg!("pg_change_password", [p!("connection", T::Class("PgSql\\Connection")), p!("user", T::Str), p!("password", T::Str)],
+        T::Bool, Some(PhpVersion::Php84), None, "Changes the password of a PostgreSQL role."),
+    pg!("pg_put_copy_data", [p!("connection", T::Class("PgSql\\Connection")), p!("cmd", T::Str)],
+        T::Int, Some(PhpVersion::Php84), None, "Sends a data block during COPY FROM STDIN."),
+    pg!("pg_put_copy_end", [p!("connection", T::Class("PgSql\\Connection")), p!("error", T::Nullable(&T::Str), D::Null)],
+        T::Int, Some(PhpVersion::Php84), None, "Signals the end of COPY input, optionally reporting an error."),
+    pg!("pg_socket_poll", [p!("socket", T::Untyped), p!("read", T::Int), p!("write", T::Int), p!("timeout", T::Int, D::Int(-1))],
+        T::Int, Some(PhpVersion::Php84), None, "Waits for socket readability or writability."),
+    pg!("pg_set_chunked_rows_size", [p!("connection", T::Class("PgSql\\Connection")), p!("size", T::Int)],
+        T::Bool, Some(PhpVersion::Php84), None, "Sets the maximum number of rows per asynchronous result chunk."),
+    pg!("pg_close_stmt", [p!("connection", T::Class("Pgsql\\Connection")), p!("statement_name", T::Str)],
+        T::Union(&[T::Class("PgSql\\Result"), T::False]), Some(PhpVersion::Php85), None, "Closes a named prepared statement."),
+];
