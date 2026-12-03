@@ -265,6 +265,20 @@ impl Checker {
                 if let Some((param_name, expected_ty)) = effective_sig.params.get(param_idx) {
                     self.binding_position = param_idx + 1;
                     self.forget_definite_param_mismatch(arg);
+                    // A literal name handed to a `string` parameter of a callable-returning
+                    // function, or to a `mixed` one that may forward it to a `callable`
+                    // parameter, is a callable name php calls: the runtime dispatch has to link
+                    // its builtin. The first call of a function records it in `check_function_call`;
+                    // every later call reaches this resolved path.
+                    if !supplied_reference
+                        && matches!(arg.kind, ExprKind::StringLiteral(_))
+                        && (expected_ty.codegen_repr() == PhpType::Mixed
+                            || (expected_ty.codegen_repr() == PhpType::Str
+                                && (sig.return_type.is_callable_like()
+                                    || sig.return_type.declares_callable())))
+                    {
+                        self.record_declared_callable_literal_name(arg, caller_env);
+                    }
                     let runtime_unboxed_callable = expected_ty.codegen_repr() == PhpType::Callable
                         && actual_ty.codegen_repr() == PhpType::Mixed
                         && descriptor_projected

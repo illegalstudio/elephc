@@ -787,6 +787,12 @@ impl Checker {
                     {
                         self.record_declared_callable_literal_name(arg, caller_env);
                     }
+                    // A literal handed to a `mixed` parameter may be forwarded to a callable
+                    // parameter, where PHP calls the function it names: the runtime dispatch has
+                    // to link that builtin, so the literal is recorded as a callable name.
+                    if !supplied_reference && declared_ty.codegen_repr() == PhpType::Mixed {
+                        self.record_declared_callable_literal_name(arg, caller_env);
+                    }
                     // A tracked two-slot callable array crosses a declared `callable` boundary
                     // as the descriptor EIR lowering materializes for this exact argument. The
                     // already-resolved call validator applies the same exception; the first call
