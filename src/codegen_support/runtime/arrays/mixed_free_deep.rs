@@ -176,6 +176,7 @@ pub fn emit_mixed_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
 
     crate::codegen_support::fd_tables::emit_fd_slot_address(emitter, crate::codegen_support::fd_tables::FdTable::PhpWrapperFds, "x0", "x9", "x10");
     emitter.instruction("strb wzr, [x9]");                                      // the next stream on this fd number must not inherit the php:// marker
+    emitter.instruction("bl __rt_ra_retire_fd");                                // drop read-ahead bytes and filter state before the fd number is recycled
     emitter.syscall(6);                                                         // close(fd) — AArch64 macOS x16=6/svc #0x80, Linux remapped to x8=57/svc #0
     emitter.instruction("b __rt_mixed_free_deep_box");                          // free the mixed box after closing the native fd
 
@@ -395,6 +396,8 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFea
 
     crate::codegen_support::fd_tables::emit_fd_slot_address(emitter, crate::codegen_support::fd_tables::FdTable::PhpWrapperFds, "rdi", "r9", "r10");
     emitter.instruction("mov BYTE PTR [r9], 0");                                // the next stream on this fd number must not inherit the php:// marker
+    emitter.instruction("call __rt_ra_retire_fd");                              // drop read-ahead bytes and filter state before the fd number is recycled
+    emitter.instruction("mov rdi, rax");                                        // the retire helper returns the fd for close()
     emitter.instruction("call close");                                          // close(fd) via the C library on x86_64 Linux
 
     emitter.instruction("jmp __rt_mixed_free_deep_box");                        // free the mixed box after closing the native fd

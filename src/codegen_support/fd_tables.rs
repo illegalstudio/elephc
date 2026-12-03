@@ -29,9 +29,9 @@
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch, platform::Platform, platform::Target};
 
 /// Byte offset of the entry-block pointer inside a table descriptor.
-const DESC_PTR: usize = 0;
+pub(crate) const DESC_PTR: usize = 0;
 /// Byte offset of the capacity (in descriptors) inside a table descriptor.
-const DESC_CAP: usize = 8;
+pub(crate) const DESC_CAP: usize = 8;
 /// Byte offset of the 16-byte zero entry that out-of-range reads resolve to.
 const DESC_ZERO: usize = 16;
 /// Byte offset of the per-entry stride inside a table descriptor.

@@ -120,6 +120,7 @@ fn emit_reset_aarch64(emitter: &mut Emitter, features: RuntimeFeatures) {
     emitter.instruction("mov x10, #0x40000000");                                // synthetic and closed sentinels start at this unsigned value
     emitter.instruction("cmp x0, x10");                                         // skip synthetic or invalid descriptors
     emitter.instruction("b.hs __rt_resource_inventory_reset_free");             // no operating-system handle is owned
+    emitter.instruction("bl __rt_ra_retire_fd");                                // drop read-ahead bytes and filter state before the fd number is recycled
     emitter.syscall(6);                                                          // close the leaked descriptor on Darwin or Linux
     emitter.instruction("b __rt_resource_inventory_reset_free");                // continue with node reclamation
     if features.popen_resource {
@@ -445,6 +446,8 @@ fn emit_reset_x86_64(emitter: &mut Emitter, features: RuntimeFeatures) {
     emitter.instruction("jbe __rt_resource_inventory_reset_free_x86");          // preserve process stdio across web requests
     emitter.instruction("cmp rdi, 0x40000000");                                 // reject synthetic or invalid descriptors
     emitter.instruction("jae __rt_resource_inventory_reset_free_x86");          // no operating-system handle is owned
+    emitter.instruction("call __rt_ra_retire_fd");                              // drop read-ahead bytes and filter state before the fd number is recycled
+    emitter.instruction("mov rdi, rax");                                        // the retire helper returns the fd for close()
     abi::emit_call_label(emitter, "close");
     emitter.instruction("jmp __rt_resource_inventory_reset_free_x86");          // reclaim the node after stream cleanup
     if features.popen_resource {
