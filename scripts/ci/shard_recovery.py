@@ -48,8 +48,9 @@ def prepare(archive, curl, family):
 def attempt_status(prepared, tests, stalled=""):
     """A skipped test phase is valid only when a transfer recovery is required.
 
-    A shard that stalled before its first test finishes its step successfully but names
-    the stalled step; that is never `passed`, only a request for the recovery runner.
+    A shard that stalled before its first test, or whose nextest run went silent with no
+    failure in its output, finishes its step successfully but names the stalled step; that
+    is never `passed`, only a request for the recovery runner.
     """
     if prepared == "retryable-transfer" and tests == "skipped" and not stalled:
         return "retryable-transfer"

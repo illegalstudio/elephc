@@ -30,7 +30,7 @@ inputs:
     required: true
 outputs:
   status:
-    description: passed, retryable-transfer or retryable-stall (no test had started); all other outcomes fail this action
+    description: passed, retryable-transfer or retryable-stall (no first test, or silence with no failure in the output); all other outcomes fail this action
     value: ${{ steps.result.outputs.status }}
 runs:
   using: composite
@@ -86,15 +86,17 @@ runs:
     - name: Ensure cmake for the managed libzip build
       # Cached native artifacts are restored from the host build. ELEPHC_CMAKE names
       # the same pinned CMake as the producer, so a cold or evicted cache can rebuild
-      # libzip in this shard. The PATH line below does not reach the effective PATH of
-      # container steps, so the fingerprint does not depend on it.
+      # libzip in this shard. Only ELEPHC_CMAKE is exported: the CMake directory must not
+      # appear on PATH, which is part of the toolchain fingerprint the producer computed
+      # without it. (A PATH=<cmake dir>:$PATH line written to GITHUB_ENV here never
+      # reached the effective PATH of a container step and was removed so it cannot start
+      # to apply.)
       if: inputs.family == 'codegen' && runner.os == 'Linux'
       shell: bash
       run: |
         cmake_bin="$(sh scripts/ci/ensure_cmake.sh --print-path)"
         if [ -n "$cmake_bin" ]; then
           test -x "$cmake_bin/cmake"
-          echo "PATH=$cmake_bin:$PATH" >> "$GITHUB_ENV"
           echo "ELEPHC_CMAKE=$cmake_bin/cmake" >> "$GITHUB_ENV"
         fi
     - name: Install macOS test-only native providers
@@ -120,7 +122,8 @@ runs:
       env:
         PREPARED: ${{ steps.prepare.outputs.status }}
         TESTS_OUTCOME: ${{ steps.tests.outcome }}
-        # Set by run_test_shard.py when a command stalled before the first test started.
+        # Set by run_test_shard.py when a command stalled before the first test started
+        # (a step name) or a nextest run went silent with no failure ("nextest silent").
         STALLED: ${{ steps.tests.outputs.stalled }}
       run: python3 -B scripts/ci/shard_recovery.py attempt
     - name: Upload JUnit report

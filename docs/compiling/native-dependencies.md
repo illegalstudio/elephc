@@ -75,13 +75,21 @@ OpenSSL 3.5.8 (`libssl.a` + `libcrypto.a`); the OpenSSL cipher bridge pins its
 separate 3.6.4 `libcrypto.a`. A program that selects both links both static
 OpenSSL builds; they are not merged. The CMake version is not part of the
 libzip artifact identity; CI pins 3.28.3 through the image and
-`scripts/ci/ensure_cmake.sh`, while a developer's local CMake can differ. That
-PATH is part of the native toolchain fingerprint, so a producer and its consumers
-must expose CMake from the same directory or they rebuild instead of reusing the
-cache. The same holds for every other PATH entry: the repository's CI shards
-add the `forbid-consumer-builds` guard directory, so `ci-build-host.yml` adds
-that directory too, and `scripts/ci/run_test_shard.py` fails a codegen shard
-that rebuilt a package the restored cache already held.
+`scripts/ci/ensure_cmake.sh`, while a developer's local CMake can differ.
+The libzip recipe finds CMake in this order: the file named by `ELEPHC_CMAKE`
+when it exists, otherwise the first `cmake` on the process `PATH`; with neither,
+the build fails before it starts. CI sets `ELEPHC_CMAKE` to the pinned binary,
+so the directory that holds it does not have to be on `PATH`. The toolchain
+fingerprint hashes the literal text of `PATH`, `TMPDIR`, `TMP`, `TEMP` and
+`SYSTEMROOT` together with the compiler, archiver and ranlib commands and
+versions, but neither `ELEPHC_CMAKE` nor the CMake version or location. A
+producer and its consumers therefore have to share the same `PATH` text (and the
+same temporary directories), not the same CMake directory; putting a CMake
+directory on `PATH` in one of them changes its fingerprint and makes it rebuild
+instead of reusing the cache. The same holds for every other `PATH` entry: the
+repository's CI shards add the `forbid-consumer-builds` guard directory, so
+`ci-build-host.yml` adds that directory too, and `scripts/ci/run_test_shard.py`
+fails a codegen shard that rebuilt a package the restored cache already held.
 
 `elephc native add oniguruma` installs the pinned Oniguruma library and the
 versioned mbregex provider, with the provider archive before `libonig.a` in link

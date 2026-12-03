@@ -1624,8 +1624,15 @@ jobs:
         uses: ./.github/actions/cache-native-sources
 
       - name: Materialize managed GMP
+        # The restored artifact sits under the toolchain fingerprint the linux-x86_64
+        # producer computed (guard directory first, image PATH after, no CMake
+        # directory), which this job's PATH matches: the restore-build-artifact steps
+        # above add the same guard directory. The wrapper prints that environment and
+        # fails the job, naming the package, if the install rebuilt GMP instead of
+        # reusing it, so a later change to this job's PATH cannot silently cost a build.
         run: |
-          ./target/debug/elephc native install --locked \
+          python3 -B scripts/ci/check_native_reuse.py linux-x86_64 -- \
+            ./target/debug/elephc native install --locked \
             --manifest-path examples/gmp/elephc.toml
 
       - name: Run the whole ext/gmp PHPT corpus
