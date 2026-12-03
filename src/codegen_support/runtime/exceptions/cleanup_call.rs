@@ -62,7 +62,7 @@ mod tests {
             let chain = asm.find("__rt_exception_chain").unwrap();
             assert!(enter < invoke && invoke < caught && caught < chain, "{name}");
             assert!(!asm.contains("__rt_throw_current"), "{name}");
-            assert!(asm.matches("_exc_handler_top").count() >= 3, "{name}");
+            assert!(asm.matches(elephc_memoir::exception_state::HANDLER_CHAIN.symbol()).count() >= 3, "{name}");
             let caught_flag = match target.arch {
                 Arch::AArch64 => "ldur x0, [x29, #-40]",
                 Arch::X86_64 => "mov rax, QWORD PTR [rbp - 40]",
@@ -84,7 +84,7 @@ mod tests {
                 let (fast, protected) = asm.split_once("__rt_cleanup_invoke_protected:").unwrap();
                 assert!(fast.contains("__rt_decref_any"), "{name}, pic={pic}");
                 assert!(fast.contains("_heap_buf") && fast.contains("_heap_off"), "{name}, pic={pic}");
-                assert!(!fast.contains("_exc_value") && !fast.contains("_exc_handler_top"), "{name}, pic={pic}");
+                assert!(!fast.contains(elephc_memoir::exception_state::ACTIVE_EXCEPTION.symbol()) && !fast.contains(elephc_memoir::exception_state::HANDLER_CHAIN.symbol()), "{name}, pic={pic}");
                 assert!(!fast.contains("setjmp"), "{name}, pic={pic}");
                 let callback = if target.arch == Arch::AArch64 {
                     ("mov x9, x0", "blr x9")
@@ -120,7 +120,7 @@ mod tests {
                 let (_, probe) = asm.split_once(&format!("{}:", empty_array::CANDIDATE)).unwrap();
                 assert!(probe.contains("__rt_decref_array"), "{name}, pic={pic}");
                 assert!(probe.contains("_heap_buf") && probe.contains("_heap_off"), "{name}, pic={pic}");
-                assert!(!probe.contains("_exc_value") && !probe.contains("setjmp"), "{name}, pic={pic}");
+                assert!(!probe.contains(elephc_memoir::exception_state::ACTIVE_EXCEPTION.symbol()) && !probe.contains("setjmp"), "{name}, pic={pic}");
                 assert!(probe.contains(scalar_mixed::PROTECTED) && probe.contains(scalar_mixed::DIRECT),
                     "{name}, pic={pic}");
                 let required: &[&str] = if target.arch == Arch::AArch64 {

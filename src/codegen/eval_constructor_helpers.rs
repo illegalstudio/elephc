@@ -528,8 +528,8 @@ fn emit_take_pending_throwable_helper(module: &Module, emitter: &mut Emitter) {
     emitter.comment("--- eval bridge: take pending throwable ---");
     label_c_global(module, emitter, "__elephc_eval_value_take_pending_throwable_v2");
     let result = abi::int_result_reg(emitter);
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_eval_no_pending_throwable");
     abi::emit_jump(emitter, "__rt_throwable_box_owned");
     emitter.label("__rt_eval_no_pending_throwable");
@@ -1845,7 +1845,7 @@ mod catalog_tests {
             let asm = emitter.output();
             assert!(asm.contains(&target.extern_symbol("__elephc_eval_value_take_pending_throwable_v2")), "{name}");
             assert_eq!(asm.matches("__rt_throwable_box_owned").count(), 1, "{name}");
-            assert!(asm.find("_exc_value").unwrap() < asm.find("__rt_throwable_box_owned").unwrap(), "{name}");
+            assert!(asm.find(elephc_memoir::exception_state::ACTIVE_EXCEPTION.symbol()).unwrap() < asm.find("__rt_throwable_box_owned").unwrap(), "{name}");
             assert!(asm.contains("__rt_eval_no_pending_throwable:"), "{name}");
         }
     }

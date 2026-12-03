@@ -8,7 +8,7 @@
 //! - The input box is consumed and its raw object gains exactly one native exception owner.
 //! - No longjmp occurs until every Rust callback frame has returned normally.
 
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 /// Emits ownership-balanced boxed-to-native Throwable propagation on every target.
 pub fn emit_destructor_throw(emitter: &mut Emitter) {
@@ -22,10 +22,8 @@ pub fn emit_destructor_throw(emitter: &mut Emitter) {
             emitter.instruction("bl __rt_throwable_take_boxed");                // consume the box and return one independent raw owner
             emitter.instruction("str x0, [sp, #8]");                            // preserve the transferred owner across exception publication
             // -- publish the new exception before chaining and native unwinding --
-            abi::emit_load_symbol_to_reg(emitter, "x1", "_exc_value", 0);
             emitter.instruction("ldr x0, [sp, #8]");                            // recover the raw owner acquired above
-            abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);
-            emitter.instruction("bl __rt_exception_chain");                     // preserve any surrounding native exception chain
+            elephc_memoir::exception_state::emit_publish_chaining_active(emitter, "x0");
             emitter.instruction("ldp x29, x30, [sp, #16]");                     // restore the caller after consuming every transfer-local owner
             emitter.instruction("add sp, sp, #32");                             // remove the transfer frame before propagating
             emitter.instruction("b __rt_throw_current");                        // the native collector boundary or PHP caller receives the throw
@@ -38,10 +36,8 @@ pub fn emit_destructor_throw(emitter: &mut Emitter) {
             emitter.instruction("call __rt_throwable_take_boxed");              // consume the box and return one independent raw owner
             emitter.instruction("mov QWORD PTR [rbp - 16], rax");               // preserve the transferred owner across exception publication
             // -- publish the new exception before chaining and native unwinding --
-            abi::emit_load_symbol_to_reg(emitter, "rdi", "_exc_value", 0);
             emitter.instruction("mov rax, QWORD PTR [rbp - 16]");               // recover the new raw exception owner
-            abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);
-            emitter.instruction("call __rt_exception_chain");                   // preserve a surrounding native exception chain
+            elephc_memoir::exception_state::emit_publish_chaining_active(emitter, "rax");
             emitter.instruction("leave");                                       // discard transfer storage before propagation
             emitter.instruction("jmp __rt_throw_current");                      // native unwinding begins only after Rust returned
         }

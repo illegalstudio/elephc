@@ -29,6 +29,8 @@ use crate::value::RuntimeCellHandle;
 #[cfg(not(test))]
 use elephc_builtin_contract::output_abi::OutputHandlerCallV1;
 use elephc_memoir::output_handlers::{self, OutputHandler};
+#[cfg(not(test))]
+use elephc_memoir::runtime_owner_out::RuntimeOwnerOut;
 
 /// Installs the eval output-handler callback into the generated runtime.
 #[cfg(not(test))]
@@ -74,8 +76,7 @@ pub(crate) fn unregister_ob_handler(id: u64, context: &mut ElephcEvalContext) ->
 #[cfg(not(test))]
 #[no_mangle]
 pub unsafe extern "C" fn __elephc_eval_ob_release_handler(id: u64, thrown: *mut *mut RuntimeCell) -> u64 {
-    if thrown.is_null() { return 1; }
-    unsafe { *thrown = std::ptr::null_mut(); }
+    let Some(thrown) = (unsafe { RuntimeOwnerOut::prepare(thrown) }) else { return 1; };
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let Ok(entry) = output_handlers::take(id, None) else { return 1; };
         let Some(entry) = entry else { return 0; };
@@ -90,7 +91,7 @@ pub unsafe extern "C" fn __elephc_eval_ob_release_handler(id: u64, thrown: *mut 
         // The buffer owns this lease even if the function that registered it already returned.
         let pending = unsafe { super::context::release_eval_context(context_ptr, pending) };
         if let Some(owner) = pending {
-            unsafe { *thrown = owner.as_ptr(); }
+            thrown.publish(owner);
             2
         } else {
             u64::from(failed)
@@ -108,9 +109,13 @@ pub unsafe extern "C" fn __elephc_eval_ob_release_handler(id: u64, thrown: *mut 
 #[no_mangle]
 pub unsafe extern "C" fn __elephc_eval_ob_handler_v1(request: *mut OutputHandlerCallV1) -> u64 {
     let Some(request) = (unsafe { request.as_mut() }) else { return 1; };
-    request.result = std::ptr::null_mut();
-    request.thrown = std::ptr::null_mut();
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { ob_handler_inner(request) }))
+    let result_slot = std::ptr::from_mut(&mut request.result).cast::<*mut RuntimeCell>();
+    let thrown_slot = std::ptr::from_mut(&mut request.thrown).cast::<*mut RuntimeCell>();
+    let Some(result_out) = (unsafe { RuntimeOwnerOut::prepare(result_slot) }) else { return 1; };
+    let Some(thrown_out) = (unsafe { RuntimeOwnerOut::prepare(thrown_slot) }) else { return 1; };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        ob_handler_inner(request, result_out, thrown_out)
+    }))
         .unwrap_or(1)
 }
 
@@ -119,7 +124,11 @@ pub unsafe extern "C" fn __elephc_eval_ob_handler_v1(request: *mut OutputHandler
 /// # Safety
 /// Mirrors `__elephc_eval_ob_handler_v1`.
 #[cfg(not(test))]
-unsafe fn ob_handler_inner(request: &mut OutputHandlerCallV1) -> u64 {
+unsafe fn ob_handler_inner(
+    request: &mut OutputHandlerCallV1,
+    result_out: RuntimeOwnerOut,
+    thrown_out: RuntimeOwnerOut,
+) -> u64 {
     let Some(OutputHandler { context, callback }) = output_handlers::get(request.id) else {
         return 0;
     };
@@ -143,9 +152,9 @@ unsafe fn ob_handler_inner(request: &mut OutputHandlerCallV1) -> u64 {
     };
     let mut values = ElephcRuntimeOps::with_context(context as *const ElephcEvalContext);
     match eval_ob_handler_callback(callback, bytes, request.phase, context, &mut values) {
-        Ok(result) => { request.result = result.as_ptr().cast(); 0 },
+        Ok(result) => { result_out.publish(result); 0 },
         Err(_) => match context.take_pending_throw() {
-            Some(owner) => { request.thrown = owner.as_ptr().cast(); 2 },
+            Some(owner) => { thrown_out.publish(owner); 2 },
             None => 1,
         },
     }

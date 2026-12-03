@@ -12,7 +12,7 @@ use elephc_memoir::{frame_owners, handler_owners, owner_records, RecordOffset};
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
-const ACTIVATION_HEAD: &str = "_exc_call_frame_top";
+const ACTIVATION_HEAD: &str = elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol();
 
 const SAVED_FIELDS: [(usize, &str); 4] = [
     (32, "_php_error_handler_value"),
@@ -191,7 +191,7 @@ mod tests {
             let asm = emitter.output();
             for symbol in [
                 "__rt_error_handler_invoke:", "__rt_error_handler_restore:",
-                "_exc_call_frame_top", "__rt_callable_descriptor_release",
+                elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol(), "__rt_callable_descriptor_release",
                 "_php_error_handler_context_release",
             ] {
                 assert!(asm.contains(symbol), "missing {symbol} for {target:?}");

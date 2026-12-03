@@ -21,7 +21,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     elephc_memoir::owner_records::publish_external(emitter,
         elephc_memoir::owner_records::ExternalRecord {
             record_address: record, visitor, data,
-            head_symbol: "_exc_call_frame_top", cleanup_symbol: "__rt_eval_owner_frame_noop",
+            head_symbol: elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol(), cleanup_symbol: "__rt_eval_owner_frame_noop",
         });
     abi::emit_return(emitter);
 

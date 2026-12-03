@@ -85,7 +85,7 @@ pub(crate) fn emit_json_throw_error(emitter: &mut Emitter) {
 
     // Publish the new exception object via _exc_value and longjmp to the
     // active catch handler through the standard throw helper.
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_exc_value");
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_address(emitter, "x9");
     emitter.instruction("str x0, [x9]");                                        // _exc_value = JsonException pointer
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address before tail-call
     emitter.instruction("add sp, sp, #32");                                     // release the helper scratch frame before tail-call
@@ -236,7 +236,7 @@ fn emit_json_throw_error_linux_x86_64(emitter: &mut Emitter) {
     crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "rax");
     throwable_storage::emit_empty_previous(emitter, "rax");
 
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);             // _exc_value = JsonException pointer
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");             // _exc_value = JsonException pointer
     emitter.instruction("mov rsp, rbp");                                        // unwind the helper scratch frame before tail-call
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before tail-call
     emitter.instruction("jmp __rt_throw_current");                              // tail-call the standard exception unwinder

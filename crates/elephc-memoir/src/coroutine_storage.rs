@@ -75,8 +75,18 @@ pub const MAIN_SAVED_MAGIC_SET_GUARD: &str = "_fiber_main_saved_magic_set_guard"
 
 /// The same four values are parked in either the main globals or the Fiber object.
 const SUSPENDED_WORDS: [(&str, &str, i32, &str); 4] = [
-    ("_exc_handler_top", "_fiber_main_saved_exc", FIBER_OWN_EXC_HEAD_OFFSET, "x12"),
-    ("_exc_call_frame_top", "_fiber_main_saved_call_frame", FIBER_OWN_CALL_FRAME_OFFSET, "x13"),
+    (
+        crate::exception_state::HANDLER_CHAIN.symbol(),
+        "_fiber_main_saved_exc",
+        FIBER_OWN_EXC_HEAD_OFFSET,
+        "x12",
+    ),
+    (
+        crate::exception_state::CALL_FRAME_CHAIN.symbol(),
+        "_fiber_main_saved_call_frame",
+        FIBER_OWN_CALL_FRAME_OFFSET,
+        "x13",
+    ),
     ("_magic_set_guard_head", MAIN_SAVED_MAGIC_SET_GUARD, FIBER_OWN_MAGIC_SET_GUARD_OFFSET, "x14"),
     ("_gc_release_suppressed", "_fiber_main_saved_gc_release_suppressed", FIBER_OWN_GC_RELEASE_SUPPRESSED_OFFSET, "x14"),
 ];
@@ -329,7 +339,7 @@ fn emit_arm64(
     emitter.instruction(&format!("str x22, [x21, #{}]", FIBER_CALLABLE_WRAPPER_OFFSET)); // callable wrapper = Fiber entry ABI adapter
 
     // -- allocate the per-fiber stack via mmap; alloc returns base/top/total --
-    emitter.instruction(&format!("mov x0, #{}", DEFAULT_FIBER_STACK_BYTES));   // request the default usable fiber stack size in bytes
+    emitter.instruction(&format!("mov x0, #{}", DEFAULT_FIBER_STACK_BYTES));    // request the default usable fiber stack size in bytes
     emitter.instruction("bl __rt_fiber_alloc_stack");                           // x0 = stack_base (mapping start), x1 = stack_top, x2 = total mapped length
     emitter.instruction("cbz x0, __rt_fiber_construct_stack_failed");           // abort construction if mmap failed instead of writing a fake frame at NULL
     emitter.instruction(&format!("str x0, [x21, #{}]", FIBER_STACK_BASE_OFFSET)); // stack_base = mmap mapping start (includes the guard page)
@@ -381,7 +391,7 @@ fn emit_x86_64(
     emitter.instruction(&format!("mov QWORD PTR [r14 + {}], r15", FIBER_CALLABLE_WRAPPER_OFFSET)); // callable wrapper = Fiber entry ABI adapter
 
     // -- allocate the per-fiber stack via mmap; alloc returns base/top/total --
-    emitter.instruction(&format!("mov edi, {}", DEFAULT_FIBER_STACK_BYTES));   // request the default usable fiber stack size in bytes
+    emitter.instruction(&format!("mov edi, {}", DEFAULT_FIBER_STACK_BYTES));    // request the default usable fiber stack size in bytes
     emitter.instruction("call __rt_fiber_alloc_stack");                         // rax = stack_base, rdx = stack_top, rcx = total mapped length
     emitter.instruction("test rax, rax");                                       // did mmap return a real stack mapping?
     emitter.instruction("jz __rt_fiber_construct_stack_failed");                // abort construction before writing a fake frame at NULL

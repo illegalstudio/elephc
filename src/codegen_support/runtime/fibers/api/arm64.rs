@@ -42,7 +42,7 @@ pub(super) fn emit_throw_state_error(emitter: &mut Emitter) {
         emitter, "x0", "x19", "x20",
     );
 
-    abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);              // _exc_value = the freshly built FiberError, matching the standard `throw` runtime contract
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");              // _exc_value = the freshly built FiberError, matching the standard `throw` runtime contract
     emitter.instruction("bl __rt_throw_current");                               // unwind into the active try/catch chain (no return)
 
     emitter.instruction("brk #0xfffe");                                         // defensive trap: __rt_throw_current must not return here
@@ -126,7 +126,7 @@ pub(super) fn emit_start(emitter: &mut Emitter) {
     emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_TERMINATED));       // is the fiber terminated?
     emitter.instruction("b.ne __rt_fiber_start_no_escape");                     // skip the re-raise path when the fiber is still alive
     coroutine_storage::emit_take_pending_throw(emitter, "x19", "x10", "__rt_fiber_start_no_escape");
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_value", 0);             // _exc_value = the escaped Throwable, ready for __rt_throw_current
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x10");             // _exc_value = the escaped Throwable, ready for __rt_throw_current
     emitter.instruction("bl __rt_throw_current");                               // re-raise on the caller's stack chain (no return)
     emitter.instruction("brk #0xfffe");                                         // defensive trap if __rt_throw_current ever returns
     emitter.label("__rt_fiber_start_no_escape");
@@ -193,7 +193,7 @@ pub(super) fn emit_resume(emitter: &mut Emitter) {
     emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_TERMINATED));       // is the fiber terminated?
     emitter.instruction("b.ne __rt_fiber_resume_no_escape");                    // skip the re-raise path when the fiber is still alive
     coroutine_storage::emit_take_pending_throw(emitter, "x19", "x10", "__rt_fiber_resume_no_escape");
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_value", 0);             // _exc_value = the escaped Throwable, ready for __rt_throw_current
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x10");             // _exc_value = the escaped Throwable, ready for __rt_throw_current
     emitter.instruction("bl __rt_throw_current");                               // re-raise on the caller's stack chain (no return)
     emitter.instruction("brk #0xfffe");                                         // defensive trap if __rt_throw_current ever returns
     emitter.label("__rt_fiber_resume_no_escape");
@@ -275,7 +275,7 @@ pub(super) fn emit_suspend(emitter: &mut Emitter) {
     // because emit_store_reg_to_symbol uses x9 internally to materialise the
     // symbol address, which would clobber the value we want to write.
     coroutine_storage::emit_take_pending_throw(emitter, "x19", "x10", "__rt_fiber_suspend_no_throw");
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_value", 0);             // _exc_value = the Throwable to raise; matches normal `throw` runtime contract
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x10");             // _exc_value = the Throwable to raise; matches normal `throw` runtime contract
     // We are back on this fiber's stack and about to unwind into ITS handlers,
     // so the activation has to be live again first — the resume half of the
     // suspension site's hook is past this point and will never run.
@@ -340,7 +340,7 @@ pub(super) fn emit_throw(emitter: &mut Emitter) {
     emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_TERMINATED));       // is the fiber terminated?
     emitter.instruction("b.ne __rt_fiber_throw_no_escape");                     // skip the re-raise path when the fiber is still alive
     coroutine_storage::emit_take_pending_throw(emitter, "x19", "x10", "__rt_fiber_throw_no_escape");
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_value", 0);             // _exc_value = the escaped Throwable, ready for __rt_throw_current
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x10");             // _exc_value = the escaped Throwable, ready for __rt_throw_current
     emitter.instruction("bl __rt_throw_current");                               // re-raise on the caller's stack chain (no return)
     emitter.instruction("brk #0xfffe");                                         // defensive trap if __rt_throw_current ever returns
     emitter.label("__rt_fiber_throw_no_escape");

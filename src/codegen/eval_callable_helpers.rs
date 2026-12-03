@@ -343,7 +343,7 @@ fn emit_aarch64_eval_dynamic_callable_invoker(
     emitter.label(throwable_label);
     emitter.instruction("ldr x0, [sp, #32]");                                   // load the boxed Throwable returned by magician
     abi::emit_call_label(emitter, "__rt_throwable_take_boxed");
-    abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
     emitter.instruction("bl __rt_throw_current");                               // enter the native Throwable unwinder
     emitter.label(done_label);
     emitter.instruction("ldr x0, [sp, #24]");                                   // return the boxed Mixed callback result
@@ -393,7 +393,7 @@ fn emit_x86_64_eval_dynamic_callable_invoker(
     emitter.label(throwable_label);
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // load the boxed Throwable returned by magician
     abi::emit_call_label(emitter, "__rt_throwable_take_boxed");
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
     emitter.instruction("call __rt_throw_current");                             // enter the native Throwable unwinder
     emitter.label(done_label);
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // return the boxed Mixed callback result

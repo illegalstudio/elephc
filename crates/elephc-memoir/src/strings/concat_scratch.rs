@@ -619,7 +619,7 @@ fn emit_cdylib_allocation_escape(emitter: &mut impl Emitter, fatal_label: &str) 
                 0,
                 crate::layout::STATUS_ALLOCATION_FAILURE as i64,
             );
-            abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+            crate::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
             emitter.instruction("b __rt_throw_current");                        // unwind to the cdylib handler with allocation status recorded
             emitter.label(fatal_label);
         }
@@ -638,7 +638,7 @@ fn emit_cdylib_allocation_escape(emitter: &mut impl Emitter, fatal_label: &str) 
                 0,
                 crate::layout::STATUS_ALLOCATION_FAILURE as i64,
             );
-            abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+            crate::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
             emitter.instruction("jmp __rt_throw_current");                      // unwind to the cdylib handler with allocation status recorded
             emitter.label(fatal_label);
         }

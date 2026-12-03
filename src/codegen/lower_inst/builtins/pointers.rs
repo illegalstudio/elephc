@@ -33,7 +33,11 @@ pub(crate) fn lower_ptr(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Re
             ctx.materialize_local_storage_address(slot, abi::int_result_reg(ctx.emitter))?;
         }
         PointerSource::Global { symbol, bytes } => {
-            ctx.data.add_comm(symbol.clone(), bytes);
+            debug_assert_eq!(bytes % 8, 0);
+            ctx.data.add_dynamic_storage(
+                symbol.clone(),
+                elephc_memoir::data::DynamicStorage::words(bytes / 8),
+            );
             abi::emit_symbol_address(ctx.emitter, abi::int_result_reg(ctx.emitter), &symbol);
         }
         PointerSource::Null => {

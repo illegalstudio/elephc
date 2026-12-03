@@ -48,14 +48,14 @@ pub(super) fn emit(module: &Module, emitter: &mut Emitter) {
 
     // -- capture the escaping owner before restoring the enclosing native catch state --
     emitter.label("__rt_eval_unset_caught");
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
     abi::store_at_offset(emitter, result, THROWN);
     abi::emit_load_int_immediate(emitter, result, 0);
     abi::store_at_offset(emitter, result, RESULT);
     emitter.label("__rt_eval_unset_finish");
     boundary.emit_restore(emitter);
     abi::load_at_offset(emitter, result, PREVIOUS);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
     abi::load_at_offset(emitter, result, THROWN);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_eval_unset_return");
     match emitter.target.arch {
@@ -103,7 +103,7 @@ mod tests {
             let boxed = asm.find("__rt_mixed_from_value").unwrap();
             let released = asm.find("__rt_decref_any").unwrap();
             assert!(enter < unset && unset < caught && caught < boxed && boxed < released, "{name}");
-            assert!(asm.matches("_exc_value").count() >= 4, "{name}");
+            assert!(asm.matches(elephc_memoir::exception_state::ACTIVE_EXCEPTION.symbol()).count() >= 4, "{name}");
         }
     }
 }

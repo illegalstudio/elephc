@@ -56,7 +56,7 @@ pub(super) fn finish_eval_scope_reload(ctx: &mut FunctionContext<'_>) {
         ctx.emitter, &PhpType::Mixed, Some(EVAL_RELOAD_THROWABLE_OFFSET),
     );
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, EVAL_RELOAD_THROWABLE_OFFSET);
-    abi::emit_store_reg_to_symbol(ctx.emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, result);
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_BRIDGE_STACK_BYTES);
     abi::emit_call_label(ctx.emitter, "__rt_throw_current");
     ctx.emitter.label(&done);
@@ -80,7 +80,7 @@ fn emit_shared_eval_throw_current(ctx: &mut FunctionContext<'_>) {
     let throwable_arg = abi::int_arg_reg_name(ctx.emitter.target, 1);
     abi::emit_reg_move(ctx.emitter, result_reg, throwable_arg);
     abi::emit_call_label(ctx.emitter, "__rt_throwable_take_boxed");
-    abi::emit_store_reg_to_symbol(ctx.emitter, result_reg, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, result_reg);
     abi::emit_call_label(ctx.emitter, "__rt_throw_current");
 }
 

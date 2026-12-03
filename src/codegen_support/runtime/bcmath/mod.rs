@@ -158,7 +158,7 @@ fn emit_throw_dynamic_bcmath_error_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldp x10, x11, [sp, #24]");                             // reload the owned dynamic message pair
     emitter.instruction(&format!("stp x10, x11, [x0, #{}]", throwable_storage::MESSAGE_POINTER)); // install the throwable message pointer and length
     throwable_storage::emit_default_fields(emitter, "x0");
-    abi::emit_symbol_address(emitter, "x9", "_exc_value");
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_address(emitter, "x9");
     emitter.instruction("str x0, [x9]");                                        // publish the active BCMath throwable
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore the caller frame before unwinding
     emitter.instruction("add sp, sp, #80");                                     // discard the dynamic-error helper frame
@@ -198,7 +198,7 @@ fn emit_throw_dynamic_bcmath_error_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the owned dynamic message length
     abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_LENGTH);
     throwable_storage::emit_default_fields(emitter, "rax");
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);          // publish the active BCMath throwable
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");          // publish the active BCMath throwable
     emitter.instruction("mov rsp, rbp");                                        // release the dynamic-error frame before unwinding
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("jmp __rt_throw_current");                              // enter the standard catchable exception path

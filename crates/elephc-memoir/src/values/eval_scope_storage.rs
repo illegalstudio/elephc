@@ -12,6 +12,7 @@
 use std::mem::{offset_of, size_of};
 
 use crate::{Arch, Emitter, EvalScopeFlags};
+use crate::owner_visitor::MIXED_OWNER_DESCRIPTOR;
 
 /// One native linked-list entry in a materialized eval scope.
 #[repr(C)]
@@ -188,7 +189,7 @@ fn emit_aarch64_eval_scope_owner_visitor(
     emitter.instruction("ldr x9, [x19, #24]");                                  // read the owned cell without retaining it
     emitter.instruction("cbz x9, __elephc_eval_scope_visit_owners_v1_next");    // vacant owner fields contribute no edge
     emitter.instruction("add x0, x19, #24");                                    // pass the exact address of entry->cell
-    emitter.instruction("mov x1, #0");                                          // ordinary Mixed owner fields use tag zero
+    emitter.instruction(&format!("mov x1, #{MIXED_OWNER_DESCRIPTOR}"));         // ordinary Mixed owner fields use the shared descriptor
     emitter.instruction("mov x2, x21");                                         // forward the opaque visitor context
     emitter.instruction("blr x20");                                             // record the owner without running PHP
     emitter.label("__elephc_eval_scope_visit_owners_v1_next");
@@ -299,7 +300,8 @@ fn emit_x86_64_eval_scope_owner_visitor(
     emitter.instruction("test rax, rax");                                       // vacant owner fields contribute no edge
     emitter.instruction("jz __elephc_eval_scope_visit_owners_v1_next");         // skip the null cell
     emitter.instruction("lea rdi, [r12 + 24]");                                 // pass the exact address of entry->cell
-    emitter.instruction("xor esi, esi");                                        // ordinary Mixed owner fields use tag zero
+    debug_assert_eq!(MIXED_OWNER_DESCRIPTOR, 0);
+    emitter.instruction("xor esi, esi");                                        // ordinary Mixed owner fields use the shared descriptor
     emitter.instruction("mov rdx, r14");                                        // forward the opaque visitor context
     emitter.instruction("call r13");                                            // record the owner without running PHP
     emitter.label("__elephc_eval_scope_visit_owners_v1_next");

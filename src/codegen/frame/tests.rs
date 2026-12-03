@@ -142,7 +142,7 @@ fn main_terminal_cleanup_converges_eval_owners_on_every_target() {
 
         let assembly = generate_user_asm_from_ir(&module, false, false)
             .unwrap_or_else(|error| panic!("{name}: {error:?}"));
-        let activation = assembly.find("_exc_call_frame_top").expect("main activation");
+        let activation = assembly.find(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()).expect("main activation");
         let callback = assembly
             .find("__cdylib_exception_cleanup:")
             .expect("main cleanup callback");

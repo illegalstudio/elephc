@@ -34,7 +34,7 @@ use crate::codegen_support::callable_descriptor::CALLABLE_DESC_INVOKER_OFFSET;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 const NOTIFICATION_OWNERS: owner_records::Context<'static> = owner_records::Context {
-    head: "_exc_call_frame_top",
+    head: elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol(),
     cleanup: "__rt_http_notification_cleanup",
     visitor: "__rt_gc_http_notification_owners",
 };

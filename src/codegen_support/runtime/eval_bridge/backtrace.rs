@@ -21,7 +21,7 @@ pub(super) fn emit_backtrace_entry_wrapper(emitter: &mut Emitter) {
     let options = abi::int_arg_reg_name(emitter.target, 1);
     abi::emit_frame_prologue(emitter, 32);
     abi::emit_store_to_sp(emitter, options, 0);
-    abi::emit_load_symbol_to_reg(emitter, cursor, "_exc_call_frame_top", 0);
+    elephc_memoir::exception_state::CALL_FRAME_CHAIN.emit_load(emitter, cursor);
     emitter.label("__elephc_eval_backtrace_entry_next");
     if arm {
         emitter.instruction("cbz x9, __elephc_eval_backtrace_entry_empty");     // stop after the outermost activation

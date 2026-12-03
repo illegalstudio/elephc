@@ -231,7 +231,7 @@ fn assert_local_retirement_exception_gate(body: &str, target: &str) {
         .map(|offset| condition + offset)
         .unwrap_or_else(|| panic!("{target}: a new destructor throw must propagate:\n{body}"));
     assert!(
-        !retirement[..condition].contains("_exc_value"),
+        !retirement[..condition].contains(elephc_memoir::exception_state::ACTIVE_EXCEPTION.symbol()),
         "{target}: local retirement must use the helper's caught flag, not pending state:\n{body}",
     );
     assert!(condition < propagate, "{target}: test the caught flag before propagation");
@@ -253,7 +253,7 @@ fn throwing_argument_destructor_keeps_its_same_frame_handler_on_every_target() {
             );
             let body = function_assembly(&module, name, target);
             assert!(
-                body.contains("_exc_handler_top"),
+                body.contains(elephc_memoir::exception_state::HANDLER_CHAIN.symbol()),
                 "{target}: {name} must push a handler in assembly:\n{body}",
             );
             assert!(
@@ -279,7 +279,7 @@ fn immediately_invoked_closure_capture_cleanup_keeps_its_handler_on_every_target
         );
         let body = function_assembly(&module, "invokeIifeWithLastOwnedCapture", target);
         assert!(
-            body.contains("_exc_handler_top") && body.contains("setjmp"),
+            body.contains(elephc_memoir::exception_state::HANDLER_CHAIN.symbol()) && body.contains("setjmp"),
             "{target}: the IIFE handler must survive to assembly:\n{body}",
         );
     }

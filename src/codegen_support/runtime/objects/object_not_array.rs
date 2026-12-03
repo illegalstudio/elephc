@@ -178,7 +178,7 @@ fn emit_class_named_throw_aarch64(emitter: &mut Emitter, spec: &ClassNamedThrow)
     emitter.instruction("ldp x10, x11, [sp]");                                  // recover the persisted message pair
     throwable_storage::emit_message_pair(emitter, "x10", "x11");
     throwable_storage::emit_default_fields(emitter, "x0");
-    abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);              // publish the Throwable for the unwinder
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0"); // publish the Throwable for the unwinder
     if spec.frame_name.is_some() {
         // The synthetic frame belongs to THIS throwable: the report prints it only while this
         // object is the one escaping, so a caught (or rethrown-later) exception can never lend
@@ -311,7 +311,7 @@ fn emit_class_named_throw_x86_64(emitter: &mut Emitter, spec: &ClassNamedThrow) 
     emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                       // recover the message byte length
     throwable_storage::emit_message_pair(emitter, "r10", "r11");
     throwable_storage::emit_default_fields(emitter, "rax");
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);             // publish the Throwable for the unwinder
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax"); // publish the Throwable for the unwinder
     if spec.frame_name.is_some() {
         // Owner-gate the synthetic frame to the throwable that published it.
         abi::emit_store_reg_to_symbol(emitter, "rax", "_uncaught_internal_frame_owner", 0);

@@ -77,7 +77,7 @@ fn emit_link_owner_with_cleanup(
     emitter: &mut Emitter, owner_address: &str, cleanup: &str, visitor: &str, record_offset: usize,
 ) {
     elephc_memoir::owner_records::publish_stack(emitter, owner_address, record_offset,
-        elephc_memoir::owner_records::Context { head: "_exc_call_frame_top", cleanup, visitor });
+        elephc_memoir::owner_records::Context { head: elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol(), cleanup, visitor });
 }
 
 /// Detaches the innermost temporary record before normal-path owner retirement can throw.
@@ -102,7 +102,7 @@ pub(crate) fn emit_link_call_operand_owner_in_frame(
 ) {
     elephc_memoir::owner_records::link_frame(emitter, owner_address,
         elephc_memoir::FrameOffset::new(frame_offset), elephc_memoir::owner_records::Context {
-            head: "_exc_call_frame_top",
+            head: elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol(),
             cleanup: "__rt_cleanup_call_operand_owner",
             visitor: "__rt_gc_operand_frame_owners",
         });
@@ -123,7 +123,7 @@ pub(crate) fn emit_unlink_call_operand_owner_at_address(emitter: &mut Emitter, a
 
 /// Splices the selected record through Memoir's exact-identity chain operation.
 fn emit_unlink_record(emitter: &mut Emitter) {
-    elephc_memoir::owner_records::unlink_record(emitter, "_exc_call_frame_top");
+    elephc_memoir::owner_records::unlink_record(emitter, elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol());
 }
 
 #[cfg(test)]
@@ -175,7 +175,7 @@ mod tests {
             let asm = emitter.output();
             assert!(asm.contains("__rt_cleanup_call_operand_owner"), "{target}");
             assert!(asm.contains("__rt_cleanup_call_operand_descriptor"), "{target}");
-            assert!(asm.matches("_exc_call_frame_top").count() >= 6, "{target}");
+            assert!(asm.matches(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()).count() >= 6, "{target}");
             for offset in offsets { assert!(asm.contains(offset), "{target}: {offset}"); }
         }
     }

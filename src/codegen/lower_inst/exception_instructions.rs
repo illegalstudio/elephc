@@ -73,7 +73,7 @@ pub(super) fn lower_try_pop_handler(ctx: &mut FunctionContext<'_>, inst: &Instru
     let scratch = abi::temp_int_reg(ctx.emitter.target);
     ctx.emitter.comment("pop EIR exception handler");
     abi::load_at_offset(ctx.emitter, scratch, handler_offset);
-    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_exc_handler_top", 0);
+    elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(ctx.emitter, scratch);
     abi::load_at_offset(
         ctx.emitter,
         scratch,
@@ -85,12 +85,8 @@ pub(super) fn lower_try_pop_handler(ctx: &mut FunctionContext<'_>, inst: &Instru
 
 /// Loads the currently active exception object from the runtime exception slot.
 pub(super) fn lower_catch_current(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    abi::emit_load_symbol_to_reg(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        "_exc_value",
-        0,
-    );
+    let result = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(ctx.emitter, result);
     store_if_result(ctx, inst)
 }
 
@@ -99,10 +95,10 @@ pub(super) fn lower_catch_bind(ctx: &mut FunctionContext<'_>, inst: &Instruction
     let result = inst
         .result
         .ok_or_else(|| CodegenIrError::invalid_module("catch_bind missing owned result"))?;
-    let result_ty = ctx.value_php_type(result)?;
-    abi::emit_load_symbol_to_result(ctx.emitter, "_exc_value", &result_ty);
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(ctx.emitter, result_reg);
     ctx.store_result_value(result)?;
-    abi::emit_store_zero_to_symbol(ctx.emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(ctx.emitter);
     Ok(())
 }
 

@@ -35,7 +35,7 @@ pub fn emit(emitter: &mut impl Emitter) {
     abi::emit_branch_if_int_result_zero(emitter, done);
     abi::emit_symbol_address(emitter, scratch, "__rt_cleanup_call_reference_argument");
     abi::store_at_offset(emitter, scratch, 24);
-    abi::emit_load_symbol_to_reg(emitter, cursor, "_exc_call_frame_top", 0);
+    crate::exception_state::CALL_FRAME_CHAIN.emit_load(emitter, cursor);
     emitter.label(next);
     branch_zero(emitter, cursor, retain);
     abi::emit_load_from_address(emitter, scratch, cursor, 8);

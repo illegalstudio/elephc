@@ -10,11 +10,10 @@
 //! - The callback performs only collector bookkeeping, with no PHP or ownership changes.
 
 use crate::abi::ElephcEvalScope;
+#[cfg(test)]
 use crate::value::RuntimeCell;
 use std::ffi::c_void;
-
-/// Pure native slot visitor, with the collector's ordinary tag-zero owner descriptor.
-type OwnerVisitor = unsafe extern "C" fn(*const *mut RuntimeCell, u64, *mut c_void);
+use elephc_memoir::owner_visitor::{MIXED_OWNER_DESCRIPTOR, RuntimeOwnerVisitor};
 
 /// Enumerates actual owned eval cells as saved-frame edges rather than apparent external roots.
 ///
@@ -24,10 +23,12 @@ type OwnerVisitor = unsafe extern "C" fn(*const *mut RuntimeCell, u64, *mut c_vo
 /// Its context is borrowed unchanged and must satisfy the callback's own lifetime contract.
 #[no_mangle]
 pub unsafe extern "C" fn __elephc_eval_scope_visit_owners_v1(
-    scope: *const ElephcEvalScope, visitor: Option<OwnerVisitor>, context: *mut c_void,
+    scope: *const ElephcEvalScope, visitor: Option<RuntimeOwnerVisitor>, context: *mut c_void,
 ) {
     let (Some(scope), Some(visitor)) = (unsafe { scope.as_ref() }, visitor) else { return; };
-    scope.visit_owned_cell_slots(|slot| unsafe { visitor(slot, 0, context) });
+    scope.visit_owned_cell_slots(|slot| unsafe {
+        visitor(slot, MIXED_OWNER_DESCRIPTOR, context)
+    });
 }
 
 #[cfg(test)]
@@ -38,7 +39,7 @@ mod tests {
 
     /// Records only native pointer identities; these synthetic values are never dereferenced.
     unsafe extern "C" fn record(slot: *const *mut RuntimeCell, tag: u64, context: *mut c_void) {
-        assert_eq!(tag, 0);
+        assert_eq!(tag, MIXED_OWNER_DESCRIPTOR);
         let seen = unsafe { &mut *context.cast::<Vec<(usize, usize)>>() };
         seen.push((slot as usize, unsafe { *slot } as usize));
     }

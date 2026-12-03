@@ -266,7 +266,7 @@ fn emit_intdiv_overflow_throw(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("mov x9, #{}", msg_len));          // materialize the static ArithmeticError message length
             abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::MESSAGE_LENGTH);
             throwable_storage::emit_default_fields(ctx.emitter, "x0");
-            abi::emit_symbol_address(ctx.emitter, "x9", "_exc_value");
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_address(ctx.emitter, "x9");
             ctx.emitter.instruction("str x0, [x9]");                            // publish the active ArithmeticError object
             ctx.emitter.instruction("b __rt_throw_current");                    // enter the standard exception unwinder
         }

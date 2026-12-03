@@ -53,7 +53,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emit_error_aarch64(emitter, "_spl_type_error_class_id",
         "_simplexml_wrapper_context_message", SIMPLEXML_WRAPPER_CONTEXT_MESSAGE.len());
     emitter.instruction("str x19, [x0, #40]");                                  // transfer the fresh Error reference into previous
-    abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);              // publish the TypeError for the unwinder
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");              // publish the TypeError for the unwinder
 
     emitter.instruction("ldr x19, [sp, #16]");                                  // restore the callee-saved register
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore the caller frame and return address
@@ -90,7 +90,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emit_error_x86_64(emitter, "_spl_type_error_class_id",
         "_simplexml_wrapper_context_message", SIMPLEXML_WRAPPER_CONTEXT_MESSAGE.len());
     emitter.instruction("mov QWORD PTR [rax + 40], r12");                       // transfer the fresh Error reference into previous
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);            // publish the TypeError for the unwinder
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");            // publish the TypeError for the unwinder
 
     emitter.instruction("mov r12, QWORD PTR [rbp - 8]");                        // restore the callee-saved register
     emitter.instruction("mov rsp, rbp");                                        // release the helper frame; rsp stays 16-byte aligned
