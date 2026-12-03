@@ -6130,7 +6130,14 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
         // Retire the slot itself, avoiding a cleanup load whose representation may later widen.
         // The new cell has already been staged, so this may safely destroy the source object.
+        // Rebinding breaks this name's binding exactly as `unset` does: a loop back edge reaches
+        // this bind with the slot still holding the cell the previous iteration aliased, whose
+        // payload belongs to the cell and its other holders (an array entry, an earlier alias).
+        // Tagged like the unset store, the retirement drops the name's binding at run time
+        // instead of releasing the payload through the cell.
+        let previous_pending = self.pending_unset_store.replace(name.to_string());
         self.release_stored_local_value_before_overwrite(name, slot, &self.builder.local_php_type(slot), span);
+        self.pending_unset_store = previous_pending;
     }
 
     /// Releases a promoted fallback ref-cell owner if the variable still owns one.

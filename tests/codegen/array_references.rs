@@ -783,3 +783,194 @@ echo typed(...$b), "\n";
     );
     assert_eq!(out, "6\n55\n57\n");
 }
+
+/// A `[&$v]` literal built in a loop (foreach, while, for, do-while, nested, keyed, property
+/// source) shares ONE cell with every earlier iteration: the rebind in the next iteration must
+/// drop the name's binding, not release the payload through the cell the arrays still hold.
+/// Expected output is `php -n`.
+#[test]
+fn test_literal_references_built_in_every_loop_kind_share_the_cell() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class O { public $pr = 5; public static $sp = 7; }
+$o = new O;
+$a = [];
+$i = 0;
+while ($i < 3) { $w = $i; $a[] = [&$w]; $i++; }
+var_dump($a);
+$b = [];
+for ($i = 0; $i < 3; $i++) { $w2 = $i * 2; $b[] = ['k' => &$w2, 'z' => [&$w2]]; }
+var_dump($b);
+$c = [];
+$i = 0;
+do { $w3 = $i; $c[] = [&$w3]; $i++; } while ($i < 3);
+var_dump($c);
+$d = [];
+foreach ([1, 2] as $k) { $o->pr = $k; $d[] = [&$o->pr]; }
+var_dump($d, $o->pr);
+$f = [];
+foreach ([1, 2] as $k) { $s = "s$k"; $f[] = [&$s]; $s .= "!"; }
+var_dump($f);
+function g() {
+    $p = [];
+    foreach ([0, 1] as $k) { $v = $k; $p[] = [&$v]; }
+    foreach ([0, 1] as $k) { foreach ([5, 6] as $j) { $m = $j; $p[] = [[&$m], &$m]; } }
+    var_dump($p);
+}
+g();
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"array(3) {
+  [0]=>
+  array(1) {
+    [0]=>
+    &int(2)
+  }
+  [1]=>
+  array(1) {
+    [0]=>
+    &int(2)
+  }
+  [2]=>
+  array(1) {
+    [0]=>
+    &int(2)
+  }
+}
+array(3) {
+  [0]=>
+  array(2) {
+    ["k"]=>
+    &int(4)
+    ["z"]=>
+    array(1) {
+      [0]=>
+      &int(4)
+    }
+  }
+  [1]=>
+  array(2) {
+    ["k"]=>
+    &int(4)
+    ["z"]=>
+    array(1) {
+      [0]=>
+      &int(4)
+    }
+  }
+  [2]=>
+  array(2) {
+    ["k"]=>
+    &int(4)
+    ["z"]=>
+    array(1) {
+      [0]=>
+      &int(4)
+    }
+  }
+}
+array(3) {
+  [0]=>
+  array(1) {
+    [0]=>
+    &int(2)
+  }
+  [1]=>
+  array(1) {
+    [0]=>
+    &int(2)
+  }
+  [2]=>
+  array(1) {
+    [0]=>
+    &int(2)
+  }
+}
+array(2) {
+  [0]=>
+  array(1) {
+    [0]=>
+    &int(2)
+  }
+  [1]=>
+  array(1) {
+    [0]=>
+    &int(2)
+  }
+}
+int(2)
+array(2) {
+  [0]=>
+  array(1) {
+    [0]=>
+    &string(3) "s2!"
+  }
+  [1]=>
+  array(1) {
+    [0]=>
+    &string(3) "s2!"
+  }
+}
+array(6) {
+  [0]=>
+  array(1) {
+    [0]=>
+    &int(1)
+  }
+  [1]=>
+  array(1) {
+    [0]=>
+    &int(1)
+  }
+  [2]=>
+  array(2) {
+    [0]=>
+    array(1) {
+      [0]=>
+      &int(6)
+    }
+    [1]=>
+    &int(6)
+  }
+  [3]=>
+  array(2) {
+    [0]=>
+    array(1) {
+      [0]=>
+      &int(6)
+    }
+    [1]=>
+    &int(6)
+  }
+  [4]=>
+  array(2) {
+    [0]=>
+    array(1) {
+      [0]=>
+      &int(6)
+    }
+    [1]=>
+    &int(6)
+  }
+  [5]=>
+  array(2) {
+    [0]=>
+    array(1) {
+      [0]=>
+      &int(6)
+    }
+    [1]=>
+    &int(6)
+  }
+}
+"#
+    );
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "expected a clean heap, got: {}",
+        out.stderr
+    );
+}
