@@ -24,7 +24,7 @@ code should guard failed opens before using the handle.
 
 | Function | Signature | Description |
 |---|---|---|
-| `fopen()` | `fopen($filename, $mode, $use_include_path = false, $context = null): resource\|false` | Open a file, wrapper URL, socket-like wrapper, or temporary/memory stream. Modes `r`, `w`, `a`, `r+`, `w+`, and `a+` are supported. The optional args are evaluated in source order; v1 consumers still read options from the single global stream-context slot. |
+| `fopen()` | `fopen($filename, $mode, $use_include_path = false, $context = null): resource\|false` | Open a file, wrapper URL, socket-like wrapper, or temporary/memory stream. Modes `r`, `w`, `a`, `x` (exclusive create: fails with a warning when the file exists), and `c` (create without truncating) are supported, each with an optional `+` (read-write) anywhere in the mode string; other letters such as `b`, `t`, or `e` are accepted and kept in the reported mode. The optional args are evaluated in source order; v1 consumers still read options from the single global stream-context slot. |
 | `fclose()` | `fclose(resource $handle): bool` | Close a stream. Closing a `phar://` write stream finalizes the archive, and closing a filtered stream runs pending filter cleanup such as user-filter `onClose()`. |
 | `fread()` | `fread(resource $handle, $length): string` | Read up to `$length` bytes. Like PHP, a plain file (including `tmpfile()`, `php://memory` and `php://temp`) is read until `$length` bytes arrive or the file ends, so a short read leaves `feof()` true; pipes, sockets, `STDIN` and other `php://` descriptor streams return after one read without setting EOF. Attached read filters and user-wrapper `stream_read()` methods are honored. |
 | `fwrite()` | `fwrite(resource $handle, $data): int` | Write bytes and return the byte count. Attached write filters and user-wrapper `stream_write()` methods are honored. |
@@ -482,8 +482,11 @@ renders `Resource id #N`, because php-src leaves `zend_resource.handle` alone on
 close. Open stream handles share the type name `"stream"`; PHP's further
 names (`"stream-context"`, `"stream filter"`) are not distinguished yet.
 
-`stream_get_meta_data()` derives `eof`, `seekable`, `blocked`, and `mode` from
-the live descriptor. `stream_type` is `"STDIO"` for seekable streams and
+`stream_get_meta_data()` derives `eof`, `seekable`, and `blocked` from the live
+descriptor. `mode` is the mode string passed to `fopen()` (its first 15 bytes,
+as in PHP); descriptors that `fopen()` did not open on a plain path (`tmpfile()`,
+`php://memory`, sockets, ...) fall back to `r`, `w`, or `r+` from the descriptor's
+access mode. `stream_type` is `"STDIO"` for seekable streams and
 `"tcp_socket"` for non-seekable streams. `wrapper_type` is reported as
 `"plainfile"` and `uri` as the empty string for ordinary file descriptors, which
 do not track their open paths. Registered userspace wrappers report their actual

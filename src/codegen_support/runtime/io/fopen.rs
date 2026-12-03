@@ -116,17 +116,35 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
     // -- check for 'a' mode (append) --
     emitter.label("__rt_fopen_check_a");
     emitter.instruction("cmp w9, #0x61");                                       // compare with 'a'
-    emitter.instruction("b.ne __rt_fopen_fail");                                // reject unsupported fopen() mode letters
+    emitter.instruction("b.ne __rt_fopen_check_x");                             // if not 'a', check for 'x'
     emitter.instruction(&format!("mov x1, #0x{:X}", emitter.platform.o_wronly_creat_append())); // O_WRONLY|O_CREAT|O_APPEND
+    emitter.instruction("b __rt_fopen_check_plus");                             // proceed to check for '+' modifier
+
+    // -- check for 'x' mode (exclusive create) --
+    emitter.label("__rt_fopen_check_x");
+    emitter.instruction("cmp w9, #0x78");                                       // compare with 'x'
+    emitter.instruction("b.ne __rt_fopen_check_c");                             // if not 'x', check for 'c'
+    emitter.instruction(&format!("mov x1, #0x{:X}", emitter.platform.o_wronly_creat_excl())); // O_WRONLY|O_CREAT|O_EXCL: fail when the file exists
+    emitter.instruction("b __rt_fopen_check_plus");                             // proceed to check for '+' modifier
+
+    // -- check for 'c' mode (create without truncation) --
+    emitter.label("__rt_fopen_check_c");
+    emitter.instruction("cmp w9, #0x63");                                       // compare with 'c'
+    emitter.instruction("b.ne __rt_fopen_fail");                                // reject unsupported fopen() mode letters
+    emitter.instruction(&format!("mov x1, #0x{:X}", emitter.platform.o_wronly_creat())); // O_WRONLY|O_CREAT: keep existing contents
     // fall through to check_plus
 
-    // -- check if second char is '+' to enable read+write --
+    // -- a '+' anywhere in the mode (r+, rb+, x+b, ...) enables read+write, like PHP --
     emitter.label("__rt_fopen_check_plus");
-    emitter.instruction("cmp x4, #1");                                          // check if mode string has more than 1 char
-    emitter.instruction("b.le __rt_fopen_do_open");                             // if only 1 char, skip '+' check
-    emitter.instruction("ldrb w10, [x3, #1]");                                  // load second character of mode string
-    emitter.instruction("cmp w10, #0x2B");                                      // compare with '+'
-    emitter.instruction("b.ne __rt_fopen_do_open");                             // if not '+', keep original flags
+    emitter.instruction("mov x10, #1");                                         // scan the mode bytes after the leading letter
+    emitter.label("__rt_fopen_plus_scan");
+    emitter.instruction("cmp x10, x4");                                         // scanned every mode byte?
+    emitter.instruction("b.ge __rt_fopen_do_open");                             // no '+': keep the base access mode
+    emitter.instruction("ldrb w11, [x3, x10]");                                 // load the next mode byte
+    emitter.instruction("cbz w11, __rt_fopen_do_open");                         // PHP reads the mode as a C string: stop at NUL
+    emitter.instruction("add x10, x10, #1");                                    // advance to the following mode byte
+    emitter.instruction("cmp w11, #0x2B");                                      // is this byte '+'?
+    emitter.instruction("b.ne __rt_fopen_plus_scan");                           // not '+': keep scanning
     // -- upgrade to O_RDWR: clear O_RDONLY/O_WRONLY bits, set O_RDWR --
     emitter.instruction("and x1, x1, #0xFFFFFFFFFFFFFFFC");                     // clear lowest 2 bits (O_RDONLY/O_WRONLY)
     emitter.instruction("orr x1, x1, #0x2");                                    // set O_RDWR flag
@@ -278,6 +296,7 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
     emitter.instruction("strb wzr, [x9]");                                      // clear stale EOF state for the newly opened descriptor
     fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "x0", "x9", "x10");
     emitter.instruction("strb wzr, [x9]");                                      // a plain file is never a php:// wrapper stream
+    emit_record_stream_mode_aarch64(emitter);
     emitter.label("__rt_fopen_return");
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // deallocate stack frame
@@ -382,12 +401,30 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
 
     emitter.label("__rt_fopen_check_a_x86");
     emitter.instruction("cmp r11b, 0x61");                                      // does the mode string start with 'a' for append writes?
-    emitter.instruction("jne __rt_fopen_fail_x86");                             // reject unsupported fopen() mode letters
+    emitter.instruction("jne __rt_fopen_check_x_x86");                          // if not, fall through to the exclusive-create check
     emitter.instruction(&format!("mov esi, 0x{:X}", emitter.platform.o_wronly_creat_append())); // select O_WRONLY|O_CREAT|O_APPEND for the Linux append-mode fopen() path
+    emitter.instruction("jmp __rt_fopen_check_plus_x86");                       // continue with the optional '+' upgrade after selecting the base flags
+
+    emitter.label("__rt_fopen_check_x_x86");
+    emitter.instruction("cmp r11b, 0x78");                                      // does the mode string start with 'x' for exclusive creation?
+    emitter.instruction("jne __rt_fopen_check_c_x86");                          // if not, fall through to the create-without-truncation check
+    emitter.instruction(&format!("mov esi, 0x{:X}", emitter.platform.o_wronly_creat_excl())); // select O_WRONLY|O_CREAT|O_EXCL so an existing file makes fopen() fail
+    emitter.instruction("jmp __rt_fopen_check_plus_x86");                       // continue with the optional '+' upgrade after selecting the base flags
+
+    emitter.label("__rt_fopen_check_c_x86");
+    emitter.instruction("cmp r11b, 0x63");                                      // does the mode string start with 'c' for create-without-truncation?
+    emitter.instruction("jne __rt_fopen_fail_x86");                             // reject unsupported fopen() mode letters
+    emitter.instruction(&format!("mov esi, 0x{:X}", emitter.platform.o_wronly_creat())); // select O_WRONLY|O_CREAT so existing contents are kept
 
     emitter.label("__rt_fopen_check_plus_x86");
-    emitter.instruction("cmp BYTE PTR [r10 + 1], 0x2B");                        // does the mode string request the read-write '+' fopen() upgrade?
-    emitter.instruction("jne __rt_fopen_do_open_x86");                          // keep the base flags when the mode string does not contain '+'
+    emitter.instruction("lea rcx, [r10 + 1]");                                  // scan the C mode string after its leading letter for a '+' anywhere (rb+, x+b, ...)
+    emitter.label("__rt_fopen_plus_scan_x86");
+    emitter.instruction("movzx r11d, BYTE PTR [rcx]");                          // load the next mode byte
+    emitter.instruction("test r11b, r11b");                                     // reached the NUL terminator of the C mode string?
+    emitter.instruction("jz __rt_fopen_do_open_x86");                           // no '+': keep the base access mode
+    emitter.instruction("inc rcx");                                             // advance to the following mode byte
+    emitter.instruction("cmp r11b, 0x2B");                                      // is this byte '+'?
+    emitter.instruction("jne __rt_fopen_plus_scan_x86");                        // not '+': keep scanning
     emitter.instruction("and esi, 0xFFFFFFFC");                                 // clear the low access-mode bits before upgrading the Linux fopen() flags to O_RDWR
     emitter.instruction("or esi, 0x2");                                         // set O_RDWR so 'r+'/'w+'/'a+' open the file for both reading and writing
 
@@ -548,11 +585,63 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
     emitter.instruction("mov BYTE PTR [r10], 0");                               // clear stale EOF state before returning the descriptor
     fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "rax", "r10", "r11");
     emitter.instruction("mov BYTE PTR [r10], 0");                               // a plain file is never a php:// wrapper stream
+    emit_record_stream_mode_x86_64(emitter);
     emitter.label("__rt_fopen_return_x86");
 
     emitter.instruction("add rsp, 32");                                         // release the temporary pathname and mode spill slots before returning the file descriptor
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer after the x86_64 fopen() helper completes
     emitter.instruction("ret");                                                 // return the libc open() file descriptor or negative error value in rax
+}
+
+/// Longest `fopen()` mode prefix kept for `stream_get_meta_data()`: PHP copies the mode into
+/// a 16-byte `stream->mode` buffer with `strlcpy`, so it keeps at most 15 bytes.
+const STREAM_MODE_MAX: usize = 15;
+
+/// Records the mode string of a freshly opened descriptor (x0) in the `StreamMode` fd table.
+///
+/// Reads the elephc mode pair saved at `[sp, #16]`/`[sp, #24]` by `__rt_fopen`, copies at most
+/// `STREAM_MODE_MAX` bytes (stopping at NUL, as PHP's C-string copy does) and NUL-pads the
+/// 16-byte entry. Preserves x0; clobbers x9..x13.
+fn emit_record_stream_mode_aarch64(emitter: &mut Emitter) {
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::StreamMode, "x0", "x9");
+    emitter.instruction("stp xzr, xzr, [x9]");                                  // NUL-pad the whole 16-byte mode entry first
+    emitter.instruction("ldp x10, x11, [sp, #16]");                             // reload the elephc mode pointer and length
+    emitter.instruction(&format!("mov x12, #{}", STREAM_MODE_MAX));             // PHP keeps at most 15 mode bytes
+    emitter.instruction("cmp x11, x12");                                        // is the mode longer than the stored prefix?
+    emitter.instruction("csel x11, x11, x12, ls");                              // copy length = min(mode length, 15)
+    emitter.instruction("mov x12, #0");                                         // start copying at the first mode byte
+    emitter.label("__rt_fopen_mode_copy");
+    emitter.instruction("cmp x12, x11");                                        // copied the whole kept prefix?
+    emitter.instruction("b.ge __rt_fopen_mode_done");                           // yes: the entry is complete
+    emitter.instruction("ldrb w13, [x10, x12]");                                // load the next mode byte
+    emitter.instruction("cbz w13, __rt_fopen_mode_done");                       // PHP's C-string copy stops at NUL
+    emitter.instruction("strb w13, [x9, x12]");                                 // store the byte into this descriptor's mode entry
+    emitter.instruction("add x12, x12, #1");                                    // advance to the following mode byte
+    emitter.instruction("b __rt_fopen_mode_copy");                              // continue copying
+    emitter.label("__rt_fopen_mode_done");
+}
+
+/// Records the mode string of a freshly opened descriptor (rax) in the `StreamMode` fd table.
+///
+/// Reads the NUL-terminated C mode string saved at `[rbp - 32]` by `__rt_fopen`, copies at
+/// most `STREAM_MODE_MAX` bytes and NUL-pads the 16-byte entry. Preserves rax; clobbers
+/// rcx, r8, r10, r11.
+fn emit_record_stream_mode_x86_64(emitter: &mut Emitter) {
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::StreamMode, "rax", "r10");
+    emitter.instruction("mov QWORD PTR [r10], 0");                              // NUL-pad the low half of the 16-byte mode entry
+    emitter.instruction("mov QWORD PTR [r10 + 8], 0");                          // NUL-pad the high half of the 16-byte mode entry
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the C mode string pointer
+    emitter.instruction("xor r11d, r11d");                                      // start copying at the first mode byte
+    emitter.label("__rt_fopen_mode_copy_x86");
+    emitter.instruction(&format!("cmp r11, {}", STREAM_MODE_MAX));              // copied the 15 bytes PHP keeps?
+    emitter.instruction("jae __rt_fopen_mode_done_x86");                        // yes: the entry is complete
+    emitter.instruction("movzx r8d, BYTE PTR [rcx + r11]");                     // load the next mode byte
+    emitter.instruction("test r8b, r8b");                                       // reached the NUL terminator?
+    emitter.instruction("jz __rt_fopen_mode_done_x86");                         // yes: the entry is complete
+    emitter.instruction("mov BYTE PTR [r10 + r11], r8b");                       // store the byte into this descriptor's mode entry
+    emitter.instruction("inc r11");                                             // advance to the following mode byte
+    emitter.instruction("jmp __rt_fopen_mode_copy_x86");                        // continue copying
+    emitter.label("__rt_fopen_mode_done_x86");
 }
 
 /// Emits the fixed "fopen() failed" warning via the diagnostic runtime helper.
