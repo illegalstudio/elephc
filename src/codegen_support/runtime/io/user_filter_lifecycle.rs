@@ -203,6 +203,11 @@ fn emit_close_fd_guard(emitter: &mut Emitter, popen: bool) {
         }
     }
     if arm {
+        fd_tables::emit_clear_fd_slots(emitter, &fd_tables::CLOSE_RETIRED_TABLES, "x0", "x9", "x10");
+    } else {
+        fd_tables::emit_clear_fd_slots(emitter, &fd_tables::CLOSE_RETIRED_TABLES, "rdi", "r9", "r10");
+    }
+    if arm {
         emitter.syscall(6);
     } else {
         emitter.instruction("mov eax, 3");                                      // Linux x86_64 close consumes the descriptor in rdi
