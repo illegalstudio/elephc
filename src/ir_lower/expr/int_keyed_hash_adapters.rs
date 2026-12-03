@@ -155,7 +155,19 @@ fn value_list_arguments(
     let ExprKind::Variable(local) = &arg.kind else {
         return None;
     };
-    let local_type = ctx.local_type(local);
+    let mut local_type = ctx.local_type(local);
+    if !matches!(local_type.codegen_repr(), PhpType::AssocArray { .. }) {
+        // A gradual helper (the sort of a boxed list) leaves the storage boxed `Mixed` while the
+        // checker still knows the hash the read sees; the checked type decides the rewrite.
+        if let Some(read) = ctx
+            .local_value_read_types
+            .get(&(ctx.loop_storage_scope.clone(), arg.span, local.to_string()))
+        {
+            if matches!(read.codegen_repr(), PhpType::AssocArray { .. }) {
+                local_type = read.clone();
+            }
+        }
+    }
     let concrete_hash = matches!(local_type.codegen_repr(), PhpType::AssocArray { .. });
     if !is_int_keyed_hash(&local_type) && !(any_keys && concrete_hash) {
         return None;
