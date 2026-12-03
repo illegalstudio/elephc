@@ -442,15 +442,19 @@ impl Checker {
                 &mut callable_array_return_sigs,
             );
         }
-        let raw_inferred = if return_infos.is_empty() {
-            None
-        } else {
-            let mut widest = return_infos[0].ty.clone();
-            for return_info in &return_infos[1..] {
-                widest = Self::wider_type(&widest, &return_info.ty);
-            }
-            Some(widest)
-        };
+        // A method sharing an inherited vtable slot with an override keeps the coercing fold:
+        // a call through the ancestor reads whichever member the object carries, so the members
+        // must agree on one representation, and `wider_type` would let an override that returns
+        // `1` and `"c"` disagree with a parent returning only `"p"`.
+        let keep_scalars = !self.method_shares_override_slot(
+            &class.name,
+            &php_symbol_key(&method.name),
+            method.is_static,
+        );
+        let raw_inferred = crate::types::checker::functions::fold_inferred_return_infos(
+            &return_infos,
+            keep_scalars,
+        );
         let inferred_return = raw_inferred.clone().unwrap_or(PhpType::Void);
         let inferred_php_array = return_infos
             .iter()
@@ -733,4 +737,55 @@ fn callable_return_codegen_sig(mut sig: FunctionSig) -> FunctionSig {
         }
     }
     sig
+}
+
+type MethodTables<'a> = (
+    &'a std::collections::HashMap<String, FunctionSig>,
+    &'a std::collections::HashMap<String, crate::parser::ast::Visibility>,
+    &'a std::collections::HashMap<String, String>,
+);
+
+/// The instance or static method signature, visibility and implementing-class tables.
+fn method_tables(info: &crate::types::ClassInfo, is_static: bool) -> MethodTables<'_> {
+    if is_static {
+        (&info.static_methods, &info.static_method_visibilities, &info.static_method_impl_classes)
+    } else {
+        (&info.methods, &info.method_visibilities, &info.method_impl_classes)
+    }
+}
+
+impl Checker {
+    /// Returns the ancestors of `class_name`, nearest first, stopping at an unknown class or a cycle.
+    fn class_ancestors(&self, class_name: &str) -> Vec<String> {
+        let mut ancestors = Vec::new();
+        let mut current = self.classes.get(class_name).and_then(|info| info.parent.clone());
+        while let Some(name) = current {
+            if name == class_name || ancestors.contains(&name) {
+                break;
+            }
+            current = self.classes.get(&name).and_then(|info| info.parent.clone());
+            ancestors.push(name);
+        }
+        ancestors
+    }
+
+    /// Returns true when `class_name::method_key` overrides a non-private ancestor method, or a
+    /// descendant overrides it with its own body, so both members dispatch through one slot.
+    fn method_shares_override_slot(&self, class_name: &str, method_key: &str, is_static: bool) -> bool {
+        let overrides_ancestor = self.class_ancestors(class_name).iter().any(|ancestor| {
+            self.classes.get(ancestor).is_some_and(|info| {
+                let (methods, visibilities, _) = method_tables(info, is_static);
+                methods.contains_key(method_key)
+                    && visibilities.get(method_key) != Some(&crate::parser::ast::Visibility::Private)
+            })
+        });
+        overrides_ancestor
+            || self.classes.iter().any(|(other_name, other)| {
+                let (methods, _, impl_classes) = method_tables(other, is_static);
+                other_name != class_name
+                    && methods.contains_key(method_key)
+                    && impl_classes.get(method_key).is_some_and(|impl_class| impl_class != class_name)
+                    && self.class_ancestors(other_name).iter().any(|name| name == class_name)
+            })
+    }
 }

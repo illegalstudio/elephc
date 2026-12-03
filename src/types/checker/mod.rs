@@ -130,6 +130,10 @@ pub(crate) struct Checker {
     /// Recursive calls may use their provisional signature, but must not re-specialize the same
     /// declaration while it is in flight.
     pub resolving_functions: HashSet<String>,
+    /// Counts calls typed from the provisional signature of an unhinted function still in
+    /// `resolving_functions`, whose return type is only the `Int` placeholder. A body walk that
+    /// sees this count change folds its returns with `Checker::coercing_wider_type`.
+    pub(crate) provisional_return_reads: usize,
     /// Functions a real call site invoked with an argument list.
     ///
     /// Membership in `functions` cannot answer this: a first-class callable reference (`h(...)`)

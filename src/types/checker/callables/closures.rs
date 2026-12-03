@@ -270,8 +270,8 @@ impl Checker {
         } else if all_return_infos.is_empty() {
             Ok((PhpType::Int, false))
         } else {
-            // The same fold as an unhinted function: different scalar returns keep their own
-            // types (`int|string`) instead of `string` absorbing the `int`.
+            // The same fold as an unhinted function: different scalar returns widen to `Mixed`
+            // instead of `string` absorbing the `int`.
             let inferred_return = all_return_infos[1..].iter().fold(
                 all_return_infos[0].ty.clone(),
                 |acc, return_info| Self::wider_type(&acc, &return_info.ty),
