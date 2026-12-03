@@ -174,6 +174,10 @@ pub fn emit_mixed_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
 
     emitter.instruction("b.hs __rt_mixed_free_deep_box");                       // skip close for synthetic/already-closed handles
 
+    // -- user filters see onClose() when their stream is dropped without fclose(), as in PHP --
+    super::deep_cleanup::invoke(emitter, "__rt_user_filter_close_fd", "x0");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the Mixed cell after the close hooks
+    emitter.instruction("ldr x0, [x0, #8]");                                    // reload the native fd from the low payload word
     crate::codegen_support::fd_tables::emit_fd_slot_address(emitter, crate::codegen_support::fd_tables::FdTable::PhpWrapperFds, "x0", "x9", "x10");
     emitter.instruction("strb wzr, [x9]");                                      // the next stream on this fd number must not inherit the php:// marker
     emitter.instruction("bl __rt_ra_retire_fd");                                // drop read-ahead bytes and filter state before the fd number is recycled
@@ -394,6 +398,10 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFea
 
     emitter.instruction("jae __rt_mixed_free_deep_box");                        // skip synthetic/already-closed handles
 
+    // -- user filters see onClose() when their stream is dropped without fclose(), as in PHP --
+    super::deep_cleanup::invoke(emitter, "__rt_user_filter_close_fd", "rdi");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the Mixed cell after the close hooks
+    emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                        // reload the native fd from the low payload word
     crate::codegen_support::fd_tables::emit_fd_slot_address(emitter, crate::codegen_support::fd_tables::FdTable::PhpWrapperFds, "rdi", "r9", "r10");
     emitter.instruction("mov BYTE PTR [r9], 0");                                // the next stream on this fd number must not inherit the php:// marker
     emitter.instruction("call __rt_ra_retire_fd");                              // drop read-ahead bytes and filter state before the fd number is recycled
