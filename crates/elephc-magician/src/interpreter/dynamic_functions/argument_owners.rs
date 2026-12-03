@@ -138,7 +138,23 @@ fn eval_source_call_argument(
             }
         }
     }
-    eval_call_arg_value_with_mode(argument.value(), modes.by_reference(argument.name(), position), context, scope, values)
+    let by_reference = modes.by_reference(argument.name(), position);
+    let (value, target) = eval_call_arg_value_with_mode(argument.value(), by_reference, context, scope, values)?;
+    // `function g(&$n) { settype($n, "string"); }`: the resolved target names the CALLER's
+    // variable, so the builtin's write skipped the local `$n` and the call's own write-back put
+    // the stale local value over it. A builtin keeps the local variable as its target; the write
+    // then follows the recorded reference and rebinds the local entry in one step.
+    if modes.is_direct_builtin() {
+        if let EvalExpr::LoadVar(name) = argument.value() {
+            if scope.reference_target(name).is_some() {
+                return Ok((value, Some(EvalReferenceTarget::Variable {
+                    scope: crate::scope::EvalScopeRef::new(scope),
+                    name: name.clone(),
+                })));
+            }
+        }
+    }
+    Ok((value, target))
 }
 
 /// Resolves a reference receiver once and retires metadata belonging only to an intermediate hop.
