@@ -257,10 +257,11 @@ digest errors, archive validation errors and test failures are not eligible.
 The source SHA, producer run and attempt, partition, worker limits and Linux image
 digest stay fixed. Setup and tests are shared by both executions.
 
-A recoverable download returns `retryable-transfer` without running tests. The
-shard verdict accepts only `passed` from the original execution, or `passed` from
-its one recovery after that transfer-only result. Unknown, cancelled, skipped and
-exhausted recovery states fail. `Build & Test` waits for this verdict under its
+A recoverable download returns `retryable-transfer` without running tests; a setup or
+test run that stalls before its first test returns `retryable-stall` (described below).
+The shard verdict accepts only `passed` from the original execution, or `passed` from
+its one recovery after either of those two results, neither of which has run a test.
+Unknown, cancelled, skipped and exhausted recovery states fail. `Build & Test` waits for this verdict under its
 existing required-check name. The workflow remains active until recovery and the
 verdict finish, so the existing retention policy preserves its inputs. Other
 artifact consumers retain the downloader's normal failure behavior.
