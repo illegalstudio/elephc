@@ -169,3 +169,43 @@ $t = tmpfile(); fwrite($t, "abc"); rewind($t); $r = fread($t, 100); echo "after 
     assert_eq!(out, "after pclose:abc:T\nafter drop:abc:T\nafter array drop:abc:T\n");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Verifies the `php://` stream marks survive `_php_wrapper_fds` outgrowing its 256-fd inline
+/// block: with 300 `php://stdin` duplicates open, both the standard stream (marked on the inline
+/// block before the growth) and the last duplicate (marked after it) stay non-greedy, and a
+/// `php://memory` stream reusing those descriptors afterwards is greedy again.
+#[test]
+fn test_fread_php_stream_marks_survive_table_growth_past_the_inline_block() {
+    let (out, dir) = compile_and_run_in_dir(
+        r#"<?php
+function b($v) { return $v ? "T" : "F"; }
+$hs = [];
+for ($i = 0; $i < 300; $i++) { $hs[] = fopen("php://stdin", "r"); }
+if ($argc > 1 && $argv[1] == "last") {
+    $r = fread($hs[299], 100); echo "dup 300:", $r, ":", b(feof($hs[299])), "\n";
+} elseif ($argc > 1) {
+    $r = fread(STDIN, 100); echo "STDIN:", $r, ":", b(feof(STDIN)), "\n";
+}
+foreach ($hs as $h) { fclose($h); }
+$m = fopen("php://memory", "w+"); fwrite($m, "abc"); rewind($m); $r = fread($m, 100); echo "memory:", $r, ":", b(feof($m)), "\n";
+"#,
+    );
+    assert_eq!(out, "memory:abc:T\n");
+    // Re-run with STDIN redirected from a regular file (native targets only), which is greedy
+    // unless the descriptor carries its `php://` mark.
+    if !(target().platform == Platform::Linux && target().arch == Arch::AArch64 && cfg!(target_arch = "x86_64")) {
+        let input = dir.join("in.txt");
+        fs::write(&input, "abc").unwrap();
+        for (mode, expected) in [("last", "dup 300:abc:F\nmemory:abc:T\n"), ("std", "STDIN:abc:F\nmemory:abc:T\n")] {
+            let output = Command::new(dir.join("test"))
+                .arg(mode)
+                .current_dir(&dir)
+                .stdin(fs::File::open(&input).unwrap())
+                .output()
+                .expect("failed to run the fixture with redirected stdin");
+            assert!(output.status.success(), "fixture failed: {:?}", output);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "mode {mode}");
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

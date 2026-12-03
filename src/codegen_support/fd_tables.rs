@@ -11,7 +11,9 @@
 //! - Each table symbol names a 40-byte `.data` descriptor, not the entries:
 //!   `[0] ptr`, `[8] capacity in fds`, `[16..32) zero entry`, `[32] entry stride in bytes`.
 //!   The block behind `ptr` is libc `realloc` memory (process-lifetime metadata outside the
-//!   PHP heap, like the GC candidate queue), zero-filled, with a power-of-two capacity.
+//!   PHP heap, like the GC candidate queue), zero-filled, with a power-of-two capacity. A table
+//!   with an inline block (`FdTable::inline_capacity`) starts on the zeroed bytes that follow
+//!   its descriptor and moves to libc memory only once an fd outgrows them.
 //! - Reads never grow: an fd at or above the capacity (or negative, compared unsigned) resolves
 //!   to the descriptor's zero entry, so it reads as "no EOF, no filter, no handle". Clearing
 //!   writes use the same address; storing zero into the zero entry is harmless.
@@ -32,6 +34,8 @@ const DESC_CAP: usize = 8;
 const DESC_ZERO: usize = 16;
 /// Byte offset of the per-entry stride inside a table descriptor.
 const DESC_STRIDE: usize = 32;
+/// Byte offset of a table's inline entry block (right after the descriptor), when it has one.
+const DESC_INLINE: usize = 40;
 /// Smallest capacity a table grows to (keeps tiny fds from reallocating one by one).
 const MIN_CAPACITY_MASK: u32 = 63;
 /// Exclusive upper bound for a table index: synthetic user-wrapper/phar fds start here
@@ -135,6 +139,19 @@ impl FdTable {
         }
     }
 
+    /// Returns how many fds the table's inline entry block covers (0: no inline block).
+    ///
+    /// An inline block lives in the runtime data right after the descriptor, so writes below
+    /// this capacity never call `realloc`. `_php_wrapper_fds` is written at every entry of a
+    /// `--emit phpext` module, which resets its data per request: a heap block would be dropped
+    /// (leaked) each request, while the inline block is reset with the rest of the data.
+    pub(crate) fn inline_capacity(self) -> u64 {
+        match self {
+            FdTable::PhpWrapperFds => 256,
+            _ => 0,
+        }
+    }
+
     /// Reports whether this table exists on `target` (the iconv option bits are Apple-only).
     pub(crate) fn exists_on(self, target: Target) -> bool {
         self != FdTable::IconvWriteOptions || target.platform == Platform::MacOS
@@ -144,17 +161,27 @@ impl FdTable {
 /// Appends every table descriptor plus the write sink to the fixed runtime data section.
 ///
 /// Descriptors live in `.data` because each carries its non-zero stride; the entry blocks are
-/// allocated on first non-zero write.
+/// allocated on first non-zero write, except a table with an inline block, whose descriptor
+/// starts out pointing at the zeroed block that follows it.
 pub(crate) fn emit_fd_table_data(out: &mut String, target: Target) {
     for table in FdTable::ALL {
         if !table.exists_on(target) {
             continue;
         }
         let symbol = table.symbol();
-        out.push_str(&format!(
-            ".p2align 3\n.globl {symbol}\n{symbol}:\n    .quad 0\n    .quad 0\n    .quad 0\n    .quad 0\n    .quad {}\n",
-            1u64 << table.shift()
-        ));
+        let inline = table.inline_capacity();
+        if inline == 0 {
+            out.push_str(&format!(
+                ".p2align 3\n.globl {symbol}\n{symbol}:\n    .quad 0\n    .quad 0\n    .quad 0\n    .quad 0\n    .quad {}\n",
+                1u64 << table.shift()
+            ));
+        } else {
+            out.push_str(&format!(
+                ".p2align 3\n.globl {symbol}\n{symbol}:\n    .quad {symbol}+{DESC_INLINE}\n    .quad {inline}\n    .quad 0\n    .quad 0\n    .quad {}\n    .zero {}\n",
+                1u64 << table.shift(),
+                inline << table.shift()
+            ));
+        }
     }
     out.push_str(&crate::codegen_support::data_section::comm_directive(SINK, 16, target));
     out.push_str(&crate::codegen_support::data_section::comm_directive(STD_STREAMS_MARKED, 8, target));
@@ -319,7 +346,8 @@ pub(crate) fn emit_mark_standard_streams_once(emitter: &mut Emitter) {
 /// SIMD register is preserved. x86_64: rdi = descriptor, rsi = fd, result in rax; rdi/rsi are
 /// clobbered, everything else is preserved. An fd inside the capacity returns at once;
 /// otherwise the block is reallocated to `max(64, next_pow2(fd + 1))` entries and the new tail
-/// zero-filled. Synthetic fds (>= `USER_WRAPPER_FD_BASE`, or negative) return `_fd_slot_sink`
+/// zero-filled; a table still on its inline block gets a fresh block with the inline entries
+/// copied in (the inline block itself is never freed). Synthetic fds (>= `USER_WRAPPER_FD_BASE`, or negative) return `_fd_slot_sink`
 /// and leave the table unchanged; a failed `realloc` ends in the out-of-memory fatal.
 pub(crate) fn emit_fd_slot_grow(emitter: &mut Emitter) {
     emitter.blank();
@@ -386,10 +414,23 @@ fn emit_fd_slot_grow_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("str x3, [sp, #{ARM_CAP_SLOT}]"));             // keep the new capacity across libc calls
     emitter.instruction(&format!("ldr x2, [x0, #{DESC_STRIDE}]"));              // entry stride in bytes
     emitter.instruction("mul x1, x3, x2");                                      // realloc size = new capacity * stride
+    emitter.instruction(&format!("add x4, x0, #{DESC_INLINE}"));                // address of an inline entry block, if the table has one
     emitter.instruction(&format!("ldr x0, [x0, #{DESC_PTR}]"));                 // realloc pointer = current block (NULL at first)
+    emitter.instruction("cmp x0, x4");                                          // is the current block the inline one?
+    emitter.instruction("csel x0, xzr, x0, eq");                                // inline blocks are not libc memory: allocate a fresh block
     emitter.bl_c("realloc");
     emitter.instruction("cbz x0, __rt_fd_slot_grow_failed");                    // libc could not grow the table: fatal, like other runtime metadata
     emitter.instruction(&format!("ldr x9, [sp, #{ARM_DESC_SLOT}]"));            // reload the descriptor
+    emitter.instruction(&format!("ldr x10, [x9, #{DESC_PTR}]"));                // block the table used before growing
+    emitter.instruction(&format!("add x1, x9, #{DESC_INLINE}"));                // memcpy source = the inline entry block
+    emitter.instruction("cmp x10, x1");                                         // did the table still use its inline block?
+    emitter.instruction("b.ne __rt_fd_slot_grow_publish");                      // no: realloc already carried the old entries
+    emitter.instruction(&format!("ldr x10, [x9, #{DESC_CAP}]"));                // inline capacity in descriptors
+    emitter.instruction(&format!("ldr x11, [x9, #{DESC_STRIDE}]"));             // entry stride in bytes
+    emitter.instruction("mul x2, x10, x11");                                    // memcpy length = the inline entries
+    emitter.bl_c("memcpy");                                                     // x0 = the new block, now holding the inline entries
+    emitter.instruction(&format!("ldr x9, [sp, #{ARM_DESC_SLOT}]"));            // reload the descriptor
+    emitter.label("__rt_fd_slot_grow_publish");
     emitter.instruction(&format!("str x0, [x9, #{DESC_PTR}]"));                 // publish the grown block
     emitter.instruction(&format!("ldr x10, [x9, #{DESC_CAP}]"));                // old capacity
     emitter.instruction(&format!("ldr x11, [x9, #{DESC_STRIDE}]"));             // entry stride in bytes
@@ -477,11 +518,24 @@ fn emit_fd_slot_grow_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {X86_CAP_SLOT}], rax")); // keep the new capacity across libc calls
     emitter.instruction(&format!("imul rax, QWORD PTR [rdi + {DESC_STRIDE}]")); // realloc size = new capacity * stride
     emitter.instruction("mov rsi, rax");                                        // realloc arg 1 = new byte size
+    emitter.instruction(&format!("lea rcx, [rdi + {DESC_INLINE}]"));            // address of an inline entry block, if the table has one
     emitter.instruction(&format!("mov rdi, QWORD PTR [rdi + {DESC_PTR}]"));     // realloc arg 0 = current block (NULL at first)
+    emitter.instruction("xor edx, edx");                                        // NULL block for the inline case
+    emitter.instruction("cmp rdi, rcx");                                        // is the current block the inline one?
+    emitter.instruction("cmove rdi, rdx");                                      // inline blocks are not libc memory: allocate a fresh block
     emitter.bl_c("realloc");
     emitter.instruction("test rax, rax");                                       // did realloc fail?
     emitter.instruction("jz __rt_fd_slot_grow_failed");                         // libc could not grow the table: fatal, like other runtime metadata
     emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {X86_DESC_SLOT}]")); // reload the descriptor
+    emitter.instruction(&format!("lea rsi, [rcx + {DESC_INLINE}]"));            // memcpy source = the inline entry block
+    emitter.instruction(&format!("cmp QWORD PTR [rcx + {DESC_PTR}], rsi"));     // did the table still use its inline block?
+    emitter.instruction("jne __rt_fd_slot_grow_publish");                       // no: realloc already carried the old entries
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rcx + {DESC_CAP}]"));     // inline capacity in descriptors
+    emitter.instruction(&format!("imul rdx, QWORD PTR [rcx + {DESC_STRIDE}]")); // memcpy length = the inline entries
+    emitter.instruction("mov rdi, rax");                                        // memcpy dest = the new block
+    emitter.bl_c("memcpy");                                                     // rax = the new block, now holding the inline entries
+    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {X86_DESC_SLOT}]")); // reload the descriptor
+    emitter.label("__rt_fd_slot_grow_publish");
     emitter.instruction(&format!("mov QWORD PTR [rcx + {DESC_PTR}], rax"));     // publish the grown block
     emitter.instruction(&format!("mov rdx, QWORD PTR [rcx + {DESC_CAP}]"));     // old capacity
     emitter.instruction(&format!("mov r8, QWORD PTR [rcx + {DESC_STRIDE}]"));   // entry stride in bytes
@@ -557,6 +611,24 @@ pub(crate) fn emit_fd_table_clear(emitter: &mut Emitter) {
             emitter.label("__rt_fd_table_clear_done");
             emitter.instruction("pop rbp");                                     // restore the caller frame pointer
             emitter.instruction("ret");                                         // return to the web reset
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codegen_support::platform::Arch;
+
+    /// `_php_wrapper_fds` starts on its inline block (so marking fds 0-2 at every phpext entry
+    /// never reallocates), while the other tables start empty and allocate on first write.
+    #[test]
+    fn php_wrapper_table_starts_on_its_inline_block() {
+        for target in [Target::new(Platform::MacOS, Arch::AArch64), Target::new(Platform::Linux, Arch::X86_64)] {
+            let mut out = String::new();
+            emit_fd_table_data(&mut out, target);
+            assert!(out.contains("_php_wrapper_fds:\n    .quad _php_wrapper_fds+40\n    .quad 256\n    .quad 0\n    .quad 0\n    .quad 1\n    .zero 256\n"), "{out}");
+            assert!(out.contains("_eof_flags:\n    .quad 0\n    .quad 0\n"), "{out}");
         }
     }
 }
