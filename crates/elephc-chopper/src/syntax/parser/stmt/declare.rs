@@ -35,8 +35,8 @@ pub(super) fn parse_declare(
     *pos += 1;
 
     expect_token(tokens, pos, &Token::LParen, "Expected '(' after 'declare'")?;
-    let mut directive = None;
-    let strict_types = parse_directives(tokens, pos, span, &mut directive)?;
+    let mut directives = Vec::new();
+    let strict_types = parse_directives(tokens, pos, span, &mut directives)?;
     expect_token(
         tokens,
         pos,
@@ -44,9 +44,6 @@ pub(super) fn parse_declare(
         "Expected ')' after declare directives",
     )?;
     let runtime = crate::syntax::parser::runtime_fragment();
-    if runtime && directive.is_none() {
-        return Err(CompileError::new(span, "Expected a literal declare value in eval"));
-    }
 
     // A doc comment is not a statement: `/** License */ declare(strict_types=1);` is how many
     // libraries open a file, and php accepts it. The lexer keeps doc comments as tokens so a
@@ -71,7 +68,7 @@ pub(super) fn parse_declare(
                 && crate::syntax::source::current_strict_types();
             crate::syntax::source::declare_strict_types(enabled || already_strict);
         }
-        return Ok(Stmt::new(StmtKind::Synthetic(runtime_marker(directive, false, span)), span));
+        return Ok(Stmt::new(StmtKind::Synthetic(runtime_markers(directives, false, span)), span));
     }
 
     if strict_types.is_some() {
@@ -110,33 +107,42 @@ pub(super) fn parse_declare(
         },
     };
 
-    let mut group = runtime_marker(directive, true, span);
+    let mut group = runtime_markers(directives, true, span);
     group.extend(body);
     Ok(Stmt::new(StmtKind::Synthetic(group), span))
 }
 
 /// Name of the marker call a runtime fragment's `declare` lowers through.
 ///
-/// The marker is the first statement of the declare's `Synthetic` group: `(directive, value,
-/// has_body)`. Magician's lowering turns the group into `EvalStmt::DeclareStrictTypes`,
-/// `DeclareTicks` or `DeclareDirective`; a compiled program never sees it.
+/// One marker per directive, in source order, lead the declare's `Synthetic` group: `(directive,
+/// value, has_body)`. Magician's lowering turns the group into `EvalStmt::DeclareStrictTypes`,
+/// `DeclareTicks` or `DeclareDirective` statements, nesting them around the body when there is
+/// one; a compiled program never sees them.
 pub const RUNTIME_DECLARE_MARKER: &str = "__elephc_eval_declare";
 
-/// Builds the marker statement for a runtime fragment, and nothing for a compiled file.
-fn runtime_marker(directive: Option<(String, Expr)>, has_body: bool, span: Span) -> Vec<Stmt> {
-    let Some((name, value)) = directive.filter(|_| crate::syntax::parser::runtime_fragment()) else {
+/// Builds the marker statements for a runtime fragment, and nothing for a compiled file.
+fn runtime_markers(directives: Vec<(String, Expr)>, has_body: bool, span: Span) -> Vec<Stmt> {
+    if !crate::syntax::parser::runtime_fragment() {
         return Vec::new();
-    };
-    let args = vec![
-        Expr::new(ExprKind::StringLiteral(name), span),
-        value,
-        Expr::new(ExprKind::BoolLiteral(has_body), span),
-    ];
-    let call = Expr::new(
-        ExprKind::FunctionCall { name: crate::syntax::names::Name::unqualified(RUNTIME_DECLARE_MARKER), args },
-        span,
-    );
-    vec![Stmt::new(StmtKind::ExprStmt(call), span)]
+    }
+    directives
+        .into_iter()
+        .map(|(name, value)| {
+            let args = vec![
+                Expr::new(ExprKind::StringLiteral(name), span),
+                value,
+                Expr::new(ExprKind::BoolLiteral(has_body), span),
+            ];
+            let call = Expr::new(
+                ExprKind::FunctionCall {
+                    name: crate::syntax::names::Name::unqualified(RUNTIME_DECLARE_MARKER),
+                    args,
+                },
+                span,
+            );
+            Stmt::new(StmtKind::ExprStmt(call), span)
+        })
+        .collect()
 }
 
 /// Parses one or more directive/literal pairs.
@@ -148,7 +154,7 @@ fn parse_directives(
     tokens: &[SpannedToken],
     pos: &mut usize,
     declare_span: Span,
-    directive: &mut Option<(String, Expr)>,
+    directives: &mut Vec<(String, Expr)>,
 ) -> Result<Option<bool>, CompileError> {
     let mut strict_types = None;
 
@@ -183,7 +189,10 @@ fn parse_directives(
                 Some((Token::StringLiteral(value), span)) => Some(Expr::new(ExprKind::StringLiteral(value), span)),
                 _ => None,
             };
-            *directive = value.map(|value| (name.clone(), value));
+            let Some(value) = value else {
+                return Err(CompileError::new(declare_span, "Expected a literal declare value in eval"));
+            };
+            directives.push((name.clone(), value));
         }
 
         if !matches!(
@@ -213,9 +222,6 @@ fn parse_directives(
 
         if !matches!(tokens.get(*pos).map(|(token, _)| token), Some(Token::Comma)) {
             break;
-        }
-        if crate::syntax::parser::runtime_fragment() {
-            return Err(CompileError::new(name_span, "Expected a single declare directive in eval"));
         }
         *pos += 1;
     }

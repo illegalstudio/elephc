@@ -320,6 +320,8 @@ mod test_provider {
     const ELEPHC_PCRE2_CFLAG_DOLLAR_ENDONLY: u32 = 0x8000;
     const ELEPHC_PCRE2_CFLAG_DUPNAMES: u32 = 0x40000;
     const ELEPHC_PCRE2_CFLAG_NO_AUTO_CAPTURE: u32 = 0x20000;
+    const ELEPHC_PCRE2_CFLAG_CASELESS_RESTRICT: u32 = 0x80000;
+    const PCRE2_EXTRA_CASELESS_RESTRICT: u32 = 0x0000_0080;
 
     // Native PCRE2 compile options (from pcre2.h), used directly since the
     // POSIX cflag set above cannot express all of them.
@@ -405,6 +407,15 @@ mod test_provider {
             erroroffset: *mut size_t,
             ccontext: *const c_void,
         ) -> *mut c_void;
+        /// Creates a compile context, the carrier of PCRE2's extra compile options.
+        #[link_name = "pcre2_compile_context_create_8"]
+        fn pcre2_compile_context_create(gcontext: *const c_void) -> *mut c_void;
+        /// Releases a compile context.
+        #[link_name = "pcre2_compile_context_free_8"]
+        fn pcre2_compile_context_free(ccontext: *mut c_void);
+        /// Sets a compile context's extra options (`PCRE2_EXTRA_*`).
+        #[link_name = "pcre2_set_compile_extra_options_8"]
+        fn pcre2_set_compile_extra_options(ccontext: *mut c_void, extra_options: u32) -> c_int;
         /// Allocates match-data sized for a compiled pattern's own capture count.
         #[link_name = "pcre2_match_data_create_from_pattern_8"]
         fn pcre2_match_data_create_from_pattern(
@@ -519,6 +530,17 @@ mod test_provider {
 
         let mut errorcode: c_int = 0;
         let mut erroffset: size_t = 0;
+        // PHP's `/r` modifier is `PCRE2_EXTRA_CASELESS_RESTRICT`, a compile-context option the
+        // plain option word cannot carry (the production shim does the same).
+        let context = if flags & ELEPHC_PCRE2_CFLAG_CASELESS_RESTRICT != 0 {
+            let context = unsafe { pcre2_compile_context_create(std::ptr::null()) };
+            if !context.is_null() {
+                unsafe { pcre2_set_compile_extra_options(context, PCRE2_EXTRA_CASELESS_RESTRICT) };
+            }
+            context
+        } else {
+            std::ptr::null_mut()
+        };
         let code = unsafe {
             pcre2_compile(
                 pattern.cast::<u8>(),
@@ -526,9 +548,12 @@ mod test_provider {
                 native_options,
                 &mut errorcode,
                 &mut erroffset,
-                std::ptr::null(),
+                context.cast_const(),
             )
         };
+        if !context.is_null() {
+            unsafe { pcre2_compile_context_free(context) };
+        }
         if code.is_null() {
             LAST_ERROR.store(1, std::sync::atomic::Ordering::Relaxed);
             *FAILURE.lock().unwrap() = Some((0, 0, errorcode, erroffset));

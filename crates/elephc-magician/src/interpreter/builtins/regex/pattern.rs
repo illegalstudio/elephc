@@ -157,9 +157,10 @@ pub(in crate::interpreter) fn eval_preg_modifiers(
             // both valid PHP modifiers that change nothing PCRE2 needs a
             // compile option for — accepting them without a flag reproduces
             // PHP's own behavior instead of refusing a modifier PHP allows.
-            // `r` is php 8.4's caseless-restrict, accepted without a flag; php skips blanks and
-            // line breaks among the modifiers.
-            b'S' | b'X' | b'r' | b' ' | b'\n' | b'\r' => {}
+            // `r` is php 8.4's caseless-restrict (PCRE2_EXTRA_CASELESS_RESTRICT).
+            b'r' => parsed.caseless_restrict = true,
+            // php skips blanks and line breaks among the modifiers.
+            b'S' | b'X' | b' ' | b'\n' | b'\r' => {}
             other => return Err(PregPatternRejection::Modifier(other)),
         }
     }

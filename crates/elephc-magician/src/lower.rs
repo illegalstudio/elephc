@@ -299,8 +299,9 @@ fn lower_statement(scope: &Scope<'_>, stmt: Stmt, statements: &mut Vec<EvalStmt>
             },
             StmtKind::Synthetic(mut group) => {
                 if group.first().is_some_and(is_declare_marker) {
-                    let marker = group.remove(0);
-                    lower_declare(scope, marker, group, statements)?;
+                    let markers = group.iter().take_while(|stmt| is_declare_marker(stmt)).count();
+                    let body = group.split_off(markers);
+                    lower_declare(scope, group, body, statements)?;
                     return Some(());
                 }
                 lower_statements(scope, group, statements)?;
@@ -393,20 +394,42 @@ fn is_declare_marker(stmt: &Stmt) -> bool {
         if name.as_str() == DECLARE_MARKER)
 }
 
-/// Lowers `declare(name=value)`, with its optional block or `enddeclare` body, to EvalIR.
+/// Lowers `declare(name=value, ...)`, with its optional block or `enddeclare` body, to EvalIR.
 ///
 /// `strict_types` is a statement the coercion gate reads, `ticks` scopes the handler hook, and
-/// any other directive is kept so its body still runs and its name can be warned about.
-fn lower_declare(scope: &Scope<'_>, marker: Stmt, body: Vec<Stmt>, statements: &mut Vec<EvalStmt>) -> Option<()> {
-    let StmtKind::ExprStmt(Expr { kind: ExprKind::FunctionCall { args, .. }, .. }) = marker.kind else {
-        return None;
-    };
-    let mut args = args.into_iter();
-    let ExprKind::StringLiteral(name) = args.next()?.kind else { return None };
-    let value = args.next()?.kind;
-    let has_body = matches!(args.next()?.kind, ExprKind::BoolLiteral(true));
-    let body = if has_body { Some(lower_branch(scope, body)?) } else { None };
-    statements.push(if name.eq_ignore_ascii_case("strict_types") {
+/// any other directive is kept so its body still runs and its name can be warned about. A
+/// directive list without a body lowers to one statement per directive, in order; with a body,
+/// each directive wraps the next so the body runs under all of them.
+fn lower_declare(scope: &Scope<'_>, markers: Vec<Stmt>, body: Vec<Stmt>, statements: &mut Vec<EvalStmt>) -> Option<()> {
+    let mut directives = Vec::new();
+    let mut has_body = false;
+    for marker in markers {
+        let StmtKind::ExprStmt(Expr { kind: ExprKind::FunctionCall { args, .. }, .. }) = marker.kind else {
+            return None;
+        };
+        let mut args = args.into_iter();
+        let ExprKind::StringLiteral(name) = args.next()?.kind else { return None };
+        let value = args.next()?.kind;
+        has_body = matches!(args.next()?.kind, ExprKind::BoolLiteral(true));
+        directives.push((name, value));
+    }
+    if !has_body {
+        for (name, value) in directives {
+            statements.push(declare_statement(name, value, None)?);
+        }
+        return Some(());
+    }
+    let mut inner = lower_branch(scope, body)?;
+    for (name, value) in directives.into_iter().rev() {
+        inner = vec![declare_statement(name, value, Some(inner))?];
+    }
+    statements.extend(inner);
+    Some(())
+}
+
+/// Builds the EvalIR statement for one `declare` directive over an optional lowered body.
+fn declare_statement(name: String, value: ExprKind, body: Option<Vec<EvalStmt>>) -> Option<EvalStmt> {
+    Some(if name.eq_ignore_ascii_case("strict_types") {
         match (value, body) {
             (ExprKind::IntLiteral(value @ (0 | 1)), None) => EvalStmt::DeclareStrictTypes(value == 1),
             _ => return None,
@@ -416,8 +439,7 @@ fn lower_declare(scope: &Scope<'_>, marker: Stmt, body: Vec<Stmt>, statements: &
         EvalStmt::DeclareTicks { every, body }
     } else {
         EvalStmt::DeclareDirective { name, body }
-    });
-    Some(())
+    })
 }
 
 /// Lowers a possibly empty for-loop clause in the eval grammar's single-effect form.
