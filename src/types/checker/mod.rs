@@ -136,8 +136,8 @@ pub(crate) struct Checker {
     pub(crate) provisional_return_reads: usize,
     /// Span of the function call an expression statement discards (`f($n - 1);`). Its result
     /// reaches no `return`, so reading a provisional return type there does not count in
-    /// `provisional_return_reads`. Consumed by the next `check_function_call`, which clears it
-    /// whether or not the span matches.
+    /// `provisional_return_reads`. Cleared by the `check_function_call` whose span matches; a
+    /// call nested in the statement's arguments, checked first, leaves it armed.
     pub(crate) discarded_call_span: Option<crate::span::Span>,
     /// `(implementing class, method key, is_static)` of every method body that shares a vtable
     /// slot with an override, built lazily once per method pass by

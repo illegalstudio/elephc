@@ -467,6 +467,19 @@ impl<'f> Builder<'f> {
         self.func.instructions.get(inst.as_raw() as usize)
     }
 
+    /// Rewrites the instruction defining `value` to a side-effect-free `nop`, keeping its
+    /// result slot (as `dead-inst` does) so the value table stays valid. Only for a value
+    /// nothing will read or release.
+    pub(crate) fn neutralize_value_definition(&mut self, value: ValueId) {
+        let Some(entry) = self.func.values.get(value.as_raw() as usize) else { return };
+        let ValueDef::Instruction { inst, .. } = entry.def else { return };
+        let inst = &mut self.func.instructions[inst.as_raw() as usize];
+        inst.op = Op::Nop;
+        inst.operands.clear();
+        inst.immediate = None;
+        inst.effects = Op::Nop.default_effects();
+    }
+
     /// Returns the current insertion block when one is selected.
     pub fn insertion_block(&self) -> Option<BlockId> {
         self.current
