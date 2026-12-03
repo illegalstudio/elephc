@@ -80,6 +80,13 @@ impl Checker {
         if !by_ref && *expected == PhpType::Void && actual.codegen_repr() == PhpType::Mixed {
             return Ok(());
         }
+        if !by_ref
+            && (*expected == PhpType::DeclaredCallable || expected.declares_callable())
+            && matches!(actual.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+            && !matches!(arg.kind, crate::parser::ast::ExprKind::StringLiteral(_))
+        {
+            self.mixed_reaches_declared_callable = true;
+        }
         if !by_ref && *expected == PhpType::DeclaredCallable {
             return self.require_declared_callable_arg(expected, actual, arg, env, context, owner);
         }
@@ -1773,23 +1780,39 @@ impl Checker {
     /// helper (`array_rand`, XML, GMP), is not recorded: its requirement would change what the program links (or fail to build the
     /// wrapper) for a name that may never be called. Such a builtin bound only this way stops
     /// with the runtime-only builtin error, like a name selected at run time.
-    pub(crate) fn record_possible_callable_literal_name(&mut self, value: &Expr) {
+    fn record_possible_callable_literal_name(&mut self, value: &Expr) {
+        if let Some(name) = Self::possible_callable_literal_name(value) {
+            self.declared_callable_names.insert(name);
+        }
+    }
+
+    /// The builtin a string literal names when its wrapper costs nothing beyond itself (see
+    /// [`Self::record_possible_callable_literal_name`]).
+    fn possible_callable_literal_name(value: &Expr) -> Option<String> {
         let crate::parser::ast::ExprKind::StringLiteral(name) = &value.kind else {
-            return;
+            return None;
         };
         let Some(crate::parser::ast::CallableTarget::Function(function)) =
             crate::types::param_binding::callable_target_from_name(name)
         else {
-            return;
+            return None;
         };
         let key = crate::names::php_symbol_key(function.as_str().trim_start_matches('\\'));
         if crate::builtins::registry::lookup(&key).is_some_and(|def| {
             !crate::builtins::registry::builtin_requirements_are_empty(def)
                 || !crate::builtins::registry::callable_wrapper_prelude_helpers(&key).is_empty()
-        }) {
-            return;
+        }) || crate::builtin_callable_prelude::is_caller_scope_builtin(&key)
+        {
+            return None;
         }
-        self.declared_callable_names.insert(function.as_str().to_string());
+        Some(function.as_str().to_string())
+    }
+
+    /// Notes the builtin a list literal element names; see `list_builtin_names`.
+    pub(crate) fn note_list_builtin_name(&mut self, value: &Expr) {
+        if let Some(name) = Self::possible_callable_literal_name(value) {
+            self.list_builtin_names.insert(name);
+        }
     }
 
     fn register_bound_callable_param_sig(

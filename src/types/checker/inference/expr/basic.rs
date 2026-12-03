@@ -377,10 +377,10 @@ impl Checker {
                 }
                 // A list that holds the name of a builtin may hand it to a declared `callable`
                 // later, through a `mixed` read (`$pool[$i]`): the runtime dispatch only knows the
-                // builtin names recorded here.
+                // builtin names recorded for it.
                 for elem in elems {
                     if matches!(elem.kind, ExprKind::StringLiteral(_)) {
-                        self.record_possible_callable_literal_name(elem);
+                        self.note_list_builtin_name(elem);
                     }
                 }
                 // Every spread source is typed ONCE. The hash-spread scan types the sources in

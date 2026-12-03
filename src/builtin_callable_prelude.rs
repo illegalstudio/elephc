@@ -45,6 +45,11 @@ const LITERAL_ARGUMENT_BUILTINS: [&str; 6] =
 const CALLER_SCOPE_BUILTINS: [&str; 5] =
     ["get_called_class", "func_get_args", "func_get_arg", "func_num_args", "get_defined_vars"];
 
+/// Whether `key` (a lower-cased builtin name) reads its caller's frame or scope, which no wrapper can answer.
+pub fn is_caller_scope_builtin(key: &str) -> bool {
+    CALLER_SCOPE_BUILTINS.contains(&key)
+}
+
 /// The builtin name a compiled function answers for, when it is one of these wrappers.
 pub fn builtin_name_of_wrapper(function: &str) -> Option<&str> {
     function.strip_prefix(WRAPPER_PREFIX)

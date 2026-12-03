@@ -72,6 +72,8 @@ impl Checker {
             function_name_indices: Default::default(),
             closure_param_hints: HashMap::default(),
             declared_callable_names: std::collections::BTreeSet::new(),
+            list_builtin_names: std::collections::BTreeSet::new(),
+            mixed_reaches_declared_callable: false,
             strict_types: false,
             allow_undefined_method_calls: false,
             internal_callback_binding: false,
