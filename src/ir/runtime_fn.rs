@@ -3137,6 +3137,12 @@ impl RuntimeFnId {
                 | RuntimeFnId::ArrayReplace
                 | RuntimeFnId::ArrayReplaceRecursive
                 | RuntimeFnId::ArrayReverse
+                // Every `array_search()` lowering (packed, boxed `array<mixed>`, associative and
+                // the miss) boxes its index, key or `false` through `__rt_mixed_from_value`,
+                // which persists a string key, so the cell never aliases the haystack. The
+                // default bucket kept a temporary haystack (`array_search(7, [f(), g()])`)
+                // alive for the result's whole lifetime and never released it.
+                | RuntimeFnId::ArraySearch
                 | RuntimeFnId::ArrayShift
                 | RuntimeFnId::ArraySlice
                 | RuntimeFnId::ArraySum
@@ -4232,6 +4238,7 @@ mod tests {
             RuntimeFnId::Fwrite,
             RuntimeFnId::StreamFilterAppend,
             RuntimeFnId::StreamFilterPrepend,
+            RuntimeFnId::ArraySearch,
         ] {
             assert_eq!(target.result_ownership(), BuiltinResultOwnership::Fresh);
         }
