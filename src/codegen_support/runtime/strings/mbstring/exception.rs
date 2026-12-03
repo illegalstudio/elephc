@@ -72,7 +72,7 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_mbstring_exception_publish");
     emitter.instruction("ldr x0, [sp, #16]");                                   // load the completed chain's latest Throwable
     emitter.instruction("cbz x0, __rt_mbstring_exception_invalid");             // an empty error result cannot publish a fabricated exception
-    abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
     emitter.instruction("mov x0, #2");                                          // report PendingThrowable without native unwinding
     emitter.instruction("b __rt_mbstring_exception_done");                      // return after transferring chain ownership to the runtime
     emitter.label("__rt_mbstring_exception_invalid");
@@ -138,7 +138,7 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rsp + 16]");                       // select the latest Throwable owning all earlier errors
     emitter.instruction("test rax, rax");                                       // reject an empty error result
     emitter.instruction("jz __rt_mbstring_exception_invalid");                  // avoid publishing a null pending Throwable
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
     emitter.instruction("mov eax, 2");                                          // report PendingThrowable without native unwinding
     emitter.instruction("jmp __rt_mbstring_exception_done");                    // return after native ownership publication
     emitter.label("__rt_mbstring_exception_invalid");

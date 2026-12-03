@@ -36,10 +36,19 @@ STATIC_STORAGE_SYMBOL_PATTERNS = (
     re.compile(r'\bsymbol\s*:\s*"(?P<symbol>_[A-Za-z0-9_]+)"'),
     re.compile(r'\btable\s*\(\s*"(?P<symbol>_[A-Za-z0-9_]+)"'),
     re.compile(r'\bStaticOwnerSlot::new\s*\(\s*"(?P<symbol>_[A-Za-z0-9_]+)"'),
+    re.compile(r'\bStaticRecordHead::new\s*\(\s*"(?P<symbol>_[A-Za-z0-9_]+)"'),
 )
-# The pending exception slot is an intentionally shared ABI register in memory: Memoir owns its
-# declaration and cleanup transactions, while compiler control-flow emitters publish and inspect it.
-SHARED_ABI_MEMORY_SYMBOLS = {"_exc_value"}
+EXCEPTION_ABI_SYMBOLS = {"_exc_value", "_exc_handler_top", "_exc_call_frame_top"}
+PROTECTED_CALLBACK_CONSUMERS = {
+    "src/codegen_support/runtime/exceptions/protected.rs",
+    "src/codegen_support/runtime/exceptions/deep_cleanup.rs",
+    "src/codegen_support/runtime/eval_bridge/lifecycle.rs",
+    "src/codegen_support/runtime/eval_bridge/output.rs",
+    "src/codegen_support/runtime/eval_bridge/callable_adapter.rs",
+}
+PROTECTED_CALLBACK_OFFSET = re.compile(
+    r"\[(?:sp, #|rsp \+ )(?:224|232|240|248|256)\]"
+)
 MIGRATED_OWNER_FIELDS = {
     "enum_cases": "RuntimeOwnerMap",
     "enum_case_values": "RuntimeOwnerMap",
@@ -434,7 +443,9 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "owned_flag: EvalScopeFlags",
             "visible_flags: EvalScopeFlags",
+            "MIXED_OWNER_DESCRIPTOR",
         ),
+        "forbidden": ("ordinary Mixed owner fields use tag zero",),
     },
     "crates/elephc-magician/src/abi.rs": {
         "required": (
@@ -665,7 +676,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("__rt_throwable_append_previous",),
     },
     "src/codegen_support/runtime/exceptions/destructor_throw.rs": {
-        "required": ("__rt_throwable_take_boxed",),
+        "required": ("__rt_throwable_take_boxed", "emit_publish_chaining_active("),
         "forbidden": (
             'instruction("bl __rt_mixed_unbox")',
             'instruction("call __rt_mixed_unbox")',
@@ -849,7 +860,14 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "crates/elephc-magician/src/ffi/mbstring_array_references.rs": {
-        "required": ("StagedRuntimeOwners", "with_runtime_owners(", "take_all().release("),
+        "required": (
+            "StagedRuntimeOwners",
+            "with_runtime_owners(",
+            "take_all().release(",
+            "RuntimeOwnerOut::prepare(",
+            "identity_out.publish(",
+        ),
+        "forbidden_regex": (r"\*identity\s*=",),
     },
     "crates/elephc-magician/src/interpreter/dynamic_functions/argument_owners.rs": {
         "required": (
@@ -1266,8 +1284,9 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/exceptions/protected.rs": {
         "required": (
-            "activation_records::emit_save_gc_release_suppression(",
-            "activation_records::emit_restore_gc_release_suppression(",
+            "ProtectedCallbackFrame::emit_enter(",
+            "ProtectedCallbackFrame::emit_jump_buffer_argument(",
+            "ProtectedCallbackFrame::emit_leave(",
         ),
         "forbidden": ("_gc_release_suppressed",),
     },
@@ -1358,6 +1377,9 @@ MIGRATED_SOURCE_CONTRACTS = {
             "hash_layout::emit_load_header_field(",
             "native_words::emit_allocate_frame_vector(",
             "native_words::emit_release_frame_vector(",
+            "emit_take_to_frame(",
+            "emit_restore_from_frame(",
+            "emit_chain_frame_pending(",
         ),
         "forbidden": (
             "NULL_SENTINEL", "QWORD PTR [rdi]", "ldr x0, [x0]",
@@ -1659,6 +1681,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "RUNTIME_WRAPPER_CLASS.append(",
             "append_zip_metadata(",
             "cleanup_preserve::append_storage(",
+            "exception_state::append_activation_storage(",
             "handler_owners::append_storage(",
             "scoped_owners::append_unserialize_storage(",
             "owned_handoff::append_socket_storage(",
@@ -1676,7 +1699,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": (
             "comm_directive(\"_zip_stream_",
             "comm_directive(\"_runtime_wrapper_class_buf",
-            "comm_directive(\"_exc_value",
+            "comm_directive(\"_exc_",
             "comm_directive(\"_unser_context",
             "comm_directive(\"_php_error_handler_",
             "comm_directive(\"_php_exception_handler_",
@@ -1917,6 +1940,70 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/codegen_support/runtime/strings/mbstring/capture_invoke/query_policy.rs": {
         "required": ("offset_of!(MbNativeQueryV1, context)", "CONFIGURATION_OFFSET", "FILTER_OFFSET"),
         "forbidden": ("[x11, #24]", "[x11, #32]", "[r11 + 24]", "[r11 + 32]"),
+    },
+    "crates/elephc-memoir/src/exception_state.rs": {
+        "required": (
+            "pub const ACTIVE_EXCEPTION: StaticOwnerSlot",
+            "pub const HANDLER_CHAIN: StaticRecordHead",
+            "pub const CALL_FRAME_CHAIN: StaticRecordHead",
+            "pub fn emit_take_to_frame(",
+            "pub fn emit_chain_pending_from_frame(",
+            "pub fn emit_chain_frame_pending(",
+        ),
+    },
+    "crates/elephc-memoir/src/protected_callback.rs": {
+        "required": (
+            "activation_records::emit_save_gc_release_suppression(",
+            "activation_records::emit_restore_gc_release_suppression(",
+            "pub const ARG0: FrameOffset",
+            "pub fn emit_enter(",
+            "pub fn emit_leave(",
+        ),
+    },
+    "src/codegen_support/runtime/exceptions/deep_cleanup.rs": {
+        "required": ("ProtectedCallbackFrame::emit_load_argument(",),
+    },
+    "src/codegen_support/runtime/eval_bridge/lifecycle.rs": {
+        "required": ("ProtectedCallbackFrame::emit_load_argument(",),
+    },
+    "src/codegen_support/runtime/eval_bridge/output.rs": {
+        "required": ("ProtectedCallbackFrame::emit_load_argument(",),
+    },
+    "src/codegen_support/runtime/eval_bridge/callable_adapter.rs": {
+        "required": ("ProtectedCallbackFrame::emit_load_argument(",),
+    },
+    "src/codegen_support/cdylib.rs": {
+        "required": (
+            "library_diagnostic::storage()",
+            "library_diagnostic::emit_copy_helper(",
+            "library_diagnostic::emit_clear(",
+            "add_static_storage(storage)",
+        ),
+        "forbidden": ("_elephc_last_error_buffer", "LAST_ERROR_BUFFER_CAPACITY"),
+    },
+    "src/codegen_support/cdylib/lifecycle.rs": {
+        "required": ("library_diagnostic::emit_load_pointer(",),
+        "forbidden": ("_elephc_last_error_present", "_elephc_last_error_buffer"),
+    },
+    "crates/elephc-magician/src/ffi/scope.rs": {
+        "required": ("RuntimeOwnerOut::prepare(", ".publish(thrown)"),
+        "forbidden_regex": (r"\*throwable\s*=",),
+    },
+    "crates/elephc-magician/src/ffi/callables.rs": {
+        "required": ("RuntimeOwnerOut::prepare(", "out.publish(bound)"),
+        "forbidden_regex": (r"\*out\s*=",),
+    },
+    "crates/elephc-magician/src/ffi/dynamic_destructors.rs": {
+        "required": ("RuntimeOwnerOut::prepare(", ".publish(thrown)", "clone_out.publish(clone)"),
+        "forbidden_regex": (r"\*(?:throwable_out|clone_out)\s*=",),
+    },
+    "crates/elephc-magician/src/ffi/ob_handlers.rs": {
+        "required": ("RuntimeOwnerOut::prepare(", "result_out.publish(", "thrown_out.publish("),
+        "forbidden_regex": (r"request\.(?:result|thrown)\s*=", r"\*thrown\s*="),
+    },
+    "crates/elephc-magician/src/ffi/scope_owners.rs": {
+        "required": ("RuntimeOwnerVisitor", "MIXED_OWNER_DESCRIPTOR"),
+        "forbidden": ("type OwnerVisitor =", "visitor(slot, 0, context)"),
     },
 }
 
@@ -2225,7 +2312,6 @@ def discover_centralized_memory_symbols(memoir_sources: list[str]) -> set[str]:
                 symbols.add(symbol)
             if re.search(rf'\bStaticOwnerSlot::new\s*\(\s*{re.escape(name)}\b', source):
                 symbols.add(symbol)
-    symbols.difference_update(SHARED_ABI_MEMORY_SYMBOLS)
     return symbols
 
 
@@ -2271,14 +2357,44 @@ def audit_mutable_storage_declarations(location: str, source: str) -> list[Findi
         return findings
     for match in re.finditer(r"\badd_comm\s*\((?P<body>[^;]+)\);", source, re.DOTALL):
         body = match.group("body")
-        owner_sized = "stack_size" in body or re.search(r",\s*16\s*$", body.strip())
-        if not owner_sized:
+        size = body.rsplit(",", maxsplit=1)[-1].strip()
+        if size == "8":
             continue
         line = source.count("\n", 0, match.start()) + 1
         findings.append(Finding(
             "untyped-memory-storage",
             f"{location}:{line}",
-            "owner-bearing common storage must use DataSection::add_dynamic_storage or add_value_storage",
+            "non-scalar common storage must use a Memoir StaticStorage or DynamicStorage shape",
+        ))
+    return findings
+
+
+def audit_exception_abi_symbols(location: str, source: str) -> list[Finding]:
+    """Keep every physical exception-state symbol private to Memoir's typed facade."""
+    findings = []
+    for symbol in sorted(EXCEPTION_ABI_SYMBOLS):
+        for match in re.finditer(re.escape(f'"{symbol}"'), source):
+            line = source.count("\n", 0, match.start()) + 1
+            findings.append(Finding(
+                "exception-abi",
+                f"{location}:{line}",
+                f"physical exception state {symbol} must be selected through Memoir",
+            ))
+    return findings
+
+
+def audit_protected_callback_geometry(location: str, source: str) -> list[Finding]:
+    """Reject callback-frame offsets that duplicate Memoir's protected frame geometry."""
+    if location not in PROTECTED_CALLBACK_CONSUMERS:
+        return []
+    production = source.split("#[cfg(test)]", maxsplit=1)[0]
+    findings = []
+    for match in PROTECTED_CALLBACK_OFFSET.finditer(production):
+        line = production.count("\n", 0, match.start()) + 1
+        findings.append(Finding(
+            "protected-callback-layout",
+            f"{location}:{line}",
+            "protected callback spill offsets must come from ProtectedCallbackFrame",
         ))
     return findings
 
@@ -2530,6 +2646,8 @@ def main() -> int:
                         centralized_symbols,
                     ))
                 findings.extend(audit_mutable_storage_declarations(location, source))
+                findings.extend(audit_exception_abi_symbols(location, source))
+                findings.extend(audit_protected_callback_geometry(location, source))
                 findings.extend(audit_class_name_table_access(location, source))
                 findings.extend(audit_canonical_value_tags(location, source))
                 findings.extend(audit_raw_runtime_identities(location, source))

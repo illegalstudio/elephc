@@ -63,9 +63,13 @@ static retirement receives its weak-source unbind callback, and guard layout and
 scoped-list symbols come from the compiler. Frame-local cleanup boundaries use
 Memoir to park the current Throwable, publish the native handler record and
 restore the enclosing handler and diagnostic depth. The compiler still selects
-the caught label, frame placement and cleanup policy. Other exception-handler
-installation, failed-constructor destructor policy, parser completion and
-diagnostic selection remain compiler-owned.
+the caught label, frame placement and cleanup policy. Memoir owns the physical
+active-Throwable slot, handler-chain head and call-frame-chain head, including
+compound take, chain, restore and republish transactions. It also owns the frame
+geometry used by exception-contained C callbacks, so callback bodies recover
+their arguments through typed slots rather than copied stack offsets. Failed-
+constructor destructor policy, parser completion and diagnostic selection remain
+compiler-owned.
 The compiler also selects the surviving activation during unwinding. Memoir walks
 the supplied cleanup chain and detaches each abandoned record before its callback
 can release user objects or reenter the runtime.
@@ -170,7 +174,16 @@ and the operating system's stack bounds.
 Host-side lifetimes that do not expose PHP values use Memoir runtime leases as
 well. Magician's opaque ABI owner count and PCNTL active/detached context registry
 share overflow-safe retain/release and deferred-reclamation mechanics, while
-Magician retains signal registration and teardown policy.
+Magician retains signal registration and teardown policy. Magician FFI operations
+that transfer a runtime-cell owner publish through Memoir's validated output-slot
+wrapper, which clears stale output before the fallible operation. Native eval-scope
+traversal and emitted scope traversal share Memoir's owner-visitor callback type
+and descriptor identity.
+
+Compiled libraries use a Memoir-owned fixed diagnostic channel: one presence
+word, one length word and one bounded 4 KiB process-lifetime buffer. The compiler
+still selects boundary status and lifecycle policy, while Memoir declares,
+clears, publishes and returns the borrowed diagnostic storage.
 
 Memoir source changes also participate in runtime-object cache identity.
 

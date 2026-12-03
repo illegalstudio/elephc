@@ -103,23 +103,19 @@ pub(super) fn emit(emitter: &mut Emitter, target: Target, heap_debug: bool,
     emitter.blank();
     emitter.comment("cdylib borrowed last-error pointer");
     emitter.label_global(&target.extern_symbol("elephc_last_error"));
+    let none = match target.arch {
+        Arch::AArch64 => "L_cdylib_last_error_none_aarch64",
+        Arch::X86_64 => "L_cdylib_last_error_none_x86_64",
+    };
+    library_diagnostic::emit_load_pointer(emitter, none);
+    emitter.instruction("ret");                                                 // return to the current C-ABI caller
+    emitter.label(none);
     match target.arch {
         Arch::AArch64 => {
-            abi::emit_load_symbol_to_reg(emitter, "x9", LAST_ERROR_PRESENT, 0);
-            emitter.instruction("cbz x9, L_cdylib_last_error_none_aarch64");    // return NULL only when no diagnostic is recorded
-            abi::emit_symbol_address(emitter, "x0", LAST_ERROR_BUFFER);
-            emitter.instruction("ret");                                         // return to the current C-ABI caller
-            emitter.label("L_cdylib_last_error_none_aarch64");
             emitter.instruction("mov x0, #0");                                  // return a NULL last-error pointer
             emitter.instruction("ret");                                         // return to the current C-ABI caller
         }
         Arch::X86_64 => {
-            abi::emit_load_symbol_to_reg(emitter, "r10", LAST_ERROR_PRESENT, 0);
-            emitter.instruction("test r10, r10");                               // test whether a diagnostic is recorded
-            emitter.instruction("je L_cdylib_last_error_none_x86_64");          // return NULL only when no diagnostic is recorded
-            abi::emit_symbol_address(emitter, "rax", LAST_ERROR_BUFFER);
-            emitter.instruction("ret");                                         // return to the current C-ABI caller
-            emitter.label("L_cdylib_last_error_none_x86_64");
             emitter.instruction("xor eax, eax");                                // return a NULL last-error pointer
             emitter.instruction("ret");                                         // return to the current C-ABI caller
         }

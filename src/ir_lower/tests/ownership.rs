@@ -492,7 +492,7 @@ fn exception_handlers_preserve_their_surviving_activation_on_all_targets() {
         assert!(handlers.len() >= 2, "{name}: the nested PHP catches must survive lowering");
         for handler in handlers {
             let setup = handler.split("setjmp").next().unwrap();
-            assert!(setup.contains("_exc_call_frame_top"), "{name}: catch must preserve its activation");
+            assert!(setup.contains(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()), "{name}: catch must preserve its activation");
         }
     }
 }

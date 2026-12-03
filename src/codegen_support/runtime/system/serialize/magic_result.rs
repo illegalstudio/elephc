@@ -70,11 +70,11 @@ pub(super) fn emit_owned_result_boundary(
     abi::load_at_offset(emitter, result, PENDING);
     let return_label = format!("{entry}_return");
     abi::emit_branch_if_int_result_zero(emitter, &return_label);
-    abi::emit_load_symbol_to_reg(emitter, older, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, older);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     abi::emit_call_label(emitter, "__rt_exception_chain");
     abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_jump(emitter, "__rt_throw_current");
     emitter.label(&return_label);
@@ -135,7 +135,7 @@ fn branch_if_value_tag(emitter: &mut Emitter, tag: elephc_memoir::ValueTag, labe
 /// Dispatches after one typed physical-identity comparison.
 fn branch_if_equal(emitter: &mut Emitter, label: &str) {
     match emitter.target.arch {
-        Arch::AArch64 => emitter.instruction(&format!("b.eq {label}")),        // dispatch only to a local validation label
+        Arch::AArch64 => emitter.instruction(&format!("b.eq {label}")),         // dispatch only to a local validation label
         Arch::X86_64 => emitter.instruction(&format!("je {label}")),            // dispatch only to a local validation label
     }
 }
@@ -146,7 +146,7 @@ fn emit_invalid_result(emitter: &mut Emitter) {
     elephc_memoir::values::throwable_storage::emit_error_with_auxiliary_zero(
         emitter, "_spl_type_error_class_id", "_serialize_return_array_msg", SERIALIZE_RETURN_ARRAY_MSG.len() as i64,
     );
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
     abi::emit_jump(emitter, "__rt_throw_current");
 }
 

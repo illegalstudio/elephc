@@ -78,7 +78,7 @@ pub(crate) fn emit_callable_invoke_owned_args(emitter: &mut Emitter) {
     release_mixed_slot(emitter, RESULT);
     chain_pending_with_slot(emitter, PREVIOUS);
     abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
     clear_slot(emitter, PENDING);
     boundary.emit_restore(emitter);
     abi::emit_unlink_call_operand_owner_in_frame(emitter, OWNER_RECORD);
@@ -87,7 +87,7 @@ pub(crate) fn emit_callable_invoke_owned_args(emitter: &mut Emitter) {
 
     emitter.label(returned);
     abi::load_at_offset(emitter, result, PREVIOUS);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
     boundary.emit_restore(emitter);
     abi::load_at_offset(emitter, result, RESULT);
     abi::emit_unlink_call_operand_owner_in_frame(emitter, OWNER_RECORD);
@@ -97,8 +97,8 @@ pub(crate) fn emit_callable_invoke_owned_args(emitter: &mut Emitter) {
     // -- retain the newest throw and continue cleaning any still-owned slots --
     emitter.label(caught);
     let older = previous_exception_reg(emitter);
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     abi::load_at_offset(emitter, older, PENDING);
     abi::store_at_offset(emitter, result, PENDING);
     abi::emit_call_label(emitter, "__rt_exception_chain");
@@ -329,7 +329,7 @@ mod tests {
                 assert!(asm[cleanup..rethrow].contains(&clear), "{name}: {asm}");
             }
             assert!(asm[rethrow..].contains("__rt_callable_owned_args_return:"), "{name}");
-            assert!(asm.contains("_exc_call_frame_top"), "{name}");
+            assert!(asm.contains(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()), "{name}");
             assert!(asm.contains("_rt_diag_suppression"), "{name}");
         }
     }

@@ -311,7 +311,7 @@ fn emit_throw_aarch64(emitter: &mut Emitter) {
     throwable_storage::emit_message_pair(emitter, "x10", "x11");
     throwable_storage::emit_default_fields(emitter, "x0");
     // -- publish the error and unwind after retiring the construction frame --
-    abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);              // publish the Throwable for the unwinder
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");              // publish the Throwable for the unwinder
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore the caller frame and return address
     emitter.instruction("add sp, sp, #64");                                     // release the local frame
     emitter.instruction("b __rt_throw_current");                                // unwind, or report it uncaught and exit like PHP
@@ -494,7 +494,7 @@ fn emit_convert_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!(
         "mov QWORD PTR [rbp - 24], {}",
         SPL_OFFSET_STATUS_TYPE_ERROR
-    )); // status: type error
+    ));                                                                         // status: type error
 
     // -- consume the offset box and return status plus index or name --
     emitter.label("__rt_spl_offset_convert_release_x");
@@ -548,7 +548,7 @@ fn emit_throw_x86_64(emitter: &mut Emitter) {
     throwable_storage::emit_message_pair(emitter, "r10", "r11");
     throwable_storage::emit_default_fields(emitter, "rax");
     // -- publish the error and unwind after retiring the construction frame --
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);             // publish the Throwable for the unwinder
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");             // publish the Throwable for the unwinder
     emitter.instruction("mov rsp, rbp");                                        // release the local frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("jmp __rt_throw_current");                              // unwind, or report it uncaught and exit like PHP

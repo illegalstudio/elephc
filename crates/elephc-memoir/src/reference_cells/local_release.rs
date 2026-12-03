@@ -90,11 +90,11 @@ pub fn emit_local_ref_cell_release(emitter: &mut impl Emitter) {
     abi::load_at_offset(emitter, result, THROWN);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_local_ref_cell_release_return");
     let older = match emitter.arch() { Arch::AArch64 => "x1", Arch::X86_64 => "rdi" };
-    abi::emit_load_symbol_to_reg(emitter, older, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    crate::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, older);
+    crate::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     abi::emit_call_label(emitter, "__rt_exception_chain");
     abi::load_at_offset(emitter, result, THROWN);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    crate::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
     abi::load_at_offset(emitter, result, DEFER);
     abi::emit_branch_if_int_result_nonzero(emitter, "__rt_local_ref_cell_release_return");
     abi::emit_frame_restore(emitter, FRAME);

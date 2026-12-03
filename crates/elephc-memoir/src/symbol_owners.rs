@@ -8,7 +8,7 @@
 //! - The replacement is visible before cleanup can run destructors or reenter the same symbol.
 //! - Consumers select semantic marker updates and the release helper for their owner type.
 
-use crate::{abi, Arch, Emitter, data::StaticStorage};
+use crate::{abi, Arch, Emitter, TargetAbi, data::StaticStorage};
 
 /// One fixed native symbol that owns a managed runtime value.
 #[derive(Clone, Copy)]
@@ -25,23 +25,31 @@ impl StaticOwnerSlot {
     /// Returns the physical storage descriptor used by fixed data emission.
     pub const fn storage(self) -> StaticStorage { self.storage }
 
+    /// Returns the stable symbol only for adapters that require a symbol name.
+    pub const fn symbol(self) -> &'static str { self.storage.symbol }
+
+    /// Materializes the address of the owner slot without reading its contents.
+    pub fn emit_address(self, emitter: &mut impl TargetAbi, destination: &str) {
+        emitter.emit_symbol_address(destination, self.storage.symbol);
+    }
+
     /// Loads the currently published owner.
-    pub fn emit_load(self, emitter: &mut impl Emitter, destination: &str) {
+    pub fn emit_load(self, emitter: &mut impl TargetAbi, destination: &str) {
         emitter.emit_load_symbol_to_reg(destination, self.storage.symbol, 0);
     }
 
     /// Publishes an already acquired owner without changing its refcount.
-    pub fn emit_publish(self, emitter: &mut impl Emitter, source: &str) {
+    pub fn emit_publish(self, emitter: &mut impl TargetAbi, source: &str) {
         emitter.emit_store_reg_to_symbol(source, self.storage.symbol, 0);
     }
 
     /// Clears the slot without releasing the detached owner.
-    pub fn emit_clear(self, emitter: &mut impl Emitter) {
+    pub fn emit_clear(self, emitter: &mut impl TargetAbi) {
         emitter.emit_store_zero_to_symbol(self.storage.symbol, 0);
     }
 
     /// Detaches the current owner into `destination` and clears the slot first.
-    pub fn emit_take(self, emitter: &mut impl Emitter, destination: &str) {
+    pub fn emit_take(self, emitter: &mut impl TargetAbi, destination: &str) {
         self.emit_load(emitter, destination);
         self.emit_clear(emitter);
     }

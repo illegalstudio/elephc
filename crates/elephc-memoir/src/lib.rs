@@ -55,6 +55,9 @@ pub use value_tags::{
 #[cfg(any(feature = "codegen", feature = "runtime"))]
 pub mod owner_layout;
 
+#[cfg(any(feature = "codegen", feature = "runtime"))]
+pub mod owner_visitor;
+
 #[cfg(feature = "codegen")]
 #[path = "codegen_root.rs"]
 mod codegen_root;
@@ -83,3 +86,6 @@ pub mod runtime_leases;
 pub mod runtime_owner_frame;
 #[cfg(feature = "runtime")]
 pub mod runtime_owners;
+#[cfg(feature = "runtime")]
+#[allow(unsafe_code)]
+pub mod runtime_owner_out;

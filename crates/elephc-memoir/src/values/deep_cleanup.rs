@@ -44,11 +44,11 @@ pub fn finish(emitter: &mut impl Emitter, return_label: &str) {
     abi::emit_store_reg_to_symbol(emitter, result, "_gc_release_suppressed", 0);
     abi::load_at_offset(emitter, result, pending_offset(emitter));
     abi::emit_branch_if_int_result_zero(emitter, return_label);
-    abi::emit_load_symbol_to_reg(emitter, older, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    crate::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, older);
+    crate::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     abi::emit_call_label(emitter, "__rt_exception_chain");
     abi::load_at_offset(emitter, result, pending_offset(emitter));
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    crate::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
     abi::emit_frame_restore(emitter, 64);
     abi::emit_jump(emitter, "__rt_throw_current");
     emitter.label(return_label);

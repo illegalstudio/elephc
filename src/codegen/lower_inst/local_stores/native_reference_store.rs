@@ -146,11 +146,11 @@ fn emit_status(ctx: &mut FunctionContext<'_>, done: &str) {
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, PENDING);
     abi::emit_branch_if_int_result_zero(ctx.emitter, &invalid);
     let older = match ctx.emitter.target.arch { Arch::AArch64 => "x1", Arch::X86_64 => "rdi" };
-    abi::emit_load_symbol_to_reg(ctx.emitter, older, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(ctx.emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(ctx.emitter, older);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(ctx.emitter);
     abi::emit_call_label(ctx.emitter, "__rt_exception_chain");
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, PENDING);
-    abi::emit_store_reg_to_symbol(ctx.emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, result);
     abi::emit_release_temporary_stack(ctx.emitter, SCRATCH_BYTES);
     abi::emit_jump(ctx.emitter, "__rt_throw_current");
 

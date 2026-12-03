@@ -857,7 +857,7 @@ fn emit_object_default(
             abi::emit_pop_reg(emitter, "rdi");                                  // boxed receiver
             abi::emit_push_reg(emitter, "rdi");
             emitter.instruction("test rax, rax");                               // did the constructor bridge report success?
-            emitter.instruction(&format!("jz {}", constructor_fail_label));      // retire a failed constructor's receiver box
+            emitter.instruction(&format!("jz {}", constructor_fail_label));     // retire a failed constructor's receiver box
             abi::emit_pop_reg(emitter, "rax");                                  // boxed receiver
             elephc_memoir::values::mixed_transfer::emit_detach_owned_refcounted_payload(emitter);
             abi::emit_jump(emitter, &done_label);
@@ -908,12 +908,12 @@ fn emit_object_default_failure(
     let fatal_label = ctx.next_label("invoker_object_default_fatal");
     match emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_symbol_to_reg(emitter, "x9", "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x9");
             emitter.instruction(&format!("cbz x9, {}", fatal_label));           // no pending throwable means the bridge refused the constructor outright
             abi::emit_jump(emitter, "__rt_throw_current");
         }
         Arch::X86_64 => {
-            abi::emit_load_symbol_to_reg(emitter, "r11", "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "r11");
             emitter.instruction("test r11, r11");                               // is a constructor throwable pending?
             emitter.instruction(&format!("jz {}", fatal_label));                // no pending throwable means the bridge refused the constructor outright
             abi::emit_jump(emitter, "__rt_throw_current");

@@ -90,7 +90,7 @@ fn memoir_activation_records_use_host_context() {
             for symbol in [context.head, context.cleanup, context.visitor] {
                 assert!(output.matches(symbol).count() >= 2, "{name}, mode={mode}: {symbol}");
             }
-            for implicit in ["_exc_call_frame_top", "__rt_cleanup_call_operand_owner", "__rt_gc_operand_frame_owners"] {
+            for implicit in [elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol(), "__rt_cleanup_call_operand_owner", "__rt_gc_operand_frame_owners"] {
                 assert!(!output.contains(implicit), "{name}, mode={mode}: implicit {implicit}");
             }
             assert!(!output.lines().any(|line| line.trim_start().starts_with("bl ")

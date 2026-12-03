@@ -33,7 +33,7 @@ pub(super) fn emit_entry(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], r10");                       // checkpoint legacy sharing before a hydration hook can throw
     elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "r10", previous_handler_offset);
     emitter.instruction(&format!("lea r10, [rbp - {}]", previous_handler_offset)); // compute this wrapper's exception-handler record address
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_handler_top", 0);
+    elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "r10");
     emitter.instruction(&format!("lea rdi, [rbp - {}]", boundary_bytes - TRY_HANDLER_JMP_BUF_OFFSET)); // pass this boundary's opaque jmp_buf to setjmp
     emitter.save_exception_handler();                                           // catch Throwable control flow escaping hydration hooks
     emitter.instruction("test eax, eax");                                       // did control return through longjmp?
@@ -61,7 +61,7 @@ pub(super) fn emit_entry(emitter: &mut Emitter) {
     crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_unser_legacy_active", 0);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // preserve the parsed box while popping the boundary
     emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {}]", previous_handler_offset)); // reload the previous exception-handler head
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_handler_top", 0);
+    elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "r10");
     emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {}]", boundary_bytes - TRY_HANDLER_DIAG_DEPTH_OFFSET)); // reload diagnostic suppression after the protected parse
     crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_rt_diag_suppression", 0);
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // recover the parsed Mixed result
@@ -71,7 +71,7 @@ pub(super) fn emit_entry(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // restore sharing skipped by a callback's nonlocal throw
     crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_unser_legacy_active", 0);
     emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {}]", previous_handler_offset)); // reload the handler preceding this internal boundary
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_handler_top", 0);
+    elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "r10");
     emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {}]", boundary_bytes - TRY_HANDLER_DIAG_DEPTH_OFFSET)); // restore diagnostic suppression skipped by longjmp
     crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_rt_diag_suppression", 0);
     emitter.instruction("xor eax, eax");                                        // end cleanup ignores the placeholder parse result on throw

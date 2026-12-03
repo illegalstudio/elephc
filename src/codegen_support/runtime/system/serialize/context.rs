@@ -89,7 +89,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     abi::emit_store_reg_to_symbol(emitter, result, "_ser_legacy_active", 0);
     abi::load_at_offset(emitter, result, PENDING);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_serialize_context_return");
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_jump(emitter, "__rt_throw_current");
     emitter.label("__rt_serialize_context_return");

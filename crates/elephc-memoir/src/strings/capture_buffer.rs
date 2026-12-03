@@ -11,7 +11,7 @@
 
 use crate::{abi, owner_records, Arch, Emitter};
 
-const CAPTURE_OWNER_CHAIN: &str = "_exc_call_frame_top";
+const CAPTURE_OWNER_CHAIN: &str = crate::exception_state::CALL_FRAME_CHAIN.symbol();
 
 /// Links a capture owner in the current temporary activation.
 fn link_capture_owner(emitter: &mut impl Emitter, address: &str) {

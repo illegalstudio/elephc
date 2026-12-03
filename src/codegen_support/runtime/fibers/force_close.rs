@@ -53,7 +53,7 @@ fn close(e: &mut Emitter) {
     abi::emit_call_label(e, "__rt_decref_any");
     restore(e, 16);
     abi::emit_branch_if_int_result_zero(e, "__rt_coroutine_close_return");
-    abi::emit_store_reg_to_symbol(e, abi::int_result_reg(e), "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(e, abi::int_result_reg(e));
     abi::emit_frame_restore(e, 64);
     abi::emit_jump(e, "__rt_throw_current");
     e.label("__rt_coroutine_close_return");
@@ -121,7 +121,7 @@ fn error(e: &mut Emitter) {
     e.label("__rt_coroutine_close_error_alloc");
     op(e, "mov x0, #24", "mov eax, 24", "allocate the compact native Error class and message layout");
     elephc_memoir::coroutine_storage::emit_compact_error(e);
-    abi::emit_store_reg_to_symbol(e, abi::int_result_reg(e), "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(e, abi::int_result_reg(e));
     abi::emit_frame_restore(e, 48);
     abi::emit_jump(e, "__rt_throw_current");
 }

@@ -66,14 +66,14 @@ pub(super) fn emit_guard(emitter: &mut Emitter) {
     emitter.label(full);
     abi::emit_store_imm_to_symbol(emitter, crate::codegen_support::cdylib::BOUNDARY_STATUS, 0,
         crate::codegen_support::cdylib::STATUS_INVALID_ARGUMENT as i64);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     abi::emit_jump(emitter, "__rt_throw_current");
     emitter.label(invalid);
     abi::emit_frame_prologue(emitter, 16);
     emitter.bl_c("elephc_php_unsupported_result");
     abi::emit_store_imm_to_symbol(emitter, crate::codegen_support::cdylib::BOUNDARY_STATUS, 0,
         crate::codegen_support::cdylib::STATUS_RUNTIME_FAILURE as i64);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     abi::emit_jump(emitter, "__rt_throw_current");
     emitter.label(implementation);
     emitter.label_global("__rt_zval_pack_element_impl");

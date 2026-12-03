@@ -41,7 +41,7 @@ pub(super) fn emit_throw_state_error_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::throwable_storage::emit_store_message_pair(
         emitter, "rax", "r12", "r13",
     );
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);             // _exc_value = the freshly built FiberError
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");             // _exc_value = the freshly built FiberError
     emitter.instruction("call __rt_throw_current");                             // unwind into the active try/catch chain (no return)
     emitter.instruction("ud2");                                                 // defensive trap: __rt_throw_current must not return here
 }
@@ -213,7 +213,7 @@ pub(super) fn emit_suspend_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_fiber_switch");                              // hand control back to the caller's resume site
     emitter.instruction(&format!("mov QWORD PTR [r12 + {}], {}", FIBER_STATE_OFFSET, FIBER_STATE_RUNNING)); // fiber->state = Running
     coroutine_storage::emit_take_pending_throw(emitter, "r12", "r10", "__rt_fiber_suspend_no_throw");
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_value", 0);             // _exc_value = Throwable to raise inside this Fiber
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "r10");             // _exc_value = Throwable to raise inside this Fiber
     // We are back on this fiber's stack and about to unwind into ITS handlers,
     // so the activation has to be live again first — the resume half of the
     // suspension site's hook is past this point and will never run.
@@ -359,7 +359,7 @@ fn emit_check_escape_x86_64(emitter: &mut Emitter, prefix: &str) {
     emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_TERMINATED));       // is the fiber terminated?
     emitter.instruction(&format!("jne __rt_fiber_{}_no_escape", prefix));       // skip re-raise when the fiber is still alive
     coroutine_storage::emit_take_pending_throw(emitter, "r12", "r11", &format!("__rt_fiber_{}_no_escape", prefix));
-    abi::emit_store_reg_to_symbol(emitter, "r11", "_exc_value", 0);             // _exc_value = escaped Throwable ready for __rt_throw_current
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "r11");             // _exc_value = escaped Throwable ready for __rt_throw_current
     emitter.instruction("call __rt_throw_current");                             // re-raise on the caller's stack chain
     emitter.instruction("ud2");                                                 // defensive trap if __rt_throw_current ever returns
     emitter.label(&format!("__rt_fiber_{}_no_escape", prefix));

@@ -285,7 +285,7 @@ fn emit_dispatch_error_handler(module: &Module, emitter: &mut Emitter) {
     emit_guarded_cleanup_call(emitter, "__rt_eval_error_dispatch_callback", result, 8);
     abi::load_at_offset(emitter, result, 8);
     abi::emit_branch_if_int_result_zero(emitter, done);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
     abi::emit_load_int_immediate(emitter, result, 3);
     abi::emit_frame_restore(emitter, 96);
     abi::emit_return(emitter);

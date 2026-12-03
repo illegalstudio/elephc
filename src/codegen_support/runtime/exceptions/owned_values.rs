@@ -20,7 +20,7 @@ const GUARD_LAYOUT: GuardLayout = GuardLayout::new(
 
 /// Emits target-aware removal and cleanup entries for stack-local ownership guards.
 pub(super) fn emit(emitter: &mut Emitter) {
-    elephc_memoir::guarded_owners::emit_guard_chain(emitter, GUARD_LAYOUT, "_exc_call_frame_top");
+    elephc_memoir::guarded_owners::emit_guard_chain(emitter, GUARD_LAYOUT, elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol());
     super::emit_protected(emitter, "__rt_exception_release_owned", release_body);
     super::emit_protected(emitter, "__rt_exception_release_callable", release_callable_body);
     super::emit_protected(

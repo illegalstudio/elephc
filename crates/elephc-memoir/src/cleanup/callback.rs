@@ -26,8 +26,8 @@ fn aarch64(emitter: &mut impl Emitter) {
     emitter.instruction("stp x19, x20, [sp, #16]");                             // preserve the cleanup state and suspended exception registers
     emitter.instruction("add x29, sp, #32");                                    // establish a stable cleanup callback frame
     emitter.instruction("mov x19, x2");                                         // retain the enclosing container cleanup state
-    emitter.emit_load_symbol_to_reg("x20", "_exc_value", 0);
-    emitter.emit_store_reg_to_symbol("xzr", "_exc_value", 0);
+    crate::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x20");
+    crate::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "xzr");
     emitter.instruction("bl __rt_cleanup_call_protected");                      // run the release without exposing its caller's pending exception
     emitter.instruction("cbz x0, __rt_cleanup_call_restore");                   // restore the suspended exception when this release succeeds
     emitter.instruction("mov x9, #1");                                          // record a newly escaping exception in the enclosing cleanup
@@ -37,7 +37,7 @@ fn aarch64(emitter: &mut impl Emitter) {
     emitter.instruction("bl __rt_cleanup_chain_previous");                      // preserve prior exceptions without introducing a chain cycle
     emitter.instruction("b __rt_cleanup_call_done");                            // keep the newest exception published until cleanup finishes
     emitter.label("__rt_cleanup_call_restore");
-    emitter.emit_store_reg_to_symbol("x20", "_exc_value", 0);
+    crate::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x20");
     emitter.label("__rt_cleanup_call_done");
     emitter.instruction("ldp x19, x20, [sp, #16]");                             // restore the enclosing cleanup registers
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // recover the native caller linkage
@@ -52,8 +52,8 @@ fn x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("push r12");                                            // preserve the cleanup-state register
     emitter.instruction("push r13");                                            // preserve the suspended-exception register
     emitter.instruction("mov r12, rdx");                                        // retain the enclosing container's pending flag
-    emitter.emit_load_symbol_to_reg("r13", "_exc_value", 0);
-    emitter.emit_store_zero_to_symbol("_exc_value", 0);
+    crate::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "r13");
+    crate::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     emitter.instruction("call __rt_cleanup_call_protected");                    // contain the child exception without crossing native cleanup frames
     emitter.instruction("test eax, eax");                                       // inspect whether this child returned or escaped through its PHP handler
     emitter.instruction("jz __rt_cleanup_call_restore");                        // restore the suspended exception after successful cleanup
@@ -63,7 +63,7 @@ fn x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("call __rt_cleanup_chain_previous");                    // append prior exceptions without forming a cycle
     emitter.instruction("jmp __rt_cleanup_call_done");                          // preserve the newly published exception
     emitter.label("__rt_cleanup_call_restore");
-    emitter.emit_store_reg_to_symbol("r13", "_exc_value", 0);
+    crate::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "r13");
     emitter.label("__rt_cleanup_call_done");
     emitter.instruction("pop r13");                                             // restore the caller's suspended-exception register
     emitter.instruction("pop r12");                                             // restore the parent cleanup-state register

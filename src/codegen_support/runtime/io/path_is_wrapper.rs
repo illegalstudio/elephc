@@ -20,7 +20,7 @@
 use elephc_memoir::buffers::stream_tables;
 
 use super::MIN_WRAPPER_SCHEME_LEN;
-use crate::codegen_support::{emit::Emitter, platform::Arch};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Emits `__rt_path_is_wrapper(path_ptr, path_len) -> 1/0`.
 ///

@@ -15,6 +15,7 @@ use crate::{abi::{ElephcEvalContext, ABI_VERSION}, context::EvalArrayReferenceKe
     errors::EvalStatus, interpreter::array_references::read_owned_array_reference,
     runtime_hooks::ElephcRuntimeOps, value::RuntimeCellHandle};
 use crate::runtime_hooks::owner_frames::{StagedRuntimeOwners, with_runtime_owners};
+use elephc_memoir::runtime_owner_out::RuntimeOwnerOut;
 
 /// Copies the current referenced entry or returns success with no owner when no alias exists.
 ///
@@ -51,7 +52,7 @@ unsafe fn resolve(
 ) -> i32 {
     if out.is_null() { return 1; }
     unsafe { *out = std::ptr::null_mut(); }
-    if !identity.is_null() { unsafe { *identity = std::ptr::null_mut(); } }
+    let identity_out = unsafe { RuntimeOwnerOut::prepare(identity.cast()) };
     let Some(hooks) = (unsafe { hooks.as_ref() }) else { return 1; };
     let owners = StagedRuntimeOwners::default();
     with_runtime_owners(&owners, || {
@@ -60,8 +61,8 @@ unsafe fn resolve(
             let result = unsafe { lookup(context, original, key, &owners, &mut pending) };
             match result {
                 Ok(Some(value)) => {
-                    if identity.is_null() { owners.stage(value); }
-                    else { unsafe { *identity = value.as_ptr(); } }
+                    if let Some(identity_out) = identity_out { identity_out.publish(value); }
+                    else { owners.stage(value); }
                     normalized(unsafe { (hooks.clone_value)(std::ptr::null_mut(), value.as_ptr(), out) })
                 },
                 Ok(None) => 0,

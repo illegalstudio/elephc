@@ -189,7 +189,7 @@ pub(super) fn lower_terminator(
 pub(super) fn lower_throw_value(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
     let ty = ctx.load_value_to_result(value)?;
     if matches!(ty.codegen_repr(), PhpType::Object(_)) {
-        abi::emit_store_reg_to_symbol(ctx.emitter, abi::int_result_reg(ctx.emitter), "_exc_value", 0);
+        elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, abi::int_result_reg(ctx.emitter));
         abi::emit_call_label(ctx.emitter, "__rt_throw_current");
         return Ok(());
     }
@@ -247,7 +247,7 @@ pub(super) fn lower_throw_value(ctx: &mut FunctionContext<'_>, value: ValueId) -
         }
         ctx.load_value_to_reg(value, abi::int_result_reg(ctx.emitter))?;
         abi::emit_call_label(ctx.emitter, "__rt_throwable_take_boxed");
-        abi::emit_store_reg_to_symbol(ctx.emitter, abi::int_result_reg(ctx.emitter), "_exc_value", 0);
+        elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, abi::int_result_reg(ctx.emitter));
         abi::emit_call_label(ctx.emitter, "__rt_throw_current");
         abi::emit_jump(ctx.emitter, &done_label);
         ctx.emitter.label(&invalid_label);
@@ -925,7 +925,7 @@ mod tests {
     fn throw_exception_opcode_enters_runtime_unwinder() {
         let asm = generate_throw_exception_opcode_main_asm(Target::new(Platform::Linux, Arch::AArch64));
 
-        assert!(asm.contains("_exc_value"), "{asm}");
+        assert!(asm.contains(elephc_memoir::exception_state::ACTIVE_EXCEPTION.symbol()), "{asm}");
         assert!(asm.contains("bl __rt_throw_current"), "{asm}");
     }
 
