@@ -43,6 +43,12 @@ pub(super) fn autoload_pending_class_variance_types(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
+    // A class being bound early is bound while php compiles: nothing autoloads there, and a
+    // class an override names that is not loaded leaves the class to its statement, where
+    // this runs again and loads it (`bind_class`).
+    if context.override_lookups_open() {
+        return Ok(());
+    }
     let mut contracted: std::collections::HashSet<String> = std::collections::HashSet::new();
     for interface in pending_class_contract_interface_names(class, context) {
         for (_, requirement) in context.interface_method_requirements_with_owners(&interface) {
@@ -473,6 +479,11 @@ fn autoload_override_signature_classes(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
+    // Early binding is php's compile step: nothing autoloads (see
+    // `autoload_pending_class_variance_types`).
+    if context.override_lookups_open() {
+        return Ok(false);
+    }
     let mut names = Vec::new();
     for ty in method
         .return_type()
