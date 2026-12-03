@@ -108,6 +108,11 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
         PhpType::AssocArray { key, .. } if matches!(*key, PhpType::Str) => {
             Ok(PhpType::Array(Box::new(PhpType::Mixed)))
         }
+        // An int-keyed hash of boxed values may have been built from dynamic keys that a
+        // later sort promoted (`$g[$n] = 1` with a boxed `$n`), so its keys are boxed too.
+        PhpType::AssocArray { key, value } if *key == PhpType::Int && value.codegen_repr() == PhpType::Mixed => {
+            Ok(PhpType::Array(Box::new(PhpType::Mixed)))
+        }
         PhpType::AssocArray { key, .. } => Ok(PhpType::Array(key)),
         PhpType::Mixed | PhpType::Union(_) => Ok(PhpType::Array(Box::new(PhpType::Mixed))),
         _ => Err(CompileError::new(
