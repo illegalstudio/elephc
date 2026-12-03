@@ -291,6 +291,7 @@ pub fn emit_streams_ext(emitter: &mut Emitter) {
     emitter.instruction("strb wzr, [x9]");                                      // a temp file is never a php:// wrapper stream
     fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "x0", "x9", "x10");
     emitter.instruction("strb wzr, [x9]");                                      // plain tmpfile() streams carry no php:// origin
+    emitter.instruction("bl __rt_ra_retire_fd");                                // a recycled fd number must not serve stale filtered bytes
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", tmpl_save));        // restore frame pointer and return address
     emitter.instruction(&format!("add sp, sp, #{}", tmpl_frame));               // deallocate frame
     emitter.instruction("ret");                                                 // return fd
@@ -481,6 +482,8 @@ fn emit_streams_ext_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov BYTE PTR [r10], 0");                               // a temp file is never a php:// wrapper stream
     fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "rax", "r10", "r11");
     emitter.instruction("mov BYTE PTR [r10], 0");                               // plain tmpfile() streams carry no php:// origin
+    emitter.instruction("mov rdi, rax");                                        // pass the new descriptor to the retire helper
+    emitter.instruction("call __rt_ra_retire_fd");                              // a recycled fd number must not serve stale filtered bytes
     emitter.instruction("add rsp, 48");                                         // release frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return fd

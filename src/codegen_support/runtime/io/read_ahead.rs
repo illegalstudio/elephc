@@ -16,6 +16,11 @@
 //!   `[0] read offset`, `[8] end offset`, `[16] data capacity`, `[24..] filtered bytes`.
 //!   The block is process metadata outside the PHP heap (like the fd tables themselves), so
 //!   heap-debug accounting never sees it; `fclose`/`pclose` free it and clear the entry.
+//! - Every other way a descriptor number can be recycled is covered too: implicit closes
+//!   (a stream resource freed without `fclose`) and successful opens (`fopen`, `tmpfile`,
+//!   `popen`, socket connect/accept) call `__rt_ra_retire_fd`, which drops the buffer and the
+//!   per-fd filter/EOF/chunk scalars, and the web request reset frees every block through
+//!   `__rt_ra_release_all`, so a reused fd can never serve a previous stream's bytes.
 //! - A descriptor is "active" when it has a read filter attached or still holds unread
 //!   filtered bytes (a filter removed mid-stream keeps its already-filtered bytes, as in PHP).
 //!   Unfiltered descriptors with an empty buffer keep the original direct read paths.
@@ -27,7 +32,8 @@
 //!   return what one refill produced instead of blocking for more. A refill itself makes one
 //!   raw read: `__rt_fread_direct` skips its greedy plain-file tail for filtered descriptors.
 
-use crate::codegen_support::fd_tables::{self, FdTable};
+use crate::codegen_support::abi;
+use crate::codegen_support::fd_tables::{self, FdTable, DESC_CAP, DESC_PTR};
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 /// Raw bytes requested from the descriptor per refill (PHP's default stream chunk size).
@@ -53,6 +59,8 @@ pub fn emit_read_ahead(emitter: &mut Emitter) {
             emit_seek_prepare_aarch64(emitter);
             emit_tell_adjust_aarch64(emitter);
             emit_release_aarch64(emitter);
+            emit_retire_fd_aarch64(emitter);
+            emit_release_all_aarch64(emitter);
         }
         Arch::X86_64 => {
             emit_active_x86_64(emitter);
@@ -63,6 +71,8 @@ pub fn emit_read_ahead(emitter: &mut Emitter) {
             emit_seek_prepare_x86_64(emitter);
             emit_tell_adjust_x86_64(emitter);
             emit_release_x86_64(emitter);
+            emit_retire_fd_x86_64(emitter);
+            emit_release_all_x86_64(emitter);
         }
     }
 }
@@ -364,6 +374,61 @@ fn emit_release_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return with x0 = fd
 }
 
+/// `__rt_ra_retire_fd(x0 = fd) -> x0 = fd`: drops every per-fd read state a recycled
+/// descriptor number must not inherit (read-ahead block, read/write filter ids, EOF flag,
+/// chunk size). Process stdio (fd 0..2) is left alone because it is shared, not recycled.
+fn emit_retire_fd_aarch64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: ra_retire_fd ---");
+    emitter.label_global("__rt_ra_retire_fd");
+    emitter.instruction("cmp x0, #2");                                          // fd 0..2 (and negative failures) are never recycled
+    emitter.instruction("b.le __rt_ra_retire_fd_skip");                         // leave process stdio and failed opens untouched
+    emitter.instruction("sub sp, sp, #16");                                     // frame for the release call
+    emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
+    emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
+    emitter.instruction("bl __rt_ra_release");                                  // free buffered filtered bytes (x0 = fd preserved)
+    for table in [FdTable::ReadFilters, FdTable::WriteFilters, FdTable::EofFlags] {
+        fd_tables::emit_fd_slot_address(emitter, table, "x0", "x9", "x10");
+        emitter.instruction("strb wzr, [x9]");                                  // the recycled descriptor starts unfiltered and not at EOF
+    }
+    fd_tables::emit_fd_slot_address(emitter, FdTable::ChunkSize, "x0", "x9", "x10");
+    emitter.instruction("str xzr, [x9]");                                       // and with the default chunk size
+    emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #16");                                     // release the frame
+    emitter.label("__rt_ra_retire_fd_skip");
+    emitter.instruction("ret");                                                 // return with x0 = fd
+}
+
+/// `__rt_ra_release_all()`: frees every read-ahead block and clears its entry (web reset).
+fn emit_release_all_aarch64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: ra_release_all ---");
+    emitter.label_global("__rt_ra_release_all");
+    emitter.instruction("sub sp, sp, #32");                                     // frame for the loop index across libc calls
+    emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
+    emitter.instruction("add x29, sp, #16");                                    // establish the helper frame pointer
+    emitter.instruction("str xzr, [sp, #0]");                                   // start at fd 0
+    emitter.label("__rt_ra_release_all_loop");
+    abi::emit_symbol_address(emitter, "x9", FdTable::ReadAhead.symbol());
+    emitter.instruction(&format!("ldr x10, [x9, #{DESC_CAP}]"));                // table capacity in descriptors
+    emitter.instruction("ldr x11, [sp, #0]");                                   // current fd
+    emitter.instruction("cmp x11, x10");                                        // past the allocated entries?
+    emitter.instruction("b.hs __rt_ra_release_all_done");                       // every entry has been visited
+    emitter.instruction(&format!("ldr x12, [x9, #{DESC_PTR}]"));                // entry block base
+    emitter.instruction("add x12, x12, x11, lsl #3");                           // this fd's entry
+    emitter.instruction("add x11, x11, #1");                                    // advance to the next fd
+    emitter.instruction("str x11, [sp, #0]");                                   // persist the index across free()
+    emitter.instruction("ldr x0, [x12]");                                       // read-ahead block of this fd
+    emitter.instruction("cbz x0, __rt_ra_release_all_loop");                    // nothing buffered here
+    emitter.instruction("str xzr, [x12]");                                      // detach the block before freeing it
+    emitter.bl_c("free");
+    emitter.instruction("b __rt_ra_release_all_loop");                          // visit the next entry
+    emitter.label("__rt_ra_release_all_done");
+    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #32");                                     // release the frame
+    emitter.instruction("ret");                                                 // return to the web reset
+}
+
 // ---------------------------------------------------------------------------------------------
 // x86_64 (System V)
 // ---------------------------------------------------------------------------------------------
@@ -627,6 +692,60 @@ fn emit_release_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return with rax = fd
 }
 
+/// `__rt_ra_retire_fd(rdi = fd) -> rax = fd`: see the AArch64 variant.
+fn emit_retire_fd_x86_64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: ra_retire_fd ---");
+    emitter.label_global("__rt_ra_retire_fd");
+    emitter.instruction("mov rax, rdi");                                        // the fd is the return value on every path
+    emitter.instruction("cmp rdi, 2");                                          // fd 0..2 (and negative failures) are never recycled
+    emitter.instruction("jle __rt_ra_retire_fd_skip_x86");                      // leave process stdio and failed opens untouched
+    emitter.instruction("push rbp");                                            // preserve the caller frame pointer (aligns the call)
+    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
+    emitter.instruction("call __rt_ra_release");                                // free buffered filtered bytes; rax = fd
+    emitter.instruction("mov rdi, rax");                                        // keep the fd for the table clears
+    for table in [FdTable::ReadFilters, FdTable::WriteFilters, FdTable::EofFlags] {
+        fd_tables::emit_fd_slot_address(emitter, table, "rdi", "r9", "r10");
+        emitter.instruction("mov BYTE PTR [r9], 0");                            // the recycled descriptor starts unfiltered and not at EOF
+    }
+    fd_tables::emit_fd_slot_address(emitter, FdTable::ChunkSize, "rdi", "r9", "r10");
+    emitter.instruction("mov QWORD PTR [r9], 0");                               // and with the default chunk size
+    emitter.instruction("mov rax, rdi");                                        // return the fd
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    emitter.label("__rt_ra_retire_fd_skip_x86");
+    emitter.instruction("ret");                                                 // return with rax = fd
+}
+
+/// `__rt_ra_release_all()`: frees every read-ahead block and clears its entry (web reset).
+fn emit_release_all_x86_64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: ra_release_all ---");
+    emitter.label_global("__rt_ra_release_all");
+    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
+    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
+    emitter.instruction("sub rsp, 16");                                         // aligned slot for the loop index
+    emitter.instruction("mov QWORD PTR [rbp - 8], 0");                          // start at fd 0
+    emitter.label("__rt_ra_release_all_loop_x86");
+    abi::emit_symbol_address(emitter, "r9", FdTable::ReadAhead.symbol());
+    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // current fd
+    emitter.instruction(&format!("cmp r10, QWORD PTR [r9 + {DESC_CAP}]"));      // past the allocated entries?
+    emitter.instruction("jae __rt_ra_release_all_done_x86");                    // every entry has been visited
+    emitter.instruction(&format!("mov r11, QWORD PTR [r9 + {DESC_PTR}]"));      // entry block base
+    emitter.instruction("lea r11, [r11 + r10 * 8]");                            // this fd's entry
+    emitter.instruction("inc r10");                                             // advance to the next fd
+    emitter.instruction("mov QWORD PTR [rbp - 8], r10");                        // persist the index across free()
+    emitter.instruction("mov rdi, QWORD PTR [r11]");                            // read-ahead block of this fd
+    emitter.instruction("test rdi, rdi");                                       // anything buffered here?
+    emitter.instruction("jz __rt_ra_release_all_loop_x86");                     // nothing to free
+    emitter.instruction("mov QWORD PTR [r11], 0");                              // detach the block before freeing it
+    emitter.instruction("call free");                                           // return the block to libc
+    emitter.instruction("jmp __rt_ra_release_all_loop_x86");                    // visit the next entry
+    emitter.label("__rt_ra_release_all_done_x86");
+    emitter.instruction("add rsp, 16");                                         // release the slot
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    emitter.instruction("ret");                                                 // return to the web reset
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -655,6 +774,8 @@ mod tests {
                 "__rt_ra_seek_prepare",
                 "__rt_ra_tell_adjust",
                 "__rt_ra_release",
+                "__rt_ra_retire_fd",
+                "__rt_ra_release_all",
             ] {
                 assert!(asm.contains(&format!("{helper}:")), "{target:?} must define {helper}");
             }

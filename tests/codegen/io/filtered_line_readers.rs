@@ -283,3 +283,138 @@ eno"#
     );
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// A filtered stream dropped without fclose() (scope exit, `$h = null`, a popen handle set to
+/// null) releases its descriptor number; the next stream that reuses that number must read its
+/// own bytes, unfiltered, never the previous stream's buffered filtered bytes. Heap-debug clean.
+#[test]
+fn test_recycled_fd_never_serves_stale_filtered_bytes() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+$old = tempnam(sys_get_temp_dir(), "rfold");
+$new = tempnam(sys_get_temp_dir(), "rfnew");
+file_put_contents($old, "old1\nold2\nold3\n");
+file_put_contents($new, "new1\nnew2\n");
+function rf_read_then_drop(string $path) {
+    $h = fopen($path, "r");
+    stream_filter_append($h, "string.toupper", STREAM_FILTER_READ);
+    echo json_encode(fgets($h)), "\n";
+}
+rf_read_then_drop($old);
+$g = fopen($new, "r");
+echo json_encode(fgets($g)), " ", json_encode(fread($g, 100)), "\n";
+fclose($g);
+$h = fopen($old, "r");
+stream_filter_append($h, "string.toupper", STREAM_FILTER_READ);
+echo json_encode(fgets($h)), "\n";
+$h = null;
+$g = fopen($new, "r");
+echo json_encode(stream_get_line($g, 100, "\n")), " ", json_encode(fgetc($g)), "\n";
+fclose($g);
+$p = popen("printf 'p1\\np2\\n'", "r");
+stream_filter_append($p, "string.toupper", STREAM_FILTER_READ);
+echo json_encode(fgets($p)), "\n";
+$p = null;
+$g = fopen($new, "r");
+echo json_encode(fgets($g)), "\n";
+fclose($g);
+unlink($old);
+unlink($new);
+"#,
+    );
+    assert!(output.success, "{:?}\n{}", output.status, output.stderr);
+    assert_eq!(
+        output.stdout,
+        r#""OLD1\n"
+"new1\n" "new2\n"
+"OLD1\n"
+"new1" "n"
+"P1\n"
+"new1\n"
+"#
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// fclose() drops the read-ahead buffer before user-filter close hooks run, so an onClose()
+/// that throws cannot leave buffered bytes for the next stream on the same descriptor number.
+#[test]
+fn test_throwing_close_hook_still_drops_read_ahead() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+class rf_throw_on_close extends php_user_filter {
+    public function filter($in, $out, &$consumed, bool $closing): int {
+        while ($bucket = stream_bucket_make_writeable($in)) {
+            $bucket->data = strtoupper($bucket->data);
+            $consumed += $bucket->datalen;
+            stream_bucket_append($out, $bucket);
+        }
+        return PSFS_PASS_ON;
+    }
+    public function onClose(): void { throw new RuntimeException("close hook"); }
+}
+stream_filter_register("rf.throw_on_close", "rf_throw_on_close");
+$old = tempnam(sys_get_temp_dir(), "rfold");
+$new = tempnam(sys_get_temp_dir(), "rfnew");
+file_put_contents($old, "old1\nold2\nold3\n");
+file_put_contents($new, "new1\nnew2\n");
+$h = fopen($old, "r");
+stream_filter_append($h, "rf.throw_on_close", STREAM_FILTER_READ);
+echo json_encode(fgets($h)), "\n";
+try { fclose($h); } catch (RuntimeException $e) { echo "caught: ", $e->getMessage(), "\n"; }
+$g = fopen($new, "r");
+echo json_encode(fgets($g)), " ", json_encode(fgets($g)), "\n";
+fclose($g);
+unlink($old);
+unlink($new);
+"#,
+    );
+    assert!(output.success, "{:?}\n{}", output.status, output.stderr);
+    assert_eq!(
+        output.stdout,
+        r#""OLD1\n"
+caught: close hook
+"new1\n" "new2\n"
+"#
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Descriptors from stream_socket_pair() and opendir() can recycle the number of a dropped
+/// filtered stream; neither may inherit its buffered bytes or its filter.
+#[test]
+fn test_socket_pair_and_opendir_start_with_fresh_read_state() {
+    let output = compile_and_run(
+        r#"<?php
+$f = tempnam(sys_get_temp_dir(), "rfsp");
+file_put_contents($f, "aaaa\nbbbb\ncccc\n");
+function drop_it(string $f) {
+    $h = fopen($f, "r");
+    stream_filter_append($h, "string.toupper", STREAM_FILTER_READ);
+    echo json_encode(fgets($h)), "\n";
+}
+drop_it($f);
+$pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+fwrite($pair[1], "xy\n");
+echo json_encode(fgets($pair[0])), "\n";
+fclose($pair[0]); fclose($pair[1]);
+drop_it($f);
+$d = opendir(sys_get_temp_dir());
+echo is_string(readdir($d)) ? "dir ok" : "dir bad", "\n";
+closedir($d);
+$g = fopen($f, "r");
+echo json_encode(fgets($g)), "\n";
+fclose($g);
+unlink($f);
+"#,
+    );
+    assert_eq!(
+        output,
+        r#""AAAA\n"
+"xy\n"
+"AAAA\n"
+dir ok
+"aaaa\n"
+"#
+    );
+}
