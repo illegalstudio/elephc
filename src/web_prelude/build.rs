@@ -4856,7 +4856,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.cookie_secure")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_cookie_secure", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_cookie_secure", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
                 ],
                 vec![],
                 None,
@@ -4864,7 +4864,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.cookie_partitioned")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_cookie_partitioned", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_cookie_partitioned", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
                 ],
                 vec![],
                 None,
@@ -4872,7 +4872,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.cookie_httponly")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_cookie_httponly", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_cookie_httponly", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
                 ],
                 vec![],
                 None,
@@ -4880,7 +4880,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.use_strict_mode")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_strict_mode", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_strict_mode", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
                 ],
                 vec![],
                 None,
@@ -4888,7 +4888,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.use_cookies")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_use_cookies", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_use_cookies", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
                 ],
                 vec![],
                 None,
@@ -4896,7 +4896,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.use_only_cookies")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_use_only_cookies", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_use_only_cookies", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
                 ],
                 vec![],
                 None,
@@ -4904,7 +4904,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.lazy_write")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_lazy_write", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_lazy_write", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
                 ],
                 vec![],
                 None,
@@ -4912,7 +4912,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.use_trans_sid")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_use_trans_sid", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_use_trans_sid", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
                 ],
                 vec![],
                 None,
@@ -4920,7 +4920,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.upload_progress.enabled")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_upload_progress_enabled", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_upload_progress_enabled", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
                 ],
                 vec![],
                 None,
@@ -4928,7 +4928,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.upload_progress.cleanup")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_upload_progress_cleanup", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_upload_progress_cleanup", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
                 ],
                 vec![],
                 None,
@@ -4936,7 +4936,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.auto_start")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_auto_start", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_auto_start", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
                 ],
                 vec![],
                 None,
@@ -6060,11 +6060,13 @@ pub(crate) fn web_declarations_with_environment(
 
         // php opens the request with an output buffer when `output_buffering` is configured
         // (`php -d output_buffering=4096 -S`): the response head stays editable until that many
-        // bytes were produced. The runtime's own `ob_*` machinery does the buffering, so the
-        // directive costs nothing when it is off.
-        if let Some(chunk) = crate::shared_ini_prelude::output_buffering_chunk(ini_overrides) {
-            declarations.push(s_expr(e_call("ob_start", vec![e_null(), e_int(chunk)])));
-        }
+        // bytes were produced. The value comes from `--ini` at compile time or from the runtime
+        // `ELEPHC_INI_output_buffering` environment variable (the runtime one wins).
+        declarations.push(crate::shared_ini_prelude::output_buffering_start_decl());
+        declarations.push(s_expr(e_call(
+            "__elephc_output_buffering_start",
+            vec![e_str(&crate::shared_ini_prelude::output_buffering_raw(ini_overrides))],
+        )));
 
         declarations
     })

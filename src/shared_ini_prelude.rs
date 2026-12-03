@@ -98,33 +98,74 @@ pub(crate) fn memory_limit_initial(overrides: &[(String, String)]) -> String {
         .unwrap_or_else(|| "128M".to_string())
 }
 
-/// Returns the `ob_start()` chunk size php's `output_buffering` directive implies, or `None` when
-/// the directive is off (its default `0`).
+/// Returns the compile-time `output_buffering` spelling: the last `--ini output_buffering`
+/// override exactly as written, or `""` when none was given (php's default `0`).
+pub(crate) fn output_buffering_raw(overrides: &[(String, String)]) -> String {
+    overrides
+        .iter()
+        .rev()
+        .find(|(key, _)| key.eq_ignore_ascii_case("output_buffering"))
+        .map(|(_, value)| value.clone())
+        .unwrap_or_default()
+}
+
+/// Builds `__elephc_output_buffering_start(string $raw): void`, the request-start hook that opens
+/// the output buffer php's `output_buffering` directive implies.
 ///
-/// php starts the request with one output buffer of that chunk size: `On` (or `1`) is an
-/// unlimited buffer (chunk 0), `N > 1` flushes once N bytes are buffered. The directive is
-/// PERDIR/SYSTEM, so the last `--ini output_buffering` override is the value for the whole build.
-pub(crate) fn output_buffering_chunk(overrides: &[(String, String)]) -> Option<i64> {
-    let (_, value) = overrides.iter().rev().find(|(key, _)| key.eq_ignore_ascii_case("output_buffering"))?;
-    let value = value.trim();
-    let level = match value.to_ascii_lowercase().as_str() {
-        "on" | "true" | "yes" => 1,
-        "off" | "false" | "no" | "none" | "" => 0,
-        other => {
-            let digits: String = other.chars().take_while(|c| c.is_ascii_digit()).collect();
-            let number: i64 = digits.parse().unwrap_or(0);
-            match other.chars().nth(digits.len()) {
-                Some('k') => number * 1024,
-                Some('m') => number * 1024 * 1024,
-                _ => number,
-            }
-        }
-    };
-    match level {
-        n if n <= 0 => None,
-        1 => Some(0),
-        n => Some(n),
-    }
+/// php starts the request with one user-level buffer of that chunk size: `On` (or `1`) is an
+/// unlimited buffer (chunk 0), `N > 1` flushes once N bytes are buffered, `0`/`Off` buffers
+/// nothing. The value is the runtime `ELEPHC_INI_output_buffering` environment variable when it is
+/// set and non-empty, else the compile-time `--ini` spelling (`$raw`). A `K`/`M` suffix scales the
+/// number like php's quantity parser. The runtime's own `ob_*` machinery does the buffering, so a
+/// program whose directive is off pays one `getenv` per request.
+pub(crate) fn output_buffering_start_decl() -> Stmt {
+    let lowered = e_call("strtolower", vec![e_call("trim", vec![e_var("value")])]);
+    let named_on = ["on", "true", "yes"].iter()
+        .map(|word| e_binop(e_var("text"), BinOp::StrictEq, e_str(word)))
+        .reduce(|left, right| e_binop(left, BinOp::Or, right)).expect("on spellings");
+    let last = e_call("substr", vec![e_var("text"), e_int(-1)]);
+    function("__elephc_output_buffering_start")
+        .param("raw", TypeExpr::Str)
+        .returns(TypeExpr::Void)
+        .body(vec![
+            s_assign("value", e_cast(CastType::String, e_call("getenv", vec![e_str("ELEPHC_INI_output_buffering")]))),
+            s_if(
+                e_binop(e_var("value"), BinOp::StrictEq, e_str("")),
+                vec![s_assign("value", e_var("raw"))],
+                vec![],
+                None,
+            ),
+            s_assign("text", lowered),
+            s_if(
+                named_on,
+                vec![s_assign("level", e_int(1))],
+                vec![],
+                Some(vec![
+                    s_assign("level", e_cast(CastType::Int, e_var("text"))),
+                    s_if(
+                        e_binop(last.clone(), BinOp::StrictEq, e_str("k")),
+                        vec![s_assign("level", e_binop(e_var("level"), BinOp::Mul, e_int(1024)))],
+                        vec![],
+                        Some(vec![s_if(
+                            e_binop(last, BinOp::StrictEq, e_str("m")),
+                            vec![s_assign("level", e_binop(e_var("level"), BinOp::Mul, e_int(1_048_576)))],
+                            vec![],
+                            None,
+                        )]),
+                    ),
+                ]),
+            ),
+            s_if(
+                e_binop(e_var("level"), BinOp::GtEq, e_int(1)),
+                vec![s_expr(e_call(
+                    "ob_start",
+                    vec![e_null(), e_ternary(e_binop(e_var("level"), BinOp::StrictEq, e_int(1)), e_int(0), e_var("level"))],
+                ))],
+                vec![],
+                None,
+            ),
+        ])
+        .build()
 }
 
 /// Routes `ini_get('memory_limit')` before the OPcache/session fallbacks.

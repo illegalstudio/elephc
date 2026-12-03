@@ -599,28 +599,28 @@ try {
 /// 8.5 throws `TypeError` for a non-bool `read_and_close` and `ValueError` for an integer key.
 #[test]
 fn maintained_php_session_profiles_with_buffered_output() {
-    assert_buffered_maintained_php_session_profile("8.2", "6:absent:::289:accepted:started");
-    assert_buffered_maintained_php_session_profile("8.3", "6:absent:::289:accepted:started");
-    assert_buffered_maintained_php_session_profile("8.4", "6:absent:::ValueError:accepted:started");
-    assert_buffered_maintained_php_session_profile("8.5", "7:present:::ValueError:TypeError:ValueError");
+    assert_buffered_maintained_php_session_profile("8.2", "6:absent:0:0:289:accepted:started");
+    assert_buffered_maintained_php_session_profile("8.3", "6:absent:0:0:289:accepted:started");
+    assert_buffered_maintained_php_session_profile("8.4", "6:absent:0:0:ValueError:accepted:started");
+    assert_buffered_maintained_php_session_profile("8.5", "7:present:0:0:ValueError:TypeError:ValueError");
 }
 
 /// Verifies the maintained PHP 8.2 session profile.
 #[test]
 fn maintained_php_82_session_profile() {
-    assert_maintained_php_session_profile("8.2", "6:absent:::289:accepted:started");
+    assert_maintained_php_session_profile("8.2", "6:absent:0:0:289:accepted:started");
 }
 
 /// Verifies the maintained PHP 8.3 session profile.
 #[test]
 fn maintained_php_83_session_profile() {
-    assert_maintained_php_session_profile("8.3", "6:absent:::289:accepted:started");
+    assert_maintained_php_session_profile("8.3", "6:absent:0:0:289:accepted:started");
 }
 
 /// Verifies the maintained PHP 8.4 session profile.
 #[test]
 fn maintained_php_84_session_profile() {
-    assert_maintained_php_session_profile("8.4", "6:absent:::ValueError:accepted:started");
+    assert_maintained_php_session_profile("8.4", "6:absent:0:0:ValueError:accepted:started");
 }
 
 /// Verifies the maintained PHP 8.5 session profile.
@@ -629,7 +629,7 @@ fn maintained_php_85_session_profile() {
     // php 8.5.10 (`php -n -S`): the late-start check precedes option validation, so the
     // script's echoes make both calls warn and return false instead of throwing the
     // TypeError/ValueError this profile used to expect (`...:TypeError:ValueError`).
-    assert_maintained_php_session_profile("8.5", "7:present:::ValueError:accepted:started");
+    assert_maintained_php_session_profile("8.5", "7:present:0:0:ValueError:accepted:started");
 }
 
 /// Verifies PHP 8.4 starts emitting the upstream trans-SID deprecation while
@@ -3140,7 +3140,7 @@ echo implode('#', $parts);"#;
     let all_count = 33 + 54 + shared_count + 1;
     let first_shared_key = core_ini::DIRECTIVES.iter().chain(mbstring_ini::DIRECTIVES.iter())
         .map(|directive| directive.name).min().expect("shared INI catalog");
-    let expected = format!("1440,PHPSESSID,,files,nocache,180,0,/,,,,1,,1,1,,1,100,32,4,,php,\
+    let expected = format!("1440,PHPSESSID,,files,nocache,180,0,/,,0,0,1,0,1,1,0,1,100,32,4,0,php,\
 #1440>9999#XF#F:0:33:{all_count}:Y:{}#PHPSESSID|PHPSESSID|7#2\
 #54:F:{first_shared_key}:session.use_trans_sid:S", mbstring_ini::DIRECTIVES.len());
     assert!(
