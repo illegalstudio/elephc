@@ -1227,7 +1227,8 @@ fn emit_inline_mixed_callable_descriptor_value(
         .cloned()
         .collect::<Vec<_>>();
     let static_cases = runtime_static_method_descriptor_cases_with_scope(ctx, None, scoped);
-    let array_label = (!instance_targets.is_empty() || !static_cases.is_empty())
+    // No compiled candidate is still a lowerable pair when the interpreter can own its class.
+    let array_label = (!instance_targets.is_empty() || !static_cases.is_empty() || has_eval_callback_owner_fallback)
         .then(|| ctx.next_label("mixed_callable_value_array"));
     let object_label = (!invokable_targets.is_empty() || has_eval_callback_owner_fallback)
         .then(|| ctx.next_label("mixed_callable_value_object"));
@@ -1346,7 +1347,25 @@ fn emit_inline_mixed_callable_descriptor_value(
         }
     }
 
-    if let Some(array_label) = &array_label {
+    if let Some(array_label) = array_label
+        .as_ref()
+        .filter(|_| instance_targets.is_empty() && static_cases.is_empty())
+    {
+        // Only the interpreter can own the pair: no selector slots, no compiled table.
+        ctx.emitter.label(array_label);
+        if !matches!(eval_fallback_slot, Some(EvalCallbackContext::Slot(_))) {
+            let eval_array_missed = ctx.next_label("mixed_callable_value_array_eval_missed");
+            emit_eval_owned_callable_descriptor(ctx, callable, &eval_array_missed)?;
+            if fresh_closure {
+                abi::emit_call_label(ctx.emitter, "__rt_callable_closure_from_owned");
+            } else {
+                emit_runtime_descriptor_owned_flag(ctx, true);
+            }
+            abi::emit_jump(ctx.emitter, &done_label);
+            ctx.emitter.label(&eval_array_missed);
+        }
+        abi::emit_jump(ctx.emitter, &fatal_label);
+    } else if let Some(array_label) = &array_label {
         ctx.emitter.label(array_label);
         emit_mixed_callable_array_selector_slots_with_error(
             ctx, &CallableArraySource::BoxedArray(callable), invalid_type_error,
@@ -1397,7 +1416,9 @@ fn emit_inline_mixed_callable_descriptor_value(
         }
         // A class with `__call()` takes the pair php cannot reach as a method of its own.
         emit_magic_call_forwarder(ctx, &selected_label)?;
-        if has_eval_callback_owner_fallback && eval_fallback_slot.is_none() {
+        if has_eval_callback_owner_fallback
+            && !matches!(eval_fallback_slot, Some(EvalCallbackContext::Slot(_)))
+        {
             // A pair whose class only a runtime-loaded file declared (`[$class, 'method']`
             // after an `include` or `eval`): no compiled table names it, the eval bridge owns
             // its class and resolves the pair before it is reported as not callable.
@@ -1411,7 +1432,7 @@ fn emit_inline_mixed_callable_descriptor_value(
             }
             abi::emit_jump(ctx.emitter, &done_label);
             ctx.emitter.label(&eval_array_missed);
-        } else if eval_fallback_slot.is_some() {
+        } else if matches!(eval_fallback_slot, Some(EvalCallbackContext::Slot(_))) {
             // The function owns an eval context: the shared fallback below asks it for the pair
             // before the miss is reported (an `include`d class is declared in that context).
             abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
@@ -1461,13 +1482,15 @@ fn emit_inline_mixed_callable_descriptor_value(
             abi::emit_jump(ctx.emitter, &selected_label);
         }
         ctx.emitter.label(&object_miss_label);
-        if has_eval_callback_owner_fallback && eval_fallback_slot.is_none() {
+        if has_eval_callback_owner_fallback
+            && !matches!(eval_fallback_slot, Some(EvalCallbackContext::Slot(_)))
+        {
             // An object only a runtime-loaded file declared: the eval bridge owns its class.
             abi::emit_release_temporary_stack(ctx.emitter, MIXED_VALUE_BYTES);
             emit_eval_owned_callable_descriptor(ctx, callable, &fatal_label)?;
             emit_runtime_descriptor_owned_flag(ctx, true);
             abi::emit_jump(ctx.emitter, &done_label);
-        } else if eval_fallback_slot.is_some() {
+        } else if matches!(eval_fallback_slot, Some(EvalCallbackContext::Slot(_))) {
             abi::emit_release_temporary_stack(ctx.emitter, MIXED_VALUE_BYTES);
             abi::emit_jump(ctx.emitter, &fatal_label);
         } else if let Some(message) = invalid_type_error {
