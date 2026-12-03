@@ -61,6 +61,11 @@ pub(super) fn lower_dynamic_membership(
     Ok(())
 }
 
+/// Returns true for a packed haystack of boxed elements, which `array_flip()` reads by value.
+pub(super) fn is_packed_mixed_haystack(array: &PhpType) -> bool {
+    matches!(array.codegen_repr(), PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed)
+}
+
 /// `array_search()` over boxed arrays and values outside the scalar fast paths.
 ///
 /// The scan is `in_array()`'s own (`__rt_array_search_boxed` is the same emitter keeping each

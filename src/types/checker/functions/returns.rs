@@ -660,12 +660,17 @@ impl Checker {
     /// Writing `: string|false` was already correct; this makes the hint-less fold agree
     /// with the declared spelling, exactly as the `Void` arm above does for `?string`.
     ///
-    /// Two different scalars (`1` and `"a"`, `1` and `2.5`) widen to `Mixed`: an unhinted
-    /// `return` converts nothing, so `string`/`float` absorbing the other arm returned `"1"`
-    /// or `1.0`. `Mixed` rather than `int|string` because every typed sink (a `string`
-    /// property or return, a builtin's `float` parameter) already converts a `Mixed` value at
-    /// run time the way PHP's coercive mode does, while a scalar union is refused there at
-    /// compile time.
+    /// A `string` beside any other arm (`1` and `"a"`, `2.5` and `"a"`, `"a"` and `[1]`), and a
+    /// `float` beside a non-scalar arm, widen to `Mixed`: an unhinted `return` converts
+    /// nothing, so `string`/`float` absorbing the other arm returned `"1"`, `"Array"` or
+    /// `1.0`. `Mixed` rather than `int|string` because every typed sink (a `string` property
+    /// or return, a builtin's `float` parameter) already converts a `Mixed` value at run time
+    /// the way PHP's coercive mode does, while a scalar union is refused there at compile time.
+    ///
+    /// `int` beside `float` still folds to `float`, on purpose: the value stays numerically
+    /// equal (only `var_dump()`/`gettype()` see `float(1)` instead of `int(1)`), and boxing
+    /// every return of an int/float numeric helper made a hot call about twenty times slower.
+    /// `bool` beside `int` was already `Mixed`, and beside `string`/`float` already a union.
     ///
     /// That is only sound when every return type in the fold is real. The return type of an
     /// unhinted function still being resolved is the `Int` placeholder of
@@ -710,6 +715,7 @@ impl Checker {
                 normalize_union_members(vec![a.clone(), b.clone()])
             }
             (PhpType::Str, _) | (_, PhpType::Str) if !keep_scalars => PhpType::Str,
+            (PhpType::Float, PhpType::Int) | (PhpType::Int, PhpType::Float) => PhpType::Float,
             (PhpType::Float, _) | (_, PhpType::Float) if !keep_scalars => PhpType::Float,
             _ => PhpType::Mixed,
         }

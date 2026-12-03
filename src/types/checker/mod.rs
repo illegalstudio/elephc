@@ -134,6 +134,14 @@ pub(crate) struct Checker {
     /// `resolving_functions`, whose return type is only the `Int` placeholder. A body walk that
     /// sees this count change folds its returns with `Checker::coercing_wider_type`.
     pub(crate) provisional_return_reads: usize,
+    /// `(implementing class, method key, is_static)` of every method body that shares a vtable
+    /// slot with an override, built lazily once per method pass by
+    /// `method_shares_override_slot`. `None` until the first lookup of a pass.
+    /// Span of the function call an expression statement discards (`f($n - 1);`). Its result
+    /// reaches no `return`, so reading a provisional return type there does not count in
+    /// `provisional_return_reads`. Consumed by the first `check_function_call` with that span.
+    pub(crate) discarded_call_span: Option<crate::span::Span>,
+    pub(crate) override_slot_members: Option<std::collections::HashSet<(String, String, bool)>>,
     /// Functions a real call site invoked with an argument list.
     ///
     /// Membership in `functions` cannot answer this: a first-class callable reference (`h(...)`)
