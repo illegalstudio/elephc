@@ -436,8 +436,8 @@ pub unsafe extern "C" fn elephc_web_remove_cookie(name: *const c_char) {
 /// or returns null past the last header.
 ///
 /// The list is the one `header()` and `header_remove()` edit, in send order. PHP's default
-/// Content-Type is not in it -- php adds that only when the headers go out, and `headers_list()`
-/// under `php -S` 8.5.10 does not show it either.
+/// Content-Type is not in it while the head is still pending -- php adds it when the headers go
+/// out, so `headers_list()` under `php -S` 8.5.10 shows it only once output has started.
 ///
 /// # Safety
 /// `out_len` must be null or writable; each worker is single-threaded. The returned bytes stay
@@ -445,7 +445,23 @@ pub unsafe extern "C" fn elephc_web_remove_cookie(name: *const c_char) {
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_response_header_line(index: i64, out_len: *mut i64) -> *const u8 {
     let headers = &*core::ptr::addr_of!(RESPONSE_HEADERS);
-    let Some((name, value)) = usize::try_from(index).ok().and_then(|i| headers.get(i)) else {
+    let Some(index) = usize::try_from(index).ok() else {
+        return core::ptr::null();
+    };
+    // Once the head went out php has added its default Content-type, and `headers_list()` shows
+    // it after the headers the script set (php 8.5.10, `php -n -S`).
+    let mut sent_view = Vec::new();
+    if head_locked() {
+        sent_view = headers.clone();
+        let before = sent_view.len();
+        apply_default_content_type(&mut sent_view);
+        if sent_view.len() > before {
+            // php spells the default it adds itself `Content-type`, unlike a script's own header.
+            sent_view[before].0 = "Content-type".to_string();
+        }
+    }
+    let visible: &Vec<(String, String)> = if head_locked() { &sent_view } else { headers };
+    let Some((name, value)) = visible.get(index) else {
         return core::ptr::null();
     };
     RESPONSE_HEADER_LINE.with(|line| {

@@ -300,7 +300,62 @@ pub(crate) fn lower_http_response_code(
         ),
     }
     abi::emit_call_label(ctx.emitter, "__rt_http_response_code");
+    box_status_or_bool_result(ctx);
     store_if_result(ctx, inst)
+}
+
+/// Boxes the `__rt_http_response_code` answer as PHP `int|bool` Mixed: -1 is `false`
+/// (refused set, or a CLI read with no status), -2 is `true` (a CLI set), any other
+/// value is the integer status.
+fn box_status_or_bool_result(ctx: &mut FunctionContext<'_>) {
+    let false_label = ctx.next_label("http_code_false");
+    let true_label = ctx.next_label("http_code_true");
+    let bool_label = ctx.next_label("http_code_bool");
+    let done_label = ctx.next_label("http_code_done");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmn x0, #1");                              // compare the raw answer against the false sentinel
+            ctx.emitter.instruction(&format!("b.eq {}", false_label));          // box PHP false
+            ctx.emitter.instruction("cmn x0, #2");                              // compare the raw answer against the true sentinel
+            ctx.emitter.instruction(&format!("b.eq {}", true_label));           // box PHP true
+            ctx.emitter.instruction("mov x1, x0");                              // pass the status as the Mixed integer payload
+            ctx.emitter.instruction("mov x2, #0");                              // integer Mixed payloads do not use a high word
+            ctx.emitter.instruction("mov x0, #0");                              // select runtime tag 0 for an integer Mixed value
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            ctx.emitter.instruction(&format!("b {}", done_label));              // skip the boolean boxing
+            ctx.emitter.label(&false_label);
+            ctx.emitter.instruction("mov x1, #0");                              // false payload
+            ctx.emitter.instruction(&format!("b {}", bool_label));              // share the boolean boxing
+            ctx.emitter.label(&true_label);
+            ctx.emitter.instruction("mov x1, #1");                              // true payload
+            ctx.emitter.label(&bool_label);
+            ctx.emitter.instruction("mov x2, #0");                              // clear the unused high payload word
+            ctx.emitter.instruction("mov x0, #3");                              // select runtime tag 3 for a boolean Mixed value
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            ctx.emitter.label(&done_label);
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, -1");                             // compare the raw answer against the false sentinel
+            ctx.emitter.instruction(&format!("je {}", false_label));            // box PHP false
+            ctx.emitter.instruction("cmp rax, -2");                             // compare the raw answer against the true sentinel
+            ctx.emitter.instruction(&format!("je {}", true_label));             // box PHP true
+            ctx.emitter.instruction("mov rdi, rax");                            // pass the status as the Mixed integer payload
+            ctx.emitter.instruction("xor esi, esi");                            // integer Mixed payloads do not use a high word
+            ctx.emitter.instruction("xor eax, eax");                            // select runtime tag 0 for an integer Mixed value
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip the boolean boxing
+            ctx.emitter.label(&false_label);
+            ctx.emitter.instruction("xor edi, edi");                            // false payload
+            ctx.emitter.instruction(&format!("jmp {}", bool_label));            // share the boolean boxing
+            ctx.emitter.label(&true_label);
+            ctx.emitter.instruction("mov edi, 1");                              // true payload
+            ctx.emitter.label(&bool_label);
+            ctx.emitter.instruction("xor esi, esi");                            // clear the unused high payload word
+            ctx.emitter.instruction("mov eax, 3");                              // select runtime tag 3 for a boolean Mixed value
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            ctx.emitter.label(&done_label);
+        }
+    }
 }
 
 /// Lowers `header($line[, $replace[, $code]])` to `__rt_header`, materializing the

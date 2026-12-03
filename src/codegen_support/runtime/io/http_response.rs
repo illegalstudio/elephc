@@ -22,9 +22,9 @@ use crate::codegen_support::platform::Arch;
 /// Emits the `__rt_http_response_code` runtime helper.
 ///
 /// Input: the status code in the first integer argument register. Output: the
-/// resulting status as an int in the result register. In `--web` it calls
+/// resulting status in the result register (-1 = false, -2 = true, else the int). In `--web` it calls
 /// `elephc_web_set_status` (which reads the code and returns the previous status);
-/// in non-web it returns 0 without referencing the bridge.
+/// in non-web it answers false for a read and true for a set without referencing the bridge.
 pub fn emit_http_response_code(emitter: &mut Emitter, web: bool) {
     if emitter.target.arch == Arch::X86_64 {
         emit_http_response_code_x86_64(emitter, web);
@@ -44,10 +44,13 @@ pub fn emit_http_response_code(emitter: &mut Emitter, web: bool) {
         emitter.instruction("b.ge __rt_http_response_code_done");               // an accepted read or set keeps the bridge's answer
         emitter.instruction("mov x0, #1");                                      // select the response-code wording of php's late-head warning
         emitter.instruction("bl __rt_head_refused");                            // raise the warning through the runtime's diagnostic path
-        emitter.instruction("mov x0, #0");                                      // the refused set answers 0 (php answers false)
+        emitter.instruction("mov x0, #-1");                                     // the refused set answers the false sentinel (-1)
         emitter.label("__rt_http_response_code_done");
     } else {
-        emitter.instruction("mov x0, #0");                                      // non-web: no status machinery, return 0
+        emitter.instruction("cmp x0, #0");                                      // did the caller supply a status code to set?
+        emitter.instruction("mov x1, #-1");                                     // reading with no status set answers false like php's CLI
+        emitter.instruction("mov x2, #-2");                                     // setting with no previous status answers true like php's CLI
+        emitter.instruction("csel x0, x2, x1, gt");                             // select the true or false sentinel
     }
 
     emitter.instruction("ldr x30, [sp]");                                       // restore the caller return address
@@ -70,10 +73,13 @@ fn emit_http_response_code_x86_64(emitter: &mut Emitter, web: bool) {
         emitter.instruction("jns __rt_http_response_code_done");                // an accepted read or set keeps the bridge's answer
         emitter.instruction("mov edi, 1");                                      // select the response-code wording of php's late-head warning
         emitter.instruction("call __rt_head_refused");                          // raise the warning through the runtime's diagnostic path
-        emitter.instruction("xor eax, eax");                                    // the refused set answers 0 (php answers false)
+        emitter.instruction("mov rax, -1");                                     // the refused set answers the false sentinel (-1)
         emitter.label("__rt_http_response_code_done");
     } else {
-        emitter.instruction("xor eax, eax");                                    // non-web: no status machinery, return 0
+        emitter.instruction("mov rax, -1");                                     // reading with no status set answers false like php's CLI
+        emitter.instruction("mov rcx, -2");                                     // setting with no previous status answers true like php's CLI
+        emitter.instruction("test rdi, rdi");                                   // did the caller supply a status code to set?
+        emitter.instruction("cmovg rax, rcx");                                  // select the true sentinel for a set
     }
 
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer

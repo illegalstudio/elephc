@@ -3136,9 +3136,10 @@ fn head_warnings(response: &str) -> Vec<String> {
 /// change nothing. The refusal lives in the runtime routines every route reaches, so a direct
 /// call, `call_user_func('header')`, `array_map('header')`, a first-class callable and an
 /// interpreted call all behave alike. Reference: the same script under `php -n -S`, whose eight
-/// warnings come in exactly this order. Known residuals: a refused `http_response_code(404)` answers
-/// `int(0)` where php answers `false`, and an eval call names its caller's file and line where
-/// php names the `eval()'d code` frame.
+/// warnings come in exactly this order, and a refused `http_response_code(404)` answers `false`.
+/// Known residual: an eval call names its caller's file and line where php names the
+/// `eval()'d code` frame. That frame comes from the m2-eval commit a5f832248c (the interpreter
+/// publishes its own `php_site`), which `__rt_diag_warning` already reads; it is not on this branch.
 #[test]
 fn web_head_changes_after_output_are_refused_like_php_in_every_call_form() {
     let head = "Cannot modify header information - headers already sent by";
@@ -3151,7 +3152,8 @@ fn web_head_changes_after_output_are_refused_like_php_in_every_call_form() {
         "{response:?}"
     );
     let body = raw_response_body(&response);
-    assert!(body.contains("int(200)") && body.ends_with("|[]"), "no head change may survive: {body:?}");
+    assert!(body.contains("bool(false)\nint(200)"), "a refused set answers false, a read the status: {body:?}");
+    assert!(body.ends_with("|[]"), "no head change may survive: {body:?}");
     assert!(!response.to_ascii_lowercase().contains("x-a:"), "{response:?}");
 
     let eval_source = "<?php\necho 'a';\neval('header(\"X-A: 1\"); var_dump(http_response_code(404)); header_remove(\"X-B\");');\neval('call_user_func(\"header\", \"X-C: 3\");');\necho '|', json_encode(array_values(array_filter(headers_list(), fn($h) => str_starts_with($h, 'X-') && !str_starts_with($h, 'X-Powered'))));";
@@ -3162,6 +3164,56 @@ fn web_head_changes_after_output_are_refused_like_php_in_every_call_form() {
         "{response:?}"
     );
     assert!(!response.to_ascii_lowercase().contains("x-a:"), "{response:?}");
+}
+
+/// `headers_list()` lists php's default `Content-type` (spelled with a lower-case t, after the
+/// script's own headers) only once the head went out, and never when the script set its own
+/// Content-Type. Reference: `php -n -S` 8.5.10 prints
+/// `["X-Powered-By: PHP/8.5.10","X-A: 1"]` before the first byte and the same list plus
+/// `"Content-type: text/html; charset=UTF-8"` after it.
+#[test]
+fn web_headers_list_shows_the_default_content_type_once_the_head_went_out() {
+    let source = "<?php\nheader('X-A: 1');\n$before = json_encode(headers_list());\necho 'x';\necho $before, '|', json_encode(headers_list());";
+    let response = serve_once_with_flags("web_headers_list_default_ct", source, &[]);
+    let body = raw_response_body(&response);
+    let (before, after) = body.trim_start_matches('x').split_once('|').expect("two lists");
+    assert!(before.ends_with(r#""X-A: 1"]"#) && !before.contains("Content-type"), "{body:?}");
+    assert!(after.ends_with(r#""X-A: 1","Content-type: text\/html; charset=UTF-8"]"#), "{body:?}");
+
+    let own = "<?php\nheader('Content-Type: text/plain');\necho 'x';\necho json_encode(headers_list());";
+    let response = serve_once_with_flags("web_headers_list_own_ct", own, &[]);
+    let body = raw_response_body(&response);
+    // php rewrites the script's own header (`Content-type: text/plain;charset=UTF-8`) and adds no second one.
+    assert!(body.contains(r"text\/plain") && !body.contains(r"text\/html"), "{body:?}");
+}
+
+/// `output_buffering` reaches the runtime through `ELEPHC_INI_output_buffering` too, and the
+/// environment variable wins over the compile-time `--ini` value (`0` turns buffering off).
+#[test]
+fn web_output_buffering_honours_the_runtime_environment() {
+    let source = "<?php\necho 'a';\nheader('X-A: 1');\necho '|', ob_get_level();";
+    let dir = make_test_dir("web_output_buffering_env");
+    let bin = compile_web_with_flags(&dir, source, "app", &["--ini", "output_buffering=4096"]);
+    for (value, buffered) in [("", true), ("0", false), ("8K", true), ("On", true)] {
+        let port = free_port();
+        let addr = format!("127.0.0.1:{port}");
+        let mut command = Command::new(&bin);
+        command.arg("--listen").arg(&addr).arg("--workers").arg("1");
+        if !value.is_empty() {
+            command.env("ELEPHC_INI_output_buffering", value);
+        }
+        let mut child = command.spawn_group().expect("spawn env buffering server");
+        wait_until_ready(&addr);
+        let response = http_request(&addr, "GET", "/", &[], "");
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(
+            response.to_ascii_lowercase().contains("x-a: 1"),
+            buffered,
+            "ELEPHC_INI_output_buffering={value:?}: {response:?}"
+        );
+        assert!(raw_response_body(&response).ends_with(if buffered { "|1" } else { "|0" }), "{value:?}: {response:?}");
+    }
 }
 
 /// `output_buffering` is a real directive: 0 (php's default) freezes the head at the first byte,

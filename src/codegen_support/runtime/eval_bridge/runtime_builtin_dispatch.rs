@@ -690,9 +690,21 @@ fn emit_aarch64_http_response_code_case(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [x20]");                                       // load the borrowed boxed status code
     emitter.instruction("bl __rt_mixed_cast_int");                              // x0 = the code as an integer
     emitter.label("__elephc_runtime_builtin_v1_http_response_code_call");
-    emitter.instruction("bl __rt_http_response_code");                          // x0 = previous status, 0 when output froze the head
+    emitter.instruction("bl __rt_http_response_code");                          // x0 = previous status, -1 false, -2 true
+    emitter.instruction("cmn x0, #1");                                          // the false sentinel (refused set, CLI read)
+    emitter.instruction("b.eq __elephc_runtime_builtin_v1_http_response_code_false"); // box PHP false
+    emitter.instruction("cmn x0, #2");                                          // the true sentinel (CLI set)
+    emitter.instruction("b.eq __elephc_runtime_builtin_v1_http_response_code_true"); // box PHP true
     emitter.bl_c("__elephc_eval_value_int");
     emitter.instruction("b __elephc_runtime_builtin_v1_result");                // transfer the boxed integer result
+    emitter.label("__elephc_runtime_builtin_v1_http_response_code_false");
+    emitter.instruction("mov x0, #0");                                          // raw false for the boolean boxer
+    emitter.bl_c("__elephc_eval_value_bool");
+    emitter.instruction("b __elephc_runtime_builtin_v1_result");                // transfer boxed PHP false
+    emitter.label("__elephc_runtime_builtin_v1_http_response_code_true");
+    emitter.instruction("mov x0, #1");                                          // raw true for the boolean boxer
+    emitter.bl_c("__elephc_eval_value_bool");
+    emitter.instruction("b __elephc_runtime_builtin_v1_result");                // transfer boxed PHP true
 }
 
 /// Emits the x86_64 `http_response_code` dispatch arm.
@@ -707,10 +719,22 @@ fn emit_x86_64_http_response_code_case(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_cast_int");                            // rax = the code as an integer
     emitter.instruction("mov rdi, rax");                                        // the code as the runtime routine's argument
     emitter.label("__elephc_runtime_builtin_v1_http_response_code_call_x86");
-    emitter.instruction("call __rt_http_response_code");                        // rax = previous status, 0 when output froze the head
+    emitter.instruction("call __rt_http_response_code");                        // rax = previous status, -1 false, -2 true
+    emitter.instruction("cmp rax, -1");                                         // the false sentinel (refused set, CLI read)
+    emitter.instruction("je __elephc_runtime_builtin_v1_http_response_code_false_x86"); // box PHP false
+    emitter.instruction("cmp rax, -2");                                         // the true sentinel (CLI set)
+    emitter.instruction("je __elephc_runtime_builtin_v1_http_response_code_true_x86"); // box PHP true
     emitter.instruction("mov rdi, rax");                                        // pass the raw status to the integer boxer
     emitter.bl_c("__elephc_eval_value_int");
     emitter.instruction("jmp __elephc_runtime_builtin_v1_result_x86");          // transfer the boxed integer result
+    emitter.label("__elephc_runtime_builtin_v1_http_response_code_false_x86");
+    emitter.instruction("xor edi, edi");                                        // raw false for the boolean boxer
+    emitter.bl_c("__elephc_eval_value_bool");
+    emitter.instruction("jmp __elephc_runtime_builtin_v1_result_x86");          // transfer boxed PHP false
+    emitter.label("__elephc_runtime_builtin_v1_http_response_code_true_x86");
+    emitter.instruction("mov edi, 1");                                          // raw true for the boolean boxer
+    emitter.bl_c("__elephc_eval_value_bool");
+    emitter.instruction("jmp __elephc_runtime_builtin_v1_result_x86");          // transfer boxed PHP true
 }
 
 #[cfg(test)]
