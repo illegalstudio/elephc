@@ -223,6 +223,9 @@ pub struct ElephcEvalContext {
     pub(super) call_file: String,
     pub(super) call_dir: String,
     pub(super) call_line: i64,
+    /// The `php_site` record published while eval'd code runs, so compiled runtime helpers name
+    /// the interpreter's own position in their diagnostics.
+    pub(super) published_site: crate::ffi::compiled_site::InterpreterSite,
     pub(super) file_magic_override: Option<String>,
     pub(super) error_suppression_depth: usize,
     /// Depth of nested class-like-member-default evaluation (constant initializers, property
@@ -380,6 +383,7 @@ impl ElephcEvalContext {
             call_file: String::new(),
             call_dir: String::new(),
             call_line: 0,
+            published_site: crate::ffi::compiled_site::InterpreterSite::new(),
             file_magic_override: None,
             error_suppression_depth: 0,
             compile_time_constant_depth: 0,
@@ -518,6 +522,7 @@ impl ElephcEvalContext {
             call_file: String::new(),
             call_dir: String::new(),
             call_line: 0,
+            published_site: crate::ffi::compiled_site::InterpreterSite::new(),
             file_magic_override: None,
             error_suppression_depth: 0,
             compile_time_constant_depth: 0,

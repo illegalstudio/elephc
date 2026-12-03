@@ -587,6 +587,15 @@ eval($code);
     }
 }
 
+/// A diagnostic a compiled runtime helper raises for dynamically evaluated code names the line
+/// inside the eval'd code, not only line 1 (php -n 8.5: `FILE(3) : eval()'d code on line 3`).
+#[test]
+fn nan_string_dynamic_eval_cast_names_the_line_inside_the_fragment() {
+    let source = "<?php\n$code = $argc > 0 ? \"echo 'a';\\n\\necho (string) NAN, \\\"\\\\n\\\";\\n\" : '';\neval($code);\n";
+    let eval_warning = format!("{NAN_STRING_WARNING} in {{file}}(3) : eval()'d code on line 3\n");
+    assert_run("nan_string_eval_lines", source, "aNAN\n", &eval_warning);
+}
+
 /// Both argument and environment float elements use pcntl_exec's scalar string conversion.
 #[test]
 fn nan_string_pcntl_exec_arguments_and_environment_warn_once() {
