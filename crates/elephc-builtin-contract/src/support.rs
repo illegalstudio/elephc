@@ -443,8 +443,9 @@ mod tests {
         // two line-aware diagnostic helpers, the internal memory limit setter, the
         // three compiled-pattern helpers the `preg_grep()` prelude calls, the internal
         // `parse_str()` query parser, the internal unserialize property store, the PHAR
-        // validity probe, and the internal `__elephc_str_zero` payload-wipe helper.
-        assert_eq!(eval_internal, 161);
+        // validity probe, and the internal `__elephc_str_zero` payload-wipe helper, and the
+        // internal capture-event helper.
+        assert_eq!(eval_internal, 162);
         // 30 registry builtins awaiting eval homes, plus the PHP-visible prelude-provided
         // and name-resolver-rewritten functions eval does not reach (see `eval_support`);
         // the ten deprecated `zip_*` procedures, `pack`, the sodium procedures outside the
@@ -458,7 +459,8 @@ mod tests {
         // `ptr_write_f64`) and `buffer_ptr` are ordinary registry builtins on both backends.
         // The tokenizer location helper is a typed ordinary registry operation.
         // Five native heap metric operations use the ordinary AOT registry, and so do the four
-        // internal aliases the extension-hosting prelude calls.
+        // internal aliases the extension-hosting prelude calls, and the internal
+        // capture-event helper.
         // The PHP 8.5 array value-edge pair adds two AOT-only registry entries, and the
         // compiled and eval `ReflectionClass` builder calls two more. The seven ctype
         // contracts, two internal setlocale helpers, the internal nl_langinfo helper, and
@@ -467,14 +469,15 @@ mod tests {
         // `__elephc_set_memory_limit`, the `preg_grep()` prelude's three internal
         // compiled-pattern helpers, the internal `parse_str()` query parser, the internal
         // unserialize property store and PHAR validity probe, the seven ext/posix bridge
-        // builtins as ordinary PCNTL registry operations, and `__elephc_str_zero`.
-        assert_eq!(aot_registry, 971);
+        // builtins as ordinary PCNTL registry operations, `__elephc_str_zero`, and the
+        // internal capture-event helper.
+        assert_eq!(aot_registry, 972);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
         // the ten deprecated `zip_*` procedures, and the 36 `ftp_*` functions), and
         // name-resolver rewrites remain outside the ordinary AOT registry. The two
         // PHP-visible locale functions are also prelude-provided.
-        assert_eq!(aot_external, 545 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
+        assert_eq!(aot_external, 549 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
     }
 
     /// Verifies representative exceptional routes are attached to their contracts.
@@ -538,8 +541,9 @@ mod tests {
         // three internal compiled-pattern helpers, the internal `parse_str()` parser, the
         // internal unserialize property store and PHAR validity probe, the ten deprecated
         // `zip_*` procedures and `pack`, whose eval implementations do not exist, the sodium
-        // procedures outside the eight mutators, and the five password provider functions.
-        assert_eq!(unsupported, 559);
+        // procedures outside the eight mutators, and the five password provider functions,
+        // plus the internal capture-event helper and the four debug source helpers.
+        assert_eq!(unsupported, 564);
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
             Some(EvalExecution::Adapter {

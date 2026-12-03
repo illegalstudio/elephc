@@ -187,6 +187,8 @@ mod tests {
         // statistics, warnings, change_user, ssl_set, statement attributes, and so on).
         // +1: `__elephc_reflection_class_build`, the internal call that runs a compiled
         // per-class `ReflectionClass` builder for `getDeclaringClass()`.
+        // +1: the internal `__elephc_debug_event` capture helper.
+        // +4: the elephc-native debug source helpers (break/dump/trace_start/trace_end).
         // +1: `__elephc_eval_reflection_class_build`, its eval twin for the class names
         // eval-built member reflectors store.
         // +24: the `tidy_*` procedures of the tidy prelude.
@@ -216,7 +218,8 @@ mod tests {
         // +4: the internal `__elephc_ptr*` aliases the pack prelude calls.
         // +36: the ext/ftp prelude contracts.
         // PgSql adds its profile-aware catalog, PHP 8.0 resource adapter and internal E_NOTICE.
-        assert_eq!(contracts().len(), 1516 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
+        // +5: the internal debug capture event and the four debug source helpers.
+        assert_eq!(contracts().len(), 1521 + crate::catalog_pgsql::CONTRACTS.len() + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }

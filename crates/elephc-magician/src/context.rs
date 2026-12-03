@@ -55,6 +55,7 @@ pub use closure_metadata::*;
 pub use core::*;
 pub use functions::{EvalNativeGlobalConstant, EvalNativeUserConstant};
 pub(crate) use global_registry::*;
+#[allow(unused_imports)]
 pub(crate) use reflection_registry::{
     forget_released_reflection_identity, untrack_reflection_identities_for_context,
 };

@@ -121,6 +121,22 @@ pub(crate) struct SharedCodegenState {
     )>,
     /// How many of `callable_selectors` have been emitted.
     callable_selectors_emitted: usize,
+    /// Source identities already announced with an `@file` marker. The marker
+    /// carries the physical path (hex-encoded) so the DWARF/source-map readers
+    /// can distinguish included files that share line/column coordinates.
+    pub(super) debug_sources: std::collections::HashSet<u32>,
+    /// `--debug`: emit per-site hook calls and debug metadata markers.
+    pub(super) debug_build: bool,
+    /// `--debug-optimized`: publish per-site local availability so a slot that
+    /// no longer holds its PHP value is reported as `<optimized out>`.
+    pub(super) debug_optimized: bool,
+    /// `--allow-eval`: label of the generated debugger eval hook table, handed
+    /// to the debug runtime by the main prologue.
+    pub(super) debug_eval_hooks: Option<String>,
+    /// Next compiler-assigned debug site id.
+    pub(super) next_debug_site: usize,
+    /// Next compiler-assigned debug function id.
+    pub(super) next_debug_function: usize,
 }
 
 /// Reusable static descriptor template for one public instance method.
@@ -227,6 +243,20 @@ impl SharedCodegenState {
         let pending = self.callable_selectors.get(self.callable_selectors_emitted)?.clone();
         self.callable_selectors_emitted += 1;
         Some(pending)
+    }
+
+    /// Assigns the next stable debug function id.
+    pub(super) fn next_debug_function(&mut self) -> usize {
+        let function = self.next_debug_function;
+        self.next_debug_function += 1;
+        function
+    }
+
+    /// Assigns the next stable debug site id.
+    pub(super) fn next_debug_site(&mut self) -> usize {
+        let site = self.next_debug_site;
+        self.next_debug_site += 1;
+        site
     }
 
     /// Records dependencies introduced by a synthetic wrapper that was not present during the

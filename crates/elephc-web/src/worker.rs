@@ -393,6 +393,25 @@ fn serve_inner<const APPLICATION: bool>(source: ListenSource, handler: extern "C
                         && req.headers().get(hyper::header::ACCEPT_ENCODING).is_some_and(|v| {
                             contains_ascii_case_insensitive(v.as_bytes(), b"gzip")
                         });
+                    let debug_request = if crate::debug_bridge::active() {
+                        let headers: Vec<(String, String)> = req
+                            .headers()
+                            .iter()
+                            .map(|(n, v)| {
+                                (
+                                    n.as_str().to_string(),
+                                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                                )
+                            })
+                            .collect();
+                        Some((
+                            req.method().as_str().to_string(),
+                            req.uri().path().to_string(),
+                            headers,
+                        ))
+                    } else {
+                        None
+                    };
                     let headers: Vec<(CString, CString)> = req
                         .headers()
                         .iter()
@@ -515,6 +534,11 @@ fn serve_inner<const APPLICATION: bool>(source: ListenSource, handler: extern "C
                         (facts.request_scheme != "http")
                             .then(|| request_state::cstring(facts.request_scheme.as_bytes()))
                     });
+                    let debugged = if let Some((method, path, headers)) = debug_request {
+                        crate::debug_bridge::request_begin(&method, &path, &headers)
+                    } else {
+                        false
+                    };
                     let meta = request_state::RequestMeta {
                         remote_addr,
                         remote_port: forwarded
@@ -545,10 +569,14 @@ fn serve_inner<const APPLICATION: bool>(source: ListenSource, handler: extern "C
                     probe_route::profile_request_kind(if profile_this { 1 } else { 2 });
                     probe_route::trace_begin(req_traceparent.as_deref(), &probe_route);
                     let resp_body = if APPLICATION {
-                        with_application_signals_blocked(|| run_handler(handler))
+                        with_application_signals_blocked(|| run_handler(handler, debugged))
                     } else {
-                        run_handler(handler)
+                        run_handler(handler, debugged)
                     };
+                    // A debug web session belongs to one request only. Tearing it
+                    // down here resumes the handler after a client disconnect and
+                    // leaves the worker's next request unchanged.
+                    crate::debug_bridge::request_end();
                     // Unconditional and idempotent: a request that started no
                     // slice ends none, and consecutive profiled requests stay
                     // separate captures.
@@ -727,12 +755,16 @@ async fn drain_with_progress(
 /// Resets the per-request capture state first, arms the execution-timeout
 /// watchdog around the blocking call when one is configured, and collects
 /// whatever the handler wrote.
-fn run_handler(handler: extern "C" fn()) -> Vec<u8> {
+fn run_handler(handler: extern "C" fn(), debugged: bool) -> Vec<u8> {
     request_state::set_capture(true);
     request_state::clear_body();
     request_state::reset_response();
     // Arm the execution-timeout watchdog around the blocking handler, if enabled.
-    let secs = MAX_EXEC_SECS.load(Ordering::Relaxed);
+    let secs = if debugged {
+        0
+    } else {
+        MAX_EXEC_SECS.load(Ordering::Relaxed)
+    };
     if secs > 0 {
         unsafe { libc::alarm(secs); }
     }

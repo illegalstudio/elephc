@@ -10,8 +10,8 @@
 //!   module tree itself compiled the whole compiler a second time, after the library.
 
 use crate::{
-    cli, linker, monitor, native_deps, opcache, php_ext, pipeline, project_ini, project_monitoring, repl,
-    test_command,
+    cli, debug_cli, linker, monitor, native_deps, opcache, php_ext, pipeline, project_ini,
+    project_monitoring, repl, test_command,
 };
 
 /// Runs the command named by the process arguments, as the `elephc` binary's entry point.
@@ -42,6 +42,7 @@ pub fn run() {
             emit_ini_override_warnings(&config);
             pipeline::compile(config);
         }
+        cli::Command::Debug(command) => std::process::exit(debug_cli::run(command)),
         cli::Command::Native(command) => run_native(command),
         cli::Command::PhpExt(command) => run_php_ext(command),
         cli::Command::Monitor(command) => std::process::exit(monitor::run(command)),
