@@ -562,8 +562,17 @@ try {
     let response = http_get(&addr, "/");
     let _ = child.kill();
     let _ = child.wait();
+    // The script echoes before it calls `session_start()` with options, so php (`php -n -S`,
+    // output_buffering off) refuses both calls with its late-start warning. The profiles that
+    // reach `session_start()` used to assert a bare `accepted:started`.
+    let file = dir.join("app.php").canonicalize().unwrap();
+    let file = file.display();
+    let late = |line: u32| format!(
+        "\nWarning: session_start(): Session cannot be started after headers have already been sent (sent from {file} on line 3) in {file} on line {line}\n"
+    );
+    let expected = expected.replace(":accepted:started", &format!(":{}accepted:{}started", late(13), late(21)));
     assert!(
-        response.ends_with(expected),
+        response.ends_with(&expected),
         "PHP {version} session profile mismatch: {response:?}"
     );
 }
@@ -1460,9 +1469,64 @@ fn ini_get_session_name_tracks_session_name() {
     let resp = http_get(&addr, "/");
     let _ = child.kill();
     let _ = child.wait();
+    // Reference: `php -n -S` (output_buffering off). The first echo sends the headers, so
+    // `session_name('X')` warns and answers false, and the ini value stays PHPSESSID. This
+    // test used to assert `PHPSESSID|X`, which php does not produce.
     assert!(
-        resp.ends_with("PHPSESSID|X"),
-        "ini_get('session.name') should be PHPSESSID then X: {:?}",
+        resp.contains("PHPSESSID\nWarning: session_name(): Session name cannot be changed after headers have already been sent (sent from ")
+            && resp.contains(" on line 1)")
+            && resp.ends_with("|PHPSESSID"),
+        "ini_get('session.name') must stay PHPSESSID after output, with php's warning: {:?}",
+        resp
+    );
+}
+
+/// After output every session setter refuses with php's warning, answers false and leaves its
+/// value alone. Reference output: `php -n -S` (output_buffering off) serving the same script
+/// (php shows the warnings as HTML; the text, return values and values are the same).
+#[test]
+fn web_session_setters_after_output_match_php_server() {
+    let dir = make_test_dir("sess_late_setters");
+    let src = "<?php\necho \"x\\n\";\nvar_dump(session_name('X'));\nvar_dump(session_name());\nvar_dump(session_id('abc'));\nvar_dump(session_id());\nvar_dump(session_save_path('/tmp'));\nvar_dump(session_cache_limiter('private'));\nvar_dump(session_cache_limiter());\nvar_dump(session_cache_expire(10));\nvar_dump(session_cache_expire());\nvar_dump(headers_sent($f, $l), basename($f), $l);\nvar_dump(session_start());\nvar_dump(session_status());\n";
+    let bin = compile_web(&dir, src, "app");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{}", port);
+    let mut child = spawn_server(&bin, &addr, "1");
+    let resp = http_get(&addr, "/");
+    let _ = child.kill();
+    let _ = child.wait();
+    let file = dir.join("app.php").canonicalize().unwrap();
+    let f = file.display();
+    let late = |func: &str, what: &str, line: u32| format!(
+        "\nWarning: {func}(): {what} cannot be changed after headers have already been sent (sent from {f} on line 2) in {f} on line {line}\n"
+    );
+    let expected = format!(
+        "x\n{}bool(false)\nstring(9) \"PHPSESSID\"\n{}bool(false)\nstring(0) \"\"\n{}bool(false)\n{}bool(false)\nstring(7) \"nocache\"\n{}bool(false)\nint(180)\nbool(true)\nstring(7) \"app.php\"\nint(2)\n\nWarning: session_start(): Session cannot be started after headers have already been sent (sent from {f} on line 2) in {f} on line 13\nbool(false)\nint(1)\n",
+        late("session_name", "Session name", 3),
+        late("session_id", "Session ID", 5),
+        late("session_save_path", "Session save path", 7),
+        late("session_cache_limiter", "Session cache limiter", 8),
+        late("session_cache_expire", "Session cache expiration", 10),
+    );
+    assert!(resp.ends_with(&expected), "{resp:?}\nexpected {expected:?}");
+}
+
+/// Before any output `session_name()` still renames the session and `ini_get('session.name')`
+/// follows it; the late setters keep the value and answer false, as under `php -n -S`.
+#[test]
+fn ini_get_session_name_tracks_session_name_before_output() {
+    let dir = make_test_dir("ini_name_early");
+    let src = "<?php $old = session_name('X'); $ini = ini_get('session.name'); var_dump(session_id('abc')); echo $old, '|', $ini, '|', session_name(), '|', session_id();";
+    let bin = compile_web(&dir, src, "app");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{}", port);
+    let mut child = spawn_server(&bin, &addr, "1");
+    let resp = http_get(&addr, "/");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        resp.ends_with("string(0) \"\"\nPHPSESSID|X|X|abc"),
+        "{:?}",
         resp
     );
 }
@@ -2810,7 +2874,10 @@ fn session_ini_surface_and_partitioned_cookie() {
         "files-handler read failure must make session_start fail: {failed_read:?}"
     );
     assert!(
-        insecure_partition.ends_with("set-ok:start-failed"),
+        // php -n -S: the `set-ok:` echo sends the headers, so the late-start warning precedes
+        // `start-failed` (the test used to assert `set-ok:start-failed` alone).
+        insecure_partition.contains("set-ok:\nWarning: session_start(): Session cannot be started after headers have already been sent (sent from ")
+            && insecure_partition.ends_with(" on line 1\nstart-failed"),
         "insecure Partitioned must fail at session start: {insecure_partition:?}"
     );
     assert!(

@@ -2010,11 +2010,7 @@ fn decl_class_elephccallablesessionhandler() -> Stmt {
 /// php's refusal to change a session setting once output has been sent:
 /// `fn(): <what> cannot be changed after headers have already been sent (sent from FILE on line N)`
 /// and `false`, when `$arg` is given (a read still answers).
-fn late_header_guard(cli: bool, function: &str, what: &str, arg: &str) -> Stmt {
-    if !cli {
-        // `--web` buffers the whole response, so its session setters keep answering after output.
-        return Stmt::new(crate::parser::ast::StmtKind::Synthetic(vec![]), Span::dummy());
-    }
+fn late_header_guard(function: &str, what: &str, arg: &str) -> Stmt {
     Stmt::new(
         crate::parser::ast::StmtKind::Synthetic(vec![
             s_assign("__elephc_sent_file", e_str("")),
@@ -2026,14 +2022,14 @@ fn late_header_guard(cli: bool, function: &str, what: &str, arg: &str) -> Stmt {
                     e_call("headers_sent", vec![e_var("__elephc_sent_file"), e_var("__elephc_sent_line")]),
                 ),
                 vec![
-                    s_expr(e_call("__elephc_web_trigger_error", vec![
+                    s_expr(e_call("trigger_error", vec![
                         e_binop(e_binop(e_binop(e_binop(
                             e_str(&format!("{function}(): {what} cannot be changed after headers have already been sent (sent from ")),
                             BinOp::Concat, e_var("__elephc_sent_file")),
                             BinOp::Concat, e_str(" on line ")),
                             BinOp::Concat, e_cast(CastType::String, e_var("__elephc_sent_line"))),
                             BinOp::Concat, e_str(")")),
-                        e_const("E_WARNING"),
+                        e_const("E_USER_WARNING"),
                     ])),
                     s_return(e_bool(false)),
                 ],
@@ -2875,14 +2871,14 @@ fn decl_fn_elephc_session_start_core() -> Stmt {
                     e_call("headers_sent", vec![e_var("__elephc_sent_file"), e_var("__elephc_sent_line")]),
                 ),
                 vec![
-                    s_expr(e_call("__elephc_web_trigger_error", vec![
+                    s_expr(e_call("trigger_error", vec![
                         e_binop(e_binop(e_binop(e_binop(
                             e_str("session_start(): Session cannot be started after headers have already been sent (sent from "),
                             BinOp::Concat, e_var("__elephc_sent_file")),
                             BinOp::Concat, e_str(" on line ")),
                             BinOp::Concat, e_cast(CastType::String, e_var("__elephc_sent_line"))),
                             BinOp::Concat, e_str(")")),
-                        e_const("E_WARNING"),
+                        e_const("E_USER_WARNING"),
                     ])),
                     s_return(e_bool(false)),
                 ],
@@ -3307,7 +3303,7 @@ fn decl_fn_session_destroy() -> Stmt {
 }
 
 /// `session_id` — transcribed from the PHP form.
-fn decl_fn_session_id(cli: bool) -> Stmt {
+fn decl_fn_session_id() -> Stmt {
     function("session_id")
         .param_default("id", t_nullable(TypeExpr::Str), e_null())
         .returns(t_union(vec![TypeExpr::Str, TypeExpr::False]))
@@ -3321,7 +3317,7 @@ fn decl_fn_session_id(cli: bool) -> Stmt {
                 vec![],
                 None,
             ),
-            late_header_guard(cli, "session_id", "Session ID", "id"),
+            late_header_guard("session_id", "Session ID", "id"),
             s_assign("old", e_call("elephc_web_session_get_id", vec![])),
             s_if(
                 e_binop(e_var("id"), BinOp::StrictNotEq, e_null()),
@@ -3389,7 +3385,7 @@ fn session_upload_progress_guard(changed: Expr) -> Stmt {
 }
 
 /// `session_name` — transcribed from the PHP form.
-fn decl_fn_session_name(cli: bool) -> Stmt {
+fn decl_fn_session_name() -> Stmt {
     function("session_name")
         .param_default("name", t_nullable(TypeExpr::Str), e_null())
         .returns(t_union(vec![TypeExpr::Str, TypeExpr::False]))
@@ -3403,7 +3399,7 @@ fn decl_fn_session_name(cli: bool) -> Stmt {
                 vec![],
                 None,
             ),
-            late_header_guard(cli, "session_name", "Session name", "name"),
+            late_header_guard("session_name", "Session name", "name"),
             s_if(
                 e_binop(e_var("name"), BinOp::StrictNotEq, e_null()),
                 vec![session_ini_mark_modified(e_str("session.name"))],
@@ -3502,7 +3498,7 @@ fn decl_fn_session_decode() -> Stmt {
 }
 
 /// `session_save_path` — transcribed from the PHP form.
-fn decl_fn_session_save_path(cli: bool) -> Stmt {
+fn decl_fn_session_save_path() -> Stmt {
     function("session_save_path")
         .param_default("path", t_nullable(TypeExpr::Str), e_null())
         .returns(t_union(vec![TypeExpr::Str, TypeExpr::False]))
@@ -3516,7 +3512,7 @@ fn decl_fn_session_save_path(cli: bool) -> Stmt {
                 vec![],
                 None,
             ),
-            late_header_guard(cli, "session_save_path", "Session save path", "path"),
+            late_header_guard("session_save_path", "Session save path", "path"),
             s_if(
                 e_binop(e_var("path"), BinOp::StrictNotEq, e_null()),
                 vec![session_ini_mark_modified(e_str("session.save_path"))],
@@ -3878,7 +3874,7 @@ fn decl_fn_session_reset() -> Stmt {
 }
 
 /// `session_cache_limiter` — transcribed from the PHP form.
-fn decl_fn_session_cache_limiter(cli: bool) -> Stmt {
+fn decl_fn_session_cache_limiter() -> Stmt {
     function("session_cache_limiter")
         .param_default("value", t_nullable(TypeExpr::Str), e_null())
         .returns(t_union(vec![TypeExpr::Str, TypeExpr::False]))
@@ -3891,7 +3887,7 @@ fn decl_fn_session_cache_limiter(cli: bool) -> Stmt {
                 vec![],
                 None,
             ),
-            late_header_guard(cli, "session_cache_limiter", "Session cache limiter", "value"),
+            late_header_guard("session_cache_limiter", "Session cache limiter", "value"),
             s_if(
                 e_binop(e_var("value"), BinOp::StrictNotEq, e_null()),
                 vec![session_ini_mark_modified(e_str("session.cache_limiter"))],
@@ -3914,7 +3910,7 @@ fn decl_fn_session_cache_limiter(cli: bool) -> Stmt {
 }
 
 /// `session_cache_expire` — transcribed from the PHP form.
-fn decl_fn_session_cache_expire(cli: bool) -> Stmt {
+fn decl_fn_session_cache_expire() -> Stmt {
     function("session_cache_expire")
         .param_default("value", t_nullable(TypeExpr::Int), e_null())
         .returns(t_union(vec![TypeExpr::Int, TypeExpr::False]))
@@ -3927,7 +3923,7 @@ fn decl_fn_session_cache_expire(cli: bool) -> Stmt {
                 vec![],
                 None,
             ),
-            late_header_guard(cli, "session_cache_expire", "Session cache expiration", "value"),
+            late_header_guard("session_cache_expire", "Session cache expiration", "value"),
             s_if(
                 e_binop(e_var("value"), BinOp::StrictNotEq, e_null()),
                 vec![session_ini_mark_modified(e_str("session.cache_expire"))],
@@ -5896,20 +5892,20 @@ pub(crate) fn web_declarations_with_environment(
             decl_fn_elephc_session_start_core(),
             decl_fn_session_write_close(),
             decl_fn_session_destroy(),
-            decl_fn_session_id(false),
-            decl_fn_session_name(false),
+            decl_fn_session_id(),
+            decl_fn_session_name(),
             decl_fn_session_status(),
             decl_fn_session_unset(),
             decl_fn_session_encode(),
             decl_fn_session_decode(),
-            decl_fn_session_save_path(false),
+            decl_fn_session_save_path(),
             decl_fn_session_regenerate_id(),
             decl_fn_session_create_id(),
             decl_fn_session_gc(),
             decl_fn_session_abort(),
             decl_fn_session_reset(),
-            decl_fn_session_cache_limiter(false),
-            decl_fn_session_cache_expire(false),
+            decl_fn_session_cache_limiter(),
+            decl_fn_session_cache_expire(),
             decl_fn_session_get_cookie_params(),
             decl_fn_session_set_cookie_params(),
             decl_fn_session_commit(),
@@ -6112,20 +6108,20 @@ pub(crate) fn session_declarations(
             decl_fn_elephc_session_start_core(),
             decl_fn_session_write_close(),
             decl_fn_session_destroy(),
-            decl_fn_session_id(true),
-            decl_fn_session_name(true),
+            decl_fn_session_id(),
+            decl_fn_session_name(),
             decl_fn_session_status(),
             decl_fn_session_unset(),
             decl_fn_session_encode(),
             decl_fn_session_decode(),
-            decl_fn_session_save_path(true),
+            decl_fn_session_save_path(),
             decl_fn_session_regenerate_id(),
             decl_fn_session_create_id(),
             decl_fn_session_gc(),
             decl_fn_session_abort(),
             decl_fn_session_reset(),
-            decl_fn_session_cache_limiter(true),
-            decl_fn_session_cache_expire(true),
+            decl_fn_session_cache_limiter(),
+            decl_fn_session_cache_expire(),
             decl_fn_session_get_cookie_params(),
             decl_fn_session_set_cookie_params(),
             decl_fn_session_commit(),
