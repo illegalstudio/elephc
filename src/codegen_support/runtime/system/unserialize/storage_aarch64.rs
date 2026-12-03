@@ -51,7 +51,11 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("ldr x7, [x14, #24]");                                  // row value tag and storage flags
     emitter.instruction("and x7, x7, #255");                                    // storage flags never participate in value dispatch
     emitter.instruction(&format!("cmp x7, #{}", NULL_ONLY_PROPERTY_TAG));       // is this the null-only property row?
+    emitter.instruction("b.ne __rt_obj_store_prop_not_null_only");              // every other row goes through the declared-type check
+    emitter.instruction("ldr x7, [x3]");                                        // boxed value tag
+    emitter.instruction("cmp x7, #8");                                          // is the parsed value a null?
     emitter.instruction("b.eq __rt_obj_store_prop_ignore");                     // the slot keeps its null sentinel; the declared name must not reach the dynamic-property hash
+    emitter.label("__rt_obj_store_prop_not_null_only");                         // any other value meets the row's mask, which accepts only null: PHP-style TypeError
     // -- reject a hydrated value whose boxed tag the declared property type does not
     //    accept, raising PHP's TypeError instead of writing a mismatched payload --
     crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_class_serpdiag_ptrs");
@@ -415,6 +419,12 @@ mod tests {
             assert!(asm.contains("__rt_obj_store_prop_type_error"), "{name}: {asm}");
             assert!(asm.contains("__rt_unser_throw_property_type_error"), "{name}: {asm}");
             assert!(asm.contains("_unser_property_assign_prefix"), "{name}: {asm}");
+            // Only a parsed null is dropped at a null-only row; any other value meets the row's
+            // mask and raises the TypeError.
+            let null_only = asm.split_once("__rt_obj_store_prop_match:").unwrap().1;
+            let before_mask = null_only.split_once("_class_serpdiag_ptrs").unwrap().0;
+            assert!(before_mask.contains("__rt_obj_store_prop_not_null_only:"), "{name}: {asm}");
+            assert!(before_mask.contains("b.eq __rt_obj_store_prop_ignore"), "{name}: {asm}");
             // An accepted int into a float slot is widened, not reinterpreted.
             assert!(asm.contains("scvtf d0, x9"), "{name}: {asm}");
         }

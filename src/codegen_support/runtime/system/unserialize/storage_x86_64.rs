@@ -66,7 +66,11 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rax + 24]");                       // row value tag and storage flags
     emitter.instruction("and rax, 255");                                        // storage flags never participate in value dispatch
     emitter.instruction(&format!("cmp rax, {}", NULL_ONLY_PROPERTY_TAG));       // is this the null-only property row?
+    emitter.instruction("jne __rt_obj_store_prop_not_null_only");               // every other row goes through the declared-type check
+    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // boxed value
+    emitter.instruction("cmp QWORD PTR [rax], 8");                              // is the parsed value a null?
     emitter.instruction("je __rt_obj_store_prop_ignore");                       // the slot keeps its null sentinel; the declared name must not reach the dynamic-property hash
+    emitter.label("__rt_obj_store_prop_not_null_only");                         // any other value meets the row's mask, which accepts only null: PHP-style TypeError
     // -- reject a hydrated value whose boxed tag the declared property type does not accept --
     emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // row index
     emitter.instruction("mov r9, QWORD PTR [rdi]");                             // class id from the object header
@@ -466,6 +470,12 @@ mod tests {
         assert!(asm.contains("__rt_obj_store_prop_type_error"), "{asm}");
         assert!(asm.contains("__rt_unser_throw_property_type_error"), "{asm}");
         assert!(asm.contains("_unser_property_assign_prefix"), "{asm}");
+        // Only a parsed null is dropped at a null-only row; any other value meets the row's
+        // mask and raises the TypeError.
+        let null_only = asm.split_once("__rt_obj_store_prop_match:").unwrap().1;
+        let before_mask = null_only.split_once("_class_serpdiag_ptrs").unwrap().0;
+        assert!(before_mask.contains("__rt_obj_store_prop_not_null_only:"), "{asm}");
+        assert!(before_mask.contains("je __rt_obj_store_prop_ignore"), "{asm}");
         // The helper reads r8 as the suffix pointer and r9 as its length, so the store path
         // must not swap them (a swap is invisible on aarch64 but corrupts the message here).
         let suffix_ptr = asm

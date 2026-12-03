@@ -341,6 +341,39 @@ only an undeclared name reaches. A program that can hydrate objects never has su
 class of its own: the checker types its untyped properties `Mixed` (see the type checker notes),
 so the tag-8 row and this drop only apply to programs that cannot reach the unserializer.
 
+Internal invariant check, not PHP behaviour. `__rt_obj_store_prop` stores the parsed value into the
+slot the row describes, so the slot must be able to hold that value's representation. For a
+declared property the check is PHP's (the `TypeError` of the declared type). For an untyped
+property the checker's rule above keeps the slot `Mixed`, which holds everything. A slot that
+still has a concrete inferred type can only be hit by a hydration path the checker's walk did not
+see (a class the compiler declares itself, or a name built at run time; a dynamic call of a builtin
+by name is not compiled today, so no PHP program reaches this at the time of writing), and storing
+there would misread the value (a string's address as an int, a crafted integer followed as an
+array pointer). The `_class_serpdiag_*` row of such a slot therefore lists the parsed-value tags
+that are safe, and any other value raises the same `TypeError` as a declared type
+("Cannot assign string to property C::$d of type int"; `null` names a null-only slot).
+`untyped_slot_accepted_mask` (`runtime/data/user.rs`) derives the set from the slot's storage type:
+
+| slot storage            | safe parsed tags | reason |
+|-------------------------|------------------|--------|
+| `int`                   | int              | the payload word is the value; null has no representation (the null sentinel is a legal int) |
+| `float`                 | float            | an int would be read as double bits; there is no int-to-float coercion |
+| `bool`                  | bool             | |
+| `string`                | string           | pointer and length |
+| `array<mixed>`          | array            | the parsed hash is rebuilt as a boxed-element list |
+| `array<T>`, `T` raw     | none             | the rebuilt list holds boxed elements, readers expect raw `T` |
+| assoc array of `mixed`  | array            | the parsed hash is stored as is |
+| assoc array, raw values | none             | as the raw list |
+| object                  | object, null     | the null pointer is the null of an object slot; the class is not checked, as for a declared object slot |
+| null-only (`Void`)      | null             | the slot owns nothing; a parsed null is dropped, anything else raises |
+| callable                | none             | a parsed value is never a callable descriptor |
+| `mixed`, boxed union, inline `?int` pair, reference cell of `mixed` | all | the box is stored as is; the `?int` arm turns a non-int into null |
+
+A reference slot follows the type of the cell it points to. The checker's own refinement keeps
+the matching rule for runtime-named writes (`refined_untyped_store_tags` in
+`codegen/lower_inst/objects/runtime_property_writes.rs`: int, string, float, bool, object, and no
+array or callable).
+
 ### Pointer values
 
 Pointers are stored as raw 64-bit addresses. An opaque pointer and a typed `ptr<T>` value have the same runtime representation; the type tag only exists in the checker. Null pointers use address `0x0`, and dereference helpers explicitly trap on null via `__rt_ptr_check_nonnull`.

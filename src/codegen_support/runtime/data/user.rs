@@ -1645,9 +1645,13 @@ pub(crate) fn emit_runtime_data_user(
                 let (metadata, owner_name) = physical_property_slot_metadata(
                     classes, class_info, class_name, *prop_index, *prop_name,
                 );
-                // An undeclared (untyped) slot has no PHP declaration to enforce: elephc
-                // infers a storage type from the default, but PHP accepts any value there,
-                // so leave the pre-existing accept behavior untouched.
+                // An undeclared (untyped) slot has no PHP declaration to enforce, and PHP accepts
+                // any value there. A program that can unserialize therefore types such a slot
+                // Mixed (see `widen_untyped_properties_for_hydration`) and the row accepts every
+                // tag. A slot that kept a concrete inferred type belongs to a program the
+                // checker's walk did not see unserialize, or to a class the compiler declares:
+                // a value its storage cannot hold would be misread, so the row lists the tags
+                // that are safe (`untyped_slot_accepted_mask`) and anything else is refused.
                 let declared = metadata.property_slot_is_declared(*prop_index, prop_name);
                 let declaring_class = metadata
                     .property_declaring_classes
@@ -1656,8 +1660,13 @@ pub(crate) fn emit_runtime_data_user(
                     .unwrap_or(owner_name);
                 let type_name = if declared {
                     serprop_type_name(prop_ty)
+                } else if matches!(prop_ty, PhpType::Void | PhpType::Never) {
+                    "null".to_string()
                 } else {
-                    "mixed".to_string()
+                    match untyped_slot_accepted_mask(prop_ty) {
+                        u64::MAX => "mixed".to_string(),
+                        _ => serprop_type_name(prop_ty),
+                    }
                 };
                 let suffix = format!(
                     " to property {}::${} of type {}",
@@ -1666,7 +1675,7 @@ pub(crate) fn emit_runtime_data_user(
                 let mask = if declared {
                     serprop_accepted_mask(prop_ty)
                 } else {
-                    u64::MAX
+                    untyped_slot_accepted_mask(prop_ty)
                 };
                 let widen = u64::from(declared && serprop_widens_int_to_float(prop_ty));
                 (suffix, mask, widen)
@@ -4473,6 +4482,44 @@ fn serprop_accepted_mask(prop_ty: &PhpType) -> u64 {
     }
 }
 
+/// Returns the set of decoder boxed-value tags a hydrated UNTYPED property slot can hold safely.
+///
+/// The bits are the runtime value tags (`0` int, `1` string, `2` float, `3` bool, `4` indexed
+/// array, `5` hash, `6` object, `8` null, `10` callable). A slot the checker typed `Mixed` (every
+/// untyped instance property of a program that can unserialize), a boxed union, and the inline
+/// `?int` pair take any tag: the box is stored as is, or (`?int`) a non-int becomes null. The
+/// concrete storage types hold only their own representation, with no int-to-float coercion:
+///
+/// | slot storage          | safe tags                 | why |
+/// |-----------------------|---------------------------|-----|
+/// | `int`                 | 0                         | the payload word is the value; null has no representation (the null sentinel is a legal int) |
+/// | `float`               | 2                         | an int's bits would be read as a double |
+/// | `bool`                | 3                         | |
+/// | `string`              | 1                         | the payload is a pointer and a length |
+/// | `array<mixed>`        | 5                         | the parsed hash is rebuilt as a boxed-element list; other elements would be misread |
+/// | `array<T>`, `T` raw   | none                      | the rebuilt list holds boxed elements, the slot's readers expect raw `T` |
+/// | assoc array of mixed  | 5                         | the parsed hash is stored as is |
+/// | assoc array, raw      | none                      | same as the raw list |
+/// | object                | 6, 8                      | the null pointer is the object slot's null (the class is not checked, as for declared object slots) |
+/// | null-only (`Void`)    | 8                         | the slot owns nothing; a parsed null is dropped |
+/// | callable              | none                      | a parsed value is never a callable descriptor |
+fn untyped_slot_accepted_mask(prop_ty: &PhpType) -> u64 {
+    let is_boxed = |ty: &PhpType| ty.codegen_repr() == PhpType::Mixed;
+    match prop_ty.codegen_repr() {
+        PhpType::Int => 1 << 0,
+        PhpType::Str => 1 << 1,
+        PhpType::Float => 1 << 2,
+        PhpType::Bool | PhpType::False => 1 << 3,
+        PhpType::Array(element) if is_boxed(&element) => 1 << 5,
+        PhpType::AssocArray { value, .. } if is_boxed(&value) => 1 << 5,
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Callable => 0,
+        PhpType::Object(_) => (1 << 6) | (1 << 8),
+        PhpType::Void | PhpType::Never => 1 << 8,
+        // Mixed, boxed unions, the inline `?int` pair and every internal shape.
+        _ => u64::MAX,
+    }
+}
+
 /// Returns whether a hydrated `int` for this declared type must become a PHP `float`.
 ///
 /// PHP coerces an `int` into a `float` member on hydration whenever the type has a `float`
@@ -4561,6 +4608,59 @@ fn serialized_property_payload_tag(prop_ty: &PhpType) -> u64 {
         PhpType::Object(_) => 6,
         PhpType::Callable => 10,
         _ => 7,
+    }
+}
+
+#[cfg(test)]
+mod untyped_slot_mask_tests {
+    use crate::types::PhpType;
+
+    use super::untyped_slot_accepted_mask;
+
+    /// Concrete storage types accept only their own tag: no int into a float slot, no null into
+    /// a scalar, string or array slot, and no array into a slot whose elements are raw.
+    #[test]
+    fn concrete_slots_accept_only_their_own_representation() {
+        assert_eq!(untyped_slot_accepted_mask(&PhpType::Int), 1 << 0);
+        assert_eq!(untyped_slot_accepted_mask(&PhpType::Str), 1 << 1);
+        assert_eq!(untyped_slot_accepted_mask(&PhpType::Float), 1 << 2);
+        assert_eq!(untyped_slot_accepted_mask(&PhpType::Bool), 1 << 3);
+        assert_eq!(untyped_slot_accepted_mask(&PhpType::Void), 1 << 8);
+        assert_eq!(
+            untyped_slot_accepted_mask(&PhpType::Object("C".into())),
+            (1 << 6) | (1 << 8)
+        );
+        assert_eq!(untyped_slot_accepted_mask(&PhpType::Array(Box::new(PhpType::Int))), 0);
+        assert_eq!(untyped_slot_accepted_mask(&PhpType::Array(Box::new(PhpType::Str))), 0);
+        assert_eq!(untyped_slot_accepted_mask(&PhpType::Array(Box::new(PhpType::Mixed))), 1 << 5);
+        assert_eq!(
+            untyped_slot_accepted_mask(&PhpType::AssocArray {
+                key: Box::new(PhpType::Str),
+                value: Box::new(PhpType::Int),
+            }),
+            0
+        );
+        assert_eq!(
+            untyped_slot_accepted_mask(&PhpType::AssocArray {
+                key: Box::new(PhpType::Str),
+                value: Box::new(PhpType::Mixed),
+            }),
+            1 << 5
+        );
+    }
+
+    /// A boxed Mixed cell, a boxed union and the inline `?int` pair keep accepting every tag.
+    #[test]
+    fn boxed_and_tagged_slots_accept_every_tag() {
+        assert_eq!(untyped_slot_accepted_mask(&PhpType::Mixed), u64::MAX);
+        assert_eq!(
+            untyped_slot_accepted_mask(&PhpType::Union(vec![PhpType::Void, PhpType::Int])),
+            u64::MAX
+        );
+        assert_eq!(
+            untyped_slot_accepted_mask(&PhpType::Union(vec![PhpType::Void, PhpType::Str])),
+            u64::MAX
+        );
     }
 }
 
