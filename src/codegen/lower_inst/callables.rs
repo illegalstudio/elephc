@@ -5870,12 +5870,16 @@ pub(in crate::codegen) fn emit_callable_array_lookup_helper(
         }
         CallableResolverMiss::DirectCall => InaccessibleMethodError::DirectCall,
     };
-    let instance_targets = scoped_array_instance_targets(&ctx);
+    // The scope's own cached list, not a copy of it: the table builder recognizes a list the codegen
+    // state holds by its identity, so every scope that sees the same candidates shares one set of
+    // tables instead of rebuilding them.
+    let scope_targets = runtime_array_instance_method_targets_with_scope(&ctx, true);
+    let instance_targets: &[RuntimeArrayInstanceMethodTarget] = &scope_targets;
     let static_cases = runtime_static_method_descriptor_cases(&mut ctx, None);
     let miss_label = ctx.next_label("callable_array_lookup_miss");
     let done_label = ctx.next_label("callable_array_lookup_found");
     emit_inline_callable_array_lookup(
-        &mut ctx, &instance_targets, &static_cases, &miss_label, &inaccessible,
+        &mut ctx, instance_targets, &static_cases, &miss_label, &inaccessible,
     )?;
     abi::emit_jump(ctx.emitter, &done_label);
     ctx.emitter.label(&miss_label);
