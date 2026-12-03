@@ -272,7 +272,17 @@ fn collect_in_stmt(stmt: &Stmt, names: &mut HashSet<String>) {
         | StmtKind::ArrayPush { value, .. }
         | StmtKind::StaticPropertyAssign { value, .. }
         | StmtKind::StaticPropertyArrayPush { value, .. } => collect_in_expr(value, names),
-        StmtKind::RefAssign { source, .. } => collect_in_expr(source, names),
+        StmtKind::RefAssign { target, source } => {
+            // `$GLOBALS['k'] = &$v` binds `k`'s global cell to `v`'s: `v` must be program-global
+            // storage too, or the cell the rebind takes is a fresh one no top-level read of `$v`
+            // ever sees.
+            if crate::globals_array::is_alias(target) {
+                if let ExprKind::Variable(name) = &source.kind {
+                    names.insert(name.clone());
+                }
+            }
+            collect_in_expr(source, names);
+        }
         StmtKind::StaticVar { init, .. } => collect_in_expr(init, names),
         StmtKind::ArrayAssign { index, value, .. }
         | StmtKind::StaticPropertyArrayAssign { index, value, .. } => {

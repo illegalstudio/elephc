@@ -66,3 +66,39 @@ echo $arr[2], count($arr), "\n";
         "16\nset\nunset\ncreated\n77\ndflt\na unset\nstring(6) \"a-null\"\nstring(2) \"xy\"\nint(6)\nstring(7) \"no-late\"\n{\"0\":1,\"1\":9,\"x\":8}\n8\n{\"deep\":1}\n{\"0\":1,\"1\":9,\"x\":8}\n33\n"
     );
 }
+
+/// `$GLOBALS['k'] = &$v` rebinds the global `k` to `$v`'s reference cell: readers through
+/// `global $k` and `$GLOBALS['k']` see `$v`, writes through either alias reach `$v`, and
+/// unsetting one alias leaves the other. Expected output produced by `php -n`.
+#[test]
+fn test_globals_element_reference_assignment_matches_php() {
+    let out = compile_and_run(
+        r#"<?php
+$v = 1;
+$k = 100;
+$GLOBALS['k'] = &$v;
+function read_k() { global $k; return $k; }
+function write_k($x) { global $k; $k = $x; }
+echo read_k(), " ", $GLOBALS['k'], " ", $k, " ", $v, "\n";
+$v = 2;
+echo read_k(), " ", $GLOBALS['k'], " ", $k, "\n";
+write_k(3);
+echo $v, " ", $k, "\n";
+$GLOBALS['k'] = 4;
+echo $v, " ", $k, " ", read_k(), "\n";
+$k = 5;
+echo $v, " ", $GLOBALS['k'], "\n";
+unset($k);
+echo isset($k) ? "set" : "unset", " ", $v, " ", read_k() === null ? "null" : "x", "\n";
+$w = 'w';
+$GLOBALS['fresh'] = &$w;
+$w .= '!';
+echo $fresh, "\n";
+$fresh = 'z';
+echo $w, "\n";
+function show() { global $fresh; echo $fresh, "\n"; }
+show();
+"#,
+    );
+    assert_eq!(out, "1 1 1 1\n2 2 2\n3 3\n4 4 4\n5 5\nunset 5 null\nw!\nz\nz\n");
+}

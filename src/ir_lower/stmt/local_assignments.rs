@@ -477,6 +477,34 @@ pub(super) fn local_has_loop_storage_contract(
 /// - `$a = &call()` binds the local to the cell returned by a by-reference callee.
 /// - `$a = &$arr[idx]` binds the local to the indexed-array element's inline storage.
 pub(in crate::ir_lower) fn lower_ref_assign(ctx: &mut LoweringContext<'_, '_>, target: &str, source: &Expr, span: Span) {
+    // `$GLOBALS['k'] = &$v`: the global `k` takes over the durable reference cell of `v`'s global
+    // storage (the checker only admits global-storage sources). One share of that cell is
+    // acquired and handed to `k`'s symbol, which releases the cell it held.
+    if crate::globals_array::is_alias(target) {
+        if let ExprKind::Variable(source_name) = &source.kind {
+            let source_global = ctx.intern_global_storage_name(source_name);
+            let cell = ctx.emit_value(
+                Op::GlobalRefCell, Vec::new(), Some(Immediate::GlobalName(source_global)),
+                PhpType::Int, Op::GlobalRefCell.default_effects(), Some(span),
+            );
+            let target_global = ctx.intern_global_storage_name(target);
+            ctx.emit_void(
+                Op::RebindGlobalRefCell, vec![cell.value], Some(Immediate::GlobalName(target_global)),
+                Op::RebindGlobalRefCell.default_effects(), Some(span),
+            );
+            // The global now exists: a later top-level read of `$k` is a defined read, not the
+            // constant undefined-variable path a name never stored in this frame takes.
+            if ctx.in_main {
+                if let Some(storage) = crate::globals_array::alias_target(target) {
+                    if !ctx.has_local_slot(storage) {
+                        ctx.declare_local(storage, PhpType::Mixed);
+                    }
+                    ctx.mark_local_initialized(storage);
+                }
+            }
+        }
+        return;
+    }
     match &source.kind {
         ExprKind::Variable(source_name)
             if crate::superglobals::is_superglobal(source_name)

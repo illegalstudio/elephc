@@ -520,6 +520,16 @@ fn complex_ref_store(
     // lacks, and a plain local rebind would leave the global unset, so it is refused.
     if let ExprKind::Variable(name) = &target.kind {
         if crate::syntax::globals_array::is_alias(name) {
+            // A variable source rebinds the global's own cell (`RefAssign` onto the alias name,
+            // lowered to `Op::RebindGlobalRefCell`); any other source has no cell to share.
+            if let ExprKind::Variable(source_name) = &source.kind {
+                if !crate::syntax::globals_array::is_alias(source_name) || source_name != name {
+                    return Ok(Stmt::new(
+                        StmtKind::RefAssign { target: name.clone(), source },
+                        span,
+                    ));
+                }
+            }
             return Err(CompileError::new(
                 span,
                 "Reference assignment to a $GLOBALS element is not supported",
@@ -641,7 +651,9 @@ fn complex_ref_store(
         StmtKind::PropertyAssign {
             object: object.clone(),
             property: property.clone(),
-            value: source.clone(),
+            // The copy carries the statement's own span: lowering reads it as the quiet probe of
+            // `$o->p = &$source` (an undefined source is created as null without a warning).
+            value: Expr::new(source.kind.clone(), span),
         },
         span,
     );
