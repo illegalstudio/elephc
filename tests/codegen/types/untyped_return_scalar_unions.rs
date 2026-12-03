@@ -381,3 +381,47 @@ var_dump(walk(1), walk(2), outer(true), outer(false));
     );
     assert_eq!(out, "int(1)\nstring(4) \"even\"\nint(6)\nstring(4) \"none\"\n");
 }
+
+/// `array_combine()` over boxed keys (from an unhinted `int|string` function) throws PHP's
+/// `ValueError` on a length mismatch before `__rt_array_fill_keys_mixed` reads any value, with
+/// scalar and object values, and the throw releases both owned operands (heap debug, three
+/// rounds). Expected output copied from `php` 8.5.
+#[test]
+fn test_array_combine_with_boxed_keys_rejects_mismatched_lengths_heap_clean() {
+    let out = crate::support::compile_and_run_with_heap_debug(
+        r#"<?php
+class P { public function __construct(public int $n) {} }
+function f($x) { if ($x > 1) { return "s$x"; } return $x; }
+for ($round = 0; $round < 3; $round++) {
+    try { var_dump(array_combine([f(1), f(2), f(3)], [10, 20])); } catch (ValueError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { var_dump(array_combine([f(1)], [10, 20, 30])); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+    try { var_dump(array_combine([f(1), f(2)], [new P(1)])); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+}
+$ok = array_combine([f(1), f(2)], [new P(5), new P(6)]);
+echo count($ok), " ", $ok["s2"]->n, "\n";
+var_dump(array_combine([f(1), f(2)], [5, 6]));
+"#,
+    );
+    assert_eq!(out.stdout, r#"ValueError: array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements
+array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements
+array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements
+ValueError: array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements
+array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements
+array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements
+ValueError: array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements
+array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements
+array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements
+2 6
+array(2) {
+  [1]=>
+  int(5)
+  ["s2"]=>
+  int(6)
+}
+"#, "stderr: {}", out.stderr);
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "boxed-key array_combine() length mismatch leaked: {}",
+        out.stderr
+    );
+}
