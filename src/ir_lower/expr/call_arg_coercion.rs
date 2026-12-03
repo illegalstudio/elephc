@@ -3133,6 +3133,28 @@ fn iterable_param_type_error(
     )
 }
 
+/// Builds php's `TypeError` text for a non-iterable value reaching the `iterable` parameter of a
+/// BUILTIN (`iterator_to_array(): Argument #1 ($iterator) must be of type Traversable|array, int
+/// given`): an internal function names no call site. A user function keeps the generic guard.
+fn builtin_iterable_param_type_error(
+    ctx: &LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+) -> Option<String> {
+    let callable = ctx.call_description.as_deref()?;
+    let key = crate::names::php_symbol_key(callable.trim_start_matches('\\'));
+    if ctx.functions.contains_key(callable) || crate::builtins::registry::lookup(&key).is_none() {
+        return None;
+    }
+    let param_name = sig.params.get(index).map(|(name, _)| name.as_str())?;
+    Some(format!(
+        "{}(): Argument #{} (${}) must be of type Traversable|array, \0 given",
+        key,
+        index + 1,
+        param_name
+    ))
+}
+
 /// Returns whether a class named by a value's static type declares (or inherits) `__invoke`.
 ///
 /// Only then does the receiver have ONE invoke target the backend can bind at compile time. An
@@ -4207,7 +4229,8 @@ pub(super) fn coerce_operands_to_params_with_checks(
             && matches!(operand_ty, PhpType::Mixed | PhpType::Union(_))
         {
             let lowered = LoweredValue { value, ir_type: ctx.builder.value_type(value) };
-            let coerced = unbox_iterable_param_storage(ctx, lowered, None);
+            let diagnostic = builtin_iterable_param_type_error(ctx, sig, index);
+            let coerced = unbox_iterable_param_storage_with(ctx, lowered, None, diagnostic);
             operands[index] =
                 root_evaluated_call_argument(ctx, coerced, Span::dummy()).value;
         } else if matches!(param_ty, PhpType::Array(_) | PhpType::AssocArray { .. })

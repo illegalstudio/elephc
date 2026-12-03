@@ -738,7 +738,7 @@ impl Checker {
             // `callable` is a PREDICATE, not a storage shape: the value behind it may be the
             // two-element `[$object, 'method']` array PHP unpacks. EIR lowering rebuilds both
             // elements from the descriptor, so the element type is gradual.
-            PhpType::Callable => Ok(PhpType::Mixed),
+            PhpType::Callable | PhpType::DeclaredCallable => Ok(PhpType::Mixed),
             PhpType::Object(name) if self.object_type_implements_iterable(&name) => {
                 Ok(PhpType::Mixed)
             }

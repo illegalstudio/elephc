@@ -1217,7 +1217,7 @@ impl Checker {
             PhpType::Iterable | PhpType::Mixed | PhpType::Union(_) => Ok(PhpType::Mixed),
             // `callable` is a PREDICATE, not a storage shape -- see the sibling arms in
             // `infer_call_argument_type` and `calls_objects`.
-            PhpType::Callable => Ok(PhpType::Mixed),
+            PhpType::Callable | PhpType::DeclaredCallable => Ok(PhpType::Mixed),
             PhpType::Object(name) if self.object_type_implements_iterable(&name) => {
                 Ok(PhpType::Mixed)
             }
