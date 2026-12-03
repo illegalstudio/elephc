@@ -8,6 +8,8 @@
 //! Key details:
 //! - Copies through a 2048-byte stack scratch buffer in a read/write loop until
 //!   the source reports EOF; returns the total number of bytes copied.
+//! - Each destination write first calls `__rt_ra_before_write`, so a destination with a
+//!   filtered read-ahead buffer is written at its logical position, as `fwrite` is.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
@@ -62,6 +64,8 @@ pub fn emit_stream_copy_to_stream(emitter: &mut Emitter) {
 
     // -- write the chunk to the destination descriptor --
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the destination file descriptor
+    emitter.instruction("bl __rt_ra_before_write");                             // write at the logical position of filtered reads
+    emitter.instruction("ldr x0, [sp, #8]");                                    // reload the destination file descriptor
     emitter.instruction("add x1, sp, #48");                                     // point at the chunk just read
     emitter.instruction("ldr x2, [sp, #24]");                                   // write exactly the bytes that were read
     emitter.syscall(4);
@@ -111,6 +115,8 @@ fn emit_stream_copy_to_stream_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jle __rt_stream_copy_to_stream_done_x86");             // stop on EOF (0) or failure (negative)
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the number of bytes read this chunk
 
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the destination file descriptor
+    emitter.instruction("call __rt_ra_before_write");                           // write at the logical position of filtered reads
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the destination file descriptor
     emitter.instruction("lea rsi, [rbp - 2080]");                               // point at the chunk just read
     emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // write exactly the bytes that were read
