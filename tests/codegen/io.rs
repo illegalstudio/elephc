@@ -38,5 +38,7 @@ mod modify;
 mod streams_ext;
 #[path = "io/high_fds.rs"]
 mod high_fds;
+#[path = "io/filtered_line_readers.rs"]
+mod filtered_line_readers;
 #[path = "io/symlinks.rs"]
 mod symlinks;

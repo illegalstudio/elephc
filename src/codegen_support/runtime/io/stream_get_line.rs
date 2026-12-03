@@ -12,6 +12,8 @@
 //! - Reads one byte at a time into that reservation until the byte budget is
 //!   spent, EOF is reached, or the trailing bytes match the ending delimiter
 //!   (which is consumed and stripped). EOF/read failure sets `_eof_flags`.
+//! - A stream with a read filter (or unread filtered bytes) claims its reservation and takes
+//!   each byte from the shared read-ahead buffer (`__rt_ra_read_into`) instead of `read()`.
 
 use crate::codegen_support::abi::emit_symbol_address;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
@@ -34,8 +36,8 @@ pub fn emit_stream_get_line(emitter: &mut Emitter) {
     emitter.label_global("__rt_stream_get_line");
 
     // Frame: [0..16) regs, [16) fd, [24) length, [32) ending ptr, [40) ending
-    //        len, [48) result start, [56) running total.
-    emitter.instruction("sub sp, sp, #64");                                     // frame for saved regs and parse state
+    //        len, [48) result start, [56) running total, [64) read-ahead flag.
+    emitter.instruction("sub sp, sp, #80");                                     // frame for saved regs and parse state
     emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
     emitter.instruction("str x0, [sp, #16]");                                   // save the file descriptor
@@ -56,6 +58,14 @@ pub fn emit_stream_get_line(emitter: &mut Emitter) {
     emitter.instruction("lsl w9, w9, #16");                                     // form 0x40000000 in w9
     emitter.instruction("cmp x0, x9");                                          // is this a synthetic user-wrapper fd?
     emitter.instruction("b.ge __rt_sgl_wrapper_entry");                         // wrappers read via the feof-gated stream_read loop below
+    emitter.instruction("bl __rt_ra_active");                                   // x0 = 1 when a read filter or buffered filtered bytes apply
+    emitter.instruction("str x0, [sp, #64]");                                   // remember whether this line reads through the read-ahead buffer
+    emitter.instruction("cbz x0, __rt_stream_get_line_loop");                   // plain stream: keep the direct byte loop
+    emitter.instruction("ldr x1, [sp, #48]");                                   // result start pointer
+    emitter.instruction("ldr x2, [sp, #24]");                                   // byte budget
+    emitter.instruction("cmp x2, #0");                                          // is the budget negative?
+    emitter.instruction("csel x2, xzr, x2, lt");                                // claim nothing for a negative budget
+    emitter.instruction("bl __rt_concat_publish");                              // claim the window so refill chunks land after it
 
     emitter.label("__rt_stream_get_line_loop");
     emitter.instruction("ldr x10, [sp, #56]");                                  // running total
@@ -68,6 +78,8 @@ pub fn emit_stream_get_line(emitter: &mut Emitter) {
     emitter.instruction("add x1, x1, x10");                                     // single-byte write pointer inside the reservation
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the file descriptor
     emitter.instruction("mov x2, #1");                                          // read exactly one byte
+    emitter.instruction("ldr x9, [sp, #64]");                                   // does this line read through the read-ahead buffer?
+    emitter.instruction("cbnz x9, __rt_stream_get_line_read_ahead");            // filtered stream: take the byte from the filtered buffer
     emitter.syscall(3);
     if plat.needs_cmp_before_error_branch() {
         emitter.instruction("cmp x0, #0");                                      // Linux: a negative result means failure
@@ -82,6 +94,7 @@ pub fn emit_stream_get_line(emitter: &mut Emitter) {
     emitter.instruction("b __rt_stream_get_line_eof");                          // a read failure ends the line
     emitter.label("__rt_stream_get_line_read_ok");
     emitter.instruction("cbz x0, __rt_stream_get_line_eof");                    // a zero-byte read means EOF
+    emitter.label("__rt_stream_get_line_got_byte");
 
     emitter.instruction("ldr x10, [sp, #56]");                                  // running total
     emitter.instruction("add x10, x10, #1");                                    // count the new byte
@@ -107,6 +120,11 @@ pub fn emit_stream_get_line(emitter: &mut Emitter) {
     emitter.instruction("b.ne __rt_stream_get_line_loop");                      // mismatch: keep reading
     emitter.instruction("add x15, x15, #1");                                    // advance the comparison
     emitter.instruction("b __rt_stream_get_line_cmp");                          // compare the next delimiter byte
+
+    emitter.label("__rt_stream_get_line_read_ahead");
+    emitter.instruction("bl __rt_ra_read_into");                                // x0 = 1, or 0 once the filtered stream is exhausted
+    emitter.instruction("cbnz x0, __rt_stream_get_line_got_byte");              // count the byte and test the delimiter
+    emitter.instruction("b __rt_stream_get_line_done");                         // EOF was already recorded by the refill's raw read
 
     emitter.label("__rt_stream_get_line_matched");
     emitter.instruction("ldr x10, [sp, #56]");                                  // running total
@@ -179,7 +197,7 @@ pub fn emit_stream_get_line(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #56]");                                   // return the bytes read
     emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #64");                                     // release the frame
+    emitter.instruction("add sp, sp, #80");                                     // release the frame
     emitter.instruction("ret");                                                 // return the line slice
 }
 
@@ -190,10 +208,10 @@ fn emit_stream_get_line_linux_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_stream_get_line");
 
     // Frame: [rbp-8) fd, [rbp-16) length, [rbp-24) ending ptr, [rbp-32) ending
-    //        len, [rbp-40) result start, [rbp-48) running total.
+    //        len, [rbp-40) result start, [rbp-48) running total, [rbp-56) read-ahead flag.
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 48");                                         // frame for the parse state
+    emitter.instruction("sub rsp, 64");                                         // frame for the parse state
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the file descriptor
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the maximum length
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the ending-delimiter pointer
@@ -212,6 +230,17 @@ fn emit_stream_get_line_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9d, 0x40000000");                                 // USER_WRAPPER_FD_BASE
     emitter.instruction("cmp rax, r9");                                         // is this a synthetic user-wrapper fd?
     emitter.instruction("jge __rt_sgl_wrapper_entry_x86");                      // wrappers read via the feof-gated stream_read loop below
+    emitter.instruction("mov rdi, rax");                                        // pass the fd to the read-ahead probe
+    emitter.instruction("call __rt_ra_active");                                 // rax = 1 when a read filter or buffered filtered bytes apply
+    emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // remember whether this line reads through the read-ahead buffer
+    emitter.instruction("test rax, rax");                                       // plain stream?
+    emitter.instruction("jz __rt_stream_get_line_loop_x86");                    // keep the direct byte loop
+    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // result start pointer
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // byte budget
+    emitter.instruction("xor r8d, r8d");                                        // zero claim for a negative budget
+    emitter.instruction("cmp rdx, 0");                                          // is the budget negative?
+    emitter.instruction("cmovl rdx, r8");                                       // claim nothing for a negative budget
+    emitter.instruction("call __rt_concat_publish");                            // claim the window so refill chunks land after it
 
     emitter.label("__rt_stream_get_line_loop_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // running total
@@ -222,6 +251,8 @@ fn emit_stream_get_line_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsi, QWORD PTR [rbp - 48]");                       // single-byte write pointer inside the reservation
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the file descriptor
     emitter.instruction("mov rdx, 1");                                          // read exactly one byte
+    emitter.instruction("cmp QWORD PTR [rbp - 56], 0");                         // does this line read through the read-ahead buffer?
+    emitter.instruction("jne __rt_stream_get_line_read_ahead_x86");             // filtered stream: take the byte from the filtered buffer
     emitter.instruction("call read");                                           // read one byte through libc read()
     emitter.instruction("cmp rax, 0");                                          // classify libc read() as a byte, EOF, or failure
     emitter.instruction("jg __rt_stream_get_line_read_ok_x86");                 // positive byte count: publish the appended byte
@@ -258,6 +289,12 @@ fn emit_stream_get_line_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rax, rcx");                                        // drop the delimiter from the result
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // store the stripped total
     emitter.instruction("jmp __rt_stream_get_line_done_x86");                   // a delimiter match is not EOF
+
+    emitter.label("__rt_stream_get_line_read_ahead_x86");
+    emitter.instruction("call __rt_ra_read_into");                              // rax = 1, or 0 once the filtered stream is exhausted
+    emitter.instruction("test rax, rax");                                       // did the filtered stream produce a byte?
+    emitter.instruction("jnz __rt_stream_get_line_read_ok_x86");                // count the byte and test the delimiter
+    emitter.instruction("jmp __rt_stream_get_line_done_x86");                   // EOF was already recorded by the refill's raw read
 
     emitter.label("__rt_stream_get_line_read_failed_x86");
     emitter.instruction("call __errno_location");                               // fetch errno after libc read() failed
@@ -329,7 +366,7 @@ fn emit_stream_get_line_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // return the result start pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // return the bytes read
     emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
-    emitter.instruction("add rsp, 48");                                         // release the frame
+    emitter.instruction("add rsp, 64");                                         // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the line slice
 }

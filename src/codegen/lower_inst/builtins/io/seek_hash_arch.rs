@@ -25,6 +25,7 @@ pub(super) fn lower_fseek_aarch64(
     ctx.emitter.instruction("lsl w9, w9, #16");                                 // form the synthetic wrapper fd base 0x40000000
     ctx.emitter.instruction("cmp x0, x9");                                      // test whether this stream is a userspace-wrapper handle
     ctx.emitter.instruction(&format!("b.ge {}", wrapper_label));                // dispatch synthetic handles to stream_seek
+    abi::emit_call_label(ctx.emitter, "__rt_ra_seek_prepare");                  // drop read-ahead bytes and rebase a SEEK_CUR offset
     abi::emit_push_reg(ctx.emitter, "x0");
     ctx.emitter.syscall(199);
     if ctx.emitter.platform.needs_cmp_before_error_branch() {
@@ -62,6 +63,7 @@ pub(super) fn lower_fseek_x86_64(
     ctx.emitter.instruction("mov r9d, 0x40000000");                             // materialize USER_WRAPPER_FD_BASE for synthetic handles
     ctx.emitter.instruction("cmp rdi, r9");                                     // test whether this stream is a userspace-wrapper handle
     ctx.emitter.instruction(&format!("jge {}", wrapper_label));                 // dispatch synthetic handles to stream_seek
+    abi::emit_call_label(ctx.emitter, "__rt_ra_seek_prepare");                  // drop read-ahead bytes and rebase a SEEK_CUR offset
     abi::emit_push_reg(ctx.emitter, "rdi");
     ctx.emitter.instruction("call lseek");                                      // reposition the stream through libc lseek()
     ctx.emitter.instruction("cmp rax, 0");                                      // test whether lseek returned a non-negative offset
@@ -96,6 +98,7 @@ pub(super) fn lower_rewind_aarch64(
     abi::emit_push_reg(ctx.emitter, "x0");
     ctx.emitter.instruction("mov x1, #0");                                      // use offset 0 for rewind
     ctx.emitter.instruction("mov x2, #0");                                      // use SEEK_SET for rewind
+    abi::emit_call_label(ctx.emitter, "__rt_ra_seek_prepare");                  // drop read-ahead bytes before rewinding
     ctx.emitter.syscall(199);
     if ctx.emitter.platform.needs_cmp_before_error_branch() {
         ctx.emitter.instruction("cmp x0, #0");                                  // Linux reports lseek failure as a negative result
@@ -137,6 +140,7 @@ pub(super) fn lower_rewind_x86_64(
     abi::emit_push_reg(ctx.emitter, "rdi");
     ctx.emitter.instruction("xor esi, esi");                                    // use offset 0 for rewind
     ctx.emitter.instruction("xor edx, edx");                                    // use SEEK_SET for rewind
+    abi::emit_call_label(ctx.emitter, "__rt_ra_seek_prepare");                  // drop read-ahead bytes before rewinding
     ctx.emitter.instruction("call lseek");                                      // rewind the stream through libc lseek()
     ctx.emitter.instruction("cmp rax, 0");                                      // test whether lseek returned a non-negative offset
     ctx.emitter.instruction(&format!("jge {}", success_label));                 // continue only when rewind succeeds

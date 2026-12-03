@@ -71,11 +71,13 @@ pub(crate) enum FdTable {
     ConnectHost,
     /// User-filter instances, `(read, write)` object pair per fd.
     UserFilterInstances,
+    /// Filtered read-ahead block per fd (libc memory; see `runtime::io::read_ahead`).
+    ReadAhead,
 }
 
 impl FdTable {
     /// Every table, in descriptor emission order.
-    pub(crate) const ALL: [FdTable; 14] = [
+    pub(crate) const ALL: [FdTable; 15] = [
         FdTable::EofFlags,
         FdTable::PopenFiles,
         FdTable::DirHandles,
@@ -90,6 +92,7 @@ impl FdTable {
         FdTable::ChunkSize,
         FdTable::ConnectHost,
         FdTable::UserFilterInstances,
+        FdTable::ReadAhead,
     ];
 
     /// Returns the descriptor symbol of this table.
@@ -109,6 +112,7 @@ impl FdTable {
             FdTable::ChunkSize => "_stream_chunk_size",
             FdTable::ConnectHost => "_stream_connect_host",
             FdTable::UserFilterInstances => "_user_filter_instances",
+            FdTable::ReadAhead => "_stream_read_ahead",
         }
     }
 
