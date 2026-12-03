@@ -821,7 +821,8 @@ impl CallableConversionError {
 /// Emits the conversion surface's PHP exception class.
 fn emit_callable_conversion_error(ctx: &mut FunctionContext<'_>, error: CallableConversionError) {
     match error {
-        CallableConversionError::Type(message) => super::exceptions::emit_type_error(ctx, message),
+        // A builtin's callback TypeError carries php's reason when the site recorded its callable.
+        CallableConversionError::Type(message) => emit_callback_type_error(ctx, message),
         CallableConversionError::Error(message) => super::exceptions::emit_error(ctx, message),
     }
 }
@@ -6495,7 +6496,7 @@ fn set_invalid_callback_site(ctx: &FunctionContext<'_>, inst: &Instruction, call
 }
 
 /// Records the callable a builtin validates and the fixed text its `TypeError` starts with.
-fn set_callback_validation_site(ctx: &FunctionContext<'_>, callable: ValueId, message: Option<&'static str>) {
+pub(super) fn set_callback_validation_site(ctx: &FunctionContext<'_>, callable: ValueId, message: Option<&'static str>) {
     let Some(message) = message else { return };
     INVALID_CALLBACK_SITE.with(|site| {
         *site.borrow_mut() = Some((
