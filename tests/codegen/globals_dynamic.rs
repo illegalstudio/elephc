@@ -144,6 +144,40 @@ echo read_dyn(), "\n";
     assert_eq!(out, "1 1 1\n2 2\n3 3\nq!\nq!\nchanged\n11\n50\n");
 }
 
+/// A global no code spells is bound by reference too: the run-time table entry holds the
+/// caller's cell, so a read, a write and an `unset` of the entry go through it, from the top level
+/// and from a function whose local outlives the call. Expected output produced by `php -n`.
+#[test]
+fn test_globals_reference_assignment_to_an_unspelled_global_matches_php() {
+    let out = compile_and_run(
+        r#"<?php
+$n = 'dyn' . $argc;
+$v = 1;
+$GLOBALS[$n] = &$v;
+$v = 5;
+echo $GLOBALS[$n], "\n";
+$GLOBALS[$n] = 6;
+echo $v, "\n";
+function f($argc) {
+    $m = 'fx' . $argc;
+    $w = 10;
+    $GLOBALS[$m] = &$w;
+    $w = 11;
+    echo $GLOBALS[$m], "\n";
+    $GLOBALS[$m] = 12;
+    echo $w, "\n";
+}
+f($argc);
+$k = 'fx1';
+echo $GLOBALS[$k], "\n";
+unset($GLOBALS[$n]);
+$v = 7;
+echo isset($GLOBALS[$n]) ? "set" : "gone", " ", $v, "\n";
+"#,
+    );
+    assert_eq!(out, "5\n6\n11\n12\n12\ngone 7\n");
+}
+
 /// A reference to an undefined variable stored into a property creates it quietly (no
 /// `Undefined variable` warning), and `var_dump` marks an array element or property that is a
 /// reference with `&`. Expected output produced by `php -n`.
