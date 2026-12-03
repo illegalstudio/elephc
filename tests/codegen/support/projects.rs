@@ -530,6 +530,7 @@ pub(crate) fn compile_and_run_files_expect_failure(
     let optimized = elephc::optimize::eliminate_dead_code(
         optimized,
         check_result.local_binding_decision_spans(),
+        check_result.branch_boxed_store_sites.clone(),
     );
     drop(scalar_guard_sites);
     let requires_elephc_tls = check_result
@@ -660,6 +661,7 @@ fn compile_and_run_files_with_defines_per_argv(
     let optimized = elephc::optimize::eliminate_dead_code(
         optimized,
         check_result.local_binding_decision_spans(),
+        check_result.branch_boxed_store_sites.clone(),
     );
     drop(scalar_guard_sites);
     let requires_elephc_tls = check_result
@@ -944,6 +946,7 @@ pub(crate) fn compile_and_run_with_stdin(source: &str, stdin_data: &str) -> Stri
     let optimized = elephc::optimize::eliminate_dead_code(
         optimized,
         check_result.local_binding_decision_spans(),
+        check_result.branch_boxed_store_sites.clone(),
     );
     drop(scalar_guard_sites);
     let requires_elephc_tls = check_result

@@ -367,8 +367,11 @@ fn try_lower_source_at_for_target_with_reachability(
         ast,
         check_result.local_binding_decision_spans(),
     );
-    let ast =
-        crate::optimize::eliminate_dead_code(ast, check_result.local_binding_decision_spans());
+    let ast = crate::optimize::eliminate_dead_code(
+        ast,
+        check_result.local_binding_decision_spans(),
+        check_result.branch_boxed_store_sites.clone(),
+    );
     drop(scalar_guard_sites);
     let ast = if prune {
         let roots = crate::generics::instantiation_roots(&check_result.requested_instantiations)

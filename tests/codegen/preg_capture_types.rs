@@ -312,3 +312,113 @@ report(fn() => first(true, 'loop')); report(fn() => first(false, 'loop'));
 "#);
     assert_eq!(out, "3 need_str(): Argument #1 ($s) must be of type string, array given, called in F on line 7\n2 need_str(): Argument #1 ($s) must be of type string, array given, called in F on line 12\n1 need_str(): Argument #1 ($s) must be of type string, array given, called in F on line 17\n4 need_str(): Argument #1 ($s) must be of type string, array given, called in F on line 22\n");
 }
+
+/// The capture a skipped rebind leaves behind is refused at every scalar boundary after the
+/// join, not only by a `string` parameter: a declared `string`, `bool`, `int` and `float`
+/// return, a scalar union parameter, and a return after a short-circuit rebind. The code after
+/// the branch used to be copied into the path that skips the store, where the capture array
+/// was cast to the declared type ("Array" with a warning, or its truthiness) and was passed to
+/// the union parameter as a boxed cell. `strlen()` and `strtoupper()` over the same local
+/// aborted the compiler ("cannot lower checked operand type Array(Array(Str))"), so those two
+/// functions are compiled with both paths and run on the rebound one.
+#[test]
+fn regex_output_left_by_an_untaken_branch_is_refused_at_scalar_boundaries() {
+    let out = run_clean(r#"<?php
+declare(strict_types=1);
+function want(int|string $v): string { return gettype($v); }
+function slen(bool $c): int { preg_match_all('/(a+)/', 'aba', $m); if ($c) { $m = 'xy'; } return strlen($m); }
+function upper(bool $c): string { preg_match_all('/(a+)/', 'aba', $m); if ($c) { $m = 'xy'; } return strtoupper($m); }
+function ret_string(bool $c): string { preg_match_all('/(a+)/', 'aba', $m); if ($c) { $m = 'x'; } return $m; }
+function ret_bool(bool $c): bool { preg_match_all('/(a+)/', 'aba', $m); if ($c) { $m = true; } return $m; }
+function ret_int(bool $c): int { preg_match_all('/(a+)/', 'aba', $m); if ($c) { $m = 5; } return $m; }
+function ret_float(bool $c): float { preg_match_all('/(a+)/', 'aba', $m); if ($c) { $m = 1.5; } return $m; }
+function union_param(bool $c): string { preg_match_all('/(a+)/', 'aba', $m); if ($c) { $m = 'x'; } return want($m); }
+function short_circuit(bool $c): string { preg_match_all('/(a+)/', 'aba', $m); $c && ($m = 'xy'); return $m; }
+function refused(callable $run): void {
+    try { $run(); echo "no error\n"; } catch (TypeError $e) { echo str_replace(__FILE__, 'F', $e->getMessage()), "\n"; }
+}
+echo slen(true), upper(true), ret_string(true), ret_bool(true) ? 't' : 'f', ret_int(true), ret_float(true), union_param(true), short_circuit(true), "\n";
+refused(fn() => ret_string(false));
+refused(fn() => ret_bool(false));
+refused(fn() => ret_int(false));
+refused(fn() => ret_float(false));
+refused(fn() => union_param(false));
+refused(fn() => short_circuit(false));
+"#);
+    assert_eq!(out, "2XYxt51.5stringxy\nret_string(): Return value must be of type string, array returned\nret_bool(): Return value must be of type bool, array returned\nret_int(): Return value must be of type int, array returned\nret_float(): Return value must be of type float, array returned\nwant(): Argument #1 ($v) must be of type string|int, array given, called in F on line 10\nshort_circuit(): Return value must be of type string, array returned\n");
+}
+
+/// A rebind inside an expression makes a typed output `mixed`, because the expression may not
+/// run: a `while`, `for` and `do`/`while` condition, an `if` condition, a ternary arm and a
+/// `??` default. The loop conditions used to count as a store of the capture's own statement
+/// list, so the path with no iteration read the boxed capture cells as integers. A `for`
+/// update, a `switch` case and a `try` body are covered next to them, and a statement that
+/// follows the call directly still keeps an array type (`sort()`, `array_unique()`).
+#[test]
+fn preg_match_all_output_rebound_inside_an_expression_is_mixed() {
+    let out = run_clean(r#"<?php
+function shape(mixed $m): string {
+    if (!is_array($m)) { return 's' . $m; }
+    return is_int($m[0]) ? 'i' . $m[0] : (is_array($m[0]) ? 'a' . count($m[0]) : 's' . $m[0]);
+}
+function while_condition(int $n): string {
+    preg_match_all('/(a+)/', 'aba', $m);
+    $i = 0;
+    while ($i < $n && ($m = [7])) { $i++; }
+    return shape($m);
+}
+function for_condition(int $n): string {
+    preg_match_all('/(a+)/', 'aba', $m);
+    for ($i = 0; $i < $n && ($m = [7]); $i++) {}
+    return shape($m);
+}
+function do_while_condition(int $n): string {
+    preg_match_all('/(a+)/', 'aba', $m);
+    $i = 0;
+    do { $i++; } while ($i < $n && ($m = [7]));
+    return shape($m);
+}
+function for_update(int $n): string {
+    preg_match_all('/(a+)/', 'aba', $m);
+    for ($i = 0; $i < $n; $i++, $m = [7]) {}
+    return shape($m);
+}
+function if_condition(bool $c): string {
+    preg_match_all('/(a+)/', 'aba', $m);
+    if ($c && ($m = [7])) { return 't' . shape($m); }
+    return 'f' . shape($m);
+}
+function ternary_arm(bool $c): string {
+    preg_match_all('/(a+)/', 'aba', $m);
+    $r = $c ? ($m = [7]) : [0];
+    return shape($m) . count($r);
+}
+function coalesce_default(?int $x): string {
+    preg_match_all('/(a+)/', 'aba', $m);
+    $r = $x ?? ($m = [7]);
+    return shape($m);
+}
+function switch_case(int $k): string {
+    preg_match_all('/(a+)/', 'aba', $m);
+    switch ($k) { case 1: $m = [7]; break; case 2: $m = 'x'; break; }
+    return shape($m);
+}
+function try_body(bool $c): string {
+    preg_match_all('/(a+)/', 'aba', $m);
+    try { if ($c) { throw new Exception('x'); } $m = [7]; } catch (Exception $e) { }
+    return shape($m);
+}
+function sorted_row(string $s): array {
+    if (!preg_match_all('/\d/', $s, $m)) { return []; }
+    $m = $m[0];
+    sort($m);
+    return array_unique($m);
+}
+echo while_condition(0), while_condition(1), '|', for_condition(0), for_condition(1), '|';
+echo do_while_condition(1), do_while_condition(2), '|', for_update(0), for_update(1), '|';
+echo if_condition(true), if_condition(false), '|', ternary_arm(true), ternary_arm(false), '|';
+echo coalesce_default(null), coalesce_default(1), '|', switch_case(0), switch_case(1), switch_case(2), '|';
+echo try_body(true), try_body(false), '|', implode(',', sorted_row('b3a1a3')), "\n";
+"#);
+    assert_eq!(out, "a2i7|a2i7|a2i7|a2i7|ti7fa2|i71a21|i7a2|a2i7sx|a2i7|1,3\n");
+}

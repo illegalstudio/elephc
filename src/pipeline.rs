@@ -1226,8 +1226,13 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     let phase_started = Instant::now();
     // Tail-sinking clones the tail of an `if`/`switch`/`try` into every branch, and a clone keeps
     // the original's spans — the same span-keyed hazard, in the other pass that clones.
-    let ast = post_typecheck_optimizer
-        .eliminate_dead_code(ast, check_result.local_binding_decision_spans());
+    // A branch that boxes a local on one path only receives no tail: the tail was checked
+    // against the joined `mixed` type, which the path that skips the store does not hold.
+    let ast = post_typecheck_optimizer.eliminate_dead_code(
+        ast,
+        check_result.local_binding_decision_spans(),
+        check_result.branch_boxed_store_sites.clone(),
+    );
     timings.record_since("dce", phase_started);
 
     crate::progress::phase("decl-reach");

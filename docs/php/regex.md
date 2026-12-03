@@ -178,10 +178,11 @@ stores `$matches` as `array<mixed>`, because the cell shape then depends on the
 flags.
 
 The variable can still be given another value afterwards, as in
-`$matches = $matches[0];`. Another array assigned in the statement list the call
-ran in makes it `array<mixed>` again. Any other value makes it `mixed`, and so
-does any assignment on one path of a branch or in a loop body the call is not
-part of, because the other path still holds the captures:
+`$matches = $matches[0];`. Another array assigned by a statement of the statement
+list the call ran in makes it `array<mixed>` again. Any other value makes it
+`mixed`, and so does any assignment on one path of a branch, in a loop body the
+call is not part of, or inside a larger expression such as a loop condition,
+because the other path still holds the captures:
 
 ```php
 <?php

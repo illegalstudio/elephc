@@ -645,7 +645,7 @@ pub(crate) struct Checker {
     /// Locals of the current body that a `preg_match()` / `preg_match_all()` call wrote its
     /// captures to, each with the statement block the call ran in
     /// ([`Checker::current_statement_block`]). EIR lowering stores such an output in a typed array
-    /// slot, so two parts of the checker treat these names specially:
+    /// slot, so the checker follows these names more closely than other array locals:
     ///
     /// - An `if` statement snapshots their type on entry and restores it before each sibling arm
     ///   (`snapshot_conditional_flow_inputs`), like the boxed locals it already tracks. A rebind
@@ -654,19 +654,27 @@ pub(crate) struct Checker {
     /// - The typed `array<array<string>>` capture used to be `array<mixed>`, which let code rebind
     ///   the variable to another array or to one of its own rows (`$m = $m[0]`).
     ///   `merge_local_assignment_type` retries a failed merge against that wider contract.
+    /// - A store that makes one of them `mixed` is recorded as a boxed store site
+    ///   ([`Checker::regex_output_rebind_sites`]).
     ///
     /// Reset per body, like every other fact about a frame's locals.
     pub regex_output_locals: HashMap<String, u64>,
     /// The statement list being checked: `0` for a body's own statements, and a fresh number for
     /// every nested list (an `if` arm, a loop body, a `switch` case, a `try` block) each time it
-    /// is walked. Two stores under the same number run one after the other with no branch
-    /// between them, which is what lets a rebind of a regex output keep a concrete type.
+    /// is walked. Two STATEMENTS under the same number run one after the other with no branch
+    /// between them, which is what lets a statement-form rebind of a regex output keep a
+    /// concrete type. An expression does not have that property: a loop condition is inferred
+    /// under the number of the list the loop stands in, and may not run at all.
     pub current_statement_block: u64,
     /// The last number handed out for [`Checker::current_statement_block`].
     pub statement_block_serial: u64,
     /// The store sites this checker added to `mixed_storage_store_sites` for a regex output
-    /// rebound to `mixed`, so a later walk that decides the site again can withdraw exactly its
-    /// own entry and leave the pre-scan's entries alone.
+    /// that a store made `mixed`. Lowering boxes the value there, and the AST optimizer keeps
+    /// the code after the enclosing branch out of its arms
+    /// (`CheckResult::branch_boxed_store_sites`): the path that skips the store still holds the
+    /// capture array, which code checked against `mixed` cannot always be lowered for. Kept
+    /// apart from the pre-scan's entries so a later walk that decides the site again withdraws
+    /// exactly its own.
     pub regex_output_rebind_sites: HashSet<(Span, String)>,
     /// Locals of the current body that a reference can reach: `=&` target or source,
     /// by-reference closure captures (`use (&$x)`), any plain variable passed to a
@@ -1823,6 +1831,8 @@ fn check_types_on_compiler_stack(
         buffer_read_sites: checker.buffer_read_observations.into_iter()
             .filter_map(|(span, buffer)| buffer.then_some(span)).collect(),
         scalar_guard_arg_sites: checker.scalar_guard_arg_sites,
+        branch_boxed_store_sites: checker.regex_output_rebind_sites.into_iter()
+            .map(|(span, _)| span).collect(),
         first_class_builtin_call_types: checker.first_class_builtin_call_types,
         loop_storage_types: checker.loop_storage_types,
         string_incdec_locals: checker.string_incdec_locals,

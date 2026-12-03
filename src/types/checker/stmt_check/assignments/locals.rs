@@ -1272,28 +1272,27 @@ fn merge_local_assignment_type(
             // any array and any `mixed` read of its own cells. Rebinding such a local falls back
             // to that contract instead of failing against the narrower capture type.
             //
-            // Another array stored in the block the capture ran in keeps `array<mixed>` here and
-            // its own type in lowering: nothing branches between the two stores, so every later
-            // read sees the new array. Any other store makes the local `mixed` on both sides,
-            // and is recorded as a boxed store site: a store on one path of a branch leaves the
-            // capture on the other, and code after the join is lowered once per path, so a
-            // concrete type would reach operations that only exist for the other path's value.
-            // The name stays a regex output: a sibling `if` arm is checked against the capture.
+            // Another array stored by a STATEMENT of the list the capture ran in keeps
+            // `array<mixed>` here and its own type in lowering: nothing branches between the
+            // two stores, so every later read sees the new array. Any other store makes the
+            // local `mixed` and is recorded as a boxed store site, because the path that skips
+            // it still holds the capture. That includes an expression-form store, which can sit
+            // in a condition of that same list and not run at all (`while ($i < $n && ($m =
+            // [7]))`). The name stays a regex output: a sibling `if` arm is checked against the
+            // capture.
             let captured_in = checker.regex_output_locals.get(name).copied()
                 .filter(|_| crate::builtins::is_preg_capture_matrix(existing));
             if let Some(captured_in) = captured_in {
                 let legacy = PhpType::Array(Box::new(PhpType::Mixed));
-                let same_block = captured_in == checker.current_statement_block;
-                let rebound = same_block
+                let straight_line = stmt_form && captured_in == checker.current_statement_block;
+                let rebound = straight_line
                     .then(|| checker.merged_assignment_type(&legacy, ty))
                     .flatten()
                     .unwrap_or(PhpType::Mixed);
                 let boxed_store = rebound == PhpType::Mixed;
-                if !boxed_store || (stmt_form && span.identifies_a_node()) {
+                if !boxed_store || span.identifies_a_node() {
                     if boxed_store {
-                        checker.regex_output_rebind_sites.insert((span, name.to_string()));
-                        checker.mixed_storage_store_sites.entry(span).or_default()
-                            .insert(name.to_string());
+                        record_regex_output_rebind(checker, name, span);
                     }
                     env.insert(name.to_string(), rebound);
                     return Ok(());
@@ -1441,6 +1440,23 @@ fn merge_local_assignment_type(
                     checker.numeric_region_retypes.insert((span, name.to_owned()));
                 }
             }
+            // A regex output that an ordinary merge widens to `mixed` (`$m = $v;` after a
+            // flag-form capture) diverges from the path that skips the store the same way as
+            // the fallback above, and is recorded like it.
+            //
+            // So does an EXPRESSION-form store of a different array (`while ($i < $n && ($m =
+            // [7]))` on a loop's second walk, where the capture already joined to
+            // `array<mixed>`): lowering stores an expression's value at the value's own type,
+            // without the conversion to the local's storage a statement gets, so the path that
+            // skips it would read the capture through the stored array's layout. Such a store
+            // binds `mixed` as well.
+            let regex_output = checker.regex_output_locals.contains_key(name) && span.identifies_a_node();
+            let unconverted_expression_store = regex_output && !stmt_form && merged_ty != *ty
+                && matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. });
+            let merged_ty = if unconverted_expression_store { PhpType::Mixed } else { merged_ty };
+            if regex_output && merged_ty == PhpType::Mixed && *existing != PhpType::Mixed {
+                record_regex_output_rebind(checker, name, span);
+            }
             if &merged_ty != existing {
                 env.insert(name.to_string(), merged_ty);
             }
@@ -1457,6 +1473,15 @@ fn merge_local_assignment_type(
         env.insert(name.to_string(), ty.clone());
     }
     Ok(())
+}
+
+/// Files `span` as a boxed store site of the regex output `name`.
+///
+/// See [`Checker::regex_output_rebind_sites`]. The site also enters `mixed_storage_store_sites`,
+/// the map lowering and the AST optimizer read.
+fn record_regex_output_rebind(checker: &mut Checker, name: &str, span: Span) {
+    checker.regex_output_rebind_sites.insert((span, name.to_string()));
+    checker.mixed_storage_store_sites.entry(span).or_default().insert(name.to_string());
 }
 
 /// Returns whether a type-compatible reassignment should still start a FRESH binding, so two

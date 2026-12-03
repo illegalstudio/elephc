@@ -26,7 +26,8 @@ mod switch;
 mod terminators;
 
 pub(crate) use binding_decisions::{
-    expr_carries_local_binding_decision, stmts_carry_local_binding_decision,
+    expr_carries_local_binding_decision, stmt_boxes_a_local_on_one_path,
+    stmts_carry_local_binding_decision,
 };
 pub(crate) use common::*;
 pub(crate) use cfg::*;

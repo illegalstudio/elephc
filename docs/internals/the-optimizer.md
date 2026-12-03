@@ -25,7 +25,7 @@ Today the AST optimizer is split into six passes:
 2. `propagate_constants(program, mixed_storage_locals, buffer_read_sites)` runs after successful type checking
 3. `prune_constant_control_flow(program, binding_decision_spans)` runs after propagation and warning collection
 4. `normalize_control_flow(program, binding_decision_spans)` runs after pruning and rewrites structurally equivalent control-flow shells into simpler AST shapes
-5. `eliminate_dead_code(program, binding_decision_spans)` runs after normalization and removes leftover unreachable or non-observable statements from the already-normalized AST
+5. `eliminate_dead_code(program, binding_decision_spans, branch_boxed_store_sites)` runs after normalization and removes leftover unreachable or non-observable statements from the already-normalized AST
 6. `prune_unreachable_declarations(program, check_result, options)` runs after DCE and removes unreachable functions, classes, and methods while reconciling checker metadata
 
 The extra arguments from the third pass on are the checker's local-binding decisions
@@ -34,7 +34,12 @@ node keeps the original's span, so **no pass may duplicate a node carrying one**
 single checker decision to two syntactic sites. Two passes clone today, and both consult the set and
 veto themselves — DCE's tail-sinking, and the single-case `switch` rewrite reached from the prune and
 normalize phases (which otherwise materializes a `switch` default body into both branches of a
-synthesized `if`). `propagate_constants` takes the mixed-storage local NAMES for a related reason:
+synthesized `if`). Tail-sinking has one more veto, on the branch statement instead of the tail:
+a branch that contains a store from `CheckResult::branch_boxed_store_sites` (the third argument
+of `eliminate_dead_code`) receives no tail. Such a store boxes a local on its
+own path only, the tail was checked against the joined `mixed` type, and a copy sunk into the path
+that skips the store would be lowered against the concrete value that path still holds.
+`propagate_constants` takes the mixed-storage local NAMES for a related reason:
 it must not substitute a literal for a read of a local the checker boxed as `mixed`.
 It also consumes `CheckResult::buffer_read_sites`: indexed reads proven to use
 native buffer storage at every checker observation of that source span. Those
