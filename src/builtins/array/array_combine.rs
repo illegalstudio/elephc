@@ -20,8 +20,8 @@ use crate::types::{array_key_type_from_value_type, PhpType};
 builtin! {
     contract: "array_combine",
     check: check,
-    semantics: crate::builtins::semantics::runtime_fn_semantics(
-        crate::ir::RuntimeFnId::ArrayCombine,
+    semantics: crate::builtins::semantics::with_boxed_element_effects(
+        crate::builtins::semantics::runtime_fn_semantics(crate::ir::RuntimeFnId::ArrayCombine),
     ),
 }
 

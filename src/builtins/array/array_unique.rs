@@ -20,8 +20,8 @@ use crate::types::PhpType;
 builtin! {
     contract: "array_unique",
     check: check,
-    semantics: crate::builtins::semantics::runtime_fn_semantics(
-        crate::ir::RuntimeFnId::ArrayUnique,
+    semantics: crate::builtins::semantics::with_boxed_element_effects(
+        crate::builtins::semantics::runtime_fn_semantics(crate::ir::RuntimeFnId::ArrayUnique),
     ),
 }
 
