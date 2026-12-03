@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::codegen_support::data_section::comm_directive;
 use crate::codegen_support::platform::Target;
-use crate::codegen_support::sentinels::{CANONICAL_SCALAR_PROPERTY_FLAG, JSON_DECLARED_PROPERTY_FLAG, JSON_REFERENCE_PROPERTY_FLAG, SERPROP_FALSE_ONLY_BIT, SERPROP_REFERENCE_PROPERTY_FLAG, SERPROP_MIXED_REFERENCE_PROPERTY_FLAG, TAGGED_SCALAR_PROPERTY_TAG};
+use crate::codegen_support::sentinels::{CANONICAL_SCALAR_PROPERTY_FLAG, JSON_DECLARED_PROPERTY_FLAG, JSON_REFERENCE_PROPERTY_FLAG, SERPROP_FALSE_ONLY_BIT, SERPROP_REFERENCE_PROPERTY_FLAG, SERPROP_MIXED_REFERENCE_PROPERTY_FLAG, NULL_ONLY_PROPERTY_TAG, TAGGED_SCALAR_PROPERTY_TAG};
 use crate::codegen_support::source_method_adapters::{self, MethodAbiPlan, MethodKind};
 use crate::names::{
     enum_case_symbol, function_variant_active_symbol, interface_method_wrapper_symbol, mangle_fqn,
@@ -1443,6 +1443,9 @@ pub(crate) fn emit_runtime_data_user(
         for (prop_index, (prop_name, prop_ty)) in &public_props {
             let tag = if prop_ty.codegen_repr() == PhpType::TaggedScalar {
                 TAGGED_SCALAR_PROPERTY_TAG
+            } else if property_slot_is_null_only(class_info, *prop_index, prop_name, prop_ty) {
+                // A null-only untyped slot holds the null sentinel, which tag 0 printed as an int.
+                NULL_ONLY_PROPERTY_TAG
             } else if crate::types::is_nullable_pointer_type(prop_ty) {
                 // A `?ptr<T>` slot holds the bare pointer word (null is 0), like a `ptr` slot.
                 0
@@ -1591,7 +1594,7 @@ pub(crate) fn emit_runtime_data_user(
                 .get(*prop_name)
                 .copied()
                 .unwrap_or(8 + prop_index * 16);
-            let tag = serialized_property_payload_tag(prop_ty)
+            let tag = property_row_payload_tag(class_info, *prop_index, prop_name, prop_ty)
                 | if class_info.property_slot_is_reference(*prop_index, prop_name) {
                     SERPROP_REFERENCE_PROPERTY_FLAG
                 } else { 0 }
@@ -4500,7 +4503,7 @@ fn serprop_widens_int_to_float(prop_ty: &PhpType) -> bool {
 /// inline `{payload, tag}` pair gets `TAGGED_SCALAR_PROPERTY_TAG`. A `Closure`
 /// property holds its callable descriptor directly (tag 10), never a Mixed box.
 fn prop_value_tag(class_info: &ClassInfo, prop_name: &str, prop_ty: &PhpType, index: usize) -> u64 {
-    serialized_property_payload_tag(prop_ty)
+    property_row_payload_tag(class_info, index, prop_name, prop_ty)
         | if class_info.property_slot_is_reference(index, prop_name) { SERPROP_REFERENCE_PROPERTY_FLAG } else { 0 }
         | canonical_scalar_property_flag(class_info, index, prop_ty)
 }
@@ -4513,6 +4516,30 @@ fn canonical_scalar_property_flag(class: &ClassInfo, index: usize, ty: &PhpType)
     {
         CANONICAL_SCALAR_PROPERTY_FLAG
     } else { 0 }
+}
+
+/// Returns whether a property slot is the null-only storage of an untyped property.
+///
+/// The checker leaves an untyped property at `Void` when no write in the program gives it a
+/// non-null value, and its propinit stores the in-band null sentinel. Such a slot owns nothing
+/// and cannot hold any other value, so every descriptor must call it PHP null
+/// ([`NULL_ONLY_PROPERTY_TAG`]) instead of an int or a boxed Mixed cell. A by-reference slot is
+/// excluded: its low word is a cell pointer, not the sentinel.
+fn property_slot_is_null_only(class: &ClassInfo, index: usize, name: &str, ty: &PhpType) -> bool {
+    matches!(ty, PhpType::Void | PhpType::Never) && !class.property_slot_is_reference(index, name)
+}
+
+/// Returns the payload tag a `_class_serprop_*` / var_dump / print_r row carries for a property.
+///
+/// A null-only slot is runtime tag 8 so the walkers render it as null without reading the
+/// word; every other slot keeps the tag [`serialized_property_payload_tag`] derives from its
+/// storage type.
+fn property_row_payload_tag(class: &ClassInfo, index: usize, name: &str, ty: &PhpType) -> u64 {
+    if property_slot_is_null_only(class, index, name, ty) {
+        NULL_ONLY_PROPERTY_TAG
+    } else {
+        serialized_property_payload_tag(ty)
+    }
 }
 
 /// Returns the logical serialization tag of a property's native payload after following its cell.

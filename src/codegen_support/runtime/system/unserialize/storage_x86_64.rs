@@ -12,7 +12,7 @@
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::runtime::data::UNSER_PROPERTY_ASSIGN_PREFIX;
 use crate::codegen_support::sentinels::{
-    SERPROP_REFERENCE_PROPERTY_FLAG, SERPROP_FALSE_ONLY_BIT, TAGGED_SCALAR_PROPERTY_TAG, TAGGED_SCALAR_TAG_INT,
+    NULL_ONLY_PROPERTY_TAG, SERPROP_REFERENCE_PROPERTY_FLAG, SERPROP_FALSE_ONLY_BIT, TAGGED_SCALAR_PROPERTY_TAG, TAGGED_SCALAR_TAG_INT,
     TAGGED_SCALAR_TAG_NULL, UNINITIALIZED_TYPED_PROPERTY_SENTINEL,
 };
 
@@ -61,6 +61,12 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("add r8, 1");                                           // next byte
     emitter.instruction("jmp __rt_obj_store_prop_cmp");                         // continue comparing
     emitter.label("__rt_obj_store_prop_match");
+    // -- a null-only untyped slot has no storage for a value: drop it, but never as a dynamic property --
+    emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // reload the row pointer
+    emitter.instruction("mov rax, QWORD PTR [rax + 24]");                       // row value tag and storage flags
+    emitter.instruction("and rax, 255");                                        // storage flags never participate in value dispatch
+    emitter.instruction(&format!("cmp rax, {}", NULL_ONLY_PROPERTY_TAG));       // is this the null-only property row?
+    emitter.instruction("je __rt_obj_store_prop_ignore");                       // the slot keeps its null sentinel; the declared name must not reach the dynamic-property hash
     // -- reject a hydrated value whose boxed tag the declared property type does not accept --
     emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // row index
     emitter.instruction("mov r9, QWORD PTR [rdi]");                             // class id from the object header

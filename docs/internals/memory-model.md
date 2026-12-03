@@ -327,6 +327,18 @@ and rewrites an accepted `int` into a `float` only when the declared type includ
 (`_class_gc_desc_*`) records the slot as `0`: it owns
 no heap reference, and tag 7 there had handed the payload to decref, clone and cycle marking.
 
+An untyped property that no write in the program gives a non-null value stays `Void` in the
+checker and holds the in-band null sentinel in its low word. Its descriptors disagreed the same
+way: `_class_json_desc_*` called it an int (`json_encode` printed `9223372036854775806`) and the
+`var_dump`/`print_r`/`serialize` tables called it a boxed Mixed cell (`var_dump` dereferenced the
+sentinel and crashed). They now carry `NULL_ONLY_PROPERTY_TAG` (8, PHP null), which every walker
+already renders as `NULL` without reading the word, for a non-reference slot of type `Void` or
+`Never` (`property_slot_is_null_only` in `runtime/data/user.rs`). The GC descriptor keeps `0`.
+`__rt_obj_store_prop` drops a hydrated value aimed at such a row because the slot has no storage
+for it; before, it stored a boxed cell there that the GC descriptor did not own. The row is still
+found by name, so the value is dropped and never lands in the object's dynamic-property hash, which
+only an undeclared name reaches.
+
 ### Pointer values
 
 Pointers are stored as raw 64-bit addresses. An opaque pointer and a typed `ptr<T>` value have the same runtime representation; the type tag only exists in the checker. Null pointers use address `0x0`, and dereference helpers explicitly trap on null via `__rt_ptr_check_nonnull`.
