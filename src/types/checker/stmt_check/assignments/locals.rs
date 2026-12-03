@@ -1175,6 +1175,14 @@ fn merge_local_assignment_type(
     // the retype of a `$w = …` at the same position in a library. Exactly ONE name leaves the
     // span's set of re-bound locals; the key itself goes only once the set is empty.
     checker.numeric_region_retypes.remove(&(span, name.to_owned()));
+    if checker.regex_output_rebind_sites.remove(&(span, name.to_owned())) {
+        if let Some(boxed) = checker.mixed_storage_store_sites.get_mut(&span) {
+            boxed.remove(name);
+            if boxed.is_empty() {
+                checker.mixed_storage_store_sites.remove(&span);
+            }
+        }
+    }
     if checker
         .local_retype_sites
         .get(&span)
@@ -1262,16 +1270,34 @@ fn merge_local_assignment_type(
         if merged_ty.is_none() {
             // A typed regex capture took the place of an `array<mixed>` output, which accepted
             // any array and any `mixed` read of its own cells. Rebinding such a local falls back
-            // to that contract instead of failing against the narrower capture type: another
-            // array keeps `array<mixed>`, anything else makes the local `mixed`. EIR lowering
-            // widens the frame slot the same way when it meets the store.
-            if checker.typed_capture_locals.remove(name)
-                && crate::builtins::is_preg_capture_matrix(existing)
-            {
+            // to that contract instead of failing against the narrower capture type.
+            //
+            // Another array stored in the block the capture ran in keeps `array<mixed>` here and
+            // its own type in lowering: nothing branches between the two stores, so every later
+            // read sees the new array. Any other store makes the local `mixed` on both sides,
+            // and is recorded as a boxed store site: a store on one path of a branch leaves the
+            // capture on the other, and code after the join is lowered once per path, so a
+            // concrete type would reach operations that only exist for the other path's value.
+            // The name stays a regex output: a sibling `if` arm is checked against the capture.
+            let captured_in = checker.regex_output_locals.get(name).copied()
+                .filter(|_| crate::builtins::is_preg_capture_matrix(existing));
+            if let Some(captured_in) = captured_in {
                 let legacy = PhpType::Array(Box::new(PhpType::Mixed));
-                let rebound = checker.merged_assignment_type(&legacy, ty).unwrap_or(PhpType::Mixed);
-                env.insert(name.to_string(), rebound);
-                return Ok(());
+                let same_block = captured_in == checker.current_statement_block;
+                let rebound = same_block
+                    .then(|| checker.merged_assignment_type(&legacy, ty))
+                    .flatten()
+                    .unwrap_or(PhpType::Mixed);
+                let boxed_store = rebound == PhpType::Mixed;
+                if !boxed_store || (stmt_form && span.identifies_a_node()) {
+                    if boxed_store {
+                        checker.regex_output_rebind_sites.insert((span, name.to_string()));
+                        checker.mixed_storage_store_sites.entry(span).or_default()
+                            .insert(name.to_string());
+                    }
+                    env.insert(name.to_string(), rebound);
+                    return Ok(());
+                }
             }
             // `existing` may be a FLOW FACT rather than the binding: inside a guarded region the
             // environment holds the guard's view, and `$g = glob(…); if ($g === false) { $g =
@@ -1422,6 +1448,7 @@ fn merge_local_assignment_type(
     } else {
         // A fresh binding: remember the conditional depth it was created at, so a later
         // depth-0 `unset`/retype knows whether the store that created it definitely ran.
+        checker.regex_output_locals.remove(name);
         checker
             .local_binding_depth
             .insert(name.to_string(), checker.local_conditional_depth);

@@ -131,6 +131,20 @@ pub(super) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value:
     } else {
         contextualize_local_assignment(ctx, name, value, lowered, span)
     };
+    // A marked name's slot is already boxed, so the value arrives boxed too. A regex output the
+    // checker re-bound to `mixed` at this site (`Checker::regex_output_rebind_sites`) still holds
+    // its typed capture array, and the value was contextualized against that: box it here.
+    let lowered = if mixed_storage_site
+        && !matches!(
+            lowered.ir_type,
+            IrType::Heap(crate::ir::IrHeapKind::Mixed | crate::ir::IrHeapKind::Union)
+        )
+        && ctx.local_type(name).codegen_repr() != PhpType::Mixed
+    {
+        ctx.box_value_as_mixed(lowered, PhpType::Mixed, Some(span))
+    } else {
+        lowered
+    };
     let php_type = if mixed_storage_site {
         PhpType::Mixed
     } else {

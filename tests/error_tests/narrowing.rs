@@ -546,3 +546,22 @@ fn test_compound_guard_is_dropped_when_the_operand_can_write_the_place() {
         expect_error(source, "return type expects string, got string|null");
     }
 }
+
+/// A regex output rebound in one `if` arm keeps its capture type in the sibling arm. The shared
+/// environment used to carry the rebound `mixed` into the `else`, where the capture then passed
+/// for a `string` argument.
+#[test]
+fn test_regex_output_rebound_in_one_arm_keeps_its_capture_in_the_sibling_arm() {
+    for (body, capture) in [
+        (r#"preg_match_all("/(a+)/", "aba", $m); if ($c) { $m = "x"; } else { return need($m); }"#, "array<array<string>>"),
+        (r#"preg_match_all("/(a+)/", "aba", $m); if ($c) { $m = $m[1][0]; } else { return need($m); }"#, "array<array<string>>"),
+        (r#"preg_match_all("/(a+)/", "aba", $m, PREG_PATTERN_ORDER); if ($c) { $m = $v; } else { return need($m); }"#, "array<mixed>"),
+        (r#"preg_match("/(a+)/", "aba", $m); if ($c) { $m = $v; } elseif ($v === 1) { return need($m); }"#, "array<string>"),
+    ] {
+        let source = format!("<?php declare(strict_types=1); function need(string $s): int {{ return strlen($s); }} function f(bool $c, mixed $v): int {{ {body} return 0; }} echo f(false, 1);");
+        let error = check_source(&source).expect_err(body);
+        assert!(error.contains(&format!("parameter $s expects string, got {capture}")), "{body}: {error}");
+    }
+    // The sibling arm can still rebind the capture it kept.
+    expect_no_error(r#"<?php function f(bool $c): int { preg_match_all("/(a+)/", "aba", $m); if ($c) { $m = "x"; } else { $m = $m[0]; return count($m); } return 0; } echo f(false);"#);
+}

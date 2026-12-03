@@ -178,8 +178,20 @@ stores `$matches` as `array<mixed>`, because the cell shape then depends on the
 flags.
 
 The variable can still be given another value afterwards, as in
-`$matches = $matches[0];`: another array makes it `array<mixed>` again, and any
-other value makes it `mixed`. A `$matches` that is a reference to `array<mixed>`
+`$matches = $matches[0];`. Another array assigned in the statement list the call
+ran in makes it `array<mixed>` again. Any other value makes it `mixed`, and so
+does any assignment on one path of a branch or in a loop body the call is not
+part of, because the other path still holds the captures:
+
+```php
+<?php
+preg_match_all('/\d+/', $text, $matches);
+if ($firstOnly) {
+    $matches = $matches[0][0]; // $matches is mixed from here on
+}
+```
+
+A `$matches` that is a reference to `array<mixed>`
 storage (a by-reference `array` parameter, or an alias of an array with mixed
 cells) keeps boxed cells. `array_map()` and `usort()` do not accept an array of
 string arrays yet, so apply them to a row (`array_map($fn, $matches[1])`) rather

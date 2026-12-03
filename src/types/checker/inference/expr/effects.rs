@@ -429,11 +429,7 @@ impl Checker {
                         if let Some(name) = output_variable(arg) {
                             self.record_local_storage_effect(name, &output_ty);
                             self.definitely_bound_locals.insert(name.clone());
-                            if crate::builtins::is_preg_capture_matrix(&output_ty) {
-                                self.typed_capture_locals.insert(name.clone());
-                            } else {
-                                self.typed_capture_locals.remove(name);
-                            }
+                            self.regex_output_locals.insert(name.clone(), self.current_statement_block);
                             env.insert(name.clone(), output_ty);
                         }
                     }

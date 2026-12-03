@@ -642,14 +642,32 @@ pub(crate) struct Checker {
     pub narrowed_local_origins: HashMap<String, NarrowedLocalOrigin>,
     /// Monotonic binding revisions distinguish a fresh guard from an intervening store.
     pub next_guard_binding_revision: u64,
-    /// Locals of the current body whose present type was written by a typed regex capture:
-    /// `preg_match_all()` without `$flags` or `$offset`, typed `array<array<string>>`.
+    /// Locals of the current body that a `preg_match()` / `preg_match_all()` call wrote its
+    /// captures to, each with the statement block the call ran in
+    /// ([`Checker::current_statement_block`]). EIR lowering stores such an output in a typed array
+    /// slot, so two parts of the checker treat these names specially:
     ///
-    /// The same output used to be `array<mixed>`, which let code rebind the variable to another
-    /// array or to one of its own rows (`$m = $m[0]`). `merge_local_assignment_type` therefore
-    /// retries a failed merge for these names against that wider contract instead of reporting
-    /// it. Reset per body, like every other fact about a frame's locals.
-    pub typed_capture_locals: HashSet<String>,
+    /// - An `if` statement snapshots their type on entry and restores it before each sibling arm
+    ///   (`snapshot_conditional_flow_inputs`), like the boxed locals it already tracks. A rebind
+    ///   in one arm would otherwise widen the shared environment for the other arm too, where
+    ///   lowering still reads the capture array.
+    /// - The typed `array<array<string>>` capture used to be `array<mixed>`, which let code rebind
+    ///   the variable to another array or to one of its own rows (`$m = $m[0]`).
+    ///   `merge_local_assignment_type` retries a failed merge against that wider contract.
+    ///
+    /// Reset per body, like every other fact about a frame's locals.
+    pub regex_output_locals: HashMap<String, u64>,
+    /// The statement list being checked: `0` for a body's own statements, and a fresh number for
+    /// every nested list (an `if` arm, a loop body, a `switch` case, a `try` block) each time it
+    /// is walked. Two stores under the same number run one after the other with no branch
+    /// between them, which is what lets a rebind of a regex output keep a concrete type.
+    pub current_statement_block: u64,
+    /// The last number handed out for [`Checker::current_statement_block`].
+    pub statement_block_serial: u64,
+    /// The store sites this checker added to `mixed_storage_store_sites` for a regex output
+    /// rebound to `mixed`, so a later walk that decides the site again can withdraw exactly its
+    /// own entry and leave the pre-scan's entries alone.
+    pub regex_output_rebind_sites: HashSet<(Span, String)>,
     /// Locals of the current body that a reference can reach: `=&` target or source,
     /// by-reference closure captures (`use (&$x)`), any plain variable passed to a
     /// by-reference parameter, and BOTH names a `foreach ($arr as &$v)` touches — the iterable
@@ -901,7 +919,8 @@ pub(crate) struct SavedLocalBindingScope {
     binding_depth: HashMap<String, u32>,
     definitely_bound: HashSet<String>,
     narrowed_origins: HashMap<String, NarrowedLocalOrigin>,
-    typed_captures: HashSet<String>,
+    regex_outputs: HashMap<String, u64>,
+    statement_block: u64,
     loop_flow_frames: Vec<loop_flow::LoopFlowFrame>,
     finally_flow_frames: Vec<finally_flow::FinallyFlowFrame>,
     ref_aliased: HashSet<String>,
@@ -1123,7 +1142,8 @@ impl Checker {
             // checked inside that branch binds its own name in its own frame, so inheriting the
             // origin would measure the closure's store against a binding it does not own.
             narrowed_origins: std::mem::take(&mut self.narrowed_local_origins),
-            typed_captures: std::mem::take(&mut self.typed_capture_locals),
+            regex_outputs: std::mem::take(&mut self.regex_output_locals),
+            statement_block: std::mem::take(&mut self.current_statement_block),
             loop_flow_frames: std::mem::take(&mut self.loop_flow_frames),
             finally_flow_frames: std::mem::take(&mut self.finally_flow_frames),
             ref_aliased: std::mem::take(&mut self.ref_aliased_locals),
@@ -1173,7 +1193,8 @@ impl Checker {
         self.local_binding_depth = saved.binding_depth;
         self.definitely_bound_locals = saved.definitely_bound;
         self.narrowed_local_origins = saved.narrowed_origins;
-        self.typed_capture_locals = saved.typed_captures;
+        self.regex_output_locals = saved.regex_outputs;
+        self.current_statement_block = saved.statement_block;
         self.loop_flow_frames = saved.loop_flow_frames;
         self.finally_flow_frames = saved.finally_flow_frames;
         self.ref_aliased_locals = saved.ref_aliased;

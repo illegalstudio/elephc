@@ -11,7 +11,8 @@
 //!   type. It used to be a boxed `Mixed` cell while the checker typed it as an array, which gave
 //!   typed consumers the box instead of the array.
 //! - Calls that pass `$flags` or `$offset` keep `array<mixed>` cells.
-//! - Rebinding a typed output falls back to the `array<mixed>` contract it had before.
+//! - Rebinding a typed output falls back to the `array<mixed>` contract it had before. A rebind
+//!   on one path of a branch makes the local `mixed` for the checker and for lowering alike.
 
 use crate::support::*;
 
@@ -215,4 +216,99 @@ function assigned(): void { $m = []; preg_match_all('/a/', 'aa', $m); $m = $m[0]
 row(); cell(); other(); branch(true); branch(false); loop(); assigned();
 "#);
     assert_eq!(out, "2a|b|1after|2|2|1|1|22|2|2\n");
+}
+
+/// A typed output rebound on one path of a branch reads as `mixed` after the join: the row and
+/// the capture, a cell and the capture, three different arms, a rebind in the arm the call
+/// guards, a loop body that may not run, a keyed array, and a `continue` before the rebind.
+/// With a concrete type on each path, code after the join was lowered for a string on the path
+/// that still held the capture, which failed to compile ("count for PHP type Str").
+#[test]
+fn preg_match_all_output_rebound_in_a_branch_is_mixed_after_the_join() {
+    let out = run_clean(r#"<?php
+declare(strict_types=1);
+function rows(bool $c): string {
+    preg_match_all('/a/', 'aa', $m);
+    if ($c) { $m = $m[0]; }
+    return (is_array($m[0]) ? 'rows' : 'cells') . count($m);
+}
+function cell(bool $c): string {
+    preg_match_all('/(a)(b)?/', 'ab a', $m);
+    if ($c) { $m = $m[1][0]; }
+    return is_array($m) ? 'arr' . count($m) : $m;
+}
+function arms(int $k): string {
+    preg_match_all('/(a+)(b)?/', 'aab a', $m);
+    if ($k === 0) { $m = $m[0]; } elseif ($k === 1) { $m = $m[1][0]; } else { $m = count($m[2]) . '/' . implode(',', $m[1]); }
+    return is_array($m) ? implode('+', $m) : $m;
+}
+function condition(string $s): string {
+    if (preg_match_all('/(a+)/', $s, $m)) { $m = $m[1]; } else { $m = []; }
+    return implode(',', $m);
+}
+function looped(bool $c): string {
+    preg_match_all('/a/', 'aa', $m);
+    while ($c) { $m = count($m[0]); break; }
+    return (string) (is_int($m) ? $m : count($m));
+}
+function keyed(bool $c): string {
+    preg_match_all('/a/', 'aa', $m);
+    if ($c) { $m = ['k' => 'v']; }
+    $out = '';
+    foreach ($m as $k => $v) { $out .= $k . (is_array($v) ? count($v) : $v); }
+    return $out;
+}
+function skipped(array $subjects): string {
+    $out = '';
+    foreach ($subjects as $s) {
+        if (!preg_match_all('/\d/', $s, $m)) { continue; }
+        $m = $m[0];
+        $out .= implode('', array_unique($m)) . ';';
+    }
+    return $out;
+}
+echo rows(true), ' ', rows(false), '|', cell(true), ' ', cell(false), '|';
+echo arms(0), ' ', arms(1), ' ', arms(2), '|', condition('aa a'), ' ', condition('x'), '|';
+echo looped(true), ' ', looped(false), '|', keyed(true), ' ', keyed(false), '|', skipped(['a1', 'x', 'b221']), "\n";
+"#);
+    assert_eq!(out, "cells2 rows1|a arr3|aab+a aa 2/aa,a|aa,a |2 1|kv 02|1;21;\n");
+}
+
+/// The capture a skipped rebind leaves behind is refused by a `string` parameter with PHP's
+/// `TypeError`, for the typed output, the flag form and `preg_match()`. The array pointer was
+/// passed as the string, so the callee measured the array header.
+#[test]
+fn regex_output_left_by_an_untaken_branch_is_refused_by_a_string_parameter() {
+    let out = run_clean(r#"<?php
+declare(strict_types=1);
+function need_str(string $s): int { return strlen($s); }
+function joined(bool $c, string $s): int {
+    preg_match_all('/(a+)/', 'aba', $m);
+    if ($c) { $m = $s; }
+    return need_str($m);
+}
+function cell(bool $c): int {
+    preg_match_all('/(a+)/', 'aaba', $m);
+    if ($c) { $m = $m[1][0]; }
+    return need_str($m);
+}
+function flags(bool $c, mixed $v): int {
+    preg_match_all('/(a+)/', 'aba', $m, PREG_PATTERN_ORDER);
+    if ($c) { $m = $v; }
+    return need_str($m);
+}
+function first(bool $c, mixed $v): int {
+    preg_match('/(a+)/', 'aba', $m);
+    while ($c) { $m = $v; break; }
+    return need_str($m);
+}
+function report(callable $run): void {
+    try { echo $run(), ' '; } catch (TypeError $e) { echo str_replace(__FILE__, 'F', $e->getMessage()), "\n"; }
+}
+report(fn() => joined(true, 'xyz')); report(fn() => joined(false, 'xyz'));
+report(fn() => cell(true)); report(fn() => cell(false));
+report(fn() => flags(true, 'q')); report(fn() => flags(false, 'q'));
+report(fn() => first(true, 'loop')); report(fn() => first(false, 'loop'));
+"#);
+    assert_eq!(out, "3 need_str(): Argument #1 ($s) must be of type string, array given, called in F on line 7\n2 need_str(): Argument #1 ($s) must be of type string, array given, called in F on line 12\n1 need_str(): Argument #1 ($s) must be of type string, array given, called in F on line 17\n4 need_str(): Argument #1 ($s) must be of type string, array given, called in F on line 22\n");
 }
