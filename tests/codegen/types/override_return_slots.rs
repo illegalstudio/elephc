@@ -412,3 +412,50 @@ $c = new C; echo $c->bump()->onlyC(), "\n";
 c1
 "#);
 }
+
+/// A function body checked before method inference returns a concrete untyped parent's `return $this->s` slot as `mixed`, not as the syntactic `int` guess.
+#[test]
+fn test_override_return_slots_concrete_parent_with_guessed_return_reads_mixed_in_functions() {
+    assert_clean(compile_and_run_with_heap_debug(r#"<?php
+class P0 { public $s = "a"; function z() { return $this->s; } }
+class P1 extends P0 { function z() { return 5; } }
+function m(P0 $p) { return $p->z(); }
+var_dump(m(new P0), m(new P1));
+"#), r#"string(1) "a"
+int(5)
+"#);
+}
+
+/// The same guessed-return slot reached through an untyped abstract parent.
+#[test]
+fn test_override_return_slots_abstract_parent_with_guessed_return_reads_mixed_in_functions() {
+    assert_clean(compile_and_run_with_heap_debug(r#"<?php
+abstract class A { abstract function z(); }
+class A1 extends A { public $s = "a"; function z() { return $this->s; } }
+class A2 extends A { function z() { return 5; } }
+function m(A $p) { return $p->z(); }
+var_dump(m(new A1), m(new A2));
+"#), r#"string(1) "a"
+int(5)
+"#);
+}
+
+/// A three-level chain where only the grandchild overrides a guessed-return parent, read through the root and the middle class.
+#[test]
+fn test_override_return_slots_three_level_chain_with_guessed_return() {
+    assert_clean(compile_and_run_with_heap_debug(r#"<?php
+class T0 { public $s = "a"; function z() { return $this->s; } }
+class T1 extends T0 { }
+class T2 extends T1 { function z() { return 2.5; } }
+function m(T0 $p) { return $p->z(); }
+function n(T1 $p) { $v = $p->z(); return [$v]; }
+var_dump(m(new T0), m(new T1), m(new T2), n(new T2));
+"#), r#"string(1) "a"
+string(1) "a"
+float(2.5)
+array(1) {
+  [0]=>
+  float(2.5)
+}
+"#);
+}

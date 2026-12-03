@@ -347,11 +347,17 @@ impl Checker {
             // Inference has converged with every body's own return type. A vtable slot whose
             // overrides disagree now gets one shared return type; that changes what callers
             // and bodies see, so inference runs again, with at least one more pass, until
-            // nothing widens any more. Widening only grows, and its rounds have their own
-            // bound, so a pass budget spent before convergence never skips the re-walk.
+            // nothing widens any more. Once the unify rounds are spent, `Force` widens any slot
+            // whose abstract member would still change type, which only grows the widened set,
+            // so the loop converges without leaving a slot on a stale shared type.
             if stabilized {
-                if unify_rounds_remaining > 0 && self.unify_override_return_slots(true) {
-                    unify_rounds_remaining -= 1;
+                let mode = if unify_rounds_remaining > 0 {
+                    super::override_returns::UnifyMode::Permanent
+                } else {
+                    super::override_returns::UnifyMode::Force
+                };
+                if self.unify_override_return_slots(mode) {
+                    unify_rounds_remaining = unify_rounds_remaining.saturating_sub(1);
                     method_passes_remaining = method_passes_remaining.max(1);
                     continue;
                 }

@@ -34,6 +34,18 @@ use super::Checker;
 /// One slot: `(root class, method key, is_static)`.
 type SlotKey = (String, String, bool);
 
+/// How `unify_override_return_slots` treats a slot whose members disagree.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum UnifyMode {
+    /// Before any body is checked: only published signatures widen, on syntactic types.
+    Provisional,
+    /// After a stable method pass: disagreeing slots widen for good.
+    Permanent,
+    /// The permanent pass's round budget is spent: a slot whose untyped abstract member
+    /// would change type again widens for good instead, which always converges.
+    Force,
+}
+
 /// What one class contributes to a slot.
 struct SlotMember {
     class_name: String,
@@ -43,21 +55,25 @@ struct SlotMember {
     /// The member's own return type (its declared type for a declared member), or `None`
     /// for an untyped abstract member, whose return is unknown.
     own_type: Option<PhpType>,
+    /// Whether `own_type` is exact before method inference: declared, abstract, or an untyped
+    /// body returning only literals (`infer_return_type_syntactic` guesses `int` otherwise).
+    syntactically_exact: bool,
 }
 
 impl Checker {
     /// Unifies the return type of every inherited vtable slot whose members disagree.
     ///
-    /// With `permanent`, a disagreeing slot is widened for good: every member's signature and
-    /// body return the shared physical type. Without it (the provisional pass that runs on
-    /// syntactic signatures before any body is checked), only the untyped members' published
-    /// signatures widen, so function bodies checked before the method pass read a disagreeing
-    /// slot's result as `Mixed` rather than as one member's narrower type; the method pass then
-    /// re-infers every concrete member and the permanent pass decides.
+    /// In `Permanent` and `Force` mode a disagreeing slot is widened for good: every member's
+    /// signature and body return the shared physical type. In `Provisional` mode (before any
+    /// body is checked) only the untyped members' published signatures widen, for a slot that
+    /// disagrees or whose untyped members' syntactic types are guesses, so function bodies
+    /// checked before the method pass read its result as `Mixed` rather than as one member's
+    /// guessed type; the method pass then re-infers every concrete member and the permanent
+    /// pass decides.
     ///
     /// Returns `true` when any class signature changed, so the caller re-runs method inference
     /// with the widened signatures.
-    pub(super) fn unify_override_return_slots(&mut self, permanent: bool) -> bool {
+    pub(super) fn unify_override_return_slots(&mut self, mode: UnifyMode) -> bool {
         let mut slots: BTreeMap<SlotKey, Vec<String>> = BTreeMap::new();
         for (class_name, info) in &self.classes {
             for is_static in [false, true] {
@@ -78,7 +94,7 @@ impl Checker {
         for ((root, key, is_static), classes) in slots {
             if classes.len() > 1 {
                 changed |=
-                    self.unify_override_return_slot(&root, &key, is_static, &classes, permanent);
+                    self.unify_override_return_slot(&root, &key, is_static, &classes, mode);
             }
         }
         changed
@@ -112,8 +128,9 @@ impl Checker {
         key: &str,
         is_static: bool,
         classes: &[String],
-        permanent: bool,
+        mode: UnifyMode,
     ) -> bool {
+        let permanent = mode != UnifyMode::Provisional;
         let mut members = Vec::with_capacity(classes.len());
         for class_name in classes {
             let Some(member) = self.override_slot_member(class_name, key, is_static) else {
@@ -132,11 +149,35 @@ impl Checker {
                 ))
             })
         });
-        let agreed = if slot_already_widened {
+        if mode == UnifyMode::Provisional
+            && members.iter().any(|member| !member.syntactically_exact)
+        {
+            // An untyped member's syntactic type is a guess (`return $this->s` reads as
+            // `int`), and the function bodies this pass serves are never walked again.
+            let mut changed = false;
+            for member in members.iter().filter(|member| !member.declared) {
+                changed |=
+                    self.set_override_return(&member.class_name, key, is_static, &PhpType::Mixed);
+            }
+            return changed;
+        }
+        let mut agreed = if slot_already_widened {
             None
         } else {
             self.agreed_override_return(&members)
         };
+        if mode == UnifyMode::Force {
+            if let Some(Some(agreed_type)) = &agreed {
+                let would_change = members.iter().any(|member| {
+                    member.own_type.is_none()
+                        && self.override_return_of(&member.class_name, key, is_static)
+                            != Some(agreed_type)
+                });
+                if would_change {
+                    agreed = None;
+                }
+            }
+        }
         let mut changed = false;
         match agreed {
             Some(agreed) => {
@@ -262,7 +303,19 @@ impl Checker {
         } else {
             Some(sig.return_type.clone())
         };
+        let syntactically_exact = sig.declared_return
+            || is_abstract
+            || owner_info
+                .method_decls
+                .iter()
+                .find(|decl| {
+                    decl.is_static == is_static && crate::names::php_symbol_key(&decl.name) == key
+                })
+                .is_some_and(|decl| {
+                    super::inference::syntactic::returns_are_syntactically_exact(&decl.body)
+                });
         Some(SlotMember {
+            syntactically_exact,
             class_name: class_name.to_string(),
             impl_class,
             declared: sig.declared_return,
@@ -384,6 +437,12 @@ impl Checker {
             }
             _ => false,
         }
+    }
+
+    /// The published return type of `class_name::key`.
+    fn override_return_of(&self, class_name: &str, key: &str, is_static: bool) -> Option<&PhpType> {
+        let info = self.classes.get(class_name)?;
+        method_tables(info, is_static).0.get(key).map(|sig| &sig.return_type)
     }
 
     /// Sets the published return type of `class_name::key`; returns `true` when it changed.
