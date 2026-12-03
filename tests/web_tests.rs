@@ -3109,6 +3109,83 @@ fn web_late_header_and_status_emit_headers_already_sent_warnings() {
     );
 }
 
+/// Serves one request of a worker-isolation web program and returns the whole response.
+fn serve_once_with_flags(name: &str, source: &str, flags: &[&str]) -> String {
+    let dir = make_test_dir(name);
+    let bin = compile_web_with_flags(&dir, source, "app", flags);
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let mut child = spawn_server(&bin, &addr, "1");
+    let response = http_request(&addr, "GET", "/", &[], "");
+    let _ = child.kill();
+    let _ = child.wait();
+    response
+}
+
+/// The head-change diagnostics of a response body, in order, with their locations dropped.
+fn head_warnings(response: &str) -> Vec<String> {
+    raw_response_body(response)
+        .lines()
+        .filter_map(|line| line.strip_prefix("Warning: "))
+        .map(|line| line.split(" (output started at ").next().unwrap_or(line).to_string())
+        .collect()
+}
+
+/// php (`php -n -S`, output_buffering 0) sends the response head with the first output byte, so
+/// `header()`, `header_remove()`, `http_response_code()` and `setcookie()` after an echo warn and
+/// change nothing. The refusal lives in the runtime routines every route reaches, so a direct
+/// call, `call_user_func('header')`, `array_map('header')`, a first-class callable and an
+/// interpreted call all behave alike. Reference: the same script under `php -n -S`, whose eight
+/// warnings come in exactly this order. Known residuals: a refused `http_response_code(404)` answers
+/// `int(0)` where php answers `false`, and an eval call names its caller's file and line where
+/// php names the `eval()'d code` frame.
+#[test]
+fn web_head_changes_after_output_are_refused_like_php_in_every_call_form() {
+    let head = "Cannot modify header information - headers already sent by";
+    let code = "http_response_code(): Cannot set response code - headers already sent";
+    let source = "<?php\necho 'a';\nheader('X-A: 1');\nheader_remove('X-B');\nvar_dump(http_response_code(404));\nvar_dump(http_response_code());\nvar_dump(setcookie('c', 'v'));\ncall_user_func('header', 'X-C: 3');\narray_map('header', ['X-D: 4']);\n$f = header(...);\n$f('X-E: 5');\ncall_user_func('http_response_code', 201);\necho '|', json_encode(array_values(array_filter(headers_list(), fn($h) => str_starts_with($h, 'X-') && !str_starts_with($h, 'X-Powered'))));";
+    let response = serve_once_with_flags("web_head_refusal_forms", source, &[]);
+    assert_eq!(
+        head_warnings(&response),
+        [head, head, code, head, head, head, head, code].map(String::from),
+        "{response:?}"
+    );
+    let body = raw_response_body(&response);
+    assert!(body.contains("int(200)") && body.ends_with("|[]"), "no head change may survive: {body:?}");
+    assert!(!response.to_ascii_lowercase().contains("x-a:"), "{response:?}");
+
+    let eval_source = "<?php\necho 'a';\neval('header(\"X-A: 1\"); var_dump(http_response_code(404)); header_remove(\"X-B\");');\neval('call_user_func(\"header\", \"X-C: 3\");');\necho '|', json_encode(array_values(array_filter(headers_list(), fn($h) => str_starts_with($h, 'X-') && !str_starts_with($h, 'X-Powered'))));";
+    let response = serve_once_with_flags("web_head_refusal_eval", eval_source, &[]);
+    assert_eq!(
+        head_warnings(&response),
+        [head, code, head, head].map(String::from),
+        "{response:?}"
+    );
+    assert!(!response.to_ascii_lowercase().contains("x-a:"), "{response:?}");
+}
+
+/// `output_buffering` is a real directive: 0 (php's default) freezes the head at the first byte,
+/// `--ini output_buffering=4096` keeps it editable until 4096 bytes were produced, exactly as
+/// `php -d output_buffering=4096 -S` does, and `ini_get()` reports the configured value.
+#[test]
+fn web_output_buffering_directive_controls_when_the_head_freezes() {
+    let source = "<?php\necho 'a';\nheader('X-A: 1');\necho str_repeat('x', 5000);\nheader('X-B: 2');\necho '|', ini_get('output_buffering'), '|', ob_get_level();";
+    let off = serve_once_with_flags("web_output_buffering_off", source, &[]);
+    assert!(!off.to_ascii_lowercase().contains("x-a:"), "head frozen at the first byte: {off:?}");
+    assert_eq!(head_warnings(&off).len(), 2, "{off:?}");
+    assert!(raw_response_body(&off).ends_with("|0|0"), "{off:?}");
+
+    let on = serve_once_with_flags("web_output_buffering_4096", source, &["--ini", "output_buffering=4096"]);
+    assert!(on.to_ascii_lowercase().contains("x-a: 1"), "head editable below the chunk size: {on:?}");
+    assert!(!on.to_ascii_lowercase().contains("x-b:"), "{on:?}");
+    assert_eq!(head_warnings(&on).len(), 1, "only the header after the flush is refused: {on:?}");
+    assert!(
+        raw_response_body(&on).contains(".php:4)"),
+        "output started where the buffer overflowed (line 4): {on:?}"
+    );
+    assert!(raw_response_body(&on).ends_with("|4096|1"), "{on:?}");
+}
+
 /// Verifies each request starts with its `define()` constants undefined, as php does: a guarded
 /// define inside a function and an unconditional top-level define run again on every request
 /// without "Constant already defined", and `defined()` answers from this request alone.

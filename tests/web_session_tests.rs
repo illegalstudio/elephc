@@ -527,6 +527,17 @@ fn session_start_basic() {
 /// Verifies one maintained PHP session profile against the upstream version
 /// boundaries for CHIPS, defaults, long prefixes, and option-map keys.
 fn assert_maintained_php_session_profile(version: &str, expected: &str) {
+    assert_maintained_php_session_profile_with(version, expected, false);
+}
+
+/// The same profile with the script's output held by `ob_start()`: php sends no head, so
+/// `session_start()` reaches its option validation (the `TypeError` / `ValueError` / coercion
+/// paths) instead of the late-start refusal the unbuffered profile hits.
+fn assert_buffered_maintained_php_session_profile(version: &str, expected: &str) {
+    assert_maintained_php_session_profile_with(version, expected, true);
+}
+
+fn assert_maintained_php_session_profile_with(version: &str, expected: &str, buffered: bool) {
     let source = r#"<?php
 $params = session_get_cookie_params();
 echo count($params) . ':';
@@ -553,7 +564,9 @@ try {
     echo 'ValueError';
 }
 "#;
-    let dir = make_test_dir(&format!("sess_php_{}", version.replace('.', "_")));
+    let source = if buffered { source.replacen("<?php\n", "<?php\nob_start();\n", 1) } else { source.to_string() };
+    let source = source.as_str();
+    let dir = make_test_dir(&format!("sess_php_{}{}", version.replace('.', "_"), if buffered { "_buffered" } else { "" }));
     let version_flag = format!("--php-version={version}");
     let bin = compile_web_with_flags(&dir, source, "app", &[&version_flag]);
     let port = free_port();
@@ -570,11 +583,26 @@ try {
     let late = |line: u32| format!(
         "\nWarning: session_start(): Session cannot be started after headers have already been sent (sent from {file} on line 3) in {file} on line {line}\n"
     );
-    let expected = expected.replace(":accepted:started", &format!(":{}accepted:{}started", late(13), late(21)));
+    let expected = if buffered {
+        expected.to_string()
+    } else {
+        expected.replace(":accepted:started", &format!(":{}accepted:{}started", late(13), late(21)))
+    };
     assert!(
         response.ends_with(&expected),
         "PHP {version} session profile mismatch: {response:?}"
     );
+}
+
+/// The buffered profiles keep the option-validation coverage the late-start refusal hides from the
+/// unbuffered ones: 8.2 and 8.3 coerce `'false'` leniently, 8.4 adds the long-prefix `ValueError`,
+/// 8.5 throws `TypeError` for a non-bool `read_and_close` and `ValueError` for an integer key.
+#[test]
+fn maintained_php_session_profiles_with_buffered_output() {
+    assert_buffered_maintained_php_session_profile("8.2", "6:absent:::289:accepted:started");
+    assert_buffered_maintained_php_session_profile("8.3", "6:absent:::289:accepted:started");
+    assert_buffered_maintained_php_session_profile("8.4", "6:absent:::ValueError:accepted:started");
+    assert_buffered_maintained_php_session_profile("8.5", "7:present:::ValueError:TypeError:ValueError");
 }
 
 /// Verifies the maintained PHP 8.2 session profile.

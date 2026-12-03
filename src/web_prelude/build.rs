@@ -1341,56 +1341,6 @@ fn headers_sent_refusal(message_head: &str, message_tail: &str, on_refuse: Stmt)
 
 const HEADERS_SENT_HEAD: &str = "Cannot modify header information - headers already sent by (output started at ";
 
-/// `header()` as the web profile runs it: refused after output, as php does.
-fn decl_fn_elephc_web_header() -> Stmt {
-    let mut body = headers_sent_refusal(HEADERS_SENT_HEAD, ")", s_return_void());
-    body.push(s_expr(e_call("header", vec![e_var("header"), e_var("replace"), e_var("response_code")])));
-    function("__elephc_web_header")
-        .param("header", TypeExpr::Str)
-        .param_default("replace", TypeExpr::Bool, e_bool(true))
-        .param_default("response_code", TypeExpr::Int, e_int(0))
-        .returns(TypeExpr::Void)
-        .body(body)
-        .build()
-}
-
-/// `header_remove()` as the web profile runs it.
-fn decl_fn_elephc_web_header_remove() -> Stmt {
-    let mut body = headers_sent_refusal(HEADERS_SENT_HEAD, ")", s_return_void());
-    body.push(s_if(
-        e_binop(e_var("name"), BinOp::StrictEq, e_null()),
-        vec![s_expr(e_call("header_remove", vec![]))],
-        vec![],
-        Some(vec![s_expr(e_call("header_remove", vec![e_var("name")]))]),
-    ));
-    function("__elephc_web_header_remove")
-        .param_untyped_default("name", e_null())
-        .returns(TypeExpr::Void)
-        .body(body)
-        .build()
-}
-
-/// `http_response_code()` as the web profile runs it: a read answers, a set after output warns
-/// and answers false.
-fn decl_fn_elephc_web_http_response_code() -> Stmt {
-    let mut body = vec![s_if(
-        e_binop(e_var("response_code"), BinOp::StrictEq, e_int(0)),
-        vec![s_return(e_call("http_response_code", vec![]))],
-        vec![],
-        None,
-    )];
-    body.extend(headers_sent_refusal(
-        "http_response_code(): Cannot set response code - headers already sent (output started at ",
-        ")",
-        s_return(e_bool(false)),
-    ));
-    body.push(s_return(e_call("http_response_code", vec![e_var("response_code")])));
-    function("__elephc_web_http_response_code")
-        .param_default("response_code", TypeExpr::Int, e_int(0))
-        .body(body)
-        .build()
-}
-
 /// `__elephc_emit_cookie` — transcribed from the PHP form.
 fn decl_fn_elephc_emit_cookie() -> Stmt {
     function("__elephc_emit_cookie")
@@ -3231,7 +3181,15 @@ fn decl_fn_elephc_session_start_core() -> Stmt {
                 vec![],
                 None,
             ),
-            s_expr(e_call("__elephc_session_send_cache_headers", vec![])),
+            s_if(
+                e_not(e_call("__elephc_session_send_cache_headers", vec![])),
+                vec![
+                    s_expr(e_call("session_abort", vec![])),
+                    s_return(e_bool(false)),
+                ],
+                vec![],
+                None,
+            ),
             s_if(
                 e_binop(e_var("read_and_close"), BinOp::StrictEq, e_int(1)),
                 vec![
@@ -4469,8 +4427,8 @@ fn decl_fn_elephc_session_send_cookie() -> Stmt {
                             BinOp::Concat, e_binop(e_cast(CastType::String, e_var("__elephc_sent_line")), BinOp::Concat, e_str(")"))),
                         e_const("E_WARNING"),
                     ])),
-                    // php warns and goes on: the session starts, the cookie is just not sent.
-                    s_return(e_bool(true)),
+                    // php 8.5.10 (`php -n -S`): the refusal fails the start (`false`, status NONE).
+                    s_return(e_bool(false)),
                 ],
                 vec![],
                 None,
@@ -4562,9 +4520,32 @@ fn decl_fn_elephc_session_send_cookie() -> Stmt {
 /// `__elephc_session_send_cache_headers` — transcribed from the PHP form.
 fn decl_fn_elephc_session_send_cache_headers() -> Stmt {
     function("__elephc_session_send_cache_headers")
-        .returns(TypeExpr::Void)
+        .returns(TypeExpr::Bool)
         .body(vec![
             s_assign("limiter", e_call("elephc_web_session_get_cache_limiter", vec![])),
+            // php refuses a non-empty cache limiter once output was sent and fails the start.
+            s_assign("__elephc_sent_file", e_str("")),
+            s_assign("__elephc_sent_line", e_int(0)),
+            s_if(
+                e_binop(
+                    e_binop(e_var("limiter"), BinOp::StrictNotEq, e_str("")),
+                    BinOp::And,
+                    e_call("headers_sent", vec![e_var("__elephc_sent_file"), e_var("__elephc_sent_line")]),
+                ),
+                vec![
+                    s_expr(e_call("__elephc_web_trigger_error", vec![
+                        e_binop(e_binop(e_binop(
+                            e_str("session_start(): Session cache limiter cannot be sent after headers have already been sent (sent from "),
+                            BinOp::Concat, e_var("__elephc_sent_file")),
+                            BinOp::Concat, e_str(" on line ")),
+                            BinOp::Concat, e_binop(e_cast(CastType::String, e_var("__elephc_sent_line")), BinOp::Concat, e_str(")"))),
+                        e_const("E_WARNING"),
+                    ])),
+                    s_return(e_bool(false)),
+                ],
+                vec![],
+                None,
+            ),
             s_if(
                 e_binop(e_var("limiter"), BinOp::StrictEq, e_str("nocache")),
                 vec![
@@ -4593,6 +4574,7 @@ fn decl_fn_elephc_session_send_cache_headers() -> Stmt {
             ],
                 None,
             ),
+            s_return(e_bool(true)),
         ])
         .build()
 }
@@ -5974,9 +5956,6 @@ pub(crate) fn web_declarations_with_environment(
             // Function declarations are hoisted, so moving them past the session helpers is a
             // change of reading order only.
             decl_fn_elephc_session_trigger_error(),
-            decl_fn_elephc_web_header(),
-            decl_fn_elephc_web_header_remove(),
-            decl_fn_elephc_web_http_response_code(),
             decl_fn_elephc_session_start_option_known(),
             decl_fn_session_start(),
             decl_fn_elephc_session_start_core(),
@@ -6078,6 +6057,14 @@ pub(crate) fn web_declarations_with_environment(
             decl_stmt_bootstrap_43c(),
             decl_stmt_bootstrap_44(),
         ]);
+
+        // php opens the request with an output buffer when `output_buffering` is configured
+        // (`php -d output_buffering=4096 -S`): the response head stays editable until that many
+        // bytes were produced. The runtime's own `ob_*` machinery does the buffering, so the
+        // directive costs nothing when it is off.
+        if let Some(chunk) = crate::shared_ini_prelude::output_buffering_chunk(ini_overrides) {
+            declarations.push(s_expr(e_call("ob_start", vec![e_null(), e_int(chunk)])));
+        }
 
         declarations
     })

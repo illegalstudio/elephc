@@ -98,6 +98,35 @@ pub(crate) fn memory_limit_initial(overrides: &[(String, String)]) -> String {
         .unwrap_or_else(|| "128M".to_string())
 }
 
+/// Returns the `ob_start()` chunk size php's `output_buffering` directive implies, or `None` when
+/// the directive is off (its default `0`).
+///
+/// php starts the request with one output buffer of that chunk size: `On` (or `1`) is an
+/// unlimited buffer (chunk 0), `N > 1` flushes once N bytes are buffered. The directive is
+/// PERDIR/SYSTEM, so the last `--ini output_buffering` override is the value for the whole build.
+pub(crate) fn output_buffering_chunk(overrides: &[(String, String)]) -> Option<i64> {
+    let (_, value) = overrides.iter().rev().find(|(key, _)| key.eq_ignore_ascii_case("output_buffering"))?;
+    let value = value.trim();
+    let level = match value.to_ascii_lowercase().as_str() {
+        "on" | "true" | "yes" => 1,
+        "off" | "false" | "no" | "none" | "" => 0,
+        other => {
+            let digits: String = other.chars().take_while(|c| c.is_ascii_digit()).collect();
+            let number: i64 = digits.parse().unwrap_or(0);
+            match other.chars().nth(digits.len()) {
+                Some('k') => number * 1024,
+                Some('m') => number * 1024 * 1024,
+                _ => number,
+            }
+        }
+    };
+    match level {
+        n if n <= 0 => None,
+        1 => Some(0),
+        n => Some(n),
+    }
+}
+
 /// Routes `ini_get('memory_limit')` before the OPcache/session fallbacks.
 ///
 /// `memory_limit` is runtime state rather than a compiled-in report: `ini_set()` moves it, so
