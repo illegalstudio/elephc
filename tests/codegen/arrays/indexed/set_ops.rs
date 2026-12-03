@@ -9,23 +9,6 @@
 
 use super::*;
 
-/// Verifies the set builtins that still compare raw slots refuse BOXED elements rather than
-/// compare their addresses.
-///
-/// `array_unique` still compares slots as raw 8-byte words, so a boxed source would compare
-/// cell addresses instead of PHP's string rendering. Keep its explicit refusal; `array_diff`
-/// now shares the key-preserving value-comparison hash path.
-#[test]
-fn test_array_unique_refuses_boxed_elements() {
-    let error = compile_source_expect_backend_error(
-        r#"<?php $a = [1, "b", 1, 4]; $r = array_unique($a);"#,
-    );
-    assert!(
-        error.contains("array_unique compares boxed elements by identity"),
-        "expected the boxed-element refusal, got: {error}"
-    );
-}
-
 /// Verifies `array_intersect()` compares boxed Mixed elements by their string rendering,
 /// including a boxed first array against a concrete string second array. The assertion asks
 /// only for values: key preservation is a separate gap shared with the typed helpers.
@@ -40,15 +23,37 @@ echo implode(",", array_values(array_intersect([1, "2", 3], ["2", "x"])));
     assert_eq!(out, "3|2");
 }
 
+/// `array_unique()` over boxed elements compares their string renderings, as PHP does: `1`,
+/// `"1"`, `true` and `1.0` collapse onto the first, and each survivor keeps its original index.
+#[test]
+fn test_array_unique_compares_boxed_elements_by_string_rendering() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [1, "b", 1, 4, "1", true, 1.0];
+var_dump(array_unique($a));
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  string(1) "b"
+  [3]=>
+  int(4)
+}
+"#
+    );
+}
+
 /// Verifies the refusal of BOXED elements did not take the typed cases with it.
 ///
-/// `array_diff` and `array_unique` refuse a boxed source because they would compare cell
-/// addresses (see `test_value_comparing_builtins_refuse_boxed_elements`). The refusal has to
-/// be narrow: an `array<int>` slot IS the value, so raw comparison is the right one, and these
-/// two must keep working. `array_intersect` has its own Mixed helper and is covered below.
-/// `array_reverse` and `array_merge` share the element gate but never compare, so they still
-/// accept a boxed array — that is why the refusal sits at each comparing builtin rather than in
-/// the gate.
+/// `array_diff` and `array_intersect` compare boxed elements by value, and `array_unique` takes
+/// a by-value runtime path for `array<mixed>` (all covered above); only a union element type is
+/// still refused by `array_unique`. An `array<int>` slot IS the value, so raw comparison is the
+/// right one there, and these typed cases must keep working. `array_reverse` and `array_merge`
+/// never compare, so they accept a boxed array.
 #[test]
 fn test_value_comparing_builtins_still_accept_typed_elements() {
     let out = compile_and_run(

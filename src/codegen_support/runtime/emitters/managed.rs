@@ -145,6 +145,8 @@ arrays::emit_hash_shuffle_links(emitter);
     arrays::emit_array_combine_refcounted(emitter);
     arrays::emit_array_fill_keys(emitter);
     arrays::emit_array_fill_keys_refcounted(emitter);
+    arrays::emit_array_fill_keys_mixed(emitter);
+    arrays::emit_array_unique_mixed(emitter);
     arrays::emit_array_chunk(emitter);
     arrays::emit_array_chunk_refcounted(emitter);
     arrays::emit_array_column(emitter);
