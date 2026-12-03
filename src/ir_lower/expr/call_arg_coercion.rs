@@ -204,6 +204,7 @@ fn lower_signature_argument(
     }
     if sig.ref_params.get(index).copied().unwrap_or(false)
         && property_argument_is_declared(ctx, place_arg)
+        && !typed_property_cell_is_the_argument(ctx, sig, index, place_arg)
     {
         // A property's slot stores the property's own representation, so the cell cannot be
         // shared with a `mixed` parameter. Evaluate the receiver once, hand the callee a
@@ -4606,6 +4607,40 @@ pub(super) fn property_cell_serves_param(
     boxed(param_ty.codegen_repr())
         || !super::ref_place_args::static_place_type(ctx, place)
             .is_some_and(|ty| boxed(ty.codegen_repr()))
+}
+
+/// Whether a reference-promoted TYPED property of exactly the parameter's declared type is
+/// handed over as its own cell instead of a temporary read and written back.
+///
+/// The temporary is only right while the callee drops the reference when it returns. A callee that
+/// KEEPS it (`$this->d = &$p`, `static $keep = &$p`) holds the temporary, and the write-back that
+/// follows the call undoes every later write through it: `new Holder($owner->items)` left the
+/// owner's array untouched by `Holder::push()`. The same cell the untyped path binds
+/// (`lower_by_ref_property_arg_with_signature`) serves an array or scalar parameter whose type is
+/// the property's own, since neither side then reinterprets the slot.
+fn typed_property_cell_is_the_argument(
+    ctx: &LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    place_arg: &Expr,
+) -> bool {
+    if !sig.declared_params.get(index).copied().unwrap_or(false) {
+        return false;
+    }
+    let Some((_, param_ty)) = sig.params.get(index) else { return false; };
+    let param_ty = param_ty.clone();
+    // `array` is declared as the union of the two array layouts.
+    let array_like = |ty: &PhpType| matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. });
+    let plain = match &param_ty {
+        PhpType::Union(members) => !members.is_empty() && members.iter().all(array_like),
+        ty => array_like(ty) || matches!(ty, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool),
+    };
+    if !plain {
+        return false;
+    }
+    property_cell_serves_param(ctx, place_arg, &param_ty)
+        && super::ref_place_args::static_place_type(ctx, place_arg)
+            .is_some_and(|ty| ty == param_ty)
 }
 
 /// Lowers `$object->property` as a by-reference argument bound to the property's own cell.

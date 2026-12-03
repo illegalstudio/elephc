@@ -849,3 +849,28 @@ var_dump($refs);
         "array(1) {\n  [0]=>\n  &int(1)\n}\narray(1) {\n  [0]=>\n  int(1)\n}\n"
     );
 }
+
+/// A typed array or scalar property bound to a by-reference parameter the callee KEEPS shares the
+/// property's own cell: a temporary written back after the call let the callee's later writes
+/// miss the property (constructor, method and static-slot forms; php 8.5 output).
+#[test]
+fn test_typed_property_bound_to_a_kept_reference_parameter_shares_its_cell() {
+    let out = compile_and_run(
+        r#"<?php
+class H1 { private array $d; public function __construct(array &$p) { $this->d = &$p; } public function push($v) { $this->d[] = $v; } }
+class H2 { public function __construct(private array &$d) {} public function push($v) { $this->d[] = $v; } }
+class HI { private int $n; public function __construct(int &$p) { $this->n = &$p; } public function inc() { $this->n++; } }
+class Meth { private array $ref; public function keep(array &$p) { $this->ref = &$p; } public function push($v) { $this->ref[] = $v; } }
+function keepStatic(array &$p, $v = null) { static $keep; if ($v === null) { $keep = &$p; } else { $keep[] = $v; } }
+class O { public array $items = [1]; public array $other = [7]; public int $n = 5; }
+$o = new O; $h = new H1($o->items); $h->push(2); echo json_encode($o->items), "\n";
+$o = new O; $h = new H2($o->other); $h->push(3); echo json_encode($o->other), "\n";
+$o = new O; $i = new HI($o->n); $i->inc(); $i->inc(); echo $o->n, "\n";
+$o = new O; $m = new Meth; $m->keep($o->items); $m->push(4); echo json_encode($o->items), "\n";
+$o = new O; keepStatic($o->other); keepStatic($o->other, 5); echo json_encode($o->other), "\n";
+function plain(array &$a) { $a[] = 9; }
+$o = new O; plain($o->items); echo json_encode($o->items), "\n";
+"#,
+    );
+    assert_eq!(out, "[1,2]\n[7,3]\n7\n[1,4]\n[7]\n[1,9]\n");
+}
