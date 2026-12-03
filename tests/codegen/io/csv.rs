@@ -9,8 +9,8 @@
 //!   on stderr), so stdout is compared byte for byte.
 //! - The parser is shared: `str_getcsv()` runs it in string mode, `fgetcsv()` in stream mode,
 //!   where a quoted field left open at a line end pulls the next line without a length cap.
-//! - Each fixture passes `$escape` explicitly except the deprecation test, which checks the
-//!   PHP 8.4+ `E_DEPRECATED` notice on stderr.
+//! - Each fixture passes `$escape` explicitly except the deprecation and error-location tests,
+//!   which check the PHP 8.4+ `E_DEPRECATED` notice (or its absence) on stderr.
 
 use crate::support::*;
 
@@ -204,6 +204,87 @@ s p|x;y\n\
 's p';'x;y'<CRLF>\n\
 ";
 
+/// PHP 8.5 fixture F.
+const SRC_F: &str = r##"<?php
+$h = fopen("loc.csv", "w+");
+try { str_getcsv("a", ",,", "\"", ""); } catch (ValueError $e) { echo $e->getLine(), " ", $e->getMessage(), "\n"; }
+try { fgetcsv($h, null, ",", "", ""); } catch (ValueError $e) { echo $e->getLine(), " ", $e->getMessage(), "\n"; }
+try {
+    fputcsv($h, ["a"], ",", "\"", "ab");
+} catch (ValueError $e) { echo $e->getLine(), " ", $e->getMessage(), "\n"; }
+try { fgetcsv($h, -1, ",", "\"", ""); } catch (ValueError $e) { echo $e->getLine(), " ", $e->getMessage(), "\n"; }
+try { str_getcsv("a", ""); } catch (ValueError $e) { echo $e->getLine(), " ", $e->getMessage(), "\n"; }
+try { fputcsv($h, ["a"], "", enclosure: "''"); } catch (ValueError $e) { echo $e->getLine(), " ", $e->getMessage(), "\n"; }
+$o = new SplFileObject("loc.csv", "w+");
+foreach ([[";;", '"', ""], [",", "''", ""], [",", '"', "ab"]] as [$s, $q, $x]) {
+    try { $o->fputcsv(["a"], $s, $q, $x); } catch (ValueError $e) { echo $e->getLine(), " ", $e->getMessage(), "\n"; }
+    try { $o->fgetcsv($s, $q, $x); } catch (ValueError $e) { echo $e->getLine(), " ", $e->getMessage(), "\n"; }
+    try { $o->setCsvControl($s, $q, $x); } catch (ValueError $e) { echo $e->getLine(), " ", $e->getMessage(), "\n"; }
+}
+$o = null;
+fclose($h);
+unlink("loc.csv");
+"##;
+
+/// PHP 8.5 stdout for fixture F.
+const EXPECT_F: &str = "3 str_getcsv(): Argument #2 ($separator) must be a single character\n\
+4 fgetcsv(): Argument #4 ($enclosure) must be a single character\n\
+6 fputcsv(): Argument #5 ($escape) must be empty or a single character\n\
+8 fgetcsv(): Argument #2 ($length) must be between 0 and 9223372036854775806\n\
+9 str_getcsv(): Argument #2 ($separator) must be a single character\n\
+10 fputcsv(): Argument #3 ($separator) must be a single character\n\
+13 SplFileObject::fputcsv(): Argument #2 ($separator) must be a single character\n\
+14 SplFileObject::fgetcsv(): Argument #1 ($separator) must be a single character\n\
+15 SplFileObject::setCsvControl(): Argument #1 ($separator) must be a single character\n\
+13 SplFileObject::fputcsv(): Argument #3 ($enclosure) must be a single character\n\
+14 SplFileObject::fgetcsv(): Argument #2 ($enclosure) must be a single character\n\
+15 SplFileObject::setCsvControl(): Argument #2 ($enclosure) must be a single character\n\
+13 SplFileObject::fputcsv(): Argument #4 ($escape) must be empty or a single character\n\
+14 SplFileObject::fgetcsv(): Argument #3 ($escape) must be empty or a single character\n\
+15 SplFileObject::setCsvControl(): Argument #3 ($escape) must be empty or a single character\n\
+";
+
+/// PHP 8.5 fixture G.
+const SRC_G: &str = r##"<?php
+namespace App\Csv;
+
+echo implode("|", STR_GETCSV("p,q", escape: "")), "\n";
+echo implode("|", str_getcsv("x;y", ";", "\"", "")), "\n";
+echo implode("|", \Str_GetCsv("'m,1',n", ",", "'", "")), "\n";
+$h = fopen("ns.csv", "w+");
+echo FPutCsv($h, ["a b", "c"], ",", "\"", ""), "\n";
+rewind($h);
+echo implode("|", FGETCSV($h, null, ",", "\"", "")), "\n";
+fclose($h);
+unlink("ns.csv");
+"##;
+
+/// PHP 8.5 stdout for fixture G.
+const EXPECT_G: &str = "p|q\n\
+x|y\n\
+m,1|n\n\
+8\n\
+a b|c\n\
+";
+
+/// PHP 8.5 fixture H.
+const SRC_H: &str = r##"<?php
+$big = str_repeat("z", 70000);
+file_put_contents("big.csv", "\"" . $big . "\n" . $big . "\",tail\n" . $big . ",x\n\"a\n" . $big . "\nb\",c\n");
+$h = fopen("big.csv", "r");
+while (($r = fgetcsv($h, null, ",", "\"", "")) !== false) {
+    echo count($r), ":", strlen($r[0]), ":", $r[1], "\n";
+}
+fclose($h);
+unlink("big.csv");
+"##;
+
+/// PHP 8.5 stdout for fixture H.
+const EXPECT_H: &str = "2:140001:tail\n\
+2:70000:x\n\
+2:70004:c\n\
+";
+
 /// Verifies `str_getcsv()` follows php-src's parser: doubled and escaped enclosures, bytes
 /// after a closing enclosure, whitespace before an enclosure, embedded and trailing line ends,
 /// unterminated enclosures, custom controls, and named arguments.
@@ -272,4 +353,61 @@ fn test_csv_builtins_heap_debug_clean() {
         assert_eq!(output.stdout, expected);
         assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
     }
+}
+
+/// Verifies every CSV `ValueError` carries its call site's line, including `fgetcsv()`'s
+/// `$length` error, and that `SplFileObject::fputcsv()`/`fgetcsv()`/`setCsvControl()` name the
+/// method and its own argument numbers. An invalid control throws before the `$escape`
+/// deprecation, so the omitted-`$escape` calls here raise no notice. The errors used to be
+/// thrown by the runtime helper with line `0`, and the methods reported the plain builtin.
+#[test]
+fn test_csv_value_errors_report_call_site_and_spl_method() {
+    let output = compile_and_run_capture(SRC_F);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, EXPECT_F);
+    assert!(!output.stderr.contains("Deprecated"), "{}", output.stderr);
+}
+
+/// Verifies an uncaught CSV `ValueError` reports PHP's fatal with the call site's line, for a
+/// control error and for `fgetcsv()`'s `$length`.
+#[test]
+fn test_csv_uncaught_value_error_names_call_site() {
+    for (source, message, line) in [
+        (
+            "<?php\n$x = 1;\nstr_getcsv(\"a\", \"\", \"\\\"\", \"\");\n",
+            "str_getcsv(): Argument #2 ($separator) must be a single character",
+            3,
+        ),
+        (
+            "<?php\n$h = fopen(\"php://stdin\", \"r\");\n\nfgetcsv($h, -1, \",\", \"\\\"\", \"\");\n",
+            "fgetcsv(): Argument #2 ($length) must be between 0 and 9223372036854775806",
+            4,
+        ),
+    ] {
+        let err = compile_and_run_expect_failure(source);
+        let fatal = err
+            .lines()
+            .find(|text| text.starts_with("Fatal error: Uncaught ValueError: "))
+            .unwrap_or_else(|| panic!("{err}"));
+        assert!(fatal.starts_with(&format!("Fatal error: Uncaught ValueError: {message} in ")), "{fatal}");
+        assert!(fatal.ends_with(&format!(":{line}")), "{fatal}");
+    }
+}
+
+/// Verifies the builtins resolve case-insensitively and through the global fallback from a
+/// namespace, both unqualified and fully qualified.
+#[test]
+fn test_csv_builtins_case_insensitive_and_namespaced() {
+    assert_eq!(compile_and_run(SRC_G), EXPECT_G);
+}
+
+/// Verifies `fgetcsv()` releases lines longer than the 64 KiB concat scratch: the record line
+/// and every continuation line are owned heap storage there. They used to leak (three blocks,
+/// 393264 bytes, for a quoted field split across two such lines plus one such plain line).
+#[test]
+fn test_fgetcsv_long_lines_heap_debug_clean() {
+    let output = compile_and_run_with_heap_debug(SRC_H);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, EXPECT_H);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }

@@ -363,22 +363,6 @@ pub(crate) const SPRINTF_ARGCOUNT_MSG: &str =
 /// `snprintf` (that would expose `%n` and friends), so it reports PHP's `ValueError` instead.
 pub(crate) const SPRINTF_UNKNOWN_SPEC_MSG: &str =
     "Fatal error: Uncaught ValueError: Unknown format specifier\n";
-/// Catchable `\ValueError` messages raised by the CSV control validation and `fgetcsv()`
-/// length check, keyed by data symbol. `_csv_value_error_<selector>_<control>` names the
-/// builtin (`0` str_getcsv, `1` fgetcsv, `2` fputcsv) and the control (`0` separator,
-/// `1` enclosure, `2` escape).
-pub(crate) const CSV_VALUE_ERROR_MESSAGES: &[(&str, &str)] = &[
-    ("_csv_value_error_0_0", "str_getcsv(): Argument #2 ($separator) must be a single character"),
-    ("_csv_value_error_0_1", "str_getcsv(): Argument #3 ($enclosure) must be a single character"),
-    ("_csv_value_error_0_2", "str_getcsv(): Argument #4 ($escape) must be empty or a single character"),
-    ("_csv_value_error_1_0", "fgetcsv(): Argument #3 ($separator) must be a single character"),
-    ("_csv_value_error_1_1", "fgetcsv(): Argument #4 ($enclosure) must be a single character"),
-    ("_csv_value_error_1_2", "fgetcsv(): Argument #5 ($escape) must be empty or a single character"),
-    ("_csv_value_error_2_0", "fputcsv(): Argument #3 ($separator) must be a single character"),
-    ("_csv_value_error_2_1", "fputcsv(): Argument #4 ($enclosure) must be a single character"),
-    ("_csv_value_error_2_2", "fputcsv(): Argument #5 ($escape) must be empty or a single character"),
-    ("_csv_value_error_length", "fgetcsv(): Argument #2 ($length) must be between 0 and 9223372036854775806"),
-];
 /// Catchable `\ValueError` message when `iconv_strpos()` receives an out-of-range offset.
 pub(crate) const ICONV_STRPOS_OFFSET_MSG: &str =
     "iconv_strpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)";

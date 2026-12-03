@@ -6,23 +6,36 @@
 //! - `crate::codegen::lower_inst::runtime_functions` for `RuntimeFnId::{StrGetcsv, Fgetcsv, Fputcsv}`.
 //!
 //! Key details:
-//! - Omitted trailing operands take PHP 8.5's defaults (`","`, `"\""`, `"\\"`, `"\n"`); the
-//!   `$escape` deprecation for an omitted escape is raised earlier by the builtin's EIR hook.
-//! - `__rt_csv_controls` validates and packs the three control strings first, so a bad
-//!   control throws php-src's `ValueError` before any stream byte is read or written.
+//! - Omitted trailing operands take PHP 8.5's defaults (`","`, `"\""`, `"\\"`, `"\n"`).
+//! - `__rt_csv_controls` validates and packs the three control strings and returns a negative
+//!   code for the first invalid one. The `ValueError` is raised here, at the call site, so it
+//!   carries the caller's file and line like every other builtin argument error.
+//! - php-src's order is kept: control `ValueError`s, then the `$escape` deprecation (an
+//!   omitted `$escape` operand), then `fgetcsv()`'s `$length` range check, all before any
+//!   stream byte is read or written.
 
 use super::*;
 use super::super::strings::load_as_int;
-
-/// `__rt_csv_controls` selector for `str_getcsv()` messages.
-const SELECTOR_STR_GETCSV: i64 = 0;
-/// `__rt_csv_controls` selector for `fgetcsv()` messages.
-const SELECTOR_FGETCSV: i64 = 1;
-/// `__rt_csv_controls` selector for `fputcsv()` messages.
-const SELECTOR_FPUTCSV: i64 = 2;
+use crate::codegen::lower_inst::exceptions::{emit_value_error_unless, ValueGuard};
+use crate::codegen::lower_inst::runtime_class_messages::emit_static_diagnostic;
 
 /// PHP 8.5 defaults for the separator, enclosure, and escape controls, in operand order.
 const CONTROL_DEFAULTS: [&[u8]; 3] = [b",", b"\"", b"\\"];
+
+/// One CSV builtin's diagnostic identity: its name, and the operand index of `$separator`
+/// (its PHP argument number minus one); `$enclosure` and `$escape` follow it.
+#[derive(Clone, Copy)]
+struct CsvBuiltin {
+    name: &'static str,
+    first_control: usize,
+}
+
+/// `str_getcsv(string, separator, enclosure, escape)`.
+const STR_GETCSV: CsvBuiltin = CsvBuiltin { name: "str_getcsv", first_control: 1 };
+/// `fgetcsv(stream, length, separator, enclosure, escape)`.
+const FGETCSV: CsvBuiltin = CsvBuiltin { name: "fgetcsv", first_control: 2 };
+/// `fputcsv(stream, fields, separator, enclosure, escape, eol)`.
+const FPUTCSV: CsvBuiltin = CsvBuiltin { name: "fputcsv", first_control: 2 };
 
 /// Loads one string operand into the string result registers, or a literal default when the
 /// call omitted it.
@@ -43,18 +56,20 @@ fn load_string_or_default(
     Ok(())
 }
 
-/// Validates and packs the separator/enclosure/escape operands starting at `first`, leaving
-/// the packed control word in the integer result register.
+/// Validates and packs the separator/enclosure/escape operands, leaving the packed control
+/// word in the integer result register.
+///
+/// An invalid control throws php-src's `ValueError` from this call site. A valid set is
+/// followed by the `$escape` deprecation when the call omitted that operand.
 fn emit_csv_controls(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
-    first: usize,
-    selector: i64,
-    name: &str,
+    builtin: CsvBuiltin,
 ) -> Result<()> {
+    let first = builtin.first_control;
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     for (offset, default) in CONTROL_DEFAULTS.iter().enumerate() {
-        load_string_or_default(ctx, inst, first + offset, default, name)?;
+        load_string_or_default(ctx, inst, first + offset, default, builtin.name)?;
         abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
     }
     match ctx.emitter.target.arch {
@@ -62,23 +77,58 @@ fn emit_csv_controls(
             abi::emit_pop_reg_pair(ctx.emitter, "x5", "x6");
             abi::emit_pop_reg_pair(ctx.emitter, "x3", "x4");
             abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
-            abi::emit_load_int_immediate(ctx.emitter, "x0", selector);
         }
         Arch::X86_64 => {
             abi::emit_pop_reg_pair(ctx.emitter, "r9", "r10");
             abi::emit_pop_reg_pair(ctx.emitter, "rcx", "r8");
             abi::emit_pop_reg_pair(ctx.emitter, "rsi", "rdx");
-            abi::emit_load_int_immediate(ctx.emitter, "rdi", selector);
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_csv_controls");
+    let result = abi::int_result_reg(ctx.emitter);
+    let message = |position: usize, control: &str, requirement: &str| {
+        format!(
+            "{}(): Argument #{} (${}) must be {}",
+            builtin.name,
+            first + position + 1,
+            control,
+            requirement
+        )
+    };
+    emit_value_error_unless(
+        ctx,
+        ValueGuard::NotEqualToImmediate(result, -1),
+        &message(0, "separator", "a single character"),
+    );
+    emit_value_error_unless(
+        ctx,
+        ValueGuard::NotEqualToImmediate(result, -2),
+        &message(1, "enclosure", "a single character"),
+    );
+    emit_value_error_unless(
+        ctx,
+        ValueGuard::SignedAtLeast(result, 0),
+        &message(2, "escape", "empty or a single character"),
+    );
+    if inst.operands.len() <= first + 2 {
+        abi::emit_push_reg(ctx.emitter, result);
+        emit_static_diagnostic(
+            ctx,
+            &format!(
+                "Deprecated: {}(): the $escape parameter must be provided as its default value will change\n",
+                builtin.name
+            ),
+            true,
+        );
+        abi::emit_pop_reg(ctx.emitter, result);
+    }
     Ok(())
 }
 
 /// Lowers `str_getcsv(string, separator?, enclosure?, escape?)` through the shared parser.
 pub(crate) fn lower_str_getcsv(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     ensure_arg_count_between(inst, "str_getcsv", 1, 4)?;
-    emit_csv_controls(ctx, inst, 1, SELECTOR_STR_GETCSV, "str_getcsv control")?;
+    emit_csv_controls(ctx, inst, STR_GETCSV)?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     let subject = expect_operand(inst, 0)?;
     load_string_to_result(ctx, subject, "str_getcsv string")?;
@@ -105,10 +155,16 @@ pub(crate) fn lower_str_getcsv(ctx: &mut FunctionContext<'_>, inst: &Instruction
 /// A null or omitted `$length` reads an unbounded line, like `0`.
 pub(crate) fn lower_fgetcsv(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     ensure_arg_count_between(inst, "fgetcsv", 1, 5)?;
-    emit_csv_controls(ctx, inst, 2, SELECTOR_FGETCSV, "fgetcsv control")?;
+    emit_csv_controls(ctx, inst, FGETCSV)?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     match inst.operands.get(1).copied() {
-        Some(length) => load_as_int(ctx, length, "fgetcsv length")?,
+        Some(length) => {
+            load_as_int(ctx, length, "fgetcsv length")?;
+            let result = abi::int_result_reg(ctx.emitter);
+            let message = "fgetcsv(): Argument #2 ($length) must be between 0 and 9223372036854775806";
+            emit_value_error_unless(ctx, ValueGuard::SignedAtLeast(result, 0), message);
+            emit_value_error_unless(ctx, ValueGuard::SignedAtMost(result, i64::MAX - 1), message);
+        }
         None => abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0),
     }
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
@@ -141,7 +197,7 @@ pub(crate) fn lower_fputcsv(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     if !matches!(&fields_type, PhpType::Array(elem) if **elem == PhpType::Never) {
         require_string_array(fields_type, "fputcsv fields")?;
     }
-    emit_csv_controls(ctx, inst, 2, SELECTOR_FPUTCSV, "fputcsv control")?;
+    emit_csv_controls(ctx, inst, FPUTCSV)?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     load_string_or_default(ctx, inst, 5, b"\n", "fputcsv eol")?;

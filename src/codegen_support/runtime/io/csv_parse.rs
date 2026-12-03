@@ -20,6 +20,9 @@
 //! - Each field is assembled in a heap scratch block sized from the record, grown when a
 //!   continuation line arrives, and freed before returning; `__rt_array_push_str` stores
 //!   an owned copy of each field.
+//! - A continuation line longer than the 64 KiB concat scratch is owned heap storage: it is
+//!   released through `__rt_heap_free_safe` once consumed (before the next read, or at the
+//!   finish). The record line itself belongs to the caller (`__rt_fgetcsv` frees it).
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
@@ -67,6 +70,7 @@ pub fn emit_csv_parse(emitter: &mut Emitter) {
     emitter.instruction("mov x28, x0");                                         // keep the result array
     emitter.instruction("mov x9, #1");                                          // the next field is the first one
     emitter.instruction("str x9, [sp, #88]");                                   // store the first-field flag
+    emitter.instruction("str xzr, [sp, #96]");                                  // no continuation line is owned yet
 
     // -- start one field: skip whitespace only when an enclosure follows it --
     emitter.label("__rt_csv_parse_field");
@@ -130,6 +134,9 @@ pub fn emit_csv_parse(emitter: &mut Emitter) {
     emitter.instruction("mov x25, x19");                                        // the hunk is consumed
     emit_copy_aarch64(emitter, "x20", "x22", "enc_eol");
     emitter.instruction("tbnz x27, #63, __rt_csv_parse_seek");                  // string mode keeps the open field
+    emitter.instruction("ldr x0, [sp, #96]");                                   // the previous continuation line, fully consumed
+    emitter.instruction("bl __rt_heap_free_safe");                              // release it when it is owned heap storage (scratch is skipped)
+    emitter.instruction("str xzr, [sp, #96]");                                  // it is no longer owned
     emitter.instruction("mov x0, x27");                                         // stream mode reads the next line
     emitter.instruction("bl __rt_fgets");                                       // x1 = line ptr, x2 = line len
     emitter.instruction("cbz x2, __rt_csv_parse_seek");                         // EOF keeps the unterminated field
@@ -272,6 +279,8 @@ pub fn emit_csv_parse(emitter: &mut Emitter) {
     emitter.label("__rt_csv_parse_finish");
     emitter.instruction("mov x0, x23");                                         // the field scratch block
     emitter.instruction("bl __rt_heap_free");                                   // release the field scratch block
+    emitter.instruction("ldr x0, [sp, #96]");                                   // the last continuation line, if any
+    emitter.instruction("bl __rt_heap_free_safe");                              // release it when it is owned heap storage
     emitter.instruction("mov x0, x28");                                         // return the result array
     emitter.instruction("ldp x19, x20, [sp, #0]");                              // restore callee-saved x19/x20
     emitter.instruction("ldp x21, x22, [sp, #16]");                             // restore callee-saved x21/x22
@@ -379,6 +388,7 @@ fn emit_csv_parse_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_array_new");                                 // allocate the result array
     emitter.instruction("mov QWORD PTR [rbp - 80], rax");                       // keep the result array
     emitter.instruction("mov QWORD PTR [rbp - 96], 1");                         // the next field is the first one
+    emitter.instruction("mov QWORD PTR [rbp - 104], 0");                        // no continuation line is owned yet
 
     // -- start one field: skip whitespace only when an enclosure follows it --
     emitter.label("__rt_csv_parse_field_x86");
@@ -445,6 +455,10 @@ fn emit_csv_parse_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 72]");                       // stream fd
     emitter.instruction("test rdi, rdi");                                       // is this string mode?
     emitter.instruction("js __rt_csv_parse_seek_x86");                          // string mode keeps the open field
+    emitter.instruction("mov rax, QWORD PTR [rbp - 104]");                      // the previous continuation line, fully consumed
+    emitter.instruction("call __rt_heap_free_safe");                            // release it when it is owned heap storage (scratch is skipped)
+    emitter.instruction("mov QWORD PTR [rbp - 104], 0");                        // it is no longer owned
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 72]");                       // reload the stream fd
     emitter.instruction("call __rt_fgets");                                     // rax = line ptr, rdx = line len
     emitter.instruction("test rdx, rdx");                                       // did the stream reach EOF?
     emitter.instruction("jz __rt_csv_parse_seek_x86");                          // EOF keeps the unterminated field
@@ -601,6 +615,8 @@ fn emit_csv_parse_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_csv_parse_finish_x86");
     emitter.instruction("mov rax, rbx");                                        // the field scratch block
     emitter.instruction("call __rt_heap_free");                                 // release the field scratch block
+    emitter.instruction("mov rax, QWORD PTR [rbp - 104]");                      // the last continuation line, if any
+    emitter.instruction("call __rt_heap_free_safe");                            // release it when it is owned heap storage
     emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // return the result array
     emitter.instruction("add rsp, 72");                                         // release the parser state slots
     emitter.instruction("pop r15");                                             // restore callee-saved r15

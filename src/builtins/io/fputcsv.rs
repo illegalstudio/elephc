@@ -7,8 +7,8 @@
 //! Key details:
 //! - `check` validates the `stream` argument is a stream resource and returns `Int`.
 //! - Arguments are pre-inferred by the registry before the hook runs.
-//! - The EIR hook raises PHP 8.4+'s `$escape` deprecation when `$escape` (operand 4) is
-//!   omitted; see `crate::builtins::io::csv_support`.
+//! - The EIR hook forwards the raw operands, so an omitted `$escape` (operand 4) stays
+//!   absent: the codegen lowering raises PHP 8.4+'s deprecation from that operand count.
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
@@ -17,22 +17,13 @@ use crate::types::PhpType;
 builtin! {
     contract: "fputcsv",
     check: check,
-    semantics: crate::builtins::io::csv_support::csv_semantics(
+    semantics: crate::builtins::semantics::eir_runtime_semantics(
         crate::ir::RuntimeFnId::Fputcsv,
         lower,
     ),
 }
 
-/// Lowers `fputcsv()` through the shared CSV hook; `$escape` is operand 4.
-fn lower(
-    ctx: &mut dyn crate::builtins::semantics::BuiltinLoweringContext,
-    call: &crate::builtins::semantics::NormalizedBuiltinCall<'_>,
-) -> Result<
-    crate::builtins::semantics::LoweredBuiltinValue,
-    crate::builtins::semantics::BuiltinLoweringError,
-> {
-    crate::builtins::io::csv_support::lower_csv_call(ctx, call, crate::ir::RuntimeFnId::Fputcsv, 4)
-}
+eir_runtime_lowering!(lower, crate::ir::RuntimeFnId::Fputcsv);
 
 /// Validates the stream argument is a stream resource and returns `Int`.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {

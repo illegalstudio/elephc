@@ -10,8 +10,8 @@
 //!   runs to the end keeps the rest of the string instead of reading further lines.
 //! - The result is a fresh `array<string>`; php-src's `[null]` for an empty string becomes
 //!   `[""]` (documented incompatibility).
-//! - The EIR hook raises PHP 8.4+'s `$escape` deprecation when `$escape` (operand 3) is
-//!   omitted; see `crate::builtins::io::csv_support`.
+//! - The EIR hook forwards the raw operands, so an omitted `$escape` (operand 3) stays
+//!   absent: the codegen lowering raises PHP 8.4+'s deprecation from that operand count.
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
@@ -20,7 +20,7 @@ use crate::types::PhpType;
 builtin! {
     contract: "str_getcsv",
     check: check,
-    semantics: crate::builtins::io::csv_support::csv_semantics(
+    semantics: crate::builtins::semantics::eir_runtime_semantics(
         crate::ir::RuntimeFnId::StrGetcsv,
         lower,
     ),
@@ -31,13 +31,4 @@ fn check(_cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     Ok(PhpType::Array(Box::new(PhpType::Str)))
 }
 
-/// Lowers `str_getcsv()` through the shared CSV hook; `$escape` is operand 3.
-fn lower(
-    ctx: &mut dyn crate::builtins::semantics::BuiltinLoweringContext,
-    call: &crate::builtins::semantics::NormalizedBuiltinCall<'_>,
-) -> Result<
-    crate::builtins::semantics::LoweredBuiltinValue,
-    crate::builtins::semantics::BuiltinLoweringError,
-> {
-    crate::builtins::io::csv_support::lower_csv_call(ctx, call, crate::ir::RuntimeFnId::StrGetcsv, 3)
-}
+eir_runtime_lowering!(lower, crate::ir::RuntimeFnId::StrGetcsv);

@@ -720,14 +720,13 @@ Because elephc maps the `Closure` type hint onto its callable descriptor type, a
   explicit `?T` there.
 
 - CSV builtins (`str_getcsv()`, `fgetcsv()`, `fputcsv()`) differ from PHP 8.5 in compiled
-  code in five ways. A blank record parses to `[""]`, where PHP returns `[null]`: rows are
+  code in four ways. A blank record parses to `[""]`, where PHP returns `[null]`: rows are
   typed `array<string>`. `fputcsv()` accepts only arrays of strings; an array of ints, floats or
-  mixed values is refused at compile time. When `$escape` is omitted and the separator or
-  enclosure is invalid, the `$escape` deprecation is printed before the `ValueError`, where PHP
-  throws first and prints nothing. The `SplFileObject` CSV methods never raise PHP's
-  `$escape` deprecation. Parsing is byte-wise (the C locale): multibyte separators and
-  locale-dependent `mblen()` behaviour are not modelled. Opaque `eval()` returns `[null]`,
-  accepts any array in `fputcsv()`, and orders the `ValueError` before the deprecation.
+  mixed values is refused at compile time. The `SplFileObject` CSV methods
+  (`fgetcsv()`, `fputcsv()`, `setCsvControl()`) never raise PHP's `$escape` deprecation.
+  Parsing is byte-wise (the C locale): multibyte separators and locale-dependent `mblen()`
+  behaviour are not modelled. Opaque `eval()` returns `[null]` and accepts any array in
+  `fputcsv()`.
 
 ### Filesystem functions not implemented
 

@@ -1354,11 +1354,13 @@ fn spl_file_object_fseek_body() -> Vec<Stmt> {
 
 /// Builds SplFileObject setCsvControl().
 fn spl_file_object_set_csv_control_body() -> Vec<Stmt> {
-    vec![
+    let mut body = spl_file_object_csv_control_checks("setCsvControl", 1);
+    body.extend(vec![
         property_assign_stmt(this_expr(), "delimiter", var_expr("separator")),
         property_assign_stmt(this_expr(), "enclosure", var_expr("enclosure")),
         property_assign_stmt(this_expr(), "escape", var_expr("escape")),
-    ]
+    ]);
+    body
 }
 
 /// Builds SplFileObject getCsvControl().
@@ -1370,9 +1372,52 @@ fn spl_file_object_get_csv_control_body() -> Vec<Stmt> {
     ])))
 }
 
+/// Builds php-src's CSV control checks under the SplFileObject method's own name.
+///
+/// The method forwards to the plain `fgetcsv()`/`fputcsv()` builtins, whose own `ValueError`
+/// names that builtin and its argument numbers. php-src reports the method instead
+/// (`SplFileObject::fputcsv(): Argument #2 ($separator)`), so the controls are validated
+/// here first, in php-src's order: separator, enclosure, then escape.
+fn spl_file_object_csv_control_checks(method: &str, first_argument: i64) -> Vec<Stmt> {
+    let check = |name: &str, position: i64, rejected: Expr, requirement: &str| {
+        if_stmt(
+            rejected,
+            vec![throw_stmt(new_object_expr(
+                "ValueError",
+                vec![string_expr(&format!(
+                    "SplFileObject::{method}(): Argument #{position} (${name}) must be {requirement}"
+                ))],
+            ))],
+            None,
+        )
+    };
+    let length = |name: &str| function_call("strlen", vec![var_expr(name)]);
+    vec![
+        check(
+            "separator",
+            first_argument,
+            binary_expr(length("separator"), BinOp::StrictNotEq, int_expr(1)),
+            "a single character",
+        ),
+        check(
+            "enclosure",
+            first_argument + 1,
+            binary_expr(length("enclosure"), BinOp::StrictNotEq, int_expr(1)),
+            "a single character",
+        ),
+        check(
+            "escape",
+            first_argument + 2,
+            binary_expr(length("escape"), BinOp::Gt, int_expr(1)),
+            "empty or a single character",
+        ),
+    ]
+}
+
 /// Builds SplFileObject fgetcsv().
 fn spl_file_object_fgetcsv_body() -> Vec<Stmt> {
-    vec![
+    let mut body = spl_file_object_csv_control_checks("fgetcsv", 1);
+    body.extend(vec![
         assign_stmt(
             "row",
             function_call(
@@ -1392,12 +1437,14 @@ fn spl_file_object_fgetcsv_body() -> Vec<Stmt> {
             binary_expr(file_line_number_expr(), BinOp::Add, int_expr(1)),
         ),
         return_stmt(var_expr("row")),
-    ]
+    ]);
+    body
 }
 
 /// Builds SplFileObject fputcsv().
 fn spl_file_object_fputcsv_body() -> Vec<Stmt> {
-    let mut body = vec![
+    let mut body = spl_file_object_csv_control_checks("fputcsv", 2);
+    body.extend(vec![
         assign_stmt(
             "bytes",
             function_call(
@@ -1412,7 +1459,7 @@ fn spl_file_object_fputcsv_body() -> Vec<Stmt> {
                 ],
             ),
         ),
-    ];
+    ]);
     body.extend(file_object_load_lines_body(file_backing_path_arg_expr()));
     body.push(return_stmt(var_expr("bytes")));
     body
