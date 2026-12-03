@@ -91,11 +91,13 @@ pub(crate) enum FdTable {
     /// `__rt_fopen_php_url`; cleared by `__rt_fopen`, `__rt_tmpfile`, `fclose()`, the implicit
     /// scope-exit close and the php:// descriptor duplicates.
     StreamOrigin,
+    /// `fopen()` mode string as passed (at most 15 bytes, NUL-padded), 16 bytes per fd.
+    StreamMode,
 }
 
 impl FdTable {
     /// Every table, in descriptor emission order.
-    pub(crate) const ALL: [FdTable; 16] = [
+    pub(crate) const ALL: [FdTable; 17] = [
         FdTable::EofFlags,
         FdTable::PopenFiles,
         FdTable::DirHandles,
@@ -112,6 +114,7 @@ impl FdTable {
         FdTable::UserFilterInstances,
         FdTable::PhpWrapperFds,
         FdTable::StreamOrigin,
+        FdTable::StreamMode,
     ];
 
     /// Returns the descriptor symbol of this table.
@@ -133,6 +136,7 @@ impl FdTable {
             FdTable::UserFilterInstances => "_user_filter_instances",
             FdTable::PhpWrapperFds => "_php_wrapper_fds",
             FdTable::StreamOrigin => "_stream_origin",
+            FdTable::StreamMode => "_stream_mode",
         }
     }
 
@@ -145,7 +149,7 @@ impl FdTable {
             | FdTable::IconvWriteOptions
             | FdTable::PhpWrapperFds
             | FdTable::StreamOrigin => 0,
-            FdTable::ConnectHost | FdTable::UserFilterInstances => 4,
+            FdTable::ConnectHost | FdTable::UserFilterInstances | FdTable::StreamMode => 4,
             _ => 3,
         }
     }
