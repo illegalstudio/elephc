@@ -265,8 +265,8 @@ fn dynamic_new_class_is_planning_candidate(
 /// class that declares that body.
 ///
 /// Runtime-registered builtin classes carry no source constructor body, so a fixed-class
-/// `ObjectNew` branch would reference a method symbol EIR never emits; those, and classes
-/// without a constructor, answer `None`.
+/// `ObjectNew` branch would reference a method symbol EIR never emits; those, classes without a
+/// constructor, and classes whose constructor the current scope may not call answer `None`.
 fn emitted_constructor<'a>(
     ctx: &'a LoweringContext<'_, '_>,
     class_name: &str,
@@ -277,6 +277,9 @@ fn emitted_constructor<'a>(
         return None;
     }
     let (owner_name, constructor_owner) = crate::types::constructor_owner(ctx.classes, class_name)?;
+    if !constructor_callable_from_scope(ctx, owner_name, constructor_owner, constructor_key) {
+        return None;
+    }
     let implementation = constructor_owner.method_impl_classes.get(constructor_key)
         .map(String::as_str).unwrap_or(owner_name);
     let body_owner = ctx.classes.get(implementation)?;
@@ -288,6 +291,28 @@ fn emitted_constructor<'a>(
         return None;
     }
     Some((constructor_owner.methods.get(constructor_key)?, body_owner))
+}
+
+/// Returns whether the current lexical class may call the constructor `owner_name` declares,
+/// with the rule the generic opcode's refusal applies (`constructor_visibility_refusal`): a
+/// private constructor from its own class, a protected one from a class related to it.
+/// A refused class stays on the generic opcode, which throws PHP's `Error`.
+fn constructor_callable_from_scope(
+    ctx: &LoweringContext<'_, '_>,
+    owner_name: &str,
+    owner: &crate::types::ClassInfo,
+    constructor_key: &str,
+) -> bool {
+    use crate::parser::ast::Visibility;
+    let scope = ctx.current_class.as_deref();
+    match owner.method_visibilities.get(constructor_key) {
+        None | Some(Visibility::Public) => true,
+        Some(Visibility::Private) => scope.is_some_and(|scope| php_symbol_key(scope) == php_symbol_key(owner_name)),
+        Some(Visibility::Protected) => scope.is_some_and(|scope| {
+            super::property_access::class_extends_class(ctx, scope, owner_name)
+                || super::property_access::class_extends_class(ctx, owner_name, scope)
+        }),
+    }
 }
 
 /// Returns the constructor signature `new $class(...)` binds when it constructs `class_name`
