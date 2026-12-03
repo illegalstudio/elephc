@@ -36575,9 +36575,11 @@ __ELEPHC_EVAL__ : '';
 eval($code);
 "#,
     );
-    assert_eq!(
-        strict,
-        "caught:f(): Argument #1 ($x) must be of type int, string given\n"
+    // php -n 8.5 names the caller of a user function: `, called in FILE(N) : eval()'d code on line 4`.
+    assert!(
+        strict.starts_with("caught:f(): Argument #1 ($x) must be of type int, string given, called in ")
+            && strict.ends_with(") : eval()'d code on line 4\n"),
+        "{strict}"
     );
 }
 

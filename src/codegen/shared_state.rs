@@ -1107,6 +1107,10 @@ impl SharedCodegenState {
     /// Returns the global label of `class_name`'s complete `ReflectionClass` builder,
     /// queuing the builder for emission the first time the class is asked for.
     pub(super) fn request_reflection_class_builder(&mut self, class_name: &str) -> String {
+        // The builder queue is module state like the callable-selector queue: a body a codegen
+        // worker emits would queue the builder on the worker's own copy, and the module would
+        // reference a label nobody emits. An unkeyed touch sends such a body to the serial pass.
+        self.touch_cache();
         let key = crate::names::php_symbol_key(class_name);
         if let Some((_, _, label)) =
             self.reflection_class_builders.iter().find(|(existing, _, _)| *existing == key)
@@ -2289,6 +2293,33 @@ mod invoker_fingerprint_tests {
             shared.runtime_callable_invoker(&sigs[180], &[], false, false, &[], 0, None).as_deref(),
             Some("_inv_again")
         );
+    }
+}
+
+#[cfg(test)]
+mod worker_queue_touch_tests {
+    use super::SharedCodegenState;
+    use crate::codegen::platform::Target;
+    use crate::ir::Module;
+
+    /// Module-state queues a body fills (reflection class builders, shared callable selectors)
+    /// must register as a shared-cache touch: a parallel codegen worker emits into its own copy of
+    /// the state, so a body that queued without touching would be kept by the worker while the
+    /// module referenced a label nobody emits (the linker's undefined `_eir_callable_selector_0`).
+    #[test]
+    fn requesting_a_reflection_class_builder_counts_as_a_cache_touch() {
+        let module = Module::new(Target::parse("macos-aarch64").expect("target"));
+        let mut shared = SharedCodegenState::for_module(&module);
+        let before = shared.cache_touches();
+        let first = shared.request_reflection_class_builder("Alpha");
+        assert!(shared.cache_touches() > before, "a builder request is not a cache touch");
+        // A second worker asking for a different class gets its own queue entry, and a repeat
+        // request still counts, so every body that asks is sent to the serial pass.
+        let other = shared.request_reflection_class_builder("Beta");
+        let repeat = shared.request_reflection_class_builder("Alpha");
+        assert_ne!(first, other);
+        assert_eq!(first, repeat);
+        assert!(shared.cache_touches() >= before + 3);
     }
 }
 
