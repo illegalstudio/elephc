@@ -569,6 +569,35 @@ fn test_compound_guard_is_dropped_when_the_operand_unsets_the_local() {
     );
 }
 
+/// A callee named by a value can be `eval`: the compiler resolves a callable string, and `eval`
+/// rebinds any local of the calling scope. A call through a variable, through an expression, or
+/// through `call_user_func` / `call_user_func_array` with a callback that is not a harmless
+/// literal name drops every earlier guard. A literal name of an ordinary function keeps it.
+#[test]
+fn test_compound_guard_is_dropped_when_the_callee_is_named_by_a_value() {
+    for (setup, operand) in [
+        ("$f = 'eval';", "$f('$x = null; return false;')"),
+        ("", "('eval')('$x = null; return false;')"),
+        ("$c = ['eval'];", "$c[0]('$x = null; return false;')"),
+        ("", "call_user_func('eval', '$x = null; return false;')"),
+        ("", "call_user_func('\\EVAL', '$x = null; return false;')"),
+        ("$f = 'eval';", "call_user_func($f, '$x = null; return false;')"),
+        ("", "call_user_func_array('eval', ['$x = null; return false;'])"),
+        ("", "call_user_func(callback: 'eval', code: '$x = null; return false;')"),
+    ] {
+        let source = format!(
+            "<?php declare(strict_types=1); function g(?string $x): string {{ {setup} if ($x === null || {operand}) {{ return ''; }} return $x; }}"
+        );
+        expect_error(&source, "return type expects string, got string|null");
+    }
+    for operand in ["call_user_func('ok', $x)", "call_user_func_array('ok', [$x])"] {
+        let source = format!(
+            "<?php declare(strict_types=1); function ok(?string $s): bool {{ return $s === 'a'; }} function g(?string $x): string {{ if ($x === null || {operand}) {{ return ''; }} return $x; }}"
+        );
+        expect_no_error(&source);
+    }
+}
+
 /// A reference element of an array literal aliases the local it is taken from, and the array
 /// carries that alias into any function it is passed to, by value or by reference. The guard
 /// on such a local is dropped across a calling operand: `poke($bucket)` can store `null`

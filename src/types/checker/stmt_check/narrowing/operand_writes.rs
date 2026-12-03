@@ -11,6 +11,9 @@
 //! - Only DIRECT writes are collected: assignments, increments, `unset` operands, by-reference
 //!   arguments and by-reference closure captures. Code that runs behind a call can reach a local solely
 //!   through an alias, which the caller excludes with `Checker::local_binding_is_unaliased`.
+//! - A call through a value (`$f(...)`, `(expr)(...)`, `call_user_func` with a callback that is
+//!   not a literal name) is an unknown shape: a callable string the compiler resolves can name
+//!   `eval`, which rebinds any local of the calling scope.
 //! - A method or constructor call is resolved by NAME across every known class and interface,
 //!   since the receiver's class is not known here: an argument counts as written when any method
 //!   of that name takes it by reference.
@@ -26,6 +29,9 @@ use super::Checker;
 
 /// Builtins that write the calling scope's locals without naming them as arguments.
 const SCOPE_WRITING_BUILTINS: &[&str] = &["eval", "extract", "parse_str"];
+
+/// Builtins that call the function their first argument names.
+const CALLBACK_FORWARDING_BUILTINS: &[&str] = &["call_user_func", "call_user_func_array"];
 
 impl Checker {
     /// Returns the locals `expr` may rebind directly, or `None` when its effects are unknown.
@@ -107,6 +113,9 @@ impl Checker {
                     // ends the binding of every place it names.
                     return self.collect_call_argument_writes(args, None, written);
                 }
+                if CALLBACK_FORWARDING_BUILTINS.contains(&canonical.as_str()) {
+                    return self.collect_forwarded_call_writes(&canonical, args, written);
+                }
                 let ref_params = self.direct_call_ref_params(name.as_str(), &canonical, args);
                 self.collect_call_argument_writes(args, ref_params.as_deref(), written)
             }
@@ -124,15 +133,33 @@ impl Checker {
                 let ref_params = self.method_call_ref_params("__construct", args);
                 self.collect_call_argument_writes(args, ref_params.as_deref(), written)
             }
-            ExprKind::ClosureCall { args, .. } => {
-                self.collect_call_argument_writes(args, None, written)
-            }
-            ExprKind::ExprCall { callee, args } => {
-                self.collect_operand_local_writes(callee, written)
-                    && self.collect_call_argument_writes(args, None, written)
-            }
+            // `$f(...)` and `(expr)(...)` fall through: the callee is named by a value, and a
+            // callable string the compiler resolves can name `eval`.
             _ => false,
         }
+    }
+
+    /// Walks a `call_user_func` / `call_user_func_array` call. Only a literal callback name
+    /// proves the callee is not a scope-writing builtin; any other callback is unknown.
+    fn collect_forwarded_call_writes(
+        &self, forwarder: &str, args: &[Expr], written: &mut HashSet<String>,
+    ) -> bool {
+        let Some((callback, forwarded)) = args.split_first() else {
+            return false;
+        };
+        let ExprKind::StringLiteral(target) = &callback.kind else {
+            return false;
+        };
+        let canonical = php_symbol_key(target.trim_start_matches('\\'));
+        if SCOPE_WRITING_BUILTINS.contains(&canonical.as_str()) {
+            return false;
+        }
+        // `call_user_func` hands its tail to the callee's parameters in order. The array form
+        // packs them, so every place-shaped argument is treated as written.
+        let ref_params = (forwarder == "call_user_func")
+            .then(|| self.direct_call_ref_params(target, &canonical, forwarded))
+            .flatten();
+        self.collect_call_argument_writes(forwarded, ref_params.as_deref(), written)
     }
 
     /// Returns the by-reference flags of a direct call's parameters, when every argument maps to

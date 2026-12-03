@@ -288,7 +288,7 @@ function fallback(?string $raw, ?int $default = null): int {
 }
 ```
 
-A later operand may call a function or a method without losing those facts, as long as it does not assign the guarded local or pass it by reference, and the local has no reference alias (`$alias = &$local`, a by-reference closure capture, or an array element such as `[&$local]`):
+A later operand may call a function or a method by name without losing those facts, as long as it does not assign the guarded local or pass it by reference, and the local has no reference alias (`$alias = &$local`, a by-reference closure capture, or an array element such as `[&$local]`):
 
 ```php
 function resolve(string $path): string {
