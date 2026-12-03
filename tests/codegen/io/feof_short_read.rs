@@ -144,11 +144,16 @@ if ($argc > 1) {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Verifies every close path retires a `php://stdin` duplicate's non-greedy marker, so a temp
-/// stream that reuses the descriptor number (after `pclose()`, or after the last owner drops the
-/// resource without `fclose()`) reports EOF after a short read like PHP.
+/// Verifies a temp stream that reuses the descriptor number of a closed `php://stdin` duplicate
+/// (closed by `pclose()`, or when the last owner drops the resource without `fclose()`) reports
+/// EOF after a short read like PHP.
+///
+/// Only `__rt_fopen` and `__rt_tmpfile` (which also backs `php://memory`, `php://temp`, `data://`
+/// and the buffered remote/phar streams) produce regular-file streams, and both reset the
+/// `_php_wrapper_fds` marker on open, so this guards the open-path reset. The close paths also
+/// clear the marker, but defensively: no stream producer exists that would observe a stale one.
 #[test]
-fn test_fread_php_wrapper_marker_is_cleared_on_every_close_path() {
+fn test_fread_temp_stream_reusing_a_closed_php_stdin_descriptor_is_greedy() {
     let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 function b($v) { return $v ? "T" : "F"; }

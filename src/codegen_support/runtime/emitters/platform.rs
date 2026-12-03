@@ -131,6 +131,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     // Growable per-fd tables: the shared grow path and the --web request clear.
     crate::codegen_support::fd_tables::emit_fd_slot_grow(emitter);
     crate::codegen_support::fd_tables::emit_fd_table_clear(emitter);
+    crate::codegen_support::fd_tables::emit_mark_standard_streams_once(emitter);
     io::emit_fire_notification(emitter);
     io::emit_user_wrapper_stream_cast(emitter);
     io::emit_stream_filter_register(emitter);

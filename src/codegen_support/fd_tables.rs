@@ -39,6 +39,10 @@ const MIN_CAPACITY_MASK: u32 = 63;
 pub(crate) const MAX_FD: i64 = 0x4000_0000;
 /// Scratch entry that absorbs writes the grow helper could not place.
 const SINK: &str = "_fd_slot_sink";
+/// Non-zero once `__rt_mark_standard_streams_once` has tagged fds 0-2.
+const STD_STREAMS_MARKED: &str = "_std_streams_marked";
+/// Runtime helper that tags fds 0-2 in `_php_wrapper_fds` the first time it runs.
+pub(crate) const MARK_STANDARD_STREAMS_ONCE: &str = "__rt_mark_standard_streams_once";
 
 /// One growable per-descriptor runtime table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,6 +157,7 @@ pub(crate) fn emit_fd_table_data(out: &mut String, target: Target) {
         ));
     }
     out.push_str(&crate::codegen_support::data_section::comm_directive(SINK, 16, target));
+    out.push_str(&crate::codegen_support::data_section::comm_directive(STD_STREAMS_MARKED, 8, target));
 }
 
 /// Loads into `dest` the address of `table`'s entry for the fd in `fd`, never growing.
@@ -261,6 +266,49 @@ pub(crate) fn emit_mark_standard_streams(emitter: &mut Emitter) {
                 emit_fd_slot_grow_address(emitter, FdTable::PhpWrapperFds, "r11", "r9");
                 emitter.instruction("mov BYTE PTR [r9], 1");                    // _php_wrapper_fds[fd] = 1
             }
+        }
+    }
+}
+
+/// Emits a call to `__rt_mark_standard_streams_once` (an ordinary call: it clobbers the
+/// caller-saved registers, so entry points call it after spilling their incoming arguments).
+pub(crate) fn emit_mark_standard_streams_once_call(emitter: &mut Emitter) {
+    emitter.comment("STDIN/STDOUT/STDERR are php:// streams: no greedy plain-file fread()");
+    abi::emit_call_label(emitter, MARK_STANDARD_STREAMS_ONCE);
+}
+
+/// Emits `__rt_mark_standard_streams_once`, which tags fds 0-2 in `_php_wrapper_fds` on its
+/// first call and returns at once afterwards.
+///
+/// Every entry kind calls it before PHP code can run: the CLI and `--web` process entries,
+/// `elephc_init()`, and each cdylib/staticlib/phpext export (a host may skip `elephc_init()`).
+/// Running only once matters: a later call must not re-tag a plain file that PHP code opened
+/// onto fd 0-2 after `fclose(STDIN)`. Clobbers caller-saved registers.
+pub(crate) fn emit_mark_standard_streams_once(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: mark_standard_streams_once ---");
+    emitter.label_global(MARK_STANDARD_STREAMS_ONCE);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_load_symbol_to_reg(emitter, "x9", STD_STREAMS_MARKED, 0);
+            emitter.instruction("cbnz x9, __rt_mark_standard_streams_once_done");  // already tagged: never re-tag a reopened fd 0-2
+            emitter.instruction("mov x9, #1");                                  // tagged-once marker value
+            abi::emit_store_reg_to_symbol(emitter, "x9", STD_STREAMS_MARKED, 0);
+            emit_mark_standard_streams(emitter);
+            emitter.label("__rt_mark_standard_streams_once_done");
+            emitter.instruction("ret");                                         // return to the entry point
+        }
+        Arch::X86_64 => {
+            emitter.instruction("push rbp");                                    // realign the stack for the grow helper calls
+            abi::emit_load_symbol_to_reg(emitter, "r9", STD_STREAMS_MARKED, 0);
+            emitter.instruction("test r9, r9");                                 // have fds 0-2 been tagged already?
+            emitter.instruction("jnz __rt_mark_standard_streams_once_done");    // already tagged: never re-tag a reopened fd 0-2
+            emitter.instruction("mov r9, 1");                                   // tagged-once marker value
+            abi::emit_store_reg_to_symbol(emitter, "r9", STD_STREAMS_MARKED, 0);
+            emit_mark_standard_streams(emitter);
+            emitter.label("__rt_mark_standard_streams_once_done");
+            emitter.instruction("pop rbp");                                     // restore the caller frame pointer
+            emitter.instruction("ret");                                         // return to the entry point
         }
     }
 }

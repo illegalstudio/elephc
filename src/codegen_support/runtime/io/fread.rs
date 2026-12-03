@@ -112,6 +112,12 @@ pub fn emit_fread(emitter: &mut Emitter) {
     }
     emitter.instruction(&emitter.platform.branch_on_syscall_success("__rt_fread_syscall_ok")); // continue only when the read syscall succeeded
     if emitter.platform.needs_cmp_before_error_branch() {
+        emitter.instruction("cmn x0, #4");                                      // Linux: is this -EINTR (interrupted before any byte arrived)?
+    } else {
+        emitter.instruction("cmp x0, #4");                                      // macOS: is this EINTR (interrupted before any byte arrived)?
+    }
+    emitter.instruction("b.eq __rt_fread_do_syscall");                          // retry the interrupted read instead of reporting EOF
+    if emitter.platform.needs_cmp_before_error_branch() {
         emitter.instruction(&format!("cmn x0, #{}", emitter.platform.would_block_errno())); // Linux: is this -EAGAIN/-EWOULDBLOCK from a nonblocking fd?
     } else {
         emitter.instruction(&format!("cmp x0, #{}", emitter.platform.would_block_errno())); // macOS: is this EAGAIN/EWOULDBLOCK from a nonblocking fd?
@@ -258,6 +264,8 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_fread_read_failed_x86");
     emitter.instruction("call __errno_location");                               // fetch errno after libc read() failed
     emitter.instruction("mov r10d, DWORD PTR [rax]");                           // load the thread-local errno value
+    emitter.instruction("cmp r10d, 4");                                         // EINTR: interrupted before any byte arrived?
+    emitter.instruction("je __rt_fread_do_syscall_x86");                        // retry the interrupted read instead of reporting EOF
     emitter.instruction("cmp r10d, 11");                                        // is this EAGAIN/EWOULDBLOCK from a nonblocking fd?
     emitter.instruction("je __rt_fread_would_block_x86");                       // transient nonblocking miss returns empty without EOF
     emitter.instruction("jmp __rt_fread_eof_x86");                              // other read failures behave like an exhausted stream
