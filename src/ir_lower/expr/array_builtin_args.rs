@@ -161,9 +161,9 @@ pub(super) fn try_append_indexed_array_local_value(
 /// permuter the backend uses for a list renumbered them — the values came out ordered and the keys
 /// came out `0|1|2`, a silent wrong answer. The result is only representable as a hash.
 ///
-/// This is the same promotion `unset($list[$k])` performs at its own site
-/// (`lower_unset_indexed_element`), and the codegen already routes a hash receiver to
-/// `__rt_hash_asort` / `__rt_hash_arsort`, so nothing downstream changes.
+/// A local that shares a reference cell with another name keeps its list: the checker leaves
+/// every name of the cell packed (a join cannot retype a cell two names share), and the
+/// layout-changing sort path below converts the shared cell itself.
 ///
 /// `uasort` and `uksort` have the same fault and promote through
 /// [`promote_indexed_local_to_hash`] from `compat_preludes`, which then routes the hash to their
@@ -177,6 +177,9 @@ fn promote_indexed_receiver_for_key_preserving_sort(
         return;
     }
     if let Some(receiver) = args.first() {
+        if matches!(&receiver.kind, ExprKind::Variable(name) if ctx.is_ref_bound_local(name)) {
+            return;
+        }
         promote_indexed_local_to_hash(ctx, receiver);
     }
 }
@@ -795,7 +798,16 @@ fn lower_planned_builtin_call_args(
             // `array_unshift` renumbers every integer key. An int-keyed hash of integers is
             // copied to packed storage after the other arguments ran, and the packed runtime
             // inserts into it. A hash of boxed values keeps the hash runtime.
-            let int_values = int_keyed_hash_local(ctx, sig, args).is_some_and(|(_, packed, _)| {
+            let hash_local = int_keyed_hash_local(ctx, sig, args);
+            // A list (or an empty `[]`) takes the normalizing path: it widens an array whose
+            // element layout cannot hold a gradual value before the value is prepended.
+            if hash_local.is_none()
+                && !crate::types::call_args::has_named_args(args)
+                && !args.iter().any(is_spread_arg)
+            {
+                return lower_array_unshift_args(ctx, sig, args);
+            }
+            let int_values = hash_local.is_some_and(|(_, packed, _)| {
                 matches!(packed.codegen_repr(), PhpType::Array(element) if element.codegen_repr() == PhpType::Int)
             });
             let mut operands = if args.iter().any(is_spread_arg) {
