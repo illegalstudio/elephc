@@ -189,14 +189,16 @@ pub(in crate::interpreter) enum EvalDirectHook {
     Pcntl,
     /// Dispatches the `xml_*` / `xmlwriter_*` family by forwarding to the compiled xml prelude.
     Xml,
-    /// Forwards fileinfo to the compiled host prelude.
-    Fileinfo,
+    /// Forwards the optional extension call to the compiled host prelude.
+    HostPrelude,
     /// Forwards locale functions to the compiled host prelude.
     Locale,
     /// Forwards the tidy surface to the compiled host prelude.
     Tidy,
     /// Forwards the filter surface to the compiled host prelude.
     Filter,
+    /// Forwards the ftp surface to the compiled host prelude.
+    Ftp,
     /// Dispatches `number_format(...)`.
     NumberFormat,
     /// Dispatches the bridge-backed OpenSSL cipher builtins.
@@ -473,10 +475,11 @@ impl EvalDirectHook {
             Self::MtRand => eval_builtin_mt_rand(args, context, scope, values),
             Self::NetworkEnv => eval_builtin_network_env_call(name, args, context, scope, values),
             Self::Pcntl => eval_builtin_pcntl_expr_call(name, args, context, scope, values),
-            Self::Fileinfo => eval_builtin_fileinfo_expr_call(name, args, context, scope, values),
+            Self::HostPrelude => eval_builtin_host_prelude_expr_call(name, args, context, scope, values),
             Self::Locale => eval_builtin_locale_expr_call(name, args, context, scope, values),
             Self::Tidy => eval_builtin_tidy_expr_call(name, args, context, scope, values),
             Self::Filter => eval_builtin_filter_expr_call(name, args, context, scope, values),
+            Self::Ftp => eval_builtin_ftp_expr_call(name, args, context, scope, values),
             Self::Xml => eval_builtin_xml_expr_call(name, args, context, scope, values),
             Self::NumberFormat => eval_builtin_number_format(args, context, scope, values),
             Self::Openssl => {

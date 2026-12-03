@@ -296,6 +296,9 @@ pub(super) fn resolve_static_string_callable(
     callback: &str,
 ) -> Option<StaticCallableBinding> {
     let callback = callback.trim_start_matches('\\');
+    if crate::ftp_prelude::hides_function(ctx.classes, callback) {
+        return None;
+    }
     if let Some((class_name, method)) = callback.rsplit_once("::") {
         let class_name = lookup_folded_name(ctx.classes.keys(), class_name.trim_start_matches('\\'))?;
         return resolve_static_method_callable(

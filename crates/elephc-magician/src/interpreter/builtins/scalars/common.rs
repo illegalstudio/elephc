@@ -97,6 +97,10 @@ pub(in crate::interpreter) fn eval_resource_type_name(
     if eval_resource_is_closed(value, context, values)? {
         return Ok("Unknown");
     }
+    let subtype = values.raw_value_high_word(value)? as i64;
+    if let Some((_, _, name)) = elephc_builtin_contract::PGSQL_LEGACY_RESOURCE_TYPES.iter().find(|(kind, _, _)| *kind == subtype) {
+        return Ok(name);
+    }
     Ok(context
         .stream_resources()
         .resource_type(payload)
@@ -121,21 +125,7 @@ pub(in crate::interpreter) fn eval_weak_int_param(
     if tag == EVAL_TAG_STRING {
         let bytes = values.string_bytes(value)?;
         if let Ok(source) = std::str::from_utf8(&bytes) {
-            // PHP numeric strings also accept vertical tab, unlike Rust's ASCII whitespace set.
-            let numeric = source.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{b}' | '\u{c}'));
-            if let Ok(integer) = numeric.parse::<i64>() {
-                return Ok(Some(integer));
-            }
-            if let Ok(float) = numeric.parse::<f64>() {
-                if eval_float_fits_php_int(float) {
-                    if float.trunc() != float {
-                        values.warning(&format!(
-                            "Deprecated: Implicit conversion from float-string \"{source}\" to int loses precision\n"
-                        ))?;
-                    }
-                    return Ok(Some(float.trunc() as i64));
-                }
-            }
+            return eval_weak_text_int(source, values);
         }
     } else if tag == EVAL_TAG_FLOAT {
         let float = f64::from_bits(values.raw_value_word(value)?);
@@ -149,6 +139,28 @@ pub(in crate::interpreter) fn eval_weak_int_param(
             "Deprecated: {name}(): Passing null to parameter #{number} (${parameter}) of type int is deprecated\n"
         ))?;
         return Ok(Some(0));
+    }
+    Ok(None)
+}
+
+/// Parses a text scalar in an integer context and reports fractional precision loss.
+pub(in crate::interpreter) fn eval_weak_text_int(
+    source: &str, values: &mut impl RuntimeValueOps,
+) -> Result<Option<i64>, EvalStatus> {
+    // PHP numeric strings also accept vertical tab, unlike Rust's ASCII whitespace set.
+    let numeric = source.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{b}' | '\u{c}'));
+    if let Ok(integer) = numeric.parse::<i64>() {
+        return Ok(Some(integer));
+    }
+    if let Ok(float) = numeric.parse::<f64>() {
+        if eval_float_fits_php_int(float) {
+            if float.trunc() != float {
+                values.warning(&format!(
+                    "Deprecated: Implicit conversion from float-string \"{source}\" to int loses precision\n"
+                ))?;
+            }
+            return Ok(Some(float.trunc() as i64));
+        }
     }
     Ok(None)
 }

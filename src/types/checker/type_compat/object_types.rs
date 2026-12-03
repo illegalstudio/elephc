@@ -47,7 +47,10 @@ impl Checker {
             Visibility::Protected => self.current_class.as_deref().is_some_and(|current| {
                 current == declaring_class || self.is_subclass_of(current, declaring_class)
             }),
-            Visibility::Private => self.current_class.as_deref() == Some(declaring_class),
+            Visibility::Private => self.current_class.as_deref() == Some(declaring_class)
+                || (crate::strict_php::is_internal_source()
+                    && self.internal_class_decls.contains(declaring_class)
+                    && crate::ftp_prelude::owns_private_members(declaring_class)),
         }
     }
 

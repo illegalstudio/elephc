@@ -312,6 +312,7 @@ fn area_name(area: Area) -> &'static str {
         Area::Opcache => "opcache",
         Area::Xml => "xml",
         Area::Tidy => "tidy",
+        Area::Ftp => "ftp",
         Area::Filter => "filter",
         Area::Random => "random",
         Area::Sodium => "sodium",
@@ -356,6 +357,7 @@ fn unsupported_reason_name(reason: UnsupportedReason) -> &'static str {
 /// Returns the stable documentation spelling for an AOT signature override.
 fn aot_override_reason_name(reason: AotSignatureOverrideReason) -> &'static str {
     match reason {
+        AotSignatureOverrideReason::InternalOverload => "internal-overload",
         AotSignatureOverrideReason::PreludeSignatureSubset => "prelude-signature-subset",
         AotSignatureOverrideReason::RuntimeArityValidation => "runtime-arity-validation",
     }

@@ -276,6 +276,15 @@ modules  = ["tidy"]
 notes    = "ext/tidy (24 functions, tidy/tidyNode, 161 TIDY_* constants) on a pinned static libtidy 5.8.0 from the native catalog (elephc native add libtidy); auto-linked or forced with --with-tidy; the full php-src ext/tidy case corpus is migrated into Rust codegen tests"
 
 [[extensions]]
+feature  = "FTP"
+status   = "supported"
+php      = "https://www.php.net/manual/en/book.ftp.php"
+docs     = "docs/php/ftp.md"
+evidence = "tests/codegen/ftp.rs"
+modules  = ["ftp"]
+notes    = "ext/ftp (36 functions, FTP\\Connection, 11 FTP_* constants) through a pure-Rust FTP and explicit-FTPS client with no native package: blocking and non-blocking transfers through PHP streams, passive and active mode, IPv6, TLS session reuse on data connections; auto-linked or forced with --with-ftp; the full php-src ext/ftp case corpus is migrated into Rust codegen tests"
+
+[[extensions]]
 feature  = "cURL"
 status   = "supported"
 php      = "https://www.php.net/manual/en/book.curl.php"

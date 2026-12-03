@@ -7,11 +7,13 @@
 //! Key details:
 //! - Directive names derive from neutral catalogs; public declaration guards remain with each prelude.
 //! - Extension filters use exact lowercase names, and combined enumeration sorts all keys.
-//! - `memory_limit` is the one MUTABLE Core directive: `ini_get()` answers the raw configured
+//! - `memory_limit` uses the allocator ceiling and `error_reporting` uses the process diagnostic mask.
+//!   For the memory limit, `ini_get()` answers the raw configured
 //!   string from a hidden static store and `ini_set()` moves both that string and the live
 //!   allocator ceiling (`_heap_limit`) through `__elephc_set_memory_limit`.
 
-use crate::{parser::ast::{BinOp, CastType, Expr, Stmt, TypeExpr}, synthetic_class::*};
+use crate::{parser::ast::{BinOp, CastType, CType, Expr, Stmt, StmtKind, TypeExpr}, synthetic_class::*};
+use crate::codegen_support::runtime::REPORTING_TEXT_INVALIDATED;
 use elephc_builtin_contract::mbstring_abi::ini::{catalog, core, INI_GET, INI_SET, INI_RESTORE, INI_GET_ALL};
 
 /// Routes a known shared directive before the existing session/opcache fallback.
@@ -26,7 +28,45 @@ pub(crate) fn directive(operation: u32) -> Stmt {
         INI_RESTORE => vec![s_expr(call), s_return_void()],
         _ => unreachable!("single-directive INI operation"),
     };
-    s_if(condition, body, vec![], None)
+    s_if(
+        e_binop(e_var("option"), BinOp::StrictEq, e_str("error_reporting")),
+        error_reporting_directive(operation),
+        vec![(condition, body)],
+        None,
+    )
+}
+
+/// Routes the Core directive to the same severity mask used by diagnostics and error_reporting().
+/// The raw INI spelling survives a set until a direct call changes the effective mask.
+fn error_reporting_directive(operation: u32) -> Vec<Stmt> {
+    let raw = "__elephc_ini_reporting_raw";
+    let mut body = vec![
+        s_global(raw),
+        s_global(REPORTING_TEXT_INVALIDATED),
+        s_assign("__elephc_reporting_text", e_ternary(
+            e_var(REPORTING_TEXT_INVALIDATED),
+            e_cast(CastType::String, e_call("error_reporting", vec![])),
+            e_cast(CastType::String, e_var(raw)),
+        )),
+    ];
+    match operation {
+        INI_SET => {
+            body.push(s_assign(raw, e_cast(CastType::String, e_var("value"))));
+            body.push(s_expr(e_call("error_reporting", vec![e_cast(CastType::Int, e_var(raw))])));
+            body.push(s_assign(REPORTING_TEXT_INVALIDATED, e_int(0)));
+        }
+        INI_RESTORE => {
+            body.push(s_expr(e_call("error_reporting", vec![e_const("E_ALL")])));
+            body.push(s_assign(raw, e_null()));
+            body.push(s_assign(REPORTING_TEXT_INVALIDATED, e_int(0)));
+            body.push(s_return_void());
+            return body;
+        }
+        INI_GET => {}
+        _ => unreachable!("single-directive INI operation"),
+    }
+    body.push(s_return(e_var("__elephc_reporting_text")));
+    body
 }
 
 /// Returns the startup `memory_limit` text: the last `--ini memory_limit` override exactly as
@@ -72,6 +112,10 @@ pub(crate) fn memory_limit_state_decls(initial: &str) -> Vec<Stmt> {
         None => -1,
     };
     vec![
+        Stmt::new(StmtKind::ExternGlobalDecl {
+            name: REPORTING_TEXT_INVALIDATED.to_string(),
+            c_type: CType::Int,
+        }, crate::span::Span::synthetic()),
         function("__elephc_memory_limit_raw")
             .param_default("value", t_nullable(TypeExpr::Str), e_null())
             .param_default("update", TypeExpr::Bool, e_bool(false))

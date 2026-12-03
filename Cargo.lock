@@ -793,6 +793,7 @@ dependencies = [
  "elephc-crypto",
  "elephc-curl",
  "elephc-filter",
+ "elephc-ftp",
  "elephc-generics",
  "elephc-gmp",
  "elephc-image",
@@ -904,6 +905,16 @@ dependencies = [
  "fancy-regex",
  "regex",
  "url",
+]
+
+[[package]]
+name = "elephc-ftp"
+version = "0.1.0"
+dependencies = [
+ "elephc-monitoring-contract",
+ "libc",
+ "rustls",
+ "rustls-pemfile",
 ]
 
 [[package]]
@@ -1023,6 +1034,14 @@ dependencies = [
  "uuid",
  "webpki-roots",
  "whoami",
+]
+
+[[package]]
+name = "elephc-pgsql"
+version = "0.1.0"
+dependencies = [
+ "elephc-monitoring-contract",
+ "regex",
 ]
 
 [[package]]

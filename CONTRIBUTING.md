@@ -273,6 +273,15 @@ remains active until recovery and the verdict finish, so the existing retention
 policy preserves its inputs. Other artifact consumers retain the downloader's
 normal failure behavior.
 
+A shard whose setup stalls before its first test starts is handed to the same single
+recovery runner. `run_test_shard.py` bounds the archive extraction (5 minutes) and each
+native install (15 minutes) by wall-clock time, kills the stalled command's process
+group, and gives the nextest run 5 minutes to print its run header. A stall is reported
+as `stalled=<step>` in the step's output with exit code 0, and the attempt status becomes
+`retryable-stall`, never `passed`. The verdict treats it exactly like `retryable-transfer`:
+only a recovery that passes is accepted, and a stall in the recovery runner fails. Once a
+test has started nothing here limits or retries it; nextest's own slow-timeout applies.
+
 Artifact API calls made through `fetch` participate in the same transport-failure
 classification as the archive transfer. Explicit transient HTTP responses and
 network errors may permit recovery; authentication errors, missing artifacts,

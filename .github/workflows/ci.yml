@@ -53,6 +53,8 @@ env:
     -p elephc-xml
     -p elephc-tidy
     -p elephc-fileinfo
+    -p elephc-ftp
+    -p elephc-pgsql
     -p elephc-zip
     -p elephc-tokenizer
     -p elephc-filter
@@ -1349,7 +1351,7 @@ jobs:
         uses: ./.github/actions/assert-consumer-builds
 
   zip-ios-compile-link:
-    name: Zip iOS Compile & Link (${{ matrix.elephc_target }})
+    name: Zip and pgsql iOS Compile & Link (${{ matrix.elephc_target }})
     needs: [plan, build-archive-macos-aarch64, build-ios]
     if: needs.plan.outputs.extended == 'true'
     runs-on: macos-15
@@ -1409,6 +1411,11 @@ jobs:
             "${{ matrix.rust_target }}" \
             "${{ matrix.sdk }}" \
             "${{ matrix.clang_target }}"
+
+      - name: Link pgsql with managed libpq and OpenSSL
+        env:
+          ELEPHC_NATIVE_CACHE: ${{ runner.temp }}/elephc-native
+        run: bash scripts/ci/test_pgsql_link.sh "${{ matrix.elephc_target }}"
 
       - name: Audit consumer compilation
         if: always()
@@ -1585,9 +1592,9 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/gmp
-          key: gmp-native-linux-x86_64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: gmp-native-v2-linux-x86_64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
           restore-keys: |
-            gmp-native-linux-x86_64-
+            gmp-native-v2-linux-x86_64-
 
       - name: Ensure GMP configure dependency
         # The image contract includes m4; provisioning belongs to its build.
@@ -1653,9 +1660,9 @@ jobs:
           path: |
             ~/.cache/elephc/native/artifacts/libsodium
             ~/.cache/elephc/native/sources
-          key: libsodium-native-linux-x86_64-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: libsodium-native-v2-linux-x86_64-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
           restore-keys: |
-            libsodium-native-linux-x86_64-
+            libsodium-native-v2-linux-x86_64-
 
       - name: Restore shared compiler
         uses: ./.github/actions/restore-build-artifact
@@ -1960,6 +1967,52 @@ jobs:
       - name: Compile and link the URI bridge
         run: |
           bash scripts/ci/test_ios_uri_link.sh \
+            "${{ matrix.elephc_target }}" "${{ matrix.rust_target }}" \
+            "${{ matrix.sdk }}" "${{ matrix.clang_target }}"
+
+      - name: Audit consumer compilation
+        if: always()
+        uses: ./.github/actions/assert-consumer-builds
+
+  ftp-ios-compile-link:
+    name: FTP iOS Compile & Link (${{ matrix.elephc_target }})
+    needs: [plan, build-archive-macos-aarch64, build-ios]
+    if: needs.plan.outputs.extended == 'true'
+    runs-on: macos-15
+    env:
+      ELEPHC_CI_PREBUILT_COMPILER: "1"
+      ELEPHC_CI_PREBUILT_IOS_BRIDGES: "1"
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - elephc_target: ios-arm64
+            rust_target: aarch64-apple-ios
+            sdk: iphoneos
+            clang_target: arm64-apple-ios13.0
+          - elephc_target: ios-sim-arm64
+            rust_target: aarch64-apple-ios-sim
+            sdk: iphonesimulator
+            clang_target: arm64-apple-ios13.0-simulator
+    steps:
+      - uses: actions/checkout@v7
+      - name: Restore the shared macOS compiler
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: macos-aarch64
+          kind: compiler
+          attempt: ${{ needs.build-archive-macos-aarch64.outputs.artifact-attempt }}
+
+      - name: Restore shared iOS bridges
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: ${{ matrix.elephc_target }}
+          kind: ios
+          attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)[matrix.elephc_target] }}
+      - name: Compile and link the FTP bridge
+        run: |
+          bash scripts/ci/test_ios_ftp_link.sh \
             "${{ matrix.elephc_target }}" "${{ matrix.rust_target }}" \
             "${{ matrix.sdk }}" "${{ matrix.clang_target }}"
 
@@ -2534,6 +2587,7 @@ jobs:
       - fileinfo-php-src-corpus
       - sodium-corpus
       - uri-ios-compile-link
+      - ftp-ios-compile-link
       - eval-codegen-tests-macos-aarch64
       - eval-codegen-tests-linux-x86_64
       - eval-codegen-tests-linux-aarch64
@@ -2592,7 +2646,7 @@ jobs:
           extended_tier="non-codegen-tests-macos-aarch64 cli-tests-macos-aarch64
             web-tests-macos-aarch64 codegen-tests-macos-aarch64 pdo-codegen-tests-macos-aarch64
             curl-native-macos-aarch64 curl-codegen-tests-macos-aarch64
-            eval-codegen-tests-macos-aarch64 curl-ios-compile-link xml-ios-compile-link zip-ios-compile-link fileinfo-ios-compile-link tokenizer-ios-compile-link gmp-ios-compile-link sodium-ios-compile-link tidy-ios-compile-link uri-ios-compile-link"
+            eval-codegen-tests-macos-aarch64 curl-ios-compile-link xml-ios-compile-link zip-ios-compile-link fileinfo-ios-compile-link tokenizer-ios-compile-link gmp-ios-compile-link sodium-ios-compile-link tidy-ios-compile-link uri-ios-compile-link ftp-ios-compile-link"
           in_list() { case " $(echo $2) " in *" $1 "*) return 0 ;; esac; return 1; }
           echo "tiers: run=$RUN_TIER extended=$EXTENDED_TIER"
           status=0

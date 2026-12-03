@@ -348,6 +348,8 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     let tidy_open_basedir = ini_override(&ini_overrides, "open_basedir");
     let tidy_clean_output = ini_bool(ini_override(&ini_overrides, "tidy.clean_output"));
 
+    let (uses_pgsql, reflects_pgsql) = crate::pgsql_prelude::usage_flags(&ast);
+    let needs_pgsql = with_crates.contains("pgsql") || autoloaded("pgsql") || uses_pgsql;
     let mut prelude_inventory = optimize::reachability::PreludeInventory::new();
     // Inject the filter surface FIRST, while the AST is still the user program. Later prelude
     // declarations contain their own introspection (`PDO` calls `is_callable()`/`get_class()`),
@@ -374,6 +376,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     // `curl_prelude::reachability_tests::forcing_the_curl_group_keeps_the_whole_surface`.
     let forced_groups: HashSet<String> = [
         (with_crates.contains("pdo"), "pdo"),
+        (with_crates.contains("pgsql") || reflects_pgsql, "pgsql"),
         (with_crates.contains("mysqli"), "mysqli"),
         (with_crates.contains("tz"), "tz"),
         (with_crates.contains("image"), "image"),
@@ -388,6 +391,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         (with_crates.contains("random"), "random"),
         (with_crates.contains("uri"), "uri"),
         (with_crates.contains("filter"), "filter"),
+        (with_crates.contains("ftp"), "ftp"),
     ]
     .into_iter()
     .filter_map(|(forced, group)| forced.then_some(group.to_string()))
@@ -737,6 +741,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     );
     timings.record_since("zip-prelude", zip_phase_started);
     let phase_started = Instant::now();
+    let ast = if needs_pgsql { crate::pgsql_prelude::inject(ast, php_version, &ini_overrides, &mut prelude_inventory) } else { ast };
     let fileinfo_force = with_crates.contains("fileinfo") || autoloaded("fileinfo");
     let ast = if php_version == crate::php_version::PhpVersion::default() {
         crate::fileinfo_prelude::inject_if_used(ast, fileinfo_force, &mut prelude_inventory)
@@ -746,6 +751,19 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         )
     };
     timings.record_since("fileinfo-prelude", phase_started);
+
+    // Inject the `ext/ftp` prelude (the `FTP\Connection` class and the `ftp_*` wrappers
+    // over the `elephc_ftp` externs) only when the program references that surface, so
+    // ftp-free binaries never declare the class and never link `-lelephc_ftp`.
+    // `--with-ftp` forces the injection for opaque dynamic use.
+    crate::progress::phase("ftp-prelude");
+    let phase_started = Instant::now();
+    let ast = crate::ftp_prelude::inject_if_used(
+        ast,
+        with_crates.contains("ftp") || autoloaded("ftp"),
+        &mut prelude_inventory,
+    );
+    timings.record_since("ftp-prelude", phase_started);
     crate::progress::phase("pack-prelude");
     let phase_started = Instant::now();
     let pack_used = crate::pack_prelude::program_uses_pack(&ast);
@@ -823,6 +841,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         &autoloaded_preludes.functions,
         &mut prelude_inventory,
     );
+    let ast = if needs_pgsql { crate::pgsql_prelude::ini::route(ast, &mut prelude_inventory) } else { ast };
     timings.record_since("version-prelude", phase_started);
 
     // Inject `preg_grep()`, a PHP function over `preg_match()`, when the program or a file of

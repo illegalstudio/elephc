@@ -957,6 +957,10 @@ pub enum RuntimeFnId {
     Time,
     Unserialize,
     Usleep,
+    ElephcPgLegacyHandle,
+    ElephcPgWeakConnection,
+    ElephcPgHydrateProperty,
+    ElephcPgRuntimeFetch,
     GetResourceId,
     GetResourceType,
     Gettype,
@@ -1425,6 +1429,23 @@ impl RuntimeFnId {
             );
         }
         match self {
+            // User constructors and setters have arbitrary PHP effects. Their nested I/O is monitored separately.
+            RuntimeFnId::ElephcPgRuntimeFetch => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::all().bits()
+                    & !crate::ir::Effects::BLOCKING_IO.bits()
+                    & !crate::ir::Effects::NETWORK_IO.bits(),
+            ),
+            // Typed row fields can coerce with a deprecation and invoke a user error handler.
+            RuntimeFnId::ElephcPgHydrateProperty => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_HEAP.bits() | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits() | crate::ir::Effects::REFCOUNT_OP.bits()
+                    | crate::ir::Effects::MAY_WARN.bits() | crate::ir::Effects::MAY_THROW.bits(),
+            ),
+            RuntimeFnId::ElephcPgLegacyHandle | RuntimeFnId::ElephcPgWeakConnection => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits() | crate::ir::Effects::READS_HEAP.bits() | crate::ir::Effects::WRITES_HEAP.bits()
+                | crate::ir::Effects::ALLOC_HEAP.bits() | crate::ir::Effects::WRITES_GLOBAL.bits()
+                | crate::ir::Effects::MAY_THROW.bits(),
+            ),
             // Invalid `..` charlists emit PHP warnings and can invoke a user error handler.
             RuntimeFnId::Chop
             | RuntimeFnId::Ltrim
@@ -2823,7 +2844,7 @@ impl RuntimeFnId {
         self,
     ) -> crate::builtins::semantics::BuiltinResultOwnership {
         use crate::builtins::semantics::BuiltinResultOwnership;
-        if matches!(self, RuntimeFnId::MbDetectOrderSingle) {
+        if matches!(self, RuntimeFnId::MbDetectOrderSingle | RuntimeFnId::ElephcPgLegacyHandle | RuntimeFnId::ElephcPgWeakConnection | RuntimeFnId::ElephcPgRuntimeFetch) {
             return BuiltinResultOwnership::Fresh;
         }
         // Decoding always constructs an independent Mixed graph. String payloads are
@@ -4099,6 +4120,10 @@ impl RuntimeFnId {
             RuntimeFnId::Time => "time",
             RuntimeFnId::Unserialize => "unserialize",
             RuntimeFnId::Usleep => "usleep",
+            RuntimeFnId::ElephcPgLegacyHandle => "__elephc_pg_legacy_handle",
+            RuntimeFnId::ElephcPgWeakConnection => "__elephc_pg_weak_connection",
+            RuntimeFnId::ElephcPgHydrateProperty => "__elephc_pg_hydrate_property",
+            RuntimeFnId::ElephcPgRuntimeFetch => "__elephc_pg_runtime_fetch",
             RuntimeFnId::GetResourceId => "get_resource_id",
             RuntimeFnId::GetResourceType => "get_resource_type",
             RuntimeFnId::Gettype => "gettype",

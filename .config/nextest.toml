@@ -146,6 +146,18 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 filter = 'binary(/^codegen_tests_/) and test(~codegen::gmp_eval)'
 slow-timeout = { period = "60s", terminate-after = 10 }
 
+# The opaque-eval ftp fixture compiles one dynamic-eval host (the whole builtin catalog)
+# through the CLI and links the ftp bridge. It took 28s on a loaded debug Linux host;
+# give it the bounded budget of the GMP eval parity fixture, which the same kind of
+# compile needed on macOS.
+[[profile.default.overrides]]
+filter = 'binary(/^codegen_tests_/) and test(=codegen::ftp::test_ftp_with_flag_serves_opaque_eval)'
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+[[profile.ci.overrides]]
+filter = 'binary(/^codegen_tests_/) and test(=codegen::ftp::test_ftp_with_flag_serves_opaque_eval)'
+slow-timeout = { period = "60s", terminate-after = 10 }
+
 # REPL integration probes compile real dynamic-eval hosts, including multiple cache variants.
 [[profile.default.overrides]]
 filter = 'binary(/^codegen_tests_/) and test(~codegen::repl)'
@@ -302,6 +314,12 @@ path = "debug/libelephc_filter.a"
 relative-to = "target"
 [[profile.ci.archive.include]]
 path = "debug/libelephc_fileinfo.a"
+relative-to = "target"
+[[profile.ci.archive.include]]
+path = "debug/libelephc_ftp.a"
+relative-to = "target"
+[[profile.ci.archive.include]]
+path = "debug/libelephc_pgsql.a"
 relative-to = "target"
 [[profile.ci.archive.include]]
 path = "debug/libelephc_zip.a"

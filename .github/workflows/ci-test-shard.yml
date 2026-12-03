@@ -78,13 +78,14 @@ jobs:
   recovery:
     name: recovery runner
     needs: primary
-    # A transfer failure is reported by a successful primary job. A job that dies
-    # before any step (runner container pull, or a lost runner) leaves
-    # result=failure and an empty status and gets one fresh runner. status=failed
-    # is an in-job failure and does not match either arm.
+    # A successful primary publishes retryable-transfer or retryable-stall.
+    # A job that dies before any step (runner container pull, or a lost runner)
+    # leaves result=failure and an empty status. Both get one fresh runner.
     if: >-
       !cancelled() &&
-      ((needs.primary.result == 'success' && needs.primary.outputs.status == 'retryable-transfer') ||
+      ((needs.primary.result == 'success' &&
+        (needs.primary.outputs.status == 'retryable-transfer' ||
+         needs.primary.outputs.status == 'retryable-stall')) ||
        (needs.primary.result == 'failure' && needs.primary.outputs.status == ''))
     runs-on: ${{ inputs.target == 'macos-aarch64' && 'macos-15' || (inputs.target == 'linux-aarch64' && 'ubuntu-24.04-arm'
       || 'ubuntu-24.04') }}
@@ -131,7 +132,8 @@ jobs:
           jq -e '
             (.primary.result == "success" and
              ((.primary.outputs.status == "passed" and .recovery.result == "skipped") or
-              (.primary.outputs.status == "retryable-transfer" and
+              ((.primary.outputs.status == "retryable-transfer" or
+                .primary.outputs.status == "retryable-stall") and
                .recovery.result == "success" and .recovery.outputs.status == "passed"))) or
             (.primary.result == "failure" and
              (.primary.outputs.status == null or .primary.outputs.status == "") and

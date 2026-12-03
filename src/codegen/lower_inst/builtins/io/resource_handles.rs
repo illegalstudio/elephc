@@ -130,6 +130,21 @@ pub(super) fn emit_resource_release_sentinel(emitter: &mut crate::codegen::emit:
 pub(super) fn emit_unbox_stream_or_type_error(ctx: &mut FunctionContext<'_>, function_name: &str) {
     let ok_label = ctx.next_label("stream_resource_ok");
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    let rejected = ctx.next_label("stream_resource_wrong_kind");
+    if function_name != "get_resource_id" {
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction("sub x9, x2, #11");                     // pgsql subtypes carry an object pointer rather than a descriptor
+                ctx.emitter.instruction("cmp x9, #3");                          // check the four pgsql kinds
+                ctx.emitter.instruction(&format!("b.ls {rejected}"));           // prevent passing a database owner to file operations
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction("lea r10, [rdx - 11]");                 // pgsql subtypes carry an object pointer rather than a descriptor
+                ctx.emitter.instruction("cmp r10, 3");                          // check the four pgsql kinds
+                ctx.emitter.instruction(&format!("jbe {rejected}"));            // prevent passing a database owner to file operations
+            }
+        }
+    }
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("cmp x0, #9");                              // check whether the boxed stream value uses the resource tag
@@ -140,6 +155,7 @@ pub(super) fn emit_unbox_stream_or_type_error(ctx: &mut FunctionContext<'_>, fun
             ctx.emitter.instruction(&format!("je {}", ok_label));               // continue only when the boxed value is a resource
         }
     }
+    ctx.emitter.label(&rejected);
     emit_stream_type_error(ctx, function_name);
     ctx.emitter.label(&ok_label);
     match ctx.emitter.target.arch {

@@ -547,14 +547,17 @@ pub(super) fn resolve_property_runtime_action(
 /// hash. Mixed-receiver ladders need an arm for such a class: without one the write fell into the
 /// miss path and was dropped.
 pub(super) fn class_forbids_dynamic_properties(ctx: &FunctionContext<'_>, class_name: &str) -> bool {
-    class_is_readonly(ctx, class_name)
-        || ctx.module.enum_infos.contains_key(class_name.trim_start_matches('\\'))
+    let class_name = class_name.trim_start_matches('\\');
+    let has_hydrated_keys = ctx.module.class_infos.get(class_name)
+        .is_some_and(|info| info.readonly_hydration_storage());
+    ctx.module.enum_infos.contains_key(class_name)
+        || (class_is_readonly_or_forbids_dynamic(ctx, class_name) && !has_hydrated_keys)
 }
 
-/// Returns whether the class is declared `readonly`, which php makes no-dynamic-properties.
-fn class_is_readonly(ctx: &FunctionContext<'_>, class_name: &str) -> bool {
+/// Returns whether the class has the no-dynamic-properties flag from a declaration or handler.
+fn class_is_readonly_or_forbids_dynamic(ctx: &FunctionContext<'_>, class_name: &str) -> bool {
     let class_name = class_name.trim_start_matches('\\');
-    elephc_builtin_contract::is_internal_readonly_class(class_name)
+    elephc_builtin_contract::internal_class_forbids_dynamic_properties(class_name)
         || ctx
             .module
             .class_infos
@@ -854,7 +857,7 @@ pub(super) fn dynamic_property_runtime_plan_for_class(
         || dynamic_property_hash_offset_for_class(ctx, normalized, property)?.is_some()
         // A readonly class reserves no hash, but it is not the declared-slot path either: a write
         // raises `Cannot create dynamic property …` and a read warns `Undefined property`.
-        || class_is_readonly(ctx, normalized)
+        || class_is_readonly_or_forbids_dynamic(ctx, normalized)
         || subtree_answers_from_its_own_hash(ctx, normalized, property)?
         // `??` on a class with `__get` but no `__isset` still reads through the getter on a miss
         // (php's BP_VAR_IS fetch), so it needs the runtime plan's `MagicRead` arm.
@@ -944,11 +947,19 @@ pub(super) fn resolve_property_name_in_current_scope(
     class_name: &str,
     property: &str,
 ) -> PropertyNameResolution {
+    let internal_receiver = crate::ftp_prelude::owns_private_members(class_name)
+        && ctx.module.class_infos.get(class_name).is_some_and(|class| class.is_internal);
+    let internal_caller = (ctx.function.flags.is_internal
+        && crate::ftp_prelude::is_prelude_function(&ctx.function.name))
+        || ctx.lexical_class().is_some_and(|scope| {
+            crate::ftp_prelude::owns_private_members(scope)
+                && ctx.module.class_infos.get(scope).is_some_and(|class| class.is_internal)
+        });
     crate::types::resolve_property_name(
         &ctx.module.class_infos,
         class_name,
         property,
-        ctx.lexical_class(),
+        if internal_receiver && internal_caller { Some(class_name) } else { ctx.lexical_class() },
     )
 }
 
@@ -1362,6 +1373,9 @@ pub(in crate::codegen::lower_inst) fn nullable_object_receiver_class(
                 match member {
                     PhpType::Void => nullable = true,
                     PhpType::Object(candidate) => {
+                        if candidate.is_empty() {
+                            return Ok(None);
+                        }
                         if class_name
                             .as_ref()
                             .is_some_and(|existing: &String| existing != &candidate)
@@ -1389,6 +1403,10 @@ pub(super) fn union_object_member_class(ctx: &FunctionContext<'_>, object: Value
         let PhpType::Object(candidate) = member else {
             continue;
         };
+        // A bare object arm carries a runtime class ID, with no fixed layout.
+        if candidate.is_empty() {
+            return Ok(None);
+        }
         if class_name
             .as_ref()
             .is_some_and(|existing: &String| existing != &candidate)

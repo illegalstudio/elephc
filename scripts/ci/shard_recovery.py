@@ -64,12 +64,16 @@ def failed_setup_steps():
     return [name for name in SETUP_OUTCOMES if os.environ.get(name) in {"failure", "cancelled"}]
 
 
-def attempt_status(prepared, tests):
-    """A skipped test phase is valid only when a transfer recovery is required."""
-    if prepared == "retryable-transfer" and tests == "skipped":
+def attempt_status(prepared, tests, stalled=""):
+    """A skipped test phase is valid only when a transfer recovery is required.
+
+    A shard that stalled before its first test finishes its step successfully but names
+    the stalled step; that is never `passed`, only a request for the recovery runner.
+    """
+    if prepared == "retryable-transfer" and tests == "skipped" and not stalled:
         return "retryable-transfer"
     if prepared == "ready" and tests == "success":
-        return "passed"
+        return "retryable-stall" if stalled else "passed"
     raise ValueError("Shard has no successful test execution")
 
 
@@ -96,7 +100,11 @@ def main():
             print("Shard step failed: " + ", ".join(blocked), file=sys.stderr)
             raise SystemExit(1)
         try:
-            status = attempt_status(os.environ["PREPARED"], os.environ["TESTS_OUTCOME"])
+            status = attempt_status(
+                os.environ["PREPARED"],
+                os.environ["TESTS_OUTCOME"],
+                stalled=os.environ.get("STALLED", ""),
+            )
         except ValueError as error:
             # Publish before failing so an in-job failure is distinct from a job
             # that died before any step, such as the runner's container image pull.

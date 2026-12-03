@@ -59,6 +59,8 @@ pub enum Area {
     Tidy,
     /// `ext/filter` surface declared by the filter prelude over the `elephc_filter` bridge.
     Filter,
+    /// `ext/ftp` surface declared by the ftp prelude over the `elephc_ftp` bridge.
+    Ftp,
     /// The `ext/random` surface declared by the random prelude: its procedural functions,
     /// `Random\*` classes, `MT_RAND_*` constants, and internal helpers.
     Random,
@@ -98,6 +100,12 @@ pub enum TypeSpec {
     Bool,
     /// PHP `object`.
     Object,
+    /// A fully qualified PHP class or interface name.
+    Class(&'static str),
+    /// A parameter or return position with no PHP type declaration.
+    Untyped,
+    /// PHP singleton `true`.
+    True,
     /// PHP singleton `false`, distinct from the broader `bool` type.
     False,
     /// PHP singleton `null`, including an explicit null alternative in a union.

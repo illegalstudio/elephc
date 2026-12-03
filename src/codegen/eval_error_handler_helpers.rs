@@ -63,7 +63,7 @@ fn emit_error_reporting_aarch64(module: &Module, emitter: &mut Emitter) {
     label_c_global(module, emitter, "__elephc_eval_error_reporting");
     abi::emit_load_symbol_to_reg(emitter, "x10", "_php_error_reporting", 0);
     emitter.instruction(&format!("cbz x1, {done}"));                            // a zero replace flag makes this a read-only query
-    abi::emit_store_reg_to_symbol(emitter, "x0", "_php_error_reporting", 0);
+    crate::codegen_support::runtime::replace_reporting_mask(emitter, "x0", done);
     emitter.label(done);
     emitter.instruction("mov x0, x10");                                         // return the reporting mask that was active on entry
     emitter.instruction("ret");                                                 // return to the magician runtime adapter
@@ -76,7 +76,7 @@ fn emit_error_reporting_x86_64(module: &Module, emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, "rax", "_php_error_reporting", 0);
     emitter.instruction("test rsi, rsi");                                       // a zero replace flag makes this a read-only query
     emitter.instruction(&format!("jz {done}"));                                 // preserve the global mask for query calls
-    abi::emit_store_reg_to_symbol(emitter, "rdi", "_php_error_reporting", 0);
+    crate::codegen_support::runtime::replace_reporting_mask(emitter, "rdi", done);
     emitter.label(done);
     emitter.instruction("ret");                                                 // return the prior reporting mask in rax
 }

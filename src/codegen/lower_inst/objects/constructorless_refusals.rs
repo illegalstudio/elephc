@@ -22,7 +22,8 @@ pub(super) fn emit_constructorless_abstract_refusals(
     if matches!(inst.immediate, Some(Immediate::Bool(true))) { return; }
     let mut classes = ctx.module.class_infos.iter()
         .filter(|(_, info)| info.is_abstract)
-        .map(|(name, _)| name.clone())
+        .map(|(name, _)| (name.clone(), "abstract class"))
+        .chain(ctx.module.enum_infos.keys().map(|name| (name.clone(), "enum")))
         .collect::<Vec<_>>();
     classes.sort();
     let mut internal_finals = elephc_builtin_contract::INTERNAL_FINAL_CLASSES
@@ -32,7 +33,7 @@ pub(super) fn emit_constructorless_abstract_refusals(
     internal_finals.sort();
     if classes.is_empty() && internal_finals.is_empty() { return; }
     let done = ctx.next_label("constructorless_refusal_done");
-    let labels = classes.iter().map(|class| {
+    let labels = classes.iter().map(|(class, _)| {
         let label = ctx.next_label("constructorless_abstract_error");
         emit_branch_if_dynamic_new_mixed_class_name_matches(ctx, class, &label);
         label
@@ -43,10 +44,10 @@ pub(super) fn emit_constructorless_abstract_refusals(
         label
     }).collect::<Vec<_>>();
     abi::emit_jump(ctx.emitter, &done);
-    for (class, label) in classes.iter().zip(&labels) {
+    for ((class, kind), label) in classes.iter().zip(&labels) {
         ctx.emitter.label(label);
         abi::emit_release_temporary_stack(ctx.emitter, 16);
-        super::super::exceptions::emit_error(ctx, &format!("Cannot instantiate abstract class {class}"));
+        super::super::exceptions::emit_error(ctx, &format!("Cannot instantiate {kind} {class}"));
     }
     for (class, label) in internal_finals.iter().zip(&final_labels) {
         ctx.emitter.label(label);

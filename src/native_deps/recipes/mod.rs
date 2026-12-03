@@ -15,6 +15,7 @@ pub mod libssh2;
 pub mod libtidy;
 pub mod libxml2;
 pub mod libmagic;
+pub mod libpq;
 pub mod libzip;
 pub mod nghttp2;
 pub mod oniguruma;

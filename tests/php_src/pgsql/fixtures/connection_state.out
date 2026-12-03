@@ -1,0 +1,15 @@
+2 2
+bool(false)
+bool(true)
+bool(false)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(false)
+bool(false)
+bool(true)
+int4 pgsql_state_probe
+text pgsql_state_probe
+int4 pgsql_state_probe
+string(2) "42"

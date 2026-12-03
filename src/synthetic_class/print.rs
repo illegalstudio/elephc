@@ -69,7 +69,7 @@ fn pad(depth: usize) -> String {
 /// Single quotes unless the value carries a control character, in which case double quotes with
 /// escapes — the same split the prelude sources used (`'Warning: …'` beside `"\n"`), and the one
 /// that keeps a printed statement on a single line.
-fn string_literal(value: &str) -> String {
+pub(crate) fn string_literal(value: &str) -> String {
     if value.chars().any(|character| character.is_control()) {
         let mut out = String::from("\"");
         for character in value.chars() {
@@ -379,25 +379,31 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
                 inner.join("\n")
             )
         }
+        StmtKind::ExternGlobalDecl { name, c_type: ty } => {
+            format!("{indent}extern global {} ${name};", c_type(ty))
+        }
         StmtKind::ExternFunctionDecl {
             name,
             params,
             return_type,
             library,
         } => {
-            let library = library
-                .as_ref()
-                .expect("an extern without a library is not modelled");
             let rendered: Vec<String> = params
                 .iter()
                 .map(|param| format!("{} ${}", c_type(&param.c_type), param.name))
                 .collect();
-            format!(
-                "{indent}extern \"{library}\" {{\n{}function {name}({}): {};\n{indent}}}",
-                pad(depth + 1),
+            let signature = format!(
+                "function {name}({}): {};",
                 rendered.join(", "),
                 c_type(return_type)
-            )
+            );
+            match library {
+                Some(library) => format!(
+                    "{indent}extern \"{library}\" {{\n{}{signature}\n{indent}}}",
+                    pad(depth + 1),
+                ),
+                None => format!("{indent}extern {signature}"),
+            }
         }
         StmtKind::ConstDecl { name, value } => {
             format!("{indent}const {name} = {};", expression(value))
@@ -793,6 +799,7 @@ fn c_type(ty: &CType) -> &'static str {
         CType::Int => "int",
         CType::Float => "float",
         CType::Str => "string",
+        CType::NullableStr => "?string",
         CType::Bool => "bool",
         CType::Void => "void",
         CType::Ptr => "ptr",
@@ -1435,6 +1442,20 @@ class Node {
         let rendered = print_program(&program);
         assert!(rendered.contains("return @file_get_contents($path);"), "{rendered}");
         round_trip("error suppression", &program);
+    }
+
+    /// Round-trips extern calls to runtime symbols that have no linked library name.
+    #[test]
+    fn printing_round_trips_an_extern_without_a_library() {
+        let program = vec![
+            crate::synthetic_class::extern_fn_unbound("elephc_runtime_probe")
+                .param("path", CType::Str)
+                .returns(CType::Int)
+                .build(),
+        ];
+        let rendered = print_program(&program);
+        assert!(rendered.contains("extern function elephc_runtime_probe(string $path): int;"));
+        round_trip("extern without library", &program);
     }
 
     /// A string/expression callee prints as a grouped call so the parser rebuilds `ExprCall`.

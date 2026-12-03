@@ -2191,7 +2191,9 @@ fn audit_stmt(stmt: &Stmt, out: &mut Vec<String>) {
             }
         }
         // Extern declarations carry types and no expressions; `global` has no calls.
-        StmtKind::ExternFunctionDecl { .. } | StmtKind::Global { .. } => {}
+        StmtKind::ExternFunctionDecl { .. }
+        | StmtKind::ExternGlobalDecl { .. }
+        | StmtKind::Global { .. } => {}
         other => panic!(
             "synthetic_class::called_function_names met an unmodelled statement: {}",
             format!("{:?}", other).chars().take(120).collect::<String>()

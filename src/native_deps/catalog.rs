@@ -658,6 +658,23 @@ const LIBZIP_VERSIONS: &[PackageVersion] = &[PackageVersion {
     provides: &["libzip"],
 }];
 
+/// PostgreSQL client and frontend support archives, in final static link order.
+const LIBPQ_VERSIONS: &[PackageVersion] = &[PackageVersion {
+    version: "18.7",
+    source: SourceArchive {
+        https_url: "https://ftp.postgresql.org/pub/source/v18.7/postgresql-18.7.tar.gz",
+        sha256: "19c2dc7d8520e10532d082b43c36c4d2dcc6cd9e40506c6f598e7338f84bbde7",
+        exact_size: 30_399_584,
+        body_limit: 32 * 1024 * 1024,
+    },
+    recipe_revision: 2,
+    dependencies: &["openssl"],
+    supported_targets: TARGETS,
+    ordered_link_outputs: &["lib/libpq.a", "lib/libpgcommon_shlib.a", "lib/libpgport_shlib.a"],
+    retained_headers: &["include/libpq-fe.h", "include/libpq-events.h", "include/postgres_ext.h"],
+    provides: &["libpq"],
+}];
+
 const PACKAGES: &[PackageSpec] = &[
     PackageSpec { name: "libmagic", default_version: "5.46", versions: LIBMAGIC_VERSIONS },
     PackageSpec {
@@ -735,6 +752,7 @@ const PACKAGES: &[PackageSpec] = &[
         default_version: "1.11.4",
         versions: LIBZIP_VERSIONS,
     },
+    PackageSpec { name: "libpq", default_version: "18.7", versions: LIBPQ_VERSIONS },
 ];
 
 /// Returns every package in deterministic catalog order.
@@ -857,9 +875,20 @@ mod tests {
     fn catalog_rejects_unknown_selection() {
         assert_eq!(
             package("libfoo").unwrap_err().to_string(),
-            "native catalog error: unknown native package 'libfoo'; known packages: libmagic, pcre2, zlib, openssl, openssl-crypto, nghttp2, libssh2, curl, oniguruma, libxml2, gmp, libsodium, libtidy, bzip2, xz, libzip"
+            "native catalog error: unknown native package 'libfoo'; known packages: libmagic, pcre2, zlib, openssl, openssl-crypto, nghttp2, libssh2, curl, oniguruma, libxml2, gmp, libsodium, libtidy, bzip2, xz, libzip, libpq"
         );
         assert!(version("pcre2", Some("10.46")).is_err());
+    }
+
+    /// Keeps all supported targets on the same audited static frontend and TLS package.
+    #[test]
+    fn pgsql_managed_client_catalog() {
+        let client = version("libpq", None).unwrap();
+        assert_eq!(client.version, "18.7");
+        assert_eq!(client.dependencies, &["openssl"]);
+        assert_eq!(client.supported_targets, TARGETS);
+        assert_eq!(client.ordered_link_outputs, &["lib/libpq.a", "lib/libpgcommon_shlib.a", "lib/libpgport_shlib.a"]);
+        assert!(client.retained_headers.contains(&"include/libpq-fe.h"));
     }
 
     /// Verifies the official OpenSSL source identity, TLS-only static archive contract, and the

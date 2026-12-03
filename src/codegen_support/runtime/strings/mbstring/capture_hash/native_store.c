@@ -326,6 +326,7 @@ UNUSED_RUNTIME_HELPER(__rt_reference_cell_release)
 UNUSED_RUNTIME_HELPER(__rt_reference_cell_value_release)
 UNUSED_RUNTIME_HELPER(__rt_reference_cell_clone)
 UNUSED_RUNTIME_HELPER(__rt_resource_inventory_register)
+UNUSED_RUNTIME_HELPER(__rt_resource_id_mint)
 
 /* Ordinary conversion transfers existing owners and repeated conversion keeps the same boxes. */
 static void owned_conversion(void) {

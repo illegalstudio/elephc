@@ -47,6 +47,28 @@ const RESOURCE_TYPE_STREAM_FILTER_LEN: i64 = 13;
 /// Byte length of the closed-resource type name `"Unknown"`.
 const RESOURCE_TYPE_UNKNOWN_LEN: i64 = 7;
 
+use elephc_builtin_contract::PGSQL_LEGACY_RESOURCE_TYPES;
+
+/// Selects the literal for a pre-8.1 PostgreSQL resource and preserves the normal fallback.
+fn emit_pgsql_names(e: &mut Emitter) {
+    let arm = e.target.arch == Arch::AArch64;
+    let fallback = "__rt_resource_type_name_standard";
+    for (code, symbol, _) in PGSQL_LEGACY_RESOURCE_TYPES {
+        let target = format!("__rt_name{symbol}");
+        e.instruction(&format!("cmp {}, {code}", if arm { "x3" } else { "rcx" })); // compare this resource's subtype
+        e.instruction(&format!("{} {target}", if arm { "b.eq" } else { "je" })); // return the matching extension literal
+    }
+    abi::emit_jump(e, fallback);
+    for (_, symbol, text) in PGSQL_LEGACY_RESOURCE_TYPES {
+        e.label(&format!("__rt_name{symbol}"));
+        let (ptr, len) = abi::string_result_regs(e);
+        abi::emit_symbol_address(e, ptr, symbol);
+        abi::emit_load_int_immediate(e, len, text.len() as i64);
+        e.instruction("ret");                                                   // return the static type name and byte length
+    }
+    e.label(fallback);
+}
+
 /// Resolves a native resource payload to its PHP resource type name.
 ///
 /// # Inputs
@@ -61,9 +83,9 @@ const RESOURCE_TYPE_UNKNOWN_LEN: i64 = 7;
 /// - Leaf helper: no nested `bl`/`call`, so it ends with `ret` on both targets.
 /// - Clobbers the string-result register pair and the target scratch register.
 /// - Reads the subtype input without modifying it.
-pub fn emit_resource_type_name(emitter: &mut Emitter) {
+pub fn emit_resource_type_name(emitter: &mut Emitter, pgsql: bool) {
     if emitter.target.arch == Arch::X86_64 {
-        emit_resource_type_name_x86_64(emitter);
+        emit_resource_type_name_x86_64(emitter, pgsql);
         return;
     }
 
@@ -77,6 +99,9 @@ pub fn emit_resource_type_name(emitter: &mut Emitter) {
     emitter.instruction("tbnz x0, #63, __rt_resource_type_name_closed");        // a negative payload is the -id sentinel an explicit close stamped
     emitter.instruction("cmp x3, #9");                                          // stream-filter resources carry subtype 9 in their Mixed cell
     emitter.instruction("b.eq __rt_resource_type_name_filter");                 // preserve PHP's distinct stream filter resource name
+    if pgsql {
+        emit_pgsql_names(emitter);
+    }
     abi::emit_symbol_address(emitter, "x1", "_resource_type_stream");
     abi::emit_load_int_immediate(emitter, "x2", RESOURCE_TYPE_STREAM_LEN);       // an open resource reports the type it was created with
     emitter.instruction("ret");                                                 // return the open type name without touching any other register
@@ -101,7 +126,7 @@ pub fn emit_resource_type_name(emitter: &mut Emitter) {
 ///
 /// The sign test must run BEFORE the symbol load, because `rax` is both the payload
 /// input and the string-result pointer output on this target.
-fn emit_resource_type_name_x86_64(emitter: &mut Emitter) {
+fn emit_resource_type_name_x86_64(emitter: &mut Emitter, pgsql: bool) {
     emitter.blank();
     emitter.comment("--- runtime: resource_type_name (PHP type label for a resource payload) ---");
     emitter.label_global("__rt_resource_type_name");
@@ -113,6 +138,9 @@ fn emit_resource_type_name_x86_64(emitter: &mut Emitter) {
     emitter.instruction("js __rt_resource_type_name_closed_x86");               // a negative payload is the -id sentinel an explicit close stamped
     emitter.instruction("cmp rcx, 9");                                          // stream-filter resources carry subtype 9 in their Mixed cell
     emitter.instruction("je __rt_resource_type_name_filter_x86");               // preserve PHP's distinct stream filter resource name
+    if pgsql {
+        emit_pgsql_names(emitter);
+    }
     abi::emit_symbol_address(emitter, "rax", "_resource_type_stream");
     abi::emit_load_int_immediate(emitter, "rdx", RESOURCE_TYPE_STREAM_LEN);     // an open resource reports the type it was created with
     emitter.instruction("ret");                                                 // return the open type name without touching any other register
@@ -147,6 +175,28 @@ mod tests {
         assert_eq!(RESOURCE_TYPE_UNKNOWN_LEN as usize, "Unknown".len());
     }
 
+    /// Every legacy type has a distinct branch and returns the correct literal.
+    #[test]
+    fn pgsql_names_dispatch_on_their_registered_subtypes() {
+        for target in [
+            Target::new(Platform::MacOS, Arch::AArch64),
+            Target::new(Platform::Linux, Arch::X86_64),
+        ] {
+            let mut emitter = Emitter::new(target);
+            emit_resource_type_name(&mut emitter, true);
+            let asm = emitter.output();
+            for (code, symbol, name) in PGSQL_LEGACY_RESOURCE_TYPES {
+                let jump = match target.arch {
+                    Arch::AArch64 => format!("    cmp x3, {code}\n    b.eq __rt_name{symbol}\n"),
+                    Arch::X86_64 => format!("    cmp rcx, {code}\n    je __rt_name{symbol}\n"),
+                };
+                assert!(asm.contains(&jump), "missing {name} branch on {target:?}");
+                let (_, body) = asm.split_once(&format!("__rt_name{symbol}:\n")).unwrap();
+                assert!(body.split_once("    ret\n").unwrap().0.contains(symbol));
+            }
+        }
+    }
+
     /// Pins the whole AArch64 body as an ordered, exact-line block.
     ///
     /// Full lines, not substrings: `contains("mov x2, #6")` also matches `mov x2, #64`,
@@ -154,7 +204,7 @@ mod tests {
     #[test]
     fn aarch64_emits_the_full_open_and_closed_arms() {
         let mut emitter = Emitter::new(Target::new(Platform::MacOS, Arch::AArch64));
-        emit_resource_type_name(&mut emitter);
+        emit_resource_type_name(&mut emitter, false);
         let asm = emitter.output();
         let expected = concat!(
             "__rt_resource_type_name:\n",
@@ -187,7 +237,7 @@ mod tests {
             "    mov x2, #14\n",
             "    ret\n",
         );
-        assert!(asm.contains(expected), "expected block missing:\n{asm}");
+        assert!(asm.contains(expected), "expected resource labels missing:\n{asm}");
     }
 
     /// Pins the whole x86_64 body as an ordered, exact-line block, so the two targets
@@ -195,7 +245,7 @@ mod tests {
     #[test]
     fn x86_64_emits_the_full_open_and_closed_arms() {
         let mut emitter = Emitter::new(Target::new(Platform::Linux, Arch::X86_64));
-        emit_resource_type_name(&mut emitter);
+        emit_resource_type_name(&mut emitter, false);
         let asm = emitter.output();
         let expected = concat!(
             "__rt_resource_type_name:\n",
@@ -222,7 +272,7 @@ mod tests {
             "    mov rdx, 14\n",
             "    ret\n",
         );
-        assert!(asm.contains(expected), "expected block missing:\n{asm}");
+        assert!(asm.contains(expected), "expected resource labels missing:\n{asm}");
     }
 
     /// Each named arm must reference its own literal without leaking another type name.
@@ -241,7 +291,7 @@ mod tests {
             ),
         ] {
             let mut emitter = Emitter::new(target);
-            emit_resource_type_name(&mut emitter);
+            emit_resource_type_name(&mut emitter, false);
             let asm = emitter.output();
             let (open_arm, closed_and_context) = asm
                 .split_once(closed_label)
@@ -293,7 +343,7 @@ mod tests {
     #[test]
     fn aarch64_stays_a_leaf_helper() {
         let mut emitter = Emitter::new(Target::new(Platform::MacOS, Arch::AArch64));
-        emit_resource_type_name(&mut emitter);
+        emit_resource_type_name(&mut emitter, false);
         let asm = emitter.output();
         assert!(!asm.contains("    bl "), "must contain no nested call:\n{asm}");
         assert!(asm.contains("    ret\n"), "must return with ret:\n{asm}");
@@ -309,7 +359,7 @@ mod tests {
             Target::new(Platform::Linux, Arch::X86_64),
         ] {
             let mut emitter = Emitter::new(target);
-            emit_resource_type_name(&mut emitter);
+            emit_resource_type_name(&mut emitter, false);
             let asm = emitter.output();
             assert!(
                 !asm.contains("_resource_id_next")

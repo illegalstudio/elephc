@@ -39,7 +39,16 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_class_like_exists(
             name
         )));
     }
-    let candidates = class_like_exists_candidates(ctx, name);
+    emit_dynamic_class_name_lookup(ctx, name, value, class_like_exists_candidates(ctx, name))
+}
+
+/// Compares a PHP class string with the classes that satisfy a metadata query.
+fn emit_dynamic_class_name_lookup(
+    ctx: &mut FunctionContext<'_>,
+    name: &str,
+    value: ValueId,
+    candidates: Vec<String>,
+) -> Result<()> {
     if candidates.is_empty() {
         emit_static_bool(ctx, false);
         return Ok(());
@@ -309,8 +318,17 @@ pub(in crate::codegen::lower_inst) fn lower_member_exists(
             static_member_exists_on_class(ctx, &class_name, &member_name, name, true)
         }
         PhpType::Str => {
-            let class_name = const_string_operand(ctx, target)?;
-            static_member_exists_on_class(ctx, &class_name, &member_name, name, false)
+            if let Some(class_name) = maybe_const_string_operand(ctx, target)? {
+                static_member_exists_on_class(ctx, &class_name, &member_name, name, false)
+            } else {
+                let mut candidates: Vec<_> = ctx.module.class_infos.iter()
+                    .filter(|(class, info)| member_exists_on_resolved_class(ctx, class, info, &member_name, name, false))
+                    .map(|(class, _)| class.clone())
+                    .collect();
+                candidates.sort_unstable();
+                emit_dynamic_class_name_lookup(ctx, name, target, candidates)?;
+                return store_if_result(ctx, inst);
+            }
         }
         other => {
             return Err(CodegenIrError::unsupported(format!(
@@ -334,16 +352,28 @@ pub(in crate::codegen::lower_inst) fn static_member_exists_on_class(
     let Some((resolved_class, class_info)) = lookup_class_info(ctx, class_name) else {
         return false;
     };
+    member_exists_on_resolved_class(ctx, &resolved_class, class_info, member_name, name, target_is_object)
+}
+
+/// Tests a class already selected from the compiled module's metadata.
+fn member_exists_on_resolved_class(
+    ctx: &FunctionContext<'_>,
+    resolved_class: &str,
+    class_info: &ClassInfo,
+    member_name: &str,
+    name: &str,
+    target_is_object: bool,
+) -> bool {
     match name {
         "method_exists" => static_method_exists_on_class_info(
             ctx,
-            &resolved_class,
+            resolved_class,
             class_info,
             member_name,
             target_is_object,
         ),
         "property_exists" => static_property_exists_on_class_info(
-            &resolved_class,
+            resolved_class,
             class_info,
             member_name,
             target_is_object,

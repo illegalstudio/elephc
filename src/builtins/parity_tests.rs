@@ -106,7 +106,15 @@ fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program
                 false,
             ),
         ),
+        (
+            "pgsql_prelude",
+            crate::pgsql_prelude::inject(
+                vec![], crate::php_version::PhpVersion::Php86, &[],
+                &mut crate::optimize::reachability::PreludeInventory::new(),
+            ),
+        ),
         ("fileinfo_prelude", crate::fileinfo_prelude::fileinfo_declarations()),
+        ("ftp_prelude", crate::ftp_prelude::ftp_declarations()),
         ("tokenizer_prelude", crate::tokenizer_prelude::tokenizer_declarations(134_217_728, crate::tokenizer_prelude::IniMemorySource::None)),
         ("zip_prelude", crate::zip_prelude::zip_declarations()),
         ("testing_prelude", crate::testing_prelude::testing_declarations()),
@@ -230,6 +238,13 @@ fn prelude_sources() -> Vec<(&'static str, String)> {
         .map(|(name, program)| {
             let source = if name == "curl_prelude" {
                 crate::curl_prelude::CURL_PRELUDE_SRC.to_string()
+            } else if name == "pgsql_prelude" {
+                // The runtime accepts boxed handles and validates them against these
+                // declarations when the PHP function is called.
+                let public = crate::pgsql_prelude::public_declarations(
+                    crate::php_version::PhpVersion::Php86, &[],
+                );
+                crate::synthetic_class::print::print_program(&public)
             } else if name == "web_application" {
                 // The source is already PHP and includes an explicitly global namespace block.
                 // The built-prelude printer deliberately does not model that parsed construct.
@@ -650,6 +665,9 @@ fn php_type_matches(expected: TypeSpec, declared: &str) -> bool {
         TypeSpec::Str => "string",
         TypeSpec::Bool => "bool",
         TypeSpec::Object => "object",
+        TypeSpec::Class(name) => return declared.trim_start_matches('\\').eq_ignore_ascii_case(name),
+        TypeSpec::Untyped => return declared.is_empty() || declared == "mixed",
+        TypeSpec::True => "true",
         TypeSpec::Void => "void",
         // Neither is a PHP scalar, and neither is `Mixed`'s open surface: `Ptr` is elephc's
         // own `ptr` type and `Callable` is the owned descriptor `callable` lowers to. Both
@@ -661,6 +679,11 @@ fn php_type_matches(expected: TypeSpec, declared: &str) -> bool {
         TypeSpec::False => "false",
         TypeSpec::Null => "null",
         TypeSpec::Union(members) => {
+            if declared == "iterable" {
+                return members.len() == 2
+                    && members.contains(&TypeSpec::Array)
+                    && members.contains(&TypeSpec::Class("Traversable"));
+            }
             let declared_members = declared.split('|').map(str::trim).collect::<Vec<_>>();
             return declared_members.len() == members.len()
                 && declared_members.iter().all(|part|
@@ -693,13 +716,18 @@ fn default_matches(expected: &DefaultSpec, declared: &str) -> bool {
         DefaultSpec::Float(value) => declared.parse::<f64>() == Ok(*value),
         DefaultSpec::Int(value) => declared.parse::<i64>() == Ok(*value),
         DefaultSpec::Str(value) => {
-            declared == format!("\"{value}\"") || declared == format!("'{value}'")
+            declared == format!("\"{value}\"")
+                || declared == crate::synthetic_class::print::string_literal(value)
         }
         // A built prelude carries the folded literal; PHP text spells the constant.
         DefaultSpec::IntMax => declared == "PHP_INT_MAX" || declared.parse::<i64>() == Ok(i64::MAX),
         DefaultSpec::ErrorAll => declared == "E_ALL",
         DefaultSpec::EmptyArray => declared == "[]" || declared.replace(' ', "") == "array()",
-        DefaultSpec::Constant(name) => declared == *name,
+        DefaultSpec::Constant(name) => {
+            declared == *name || elephc_builtin_contract::lookup_constant(name).is_some_and(|constant|
+                matches!(constant.value, elephc_builtin_contract::ConstValue::Int(value)
+                    if declared.parse::<i64>() == Ok(value)))
+        }
         DefaultSpec::Expr(source) => {
             declared.split_whitespace().collect::<String>()
                 == source.split_whitespace().collect::<String>()

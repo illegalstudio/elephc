@@ -88,6 +88,11 @@ pub(in crate::interpreter) fn eval_mutating_builtin_with_call_array_args(
         _ if eval_filter_builtin_name(name) => {
             Some(eval_filter_evaluated_call(name, evaluated_args, context, values)?)
         }
+        // `ftp_alloc()` writes `$response` back through the captured target, so the whole
+        // surface routes here for `$f(...)` and `call_user_func_array()` with `&$refs`.
+        _ if eval_ftp_builtin_name(name) => {
+            Some(eval_ftp_evaluated_call(name, evaluated_args, context, values)?)
+        }
         _ => return Ok(None),
     };
     Ok(result)

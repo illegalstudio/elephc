@@ -110,6 +110,13 @@ pub(super) fn lower_reflection_class_set_static_property_value(
     expr: &Expr,
 ) -> Option<LoweredValue> {
     let (property, value) = reflection_class_set_static_property_value_args(args)?;
+    if ctx.classes.get(class_name.trim_start_matches('\\')).is_some_and(|class| {
+        !reflection_static_property_is_visible(class, class_name, &property)
+    }) {
+        let value = lower_expr(ctx, &value);
+        crate::ir_lower::ownership::release_if_owned(ctx, value, Some(expr.span));
+        return Some(lower_reflection_class_missing_static_property(ctx, class_name, &property, expr));
+    }
     let (declaring_class, property_ty) =
         reflection_class_static_property_target(ctx, class_name, &property)?;
     let value = lower_expr(ctx, &value);
@@ -167,6 +174,7 @@ pub(super) fn reflection_class_static_property_map_entries(
         class_info
             .static_properties
             .iter()
+            .filter(|(property, _)| reflection_static_property_is_visible(class_info, class_name, property))
             .map(|(property, property_ty)| {
                 let declaring_class = class_info
                     .static_property_declaring_classes
@@ -273,6 +281,9 @@ pub(super) fn reflection_class_static_property_target(
     property: &str,
 ) -> Option<(String, PhpType)> {
     let class_info = ctx.classes.get(class_name.trim_start_matches('\\'))?;
+    if !reflection_static_property_is_visible(class_info, class_name, property) {
+        return None;
+    }
     let property_ty = class_info
         .static_properties
         .iter()
@@ -284,6 +295,18 @@ pub(super) fn reflection_class_static_property_target(
         .cloned()
         .unwrap_or_else(|| class_name.trim_start_matches('\\').to_string());
     Some((declaring_class, property_ty))
+}
+
+/// Keeps the FTP factory's implementation state out of direct static reflection.
+fn reflection_static_property_is_visible(
+    class_info: &crate::types::ClassInfo,
+    class_name: &str,
+    property: &str,
+) -> bool {
+    let class_name = class_name.trim_start_matches('\\');
+    !(class_info.is_internal && crate::ftp_prelude::owns_private_members(class_name)
+        && elephc_builtin_contract::lookup_class(class_name)
+            .is_some_and(|class| class.property_is_hidden(property)))
 }
 
 /// Emits a visibility-bypassing reflection static-property read.

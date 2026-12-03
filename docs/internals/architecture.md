@@ -59,7 +59,7 @@ Source (.php or .lfc)
 │              │  resolved source usage, forced bridge flags, or --web. Before
 │              │  injection, src/autoload/prelude_probe.rs scans an autoloaded
 │              │  copy for PDO/mysqli/tz/image/hash/tokenizer/curl/xml/
-│              │  fileinfo/var_export/WeakMap/WeakReference usage, and for
+│              │  fileinfo/ftp/var_export/WeakMap/WeakReference usage, and for
 │              │  Random, BcMath, GMP, DateTimeZone::listIdentifiers, and
 │              │  preg_grep.
 │              │  Includes finfo declarations and wrappers for hosted extensions.
@@ -472,6 +472,8 @@ src/
 ├── pcre_prelude.rs            `preg_grep()` declaration backed by reusable PCRE2 pattern handles
 ├── filter_prelude.rs          Usage-gated `filter_*` declarations and request-input initialization
 ├── filter_prelude/            Filter declaration builders, input snapshots, and configuration
+├── ftp_prelude.rs             Usage-gated `FTP\Connection` and `ftp_*` declaration injection over the elephc_ftp bridge
+├── ftp_prelude/               FTP usage detection, built class/function declarations, and fragments
 ├── apm_prelude.rs             Transaction boundaries for `--apm-transaction` and Symfony Messenger in transaction-monitoring builds
 ├── simplexml_prelude.rs       Cached synthetic AST declarations for the SimpleXML surface
 ├── simplexml_prelude/         Built SimpleXML classes, functions, and native bridge declarations
@@ -661,6 +663,7 @@ crates/
 ├── elephc-curl/               Static libcurl easy, multi, share, callback, and multipart bridge
 ├── elephc-fileinfo/           Binary-safe fileinfo bridge over the managed libmagic package
 ├── elephc-filter/             PHP validation, sanitization, and request-input filter bridge
+├── elephc-ftp/                Pure-Rust FTP and explicit-FTPS client bridge, a port of php-src's `ftp.c` protocol engine
 ├── elephc-generics/           Shared structural generic type terms, binding, and variance for AOT compilation and Magician
 ├── elephc-gmp/                Arbitrary-precision integer engine over the managed libgmp package
 ├── elephc-iconv/              Charset-conversion and RFC 2047 MIME bridge staticlib behind PHP `iconv*()`

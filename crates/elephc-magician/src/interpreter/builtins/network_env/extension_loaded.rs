@@ -94,6 +94,9 @@ pub(in crate::interpreter) fn eval_extension_is_loaded_in(
     if eval_filter_bridge_extension(name, context) {
         return true;
     }
+    if eval_ftp_bridge_extension(name, context) {
+        return true;
+    }
     eval_extension_is_loaded(name)
 }
 
@@ -105,7 +108,7 @@ pub(in crate::interpreter) fn eval_extension_is_loaded_in(
 ///
 /// KEEP IN SYNC with `src/pipeline.rs` (`linked_php_surfaces`).
 pub(in crate::interpreter) const EVAL_PRELUDE_SURFACES: &[(&str, &str)] =
-    &[("PDO", "pdo_drivers"), ("mysqli", "mysqli_init")];
+    &[("PDO", "pdo_drivers"), ("mysqli", "mysqli_init"), ("pgsql", "pg_connect")];
 
 /// Returns the probe function of a prelude-backed surface named `name` (case-insensitive).
 fn eval_prelude_surface_probe(name: &str) -> Option<&'static str> {
