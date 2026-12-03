@@ -178,6 +178,7 @@ impl Checker {
             local_binding_depth: HashMap::new(),
             definitely_bound_locals: HashSet::new(),
             narrowed_local_origins: HashMap::new(),
+            typed_capture_locals: HashSet::new(),
             next_guard_binding_revision: 0,
             ref_aliased_locals: HashSet::new(),
             non_builtin_ref_aliased_locals: HashSet::new(),

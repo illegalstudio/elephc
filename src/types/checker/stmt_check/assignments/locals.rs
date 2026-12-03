@@ -1260,6 +1260,19 @@ fn merge_local_assignment_type(
                 .and_then(|original| checker.merged_assignment_type(&original.ty, ty))
         });
         if merged_ty.is_none() {
+            // A typed regex capture took the place of an `array<mixed>` output, which accepted
+            // any array and any `mixed` read of its own cells. Rebinding such a local falls back
+            // to that contract instead of failing against the narrower capture type: another
+            // array keeps `array<mixed>`, anything else makes the local `mixed`. EIR lowering
+            // widens the frame slot the same way when it meets the store.
+            if checker.typed_capture_locals.remove(name)
+                && crate::builtins::is_preg_capture_matrix(existing)
+            {
+                let legacy = PhpType::Array(Box::new(PhpType::Mixed));
+                let rebound = checker.merged_assignment_type(&legacy, ty).unwrap_or(PhpType::Mixed);
+                env.insert(name.to_string(), rebound);
+                return Ok(());
+            }
             // `existing` may be a FLOW FACT rather than the binding: inside a guarded region the
             // environment holds the guard's view, and `$g = glob(…); if ($g === false) { $g =
             // []; }` reached here with `false` on the left and `array<never>` on the right. That

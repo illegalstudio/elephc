@@ -9,6 +9,8 @@
 
 use crate::support::*;
 
+#[path = "preg_capture_types.rs"]
+mod preg_capture_types;
 #[path = "preg_match_all_review.rs"]
 mod preg_match_all_review;
 

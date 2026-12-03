@@ -642,6 +642,14 @@ pub(crate) struct Checker {
     pub narrowed_local_origins: HashMap<String, NarrowedLocalOrigin>,
     /// Monotonic binding revisions distinguish a fresh guard from an intervening store.
     pub next_guard_binding_revision: u64,
+    /// Locals of the current body whose present type was written by a typed regex capture:
+    /// `preg_match_all()` without `$flags` or `$offset`, typed `array<array<string>>`.
+    ///
+    /// The same output used to be `array<mixed>`, which let code rebind the variable to another
+    /// array or to one of its own rows (`$m = $m[0]`). `merge_local_assignment_type` therefore
+    /// retries a failed merge for these names against that wider contract instead of reporting
+    /// it. Reset per body, like every other fact about a frame's locals.
+    pub typed_capture_locals: HashSet<String>,
     /// Locals of the current body that a reference can reach: `=&` target or source,
     /// by-reference closure captures (`use (&$x)`), any plain variable passed to a
     /// by-reference parameter, and BOTH names a `foreach ($arr as &$v)` touches — the iterable
@@ -893,6 +901,7 @@ pub(crate) struct SavedLocalBindingScope {
     binding_depth: HashMap<String, u32>,
     definitely_bound: HashSet<String>,
     narrowed_origins: HashMap<String, NarrowedLocalOrigin>,
+    typed_captures: HashSet<String>,
     loop_flow_frames: Vec<loop_flow::LoopFlowFrame>,
     finally_flow_frames: Vec<finally_flow::FinallyFlowFrame>,
     ref_aliased: HashSet<String>,
@@ -1114,6 +1123,7 @@ impl Checker {
             // checked inside that branch binds its own name in its own frame, so inheriting the
             // origin would measure the closure's store against a binding it does not own.
             narrowed_origins: std::mem::take(&mut self.narrowed_local_origins),
+            typed_captures: std::mem::take(&mut self.typed_capture_locals),
             loop_flow_frames: std::mem::take(&mut self.loop_flow_frames),
             finally_flow_frames: std::mem::take(&mut self.finally_flow_frames),
             ref_aliased: std::mem::take(&mut self.ref_aliased_locals),
@@ -1163,6 +1173,7 @@ impl Checker {
         self.local_binding_depth = saved.binding_depth;
         self.definitely_bound_locals = saved.definitely_bound;
         self.narrowed_local_origins = saved.narrowed_origins;
+        self.typed_capture_locals = saved.typed_captures;
         self.loop_flow_frames = saved.loop_flow_frames;
         self.finally_flow_frames = saved.finally_flow_frames;
         self.ref_aliased_locals = saved.ref_aliased;

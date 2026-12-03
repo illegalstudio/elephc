@@ -17,7 +17,8 @@
 //! - A call that passes `$flags` or `$offset` (see `uses_extended_capture()`) fills
 //!   `$matches` with boxed Mixed cells, because `PREG_OFFSET_CAPTURE` and
 //!   `PREG_UNMATCHED_AS_NULL` produce arrays and nulls. Checker, EIR lowering and the
-//!   backend all key the output representation on that one predicate.
+//!   backend all key the output representation on that one predicate, through
+//!   `capture_output_type()`, which also types the `preg_match_all()` output.
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
@@ -67,6 +68,32 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
 /// `array<mixed>` instead of the `array<string>` of the three-argument form.
 pub(crate) fn uses_extended_capture(args: &[crate::parser::ast::Expr]) -> bool {
     passes_parameter_from(args, &["flags", "offset"], 3)
+}
+
+/// Returns the type a `preg_match()` / `preg_match_all()` call writes to `$matches`, or `None`
+/// for any other builtin.
+///
+/// The three-argument forms have one fixed shape: `array<string>` for `preg_match()`, and the
+/// `PREG_PATTERN_ORDER` matrix `array<array<string>>` for `preg_match_all()`. Passing `$flags`
+/// or `$offset` selects the boxed form, because the flags decide the shape at run time.
+/// Checker, EIR lowering and the backend all key the output representation on this function.
+pub(crate) fn capture_output_type(
+    canonical: &str,
+    args: &[crate::parser::ast::Expr],
+) -> Option<PhpType> {
+    let element = match canonical {
+        "preg_match" | "preg_match_all" if uses_extended_capture(args) => PhpType::Mixed,
+        "preg_match" => PhpType::Str,
+        "preg_match_all" => PhpType::Array(Box::new(PhpType::Str)),
+        _ => return None,
+    };
+    Some(PhpType::Array(Box::new(element)))
+}
+
+/// Returns whether `ty` is the typed `preg_match_all()` capture, `array<array<string>>`.
+pub(crate) fn is_capture_matrix(ty: &PhpType) -> bool {
+    matches!(ty, PhpType::Array(row)
+        if matches!(row.as_ref(), PhpType::Array(cell) if **cell == PhpType::Str))
 }
 
 /// Returns true when a source-order argument list may pass a parameter at or after
