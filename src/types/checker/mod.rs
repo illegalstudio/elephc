@@ -211,6 +211,12 @@ pub(crate) struct Checker {
     /// string. Runtime string dispatch must reach each of them, including builtins it would
     /// not resolve from an arbitrary runtime name.
     pub declared_callable_names: std::collections::BTreeSet<String>,
+    /// Builtin names written as elements of a list literal. They join `declared_callable_names`
+    /// only when a `mixed` value reaches a declared `callable` boundary
+    /// (`mixed_reaches_declared_callable`): that read may hand any of them over.
+    pub list_builtin_names: std::collections::BTreeSet<String>,
+    /// Whether a non-literal `mixed` or union value was bound to a declared `callable`.
+    pub mixed_reaches_declared_callable: bool,
     /// Whether the statement currently being checked was written in a file that opened with
     /// `declare(strict_types=1)`.
     ///
@@ -2520,7 +2526,13 @@ fn check_types_on_compiler_stack(
         function_attribute_names,
         function_attribute_args,
         callable_param_sigs: checker.callable_param_sigs,
-        declared_callable_names: checker.declared_callable_names,
+        declared_callable_names: {
+            let mut names = checker.declared_callable_names;
+            if checker.mixed_reaches_declared_callable {
+                names.extend(checker.list_builtin_names);
+            }
+            names
+        },
         return_alias_summaries,
         callable_return_sigs: checker.callable_return_sigs,
         callable_array_return_sigs: checker.callable_array_return_sigs,
