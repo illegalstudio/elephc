@@ -134,6 +134,13 @@ fn emit_callable_selector(
     let nested = abi::nested_call_reg(ctx.emitter);
     abi::store_at_offset(ctx.emitter, nested, saved_nested_offset);
     ctx.store_result_value(helper_value())?;
+    // The body is a function of its own: the invalid-callback helper names its reason only for the
+    // function the site was recorded in.
+    super::set_callback_validation_site(
+        &ctx,
+        helper_value(),
+        key.string_type_error.or(key.invalid_type_error).map(CallableConversionError::message),
+    );
     emit_inline_mixed_callable_descriptor_value(
         &mut ctx,
         helper_value(),
