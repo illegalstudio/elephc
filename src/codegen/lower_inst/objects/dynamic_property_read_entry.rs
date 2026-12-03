@@ -271,7 +271,7 @@ pub(super) fn lower_const_dynamic_prop_get(
         // `__get`: a stored entry wins, and a miss is php's absent answer (or the magic
         // accessor pair). `isset()` and `empty()` never call `__get` directly.
         let probe_magic = mode.skips_get_without_isset()
-            || mode == PropertyFetchMode::Probe;
+            || mode == PropertyFetchMode::Coalesce;
         let probe_hash_precedes_get = has_hash
             && (probe_magic || mode.uses_magic_get());
         // A probe must keep its accessor pair: `empty()` and `isset()` ask `__isset` before
