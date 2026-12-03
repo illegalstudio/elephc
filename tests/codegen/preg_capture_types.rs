@@ -353,7 +353,9 @@ refused(fn() => short_circuit(false));
 /// `??` default. The loop conditions used to count as a store of the capture's own statement
 /// list, so the path with no iteration read the boxed capture cells as integers. A `for`
 /// update, a `switch` case and a `try` body are covered next to them, and a statement that
-/// follows the call directly still keeps an array type (`sort()`, `array_unique()`).
+/// follows the call directly still keeps an array type (`sort()`, `array_unique()`). The three
+/// loop functions read `$m[0]` themselves: passing `$m` to a `mixed` parameter boxes the array
+/// and reads it dynamically, which hid the misread.
 #[test]
 fn preg_match_all_output_rebound_inside_an_expression_is_mixed() {
     let out = run_clean(r#"<?php
@@ -365,18 +367,18 @@ function while_condition(int $n): string {
     preg_match_all('/(a+)/', 'aba', $m);
     $i = 0;
     while ($i < $n && ($m = [7])) { $i++; }
-    return shape($m);
+    return is_int($m[0]) ? 'i' . $m[0] : (is_array($m[0]) ? 'a' . count($m[0]) : 'o');
 }
 function for_condition(int $n): string {
     preg_match_all('/(a+)/', 'aba', $m);
     for ($i = 0; $i < $n && ($m = [7]); $i++) {}
-    return shape($m);
+    return is_int($m[0]) ? 'i' . $m[0] : (is_array($m[0]) ? 'a' . count($m[0]) : 'o');
 }
 function do_while_condition(int $n): string {
     preg_match_all('/(a+)/', 'aba', $m);
     $i = 0;
     do { $i++; } while ($i < $n && ($m = [7]));
-    return shape($m);
+    return is_int($m[0]) ? 'i' . $m[0] : (is_array($m[0]) ? 'a' . count($m[0]) : 'o');
 }
 function for_update(int $n): string {
     preg_match_all('/(a+)/', 'aba', $m);
