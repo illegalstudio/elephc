@@ -75,7 +75,7 @@ impl Checker {
 
     /// Records validation before a return unwinds through its local catches and finally blocks.
     ///
-    /// A `string`/`float`/`bool` boundary releases a refused value while its `TypeError`
+    /// A declared scalar boundary releases a refused value while its `TypeError`
     /// unwinds, so a destructor of the returned temporary can throw too: its exceptions reach
     /// the same handlers (`try { return mk(); } catch (LogicException $e) { ... }`).
     pub(super) fn record_return_boundary_exception_flow(&mut self, source: &PhpType, env: &TypeEnv) {

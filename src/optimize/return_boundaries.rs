@@ -205,10 +205,16 @@ pub(super) fn active_return_boundary_may_throw(expr: &Expr) -> bool {
 }
 
 /// Returns whether the active boundary releases a refused returned temporary while its
-/// `TypeError` unwinds (declared `string`, `float` and `bool`; the `int` check does not).
+/// `TypeError` unwinds (every declared scalar: `int`, `float`, `string` and `bool`).
 pub(crate) fn active_return_boundary_releases_refused_value() -> bool {
     ACTIVE_RETURN_BOUNDARY.with(|slot| slot.borrow().as_ref().is_some_and(|facts|
-        matches!(facts.declared_scalar, Some(PhpType::Str | PhpType::Float | PhpType::Bool))))
+        matches!(facts.declared_scalar, Some(PhpType::Int | PhpType::Str | PhpType::Float | PhpType::Bool))))
+}
+
+/// Returns whether the active boundary is a declared `int` return.
+pub(super) fn active_return_boundary_is_int() -> bool {
+    ACTIVE_RETURN_BOUNDARY.with(|slot| slot.borrow().as_ref().is_some_and(|facts|
+        facts.declared_scalar == Some(PhpType::Int)))
 }
 
 /// Uses the checker's source-point type once inference has established the current read view,

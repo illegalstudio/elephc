@@ -180,6 +180,26 @@ impl ExceptionFlowAnalysis {
         }
     }
 
+    /// Computes throws raised while a refused declared `int` return releases its value.
+    ///
+    /// The boundary releases only an owned temporary: a returned variable stays owned by its
+    /// slot, and arithmetic yields an int or a float, whose box has no destructor. Only `+`
+    /// can yield a container (an array union), whose retirement runs its elements' destructors.
+    pub(super) fn int_return_refusal_throws(
+        &self,
+        expr: &Expr,
+        class_context: Option<&ExceptionClassContext>,
+    ) -> ThrownTypes {
+        match &expr.kind {
+            ExprKind::Variable(_) => ThrownTypes::default(),
+            ExprKind::BinaryOp { left, op: BinOp::Add, right } => self
+                .int_return_refusal_throws(left, class_context)
+                .combined(self.int_return_refusal_throws(right, class_context)),
+            ExprKind::BinaryOp { .. } => ThrownTypes::default(),
+            _ => self.temporary_destruction_throws(expr, class_context),
+        }
+    }
+
     /// Computes throws raised while retiring the value an expression leaves at this site.
     ///
     /// Literals and non-heap operator forms own nothing, which is what keeps scalar-only code
