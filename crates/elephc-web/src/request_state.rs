@@ -53,12 +53,40 @@ static mut LATE_HEADER_WARNED: bool = false;
 /// Whether this request already emitted the late-`http_response_code()` warning.
 static mut LATE_STATUS_WARNED: bool = false;
 
-/// Emits one PHP-style late-header diagnostic without allocating or panicking.
-unsafe fn warn_headers_already_sent_once(warned: *mut bool, message: &'static [u8]) {
+/// `FILE:LINE` where the request's first output byte was produced, recorded by the runtime's
+/// `__rt_note_output_start` (empty when unknown).
+static mut OUTPUT_ORIGIN: String = String::new();
+
+/// Records where the first real output byte came from (php's "output started at FILE:LINE").
+///
+/// # Safety
+/// `file` is readable for `len` bytes. Single-threaded per worker.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_note_output_start(file: *const u8, len: usize, line: u64) {
+    let origin = &mut *core::ptr::addr_of_mut!(OUTPUT_ORIGIN);
+    origin.clear();
+    if line == 0 || (len != 0 && file.is_null()) {
+        return;
+    }
+    let name = if len == 0 { &[][..] } else { core::slice::from_raw_parts(file, len) };
+    origin.push_str(&String::from_utf8_lossy(name));
+    origin.push(':');
+    origin.push_str(&line.to_string());
+}
+
+/// Emits one PHP-style late-header diagnostic once per request: `lead` names the failed call
+/// the way php does and `tail` follows the output's origin (`" by (output started at F:L)"`).
+unsafe fn warn_headers_already_sent_once(warned: *mut bool, lead: &str, tail: &str) {
     if *warned {
         return;
     }
     core::ptr::write(warned, true);
+    let origin = &*core::ptr::addr_of!(OUTPUT_ORIGIN);
+    let mut message = format!("Warning: {lead}");
+    if !origin.is_empty() {
+        message.push_str(&format!("{tail}{origin})"));
+    }
+    message.push('\n');
     let _ = libc::write(2, message.as_ptr().cast(), message.len());
 }
 
@@ -242,7 +270,8 @@ pub unsafe extern "C" fn elephc_web_set_status(code: i64) -> i64 {
         if *core::ptr::addr_of!(RESPONSE_COMMITTED) {
             warn_headers_already_sent_once(
                 core::ptr::addr_of_mut!(LATE_STATUS_WARNED),
-                b"Warning: http_response_code(): headers already sent\n",
+                "http_response_code(): Cannot set response code - headers already sent",
+                " (output started at ",
             );
         } else {
             core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_STATUS), code as u16);
@@ -275,7 +304,8 @@ pub unsafe extern "C" fn elephc_web_header(
     if *core::ptr::addr_of!(RESPONSE_COMMITTED) {
         warn_headers_already_sent_once(
             core::ptr::addr_of_mut!(LATE_HEADER_WARNED),
-            b"Warning: header(): headers already sent\n",
+            "Cannot modify header information - headers already sent",
+            " by (output started at ",
         );
         return;
     }
@@ -438,6 +468,7 @@ pub fn reset_response() {
         core::ptr::write(core::ptr::addr_of_mut!(LATE_HEADER_WARNED), false);
         core::ptr::write(core::ptr::addr_of_mut!(LATE_STATUS_WARNED), false);
         core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_HANDLER_FAILED), false);
+        (*core::ptr::addr_of_mut!(OUTPUT_ORIGIN)).clear();
     }
 }
 

@@ -17,13 +17,15 @@ pub struct Response {
     default_charset: Vec<u8>,
     pub(crate) send_default_content_type: bool,
     sent: bool,
+    /// `FILE:LINE` of the first real output byte, as the runtime recorded it (empty when unknown).
+    origin: Vec<u8>,
 }
 
 impl Default for Response {
     /// Creates PHP's initial response before any explicit header or terminal output.
     fn default() -> Self {
         Self { mimetype: None, default_mimetype: b"text/html".to_vec(), default_charset: b"UTF-8".to_vec(),
-            send_default_content_type: true, sent: false }
+            send_default_content_type: true, sent: false, origin: Vec::new() }
     }
 }
 
@@ -89,6 +91,27 @@ impl Response {
             self.send_default_content_type = false;
         }
         self.sent = true;
+    }
+
+    /// Records where the first real output byte was produced (`file`, `line`; line zero is unknown).
+    pub fn note_origin(&mut self, file: &[u8], line: u64) {
+        self.origin.clear();
+        if line == 0 { return; }
+        self.origin.extend_from_slice(file);
+        self.origin.push(b':');
+        self.origin.extend_from_slice(line.to_string().as_bytes());
+    }
+
+    /// php's wording for a header change after output: no function prefix, and the output's
+    /// origin when it is known.
+    pub fn headers_already_sent_message(&self) -> Vec<u8> {
+        let mut message = b"Cannot modify header information - headers already sent".to_vec();
+        if !self.origin.is_empty() {
+            message.extend_from_slice(b" by (output started at ");
+            message.extend_from_slice(&self.origin);
+            message.push(b')');
+        }
+        message
     }
 
     /// Borrows the first explicit or committed default MIME type, retaining present-empty metadata.

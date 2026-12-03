@@ -2791,6 +2791,31 @@ fn decl_fn_elephc_session_start_core() -> Stmt {
             s_assign("id", e_call("elephc_web_session_get_id", vec![])),
             s_assign("__elephc_use_cookies", e_call("elephc_web_session_get_use_cookies", vec![])),
             s_assign("__elephc_use_only", e_call("elephc_web_session_get_use_only_cookies", vec![])),
+            // php refuses to start a cookie-based session once output has been sent, naming
+            // where the output started (the location `headers_sent()` reports).
+            s_assign("__elephc_sent_file", e_str("")),
+            s_assign("__elephc_sent_line", e_int(0)),
+            s_if(
+                e_binop(
+                    e_binop(e_var("__elephc_use_cookies"), BinOp::StrictEq, e_int(1)),
+                    BinOp::And,
+                    e_call("headers_sent", vec![e_var("__elephc_sent_file"), e_var("__elephc_sent_line")]),
+                ),
+                vec![
+                    s_expr(e_call("__elephc_web_trigger_error", vec![
+                        e_binop(e_binop(e_binop(e_binop(
+                            e_str("session_start(): Session cannot be started after headers have already been sent (sent from "),
+                            BinOp::Concat, e_var("__elephc_sent_file")),
+                            BinOp::Concat, e_str(" on line ")),
+                            BinOp::Concat, e_cast(CastType::String, e_var("__elephc_sent_line"))),
+                            BinOp::Concat, e_str(")")),
+                        e_const("E_WARNING"),
+                    ])),
+                    s_return(e_bool(false)),
+                ],
+                vec![],
+                None,
+            ),
             s_assign("__elephc_supplied_id", e_binop(e_var("id"), BinOp::StrictNotEq, e_str(""))),
             s_assign("__elephc_from_cookie", e_bool(false)),
             s_assign("__elephc_from_global", e_bool(false)),

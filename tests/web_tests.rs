@@ -3095,11 +3095,12 @@ fn web_late_header_and_status_emit_headers_already_sent_warnings() {
     assert!(!response.to_ascii_lowercase().contains("x-late:"));
     assert!(raw_response_body(&response).contains("body"));
     assert!(
-        diagnostics.contains("header()") && diagnostics.contains("headers already sent"),
+        diagnostics.contains("Warning: Cannot modify header information - headers already sent by (output started at ")
+            && diagnostics.contains(".php:1)"),
         "missing late header warning: {diagnostics:?}"
     );
     assert!(
-        diagnostics.contains("http_response_code()")
+        diagnostics.contains("Warning: http_response_code(): Cannot set response code - headers already sent (output started at ")
             && diagnostics.matches("headers already sent").count() >= 2,
         "missing late response-code warning: {diagnostics:?}"
     );

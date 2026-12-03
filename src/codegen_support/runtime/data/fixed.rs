@@ -1029,6 +1029,12 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_json_error_scan_bytes", 8, target));
     // Set only when bytes leave the output-buffering stack for the real response sink.
     out.push_str(&comm_directive("_headers_sent", 8, target));
+    // Where the first real output byte was produced (php's "output started at FILE:LINE"),
+    // recorded once by `__rt_note_output_start`; read by `headers_sent()` and the late-header
+    // warnings. A zero line means no site was published.
+    out.push_str(&comm_directive("_output_start_file", 8, target));
+    out.push_str(&comm_directive("_output_start_file_len", 8, target));
+    out.push_str(&comm_directive("_output_start_line", 8, target));
     // `_obj_handle_next` is the never-used PHP object-handle cursor. PHP's first
     // object is `#1`, so the pool starts at 1 and handle 0 is reserved to mean
     // "this block never acquired a handle".

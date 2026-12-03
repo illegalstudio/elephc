@@ -23,14 +23,9 @@ pub(super) fn lower_echo_value(ctx: &mut FunctionContext<'_>, inst: &Instruction
     // A NAN echoed as a float, or reached inside a boxed value, warns at the echo's own line:
     // the cold warning path reads the site published here rather than the last one some other
     // instruction left behind.
-    if crate::codegen_support::runtime::nan_bool_coercion_warning_enabled()
-        && matches!(
-            ctx.value_php_type(value)?.codegen_repr(),
-            PhpType::Float | PhpType::Mixed | PhpType::Union(_)
-        )
-    {
-        super::core_builtins::publish_diagnostic_site(ctx, inst);
-    }
+    // The echo's own site is also php's "output started at FILE:LINE" when it sends the first
+    // byte (`__rt_note_output_start`), so every echo publishes it.
+    super::core_builtins::publish_diagnostic_site(ctx, inst);
     match ctx.value_php_type(value)?.codegen_repr() {
         PhpType::Object(class_name) => {
             let normalized = class_name.trim_start_matches('\\');

@@ -35,6 +35,7 @@ use crate::codegen_support::platform::Arch;
 /// Dispatches to `emit_stdout_write_x86_64` on x86_64; uses the AArch64 path
 /// for every supported AArch64 target otherwise.
 pub fn emit_stdout_write(emitter: &mut Emitter, web: bool, mbstring: bool) {
+    emit_note_output_start(emitter, web, mbstring);
     if emitter.target.arch == Arch::X86_64 {
         emit_stdout_write_x86_64(emitter, web, mbstring);
         return;
@@ -79,6 +80,13 @@ pub fn emit_stdout_write(emitter: &mut Emitter, web: bool, mbstring: bool) {
     // Real output has escaped every active PHP output buffer. From this point onward PHP cannot
     // mutate response headers, including when the final sink is the `--web` capture bridge.
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_headers_sent");
+    emitter.instruction("ldr x10, [x9]");                                       // has output already started?
+    emitter.instruction("cbnz x10, __rt_stdout_write_started");                 // only the first real byte names php's "output started at"
+    emitter.instruction("stp x0, x1, [sp, #-16]!");                             // keep the output span across the site record
+    emitter.instruction("bl __rt_note_output_start");                           // record file:line once, for headers_sent() and the late-header warnings
+    emitter.instruction("ldp x0, x1, [sp], #16");                               // restore the output span
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_headers_sent");
+    emitter.label("__rt_stdout_write_started");
     emitter.instruction("mov x10, #1");
     emitter.instruction("str x10, [x9]");
     if web {
@@ -110,6 +118,51 @@ pub fn emit_stdout_write(emitter: &mut Emitter, web: bool, mbstring: bool) {
     emitter.label("__rt_stdout_write_done");
     emitter.instruction("ldp x29, x30, [sp], #16");                             // restore frame pointer and return address
     emitter.instruction("ret");                                                 // return to caller
+}
+
+/// Emits `__rt_note_output_start`: records the file and line of the first real output byte (php's
+/// "output started at FILE:LINE") from the published site, once per request.
+///
+/// The record feeds `headers_sent($file, $line)` and, through the bridge entry points, the
+/// mbstring response state and elephc-web's late-header diagnostics, so every reader names the
+/// same location. Preserves nothing: the caller saves the output span.
+fn emit_note_output_start(emitter: &mut Emitter, web: bool, mbstring: bool) {
+    use crate::codegen_support::abi;
+    emitter.blank();
+    emitter.comment("--- runtime: note_output_start ---");
+    emitter.label_global("__rt_note_output_start");
+    let arm = emitter.target.arch == Arch::AArch64;
+    let (file, len, line) = if arm { ("x0", "x1", "x2") } else { ("rdi", "rsi", "rdx") };
+    if arm {
+        emitter.instruction("stp x29, x30, [sp, #-16]!");                       // frame for the nested helper and bridge calls
+        emitter.instruction("mov x29, sp");                                     // establish the frame pointer
+        emitter.instruction("bl __rt_diag_resolve_site");                       // decode the published site into the diagnostic file/line words
+    } else {
+        emitter.instruction("push rbp");                                        // frame for the nested helper and bridge calls (keeps rsp aligned)
+        emitter.instruction("mov rbp, rsp");                                    // establish the frame pointer
+        emitter.instruction("call __rt_diag_resolve_site");                     // decode the published site into the diagnostic file/line words
+    }
+    abi::emit_load_symbol_to_reg(emitter, file, "_php_diagnostic_file", 0);
+    abi::emit_load_symbol_to_reg(emitter, len, "_php_diagnostic_file_len", 0);
+    abi::emit_load_symbol_to_reg(emitter, line, "_php_diagnostic_line", 0);
+    abi::emit_store_reg_to_symbol(emitter, file, "_output_start_file", 0);
+    abi::emit_store_reg_to_symbol(emitter, len, "_output_start_file_len", 0);
+    abi::emit_store_reg_to_symbol(emitter, line, "_output_start_line", 0);
+    let mut bridges = Vec::new();
+    if mbstring { bridges.push("elephc_mbstring_response_origin_v1"); }
+    if web { bridges.push("elephc_web_note_output_start"); }
+    for bridge in bridges {
+        abi::emit_load_symbol_to_reg(emitter, file, "_output_start_file", 0);
+        abi::emit_load_symbol_to_reg(emitter, len, "_output_start_file_len", 0);
+        abi::emit_load_symbol_to_reg(emitter, line, "_output_start_line", 0);
+        emitter.bl_c(bridge);                                                   // tell the Rust side where the response started
+    }
+    if arm {
+        emitter.instruction("ldp x29, x30, [sp], #16");                         // restore the caller's frame
+    } else {
+        emitter.instruction("pop rbp");                                         // restore the caller's frame
+    }
+    emitter.instruction("ret");                                                 // the location is recorded
 }
 
 /// Emits the x86_64 Linux variant of the `__rt_stdout_write` runtime helper.
@@ -156,6 +209,15 @@ fn emit_stdout_write_x86_64(emitter: &mut Emitter, web: bool, mbstring: bool) {
 
     // Real output has escaped every active PHP output buffer.
     crate::codegen_support::abi::emit_symbol_address(emitter, "r11", "_headers_sent");
+    emitter.instruction("cmp QWORD PTR [r11], 0");                              // has output already started?
+    emitter.instruction("jne __rt_stdout_write_started");                       // only the first real byte names php's "output started at"
+    emitter.instruction("push rdi");                                            // keep the output span across the site record
+    emitter.instruction("push rsi");
+    emitter.instruction("call __rt_note_output_start");                         // record file:line once, for headers_sent() and the late-header warnings
+    emitter.instruction("pop rsi");                                             // restore the output span
+    emitter.instruction("pop rdi");
+    crate::codegen_support::abi::emit_symbol_address(emitter, "r11", "_headers_sent");
+    emitter.label("__rt_stdout_write_started");
     emitter.instruction("mov QWORD PTR [r11], 1");
     if web {
         // -- web build: route through elephc_web_write when capture is enabled --
