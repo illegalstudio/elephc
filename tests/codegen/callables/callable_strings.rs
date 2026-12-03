@@ -169,7 +169,9 @@ fn test_runtime_string_callable_uses_compact_lookup_table() {
     );
     assert!(
         user_asm.contains("__rt_callable_lookup_string_linear")
-            || user_asm.contains("__rt_callable_lookup_string_hash"),
+            || user_asm.contains("__rt_callable_lookup_string_hash")
+            // the shared selector scans the same compact name table in its own body
+            || user_asm.contains("callable_name_table_scan"),
         "open string-callable dispatch should call a compact table resolver"
     );
     assert!(
