@@ -34,7 +34,7 @@ const CLASS_MSG_PREFIX_LEN: i64 = 7;
 /// Byte length of the `" not found` suffix of a missing class.
 const CLASS_MSG_SUFFIX_LEN: i64 = 11;
 /// The user-assembly getter that reads one class constant by name.
-const CLASS_CONSTANT_GETTER: &str = "__elephc_eval_value_class_constant_get";
+const CLASS_CONSTANT_GETTER: &str = "__elephc_class_constant_get";
 
 /// Emits the target-specific `__rt_constant` constant-resolution helper.
 pub fn emit_rt_constant(emitter: &mut Emitter) {

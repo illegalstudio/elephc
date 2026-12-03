@@ -31847,13 +31847,13 @@ echo $x;
 /// Verifies the eval bridge maps PHP opening tags inside fragments to parse diagnostics.
 ///
 /// `php -n` 8.5.6 lexes the tag as text and answers
-/// `syntax error, unexpected token "<", expecting end of file`; this parser refuses the whole
-/// tag, so it names `token "<?php"` in the same reason clause.
+/// `syntax error, unexpected token "<", expecting end of file`; this parser names the same
+/// `token "<"` and leaves out PHP's LALR `expecting` clause.
 #[test]
 fn test_eval_fragment_with_php_opening_tag_reports_parse_error() {
     let out = compile_and_run_expect_parse_error("<?php eval('<?php echo 1;');");
     assert!(
-        out.contains("Parse error: syntax error, unexpected token \"<?php\"")
+        out.contains("Parse error: syntax error, unexpected token \"<\"")
             && out.contains(" : eval()'d code on line 1"),
         "stdout did not contain the eval parse diagnostic: {out}"
     );

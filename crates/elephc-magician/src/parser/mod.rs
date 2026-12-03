@@ -142,6 +142,18 @@ fn parse_runtime_tokens(
     }
     lower_shared_program(&parser).map_err(|failure| {
         let ordinal = match &failure {
+            // php's grammar has no rule for `1 = 2`, so it stops on the `=` after the literal,
+            // not on the literal the parser rejected as a target.
+            SharedParseFailure::Syntax(error) if error.message == "Invalid assignment target" => {
+                let start = usize::try_from(error.span.col).ok().map_or(0, |col| col.saturating_sub(1));
+                const ASSIGNMENTS: [&str; 14] = [
+                    "=", "+=", "-=", "*=", "**=", "/=", ".=", "%=", "&=", "|=", "^=", "<<=", ">>=", "??=",
+                ];
+                parser.tokens.iter().enumerate().skip(start).find_map(|(index, token)| {
+                    let text = token.php_description();
+                    ASSIGNMENTS.iter().any(|op| text == format!("token \"{op}\"")).then_some(index + 1)
+                }).or_else(|| usize::try_from(error.span.col).ok())
+            }
             SharedParseFailure::Syntax(error) => usize::try_from(error.span.col).ok(),
             _ => None,
         };
