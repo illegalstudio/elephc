@@ -375,6 +375,14 @@ impl Checker {
                 if elems.iter().any(|elem| matches!(elem.kind, ExprKind::Spread(_))) {
                     self.resolve_spread_source_helper(env);
                 }
+                // A list that holds the name of a builtin may hand it to a declared `callable`
+                // later, through a `mixed` read (`$pool[$i]`): the runtime dispatch only knows the
+                // builtin names recorded here.
+                for elem in elems {
+                    if matches!(elem.kind, ExprKind::StringLiteral(_)) {
+                        self.record_possible_callable_literal_name(elem);
+                    }
+                }
                 // Every spread source is typed ONCE. The hash-spread scan types the sources in
                 // order, up to the first one that makes the literal a hash, and whichever merge
                 // follows reuses those results. Typing a source again in the merge doubled the
