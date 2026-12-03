@@ -30,11 +30,24 @@ inputs:
     required: true
 outputs:
   status:
-    description: passed or retryable-transfer; all other outcomes fail this action
+    description: passed, retryable-transfer or retryable-stall (no test had started); all other outcomes fail this action
     value: ${{ steps.result.outputs.status }}
 runs:
   using: composite
   steps:
+    - name: Match the macOS producer's PATH for managed native fingerprints
+      # PATH is part of every native artifact's toolchain fingerprint. The macOS producer
+      # installs cargo-nextest with taiki-e/install-action, which publishes
+      # $HOME/.install-action/bin through GITHUB_PATH; the shards take cargo-nextest from
+      # the archive and have no such step, so they compute another fingerprint and rebuild
+      # every native package. Publish the same directory here. The runner puts later
+      # GITHUB_PATH entries in front, so this step must stay BEFORE forbid-consumer-builds
+      # to give the producer's order: guard directory, install-action directory, the rest.
+      # The directory does not exist on a shard runner; a missing PATH entry is skipped by
+      # every lookup, and only its text matters to the fingerprint.
+      if: inputs.family == 'codegen' && runner.os == 'macOS'
+      shell: bash
+      run: echo "$HOME/.install-action/bin" >> "$GITHUB_PATH"
     - uses: ./.github/actions/forbid-consumer-builds
     - name: Validate frozen shard inputs
       shell: bash
@@ -71,9 +84,10 @@ runs:
         FAMILY: ${{ inputs.family }}
       run: python3 -B scripts/ci/shard_recovery.py prepare
     - name: Ensure cmake for the managed libzip build
-      # Cached native artifacts are restored from the host build. Expose the same
-      # pinned CMake directory through PATH so the toolchain fingerprint matches
-      # the producer, and a cold or evicted cache can rebuild libzip in this shard.
+      # Cached native artifacts are restored from the host build. ELEPHC_CMAKE names
+      # the same pinned CMake as the producer, so a cold or evicted cache can rebuild
+      # libzip in this shard. The PATH line below does not reach the effective PATH of
+      # container steps, so the fingerprint does not depend on it.
       if: inputs.family == 'codegen' && runner.os == 'Linux'
       shell: bash
       run: |
@@ -106,6 +120,8 @@ runs:
       env:
         PREPARED: ${{ steps.prepare.outputs.status }}
         TESTS_OUTCOME: ${{ steps.tests.outcome }}
+        # Set by run_test_shard.py when a command stalled before the first test started.
+        STALLED: ${{ steps.tests.outputs.stalled }}
       run: python3 -B scripts/ci/shard_recovery.py attempt
     - name: Upload JUnit report
       if: always()

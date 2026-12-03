@@ -78,7 +78,7 @@ jobs:
   recovery:
     name: recovery runner
     needs: primary
-    if: '!cancelled() && needs.primary.result == ''success'' && needs.primary.outputs.status == ''retryable-transfer'''
+    if: '!cancelled() && needs.primary.result == ''success'' && (needs.primary.outputs.status == ''retryable-transfer'' || needs.primary.outputs.status == ''retryable-stall'')'
     runs-on: ${{ inputs.target == 'macos-aarch64' && 'macos-15' || (inputs.target == 'linux-aarch64' && 'ubuntu-24.04-arm'
       || 'ubuntu-24.04') }}
     timeout-minutes: ${{ inputs.job-timeout }}
@@ -124,6 +124,7 @@ jobs:
           jq -e '
             .primary.result == "success" and
             ((.primary.outputs.status == "passed" and .recovery.result == "skipped") or
-             (.primary.outputs.status == "retryable-transfer" and
+             ((.primary.outputs.status == "retryable-transfer" or
+               .primary.outputs.status == "retryable-stall") and
               .recovery.result == "success" and .recovery.outputs.status == "passed"))
           ' <<< "$ATTEMPTS"

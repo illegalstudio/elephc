@@ -67,14 +67,20 @@ class RecoveryStates(unittest.TestCase):
         self.assertEqual(prepare("downloaded", "retryable-transfer", "curl"), "retryable-transfer")
         self.assertEqual(attempt_status("retryable-transfer", "skipped"), "retryable-transfer")
         self.assertEqual(attempt_status("ready", "success"), "passed")
+        self.assertEqual(attempt_status("ready", "success", "native install zip"), "retryable-stall")
         for prepared, tests in (("ready", "skipped"), ("ready", "failure"),
                                 ("retryable-transfer", "success"), ("", "success")):
             with self.assertRaises(ValueError):
                 attempt_status(prepared, tests)
+        # A stall marker is never read as passed, and never accompanies another state.
+        for prepared, tests in (("ready", "skipped"), ("ready", "failure"), ("ready", "cancelled"),
+                                ("retryable-transfer", "skipped"), ("", "success")):
+            with self.assertRaises(ValueError):
+                attempt_status(prepared, tests, "test archive extraction")
         with self.assertRaises(ValueError):
             prepare("downloaded", "skipped", "curl")
 
-    def test_only_two_verdict_combinations_can_pass(self):
+    def test_only_passed_or_recovered_verdict_combinations_can_pass(self):
         """Run the actual checkout-free workflow gate against every result combination."""
         workflow = read_yaml(ROOT / ".github/workflows/ci-test-shard.yml")
         script = workflow["jobs"]["verdict"]["steps"][0]["run"]
@@ -87,7 +93,7 @@ class RecoveryStates(unittest.TestCase):
             return result.returncode == 0
 
         results = ("success", "failure", "cancelled", "skipped", "")
-        statuses = ("passed", "retryable-transfer", "", "ready")
+        statuses = ("passed", "retryable-transfer", "retryable-stall", "", "ready")
         for first in results:
             for state in statuses:
                 for second in results:
@@ -96,7 +102,7 @@ class RecoveryStates(unittest.TestCase):
                         recovery = {"result": second, "outputs": {"status": recovered}}
                         expected = first == "success" and (
                             (state == "passed" and second == "skipped") or
-                            (state == "retryable-transfer" and second == "success" and recovered == "passed"))
+                            (state in ("retryable-transfer", "retryable-stall") and second == "success" and recovered == "passed"))
                         self.assertEqual(verdict(primary, recovery), expected, (primary, recovery))
         self.assertFalse(verdict({"result": "success"}, {"result": "skipped"}))
 
@@ -150,6 +156,7 @@ class WorkflowRecovery(unittest.TestCase):
         self.assertIn("!cancelled()", condition)
         self.assertIn("needs.primary.result == 'success'", condition)
         self.assertIn("needs.primary.outputs.status == 'retryable-transfer'", condition)
+        self.assertIn("needs.primary.outputs.status == 'retryable-stall'", condition)
         primary.pop("name")
         recovery.pop("name")
         self.assertEqual(primary["steps"][-1]["with"].pop("execution"), "primary")
