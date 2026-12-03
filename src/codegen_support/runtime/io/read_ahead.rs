@@ -7,10 +7,10 @@
 //!
 //! Called from:
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` via `crate::codegen_support::runtime::io`.
-//! - `__rt_fread` (dispatch), `__rt_fgets`, `__rt_stream_get_line`, `__rt_fpassthru`,
-//!   `__rt_stream_copy_to_stream`, `__rt_fwrite`, `__rt_pclose`, `__rt_mixed_free_deep`, the
-//!   resource inventory reset, every stream opener, and the EIR fclose/fseek/rewind/ftell and
-//!   `stream_get_contents` offset lowerers. `__rt_stream_select` reads the block layout.
+//! - `__rt_fread` (dispatch, which `stream_copy_to_stream` also reads through),
+//!   `__rt_fgets`, `__rt_stream_get_line`, `__rt_fpassthru`, `__rt_fwrite`, `__rt_fd_write`,
+//!   `__rt_pclose`, `__rt_mixed_free_deep`, the resource inventory reset, every stream
+//!   opener, and the EIR fclose/fseek/rewind/ftell and `stream_get_contents` offset lowerers. `__rt_stream_select` reads the block layout.
 //!
 //! Key details:
 //! - `FdTable::ReadAhead` holds one pointer per fd to a libc `realloc` block laid out as

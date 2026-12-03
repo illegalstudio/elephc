@@ -342,6 +342,23 @@ per-request reset of a web application), and every opener (`fopen()`, `tmpfile()
 `data://`, socket clients, servers, accepts, and pairs) starts the descriptor
 with no buffered bytes and no filters even when it reuses a descriptor number.
 
+Known differences from PHP:
+
+- Filters never receive `$closing = true`: not for a read filter at end of file,
+  and not for a write filter on `fclose()` or `pclose()`. A filter that holds its
+  output until closing produces nothing.
+- `ftell()` on an unseekable stream (a pipe or socket) reports failure, where PHP
+  reports the number of bytes consumed. `fseek()` on such a stream fails without
+  PHP's "Stream does not support seeking" warning.
+- After a write on an append-mode (`a`/`a+`) stream, `ftell()` reports the end of
+  the file, where PHP adds the bytes written to the position before the write.
+  This also happens without a filter.
+- PHP keeps a filtered stream at end of file after a write, so a following read
+  returns `false`; elephc reads whatever the write left after the position.
+- `fputcsv()` hands each field, separator and quote to the write filter as its own
+  bucket, where PHP passes the whole line at once. Stateless filters produce the
+  same bytes.
+
 ## User stream wrappers
 
 | Function | Signature | Description |
