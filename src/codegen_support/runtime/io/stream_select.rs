@@ -14,7 +14,8 @@
 //!   The three resource arrays are compacted in place to the ready subset.
 //! - When a read stream still holds unread read-ahead bytes, the call follows PHP's
 //!   `stream_array_emulate_read_fd_set`: no wait happens, only the buffered read streams are
-//!   reported, and the write and except arrays come back empty.
+//!   reported (the count is the number of read array entries kept, as in PHP), and the
+//!   write and except arrays come back empty.
 
 use crate::codegen_support::{emit::Emitter, platform::{Arch, Platform}};
 use crate::codegen_support::fd_tables::{self, FdTable};
@@ -71,13 +72,8 @@ pub fn emit_stream_select(emitter: &mut Emitter) {
     emitter.instruction("str x9, [sp, #24]");                                   // only the buffered read streams are reported
     emitter.instruction("str xzr, [sp, #32]");                                  // the write set comes back empty
     emitter.instruction("str xzr, [sp, #40]");                                  // and so does the except set
-    emitter.instruction("mov x0, #0");                                          // count the buffered streams
-    emitter.label("__rt_stream_select_count");
-    emitter.instruction("cbz x9, __rt_stream_select_waited");                   // every buffered stream counted
-    emitter.instruction("sub x12, x9, #1");                                     // clear the lowest set bit ...
-    emitter.instruction("and x9, x9, x12");                                     // ... of the buffered streams
-    emitter.instruction("add x0, x0, #1");                                      // count one more ready stream
-    emitter.instruction("b __rt_stream_select_count");                          // keep counting
+    emitter.instruction("mov x0, #0");                                          // the count is taken from the compacted read array
+    emitter.instruction("b __rt_stream_select_waited");                         // skip the wait
     emitter.label("__rt_stream_select_wait");
 
     // -- select(nfds=64, read, write, except, timeout, sigmask) --
@@ -99,6 +95,13 @@ pub fn emit_stream_select(emitter: &mut Emitter) {
     for (arr_off, fds_off, suffix) in [(0, 24, "r"), (8, 32, "w"), (16, 40, "e")] {
         emit_compact_aarch64(emitter, arr_off, fds_off, suffix);
     }
+    // -- PHP counts the read array entries kept, so a stream listed twice counts twice --
+    emitter.instruction("ldr x9, [sp, #72]");                                   // buffered-read bitmap
+    emitter.instruction("cbz x9, __rt_stream_select_return");                   // a real wait reports the descriptor count
+    emitter.instruction("ldr x9, [sp, #0]");                                    // compacted read array
+    emitter.instruction("ldr x10, [x9]");                                       // entries left in it
+    emitter.instruction("str x10, [sp, #64]");                                  // return that count
+    emitter.label("__rt_stream_select_return");
 
     emitter.instruction("ldr x0, [sp, #64]");                                   // return the ready descriptor count
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
@@ -296,14 +299,8 @@ fn emit_stream_select_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], r9");                        // only the buffered read streams are reported
     emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // the write set comes back empty
     emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // and so does the except set
-    emitter.instruction("xor eax, eax");                                        // count the buffered streams
-    emitter.label("__rt_stream_select_count_x86");
-    emitter.instruction("test r9, r9");                                         // any buffered stream left to count?
-    emitter.instruction("jz __rt_stream_select_waited_x86");                    // every buffered stream counted
-    emitter.instruction("lea rcx, [r9 - 1]");                                   // clear the lowest set bit ...
-    emitter.instruction("and r9, rcx");                                         // ... of the buffered streams
-    emitter.instruction("inc rax");                                             // count one more ready stream
-    emitter.instruction("jmp __rt_stream_select_count_x86");                    // keep counting
+    emitter.instruction("xor eax, eax");                                        // the count is taken from the compacted read array
+    emitter.instruction("jmp __rt_stream_select_waited_x86");                   // skip the wait
     emitter.label("__rt_stream_select_wait_x86");
 
     // -- pselect6(nfds=64, read, write, except, timeout, sigmask) --
@@ -321,6 +318,13 @@ fn emit_stream_select_linux_x86_64(emitter: &mut Emitter) {
     for (arr_off, fds_off, suffix) in [(8, 32, "r"), (16, 40, "w"), (24, 48, "e")] {
         emit_compact_x86(emitter, arr_off, fds_off, suffix);
     }
+    // -- PHP counts the read array entries kept, so a stream listed twice counts twice --
+    emitter.instruction("cmp QWORD PTR [rbp - 80], 0");                         // any buffered read stream?
+    emitter.instruction("je __rt_stream_select_return_x86");                    // a real wait reports the descriptor count
+    emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // compacted read array
+    emitter.instruction("mov r10, QWORD PTR [r9]");                             // entries left in it
+    emitter.instruction("mov QWORD PTR [rbp - 72], r10");                       // return that count
+    emitter.label("__rt_stream_select_return_x86");
 
     emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // return the ready descriptor count
     emitter.instruction("add rsp, 160");                                        // release the select state frame

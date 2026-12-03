@@ -875,3 +875,57 @@ g
 "#
     );
 }
+
+/// With buffered read bytes, stream_select() returns the number of read array entries kept, as
+/// PHP does, so a stream listed twice counts twice.
+#[test]
+fn test_stream_select_with_buffered_bytes_counts_read_array_entries() {
+    let output = compile_and_run(
+        r#"<?php
+[$a, $b] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+fwrite($b, "one\ntwo\n");
+$flt = stream_filter_append($a, "string.toupper", STREAM_FILTER_READ);
+echo fgets($a);
+stream_filter_remove($flt);
+$r = [$a, $a, $b]; $w = [$b]; $e = null;
+$n = stream_select($r, $w, $e, 0);
+echo $n, " ", count($r), " ", count($w), "\n";
+fclose($a); fclose($b);
+"#,
+    );
+    assert_eq!(
+        output,
+        r#"ONE
+2 2 0
+"#
+    );
+}
+
+/// fputcsv() takes the fwrite() dispatch, so an attached write filter transforms its output
+/// like fwrite(), fprintf() and the destination of stream_copy_to_stream().
+#[test]
+fn test_fputcsv_goes_through_write_filters() {
+    let output = compile_and_run(
+        r#"<?php
+$p = tempnam(sys_get_temp_dir(), "rfcsvw");
+$f = fopen($p, "w");
+stream_filter_append($f, "string.toupper", STREAM_FILTER_WRITE);
+echo fputcsv($f, ["ab", "cd", "e\"f"]), "\n";
+$s = tempnam(sys_get_temp_dir(), "rfcsvs");
+file_put_contents($s, "xy\n");
+$src = fopen($s, "r");
+echo stream_copy_to_stream($src, $f), "\n";
+fprintf($f, "%s\n", "pq");
+fclose($f); fclose($src);
+echo json_encode(file_get_contents($p)), "\n";
+unlink($p); unlink($s);
+"#,
+    );
+    assert_eq!(
+        output,
+        r#"13
+3
+"AB,CD,\"E\"\"F\"\nXY\nPQ\n"
+"#
+    );
+}
