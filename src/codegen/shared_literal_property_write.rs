@@ -55,7 +55,12 @@ fn literal_site(function: &Function, inst: &Instruction) -> Option<(DataId, Valu
     if function.params.iter().any(|param| {
         param.name == crate::names::CLOSURE_SCOPE_LOCAL || param.name == crate::names::ERASED_WRITE_SCOPE_LOCAL
     }) { return None; }
+    // Any shared helper body is exempt, not only this pass's own: the keyed named-property setter
+    // (`_eir_shared_named_prop_set_*`) writes the literal property itself, and routing that write
+    // back through this pass made the two helpers call each other until the stack guard fired (the
+    // read side's `literal_site` has the same exemption).
     if function.name.starts_with(PREFIX)
+        || function.name.starts_with("_eir_shared_")
         || function.name.contains("::__propget_") || function.name.contains("::__propset_")
         // A body with a RUNTIME scope (the hidden scope capture) resolves names as the declaring
         // class would and gates the access on the stamped scope; the helper has neither.
