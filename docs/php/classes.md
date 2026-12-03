@@ -770,6 +770,8 @@ new $missing();                          // fatal: Class "NoSuchClass" not found
 
 elephc resolves the class name case-insensitively against compile-time class metadata, matching PHP class lookup. A match dispatches through the same allocation path as `new ClassName()`, including constructor calls, declared property defaults, and supported built-in/SPL runtime storage initialization. Unknown class strings are fatal, and non-string class expressions are rejected with PHP's invalid class-name fatal.
 
+Constructor arguments bind to the parameters of the constructor the runtime class selects, with PHP's parameter rules under the calling file's `strict_types` mode. In coercive mode `new $cls("7")` passes `7` to an `int $n` parameter, `"1.5"` binds as `1` with the float-string precision deprecation, and `12` becomes `"12"` for a `string` parameter; a non-numeric string, an array or `null` throws `TypeError` (`P::__construct(): Argument #1 ($n) must be of type int, string given, called in ... on line N`). Under `declare(strict_types=1)` only the `int`-to-`float` widening is performed. Nullable and scalar-union parameters (`?int`, `int|string`), named arguments, values held in `mixed` storage and `new static(...)` follow the same rules. The arguments are evaluated once, in source order, before the class's constructor binds them.
+
 ## Dynamic method and static calls
 
 A method or static method can be called by a name held in a variable:
