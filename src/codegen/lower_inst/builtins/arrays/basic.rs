@@ -201,6 +201,9 @@ pub(crate) fn lower_array_combine(ctx: &mut FunctionContext<'_>, inst: &Instruct
     if key_elem_ty == PhpType::Mixed {
         require_array_combine_value_layout(&value_elem_ty)?;
         require_array_combine_result_type(&value_elem_ty, &inst.result_php_type.codegen_repr())?;
+        // The helper reads `values[i]` for each key index, so a length mismatch must throw
+        // first. (The typed-key paths below get the same guard from a separate fix.)
+        emit_array_combine_length_guard(ctx, keys, values)?;
         let value_tag = runtime_value_tag("array_combine", &value_elem_ty)? as i64;
         let target = ctx.emitter.target;
         ctx.load_value_to_reg(keys, abi::int_arg_reg_name(target, 0))?;
