@@ -298,15 +298,15 @@ fn emit_runtime_callable_invoker_inline_impl(
             return label;
         }
     }
+    // The eval-boundary form is keyed too: a per-body label gave every function that needs one
+    // its own thunk table, so which workers emitted what (and how many reflection thunks a
+    // program carried) depended on how bodies were partitioned.
     let key = format!(
-        "callable_invoker:{:?}:{:?}:{}:{}:{:?}:{}:{:?}",
+        "callable_invoker:{}:{:?}:{:?}:{}:{}:{:?}:{}:{:?}",
+        if catch_native_throws { "boundary" } else { "plain" },
         sig, captures, owns_string_return, php_return_status, defaults, scalar_guarded, guard_callee
     );
-    let label = if catch_native_throws {
-        ctx.next_global_label("callable_invoker")
-    } else {
-        ctx.keyed_global_label(&key, "callable_invoker")
-    };
+    let label = ctx.keyed_global_label(&key, "callable_invoker");
     let invoker = super::super::runtime_callable_invoker::RuntimeCallableInvoker {
         internal_arity: None,
         label: &label,
@@ -324,11 +324,15 @@ fn emit_runtime_callable_invoker_inline_impl(
     // form is also a keyed helper, so the parallel merge keeps one copy across workers.
     let scope = ctx.emitter.begin_out_of_line();
     if catch_native_throws {
-        super::super::runtime_callable_invoker::emit_runtime_callable_invoker_with_exception_boundary(
-            ctx.emitter,
-            ctx.data,
-            &invoker,
-        );
+        if ctx.shared.first_keyed_helper_emission(&key) {
+            ctx.emit_keyed_helper(&key, |ctx| {
+                super::super::runtime_callable_invoker::emit_runtime_callable_invoker_with_exception_boundary(
+                    ctx.emitter,
+                    ctx.data,
+                    &invoker,
+                );
+            });
+        }
     } else {
         let _ = ctx.emit_keyed_helper_once(&key, |ctx| {
             super::super::runtime_callable_invoker::emit_runtime_callable_invoker(
