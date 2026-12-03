@@ -125,6 +125,7 @@ pub fn emit_fread(emitter: &mut Emitter) {
     emitter.instruction("str xzr, [sp, #24]");                                  // failed reads return an empty result
     emitter.instruction("b __rt_fread_mark_eof");                               // mark the stream as exhausted after a read failure
     emitter.label("__rt_fread_read_ok");
+    abi::emit_store_reg_to_symbol(emitter, "x0", super::read_ahead::RAW_COUNT_SYMBOL, 0);
 
     // -- publish the bytes actually read into the reserved destination --
     emitter.instruction("str x0, [sp, #24]");                                   // save actual bytes read
@@ -142,6 +143,7 @@ pub fn emit_fread(emitter: &mut Emitter) {
     emitter.instruction("strb w10, [x9]");                                      // set _eof_flags[fd] = 1
 
     emitter.label("__rt_fread_would_block");
+    abi::emit_store_zero_to_symbol(emitter, super::read_ahead::RAW_COUNT_SYMBOL, 0);
     emitter.instruction("str xzr, [sp, #24]");                                  // return an empty read without setting EOF for EAGAIN/EWOULDBLOCK
 
     // -- return pointer and length --
@@ -240,6 +242,7 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_fread_eof_x86");                              // zero-byte read means real EOF
 
     emitter.label("__rt_fread_read_ok_x86");
+    abi::emit_store_reg_to_symbol(emitter, "rax", super::read_ahead::RAW_COUNT_SYMBOL, 0);
     emitter.instruction("mov rdx, rax");                                        // return the successful byte count in the x86_64 elephc string-length result register
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the reserved start pointer in the x86_64 elephc string-pointer result register
     emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed reads
@@ -271,6 +274,7 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_fread_eof_x86");                              // other read failures behave like an exhausted stream
 
     emitter.label("__rt_fread_would_block_x86");
+    abi::emit_store_zero_to_symbol(emitter, super::read_ahead::RAW_COUNT_SYMBOL, 0);
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the concat-buffer start pointer for an empty transient read
     emitter.instruction("xor edx, edx");                                        // return a zero-length read result without setting EOF
     emitter.instruction("add rsp, 32");                                         // release the fread() spill slots before returning the empty string
@@ -278,6 +282,7 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the empty non-EOF read result
 
     emitter.label("__rt_fread_eof_x86");
+    abi::emit_store_zero_to_symbol(emitter, super::read_ahead::RAW_COUNT_SYMBOL, 0);
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the file descriptor so the eof-flag table can mark this stream as exhausted
     fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "r10", "r11");
     emitter.instruction("mov BYTE PTR [r11], 1");                               // mark the current file descriptor as EOF-reached after the zero-byte or failed read
