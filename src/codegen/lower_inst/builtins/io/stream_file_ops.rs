@@ -77,6 +77,8 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("strb wzr, [x9]");                          // the next stream on this fd number must not inherit EOF
             fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ChunkSize, "x0", "x9", "x10");
             ctx.emitter.instruction("str xzr, [x9]");                           // nor this stream's configured chunk size
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::PhpWrapperFds, "x0", "x9", "x10");
+            ctx.emitter.instruction("strb wzr, [x9]");                          // nor its php:// wrapper (non-greedy read) marker
             ctx.emitter.label(&native_close_label);
             ctx.emitter.syscall(6);
             ctx.emitter.instruction("cmp x0, #0");                              // test whether close() reported success
@@ -95,6 +97,8 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // the next stream on this fd number must not inherit EOF
             fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ChunkSize, "rax", "r9", "r10");
             ctx.emitter.instruction("mov QWORD PTR [r9], 0");                   // nor this stream's configured chunk size
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::PhpWrapperFds, "rax", "r9", "r10");
+            ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // nor its php:// wrapper (non-greedy read) marker
             ctx.emitter.label(&native_close_label);
             ctx.emitter.instruction("mov rdi, rax");                            // pass the stream fd to libc close()
             ctx.emitter.instruction("call close");                              // close the requested stream descriptor
@@ -150,12 +154,18 @@ fn retire_fd_metadata(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
     abi::emit_pop_reg(ctx.emitter, fd);
     // -- clear scalar state before the operating system can reuse the descriptor number --
-    for table in [FdTable::ReadFilters, FdTable::WriteFilters, FdTable::EofFlags, FdTable::ChunkSize] {
+    for table in [
+        FdTable::ReadFilters,
+        FdTable::WriteFilters,
+        FdTable::EofFlags,
+        FdTable::ChunkSize,
+        FdTable::PhpWrapperFds,
+    ] {
         fd_tables::emit_fd_slot_address(ctx.emitter, table, fd, base, scratch);
         if table == FdTable::ChunkSize {
             ctx.emitter.instruction(if arm { "str xzr, [x9]" } else { "mov QWORD PTR [r9], 0" }); // retire the stream's configured chunk size
         } else {
-            ctx.emitter.instruction(if arm { "strb wzr, [x9]" } else { "mov BYTE PTR [r9], 0" }); // retire filter IDs and EOF state with this descriptor
+            ctx.emitter.instruction(if arm { "strb wzr, [x9]" } else { "mov BYTE PTR [r9], 0" }); // retire filter IDs, EOF and php:// wrapper state with this descriptor
         }
     }
 }

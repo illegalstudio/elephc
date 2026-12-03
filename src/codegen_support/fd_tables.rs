@@ -71,11 +71,15 @@ pub(crate) enum FdTable {
     ConnectHost,
     /// User-filter instances, `(read, write)` object pair per fd.
     UserFilterInstances,
+    /// Descriptors opened through a `php://` fd wrapper (`php://stdin`, `php://fd/N`, ...),
+    /// one byte per fd: PHP reads those like any non-plain stream, without the plain-file
+    /// greedy `fread()` that sets EOF on a short read.
+    PhpWrapperFds,
 }
 
 impl FdTable {
     /// Every table, in descriptor emission order.
-    pub(crate) const ALL: [FdTable; 14] = [
+    pub(crate) const ALL: [FdTable; 15] = [
         FdTable::EofFlags,
         FdTable::PopenFiles,
         FdTable::DirHandles,
@@ -90,6 +94,7 @@ impl FdTable {
         FdTable::ChunkSize,
         FdTable::ConnectHost,
         FdTable::UserFilterInstances,
+        FdTable::PhpWrapperFds,
     ];
 
     /// Returns the descriptor symbol of this table.
@@ -109,6 +114,7 @@ impl FdTable {
             FdTable::ChunkSize => "_stream_chunk_size",
             FdTable::ConnectHost => "_stream_connect_host",
             FdTable::UserFilterInstances => "_user_filter_instances",
+            FdTable::PhpWrapperFds => "_php_wrapper_fds",
         }
     }
 
@@ -118,7 +124,8 @@ impl FdTable {
             FdTable::EofFlags
             | FdTable::ReadFilters
             | FdTable::WriteFilters
-            | FdTable::IconvWriteOptions => 0,
+            | FdTable::IconvWriteOptions
+            | FdTable::PhpWrapperFds => 0,
             FdTable::ConnectHost | FdTable::UserFilterInstances => 4,
             _ => 3,
         }
