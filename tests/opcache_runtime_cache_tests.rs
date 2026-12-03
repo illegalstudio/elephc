@@ -117,6 +117,9 @@ fn compile_with_flags(dir: &Path, ini: &[&str], flags: &[&str]) -> PathBuf {
     for flag in flags {
         cmd.arg(flag);
     }
+    // The suite tells a program's output from its warnings by stream; php's default stdout
+    // display is pinned by `tests/display_errors_tests.rs`.
+    cmd.arg("--ini").arg("display_errors=stderr");
     for assignment in ini {
         cmd.arg("--ini").arg(assignment);
     }
