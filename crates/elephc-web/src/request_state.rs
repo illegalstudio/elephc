@@ -48,10 +48,10 @@ static mut RESPONSE_TRANS_SID_BUFFERED: bool = false;
 static mut RESPONSE_STREAM_FAILED: bool = false;
 /// Whether the web wrapper caught an exception after response output committed.
 static mut RESPONSE_HANDLER_FAILED: bool = false;
-/// Whether this request already emitted the late-`header()` warning.
-static mut LATE_HEADER_WARNED: bool = false;
-/// Whether this request already emitted the late-`http_response_code()` warning.
-static mut LATE_STATUS_WARNED: bool = false;
+/// Whether the request's first real output byte was produced. php sends the response head with
+/// that byte (`output_buffering` off), so from then on the head is frozen even while this worker
+/// still holds the response in its buffer (`RESPONSE_COMMITTED` only tracks the streamed case).
+static mut HEAD_LOCKED: bool = false;
 
 /// `FILE:LINE` where the request's first output byte was produced, recorded by the runtime's
 /// `__rt_note_output_start` (empty when unknown).
@@ -74,20 +74,46 @@ pub unsafe extern "C" fn elephc_web_note_output_start(file: *const u8, len: usiz
     origin.push_str(&line.to_string());
 }
 
-/// Emits one PHP-style late-header diagnostic once per request: `lead` names the failed call
-/// the way php does and `tail` follows the output's origin (`" by (output started at F:L)"`).
-unsafe fn warn_headers_already_sent_once(warned: *mut bool, lead: &str, tail: &str) {
-    if *warned {
-        return;
-    }
-    core::ptr::write(warned, true);
+/// Whether the response head can no longer change: output started, or the response streamed.
+unsafe fn head_locked() -> bool {
+    *core::ptr::addr_of!(HEAD_LOCKED) || *core::ptr::addr_of!(RESPONSE_COMMITTED)
+}
+
+thread_local! {
+    /// The diagnostic `elephc_web_late_message` formatted last on this thread.
+    static LATE_MESSAGE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Formats the php diagnostic for a response-head change refused after output, complete with its
+/// `Warning: ` prefix and trailing newline, ready for the runtime's warning dispatcher.
+///
+/// `kind` 0 is `header()` and `header_remove()`, 1 is `http_response_code()`. The text names the
+/// output's origin (`FILE:LINE`) when the runtime recorded it, as php does.
+///
+/// # Safety
+/// `out_len` must be writable; the returned bytes stay valid until the next call on this thread.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_late_message(kind: i64, out_len: *mut i64) -> *const u8 {
     let origin = &*core::ptr::addr_of!(OUTPUT_ORIGIN);
-    let mut message = format!("Warning: {lead}");
-    if !origin.is_empty() {
-        message.push_str(&format!("{tail}{origin})"));
-    }
-    message.push('\n');
-    let _ = libc::write(2, message.as_ptr().cast(), message.len());
+    LATE_MESSAGE.with(|message| {
+        let mut message = message.borrow_mut();
+        message.clear();
+        message.push_str("Warning: ");
+        let (lead, tail) = if kind == 1 {
+            ("http_response_code(): Cannot set response code - headers already sent", " (output started at ")
+        } else {
+            ("Cannot modify header information - headers already sent", " by (output started at ")
+        };
+        message.push_str(lead);
+        if !origin.is_empty() {
+            message.push_str(tail);
+            message.push_str(origin);
+            message.push(')');
+        }
+        message.push('\n');
+        *out_len = message.len() as i64;
+        message.as_ptr()
+    })
 }
 
 /// Terminates an isolated handler child whose worker-side response channel closed.
@@ -131,6 +157,7 @@ pub unsafe extern "C" fn elephc_web_write(ptr: *const u8, len: usize) {
         return;
     }
     let bytes = core::slice::from_raw_parts(ptr, len);
+    core::ptr::write(core::ptr::addr_of_mut!(HEAD_LOCKED), true);
     let fd = *core::ptr::addr_of!(RESPONSE_STREAM_FD);
     if fd < 0 {
         (*core::ptr::addr_of_mut!(RESPONSE_BODY)).extend_from_slice(bytes);
@@ -267,15 +294,11 @@ pub unsafe extern "C" fn elephc_web_handle_uncaught_exception() {
 pub unsafe extern "C" fn elephc_web_set_status(code: i64) -> i64 {
     let prev = *core::ptr::addr_of!(RESPONSE_STATUS) as i64;
     if code > 0 {
-        if *core::ptr::addr_of!(RESPONSE_COMMITTED) {
-            warn_headers_already_sent_once(
-                core::ptr::addr_of_mut!(LATE_STATUS_WARNED),
-                "http_response_code(): Cannot set response code - headers already sent",
-                " (output started at ",
-            );
-        } else {
-            core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_STATUS), code as u16);
+        if head_locked() {
+            // The runtime raises php's warning; a negative answer tells it the set was refused.
+            return -1;
         }
+        core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_STATUS), code as u16);
     }
     prev
 }
@@ -297,17 +320,13 @@ pub unsafe extern "C" fn elephc_web_header(
     len: usize,
     replace: i64,
     response_code: i64,
-) {
+) -> i64 {
     if ptr.is_null() {
-        return;
+        return 0;
     }
-    if *core::ptr::addr_of!(RESPONSE_COMMITTED) {
-        warn_headers_already_sent_once(
-            core::ptr::addr_of_mut!(LATE_HEADER_WARNED),
-            "Cannot modify header information - headers already sent",
-            " by (output started at ",
-        );
-        return;
+    if head_locked() {
+        // php refuses every head change after output; the runtime raises the warning.
+        return 1;
     }
     let line = String::from_utf8_lossy(core::slice::from_raw_parts(ptr, len)).into_owned();
 
@@ -321,17 +340,17 @@ pub unsafe extern "C" fn elephc_web_header(
         if let Some(code) = status_from_http_line(line.trim_start()) {
             elephc_web_set_status(code);
         }
-        return;
+        return 0;
     }
 
     // Split "Name: Value" on the first ':'. A line without ':' is ignored.
     let Some(idx) = line.find(':') else {
-        return;
+        return 0;
     };
     let name = line[..idx].trim().to_string();
     let value = line[idx + 1..].trim().to_string();
     if name.is_empty() {
-        return;
+        return 0;
     }
 
     // "Status: NNN ..." sets the status and adds no header.
@@ -343,7 +362,7 @@ pub unsafe extern "C" fn elephc_web_header(
         {
             elephc_web_set_status(code);
         }
-        return;
+        return 0;
     }
 
     // "Location: ..." implies 302 unless an explicit code was given or the
@@ -365,24 +384,30 @@ pub unsafe extern "C" fn elephc_web_header(
         headers.retain(|(n, _)| !n.eq_ignore_ascii_case(&name));
     }
     headers.push((name, value));
+    0
 }
 
 /// Removes response headers by case-insensitive name, or clears all headers for a negative length.
+/// Answers 1 when output already froze the head (the runtime raises php's warning), else 0.
 ///
 /// # Safety
 /// `ptr` must point to `len` valid bytes when `len >= 0`; each worker is single-threaded.
 #[no_mangle]
-pub unsafe extern "C" fn elephc_web_header_remove(ptr: *const u8, len: i64) {
+pub unsafe extern "C" fn elephc_web_header_remove(ptr: *const u8, len: i64) -> i64 {
+    if head_locked() {
+        return 1;
+    }
     let headers = &mut *core::ptr::addr_of_mut!(RESPONSE_HEADERS);
     if len < 0 {
         headers.clear();
-        return;
+        return 0;
     }
     if ptr.is_null() {
-        return;
+        return 0;
     }
     let name = String::from_utf8_lossy(core::slice::from_raw_parts(ptr, len as usize)).into_owned();
     headers.retain(|(candidate, _)| !candidate.eq_ignore_ascii_case(&name));
+    0
 }
 
 thread_local! {
@@ -465,8 +490,7 @@ pub fn reset_response() {
         headers.push(("X-Powered-By".to_string(), powered_by()));
         core::ptr::write(core::ptr::addr_of_mut!(SEND_DEFAULT_CONTENT_TYPE), true);
         core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_COMMITTED), false);
-        core::ptr::write(core::ptr::addr_of_mut!(LATE_HEADER_WARNED), false);
-        core::ptr::write(core::ptr::addr_of_mut!(LATE_STATUS_WARNED), false);
+        core::ptr::write(core::ptr::addr_of_mut!(HEAD_LOCKED), false);
         core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_HANDLER_FAILED), false);
         (*core::ptr::addr_of_mut!(OUTPUT_ORIGIN)).clear();
     }

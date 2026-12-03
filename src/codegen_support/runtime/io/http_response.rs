@@ -40,6 +40,12 @@ pub fn emit_http_response_code(emitter: &mut Emitter, web: bool) {
 
     if web {
         emitter.bl_c("elephc_web_set_status");                                  // x0 = previous status; sets the status when the code is > 0
+        emitter.instruction("cmp x0, #0");                                      // a negative answer means output already froze the response head
+        emitter.instruction("b.ge __rt_http_response_code_done");               // an accepted read or set keeps the bridge's answer
+        emitter.instruction("mov x0, #1");                                      // select the response-code wording of php's late-head warning
+        emitter.instruction("bl __rt_head_refused");                            // raise the warning through the runtime's diagnostic path
+        emitter.instruction("mov x0, #0");                                      // the refused set answers 0 (php answers false)
+        emitter.label("__rt_http_response_code_done");
     } else {
         emitter.instruction("mov x0, #0");                                      // non-web: no status machinery, return 0
     }
@@ -60,6 +66,12 @@ fn emit_http_response_code_x86_64(emitter: &mut Emitter, web: bool) {
 
     if web {
         emitter.bl_c("elephc_web_set_status");                                  // rax = previous status; sets the status when the code is > 0
+        emitter.instruction("test rax, rax");                                   // a negative answer means output already froze the response head
+        emitter.instruction("jns __rt_http_response_code_done");                // an accepted read or set keeps the bridge's answer
+        emitter.instruction("mov edi, 1");                                      // select the response-code wording of php's late-head warning
+        emitter.instruction("call __rt_head_refused");                          // raise the warning through the runtime's diagnostic path
+        emitter.instruction("xor eax, eax");                                    // the refused set answers 0 (php answers false)
+        emitter.label("__rt_http_response_code_done");
     } else {
         emitter.instruction("xor eax, eax");                                    // non-web: no status machinery, return 0
     }
@@ -75,6 +87,9 @@ fn emit_http_response_code_x86_64(emitter: &mut Emitter, web: bool) {
 /// called. Mbstring builds validate response metadata before optional web publication.
 /// Other builds retain their existing web-forwarding or CLI no-op behavior.
 pub fn emit_header(emitter: &mut Emitter, web: bool, mbstring: bool) {
+    if web {
+        emit_head_refused(emitter);
+    }
     if mbstring {
         super::response_metadata::emit_header(emitter, web);
         return;
@@ -92,6 +107,10 @@ pub fn emit_header(emitter: &mut Emitter, web: bool, mbstring: bool) {
         emitter.instruction("stp x29, x30, [sp, #-16]!");                       // save frame/link registers (the forward call clobbers x30)
         emitter.instruction("mov x29, sp");                                     // establish a frame pointer for the call
         emitter.bl_c("elephc_web_header");                                      // forward (x0=ptr, x1=len, x2=replace, x3=code) to the bridge
+        emitter.instruction("cbz x0, __rt_header_done");                        // zero means the bridge accepted or ignored the line
+        emitter.instruction("mov x0, #0");                                      // select the header wording of php's late-head warning
+        emitter.instruction("bl __rt_head_refused");                            // output froze the head: raise the warning through the diagnostic path
+        emitter.label("__rt_header_done");
         emitter.instruction("ldp x29, x30, [sp], #16");                         // restore frame/link registers
     }
 
@@ -108,6 +127,11 @@ fn emit_header_x86_64(emitter: &mut Emitter, web: bool) {
         emitter.instruction("push rbp");                                        // preserve the caller frame pointer and align rsp for the call
         emitter.instruction("mov rbp, rsp");                                    // establish a stable frame base
         emitter.bl_c("elephc_web_header");                                      // forward (rdi=ptr, rsi=len, rdx=replace, rcx=code) to the bridge
+        emitter.instruction("test rax, rax");                                   // zero means the bridge accepted or ignored the line
+        emitter.instruction("jz __rt_header_done");                             // nothing to report
+        emitter.instruction("xor edi, edi");                                    // select the header wording of php's late-head warning
+        emitter.instruction("call __rt_head_refused");                          // output froze the head: raise the warning through the diagnostic path
+        emitter.label("__rt_header_done");
         emitter.instruction("pop rbp");                                         // restore the caller frame pointer
     }
 
@@ -127,6 +151,10 @@ pub fn emit_header_remove(emitter: &mut Emitter, web: bool) {
         emitter.instruction("stp x29, x30, [sp, #-16]!");                       // preserve frame and return address across the bridge call
         emitter.instruction("mov x29, sp");                                    // establish a frame pointer for the C ABI call
         emitter.bl_c("elephc_web_header_remove");
+        emitter.instruction("cbz x0, __rt_header_remove_done");                // zero means the headers were edited
+        emitter.instruction("mov x0, #0");                                     // select the header wording of php's late-head warning
+        emitter.instruction("bl __rt_head_refused");                           // output froze the head: raise the warning
+        emitter.label("__rt_header_remove_done");
         emitter.instruction("ldp x29, x30, [sp], #16");                        // restore the caller frame
     }
     emitter.instruction("ret");
@@ -141,6 +169,11 @@ fn emit_header_remove_x86_64(emitter: &mut Emitter, web: bool) {
         emitter.instruction("push rbp");                                       // preserve the caller frame and align the bridge call
         emitter.instruction("mov rbp, rsp");
         emitter.bl_c("elephc_web_header_remove");
+        emitter.instruction("test rax, rax");                                  // zero means the headers were edited
+        emitter.instruction("jz __rt_header_remove_done");                     // nothing to report
+        emitter.instruction("xor edi, edi");                                   // select the header wording of php's late-head warning
+        emitter.instruction("call __rt_head_refused");                         // output froze the head: raise the warning
+        emitter.label("__rt_header_remove_done");
         emitter.instruction("pop rbp");
     }
     emitter.instruction("ret");
@@ -226,4 +259,39 @@ fn emit_headers_list_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("add rsp, 32");                                         // release the helper slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the owned string array
+}
+
+/// Emits `__rt_head_refused`, the shared late-head diagnostic of the web response routines.
+///
+/// Input: the message kind in the first integer argument register (0 = `header()` and
+/// `header_remove()`, 1 = `http_response_code()`). The bridge formats php's complete diagnostic
+/// (prefix, output origin, trailing newline) and the runtime's warning dispatcher delivers it, so
+/// it reaches the response body under `display_errors`, the user error handler and the error log
+/// like any other warning, whichever way `header()` was reached.
+fn emit_head_refused(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: head_refused ---");
+    emitter.label_global("__rt_head_refused");
+    if emitter.target.arch == Arch::AArch64 {
+        emitter.instruction("stp x29, x30, [sp, #-32]!");                       // frame for the message length slot and the nested calls
+        emitter.instruction("mov x29, sp");                                     // establish the frame pointer
+        emitter.instruction("add x1, sp, #16");                                 // the bridge writes the message length into the frame slot
+        emitter.bl_c("elephc_web_late_message");                                // x0 = diagnostic bytes for this kind
+        emitter.instruction("ldr x2, [sp, #16]");                               // the diagnostic's byte length
+        emitter.instruction("mov x1, x0");                                      // the diagnostic's pointer in the warning dispatcher's string register
+        emitter.instruction("bl __rt_diag_warning");                            // deliver the complete warning (handler, display, log)
+        emitter.instruction("ldp x29, x30, [sp], #32");                         // restore the caller's frame
+        emitter.instruction("ret");                                             // the warning has been delivered
+    } else {
+        emitter.instruction("push rbp");                                        // frame for the message length slot (keeps rsp aligned)
+        emitter.instruction("mov rbp, rsp");                                    // establish the frame pointer
+        emitter.instruction("sub rsp, 16");                                     // length slot, keeping the stack aligned for the calls
+        emitter.instruction("mov rsi, rsp");                                    // the bridge writes the message length into the frame slot
+        emitter.bl_c("elephc_web_late_message");                                // rax = diagnostic bytes for this kind (rdi already holds it)
+        emitter.instruction("mov rdi, rax");                                    // the diagnostic's pointer for the warning dispatcher
+        emitter.instruction("mov rsi, QWORD PTR [rsp]");                        // the diagnostic's byte length
+        emitter.instruction("call __rt_diag_warning");                          // deliver the complete warning (handler, display, log)
+        emitter.instruction("leave");                                           // restore the caller's frame
+        emitter.instruction("ret");                                             // the warning has been delivered
+    }
 }

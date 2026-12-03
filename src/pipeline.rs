@@ -899,10 +899,6 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     };
 
     // A `--web` program's response head calls are refused after output, as php refuses them.
-    let mut ast = ast;
-    if web {
-        crate::web_header_guard::rewrite(&mut ast);
-    }
     crate::progress::phase("web-prelude");
     let phase_started = Instant::now();
     let autoloads_web_environment = autoloaded(web_prelude::ENVIRONMENT_GROUP);
