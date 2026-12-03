@@ -1395,6 +1395,8 @@ fn emit_inline_mixed_callable_descriptor_value(
             abi::emit_jump(ctx.emitter, &static_selected_label);
             ctx.emitter.label(&next_label);
         }
+        // A class with `__call()` takes the pair php cannot reach as a method of its own.
+        emit_magic_call_forwarder(ctx, &selected_label)?;
         if let Some(message) = invalid_type_error {
             emit_callable_conversion_error(ctx, message);
         } else {
