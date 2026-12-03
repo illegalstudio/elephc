@@ -449,12 +449,39 @@ fn reject_non_iterable_source(
         Op::TypePredicate.default_effects(),
         Some(span),
     );
-    guard_unpack(
-        ctx,
-        iterable,
-        UnpackRejection::Fixed("Only arrays and Traversables can be unpacked"),
+    // php names the rejected value's type: `..., null given`. The source is held in an ordinary
+    // synthetic local on the cold path so the message can read its type, and the frame's normal
+    // cleanup releases that reference when the Error unwinds.
+    let ok = ctx.builder.create_named_block("descriptor.unpack.guard.ok", Vec::new());
+    let throw = ctx.builder.create_named_block("descriptor.unpack.guard.throw", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: iterable.value,
+        then_target: ok,
+        then_args: Vec::new(),
+        else_target: throw,
+        else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(throw);
+    let slot = ctx.declare_synthetic_php_local(PhpType::Mixed);
+    // `source` is already owned by the walk's own record, which the unwinder releases: this
+    // slot takes a reference of its own and leaves that record untouched.
+    let held = crate::ir_lower::ownership::acquire_if_refcounted(ctx, source, Some(span));
+    ctx.store_local(&slot, held, PhpType::Mixed, Some(span));
+    let given = Expr::new(ExprKind::Variable(slot), span);
+    let message = super::enum_argument_guards::concat(
+        Expr::new(
+            ExprKind::StringLiteral("Only arrays and Traversables can be unpacked, ".into()),
+            span,
+        ),
+        super::enum_argument_guards::concat(
+            super::enum_argument_guards::runtime_debug_type(&given, span),
+            Expr::new(ExprKind::StringLiteral(" given".into()), span),
+            span,
+        ),
         span,
     );
+    super::enum_argument_guards::throw_message(ctx, "Error", message, span);
+    ctx.builder.position_at_end(ok);
 }
 
 /// Splits control flow on the runtime PHP type of a rooted key slot.
