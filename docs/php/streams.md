@@ -324,16 +324,20 @@ filter produces bytes or the descriptor is exhausted. `ftell()` reports the
 logical position (filtered bytes returned so far, PHP's `stream->position`),
 `fseek()` with `SEEK_CUR` is relative to it, a forward seek that lands inside
 the buffered bytes just skips them, and any other successful seek or `rewind()`
-discards the buffer; a failed seek (pipe, socket) keeps it. Before `fwrite()`
-on a seekable stream with unread buffered bytes, the descriptor is moved back
-to the logical position and the buffer is dropped. `stream_select()` reports a
-read stream with unread buffered bytes as ready without waiting (PHP itself
-refuses to select a filtered stream). Bytes filtered before
-`stream_filter_remove()` are still returned afterwards. Built-in filters
-transform each chunk independently, so an encoded group split across a chunk
-boundary is not reassembled. The buffer is dropped whenever the descriptor is
-released (`fclose()`, `pclose()`, a handle freed without closing, which also
-runs the user filters' `onClose()`, or the per-request reset of a web
+discards the buffer; a failed seek (pipe, socket) keeps it. Before a write
+(`fwrite()`, `fputs()`, `fprintf()`, `vfprintf()`, `fputcsv()`, or the
+destination of `stream_copy_to_stream()`) on a seekable stream with unread
+buffered bytes, the descriptor is moved back to the logical position and the
+buffer is dropped; written bytes then add to the logical position, so `ftell()`
+stays logical. When a read stream holds unread buffered bytes (also after
+`stream_filter_remove()`), `stream_select()` does not wait: as in PHP, it
+reports only those read streams and empties the write and except arrays. PHP
+refuses to select a stream that still has a filter attached; elephc selects it.
+Bytes filtered before `stream_filter_remove()` are still returned afterwards.
+Built-in filters transform each chunk independently, so an encoded group split
+across a chunk boundary is not reassembled. The buffer is dropped whenever the
+descriptor is released (`fclose()`, `pclose()`, a handle freed without closing,
+which also runs the user filters' `onClose()`, or the per-request reset of a web
 application), and every opener (`fopen()`, `tmpfile()`, `popen()`, `opendir()`,
 `data://`, socket clients, servers, accepts, and pairs) starts the descriptor
 with no buffered bytes and no filters even when it reuses a descriptor number.

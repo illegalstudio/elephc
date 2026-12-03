@@ -675,3 +675,139 @@ unlink($f);
     );
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// fputcsv() and the destination of stream_copy_to_stream() write at the logical position of a
+/// filtered read, like fwrite(), instead of past the refilled chunk.
+#[test]
+fn test_fputcsv_and_copy_destination_write_at_the_logical_position() {
+    let output = compile_and_run(
+        r#"<?php
+$p = tempnam(sys_get_temp_dir(), "rfcsv");
+file_put_contents($p, "aaa\nbbb\nccc\n");
+$f = fopen($p, "r+");
+stream_filter_append($f, "string.toupper", STREAM_FILTER_READ);
+echo fgets($f);
+fputcsv($f, ["X", "Y"]);
+fclose($f);
+echo json_encode(file_get_contents($p)), "\n";
+$s = tempnam(sys_get_temp_dir(), "rfsrc");
+file_put_contents($s, "QR");
+$d = fopen($p, "r+");
+stream_filter_append($d, "string.toupper", STREAM_FILTER_READ);
+echo fgets($d);
+$src = fopen($s, "r");
+echo stream_copy_to_stream($src, $d), " ", ftell($d), "\n";
+fclose($src); fclose($d);
+echo json_encode(file_get_contents($p)), "\n";
+unlink($p); unlink($s);
+"#,
+    );
+    assert_eq!(
+        output,
+        r#"AAA
+"aaa\nX,Y\nccc\n"
+AAA
+2 6
+"aaa\nQRY\nccc\n"
+"#
+    );
+}
+
+/// A filter() that freads another stream itself must not make a swallowed chunk look like EOF.
+#[test]
+fn test_filter_reading_another_stream_keeps_the_raw_count() {
+    let output = compile_and_run(
+        r#"<?php
+class Peek extends php_user_filter {
+  private $n = 0;
+  public static $side = "";
+  function filter($in, $out, &$consumed, $closing): int {
+    $g = fopen(self::$side, "r"); fread($g, 10); fclose($g);
+    $this->n++;
+    while ($b = stream_bucket_make_writeable($in)) {
+      $consumed += $b->datalen;
+      if ($this->n > 1) { stream_bucket_append($out, $b); }
+    }
+    return $this->n > 1 ? PSFS_PASS_ON : PSFS_FEED_ME;
+  }
+}
+Peek::$side = tempnam(sys_get_temp_dir(), "rfside");
+stream_filter_register("peek", "Peek");
+$p = tempnam(sys_get_temp_dir(), "rfpeek");
+file_put_contents($p, str_repeat("x", 20000));
+$f = fopen($p, "r");
+stream_filter_append($f, "peek", STREAM_FILTER_READ);
+echo strlen(fread($f, 10)), " ", json_encode(feof($f)), "\n";
+fclose($f);
+unlink($p); unlink(Peek::$side);
+"#,
+    );
+    assert_eq!(
+        output,
+        r#"10 false
+"#
+    );
+}
+
+/// With buffered read bytes (also after stream_filter_remove()), stream_select() does not wait:
+/// as PHP's stream_array_emulate_read_fd_set, it reports only those streams and empties the
+/// write and except arrays.
+#[test]
+fn test_stream_select_with_buffered_bytes_reports_only_those_streams() {
+    let output = compile_and_run(
+        r#"<?php
+[$a, $b] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+[$c, $d] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+fwrite($b, "one\ntwo\n");
+$flt = stream_filter_append($a, "string.toupper", STREAM_FILTER_READ);
+echo fgets($a);
+stream_filter_remove($flt);
+fwrite($d, "x");
+$r = [$a, $c]; $w = [$b]; $e = [$c];
+$n = stream_select($r, $w, $e, 0);
+echo $n, " ", count($r), " ", count($w), " ", count($e), " ", json_encode($r[0] === $a), "\n";
+echo fgets($a);
+$r = [$a, $c]; $w = [$b]; $e = null;
+$n = stream_select($r, $w, $e, 0);
+foreach ($r as $x) { echo $n, " ", count($r), " ", count($w), " ", json_encode($x === $c), "\n"; }
+"#,
+    );
+    assert_eq!(
+        output,
+        r#"ONE
+1 1 0 0 true
+TWO
+2 1 1 true
+"#
+    );
+}
+
+/// Writing after the filtered bytes were all consumed keeps the logical position: ftell() adds the
+/// written bytes to it instead of reporting the raw offset.
+#[test]
+fn test_ftell_after_writing_past_a_drained_filtered_read_stays_logical() {
+    let output = compile_and_run(
+        r#"<?php
+$p = tempnam(sys_get_temp_dir(), "rftell");
+file_put_contents($p, base64_encode(str_repeat("abcdefgh\n", 10)));
+$f = fopen($p, "r+");
+stream_filter_append($f, "convert.base64-decode", STREAM_FILTER_READ);
+echo fgets($f);
+echo strlen(stream_get_contents($f)), " ", ftell($f), "\n";
+fwrite($f, "Q");
+echo ftell($f), "\n";
+fprintf($f, "%s", "RS");
+echo ftell($f), "\n";
+fclose($f);
+unlink($p);
+"#,
+    );
+    assert_eq!(
+        output,
+        r#"abcdefgh
+81 90
+91
+93
+"#
+    );
+}

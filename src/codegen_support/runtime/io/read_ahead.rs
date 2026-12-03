@@ -423,7 +423,8 @@ fn emit_lseek_aarch64(emitter: &mut Emitter) {
 
 /// `__rt_ra_before_write(x0 = fd)`: before a write on a descriptor with unread buffered bytes,
 /// move the raw offset back to the logical position and drop the buffer, as PHP does; an
-/// unseekable descriptor (socket, pipe) keeps its buffered bytes. Clobbers caller-saved
+/// unseekable descriptor (socket, pipe) keeps its buffered bytes. A drained block stays, so
+/// the bytes written count one-to-one on top of the logical position. Clobbers caller-saved
 /// registers.
 fn emit_before_write_aarch64(emitter: &mut Emitter) {
     emitter.blank();
@@ -438,7 +439,7 @@ fn emit_before_write_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #0]");                                    // save the fd
     emitter.instruction(&format!("ldp x10, x11, [x9, #{RA_RD}]"));              // read and end cursors
     emitter.instruction("cmp x10, x11");                                        // unread filtered bytes?
-    emitter.instruction("b.hs __rt_ra_before_write_drop");                      // drained: nothing to rewind
+    emitter.instruction("b.hs __rt_ra_before_write_ret");                       // drained: keep the block so ftell() stays logical
     emitter.instruction("mov x1, #0");                                          // offset 0 ...
     emitter.instruction("mov x2, #1");                                          // ... from SEEK_CUR: query the raw offset
     emit_lseek_normalized_aarch64(emitter, "__rt_ra_before_write_cur_ok");
@@ -450,7 +451,6 @@ fn emit_before_write_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #0]");                                    // ... of this fd ...
     emitter.instruction("mov x2, #0");                                          // ... to the logical position (SEEK_SET)
     emit_lseek_normalized_aarch64(emitter, "__rt_ra_before_write_set_ok");
-    emitter.label("__rt_ra_before_write_drop");
     emitter.instruction("ldr x0, [sp, #0]");                                    // fd
     emitter.instruction("bl __rt_ra_release");                                  // the write invalidates the buffered bytes
     emitter.label("__rt_ra_before_write_ret");
@@ -952,7 +952,7 @@ fn emit_before_write_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the fd
     emitter.instruction(&format!("mov r10, QWORD PTR [r9 + {RA_RD}]"));         // read cursor
     emitter.instruction(&format!("cmp r10, QWORD PTR [r9 + {RA_WR}]"));         // unread filtered bytes?
-    emitter.instruction("jae __rt_ra_before_write_drop_x86");                   // drained: nothing to rewind
+    emitter.instruction("jae __rt_ra_before_write_ret_x86");                    // drained: keep the block so ftell() stays logical
     emitter.instruction("xor esi, esi");                                        // offset 0 ...
     emitter.instruction("mov edx, 1");                                          // ... from SEEK_CUR: query the raw offset
     emitter.instruction("call lseek");                                          // rax = raw offset or -1
@@ -965,7 +965,6 @@ fn emit_before_write_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, rax");                                        // ... to the logical position ...
     emitter.instruction("xor edx, edx");                                        // ... with SEEK_SET
     emitter.instruction("call lseek");                                          // put the raw offset where PHP code believes it is
-    emitter.label("__rt_ra_before_write_drop_x86");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // fd
     emitter.instruction("call __rt_ra_release");                                // the write invalidates the buffered bytes
     emitter.label("__rt_ra_before_write_ret_x86");

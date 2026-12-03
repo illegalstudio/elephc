@@ -19,6 +19,8 @@
 //! - A descriptor with a read filter (or unread filtered bytes) tail-calls `__rt_ra_fread`,
 //!   which serves the shared read-ahead buffer; `__rt_fread_direct` (the raw read + filter body)
 //!   is what that buffer refills from.
+//! - `__rt_fread_direct` publishes the raw byte count in `_stream_last_raw_read` and publishes
+//!   it again after a user filter ran, because `filter()` may itself read another stream.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::abi;
@@ -175,6 +177,9 @@ pub fn emit_fread(emitter: &mut Emitter) {
     emitter.instruction("b.lt __rt_fread_builtin_filter");                      // built-in filter: in-place transform
     emitter.instruction("mov x3, #0");                                          // direction = 0 (read) for the user-filter dispatch
     emitter.instruction("bl __rt_apply_user_stream_filter");                    // x1/x2 ← user filter's transformed string
+    // -- filter() may fread() another stream itself: republish this read's raw count --
+    emitter.instruction("ldr x11, [sp, #24]");                                  // raw bytes this read took from the descriptor
+    abi::emit_store_reg_to_symbol(emitter, "x11", super::read_ahead::RAW_COUNT_SYMBOL, 0);
     emitter.instruction("b __rt_fread_ret");                                    // common epilogue
     emitter.label("__rt_fread_builtin_filter");
     emitter.instruction("bl __rt_apply_stream_filter");                         // transform the read bytes in place; x2 = (possibly compacted) length on return
@@ -259,6 +264,7 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_fread_read_ok_x86");
     abi::emit_store_reg_to_symbol(emitter, "rax", super::read_ahead::RAW_COUNT_SYMBOL, 0);
+    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // keep the raw count for after a user filter's own reads
     emitter.instruction("mov rdx, rax");                                        // return the successful byte count in the x86_64 elephc string-length result register
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the reserved start pointer in the x86_64 elephc string-pointer result register
     emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed reads
@@ -274,6 +280,9 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     // rdx already holds the byte count
     emitter.instruction("xor ecx, ecx");                                        // direction = 0 (read) for the user-filter dispatch
     emitter.instruction("call __rt_apply_user_stream_filter");                  // rax/rdx ← user filter's transformed string
+    // -- filter() may fread() another stream itself: republish this read's raw count --
+    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // raw bytes this read took from the descriptor
+    abi::emit_store_reg_to_symbol(emitter, "r10", super::read_ahead::RAW_COUNT_SYMBOL, 0);
     emitter.instruction("jmp __rt_fread_ret_x86");                              // common epilogue
     emitter.label("__rt_fread_builtin_filter_x86");
     emitter.instruction("call __rt_apply_stream_filter");                       // transform the read bytes in place; rdx = (possibly compacted) length on return
