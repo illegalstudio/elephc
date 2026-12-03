@@ -36,8 +36,24 @@ INSTALL_LIMIT_SECS = 900
 # not printed it after this long is stalled before its first test. After the header
 # this script imposes no limit (nextest's own slow-timeout covers a hung test).
 START_LIMIT_SECS = 300
+# The pdo, curl and eval families run their tests through bash helpers that call the
+# libtest binary directly, not nextest, so there is no nextest header to wait for. What the
+# helpers do first: list the binary's tests and assign them to shards, then start libtest.
+# Measured in CI (run 46958652725), archive extracted to libtest's `running N tests`: pdo
+# 1 s on Linux and 2 s on macOS, curl 3 s on Linux and 5 s on macOS (jobs 143757689420,
+# 143799688982, 143765950426, 143808396713). The eval helper compares every test name with
+# every other (quadratic) and does not forward libtest's output: 8 s on Linux and 14 s on
+# macOS until its "Running N eval tests" line (jobs 143763049084, 143799693373), and about
+# 190 s for 1500 tests under bash 3.2 on a local Mac. 300 s is twenty times the slowest
+# start seen in CI, above that local worst case, and the limit of the nextest families.
+HELPER_START_LIMIT_SECS = 300
 TERMINATE_GRACE_SECS = 5
-START_MARKER = re.compile(rb"Nextest run ID|Starting \d+ tests?")
+# Three spellings of "the first test is about to run": nextest's run header, libtest's
+# first line (`running N tests`, printed by the pdo and curl helpers' binary), and the line
+# the eval helper prints itself once its single-process libtest pass has printed that
+# header into a log the helper keeps (the eval helper does not forward that output).
+START_MARKER = re.compile(rb"Nextest run ID|Starting \d+ tests?|^running \d+ tests?\s*$"
+                          rb"|^eval shard \S+: single-process pass started", re.M)
 ANSI = re.compile(rb"\x1b\[[0-9;]*m")
 
 
@@ -311,7 +327,10 @@ def run(family, target, shard, count, root, env):
                 # Let the single-process pass finish them instead of forcing a duplicate
                 # nextest pass that hits the same per-test budget.
                 env.setdefault("EVAL_SHARD_STALL_TIMEOUT", "720")
-        execute(["bash", f"scripts/ci/run_{family}_codegen_shard.sh", binaries[0], shard, count], env)
+        # Watched for libtest's first line like the nextest families are for theirs: a
+        # helper that never gets its tests started is a stall, not a test result.
+        execute(["bash", f"scripts/ci/run_{family}_codegen_shard.sh", binaries[0], shard, count], env,
+                limit=HELPER_START_LIMIT_SECS, watch=True, step=f"{family} test startup")
         return
     workers = {"non-codegen": 3 if macos else 4, "cli": 2, "web": 1,
                "codegen": 3 if macos else 4}[family]

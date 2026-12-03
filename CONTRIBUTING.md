@@ -268,7 +268,10 @@ artifact consumers retain the downloader's normal failure behavior.
 A shard whose setup stalls before its first test starts is handed to the same single
 recovery runner. `run_test_shard.py` bounds the archive extraction (5 minutes) and each
 native install (15 minutes) by wall-clock time, kills the stalled command's process
-group, and gives the nextest run 5 minutes to print its run header. A stall is reported
+group, and gives the nextest run 5 minutes to print its run header. The pdo, curl and
+eval families run libtest through bash helpers instead, and get the same 5 minutes to print
+libtest's `running N tests` line (the eval helper prints its own line once its pass has).
+A stall is reported
 as `stalled=<step>` in the step's output with exit code 0, and the attempt status becomes
 `retryable-stall`, never `passed`. The verdict treats it exactly like `retryable-transfer`:
 only a recovery that passes is accepted, and a stall in the recovery runner fails. Once a

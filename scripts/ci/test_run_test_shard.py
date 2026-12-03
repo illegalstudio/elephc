@@ -11,7 +11,9 @@ import time
 import unittest
 from unittest.mock import patch
 
-from run_test_shard import SetupStall, artifact_dirs, check_native_reuse, execute, native_cache_root, run
+import run_test_shard
+from run_test_shard import (HELPER_START_LIMIT_SECS, SetupStall, artifact_dirs, check_native_reuse, execute,
+                            main, native_cache_root, run)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -300,6 +302,142 @@ class PreTestStalls(unittest.TestCase):
     def test_exit_code_after_the_header_is_propagated(self):
         with self.assertRaises(subprocess.CalledProcessError):
             self.watched(self.MARKER + "sys.exit(3)", limit=5)
+
+
+class HelperStartupWatch(unittest.TestCase):
+    """The pdo, curl and eval helpers are watched for their first test like the nextest families."""
+
+    # What each helper prints when its tests are about to run: libtest's first line for pdo
+    # and curl (their output reaches the parent unchanged), the helper's own line for eval.
+    STARTED = {"pdo": "running 3 tests", "curl": "running 3 tests",
+               "eval": "eval shard 1/4: single-process pass started"}
+
+    def setUp(self):
+        """A working directory holding fake helpers and an archive-shaped root."""
+        tmp = tempfile.TemporaryDirectory(prefix=".helper-watch.", dir=ROOT)
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        (self.work / "scripts/ci").mkdir(parents=True)
+        deps = self.work / "root/nextest/target/debug/deps"
+        deps.mkdir(parents=True)
+        for name in ("codegen_tests_ext", "codegen_tests_eval"):
+            binary = deps / f"{name}-fixture"
+            binary.write_text("#!/bin/sh\nexit 0\n")
+            binary.chmod(0o755)
+        previous = os.getcwd()
+        os.chdir(self.work)
+        self.addCleanup(os.chdir, previous)
+
+    def helper(self, family, body):
+        """Install a fake helper script for the family."""
+        (self.work / f"scripts/ci/run_{family}_codegen_shard.sh").write_text("#!/usr/bin/env bash\n" + body)
+
+    def run_family(self, family, limit, out=None):
+        """Run the family through the production `run`, with real helper execution and a short limit."""
+        real = execute
+
+        def selective(args, env, **kwargs):
+            """Only the watched helper run is real; extraction and installs are not under test."""
+            if kwargs.get("watch"):
+                return real(args, env, out=out or io.BytesIO(), err=io.BytesIO(), grace=0.2, **kwargs)
+
+        with patch("run_test_shard.execute", side_effect=selective), patch.object(run_test_shard, "HELPER_START_LIMIT_SECS", limit):
+            run(family, "linux-x86_64", "1", "4", self.work / "root", dict(os.environ))
+
+    def test_the_limit_is_a_justified_constant(self):
+        self.assertEqual(HELPER_START_LIMIT_SECS, 300)
+
+    def test_helpers_are_run_under_the_startup_watch_with_their_own_step_names(self):
+        for family in ("pdo", "curl", "eval"):
+            seen = []
+            with self.subTest(family=family), patch("run_test_shard.execute", side_effect=lambda a, e, **k: seen.append(k)):
+                run(family, "linux-x86_64", "1", "4", self.work / "root", {})
+            self.assertEqual(seen[-1], {"limit": HELPER_START_LIMIT_SECS, "watch": True, "step": f"{family} test startup"})
+
+    def test_a_helper_that_prints_its_first_line_in_time_is_not_stalled_by_later_silence(self):
+        for family, line in self.STARTED.items():
+            with self.subTest(family=family):
+                self.helper(family, f"echo 'Running 3 tests in shard 1/4'\nsleep 0.2\necho '{line}'\nsleep 1.6\n")
+                out = io.BytesIO()
+                self.run_family(family, 1.0, out)
+                self.assertIn(line.encode(), out.getvalue())
+
+    def test_a_helper_that_never_prints_its_first_line_is_a_stall(self):
+        for family in ("pdo", "curl", "eval"):
+            with self.subTest(family=family):
+                self.helper(family, "echo 'Running 3 tests in shard 1/4'\nsleep 30\n")
+                started = time.monotonic()
+                with patch("builtins.print"), self.assertRaises(SetupStall) as caught:
+                    self.run_family(family, 0.4)
+                self.assertEqual(caught.exception.step, f"{family} test startup")
+                self.assertLess(time.monotonic() - started, 5)
+
+    def test_a_first_line_split_between_two_writes_is_found(self):
+        self.helper("pdo", "printf 'run'\nsleep 0.2\nprintf 'ning 3 tests\\n'\nsleep 2\n")
+        self.run_family("pdo", 1.2)
+
+    def test_capitalised_helper_banner_is_not_a_first_line(self):
+        """`Running N PDO tests` is the helper's own banner, printed before libtest starts."""
+        self.helper("pdo", "echo 'Running 3 PDO tests in shard 1/4'\nsleep 30\n")
+        with patch("builtins.print"), self.assertRaises(SetupStall):
+            self.run_family("pdo", 0.4)
+
+    def test_the_stall_reaches_github_output_and_the_script_exits_normally(self):
+        self.helper("pdo", "sleep 30\n")
+        output = self.work / "github-output"
+        environment = {"FAMILY": "pdo", "TARGET": "linux-x86_64", "SHARD": "1", "SHARDS": "4",
+                       "RUNNER_TEMP": str(self.work / "root"), "GITHUB_OUTPUT": str(output)}
+        real = execute
+
+        def selective(args, env, **kwargs):
+            if kwargs.get("watch"):
+                return real(args, env, grace=0.2, **kwargs)
+
+        with patch.dict(os.environ, environment), patch("run_test_shard.execute", side_effect=selective), \
+             patch.object(run_test_shard, "HELPER_START_LIMIT_SECS", 0.4), \
+             patch("run_test_shard.install_cancellation_handlers"), patch("builtins.print"):
+            main()
+        self.assertEqual(output.read_text(), "stalled=pdo test startup\n")
+
+    def test_a_helper_failure_after_its_first_line_is_propagated(self):
+        self.helper("curl", "echo 'running 3 tests'\nexit 1\n")
+        with self.assertRaises(subprocess.CalledProcessError) as caught:
+            self.run_family("curl", 5)
+        self.assertEqual(caught.exception.returncode, 1)
+
+    def test_the_real_pdo_helper_output_carries_libtest_first_line(self):
+        """The shipped helper execs libtest, so its `running N tests` reaches the watch unchanged."""
+        binary = self.work / "libtest"
+        # Two shards, so the helper skips one test: its `${skipped[@]}` is unbound under
+        # bash 3.2 when nothing is skipped, which CI never does (it runs four shards).
+        binary.write_text("#!/bin/sh\n[ \"$1\" = --list ] && { echo 'codegen::pdo::a: test'; "
+                          "echo 'codegen::pdo::b: test'; exit 0; }\n"
+                          "echo 'running 1 test'; echo 'test codegen::pdo::b ... ok'; sleep 1.6\n")
+        binary.chmod(0o755)
+        out = io.BytesIO()
+        execute(["bash", str(ROOT / "scripts/ci/run_pdo_codegen_shard.sh"), binary, "1", "2"], os.environ,
+                limit=1.0, watch=True, step="pdo test startup", out=out, err=io.BytesIO(), grace=0.2)
+        self.assertIn(b"running 1 test\n", out.getvalue())
+
+    def test_the_real_eval_helper_announces_its_single_process_pass(self):
+        """Pass-1 output goes to a log, so the helper itself says once that libtest started."""
+        binary = self.work / "libtest"
+        binary.write_text("#!/bin/sh\n[ \"$1\" = --list ] && { echo 'codegen::eval::a: test'; exit 0; }\n"
+                          "echo 'running 1 test'; sleep 6; echo 'test codegen::eval::a ... ok'\n")
+        binary.chmod(0o755)
+        out = io.BytesIO()
+        execute(["bash", str(ROOT / "scripts/ci/run_eval_codegen_shard.sh"), binary, "1", "1"], os.environ,
+                limit=60, watch=True, step="eval test startup", out=out, err=io.BytesIO(), grace=0.2)
+        self.assertEqual(out.getvalue().count(b"eval shard 1/1: single-process pass started\n"), 1)
+
+    def test_the_real_eval_helper_is_a_stall_when_libtest_never_starts(self):
+        binary = self.work / "libtest"
+        binary.write_text("#!/bin/sh\n[ \"$1\" = --list ] && { echo 'codegen::eval::a: test'; exit 0; }\nsleep 60\n")
+        binary.chmod(0o755)
+        with patch("builtins.print"), self.assertRaises(SetupStall) as caught:
+            execute(["bash", str(ROOT / "scripts/ci/run_eval_codegen_shard.sh"), binary, "1", "1"], os.environ,
+                    limit=7, watch=True, step="eval test startup", out=io.BytesIO(), err=io.BytesIO(), grace=0.2)
+        self.assertEqual(caught.exception.step, "eval test startup")
 
 
 if __name__ == "__main__":
