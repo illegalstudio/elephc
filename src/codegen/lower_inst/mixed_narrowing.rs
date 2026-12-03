@@ -60,9 +60,19 @@ pub(in crate::codegen::lower_inst) fn lower_return_boundary_mixed_to_int(
         .ok_or_else(|| CodegenIrError::missing_entry("data string", data_id.as_raw()))?;
     // A marked operand is an owned temporary no cleanup root covers: the boxed path's refusal
     // tail publishes it as an unwind owner, so the unwinder releases it after the `TypeError`
-    // is raised. A frame-local numeric cell (`stack_numeric`) owns no heap storage.
+    // is raised. The marker is fixed at lowering, so the operand's current ownership is checked
+    // again here in case a pass rewired it, and a frame-local numeric cell (`stack_numeric`),
+    // reached directly or through transparent forwards, owns no heap storage.
     let (prefix, owned) = match encoded.strip_prefix(crate::ir::RETURN_INT_RELEASE_ON_REFUSAL) {
-        Some(prefix) => (prefix.to_string(), !ctx.numeric_cell_offsets.contains_key(&input)),
+        Some(prefix) => (
+            prefix.to_string(),
+            ctx.value_ownership(input)?.may_require_release()
+                && !crate::codegen::stack_numeric::is_stack_value(
+                    ctx.function,
+                    &ctx.numeric_cell_offsets,
+                    input,
+                ),
+        ),
         None => (encoded, false),
     };
     let (prefix_label, prefix_len) = ctx.data.add_string(&crate::string_bytes::literal_bytes(&prefix));

@@ -78,6 +78,11 @@ impl Checker {
     /// A declared scalar boundary releases a refused value while its `TypeError`
     /// unwinds, so a destructor of the returned temporary can throw too: its exceptions reach
     /// the same handlers (`try { return mk(); } catch (LogicException $e) { ... }`).
+    ///
+    /// The checker sees only the returned type, so it also records that cleanup flow for a
+    /// returned variable, which a declared `int` boundary never releases (the optimizer's
+    /// `int_return_refusal_throws` exempts it). That only widens the flow into the handlers,
+    /// which is sound: the optimizer may still prune a catch the checker kept reachable.
     pub(super) fn record_return_boundary_exception_flow(&mut self, source: &PhpType, env: &TypeEnv) {
         if self.finally_flow_frames.is_empty()
             || !crate::optimize::active_return_boundary_checks_source(source, self.strict_types) { return; }
