@@ -942,11 +942,12 @@ pub(super) fn lower_backend_gap_builtin_shape(
             // hash, `['a' => 1]`) is sorted natively and stays that hash type; only a hash of
             // boxed or nested values needs the gradual helper.
             materialized_expr_type_for_merge(ctx, &args[0]).codegen_repr(),
-            PhpType::AssocArray { value, .. }
-                if !matches!(
-                    value.codegen_repr(),
-                    PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str
-                )
+            PhpType::AssocArray { key, value }
+                if key.codegen_repr() != PhpType::Int
+                    || !matches!(
+                        value.codegen_repr(),
+                        PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str
+                    )
         ) || matches!(
             materialized_expr_type_for_merge(ctx, &args[0]).codegen_repr(),
             PhpType::Array(element)
