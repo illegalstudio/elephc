@@ -322,7 +322,10 @@ reads can be mixed on one handle. `ftell()` reports the position of the next
 unread byte, `fseek()`/`rewind()` discard the buffered bytes, and bytes filtered
 before `stream_filter_remove()` are still returned afterwards. Built-in filters
 transform each chunk independently, so an encoded group split across an 8 KiB
-chunk boundary is not reassembled.
+chunk boundary is not reassembled. The buffer is dropped whenever the
+descriptor is released (`fclose()`, `pclose()`, a handle freed without closing,
+the per-request reset of a web application), and a newly opened stream starts
+with no buffered bytes and no filters even when it reuses a descriptor number.
 
 ## User stream wrappers
 

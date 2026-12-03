@@ -307,6 +307,9 @@ fn emit_extension_request_state_reset(emitter: &mut Emitter) {
     ] {
         emit_zero_symbol_bytes(emitter, symbol, byte_len);
     }
+    // Read-ahead entries own libc blocks: free them before the entries are zeroed below, so a
+    // leaked filtered stream neither leaks its block nor hands buffered bytes to the next request.
+    abi::emit_call_label(emitter, "__rt_ra_release_all");
     // Growable per-fd tables: zero every allocated entry, keeping the block for reuse.
     for table in FdTable::ALL {
         if !table.exists_on(emitter.target) {
