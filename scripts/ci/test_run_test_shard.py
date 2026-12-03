@@ -454,6 +454,43 @@ class SilenceAfterTheHeader(unittest.TestCase):
             self.assertEqual(output.read_text(), "stalled=nextest silent\n")
 
 
+class SingleShardUnderBash32(unittest.TestCase):
+    """With one shard nothing is skipped; an empty `"${skipped[@]}"` is unbound under bash 3.2 and `set -u`."""
+
+    def fake_libtest(self, family, tmp):
+        """A stand-in test binary that lists two tests of the family and records how it is run."""
+        binary = Path(tmp) / "libtest"
+        log = Path(tmp) / "args"
+        binary.write_text(
+            "#!/bin/sh\n"
+            f"if [ \"$1\" = --list ]; then echo 'codegen::{family}::a: test'; echo 'codegen::{family}::b: test'; exit 0; fi\n"
+            f"echo \"$@\" >> '{log}'\n"
+            "echo 'running 2 tests'\n"
+            f"echo 'test codegen::{family}::a ... ok'; echo 'test codegen::{family}::b ... ok'\n")
+        binary.chmod(0o755)
+        return binary, log
+
+    def test_helpers_accept_a_single_shard_under_the_system_bash(self):
+        for family in ("pdo", "curl", "eval"):
+            with self.subTest(family=family), tempfile.TemporaryDirectory() as tmp:
+                binary, log = self.fake_libtest(family, tmp)
+                done = subprocess.run(["/bin/bash", str(ROOT / f"scripts/ci/run_{family}_codegen_shard.sh"),
+                                       str(binary), "1", "1"], capture_output=True, text=True, timeout=60)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertNotIn("unbound variable", done.stderr)
+                self.assertIn("Running 2 ", done.stdout)
+                self.assertNotIn("--skip", log.read_text())
+
+    def test_two_shards_still_skip_the_other_shards_tests(self):
+        """The portable expansion must still pass `--skip` for tests of the other shards."""
+        with tempfile.TemporaryDirectory() as tmp:
+            binary, log = self.fake_libtest("pdo", tmp)
+            done = subprocess.run(["/bin/bash", str(ROOT / "scripts/ci/run_pdo_codegen_shard.sh"),
+                                   str(binary), "1", "2"], capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(log.read_text().count("--skip"), 1)
+
+
 class HelperStartupWatch(unittest.TestCase):
     """The pdo, curl and eval helpers are watched for their first test like the nextest families."""
 
