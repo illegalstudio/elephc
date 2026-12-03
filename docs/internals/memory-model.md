@@ -337,7 +337,9 @@ already renders as `NULL` without reading the word, for a non-reference slot of 
 `__rt_obj_store_prop` drops a hydrated value aimed at such a row because the slot has no storage
 for it; before, it stored a boxed cell there that the GC descriptor did not own. The row is still
 found by name, so the value is dropped and never lands in the object's dynamic-property hash, which
-only an undeclared name reaches.
+only an undeclared name reaches. A program that can hydrate objects never has such a slot in a
+class of its own: the checker types its untyped properties `Mixed` (see the type checker notes),
+so the tag-8 row and this drop only apply to programs that cannot reach the unserializer.
 
 ### Pointer values
 

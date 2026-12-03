@@ -806,6 +806,12 @@ pub(crate) struct Checker {
     /// Whether any checked body contains eval. Runtime fragments can write missing names on AOT
     /// objects even when no equivalent property mutation is visible in the source AST.
     pub program_contains_eval: bool,
+    /// Whether the program can build objects of its own classes from data it does not write
+    /// itself (`unserialize()`, session decoding, `eval()`): see
+    /// `schema::property_default_selectors::program_can_hydrate_objects`. Every untyped instance
+    /// property of a user class then has a writer of unknown type, so its slot is `Mixed`, and
+    /// no later pass may narrow it again.
+    pub program_can_hydrate_objects: bool,
     /// Literal `define("NAME", …)` names found while normalizing property defaults, including
     /// calls inside functions the checker does not evaluate.
     ///

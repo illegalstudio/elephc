@@ -219,6 +219,7 @@ impl Checker {
             body_contains_eval: false,
             reference_entry_locals: HashSet::new(),
             program_contains_eval: false,
+            program_can_hydrate_objects: false,
             native_defined_constants: HashSet::new(),
             mixed_storage_locals: HashSet::new(),
             guarded_union_types: HashMap::new(),

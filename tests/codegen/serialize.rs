@@ -21,6 +21,8 @@ mod not_serializable;
 mod private_slot_shadowing;
 #[path = "serialize/stdclass_dynamic_properties.rs"]
 mod stdclass_dynamic_properties;
+#[path = "serialize/untyped_property_hydration.rs"]
+mod untyped_property_hydration;
 
 /// Verifies `serialize()` formats each scalar type exactly like PHP's wire format.
 #[test]
