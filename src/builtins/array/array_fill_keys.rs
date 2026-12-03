@@ -16,8 +16,8 @@ use crate::types::PhpType;
 builtin! {
     contract: "array_fill_keys",
     check: check,
-    semantics: crate::builtins::semantics::runtime_fn_semantics(
-        crate::ir::RuntimeFnId::ArrayFillKeys,
+    semantics: crate::builtins::semantics::with_boxed_element_effects(
+        crate::builtins::semantics::runtime_fn_semantics(crate::ir::RuntimeFnId::ArrayFillKeys),
     ),
 }
 
