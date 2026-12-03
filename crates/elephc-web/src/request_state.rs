@@ -493,6 +493,52 @@ fn powered_by() -> String {
     format!("PHP/{}", version.to_string_lossy())
 }
 
+/// How many times the process environment was read for `ELEPHC_INI_output_buffering`
+/// (the unit test pins it at one).
+static OUTPUT_BUFFERING_ENV_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The `ELEPHC_INI_output_buffering` level, resolved once for the life of the process: the
+/// environment cannot change under a running worker, so no request re-reads it.
+static OUTPUT_BUFFERING_ENV: std::sync::OnceLock<Option<i64>> = std::sync::OnceLock::new();
+
+/// php's `output_buffering` level of a directive value: `On`/`1` is 1 (an unlimited buffer), `N`
+/// is the chunk size with `K`/`M` suffixes, `Off`/`0`/garbage is 0.
+fn parse_output_buffering(value: &str) -> i64 {
+    let lowered = value.trim().to_ascii_lowercase();
+    match lowered.as_str() {
+        "on" | "true" | "yes" => 1,
+        "off" | "false" | "no" | "none" | "" => 0,
+        other => {
+            let digits: String = other.chars().take_while(|c| c.is_ascii_digit()).collect();
+            let number: i64 = digits.parse().unwrap_or(0);
+            match other.chars().nth(digits.len()) {
+                Some('k') => number.saturating_mul(1024),
+                Some('m') => number.saturating_mul(1024 * 1024),
+                _ => number,
+            }
+        }
+    }
+}
+
+/// Returns the `output_buffering` level of this process: the runtime
+/// `ELEPHC_INI_output_buffering` value when it is set and non-empty, else `compiled` (the
+/// `--ini` level baked at compile time, 0 when none). 0 means no buffer; 1 an unlimited one; N a
+/// buffer flushed at N bytes. The environment is read once per process.
+///
+/// # Safety
+/// Plain value in, plain value out; callable from any thread.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_output_buffering(compiled: i64) -> i64 {
+    let env = OUTPUT_BUFFERING_ENV.get_or_init(|| {
+        OUTPUT_BUFFERING_ENV_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::env::var("ELEPHC_INI_output_buffering")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .map(|value| parse_output_buffering(&value))
+    });
+    env.unwrap_or(compiled)
+}
+
 /// Resets the response status (200) and clears the response headers. Called by
 /// the worker before each request's handler runs.
 pub fn reset_response() {
@@ -1003,6 +1049,24 @@ pub unsafe extern "C" fn elephc_web_multipart_value_len(i: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The runtime `output_buffering` value is resolved from the environment exactly once, wins
+    /// over the compile-time level, and parses php's spellings.
+    #[test]
+    fn output_buffering_env_is_read_once_and_wins() {
+        assert_eq!(parse_output_buffering("On"), 1);
+        assert_eq!(parse_output_buffering("4096"), 4096);
+        assert_eq!(parse_output_buffering("8K"), 8192);
+        assert_eq!(parse_output_buffering("1M"), 1_048_576);
+        assert_eq!(parse_output_buffering("off"), 0);
+        // SAFETY: this is the only test that touches the variable.
+        unsafe { std::env::set_var("ELEPHC_INI_output_buffering", "8K") };
+        for compiled in [0, 4096, 0, 1] {
+            // SAFETY: plain values.
+            assert_eq!(unsafe { elephc_web_output_buffering(compiled) }, 8192);
+        }
+        assert_eq!(OUTPUT_BUFFERING_ENV_READS.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
 
     /// Verifies set_request round-trips through the C-ABI getters.
     #[test]

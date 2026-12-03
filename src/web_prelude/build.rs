@@ -6065,7 +6065,7 @@ pub(crate) fn web_declarations_with_environment(
         declarations.push(crate::shared_ini_prelude::output_buffering_start_decl());
         declarations.push(s_expr(e_call(
             "__elephc_output_buffering_start",
-            vec![e_str(&crate::shared_ini_prelude::output_buffering_raw(ini_overrides))],
+            vec![e_int(crate::shared_ini_prelude::output_buffering_level(ini_overrides))],
         )));
 
         declarations
@@ -6125,6 +6125,10 @@ pub(crate) fn session_declarations(
             decl_extern_elephc_web_session_set_serialize_handler(),
             decl_extern_elephc_web_session_get_gc_probability(),
             decl_extern_elephc_web_session_set_gc_probability(),
+        declarations.push(extern_fn("elephc_web_output_buffering", "elephc_web")
+            .param("compiled", CType::Int)
+            .returns(CType::Int)
+            .build());
             decl_extern_elephc_web_session_get_gc_divisor(),
             decl_extern_elephc_web_session_set_gc_divisor(),
             decl_extern_elephc_web_session_get_gc_maxlifetime(),
