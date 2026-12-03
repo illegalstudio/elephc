@@ -947,6 +947,11 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
     // A boxed `mixed`/union value bound to a declared non-nullable scalar is checked before
     // the conversion below would silently turn `null`, an array or an object into a scalar.
     // Positional calls leave it boxed here and check it once every argument was evaluated.
+    let value = if by_reference {
+        value
+    } else {
+        super::scalar_param_guards::box_recorded_array_argument(ctx, sig, index, value, arg)
+    };
     if !by_reference {
         if let Some(source) = super::scalar_param_guards::deferred_guard_source(ctx, arg) {
             if super::scalar_param_guards::guarded_scalar_param(ctx, sig, index, value.value, source)
