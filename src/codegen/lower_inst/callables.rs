@@ -6566,6 +6566,31 @@ fn invalid_callback_pushes_collector(ctx: &mut FunctionContext<'_>, helper: &str
     true
 }
 
+/// Loads the callable, boxed as `mixed`, into the first argument register of a call that throws.
+///
+/// A callable that is not already a `mixed` cell is boxed into a fresh one, and the throwing helper
+/// never returns to release it. The box is therefore published as a call-operand owner, the same
+/// record a normal user call links for its boxed temporaries, so the unwinder releases it.
+/// Returns how many bytes the owner and its box occupy on the temporary stack above whatever the
+/// caller pushed earlier.
+fn load_invalid_callback_operand(ctx: &mut FunctionContext<'_>, callable: ValueId) -> Result<usize> {
+    let ty = ctx.load_value_to_result(callable)?;
+    let fresh = !matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_));
+    emit_box_current_value_as_mixed(ctx.emitter, &ty);
+    let arg0 = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    if !fresh {
+        abi::emit_reg_move(ctx.emitter, arg0, abi::int_result_reg(ctx.emitter));
+        return Ok(0);
+    }
+    let result = abi::int_result_reg(ctx.emitter).to_string();
+    abi::emit_push_reg(ctx.emitter, &result);
+    let address = abi::symbol_scratch_reg(ctx.emitter).to_string();
+    abi::emit_temporary_stack_address(ctx.emitter, &address, 0);
+    abi::emit_push_call_operand_owner(ctx.emitter, &address, false);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, arg0, abi::CALL_OPERAND_OWNER_RECORD_BYTES);
+    Ok(abi::CALL_OPERAND_OWNER_RECORD_BYTES + 16)
+}
+
 /// Calls the invalid-callback helper for the recorded site; the helper always throws.
 ///
 /// Emits nothing when the program carries no helper or no site was recorded for this function, so
@@ -6584,13 +6609,7 @@ fn emit_invalid_callback_throw(ctx: &mut FunctionContext<'_>) {
     }
     let call_with = |ctx: &mut FunctionContext<'_>, text: &str| -> Result<()> {
         let collector = invalid_callback_pushes_collector(ctx, helper);
-        let ty = ctx.load_value_to_result(callable)?;
-        emit_box_current_value_as_mixed(ctx.emitter, &ty);
-        abi::emit_reg_move(
-            ctx.emitter,
-            abi::int_arg_reg_name(ctx.emitter.target, 0),
-            abi::int_result_reg(ctx.emitter),
-        );
+        let above_collector = load_invalid_callback_operand(ctx, callable)?;
         // A plain call words its reachability errors with the caller's scope ("from scope X");
         // the helper reads the class after the marker, the empty text is the global scope.
         let scoped;
@@ -6605,7 +6624,7 @@ fn emit_invalid_callback_throw(ctx: &mut FunctionContext<'_>) {
         abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), &label);
         abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 2), len as i64);
         if collector {
-            abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 3));
+            abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 3), above_collector);
         }
         abi::emit_call_label(ctx.emitter, &function_symbol(helper));
         Ok(())
@@ -6618,13 +6637,7 @@ fn emit_invalid_callback_throw(ctx: &mut FunctionContext<'_>) {
             // left its wording in `_callable_failure_prefix` (null pointer: none was left).
             let generic = ctx.next_label("invalid_callback_generic");
             let collector = invalid_callback_pushes_collector(ctx, helper);
-            let Ok(ty) = ctx.load_value_to_result(callable) else { return };
-            emit_box_current_value_as_mixed(ctx.emitter, &ty);
-            abi::emit_reg_move(
-                ctx.emitter,
-                abi::int_arg_reg_name(ctx.emitter.target, 0),
-                abi::int_result_reg(ctx.emitter),
-            );
+            let Ok(above_collector) = load_invalid_callback_operand(ctx, callable) else { return };
             let address = abi::symbol_scratch_reg(ctx.emitter);
             let text_ptr = abi::int_arg_reg_name(ctx.emitter.target, 1);
             let text_len = abi::int_arg_reg_name(ctx.emitter.target, 2);
@@ -6639,7 +6652,7 @@ fn emit_invalid_callback_throw(ctx: &mut FunctionContext<'_>) {
                 }
             }
             if collector {
-                abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 3));
+                abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 3), above_collector);
             }
             abi::emit_call_label(ctx.emitter, &function_symbol(helper));
             ctx.emitter.label(&generic);
