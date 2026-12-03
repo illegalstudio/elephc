@@ -336,9 +336,9 @@ refuses to select a stream that still has a filter attached; elephc selects it.
 Bytes filtered before `stream_filter_remove()` are still returned afterwards.
 Built-in filters transform each chunk independently, so an encoded group split
 across a chunk boundary is not reassembled. The buffer is dropped whenever the
-descriptor is released (`fclose()`, `pclose()`, a handle freed without closing,
-which also runs the user filters' `onClose()`, or the per-request reset of a web
-application), and every opener (`fopen()`, `tmpfile()`, `popen()`, `opendir()`,
+descriptor is released (`fclose()`, `pclose()`, or a handle or pipe freed
+without closing, which all run the user filters' `onClose()`, or the
+per-request reset of a web application), and every opener (`fopen()`, `tmpfile()`, `popen()`, `opendir()`,
 `data://`, socket clients, servers, accepts, and pairs) starts the descriptor
 with no buffered bytes and no filters even when it reuses a descriptor number.
 
