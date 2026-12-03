@@ -149,7 +149,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// closed-world Symfony branch (up to its format 32): the two lines diverged again, each with
 /// serialized EvalIR changes of its own, so neither side's published entries may be read as the
 /// combined shape.
-pub(crate) const FORMAT_VERSION: u32 = 39;
+pub(crate) const FORMAT_VERSION: u32 = 40;
 
 /// Identifies the writer, so one build never reads another's entries.
 ///

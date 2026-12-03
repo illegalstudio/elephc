@@ -540,7 +540,7 @@ pub(in crate::interpreter) fn eval_var_reference_bind(
     } else {
         ScopeCellOwnership::Borrowed
     };
-    let replaced = scope.rebind_reference(name.to_string(), source_value, ownership);
+    let replaced = scope.rebind_reference_respecting_peers(name.to_string(), source_value, ownership);
     scope.set_reference_target(name.to_string(), source_target);
     if let Some(replaced) = replaced {
         eval_release_value(context, values, replaced)?;

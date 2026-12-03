@@ -31848,12 +31848,12 @@ echo $x;
 ///
 /// `php -n` 8.5.6 lexes the tag as text and answers
 /// `syntax error, unexpected token "<", expecting end of file`; this parser names the same
-/// `token "<"` and leaves out PHP's LALR `expecting` clause.
+/// `token "<"` with the same `expecting end of file` clause.
 #[test]
 fn test_eval_fragment_with_php_opening_tag_reports_parse_error() {
     let out = compile_and_run_expect_parse_error("<?php eval('<?php echo 1;');");
     assert!(
-        out.contains("Parse error: syntax error, unexpected token \"<\"")
+        out.contains("Parse error: syntax error, unexpected token \"<\", expecting end of file")
             && out.contains(" : eval()'d code on line 1"),
         "stdout did not contain the eval parse diagnostic: {out}"
     );
@@ -36656,8 +36656,9 @@ eval($code);
 "#,
     );
     assert!(
-        err.contains("Parse error: eval() fragment is invalid"),
-        "invalid strict_types value did not raise an eval parse error: {err}"
+        err.contains("Fatal error: strict_types declaration must have 0 or 1 as its value in ")
+            && err.contains(") : eval()'d code on line 1"),
+        "invalid strict_types value did not raise php's compile fatal: {err}"
     );
     assert!(!err.contains("ran"), "invalid strict_types fragment executed: {err}");
 }
@@ -36688,4 +36689,37 @@ eval($code);
         out,
         "caught:EvalStrictAotMethodBox::read(): Argument #1 ($value) must be of type int, string given\n"
     );
+}
+
+/// A `string|bool` return of `false` stays `false` (php -n: `bool(false)`), and the Reflection
+/// `getDocComment()`/`getExtensionName()` of a function or method answer `false`, not `""`.
+#[test]
+fn test_union_return_keeps_a_bool_member_and_reflection_answers_false() {
+    let out = compile_and_run(
+        r#"<?php
+function f(): string|bool { return false; }
+function g(): bool|string { return true; }
+function h(): int|string { return 5; }
+class T { function run() {} }
+var_dump(f(), g(), h());
+var_dump((new ReflectionFunction("f"))->getDocComment());
+var_dump((new ReflectionFunction("f"))->getExtensionName());
+var_dump((new ReflectionMethod("T", "run"))->getDocComment());
+"#,
+    );
+    assert_eq!(out, "bool(false)\nbool(true)\nint(5)\nbool(false)\nbool(false)\nbool(false)\n");
+}
+
+/// `$c = &$d; $c['x'] = []; $c = &$c['x'];` leaves `$d` as the whole array, as in php -n.
+#[test]
+fn test_eval_reference_rebound_away_from_a_shared_cell_keeps_the_peer() {
+    let out = compile_and_run(
+        r#"<?php
+eval('$d = []; $c =& $d; $c["x"] = []; $c =& $c["x"];
+echo json_encode($d), "|", json_encode($c), "\n";
+$c["y"] = 1;
+echo json_encode($d), "|", json_encode($c), "\n";');
+"#,
+    );
+    assert_eq!(out, "{\"x\":[]}|[]\n{\"x\":{\"y\":1}}|{\"y\":1}\n");
 }

@@ -491,6 +491,51 @@ impl ElephcEvalScope {
         owned_cell_except(previous, cell)
     }
 
+    /// Like `rebind_reference`, for a variable that may OWN a cell other names still reference.
+    ///
+    /// `$c = &$d; ... $c = &$c['x'];` rebinds `$c` away from the cell it shares with `$d`. When
+    /// `$c` held the owning entry, handing the cell back for release freed storage `$d` still
+    /// reads (it then showed whatever reused the memory, the element it had just been rebound
+    /// to). The ownership moves to a remaining alias instead, as `unset` of a reference does.
+    pub fn rebind_reference_respecting_peers(
+        &mut self,
+        name: impl Into<String>,
+        cell: RuntimeCellHandle,
+        ownership: ScopeCellOwnership,
+    ) -> Option<RuntimeCellHandle> {
+        let name = name.into();
+        let mut transferred = false;
+        if let Some(entry) = self.entries.get(&name).copied() {
+            let flags = entry.flags();
+            if flags.is_visible()
+                && flags.by_ref
+                && flags.ownership == ScopeCellOwnership::Owned
+                && entry.cell() != cell
+            {
+                if let Some(peer) = self.reference_peer(&name) {
+                    let old_cell = entry.cell();
+                    self.bump_generation();
+                    let generation = self.generation;
+                    if let Some(peer_entry) = self.entries.get_mut(&peer) {
+                        *peer_entry =
+                            ScopeEntry::reference(old_cell, ScopeCellOwnership::Owned, generation);
+                        transferred = true;
+                    }
+                }
+            }
+        }
+        self.bump_generation();
+        let previous = self.entries.insert(
+            name,
+            ScopeEntry::reference(cell, ownership, self.generation),
+        );
+        if transferred {
+            None
+        } else {
+            owned_cell_except(previous, cell)
+        }
+    }
+
     /// Records the caller-side storage target for one by-reference local variable.
     pub fn set_reference_target(&mut self, name: impl Into<String>, target: EvalReferenceTarget) {
         self.reference_targets.insert(name.into(), target);
