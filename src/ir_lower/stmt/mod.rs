@@ -436,7 +436,18 @@ fn lower_stmt_once(ctx: &mut LoweringContext<'_, '_>, stmt: &Stmt) {
             property,
             value,
         } => {
+            // `$o->p = &$source` copies the source's current value into the property before it
+            // re-binds `$source` to the property's cell; the parser gives that copy the
+            // statement's own span. php's address-of creates an undefined source as NULL
+            // without a warning, so that one read is a quiet probe.
+            let reference_copy = matches!(value.kind, ExprKind::Variable(_)) && value.span == stmt.span;
+            if reference_copy {
+                ctx.begin_quiet_undefined_reads(value);
+            }
             lower_property_assign(ctx, object, property, value, stmt.span);
+            if reference_copy {
+                ctx.end_quiet_undefined_reads();
+            }
             // A new array starts at its first element: php keeps the pointer in the array.
             let cursor = crate::parser::ast::array_pointer_cursor_property(property);
             let has_cursor = matches!(object.kind, ExprKind::This)

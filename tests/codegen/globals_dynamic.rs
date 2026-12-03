@@ -102,3 +102,30 @@ show();
     );
     assert_eq!(out, "1 1 1 1\n2 2 2\n3 3\n4 4 4\n5 5\nunset 5 null\nw!\nz\nz\n");
 }
+
+/// A reference to an undefined variable stored into a property creates it quietly (no
+/// `Undefined variable` warning), and `var_dump` marks an array element or property that is a
+/// reference with `&`. Expected output produced by `php -n`.
+#[test]
+fn test_var_dump_marks_reference_slots_and_a_property_reference_is_quiet() {
+    let out = compile_and_run(
+        r#"<?php
+$o = new stdClass();
+$o->p = &$value;
+var_dump($o);
+$x = 1;
+$arr = [1, 2];
+$arr[0] = &$x;
+var_dump($arr);
+class B { public $q = 5; }
+$b = new B();
+$y = 7;
+$b->q = &$y;
+var_dump($b);
+"#,
+    );
+    assert_eq!(
+        out,
+        "object(stdClass)#1 (1) {\n  [\"p\"]=>\n  &NULL\n}\narray(2) {\n  [0]=>\n  &int(1)\n  [1]=>\n  int(2)\n}\nobject(B)#2 (1) {\n  [\"q\"]=>\n  &int(7)\n}\n"
+    );
+}
