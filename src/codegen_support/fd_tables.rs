@@ -71,11 +71,13 @@ pub(crate) enum FdTable {
     ConnectHost,
     /// User-filter instances, `(read, write)` object pair per fd.
     UserFilterInstances,
+    /// `fopen()` mode string as passed (at most 15 bytes, NUL-padded), 16 bytes per fd.
+    StreamMode,
 }
 
 impl FdTable {
     /// Every table, in descriptor emission order.
-    pub(crate) const ALL: [FdTable; 14] = [
+    pub(crate) const ALL: [FdTable; 15] = [
         FdTable::EofFlags,
         FdTable::PopenFiles,
         FdTable::DirHandles,
@@ -90,6 +92,7 @@ impl FdTable {
         FdTable::ChunkSize,
         FdTable::ConnectHost,
         FdTable::UserFilterInstances,
+        FdTable::StreamMode,
     ];
 
     /// Returns the descriptor symbol of this table.
@@ -109,6 +112,7 @@ impl FdTable {
             FdTable::ChunkSize => "_stream_chunk_size",
             FdTable::ConnectHost => "_stream_connect_host",
             FdTable::UserFilterInstances => "_user_filter_instances",
+            FdTable::StreamMode => "_stream_mode",
         }
     }
 
@@ -119,7 +123,7 @@ impl FdTable {
             | FdTable::ReadFilters
             | FdTable::WriteFilters
             | FdTable::IconvWriteOptions => 0,
-            FdTable::ConnectHost | FdTable::UserFilterInstances => 4,
+            FdTable::ConnectHost | FdTable::UserFilterInstances | FdTable::StreamMode => 4,
             _ => 3,
         }
     }
