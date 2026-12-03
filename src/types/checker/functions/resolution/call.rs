@@ -138,6 +138,16 @@ impl Checker {
             .canonical_function_name_folded(name)
             .unwrap_or_else(|| name.to_string());
         let name = canonical_name.as_str();
+        // A call to an unhinted function whose body is being walked right now (recursion) is
+        // typed from its provisional signature, whose return type is only the `Int` placeholder
+        // (see `provisional_return_type`). The walk that sees this folds its returns coercively.
+        let in_flight = self.resolving_functions.contains(name)
+            || self.function_variant_groups.get(name).is_some_and(|variants| {
+                variants.iter().any(|variant| self.resolving_functions.contains(variant))
+            });
+        if in_flight && self.functions.get(name).is_none_or(|sig| !sig.declared_return) {
+            self.provisional_return_reads += 1;
+        }
         // A call site that actually PASSES something is what replaces an untyped parameter's
         // `Int` placeholder, so it is also what makes the pass-through return widening
         // unnecessary. Recorded here rather than inferred from `functions` membership: a
