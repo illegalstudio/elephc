@@ -124,7 +124,8 @@ archives) that elephc links into the program: `pdo` (database access), `tls`
 `openssl` (managed OpenSSL symmetric ciphers),
 `bcmath` (exact arbitrary-precision decimal arithmetic),
 `gmp` (managed arbitrary-precision integers), `random` (engines and secure bytes),
-`fileinfo` (managed libmagic), `tokenizer` (PHP source inspection),
+`fileinfo` (managed libmagic), `ftp` (the `ext/ftp` FTP and FTPS client),
+`tokenizer` (PHP source inspection),
 `mbstring` (the shared multibyte string engine),
 `iconv` (character-set conversion and the character-oriented `iconv_*` functions),
 `phar` (Phar archives), `tz` (timezone introspection), `image` (GD/Imagick image
@@ -553,6 +554,16 @@ managed `pcre2` package and runs both matching and compilation diagnostics throu
 PCRE2, so every modifier (`A`, `D`, `m`, `s`, `u`, `x`) and binary subject behaves
 like PHP; declare it with `elephc native add pcre2` when the project does not
 already.
+
+## FTP
+
+Calling an `ftp_*` function or naming `FTP\Connection` automatically links the
+optional `elephc_ftp` bridge and injects the complete `ext/ftp` PHP surface.
+`--with-ftp` also retains the surface for opaque dynamic eval. The bridge is a
+pure-Rust FTP and explicit-FTPS client: it uses the platform's sockets and
+rustls, links no native package, and behaves the same on every supported target.
+A program that only reads the `FTP_*` constants links nothing. See
+[FTP](../php/ftp.md).
 
 ## Fileinfo
 

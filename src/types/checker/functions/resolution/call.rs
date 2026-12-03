@@ -128,6 +128,9 @@ impl Checker {
         span: crate::span::Span,
         caller_env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
+        if !self.can_name_function(name) {
+            return Err(self.unresolved_function_call_error(name, span));
+        }
         if let Some(extern_name) = self.canonical_extern_function_name_folded(name) {
             return self.check_extern_function_call(&extern_name, args, span, caller_env);
         }

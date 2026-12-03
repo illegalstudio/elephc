@@ -944,11 +944,19 @@ pub(super) fn resolve_property_name_in_current_scope(
     class_name: &str,
     property: &str,
 ) -> PropertyNameResolution {
+    let internal_receiver = crate::ftp_prelude::owns_private_members(class_name)
+        && ctx.module.class_infos.get(class_name).is_some_and(|class| class.is_internal);
+    let internal_caller = (ctx.function.flags.is_internal
+        && crate::ftp_prelude::is_prelude_function(&ctx.function.name))
+        || ctx.lexical_class().is_some_and(|scope| {
+            crate::ftp_prelude::owns_private_members(scope)
+                && ctx.module.class_infos.get(scope).is_some_and(|class| class.is_internal)
+        });
     crate::types::resolve_property_name(
         &ctx.module.class_infos,
         class_name,
         property,
-        ctx.lexical_class(),
+        if internal_receiver && internal_caller { Some(class_name) } else { ctx.lexical_class() },
     )
 }
 

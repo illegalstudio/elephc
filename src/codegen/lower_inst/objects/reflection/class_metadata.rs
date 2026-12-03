@@ -108,9 +108,7 @@ pub(super) fn reflection_class_metadata_for_name(
         let is_iterable = reflection_class_is_iterable(info, is_enum);
         // php-src's internal URI classes are readonly (no dynamic properties) even though
         // elephc declares their methods in a prelude. Reflection must report the engine shape.
-        let internal_readonly = elephc_builtin_contract::INTERNAL_FINAL_CLASSES
-            .iter()
-            .any(|name| class_name.trim_start_matches('\\').eq_ignore_ascii_case(name));
+        let internal_readonly = elephc_builtin_contract::is_internal_readonly_class(class_name);
         return Ok(ReflectionOwnerMetadata {
             rendered_to_string: None,
             reflected_name: Some(class_name.to_string()),

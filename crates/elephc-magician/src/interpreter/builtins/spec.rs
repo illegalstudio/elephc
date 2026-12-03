@@ -64,6 +64,8 @@ pub(in crate::interpreter) enum EvalArea {
     Tidy,
     /// `ext/filter` builtins, forwarded to the compiled filter prelude.
     Filter,
+    /// `ext/ftp` builtins, forwarded to the compiled ftp prelude.
+    Ftp,
     /// Scalar conversion and type-related builtins.
     Types,
     /// `ext/xml` and `ext/xmlwriter` builtins, forwarded to the compiled xml prelude.
@@ -95,6 +97,7 @@ impl EvalArea {
             EvalArea::Xml => "xml",
             EvalArea::Tidy => "tidy",
             EvalArea::Filter => "filter",
+            EvalArea::Ftp => "ftp",
         }
     }
 }

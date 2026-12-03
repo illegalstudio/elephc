@@ -617,6 +617,14 @@ pub fn resolve_property_name(
     property: &str,
     scope: Option<&str>,
 ) -> PropertyNameResolution {
+    let scope = if crate::strict_php::is_internal_source()
+        && crate::ftp_prelude::owns_private_members(class_name)
+        && classes.get(class_name).is_some_and(|class| class.is_internal)
+    {
+        Some(class_name)
+    } else {
+        scope
+    };
     if let Some(resolution) =
         resolve_scope_private_property_name(classes, class_name, property, scope)
     {

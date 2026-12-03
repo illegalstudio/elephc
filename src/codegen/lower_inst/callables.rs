@@ -1199,7 +1199,9 @@ fn runtime_extern_descriptor_cases(
 
     let mut cases = Vec::new();
     for decl in decls {
-        if !runtime_callable_name_is_reachable(&decl.name, candidate_names) {
+        if crate::ftp_prelude::hides_function(&ctx.module.class_infos, &decl.name)
+            || !runtime_callable_name_is_reachable(&decl.name, candidate_names)
+        {
             continue;
         }
         let wrapper_sig = crate::types::callable_wrapper_sig(&extern_decl_signature(decl));
@@ -1351,6 +1353,7 @@ fn runtime_user_function_descriptor_cases(
         .filter(|function| {
             function.has_source_identity()
                 && !function.flags.is_main && !function.name.starts_with("_class_propinit_")
+                && !crate::ftp_prelude::hides_function(&ctx.module.class_infos, &function.name)
         })
         .collect::<Vec<_>>();
     let by_name = concrete_functions.iter()

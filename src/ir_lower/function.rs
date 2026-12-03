@@ -226,6 +226,7 @@ pub(crate) fn lower_user_function(
     );
     function.params = function_params(&eir_signature);
     function.flags.is_internal = is_internal;
+    function.flags.is_synthetic = is_internal && crate::ftp_prelude::is_private_function(name);
     function.flags.by_ref_return = signature.by_ref_return;
     // A typed promotable clone is the original function to PHP: backtraces and introspection
     // name the original, and `function_exists()` never lists the clone.
@@ -341,9 +342,14 @@ pub(crate) fn lower_class_method(
         method_body_return_type.clone(),
     );
     function.lexical_class = Some(class_name.to_string());
+    let ftp_implementation = module.class_infos.get(class_name).is_some_and(|class| {
+        crate::ftp_prelude::is_session_class(class_name, class)
+            || crate::ftp_prelude::is_connection_factory(class_name, &crate::names::php_symbol_key(method_name), class)
+    });
     function.flags = FunctionFlags {
         is_method: true,
         is_static,
+        is_synthetic: ftp_implementation,
         by_ref_return: signature.by_ref_return,
         ..FunctionFlags::default()
     };

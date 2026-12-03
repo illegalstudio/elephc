@@ -8,7 +8,7 @@ Checks:
 3. Every cross-link in a generated page resolves to an actual file.
 4. Per-area indexes only contain builtins that belong to that area.
 5. No stray top-level files (everything should be inside an area folder).
-6. Backend availability and all 543 non-registry contract routes remain coherent.
+6. Backend availability and all 580 non-registry contract routes remain coherent.
 7. User-facing pages contain no runs of multiple blank lines.
 8. No override table in ``registry.py`` declares the same builtin twice.
 
@@ -143,9 +143,10 @@ def _check_backend_contracts(
         # functions the tidy prelude declares, plus the full mysqli procedural surface
         # and the remaining PDO, web, image, OPcache, tz, var_export and version
         # functions, `preg_grep`, the filter surface, `pack`, the ten deprecated
-        # procedural zip functions, the five password_* provider entries, and the eight
-        # by-reference sodium mutators, all implemented by injected preludes.
-        "prelude": 481,
+        # procedural zip functions, the five password_* provider entries, the eight
+        # by-reference sodium mutators, and the 36 ftp_* functions, all implemented by
+        # injected preludes.
+        "prelude": 517,
         # Calls rewritten from their enclosing lexical function frame.
         "compiler-transform": 3,
         # The date/calendar procedural families the name resolver rewrites onto the

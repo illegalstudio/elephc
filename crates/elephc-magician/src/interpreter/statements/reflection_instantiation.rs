@@ -190,6 +190,15 @@ pub(super) fn eval_reflection_class_new_instance_without_constructor_result(
     let class_name = context
         .resolve_class_name(&reflected_name)
         .unwrap_or(reflected_name);
+    if let Some(internal_name) = elephc_builtin_contract::INTERNAL_FINAL_CLASSES.iter()
+        .find(|name| class_name.trim_start_matches('\\').eq_ignore_ascii_case(name))
+    {
+        return eval_throw_reflection_exception(
+            &format!("Class {internal_name} is an internal class marked as final that cannot be instantiated without invoking its constructor"),
+            context,
+            values,
+        );
+    }
     if let Some(message) =
         eval_reflection_aot_class_without_constructor_error(&class_name, values)?
     {
