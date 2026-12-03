@@ -302,7 +302,9 @@ fn is_internal_uri_callee(description: &str) -> bool {
 /// implementing the interface, overrides the method, PHP checks the selected override instead:
 /// a wider parameter (`mixed`, `?string`, a union) accepts values the declaring method refuses,
 /// and even an identical one names its own class in the `TypeError`. Such a call is left
-/// unchecked. A plain function (no `::`) has no overrides.
+/// unchecked. A plain function (no `::`) has no overrides, and neither does the constructor of an
+/// object construction (`ctx.construction_description`): `new C(...)` runs the constructor `C`
+/// resolves to, whatever its subclasses declare.
 fn overrides_keep_scalar_param(
     ctx: &LoweringContext<'_, '_>,
     description: &str,
@@ -312,8 +314,11 @@ fn overrides_keep_scalar_param(
     let Some((declaring, method)) = description.rsplit_once("::") else {
         return true;
     };
-    let declaring_key = crate::names::php_symbol_key(declaring);
+    if ctx.construction_description.as_deref() == Some(description) {
+        return true;
+    }
     let method_key = crate::names::php_symbol_key(method);
+    let declaring_key = crate::names::php_symbol_key(declaring);
     let is_declaring = |class: &str| crate::names::php_symbol_key(class) == declaring_key;
     ctx.classes.iter().all(|(class_name, info)| {
         let related = super::property_access::class_extends_class(ctx, class_name, declaring)

@@ -105,6 +105,7 @@ pub(crate) use unary_logic::lower_truthy_bool;
 mod positional_spreads;
 mod dynamic_spreads;
 mod dynamic_constructors;
+mod dynamic_new_scalar_binding;
 use dynamic_constructors::*;
 mod named_args;
 mod named_spreads;

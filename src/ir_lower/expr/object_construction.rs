@@ -108,9 +108,10 @@ pub(super) fn lower_new_object(
         .last_mut()
         .expect("call argument scope")
         .live_property_reference_arguments = !args.iter().any(is_spread_arg);
-    let previous_description = ctx.call_description.replace(
-        super::scalar_param_guards::method_guard_description(ctx, class_name.as_str(), "__construct", false),
-    );
+    let description =
+        super::scalar_param_guards::method_guard_description(ctx, class_name.as_str(), "__construct", false);
+    let previous_construction = ctx.construction_description.replace(description.clone());
+    let previous_description = ctx.call_description.replace(description);
     let previous_call_site = ctx.call_site_span.replace(expr.span);
     let ref_place_rewrite = sig.as_ref().and_then(|signature| {
         super::ref_place_args::rewrite_typed_property_ref_args(ctx, signature, args)
@@ -119,6 +120,7 @@ pub(super) fn lower_new_object(
         .as_ref()
         .map_or(args, |rewrite| rewrite.args.as_slice());
     let mut operands = lower_args_with_signature(ctx, sig.as_ref(), call_args);
+    ctx.construction_description = previous_construction;
     ctx.call_description = previous_description;
     ctx.call_site_span = previous_call_site;
     let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut operands);
@@ -575,7 +577,8 @@ pub(super) fn lower_new_dynamic(
         (borrowed, Some(slot))
     } else { (name_value, None) };
     crate::ir_lower::property_default_errors::for_dynamic_class(ctx, name_value, expr.span);
-    let result = lower_new_dynamic_planned_dispatch(ctx, name_value, &args, expr)
+    let result = super::dynamic_new_scalar_binding::lower(ctx, name_value, &args, expr, None)
+        .or_else(|| lower_new_dynamic_planned_dispatch(ctx, name_value, &args, expr))
         .unwrap_or_else(|| lower_new_dynamic_generic(ctx, name_value, &args, expr));
     if let Some(slot) = name_owner {
         let guard_result = ctx.value_is_owning_temporary(result)
@@ -705,12 +708,35 @@ pub(super) fn lower_planned_collector_new(
     }
     let candidates = dynamic_new_planned_candidate_classes(ctx, args, true);
     if candidates.is_empty() { return None; }
-    let mixed = lower_new_dynamic_planned_value(ctx, class_name, &candidates, args, expr);
+    let mixed = lower_new_dynamic_planned_value(ctx, class_name, &candidates, args, expr, false);
+    Some(unbox_late_static_object(ctx, mixed, fallback, expr.span))
+}
+
+/// Binds `new static(...)` arguments per selected class when a constructor in the family must
+/// convert one to a declared scalar (`dynamic_new_scalar_binding`).
+pub(super) fn lower_scalar_bound_static_new(
+    ctx: &mut LoweringContext<'_, '_>,
+    class_name: LoweredValue,
+    fallback: &str,
+    args: &[Expr],
+    expr: &Expr,
+) -> Option<LoweredValue> {
+    let mixed = super::dynamic_new_scalar_binding::lower(ctx, class_name, args, expr, Some(fallback))?;
+    Some(unbox_late_static_object(ctx, mixed, fallback, expr.span))
+}
+
+/// Unboxes the `mixed` result of a planned late-static construction to the declared object.
+fn unbox_late_static_object(
+    ctx: &mut LoweringContext<'_, '_>,
+    mixed: LoweredValue,
+    fallback: &str,
+    span: Span,
+) -> LoweredValue {
     let ty = PhpType::Object(fallback.to_string());
     let object = ctx.emit_owned_value(Op::MixedUnbox, vec![mixed.value], None, ty.clone(),
-        Op::mixed_unbox_effects(&ty), Some(expr.span));
-    release_coerced_source_if_owned(ctx, mixed, Some(expr.span));
-    Some(object)
+        Op::mixed_unbox_effects(&ty), Some(span));
+    release_coerced_source_if_owned(ctx, mixed, Some(span));
+    object
 }
 
 /// Returns constructor signature metadata when available for a fixed class.
