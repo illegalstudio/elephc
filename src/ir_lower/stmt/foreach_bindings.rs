@@ -60,6 +60,9 @@ pub(super) fn bind_current(
         ctx.emit_void(Op::IterCurrentValueRef, vec![iterator.value],
             Some(Immediate::LocalSlot(slot)), Op::IterCurrentValueRef.default_effects(), Some(span));
         ctx.mark_ref_bound_local(value_name);
+        // The loop variable aliases an interior element cell it does not own, so a hash entry
+        // can not adopt it as a managed cell (`$s[$k] = &$value`): the two-step bind joins it.
+        ctx.mark_borrowed_element_ref_local(value_name);
         ctx.mark_local_initialized(value_name);
     } else if let Some((value, owner)) = value {
         // The store can consume an owning operand, including a boxed-to-reference conversion.
