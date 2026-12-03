@@ -187,8 +187,11 @@ pub(super) fn lower_static_method_call_bound(
                 let plain = matches!(args[0].kind, ExprKind::Variable(_));
                 // The scratch is a generated local: invisible to `get_defined_vars()`, `compact()`
                 // and eval scopes, and released below so it holds no object past the call.
+                // It is declared with the argument's own type: an array stored into a slot declared
+                // `mixed` was released as a box, leaking the array and its elements.
+                let scratch_type = materialized_expr_type_for_merge(ctx, &args[0]).codegen_repr();
                 let scratch = (!plain).then(|| {
-                    ctx.declare_synthetic_php_local(PhpType::Mixed)
+                    ctx.declare_synthetic_php_local(scratch_type.clone())
                 });
                 let value_name = match &args[0].kind {
                     ExprKind::Variable(name) if plain => name.clone(),
