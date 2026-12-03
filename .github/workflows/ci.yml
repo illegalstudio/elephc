@@ -2434,6 +2434,86 @@ jobs:
         if: always()
         uses: ./.github/actions/assert-consumer-builds
 
+  difffuzz:
+    name: Differential fuzzer (tests and known-difference gate)
+    needs: [plan, build-archive-linux-x86_64]
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Select preinstalled PHP reference
+        uses: ./.github/actions/use-ci-image
+        with:
+          role: reference85
+
+      - name: Build and test the fuzzer
+        # Before any restore-build-artifact step: that action installs the consumer build
+        # guard, after which cargo is a wrapper that rejects builds and fails the job's audit.
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/difffuzz-target
+        shell: elephc-ci-shell {0}
+        run: |
+          cargo test --manifest-path tools/difffuzz/Cargo.toml
+          cargo build --manifest-path tools/difffuzz/Cargo.toml
+          "$CARGO_TARGET_DIR/debug/difffuzz" --php-check --seed 9 --cases 600
+
+      - name: Restore shared compiler
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: linux-x86_64
+          kind: compiler
+          attempt: ${{ needs.build-archive-linux-x86_64.outputs.artifact-attempt }}
+
+      - name: Restore shared bridges
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: linux-x86_64
+          kind: bridges
+          attempt: ${{ needs.build-archive-linux-x86_64.outputs.artifact-attempt }}
+
+      - name: Gate on differences from php that are not in the baseline
+        # Fixed seed: a regression net over the same 200 programs. Status 0: every difference is
+        # known. Status 1: a new one; the log prints the new findings and the proposed baseline
+        # (the artifact is deleted when the run completes, so the log is the source).
+        # Status 2 and 3 are errors of the tool or of the run.
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/difffuzz-target
+        shell: elephc-ci-shell {0}
+        run: |
+          out="$RUNNER_TEMP/difffuzz-out"
+          mkdir -p "$out"
+          status=0
+          "$CARGO_TARGET_DIR/debug/difffuzz" --seed 9 --cases 200 --batch 10 --jobs 4 --keep-going \
+            --baseline tools/difffuzz/baseline/linux-x86_64.txt \
+            --write-baseline "$out/baseline.proposed" --print-new 10 --print-baseline --github-log \
+            --elephc target/debug/elephc --out "$out" > "$out/summary.txt" || status=$?
+          cat "$out/summary.txt"
+          echo "difffuzz exit status: $status"
+          gone=$(grep '^GONE ' "$out/summary.txt" | awk '{printf "%s%%0A", $0}' || true)
+          if [ -n "$gone" ]; then
+            echo "::notice::Baseline entries that no case produced any more (the difference was fixed, or the generator changed); they can be removed from tools/difffuzz/baseline/linux-x86_64.txt:%0A$gone"
+          fi
+          case "$status" in
+            0) exit 0 ;;
+            1) echo "::error::This change introduces differences from php that are not in the baseline. The new findings are printed above in this job's log, in the groups titled 'difffuzz new finding: ...' (the files of each: case.php, php.out, elephc.out, note.txt), and the proposed baseline in the group 'difffuzz proposed baseline', between the BEGIN and END difffuzz baseline lines. Fix the difference; or, when it is not caused by this change (a generator change, a new case), copy the lines between those markers into tools/difffuzz/baseline/linux-x86_64.txt. The difffuzz-findings artifact holds the same files, but only while the run is in progress: it is deleted when the run completes."; exit 1 ;;
+            *) echo "::error::difffuzz exited with status $status (2 = usage error, 3 = nothing could be judged)"; exit 1 ;;
+          esac
+
+      - name: Upload fuzzer findings
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: difffuzz-findings
+          path: ${{ runner.temp }}/difffuzz-out
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Audit consumer compilation
+        if: always()
+        uses: ./.github/actions/assert-consumer-builds
+
   curl-feature-contract:
     name: Curl feature contract coverage
     needs: build-curl-tools
@@ -2589,6 +2669,7 @@ jobs:
       - tokenizer-tests
       - tokenizer-native-smoke
       - differential-tests
+      - difffuzz
       - managed-native-smoke-macos-aarch64
       - managed-native-smoke-linux-x86_64
       - managed-native-smoke-linux-aarch64
@@ -2627,7 +2708,7 @@ jobs:
           esac
           always="plan build phpext-host-sdk image-api-sync security-audit action-pins benchmark-tooling"
           run_tier="gmp-phpt-corpus sodium-corpus build-archive-macos-aarch64 build-archive-linux-x86_64
-            build-archive-linux-aarch64 builtins-docs-sync tokenizer-tests tokenizer-native-smoke differential-tests
+            build-archive-linux-aarch64 builtins-docs-sync tokenizer-tests tokenizer-native-smoke differential-tests difffuzz
             curl-feature-contract frame-assertions-release
             non-codegen-tests-linux-x86_64 non-codegen-tests-linux-aarch64
             cli-tests-linux-x86_64 cli-tests-linux-aarch64 web-tests-linux-x86_64

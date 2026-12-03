@@ -107,6 +107,10 @@ class ArtifactGraphTests(unittest.TestCase):
                 command = line.strip()
                 if not command or command.startswith("#"):
                     continue
+                # tools/difffuzz is a standalone package outside the root workspace; its own job
+                # builds it, before the consumer build guard is installed.
+                if "--manifest-path tools/difffuzz/Cargo.toml" in command:
+                    continue
                 self.assertIsNone(re.search(r"(?:^run: |^|[;&] )cargo (?:build|test|run|check|nextest archive)\b", command),
                                   f"{path.name}: {command}")
 
