@@ -811,3 +811,67 @@ unlink($p);
 "#
     );
 }
+
+/// pclose() and a popen() pipe dropped without pclose() run the user filter's onClose(), also when
+/// onClose() throws, and the pipe is still closed and reaped.
+#[test]
+fn test_pclose_and_dropped_pipes_run_user_filter_on_close() {
+    let output = compile_and_run(
+        r#"<?php
+class C extends php_user_filter {
+  function filter($in, $out, &$consumed, $closing): int {
+    while ($b = stream_bucket_make_writeable($in)) { $consumed += $b->datalen; stream_bucket_append($out, $b); }
+    return PSFS_PASS_ON;
+  }
+  function onClose(): void { echo "onClose\n"; }
+}
+class Boom extends C {
+  function onClose(): void { echo "boom onClose\n"; throw new Exception("boom"); }
+}
+stream_filter_register("c", "C");
+stream_filter_register("boom", "Boom");
+$q = popen("printf 'a\\nb\\n'", "r");
+stream_filter_append($q, "c", STREAM_FILTER_READ);
+echo fgets($q);
+echo "pclose\n";
+echo pclose($q), "\n";
+$q = popen("printf 'c\\nd\\n'", "r");
+stream_filter_append($q, "c", STREAM_FILTER_READ);
+echo fgets($q);
+$q = null;
+echo "dropped\n";
+function drop() {
+  $q = popen("printf 'e\\n'", "r");
+  stream_filter_append($q, "boom", STREAM_FILTER_READ);
+  echo fgets($q);
+}
+try { drop(); } catch (Exception $e) { echo "caught ", $e->getMessage(), "\n"; }
+$q = popen("printf 'f\\n'", "r");
+stream_filter_append($q, "boom", STREAM_FILTER_READ);
+echo fgets($q);
+try { pclose($q); } catch (Exception $e) { echo "caught ", $e->getMessage(), "\n"; }
+$g = popen("printf 'g\\n'", "r");
+echo fgets($g);
+echo pclose($g), "\n";
+"#,
+    );
+    assert_eq!(
+        output,
+        r#"a
+pclose
+onClose
+0
+c
+onClose
+dropped
+e
+boom onClose
+caught boom
+f
+boom onClose
+caught boom
+g
+0
+"#
+    );
+}
