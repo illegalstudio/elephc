@@ -8,6 +8,7 @@
 //! - Submodules group focused fixtures for closures, closure array-literal returns, expr calls, language features, constants and system, state and variadics, argument introspection, callable strings, compiler-generated local visibility, callable dispatch branch reach, shared boxed-callable selectors, methods callable only from their class scope, where descriptor thunks land relative to their caller, and untyped parameters that receive a closure beside another kind of value.
 
 mod boxed_calls;
+mod callable_param_merge;
 mod shared_boxed_dispatch;
 mod shared_selectors;
 mod branch_reach;

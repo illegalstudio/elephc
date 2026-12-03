@@ -620,6 +620,20 @@ Production fields appear in this order: `contract`, optional `check`, optional
   `runtime_fn_semantics(RuntimeFnId::...)`; for type predicates use
   `type_predicate_semantics(...)`; use a custom `BuiltinSemantics` only when the
   builtin composes EIR primitives or needs source/type-dependent contracts.
+- **NUL-byte path arguments** — a builtin that hands a string argument to libc as a C
+  string (a path, command or host name) is listed in
+  `crates/elephc-builtin-contract/src/path_arguments.rs`, not in its `builtin!` block.
+  php refuses an embedded NUL byte there instead of truncating, so add one entry per
+  such builtin: `PathArgument::throw(0)` for php's `ValueError`
+  (`<fn>(): Argument #N ($param) must not contain any null bytes`, built from the
+  contract's names) or `PathArgument::false_on_nul(0)` when php answers `false`
+  (`file_exists`, `is_file`, `filesize`, ...). Check php's real behaviour first. The
+  table is neutral, so both backends read it: the shared registry lowering
+  (`lower_registry_call`) guards the argument for every compiled call route and the
+  effect model reports `MAY_THROW`, and the eval dispatcher applies the same policy once
+  before any implementation runs. Do not add a per-builtin check. A prelude function or
+  synthetic class that wraps such a builtin needs `s_reject_nul_byte` (or the SPL
+  `with_nul_refusal`) so the error names the public function.
 - **`requirements`** — an optional source-dependent resolver layered over the
   descriptor's fixed requirements. Do not rediscover bridges or runtime features from
   PHP names later in the pipeline.

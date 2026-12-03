@@ -19,6 +19,10 @@ use elephc::codegen_support::platform::Target;
 mod not_serializable;
 #[path = "serialize/private_slot_shadowing.rs"]
 mod private_slot_shadowing;
+#[path = "serialize/stdclass_dynamic_properties.rs"]
+mod stdclass_dynamic_properties;
+#[path = "serialize/untyped_property_hydration.rs"]
+mod untyped_property_hydration;
 
 /// Verifies `serialize()` formats each scalar type exactly like PHP's wire format.
 #[test]
@@ -602,7 +606,7 @@ echo 'survived';
     assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
     assert_eq!(
         out.stdout,
-        "count=count=EX|iter=EX|it=EX|append=EX|a=a=EX|typed=rejected|Exception||survived",
+        "count=0|iter=ok|it=ok|append=ok|a=a=EX|typed=rejected|Exception||survived",
         "{}",
         out.stderr
     );

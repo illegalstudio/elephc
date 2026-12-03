@@ -500,13 +500,22 @@ impl Checker {
         } else {
             crate::types::box_tagged_scalar_array_elements(arg_ty.clone())
         };
+        let hydrates_objects = self.program_can_hydrate_objects;
         for sharer in self.property_sharers(&prop_name, &declaring_class) {
             let Some(class_info) = self.classes.get_mut(&sharer) else {
                 continue;
             };
 
             let property_has_declared_type = class_info.visible_property_is_declared(&prop_name);
-            if !property_has_declared_type {
+            // A program that can hydrate objects keeps its untyped slots Mixed (the argument is
+            // not the only writer), so the slot is not rebound to the argument's type.
+            let hydration_keeps_mixed = hydrates_objects
+                && !class_info.is_internal
+                && class_info
+                    .visible_property_index(&prop_name)
+                    .and_then(|slot| class_info.properties.get(slot))
+                    .is_some_and(|prop| prop.1 == PhpType::Mixed);
+            if !property_has_declared_type && !hydration_keeps_mixed {
                 if let Some(slot) = class_info.visible_property_index(&prop_name) {
                     if let Some(prop) = class_info.properties.get_mut(slot) {
                         prop.1 = stored_ty.clone();

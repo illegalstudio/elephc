@@ -5,6 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
+//! - The contract's `path_arguments` entry makes a NUL byte in the path argument answer `false` (php's null-byte refusal for read-only queries), through the shared registry lowering.
 //! - `check` returns `Union(Int, Bool)` reflecting PHP behaviour where `fileperms`
 //!   returns the file's permissions as an integer on success or `false` on failure.
 //! - The registry pre-infers arguments before calling this hook.

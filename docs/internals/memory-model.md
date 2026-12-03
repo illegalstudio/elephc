@@ -327,6 +327,53 @@ and rewrites an accepted `int` into a `float` only when the declared type includ
 (`_class_gc_desc_*`) records the slot as `0`: it owns
 no heap reference, and tag 7 there had handed the payload to decref, clone and cycle marking.
 
+An untyped property that no write in the program gives a non-null value stays `Void` in the
+checker and holds the in-band null sentinel in its low word. Its descriptors disagreed the same
+way: `_class_json_desc_*` called it an int (`json_encode` printed `9223372036854775806`) and the
+`var_dump`/`print_r`/`serialize` tables called it a boxed Mixed cell (`var_dump` dereferenced the
+sentinel and crashed). They now carry `NULL_ONLY_PROPERTY_TAG` (8, PHP null), which every walker
+already renders as `NULL` without reading the word, for a non-reference slot of type `Void` or
+`Never` (`property_slot_is_null_only` in `runtime/data/user.rs`). The GC descriptor keeps `0`.
+`__rt_obj_store_prop` drops a hydrated value aimed at such a row because the slot has no storage
+for it; before, it stored a boxed cell there that the GC descriptor did not own. The row is still
+found by name, so the value is dropped and never lands in the object's dynamic-property hash, which
+only an undeclared name reaches. A program that can hydrate objects never has such a slot in a
+class of its own: the checker types its untyped properties `Mixed` (see the type checker notes),
+so the tag-8 row and this drop only apply to programs that cannot reach the unserializer.
+
+Internal invariant check, not PHP behaviour. `__rt_obj_store_prop` stores the parsed value into the
+slot the row describes, so the slot must be able to hold that value's representation. For a
+declared property the check is PHP's (the `TypeError` of the declared type). For an untyped
+property the checker's rule above keeps the slot `Mixed`, which holds everything. A slot that
+still has a concrete inferred type can only be hit by a hydration path the checker's walk did not
+see (a class the compiler declares itself, or a name built at run time; a dynamic call of a builtin
+by name is not compiled today, so no PHP program reaches this at the time of writing), and storing
+there would misread the value (a string's address as an int, a crafted integer followed as an
+array pointer). The `_class_serpdiag_*` row of such a slot therefore lists the parsed-value tags
+that are safe, and any other value raises the same `TypeError` as a declared type
+("Cannot assign string to property C::$d of type int"; `null` names a null-only slot).
+`untyped_slot_accepted_mask` (`runtime/data/user.rs`) derives the set from the slot's storage type:
+
+| slot storage            | safe parsed tags | reason |
+|-------------------------|------------------|--------|
+| `int`                   | int              | the payload word is the value; null has no representation (the null sentinel is a legal int) |
+| `float`                 | float            | an int would be read as double bits; there is no int-to-float coercion |
+| `bool`                  | bool             | |
+| `string`                | string           | pointer and length |
+| `array<mixed>`          | array            | the parsed hash is rebuilt as a boxed-element list |
+| `array<T>`, `T` raw     | none             | the rebuilt list holds boxed elements, readers expect raw `T` |
+| assoc array of `mixed`  | array            | the parsed hash is stored as is |
+| assoc array, raw values | none             | as the raw list |
+| object                  | object, null     | the null pointer is the null of an object slot; the class is not checked, as for a declared object slot |
+| null-only (`Void`)      | null             | the slot owns nothing; a parsed null is dropped, anything else raises |
+| callable                | none             | a parsed value is never a callable descriptor |
+| `mixed`, boxed union, inline `?int` pair, reference cell of `mixed` | all | the box is stored as is; the `?int` arm turns a non-int into null |
+
+A reference slot follows the type of the cell it points to. The checker's own refinement keeps
+the matching rule for runtime-named writes (`refined_untyped_store_tags` in
+`codegen/lower_inst/objects/runtime_property_writes.rs`: int, string, float, bool, object, and no
+array or callable).
+
 ### Pointer values
 
 Pointers are stored as raw 64-bit addresses. An opaque pointer and a typed `ptr<T>` value have the same runtime representation; the type tag only exists in the checker. Null pointers use address `0x0`, and dereference helpers explicitly trap on null via `__rt_ptr_check_nonnull`.
@@ -497,7 +544,10 @@ This is a bounds check, not an optimization. A producer that skips it writes str
 .comm _heap_consolidated_frees, 8 ; _gc_frees at the end of the last allocator consolidation
 .comm _heap_debug_enabled, 8 ; heap-debug toggle
 .comm _gc_collecting, 8     ; cycle collector re-entry guard
-.comm _gc_release_suppressed, 8 ; suppress nested collection during deep free
+.comm _gc_release_suppressed, 8 ; suppress nested collection during deep free (bit 0); bits 1-2 track parked releases
+.comm _free_pending, 8      ; head of the dead containers parked for the enclosing cleanup frame
+.comm _gc_mark_active, 8    ; an outermost marking call is visiting the worklist
+.comm _gc_mark_stack, 8     ; off-heap marking worklist (plus _count and _capacity), freed at the end of every collection
 .comm _gc_allocs, 8         ; allocation counter
 .comm _gc_frees, 8          ; free counter
 .comm _gc_live, 8           ; current live heap footprint in bytes
@@ -1867,7 +1917,7 @@ The runtime data layer is split into fixed shared data, user-program data, and d
 - `_classes_by_name`, `_classes_by_name_count` — case-insensitive class-name lookup table used by `new $variable()` instantiation
 - `_zlib_fwrite_fn`, `_zlib_close_fn`, `_bz2_fwrite_fn`, `_bz2_close_fn`, `_iconv_fwrite_fn`, `_iconv_close_fn` — late-bound stream compression and iconv bridge entry points
 - `_phar_zlib_inflate_init2_fn`, `_phar_zlib_inflate_fn`, `_phar_zlib_inflate_end_fn`, `_phar_bz2_decompress_fn` — late-bound PHAR decompression entry points
-- `_elephc_tls_connect_fn`, `_elephc_tls_connect_insecure_fn`, `_elephc_tls_connect_cafile_fn`, `_elephc_tls_connect_capath_fn`, `_elephc_tls_connect_peer_name_fn`, `_elephc_tls_connect_client_cert_fn`, `_elephc_tls_attach_fd_fn`, `_elephc_tls_attach_fd_client_cert_fn`, `_elephc_tls_read_fn`, `_elephc_tls_write_fn`, `_elephc_tls_close_fn` — late-bound TLS session entry points
+- `_elephc_tls_connect_fn`, `_elephc_tls_connect_relaxed_fn`, `_elephc_tls_connect_cafile_fn`, `_elephc_tls_connect_capath_fn`, `_elephc_tls_connect_peer_name_fn`, `_elephc_tls_connect_client_cert_fn`, `_elephc_tls_attach_fd_fn`, `_elephc_tls_attach_fd_client_cert_fn`, `_elephc_tls_read_fn`, `_elephc_tls_write_fn`, `_elephc_tls_close_fn` — late-bound TLS session entry points
 - `_elephc_crypto_hash_fn`, `_elephc_crypto_hmac_fn`, `_elephc_crypto_init_fn`, `_elephc_crypto_update_fn`, `_elephc_crypto_final_fn`, `_elephc_crypto_clone_fn`, `_elephc_crypto_free_fn`, `_elephc_crypto_is_finalized_fn`, `_elephc_openssl_cipher_iv_length_fn`, `_elephc_openssl_cipher_methods_fn`, `_elephc_openssl_encrypt_fn`, `_elephc_openssl_decrypt_fn` — late-bound hashing, incremental-context, and OpenSSL-compatible symmetric-crypto entry points
 - `_elephc_bcmath_add_fn`, `_elephc_bcmath_sub_fn`, `_elephc_bcmath_mul_fn`, `_elephc_bcmath_div_fn`, `_elephc_bcmath_mod_fn`, `_elephc_bcmath_divmod_fn`, `_elephc_bcmath_pow_fn`, `_elephc_bcmath_powmod_fn`, `_elephc_bcmath_sqrt_fn`, `_elephc_bcmath_comp_fn`, `_elephc_bcmath_ceil_fn`, `_elephc_bcmath_floor_fn`, `_elephc_bcmath_round_fn`, `_elephc_bcmath_get_scale_fn`, `_elephc_bcmath_set_scale_fn`, `_elephc_bcmath_last_error_fn`, `_elephc_bcmath_free_fn` — late-bound decimal bridge entry points shared by arithmetic lowering and error/result marshalling
 - `_elephc_iconv_call_fn`, `_elephc_iconv_release_fn`, and `_elephc_curl_*_fn`: late-bound character-set conversion and curl easy, multi, share, callback, and multipart bridge entry points

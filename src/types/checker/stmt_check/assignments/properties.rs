@@ -764,6 +764,14 @@ fn refine_object_property_type(
         let Some(slot) = class_info.visible_property_index(property) else {
             return;
         };
+        // A program that can hydrate objects from data typed this slot Mixed because it has a
+        // writer whose type no assignment shows; no assignment narrows it back.
+        if checker.program_can_hydrate_objects
+            && class_info.properties[slot].1 == PhpType::Mixed
+            && !class_info.is_internal
+        {
+            return;
+        }
         let Some(refined_ty) = refined_untyped_property_assignment_type(
             checker,
             &class_info.properties[slot].1,

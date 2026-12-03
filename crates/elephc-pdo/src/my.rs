@@ -363,8 +363,6 @@ pub struct MyStmt {
     statement: Option<Statement>,
     /// Placeholder-translated SQL retained for the text-protocol emulated path.
     emulated_sql: Option<String>,
-    /// Session quoting mode captured when the emulated statement is created.
-    no_backslash_escape: bool,
     /// Most recent client-rendered SQL, exposed by `debugDumpParams()`.
     pub sent_sql: String,
     /// Maps a bare named placeholder (`name` from `:name`) to its 1-based slot.
@@ -1882,13 +1880,46 @@ fn translate_placeholders_impl(
     (out, named, order, mixed)
 }
 
+/// Renders one bound value as a SQL literal for an emulated prepare. A string
+/// goes through [`my_real_escape`] with the connection's charset and
+/// `NO_BACKSLASH_ESCAPES` status (php quotes each bound string through
+/// `mysql_real_escape_string_quote` the same way), so a multibyte charset
+/// (gbk, big5, sjis) cannot swallow the backslash of an escaped quote. Scalars
+/// keep mysql_common's rendering, and bytes that cannot travel as UTF-8 (the
+/// driver sends the statement as a `str`) become a `0x…` hex literal, which
+/// holds no quote or backslash at all.
+fn render_emulated_value(value: &Value, charset: &str, no_backslash_escape: bool) -> String {
+    if let Value::Bytes(bytes) = value {
+        if std::str::from_utf8(bytes).is_ok() {
+            let escaped = my_real_escape(bytes, charset, no_backslash_escape);
+            // The escape only inserts ASCII bytes, but a lead byte it escapes can split a
+            // multi-byte UTF-8 character; that case falls through to the hex literal.
+            if let Ok(text) = String::from_utf8(escaped) {
+                return format!("'{text}'");
+            }
+        }
+        let mut hex = String::with_capacity(bytes.len() * 2 + 2);
+        hex.push_str("0x");
+        for byte in bytes {
+            hex.push_str(&format!("{byte:02X}"));
+        }
+        if bytes.is_empty() {
+            return "''".to_string();
+        }
+        return hex;
+    }
+    value.as_sql(no_backslash_escape)
+}
+
 /// Replaces the translated statement's real `?` markers with safely quoted
 /// MySQL literals while preserving markers inside comments and quoted regions.
+/// `charset` is the connection's live charset, used to escape bound strings.
 fn interpolate_emulated_sql(
     sql: &str,
     values: &[Value],
     national: &[bool],
     no_backslash_escape: bool,
+    charset: &str,
 ) -> Result<String, String> {
     let bytes = sql.as_bytes();
     let mut out = String::with_capacity(sql.len() + values.len() * 8);
@@ -1953,7 +1984,7 @@ fn interpolate_emulated_sql(
                 if national.get(value_index).copied().unwrap_or(false) {
                     out.push('N');
                 }
-                out.push_str(&value.as_sql(no_backslash_escape));
+                out.push_str(&render_emulated_value(value, charset, no_backslash_escape));
                 value_index += 1;
                 i += 1;
             }
@@ -3228,7 +3259,6 @@ impl MyConn {
                 query_string: sql.to_string(),
                 statement: None,
                 emulated_sql: Some(translated),
-                no_backslash_escape: self.no_backslash_escape(),
                 sent_sql: String::new(),
                 named_map,
                 order,
@@ -3309,7 +3339,6 @@ impl MyConn {
                     query_string: sql.to_string(),
                     statement: Some(statement),
                     emulated_sql: None,
-                    no_backslash_escape: self.no_backslash_escape(),
                     sent_sql: String::new(),
                     named_map,
                     order,
@@ -4219,7 +4248,8 @@ impl MyStmt {
         } else {
             let values = self.build_values();
             let national = self.build_national_flags();
-            match interpolate_emulated_sql(emulated_sql, &values, &national, self.no_backslash_escape) {
+            let live_no_backslash = conn.no_backslash_escape();
+            match interpolate_emulated_sql(emulated_sql, &values, &national, live_no_backslash, conn.charset()) {
                 Ok(sql) => sql,
                 Err(message) => {
                     conn.sqlstate = "HY093".to_string();
@@ -4562,9 +4592,63 @@ mod tests {
             &[Value::Bytes(b"O'Reilly".to_vec()), Value::Int(7)],
             &[false, false],
             false,
+            "utf8mb4",
         )
         .expect("emulated SQL renders");
         assert_eq!(rendered, "SELECT '?', /* ? */ 'O\\'Reilly', 7, ??");
+    }
+
+    /// A bound string whose last byte is a gbk lead (UTF-8 `é` ends in 0xA9) used to
+    /// leave `\'` as `0xA9 0x5C 0x27`, which gbk reads as one character followed by a
+    /// bare quote. The charset-aware escape must not let the quote close the literal:
+    /// it is covered by the value's own escape under gbk and untouched under utf8mb4.
+    #[test]
+    fn emulated_interpolation_escapes_by_the_connection_charset() {
+        let value = [Value::Bytes("\u{e9}' OR 1=1 -- ".as_bytes().to_vec())];
+        let utf8 = interpolate_emulated_sql("SELECT ?", &value, &[false], false, "utf8mb4")
+            .expect("utf8mb4 renders");
+        assert_eq!(utf8, "SELECT '\u{e9}\\' OR 1=1 -- '");
+        let gbk = interpolate_emulated_sql("SELECT ?", &value, &[false], false, "gbk")
+            .expect("gbk renders");
+        // 0xC3 0xA9 is one complete gbk character, so it is copied whole and the
+        // quote after it gets its own backslash: no byte swallows the escape.
+        assert_eq!(gbk, "SELECT '\u{e9}\\' OR 1=1 -- '");
+    }
+
+    /// A UTF-8 value whose multi-byte character ends in a gbk lead byte followed by an
+    /// escaped quote must never produce an odd backslash run the server could pair
+    /// with that lead: the lead is escaped itself (or the value falls back to hex).
+    #[test]
+    fn emulated_interpolation_never_lets_a_lead_byte_swallow_the_escape() {
+        // U+4F60 is E4 BD A0: under gbk E4 BD is a character and A0 is a lone lead.
+        let value = [Value::Bytes("\u{4f60}'".as_bytes().to_vec())];
+        let rendered = interpolate_emulated_sql("SELECT ?", &value, &[false], false, "gbk")
+            .expect("gbk renders");
+        assert!(
+            rendered == "SELECT '\u{4f60}\\''" || rendered.starts_with("SELECT 0x"),
+            "unexpected rendering: {rendered}"
+        );
+        assert!(!rendered.contains("\u{4f60}'"), "bare quote after the lead: {rendered}");
+    }
+
+    /// Under `NO_BACKSLASH_ESCAPES` an emulated string doubles only the quote, and a
+    /// backslash stays literal, whatever the charset.
+    #[test]
+    fn emulated_interpolation_honors_no_backslash_escapes() {
+        let value = [Value::Bytes(b"a\\'b".to_vec())];
+        let rendered = interpolate_emulated_sql("SELECT ?", &value, &[false], true, "gbk")
+            .expect("renders");
+        assert_eq!(rendered, "SELECT 'a\\''b'");
+    }
+
+    /// Bytes that are not valid UTF-8 cannot travel as the statement text, so they
+    /// render as a hex literal: no quote or backslash is left to break out of.
+    #[test]
+    fn emulated_interpolation_hex_encodes_non_utf8_bytes() {
+        let value = [Value::Bytes(vec![0xBF, 0x27, 0x20, 0x4F, 0x52])];
+        let rendered = interpolate_emulated_sql("SELECT ?", &value, &[false], false, "gbk")
+            .expect("renders");
+        assert_eq!(rendered, "SELECT 0xBF27204F52");
     }
 
     /// National string parameters add the `N` introducer only to the matching
@@ -4576,6 +4660,7 @@ mod tests {
             &[Value::Bytes(b"national".to_vec()), Value::Bytes(b"plain".to_vec())],
             &[true, false],
             false,
+            "utf8mb4",
         )
         .expect("emulated national SQL renders");
         assert_eq!(rendered, "SELECT N'national', 'plain'");

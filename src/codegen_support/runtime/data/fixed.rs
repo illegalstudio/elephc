@@ -419,6 +419,9 @@ pub(crate) fn emit_runtime_data_fixed(
     // Default-timezone state: the "TZ=<id>" env buffer (kept alive for putenv), the stored
     // identifier length (0 = none set → date_default_timezone_get returns "UTC"), and the
     // "UTC" literal returned in that default case.
+    // Static broken-down time written by `__rt_tm_fill`: libc's `struct tm` layout (56 bytes)
+    // plus the full signed 64-bit year at offset 56.
+    out.push_str(&comm_directive("_date_tm_buf", 64, target));
     out.push_str(&comm_directive("_php_tz_env", 264, target));
     out.push_str(&comm_directive("_php_default_tz_len", 8, target));
     out.push_str(&comm_directive("_php_tz_save", 264, target));
@@ -657,6 +660,16 @@ pub(crate) fn emit_runtime_data_fixed(
         8,
         target,
     ));
+    // _web_exit_handler: the exception-handler record the --web handler prologue pushes for the
+    // whole request, so an exit() raised after the request's catch-all has ended (a destructor or
+    // output callback that runs at request end) still has a handler to land in.
+    if features.web {
+        out.push_str(&comm_directive(
+            "_web_exit_handler",
+            crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE,
+            target,
+        ));
+    }
     // Heap headers and object-handle side-table indices use 16-byte granules.
     // Keep payload alignment stable when preceding runtime symbols change.
     out.push_str(&comm_directive_aligned("_heap_buf", heap_size, 16, target));
@@ -764,6 +777,13 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_gc_pin_head", 8, target));
     out.push_str(&comm_directive("_gc_pending_throw", 8, target));
     out.push_str(&comm_directive("_gc_release_suppressed", 8, target));
+    out.push_str(&comm_directive("_free_pending", 8, target));
+    for symbol in [
+        "_gc_mark_active", "_gc_mark_stack", "_gc_mark_stack_count", "_gc_mark_stack_capacity",
+        "_cmp_guard_obj", "_cmp_guard_depth",
+    ] {
+        out.push_str(&comm_directive(symbol, 8, target));
+    }
     out.push_str(&comm_directive("_hash_write_guard_top", 8, target));
     out.push_str(&comm_directive("_gc_runs", 8, target));
     out.push_str(&comm_directive("_gc_safe_point_credit", 8, target));
@@ -881,6 +901,14 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&format!(
         ".globl _hash_append_err_msg\n_hash_append_err_msg:\n    .ascii {:?}\n",
         super::HASH_APPEND_ERROR_MSG
+    ));
+    out.push_str(&format!(
+        ".globl _compare_stack_err_msg\n_compare_stack_err_msg:\n    .ascii {:?}\n",
+        super::COMPARE_STACK_ERROR_MSG
+    ));
+    out.push_str(&format!(
+        ".globl _compare_cycle_err_msg\n_compare_cycle_err_msg:\n    .ascii {:?}\n",
+        super::COMPARE_CYCLE_ERROR_MSG
     ));
     out.push_str(&format!(
         ".globl _mixed_sort_non_scalar_msg\n_mixed_sort_non_scalar_msg:\n    .ascii {:?}\n",
@@ -1293,11 +1321,13 @@ pub(crate) fn emit_runtime_data_fixed(
     // actually open https URLs reference elephc-tls (and pull in -lelephc_tls
     // at link time); other programs keep the runtime libc-only.
     out.push_str(&comm_directive("_elephc_tls_connect_fn", 8, target));
-    // _elephc_tls_connect_insecure_fn: same shape as _elephc_tls_connect_fn
-    // but dispatched when the caller has set ssl.verify_peer = false on the
-    // stream context. The runtime picks one over the other at https_open
-    // time so non-TLS programs still don't link elephc-tls.
-    out.push_str(&comm_directive("_elephc_tls_connect_insecure_fn", 8, target));
+    // _elephc_tls_connect_relaxed_fn: dispatched when the stream context relaxes
+    // one verification check (ssl.verify_peer / verify_peer_name false,
+    // allow_self_signed true). Takes (peer_name ptr/len, flags) after the port;
+    // each flag bit relaxes only its own check. The runtime picks it over the
+    // secure variant at https_open time so non-TLS programs still don't link
+    // elephc-tls.
+    out.push_str(&comm_directive("_elephc_tls_connect_relaxed_fn", 8, target));
     // _elephc_tls_connect_cafile_fn: dispatched when the caller has set
     // ssl.cafile on the stream context. Same late-binding pattern; takes two
     // extra args (cafile path ptr/len) that the secure/insecure variants ignore.

@@ -77,9 +77,18 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("stp x0, x1, [sp, #0]");                                // save both boxed operands for the later helper calls
     emitter.instruction("str x2, [sp, #16]");                                   // save the current recursion depth
     emitter.instruction("stp x3, x4, [sp, #80]");                               // save optional numeric reference storage across warnings
+    // -- a top-level comparison starts with no remembered object for the cycle test --
+    super::stack_error::emit_guard_reset_at_top_level(emitter, "x2", "__rt_mle_guard_kept");
+    // -- a level near the stack floor raises PHP's comparison Error; the depth cap only
+    //    applies when no floor is published --
+    super::stack_error::emit_stack_check(emitter, "__rt_mle_level_ok", Some("__rt_mle_depth_cap"));
+    emitter.label("__rt_mle_depth_cap");
+    emitter.instruction("ldr x2, [sp, #16]");                                   // reload the recursion depth for the fallback cap
     abi::emit_load_int_immediate(emitter, "x9", MAX_LOOSE_EQ_DEPTH);
     emitter.instruction("cmp x2, x9");                                          // has the walk reached the cyclic-structure cap?
     emitter.instruction("b.ge __rt_mle_false");                                 // stop instead of recursing into a cycle forever
+    emitter.label("__rt_mle_level_ok");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the left boxed operand for unboxing
 
     // -- unbox both operands into concrete tag/payload triples --
     emitter.instruction("bl __rt_mixed_unbox");                                 // left cell -> x0=tag, x1=lo, x2=hi
@@ -406,9 +415,16 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the current recursion depth
     emitter.instruction("mov QWORD PTR [rbp - 88], rcx");                       // save optional left numeric reference storage
     emitter.instruction("mov QWORD PTR [rbp - 96], r8");                        // save optional right numeric reference storage
+    // -- a top-level comparison starts with no remembered object for the cycle test --
+    super::stack_error::emit_guard_reset_at_top_level(emitter, "rdx", "__rt_mle_guard_kept");
+    // -- a level near the stack floor raises PHP's comparison Error; the depth cap only
+    //    applies when no floor is published --
+    super::stack_error::emit_stack_check(emitter, "__rt_mle_level_ok", Some("__rt_mle_depth_cap"));
+    emitter.label("__rt_mle_depth_cap");
     abi::emit_load_int_immediate(emitter, "r10", MAX_LOOSE_EQ_DEPTH);
     emitter.instruction("cmp rdx, r10");                                        // has the walk reached the cyclic-structure cap?
     emitter.instruction("jge __rt_mle_false");                                  // stop instead of recursing into a cycle forever
+    emitter.label("__rt_mle_level_ok");
 
     // -- unbox both operands into concrete tag/payload triples --
     emitter.instruction("mov rax, rdi");                                        // move the left cell into the unbox input register

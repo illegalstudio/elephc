@@ -134,6 +134,8 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "offsetunset"
                 | "append"
                 | "getarraycopy"
+                | "__serialize"
+                | "__unserialize"
         ),
         "ArrayObject" => matches!(
             method_key,
@@ -148,6 +150,8 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "offsetunset"
                 | "append"
                 | "getarraycopy"
+                | "__serialize"
+                | "__unserialize"
         ),
         "SplFixedArray" => matches!(
             method_key,
@@ -220,6 +224,8 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "compare"
                 | "__elephcbestindex"
                 | "__elephcremoveat"
+                | "__serialize"
+                | "__unserialize"
         ),
         "SplMaxHeap" | "SplMinHeap" => matches!(method_key, "compare"),
         "SplPriorityQueue" => matches!(
@@ -244,6 +250,8 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "__elephcbestindex"
                 | "__elephcoutputat"
                 | "__elephcremoveat"
+                | "__serialize"
+                | "__unserialize"
         ),
         "SplObjectStorage" => matches!(
             method_key,
