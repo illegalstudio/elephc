@@ -15,9 +15,49 @@ pub(super) fn release_expr_statement_result(
     value: LoweredValue,
     span: Span,
 ) {
+    if drop_pure_discarded_boxed_element_call(ctx, value) {
+        return;
+    }
     if ctx.value_needs_release_after_use(value) {
         crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
     }
+}
+
+/// Removes a discarded `array_unique()`/`array_search()`/`array_fill_keys()`/`array_combine()`
+/// call whose effects, resolved from the checked operand types, are pure.
+///
+/// The AST optimizer types a non-literal operand with the contract's `mixed` placeholder, so
+/// it keeps every such call in case the array holds boxed elements (whose comparison warns or
+/// runs `__toString()`). EIR has the real types: a typed array leaves the call pure, and its
+/// result is the only thing it produces. Dropping it here, after the operands were evaluated
+/// and released, keeps a discarded typed call (`array_fill_keys($floats, 0);`) from reaching
+/// a backend lowering it never needed, which is what removing it at the AST level used to do.
+fn drop_pure_discarded_boxed_element_call(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+) -> bool {
+    use crate::ir::{Immediate, RuntimeCallTarget, RuntimeFnId};
+    let Some(inst) = ctx.builder.value_defining_instruction(value.value) else {
+        return false;
+    };
+    let target = match inst.immediate {
+        Some(Immediate::RuntimeCall(
+            RuntimeCallTarget::Function(target) | RuntimeCallTarget::ProfiledFunction { target, .. },
+        )) if inst.op == Op::RuntimeCall => target,
+        _ => return false,
+    };
+    if !matches!(
+        target,
+        RuntimeFnId::ArrayUnique
+            | RuntimeFnId::ArraySearch
+            | RuntimeFnId::ArrayFillKeys
+            | RuntimeFnId::ArrayCombine
+    ) || !inst.effects.is_pure()
+    {
+        return false;
+    }
+    ctx.builder.neutralize_value_definition(value.value);
+    true
 }
 
 /// Emits the statement-boundary concat-buffer reset expected by the ASM backend.
