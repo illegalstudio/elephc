@@ -113,10 +113,27 @@ pub fn inject_if_used(
     // call, and a function the program declares under one of their names (php refuses to redeclare a
     // visible one) answers that name itself.
     let strict = crate::strict_php::is_enabled();
+    // A wrapper calls its builtin directly, and a builtin backed by a compiler prelude lowers to
+    // that prelude's helper: a wrapper whose helpers are not declared (the string was only text,
+    // `text(...['strrev', 'xml_set_element_handler'])`) would call a function that does not
+    // exist, so it is not built. The helpers are declared when the program calls the builtin or
+    // names it where a declared `callable` keeps the string.
+    let declared_functions: std::collections::HashSet<String> = program
+        .iter()
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::FunctionDecl { name, .. } => Some(name.trim_start_matches('\\').to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
     let wrappers: Vec<Stmt> = names
         .iter()
         .filter(|name| {
             crate::types::checker::builtins::is_php_visible_builtin_function_for_target(name, strict, target)
+        })
+        .filter(|name| {
+            crate::builtins::registry::callable_wrapper_prelude_helpers(name).iter().all(|helper| {
+                declared_functions.contains(&helper.to_ascii_lowercase())
+            })
         })
         .filter_map(|name| wrapper_of(name))
         .collect();
