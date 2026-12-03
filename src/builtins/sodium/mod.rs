@@ -451,6 +451,8 @@ mod tests {
     #[test]
     fn declared_result_families_are_distinct() {
         let input = |name| BuiltinSemanticInput {
+            semantic_profile: elephc_semantics::SemanticProfile::PERMISSIVE,
+            source_mode: crate::source::SourceMode::Php,
             name,
             args: &[],
             arg_types: &[],
