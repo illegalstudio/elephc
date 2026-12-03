@@ -187,6 +187,7 @@ impl Checker {
             non_builtin_ref_aliased_locals: HashSet::new(),
             ref_assign_aliased_locals: HashSet::new(),
             by_ref_captured_locals: HashSet::new(),
+            reference_element_locals: HashSet::new(),
             array_push_capture_sites: HashMap::new(),
             boxed_ref_aliased_locals: HashSet::new(),
             conditional_boxed_ref_invalidations: Vec::new(),

@@ -547,6 +547,33 @@ fn test_compound_guard_is_dropped_when_the_operand_can_write_the_place() {
     }
 }
 
+/// A reference element of an array literal aliases the local it is taken from, and the array
+/// carries that alias into any function it is passed to, by value or by reference. The guard
+/// on such a local is dropped across a calling operand: `poke($bucket)` can store `null`
+/// through the element. Covered: a positional, keyed and nested element, a literal with a
+/// spread, `array()` syntax, a by-reference parameter, and `$bucket[0] = &$x`. An array that
+/// only copies the value keeps the guard.
+#[test]
+fn test_compound_guard_is_dropped_for_a_local_aliased_by_a_reference_element() {
+    for (poke, alias) in [
+        ("function poke(array $b): bool { $b[0] = null; return true; }", "$bucket = [&$x];"),
+        ("function poke(array $b): bool { $b['k'] = null; return true; }", "$bucket = ['k' => &$x];"),
+        ("function poke(array $b): bool { $b[0][0] = null; return true; }", "$bucket = [[&$x]];"),
+        ("function poke(array $b): bool { $b[1] = null; return true; }", "$bucket = [1, &$x, ...[2]];"),
+        ("function poke(array $b): bool { $b[0] = null; return true; }", "$bucket = array(&$x);"),
+        ("function poke(array &$b): bool { $b[0] = null; return true; }", "$bucket = [&$x];"),
+        ("function poke(array $b): bool { $b[0] = null; return true; }", "$bucket = []; $bucket[0] = &$x;"),
+    ] {
+        let source = format!(
+            "<?php declare(strict_types=1); {poke} function g(?string $x): string {{ {alias} if ($x === null || !poke($bucket)) {{ return ''; }} return $x; }}"
+        );
+        expect_error(&source, "return type expects string, got string|null");
+    }
+    expect_no_error(
+        "<?php declare(strict_types=1); function poke(array $b): bool { return count($b) > 0; } function g(?string $x): string { $bucket = [$x]; if ($x === null || !poke($bucket)) { return ''; } return $x; }",
+    );
+}
+
 /// A regex output rebound in one `if` arm keeps its capture type in the sibling arm. The shared
 /// environment used to carry the rebound `mixed` into the `else`, where the capture then passed
 /// for a `string` argument.

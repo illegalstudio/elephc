@@ -697,6 +697,12 @@ pub(crate) struct Checker {
     pub ref_assign_aliased_locals: HashSet<String>,
     /// Locals already captured by reference at this point in the current body.
     pub by_ref_captured_locals: HashSet<String>,
+    /// Locals a reference element of an array literal was taken from (`$bucket = [&$x]`,
+    /// `['k' => &$x]`, `[[&$x]]`). The element shares the local's cell and travels with the
+    /// array, so any code that receives the array can rebind the local. Consulted only by
+    /// [`Checker::local_binding_is_unaliased`]: the facts kept about a local across code that
+    /// may run user code need the local to be unreachable from that code.
+    pub reference_element_locals: HashSet<String>,
     /// Earlier by-reference captures whose native element layout a later push must preserve.
     pub array_push_capture_sites: HashMap<String, HashSet<Span>>,
     /// Current local bindings that alias a managed container entry whose physical cell payload
@@ -935,6 +941,7 @@ pub(crate) struct SavedLocalBindingScope {
     non_builtin_ref_aliased: HashSet<String>,
     ref_assign_aliased: HashSet<String>,
     by_ref_captured: HashSet<String>,
+    reference_elements: HashSet<String>,
     array_push_capture_sites: HashMap<String, HashSet<Span>>,
     boxed_ref_aliased: HashSet<String>,
     boxed_ref_invalidations: Vec<HashSet<String>>,
@@ -1160,6 +1167,7 @@ impl Checker {
             ),
             ref_assign_aliased: std::mem::take(&mut self.ref_assign_aliased_locals),
             by_ref_captured: std::mem::take(&mut self.by_ref_captured_locals),
+            reference_elements: std::mem::take(&mut self.reference_element_locals),
             array_push_capture_sites: std::mem::take(&mut self.array_push_capture_sites),
             boxed_ref_aliased: std::mem::take(&mut self.boxed_ref_aliased_locals),
             boxed_ref_invalidations: std::mem::take(
@@ -1209,6 +1217,7 @@ impl Checker {
         self.non_builtin_ref_aliased_locals = saved.non_builtin_ref_aliased;
         self.ref_assign_aliased_locals = saved.ref_assign_aliased;
         self.by_ref_captured_locals = saved.by_ref_captured;
+        self.reference_element_locals = saved.reference_elements;
         self.array_push_capture_sites = saved.array_push_capture_sites;
         self.boxed_ref_aliased_locals = saved.boxed_ref_aliased;
         self.conditional_boxed_ref_invalidations = saved.boxed_ref_invalidations;
@@ -1371,6 +1380,7 @@ impl Checker {
         self.boxed_parameter_locals.remove(name);
         self.array_push_capture_sites.remove(name);
         self.by_ref_captured_locals.remove(name);
+        self.reference_element_locals.remove(name);
         self.invalidate_boxed_ref_alias_binding(name);
         self.closure_return_types.remove(name);
         self.callable_sigs.remove(name);
@@ -1449,6 +1459,21 @@ impl Checker {
     /// through while the other stops at is exactly how the checker and the pre-scan drift apart.
     pub(crate) fn record_reference_alias_root(&mut self, expr: &Expr) {
         self.record_reference_alias_root_with_origin(expr, true);
+    }
+
+    /// Records the local a reference element of an array literal is taken from.
+    ///
+    /// `place` is the operand of `&`. A place inside the local (`&$x[0]`) counts as well: a
+    /// write through the element can turn a null or scalar `$x` into an array. A property
+    /// place does not, because a write through `$x->p` cannot rebind `$x` itself.
+    pub(crate) fn record_reference_element_local(&mut self, place: &Expr) {
+        let mut current = place;
+        while let ExprKind::ArrayAccess { array: base, .. } | ExprKind::ErrorSuppress(base) = &current.kind {
+            current = base;
+        }
+        if let ExprKind::Variable(name) = &current.kind {
+            self.reference_element_locals.insert(name.clone());
+        }
     }
 
     /// Records a registry builtin's by-reference argument without treating it as an escaped cell.

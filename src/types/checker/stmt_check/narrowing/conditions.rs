@@ -91,6 +91,7 @@ impl Checker {
     pub(in crate::types::checker) fn local_binding_is_unaliased(&self, name: &str) -> bool {
         !(self.eval_barrier_active || self.ref_aliased_locals.contains(name)
             || self.by_ref_captured_locals.contains(name)
+            || self.reference_element_locals.contains(name)
             || self.boxed_ref_aliased_locals.contains(name)
             || self.active_ref_params.contains(name)
             || self.active_external_ref_bindings.contains(name)
