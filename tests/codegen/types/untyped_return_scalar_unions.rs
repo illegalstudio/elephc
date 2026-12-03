@@ -13,36 +13,36 @@
 
 use super::*;
 
-/// Unhinted functions return `int`, `float` and `string` values as themselves: neither
-/// `string` nor `float` absorbs the other returns of the same function.
+/// Unhinted functions return `int`, `float` and `string` values as themselves: `string` does
+/// not absorb the other returns of the same function.
 #[test]
 fn test_unhinted_function_returns_keep_each_scalar_type() {
     let out = compile_and_run(
         r#"<?php
 function int_or_string($x) { if ($x) { return 1; } return "a"; }
-function int_or_float($x) { if ($x) { return 1; } return 2.5; }
 function float_or_string($x) { if ($x) { return 1.5; } return "b"; }
+function bool_or_string($x) { if ($x) { return true; } return "c"; }
 function three_scalars($x) {
     if ($x == 1) { return 7; }
     if ($x == 2) { return "seven"; }
     return 7.5;
 }
 var_dump(int_or_string(true), int_or_string(false));
-var_dump(int_or_float(true), int_or_float(false));
 var_dump(float_or_string(true), float_or_string(false));
+var_dump(bool_or_string(true), bool_or_string(false));
 var_dump(three_scalars(1), three_scalars(2), three_scalars(3));
 echo int_or_string(true) + 1, " ", int_or_string(false) . "x", " ", gettype(int_or_string(true)), "\n";
-var_dump([int_or_string(true), int_or_float(true)], int_or_string(true) === 1);
+var_dump([int_or_string(true), float_or_string(true)], int_or_string(true) === 1);
 "#,
     );
     assert_eq!(
         out,
         r#"int(1)
 string(1) "a"
-int(1)
-float(2.5)
 float(1.5)
 string(1) "b"
+bool(true)
+string(1) "c"
 int(7)
 string(5) "seven"
 float(7.5)
@@ -51,7 +51,7 @@ array(2) {
   [0]=>
   int(1)
   [1]=>
-  int(1)
+  float(1.5)
 }
 bool(true)
 "#
@@ -65,7 +65,7 @@ fn test_unhinted_method_returns_keep_each_scalar_type() {
         r#"<?php
 class Box {
     public function pick($x) { if ($x) { return 1; } return "a"; }
-    public static function make($x) { if ($x) { return 2; } return 2.5; }
+    public static function make($x) { if ($x) { return 2.5; } return "m"; }
 }
 $b = new Box();
 var_dump($b->pick(true), $b->pick(false), Box::make(true), Box::make(false));
@@ -75,8 +75,8 @@ var_dump($b->pick(true), $b->pick(false), Box::make(true), Box::make(false));
         out,
         r#"int(1)
 string(1) "a"
-int(2)
 float(2.5)
+string(1) "m"
 "#
     );
 }
@@ -89,7 +89,7 @@ fn test_unhinted_closure_returns_keep_each_scalar_type() {
     let out = compile_and_run(
         r#"<?php
 $arrow = fn($x) => $x ? 1 : "a";
-$float = function ($x) { return $x ? 2 : 3.5; };
+$float = function ($x) { return $x ? 2.5 : "c"; };
 $match = fn($n) => match ($n) { 1 => 10, 2 => "two", default => 3.5 };
 $early = function ($x) { if ($x) { return 4; } return "d"; };
 $list = fn($x) => $x ? [1] : "s";
@@ -103,8 +103,8 @@ var_dump(array_map(fn($v) => $v > 1 ? "big" : $v, [1, 2]));
         out,
         r#"int(1)
 string(1) "a"
-int(2)
-float(3.5)
+float(2.5)
+string(1) "c"
 int(10)
 string(3) "two"
 float(3.5)
@@ -266,4 +266,118 @@ string(1) "1"
 string(3) "abc"
 "#
     );
+}
+
+/// An `int` beside a `float` keeps the coercing `float` fold: the value stays numerically equal,
+/// and the result is returned in a float register instead of a boxed cell, so a hot numeric
+/// helper does not allocate on every call.
+#[test]
+fn test_unhinted_int_or_float_return_stays_unboxed_float() {
+    let source = r#"<?php
+function myclamp(float $x) { if ($x > 1000.0) { return 1000; } return $x * 0.5; }
+$t = 0.0;
+for ($i = 0; $i < 3000; $i++) { $t += myclamp($i * 1.0); }
+echo $t, " ", myclamp(5000.0) + 1, "\n";
+"#;
+    assert_eq!(compile_and_run(source), "2249250 1001\n");
+    let dir = make_cli_test_dir("elephc_untyped_int_float_return");
+    let (user_asm, _runtime_asm, _libraries) =
+        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
+    let _ = std::fs::remove_dir_all(&dir);
+    let start = user_asm.find("fn_myclamp:").expect("myclamp body label");
+    let end = user_asm[start..].find("fn_myclamp_epilogue:").expect("myclamp epilogue label");
+    let body = &user_asm[start..start + end];
+    assert!(!body.contains("__rt_mixed_from_value"), "int/float return was boxed:\n{body}");
+}
+
+/// Conditionally included variants of one unhinted function whose inferred returns differ
+/// (`"b"` beside `1` or `"a"`) share the joined return type instead of failing to compile.
+#[test]
+fn test_unhinted_function_variants_join_their_inferred_returns() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                r#"<?php
+$pick = count($argv) > 5 ? 1 : 0;
+if ($pick) { include 'left.php'; } else { include 'right.php'; }
+var_dump(pick(true), pick(false));
+"#,
+            ),
+            ("left.php", r#"<?php function pick($x) { return "b"; }"#),
+            ("right.php", r#"<?php function pick($x) { if ($x) { return 1; } return "a"; }"#),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "int(1)\nstring(1) \"a\"\n");
+}
+
+/// `array_search()`, `array_unique()`, `array_flip()`, `array_fill_keys()` and `array_combine()`
+/// accept a list built from an unhinted `int|string|bool` function: its elements are boxed, and
+/// each builtin compares or keys them by value, as PHP does.
+#[test]
+fn test_array_builtins_accept_list_of_unhinted_mixed_scalar_returns() {
+    let out = compile_and_run(
+        r#"<?php
+function f($x) { if ($x == 1) { return 1; } if ($x == 7) { return true; } return "s$x"; }
+$a = [f(0), f(1), f(2), f(0), f(7)];
+var_dump(array_search("s2", $a), array_search(1, $a), array_search("1", $a, true), array_search("zz", $a), array_search(true, $a, true));
+var_dump(array_unique($a), array_flip([f(0), f(1), f(2)]), array_fill_keys($a, 0));
+var_dump(array_combine([f(1), f(2), f(7)], [10, 20, 30]));
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"int(2)
+int(1)
+bool(false)
+int(4)
+int(4)
+array(3) {
+  [0]=>
+  string(2) "s0"
+  [1]=>
+  int(1)
+  [2]=>
+  string(2) "s2"
+}
+array(3) {
+  ["s0"]=>
+  int(0)
+  [1]=>
+  int(1)
+  ["s2"]=>
+  int(2)
+}
+array(3) {
+  ["s0"]=>
+  int(0)
+  [1]=>
+  int(0)
+  ["s2"]=>
+  int(0)
+}
+array(2) {
+  [1]=>
+  int(30)
+  ["s2"]=>
+  int(20)
+}
+"#
+    );
+}
+
+/// A recursive call whose result is discarded (`walk($n - 1);`) reaches no `return`, so it does
+/// not make the function fall back to the coercing fold: `walk(1)` is still `int(1)`.
+#[test]
+fn test_discarded_recursive_call_keeps_each_scalar_return() {
+    let out = compile_and_run(
+        r#"<?php
+function walk($n) { if ($n > 0) { walk($n - 1); } if ($n % 2) { return 1; } return "even"; }
+function fact($n) { return $n <= 1 ? 1 : $n * fact($n - 1); }
+function outer($x) { $f = fact(3); if ($x) { return $f; } return "none"; }
+var_dump(walk(1), walk(2), outer(true), outer(false));
+"#,
+    );
+    assert_eq!(out, "int(1)\nstring(4) \"even\"\nint(6)\nstring(4) \"none\"\n");
 }

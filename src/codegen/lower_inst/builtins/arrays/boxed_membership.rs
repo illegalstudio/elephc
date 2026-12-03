@@ -4,6 +4,7 @@
 //! Called from:
 //! - `super::callback_builtins::lower_in_array_with_mode()`.
 //! - `super::boxed_reduce::lower_array_reduce()` for borrowed argument cells.
+//! - `super::callback_builtins::lower_array_search()` for packed `array<mixed>` haystacks.
 //!
 //! Key details:
 //! - Stack cells borrow EIR operands and never acquire or release their payloads.
@@ -58,6 +59,57 @@ pub(super) fn lower_dynamic_membership(
         ctx, "in_array(): Argument #2 ($haystack) must be of type array",
     );
     ctx.emitter.label(&valid);
+    Ok(())
+}
+
+/// Returns true for a packed haystack of boxed elements, which `array_search()` scans by value.
+pub(super) fn is_packed_mixed_haystack(array: &PhpType) -> bool {
+    matches!(array.codegen_repr(), PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed)
+}
+
+/// Searches a packed `array<mixed>` with PHP `==` (or `===` when `strict` is true at run time)
+/// through `__rt_array_search_boxed`, and boxes the found index or `false`.
+///
+/// The scalar fast paths compare raw slot words, which for a boxed element is the cell's
+/// address; this scan compares each element by value with the shared Mixed comparison helpers.
+pub(super) fn lower_dynamic_array_search(
+    ctx: &mut FunctionContext<'_>,
+    needle: ValueId,
+    array: ValueId,
+    strict: Option<ValueId>,
+) -> Result<()> {
+    const STRICT_SLOT: usize = 64;
+    abi::emit_reserve_temporary_stack(ctx.emitter, 80);
+    let flag = abi::int_result_reg(ctx.emitter);
+    match strict {
+        Some(strict) => {
+            let strict_label = ctx.next_label("array_search_boxed_strict");
+            let flag_label = ctx.next_label("array_search_boxed_flag");
+            branch_if_bool_value_true(ctx, strict, &strict_label)?;
+            abi::emit_load_int_immediate(ctx.emitter, flag, 0);
+            abi::emit_jump(ctx.emitter, &flag_label);
+            ctx.emitter.label(&strict_label);
+            abi::emit_load_int_immediate(ctx.emitter, flag, 1);
+            ctx.emitter.label(&flag_label);
+        }
+        None => abi::emit_load_int_immediate(ctx.emitter, flag, 0),
+    }
+    abi::emit_store_to_sp(ctx.emitter, flag, STRICT_SLOT);
+    store_borrowed_cell(ctx, needle, 0)?;
+    store_borrowed_cell(ctx, array, 32)?;
+    abi::emit_load_temporary_stack_slot(
+        ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 2), STRICT_SLOT,
+    );
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 3), 1);
+    for (index, offset) in [(0, 0), (1, 32)] {
+        abi::emit_temporary_stack_address(
+            ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, index), offset,
+        );
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_array_search_boxed");
+    abi::emit_release_temporary_stack(ctx.emitter, 80);
+    // A packed haystack is always a valid array, so the helper answers an index or -1 here.
+    box_array_search_result(ctx);
     Ok(())
 }
 

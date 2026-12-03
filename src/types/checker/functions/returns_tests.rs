@@ -6,7 +6,8 @@
 //! - The `functions::returns` unit test module.
 //!
 //! Key details:
-//! - Different scalar returns widen to `Mixed` instead of one scalar absorbing the other.
+//! - A `string` beside another return widens to `Mixed` instead of absorbing it; `int` beside
+//!   `float` keeps the unboxed `float` fold.
 //! - A body that read an in-flight function's provisional `int` return, and a method sharing a
 //!   vtable slot with an override, keep the coercing fold (`string`/`float` absorb).
 
@@ -22,7 +23,8 @@ fn checked(source: &str) -> CheckResult {
     }
 }
 
-/// Unhinted functions returning different scalars are `mixed`; one scalar stays itself.
+/// Unhinted functions returning a string beside another scalar are `mixed`; `int` beside
+/// `float` stays `float`; one scalar stays itself.
 #[test]
 fn unhinted_function_returns_keep_each_scalar_type() {
     let result = checked(
@@ -39,7 +41,7 @@ string_or_array(true); string_or_false(true);
     );
     let ret = |name: &str| result.functions[name].return_type.clone();
     assert_eq!(ret("int_or_string"), PhpType::Mixed);
-    assert_eq!(ret("int_or_float"), PhpType::Mixed);
+    assert_eq!(ret("int_or_float"), PhpType::Float);
     assert_eq!(ret("float_or_string"), PhpType::Mixed);
     assert_eq!(ret("only_ints"), PhpType::Int);
     assert_eq!(ret("string_or_array"), PhpType::Mixed);
@@ -82,7 +84,23 @@ $b = new Box(); $b->pick(true); Box::make(true);
     );
     let class = |name: &str| &result.classes[name];
     assert_eq!(class("Box").methods["pick"].return_type, PhpType::Mixed);
-    assert_eq!(class("Box").static_methods["make"].return_type, PhpType::Mixed);
+    assert_eq!(class("Box").static_methods["make"].return_type, PhpType::Float);
     assert_eq!(class("Pa").methods["m"].return_type, PhpType::Str);
     assert_eq!(class("Ch").methods["m"].return_type, PhpType::Str);
+}
+
+/// A recursive call whose result is discarded reaches no `return`, so its provisional `int`
+/// return does not switch the function to the coercing fold.
+#[test]
+fn discarded_recursive_call_does_not_force_coercing_fold() {
+    let result = checked(
+        r#"<?php
+function walk($n) { if ($n > 0) { walk($n - 1); } if ($n % 2) { return 1; } return "even"; }
+function used($n) { if ($n > 0) { $r = used($n - 1); } if ($n % 2) { return 1; } return "even"; }
+walk(1); used(1);
+"#,
+    );
+    let ret = |name: &str| result.functions[name].return_type.clone();
+    assert_eq!(ret("walk"), PhpType::Mixed);
+    assert_eq!(ret("used"), PhpType::Str);
 }

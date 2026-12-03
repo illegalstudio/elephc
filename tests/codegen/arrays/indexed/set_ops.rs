@@ -21,8 +21,9 @@ use super::*;
 /// - `array_unique([1,"b",1,4])` answered `1,b,1,4`, PHP answers `1,b,4`
 ///
 /// All three silent. PHP compares these elements by their STRING rendering, which needs a
-/// by-value comparison in the runtime; until that exists the calls are refused, exactly as
-/// `array<string>` already is — its 16-byte slots do not fit these helpers either.
+/// by-value comparison in the runtime; until that exists the set operations are refused, exactly
+/// as `array<string>` already is — its 16-byte slots do not fit these helpers either.
+/// `array_unique` now has one (`__rt_array_unique_mixed`), covered below.
 #[test]
 fn test_value_comparing_builtins_refuse_boxed_elements() {
     for (source, message) in [
@@ -34,10 +35,6 @@ fn test_value_comparing_builtins_refuse_boxed_elements() {
             r#"<?php $a = [1, "b", 3, 4]; $b = [3, "z"]; $r = array_intersect($a, $b);"#,
             "array_intersect compares boxed elements by identity",
         ),
-        (
-            r#"<?php $a = [1, "b", 1, 4]; $r = array_unique($a);"#,
-            "array_unique compares boxed elements by identity",
-        ),
     ] {
         let error = compile_source_expect_backend_error(source);
         assert!(
@@ -47,9 +44,33 @@ fn test_value_comparing_builtins_refuse_boxed_elements() {
     }
 }
 
+/// `array_unique()` over boxed elements compares their string renderings, as PHP does: `1`,
+/// `"1"`, `true` and `1.0` collapse onto the first, and each survivor keeps its original index.
+#[test]
+fn test_array_unique_compares_boxed_elements_by_string_rendering() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [1, "b", 1, 4, "1", true, 1.0];
+var_dump(array_unique($a));
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  string(1) "b"
+  [3]=>
+  int(4)
+}
+"#
+    );
+}
+
 /// Verifies the refusal of BOXED elements did not take the typed cases with it.
 ///
-/// `array_diff`, `array_intersect` and `array_unique` refuse a boxed source because they would
+/// `array_diff` and `array_intersect` refuse a boxed source because they would
 /// compare cell addresses (see `test_error_value_comparing_builtins_refuse_boxed_elements`).
 /// The refusal has to be narrow: an `array<int>` slot IS the value, so raw comparison is the
 /// right one, and these three must keep working. `array_reverse` and `array_merge` share the
