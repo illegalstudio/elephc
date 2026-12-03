@@ -751,8 +751,7 @@ what**, and it is ordered deliberately:
 | `T`, `false` / `bool` | `T\|false` / `T\|bool` | same — a sentinel is not a width |
 | anything with `mixed` | `mixed` | `mixed` admits everything |
 | a union with anything | the normalized union | a union already carries its members |
-| `string`, other scalar | `string` | PHP's coercion order |
-| `float`, other scalar | `float` | PHP's coercion order |
+| two of `int`, `float`, `string` | their union (`int\|string`, `int\|float`, ...) | PHP converts nothing at an unhinted `return` |
 | otherwise | `mixed` | no honest narrower answer |
 
 **Sentinels are never absorbed by a width.** `string` swallowing `false` inferred plain
@@ -761,6 +760,22 @@ caller saw `""` — `$r === false` was simply wrong. `float` did the same with `
 was stringified to `"1"`. `int|false` escaped only because it fell through to `mixed`, which
 carries the value distinctly; that accident is why the defect first looked specific to the
 image builtins that reported it (issue #398).
+
+**No scalar absorbs another one.** `string` and `float` used to absorb the other scalar of
+the pair, following PHP's *coercion* order — but an unhinted `return` performs no coercion, so
+`function f($x) { if ($x) { return 1; } return "a"; }` returned `"1"` and an `int`/`float`
+pair returned `1.0`. They now build the union a declared `: int|string` resolves to.
+`int` beside `bool`/`false` still widens to `mixed`, the same boxed storage. Unhinted closures
+fold their returns the same way, and EIR lowering types a closure or arrow function that
+directly returns a ternary, `?:` or `match` with differently typed scalar arms as `mixed`
+(`direct_closure_return_branch_type` in `src/ir_lower/function.rs`), as the checker's branch
+join does.
+
+A `return f(...)` whose callee is the unhinted function still being resolved (directly or
+through mutual recursion) is skipped by the fold (`fold_inferred_return_infos`): its type is
+only the provisional `int` placeholder of `provisional_return_type`, and the function's own
+return type is the identity of the fold. Without that, `function g($n) { if ($n <= 0) { return
+"x"; } return g($n - 1); }` would widen to `int|string`.
 
 **A union is never absorbed either**, which is what makes the fold survive a *third* return.
 The fold is pairwise, so `false`, `"." . $ext`, `$ext` builds `string|false` from the first

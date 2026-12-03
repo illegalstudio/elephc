@@ -310,11 +310,10 @@ impl Checker {
             } else {
                 declared_ret
             };
-        } else if !all_return_infos.is_empty() {
-            return_type = all_return_infos[0].ty.clone();
-            for return_info in &all_return_infos[1..] {
-                return_type = Self::wider_type(&return_type, &return_info.ty);
-            }
+        } else if let Some(folded) =
+            crate::types::checker::functions::returns::fold_inferred_return_infos(&all_return_infos)
+        {
+            return_type = folded;
         }
 
         let sig = FunctionSig {
