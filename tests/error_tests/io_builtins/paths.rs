@@ -22,9 +22,9 @@ fn test_error_rewind_wrong_args() {
 
 // Verifies readline() rejects two arguments (accepts 0 or 1) — expects "takes 0 or 1 arguments".
 
-// Verifies fgetcsv() rejects zero arguments (accepts 1 to 3) — expects "takes 1 to 3 arguments".
+// Verifies fgetcsv() rejects zero arguments (accepts 1 to 5) — expects "takes 1 to 5 arguments".
 
-// Verifies fputcsv() rejects one argument (accepts 2 to 4) — expects "takes 2 to 4 arguments".
+// Verifies fputcsv() rejects one argument (accepts 2 to 6) — expects "takes 2 to 6 arguments".
 
 // Verifies dirname() rejects zero arguments (accepts 1 or 2) — expects "takes 1 or 2 arguments".
 
@@ -81,13 +81,23 @@ fn test_error_readline_wrong_args() {
 /// Verifies the error diagnostic for fgetcsv wrong args.
 #[test]
 fn test_error_fgetcsv_wrong_args() {
-    expect_error("<?php fgetcsv();", "fgetcsv() takes 1 to 3 arguments");
+    expect_error("<?php fgetcsv();", "fgetcsv() takes 1 to 5 arguments");
 }
 
 /// Verifies the error diagnostic for fputcsv wrong args.
 #[test]
 fn test_error_fputcsv_wrong_args() {
-    expect_error("<?php fputcsv(1);", "fputcsv() takes 2 to 4 arguments");
+    expect_error("<?php fputcsv(1);", "fputcsv() takes 2 to 6 arguments");
+}
+
+/// Verifies the error diagnostics for str_getcsv() argument counts outside 1 to 4.
+#[test]
+fn test_error_str_getcsv_wrong_args() {
+    expect_error("<?php str_getcsv();", "str_getcsv() takes 1 to 4 arguments");
+    expect_error(
+        r#"<?php str_getcsv("a", ",", "\"", "", 1);"#,
+        "str_getcsv() takes 1 to 4 arguments",
+    );
 }
 
 /// Verifies the error diagnostic for dirname wrong args.

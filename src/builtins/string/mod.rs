@@ -161,6 +161,7 @@ pub mod sprintf;
 pub mod sscanf;
 pub mod str_contains;
 pub mod str_ends_with;
+pub mod str_getcsv;
 pub mod str_ireplace;
 pub mod str_pad;
 pub mod str_repeat;

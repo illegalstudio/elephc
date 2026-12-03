@@ -719,6 +719,16 @@ Because elephc maps the `Closure` type hint onto its callable descriptor type, a
   is not reported. `#[Export]` functions are not widened either: `--emit phpext` asks for an
   explicit `?T` there.
 
+- CSV builtins (`str_getcsv()`, `fgetcsv()`, `fputcsv()`) differ from PHP 8.5 in compiled
+  code in five ways. A blank record parses to `[""]`, where PHP returns `[null]`: rows are
+  typed `array<string>`. `fputcsv()` accepts only arrays of strings; an array of ints, floats or
+  mixed values is refused at compile time. When `$escape` is omitted and the separator or
+  enclosure is invalid, the `$escape` deprecation is printed before the `ValueError`, where PHP
+  throws first and prints nothing. The `SplFileObject` CSV methods never raise PHP's
+  `$escape` deprecation. Parsing is byte-wise (the C locale): multibyte separators and
+  locale-dependent `mblen()` behaviour are not modelled. Opaque `eval()` returns `[null]`,
+  accepts any array in `fputcsv()`, and orders the `ValueError` before the deprecation.
+
 ### Filesystem functions not implemented
 
 These standard PHP filesystem functions are intentionally absent from elephc because they have no meaningful semantics in a compiled native binary:

@@ -28,6 +28,8 @@
 //!   migrated from `src/types/checker/builtins/io/files.rs` (io batch C2).
 //! - `pathinfo` owns the relocated `pathinfo_static_flag_value` helper (was in io/paths.rs).
 //! - `stat_support` holds `stat_result_type` shared by stat/lstat/fstat check hooks.
+//! - `csv_support` holds the CSV descriptor and `$escape`-deprecation hook shared by
+//!   fgetcsv/fputcsv/str_getcsv.
 //! - `touch` owns the relocated `check_touch` helper (was in io/files.rs).
 //! - Add `pub mod <name>;` here for every new io builtin home.
 
@@ -154,6 +156,7 @@ pub mod rmdir;
 pub mod scandir;
 pub mod stat;
 pub(crate) mod stat_support;
+pub(crate) mod csv_support;
 pub mod stream_bucket_append;
 pub mod stream_bucket_make_writeable;
 pub mod stream_bucket_new;

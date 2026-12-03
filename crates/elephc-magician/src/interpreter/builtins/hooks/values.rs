@@ -327,6 +327,8 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Iconv,
     /// Dispatches `strlen(...)` and `mb_strlen(...)`.
     Strlen,
+    /// Dispatches `str_getcsv(...)`.
+    StrGetcsv,
     /// Dispatches `str_repeat(...)`.
     StrRepeat,
     /// Dispatches `strval(...)`.
@@ -775,6 +777,7 @@ impl EvalValuesHook {
                 "strlen" => one_arg(evaluated_args, values, eval_strlen_result),
                 _ => Err(EvalStatus::RuntimeFatal),
             },
+            Self::StrGetcsv => eval_str_getcsv_values_result(evaluated_args, context, values),
             Self::StrRepeat => two_args(evaluated_args, values, eval_str_repeat_result),
             Self::Strval => one_arg(evaluated_args, values, |value, values| {
                 eval_strval_result(value, context, values)

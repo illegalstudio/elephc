@@ -213,6 +213,9 @@ pub(super) fn lower(
                     "__rt_str_ends_with",
                 )
         }),
+        RuntimeFnId::StrGetcsv => Some({
+            crate::codegen::lower_inst::builtins::io::lower_str_getcsv(ctx, inst)
+        }),
         RuntimeFnId::StrIreplace => Some({
             crate::codegen::lower_inst::builtins::strings::lower_string_replace(
                     ctx,

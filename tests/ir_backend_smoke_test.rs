@@ -6066,11 +6066,11 @@ fclose($tmp);
 fn ir_backend_handles_stream_csv_round_trip() {
     let source = r#"<?php
 $out = fopen("csv.txt", "w");
-echo fputcsv($out, ["hello", "world"]);
+echo fputcsv($out, ["hello", "world"], escape: "\\");
 fclose($out);
 echo ":";
 $in = fopen("csv.txt", "r");
-$row = fgetcsv($in);
+$row = fgetcsv($in, escape: "\\");
 fclose($in);
 echo $row[0] . ":" . $row[1] . ":" . gettype($row);
 "#;

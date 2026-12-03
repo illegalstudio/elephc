@@ -958,6 +958,9 @@ pub(crate) fn emit_runtime_data_fixed(
         ".globl _iconv_strpos_offset_msg\n_iconv_strpos_offset_msg:\n    .ascii {:?}\n",
         ICONV_STRPOS_OFFSET_MSG
     ));
+    for (symbol, message) in super::CSV_VALUE_ERROR_MESSAGES {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii {:?}\n", message));
+    }
     out.push_str(&format!(
         ".globl _hash_unknown_algo_msg\n_hash_unknown_algo_msg:\n    .ascii {:?}\n",
         HASH_UNKNOWN_ALGO_MSG
