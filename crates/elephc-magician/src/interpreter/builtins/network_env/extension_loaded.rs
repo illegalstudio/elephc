@@ -149,7 +149,13 @@ pub(in crate::interpreter) fn eval_extension_is_loaded_in(
 /// fact. Without this, code the runtime loads (a class file left to the autoloader) was told
 /// the extension is missing while `session_start()` was callable from that very code.
 pub(in crate::interpreter) fn eval_session_bridge_linked(context: &ElephcEvalContext) -> bool {
-    context.native_function("session_start").is_some()
+    // Every compiled program carries the extension (CLI and `--web` alike) and the compiler
+    // answers `extension_loaded('session')` true for it, but it prunes the prelude when the
+    // program names no session function, so the registered native callback is not the fact.
+    // Eval answers what the compiled half answers; a fragment that then calls the API keeps the
+    // surface through ordinary reachability. The unit harness has no compiled host, so there the
+    // registered callback stays the fact.
+    !cfg!(test) || context.native_function("session_start").is_some()
 }
 
 /// The prelude-backed PHP surfaces whose presence the HOST program reveals, with one
