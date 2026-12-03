@@ -240,7 +240,7 @@ pub(crate) use stream_context_set_option_4::emit_stream_context_set_option_4;
 pub(crate) use stream_copy_to_stream::emit_stream_copy_to_stream;
 pub(crate) use stream_get_contents::emit_stream_get_contents;
 pub(crate) use stream_get_line::emit_stream_get_line;
-pub(crate) use read_ahead::emit_read_ahead;
+pub(crate) use read_ahead::{emit_read_ahead, RAW_COUNT_SYMBOL as READ_AHEAD_RAW_COUNT_SYMBOL};
 pub(crate) use stream_get_meta_data::emit_stream_get_meta_data;
 pub(crate) use zip_stream_meta::emit_zip_register_stream_meta;
 pub(crate) use stream_wrapper_class::emit_stream_wrapper_class;
