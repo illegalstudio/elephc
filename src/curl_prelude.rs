@@ -1194,10 +1194,10 @@ function __elephc_curl_check_stream_option(mixed $value, bool $mustBeWritable): 
         throw new \TypeError("curl_setopt(): supplied argument is not a valid File-Handle resource");
     }
     if ($mustBeWritable) {
-        // elephc NORMALIZES the reported mode to one of "r", "r+", "w" (measured: "w+b"
-        // reports "r+", "ab" reports "w"), where php echoes the mode string verbatim.
-        // Testing for a "+" or a non-"r" first character is therefore correct on both:
-        // php's full set (w/a/x/c and every "+" form) and elephc's normalized three.
+        // elephc reports the fopen() mode string verbatim, like php, for plain-file
+        // fopen() streams; other descriptors (tmpfile(), php://memory, sockets, ...)
+        // fall back to "r", "r+" or "w" from the access mode. Testing for a "+" or a
+        // non-"r" first character is correct for both shapes.
         $mode = "";
         $meta = stream_get_meta_data($value);
         if (array_key_exists("mode", $meta)) {
