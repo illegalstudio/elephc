@@ -171,6 +171,10 @@ pub enum BuiltinArgumentLowering {
     Getenv,
     /// Keep source-sensitive omitted PCNTL defaults absent after named/spread planning.
     PcntlPreserveOmitted,
+    /// Keep omitted trailing defaults absent after named/spread planning, for a builtin whose
+    /// PHP behaviour depends on whether an optional argument was passed at all (the CSV
+    /// builtins raise the `$escape` deprecation only when `$escape` is omitted).
+    PreserveOmitted,
     /// Lower a statically known callback descriptor before its subject.
     PregReplaceCallback,
     /// Keep positional regex operands in raw source order.

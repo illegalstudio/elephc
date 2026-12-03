@@ -100,6 +100,33 @@ fn test_error_str_getcsv_wrong_args() {
     );
 }
 
+/// Verifies the CSV builtins refuse a statically mistyped argument with php's `TypeError`
+/// wording instead of reaching EIR lowering: an array at a string parameter, a scalar at
+/// `fputcsv()`'s `$fields`, and an array at `fgetcsv()`'s `$length`.
+#[test]
+fn test_error_csv_builtins_argument_types() {
+    expect_error(
+        "<?php print_r(str_getcsv([1, 2]));",
+        "str_getcsv(): Argument #1 ($string) must be of type string, array given",
+    );
+    expect_error(
+        r#"<?php print_r(str_getcsv("a,b", escape: [""]));"#,
+        "str_getcsv(): Argument #4 ($escape) must be of type string, array given",
+    );
+    expect_error(
+        r#"<?php $f = fopen("php://memory", "w+"); fputcsv($f, ["a"], [","]);"#,
+        "fputcsv(): Argument #3 ($separator) must be of type string, array given",
+    );
+    expect_error(
+        r#"<?php $f = fopen("php://memory", "w+"); fputcsv($f, "abc", ",", "\"", "");"#,
+        "fputcsv(): Argument #2 ($fields) must be of type array, string given",
+    );
+    expect_error(
+        "<?php print_r(fgetcsv(STDIN, [1]));",
+        "fgetcsv(): Argument #2 ($length) must be of type ?int, array given",
+    );
+}
+
 /// Verifies the error diagnostic for dirname wrong args.
 #[test]
 fn test_error_dirname_wrong_args() {

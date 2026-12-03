@@ -51340,7 +51340,7 @@
     "module": "standard",
     "name": "fgetcsv",
     "semantics": {
-      "argument_lowering": "standard",
+      "argument_lowering": "preserve_omitted",
       "callable": {
         "kind": "static_only",
         "reason": "typed backend operation has no runtime-selected wrapper contract"
@@ -56227,7 +56227,7 @@
     "module": "standard",
     "name": "fputcsv",
     "semantics": {
-      "argument_lowering": "standard",
+      "argument_lowering": "preserve_omitted",
       "callable": {
         "kind": "static_only",
         "reason": "typed backend operation has no runtime-selected wrapper contract"
@@ -175868,7 +175868,7 @@
     "module": "standard",
     "name": "str_getcsv",
     "semantics": {
-      "argument_lowering": "standard",
+      "argument_lowering": "preserve_omitted",
       "callable": {
         "kind": "static_only",
         "reason": "typed backend operation has no runtime-selected wrapper contract"

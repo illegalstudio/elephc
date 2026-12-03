@@ -285,6 +285,66 @@ const EXPECT_H: &str = "2:140001:tail\n\
 2:70004:c\n\
 ";
 
+/// PHP 8.5 fixture I.
+const SRC_I: &str = r##"<?php
+$f = fopen("named.csv", "w+");
+fwrite($f, "a,b\n");
+rewind($f);
+echo implode("|", str_getcsv(string: "x,y")), "\n";
+echo implode("|", str_getcsv("'a,b',c", enclosure: "'")), "\n";
+echo implode("|", fgetcsv($f, length: 0)), "\n";
+echo implode("|", str_getcsv(...["a;b", ";"])), "\n";
+echo fputcsv($f, fields: ["p q"]), "\n";
+echo implode("|", str_getcsv(escape: "", string: "m,n")), "\n";
+echo implode("|", str_getcsv(...["k;l", ";", "\"", ""])), "\n";
+fclose($f);
+unlink("named.csv");
+"##;
+
+/// PHP 8.5 stdout for fixture I.
+const EXPECT_I: &str = "x|y\n\
+a,b|c\n\
+a|b\n\
+a|b\n\
+6\n\
+m|n\n\
+k|l\n\
+";
+
+/// PHP 8.5 fixture J.
+const SRC_J: &str = r##"<?php
+$p = "splctl.csv";
+file_put_contents($p, "a;'b;c';d\n'x''y';z\n");
+$o = new SplFileObject($p, "r+");
+$o->setCsvControl(";", "'", "");
+echo json_encode($o->getCsvControl()), "\n";
+echo json_encode($o->fgetcsv()), "\n";
+echo json_encode($o->fgetcsv(enclosure: "\"")), "\n";
+$o->setFlags(SplFileObject::READ_CSV);
+foreach ($o as $i => $row) { echo $i, ":", json_encode($row), "\n"; if ($i >= 1) { break; } }
+$w = new SplFileObject("splw.csv", "w+");
+$w->setCsvControl("|", "'", "");
+echo $w->fputcsv(["a b", "c|d"]), "\n";
+echo $w->fputcsv(["e", "f g"], ","), "\n";
+$w = null;
+echo file_get_contents("splw.csv");
+$o = null;
+unlink($p);
+unlink("splw.csv");
+"##;
+
+/// PHP 8.5 stdout for fixture J.
+const EXPECT_J: &str = "[\";\",\"'\",\"\"]\n\
+[\"a\",\"b;c\",\"d\"]\n\
+[\"'x''y';z\"]\n\
+0:[\"a\",\"b;c\",\"d\"]\n\
+1:[\"x'y\",\"z\"]\n\
+12\n\
+8\n\
+'a b'|'c|d'\n\
+e,'f g'\n\
+";
+
 /// Verifies `str_getcsv()` follows php-src's parser: doubled and escaped enclosures, bytes
 /// after a closing enclosure, whitespace before an enclosure, embedded and trailing line ends,
 /// unterminated enclosures, custom controls, and named arguments.
@@ -410,4 +470,37 @@ fn test_fgetcsv_long_lines_heap_debug_clean() {
     assert!(output.success, "{}", output.stderr);
     assert_eq!(output.stdout, EXPECT_H);
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Verifies named and spread calls that omit `$escape` raise the PHP 8.4+ deprecation, and
+/// that a named or spread `$escape` suppresses it. Argument normalization used to materialize
+/// the omitted trailing defaults, so the codegen lowering always saw `$escape` as passed.
+#[test]
+fn test_csv_named_and_spread_calls_raise_escape_deprecation() {
+    let output = compile_and_run_capture(SRC_I);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, EXPECT_I);
+    let deprecations: Vec<&str> = output
+        .stderr
+        .lines()
+        .filter(|line| line.starts_with("Deprecated: "))
+        .collect();
+    let expected = [("str_getcsv", 5), ("str_getcsv", 6), ("fgetcsv", 7), ("str_getcsv", 8), ("fputcsv", 9)];
+    assert_eq!(deprecations.len(), expected.len(), "{}", output.stderr);
+    for (line, (name, source_line)) in deprecations.iter().zip(expected) {
+        let prefix = format!(
+            "Deprecated: {name}(): the $escape parameter must be provided as its default value will change in "
+        );
+        assert!(line.starts_with(&prefix), "{line}");
+        assert!(line.ends_with(&format!(" on line {source_line}")), "{line}");
+    }
+}
+
+/// Verifies `SplFileObject` CSV controls: `getCsvControl()` returns them (it used to crash, the
+/// method was never emitted), `fgetcsv()`/`fputcsv()` fall back to `setCsvControl()` for the
+/// controls after the last one passed (php-src's fall-through), and READ_CSV iteration parses
+/// each line with the object's controls instead of splitting on the separator.
+#[test]
+fn test_spl_file_object_csv_controls_and_read_csv() {
+    assert_eq!(compile_and_run(SRC_J), EXPECT_J);
 }

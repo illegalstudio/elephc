@@ -473,6 +473,7 @@ fn lower_planned_builtin_call_args(
         && !capture_regex_output
         && !matches!(argument_lowering,
             crate::builtins::semantics::BuiltinArgumentLowering::PcntlPreserveOmitted
+            | crate::builtins::semantics::BuiltinArgumentLowering::PreserveOmitted
             | crate::builtins::semantics::BuiltinArgumentLowering::PreserveValues
             | crate::builtins::semantics::BuiltinArgumentLowering::PreserveUncoerced)
     {
@@ -529,6 +530,9 @@ fn lower_planned_builtin_call_args(
         }
         crate::builtins::semantics::BuiltinArgumentLowering::Getenv => {
             lower_getenv_args(ctx, sig, args)
+        }
+        crate::builtins::semantics::BuiltinArgumentLowering::PreserveOmitted => {
+            lower_args_with_signature_trimming_trailing_defaults(ctx, sig, args)
         }
         crate::builtins::semantics::BuiltinArgumentLowering::PcntlPreserveOmitted => {
             let writeback_sig = pcntl_writeback_signature(&canonical, sig);

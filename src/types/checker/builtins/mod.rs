@@ -429,6 +429,75 @@ impl Checker {
     }
 }
 
+/// Refuses a statically-known array at a `string` parameter of a builtin with a checker hook.
+///
+/// Hooked builtins skip the registry's own pass of [`reject_array_at_string_param`], so a hook
+/// that otherwise ignores its argument types calls this to give `str_getcsv([1, 2])` php's
+/// `TypeError` wording instead of reaching EIR lowering with an array operand.
+pub(crate) fn reject_hooked_array_args_at_string_params(
+    cx: &mut crate::builtins::spec::BuiltinCheckCtx,
+) -> Result<(), CompileError> {
+    let Some(def) = crate::builtins::registry::lookup(cx.name) else {
+        return Ok(());
+    };
+    let mut arg_types = Vec::with_capacity(cx.args.len());
+    for arg in cx.args {
+        arg_types.push(cx.checker.infer_type(arg, cx.env)?);
+    }
+    reject_array_at_string_param(cx.name, &def.params, def.variadic.is_some(), cx.args, &arg_types)
+}
+
+/// Refuses a statically-known scalar or array argument that php's declared parameter type
+/// rejects, for a hooked builtin whose lowering cannot convert it.
+///
+/// `accepts` decides the inferred type; a refused one is named with php's scalar type names, so
+/// `fputcsv($h, "abc")` reads `fputcsv(): Argument #2 ($fields) must be of type array, string
+/// given`. Types with no static name (mixed, unions, objects) are left to the runtime.
+pub(crate) fn reject_hooked_arg_type(
+    cx: &mut crate::builtins::spec::BuiltinCheckCtx,
+    index: usize,
+    expected: &str,
+    accepts: fn(&PhpType) -> bool,
+) -> Result<(), CompileError> {
+    let Some(def) = crate::builtins::registry::lookup(cx.name) else {
+        return Ok(());
+    };
+    let Some((param, _)) = def.params.get(index) else {
+        return Ok(());
+    };
+    let arg = cx.args.iter().enumerate().find_map(|(position, arg)| match &arg.kind {
+        ExprKind::NamedArg { name, .. } => (name == param).then_some(arg),
+        ExprKind::Spread(_) => None,
+        _ => (position == index).then_some(arg),
+    });
+    let Some(arg) = arg else {
+        return Ok(());
+    };
+    let ty = cx.checker.infer_type(arg, cx.env)?;
+    if accepts(&ty) {
+        return Ok(());
+    }
+    let given = match ty.codegen_repr() {
+        PhpType::Str => "string",
+        PhpType::Int => "int",
+        PhpType::Float => "float",
+        PhpType::Bool | PhpType::False => "bool",
+        PhpType::Array(_) | PhpType::AssocArray { .. } => "array",
+        _ => return Ok(()),
+    };
+    Err(CompileError::new(
+        arg.span,
+        &format!(
+            "{}(): Argument #{} (${}) must be of type {}, {} given",
+            cx.name,
+            index + 1,
+            param,
+            expected,
+            given
+        ),
+    ))
+}
+
 /// Refuses a statically-known ARRAY at a builtin parameter declared `string`.
 ///
 /// A builtin with no checker hook is validated for arity only, and its arguments then meet their

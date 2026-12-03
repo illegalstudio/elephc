@@ -10,8 +10,9 @@
 //!   runs to the end keeps the rest of the string instead of reading further lines.
 //! - The result is a fresh `array<string>`; php-src's `[null]` for an empty string becomes
 //!   `[""]` (documented incompatibility).
-//! - The EIR hook forwards the raw operands, so an omitted `$escape` (operand 3) stays
-//!   absent: the codegen lowering raises PHP 8.4+'s deprecation from that operand count.
+//! - `PreserveOmitted` argument lowering keeps omitted trailing defaults absent, also for
+//!   named and spread calls, so an omitted `$escape` (operand 3) stays absent: the codegen
+//!   lowering raises PHP 8.4+'s deprecation from that operand count.
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
@@ -20,14 +21,16 @@ use crate::types::PhpType;
 builtin! {
     contract: "str_getcsv",
     check: check,
-    semantics: crate::builtins::semantics::eir_runtime_semantics(
-        crate::ir::RuntimeFnId::StrGetcsv,
-        lower,
+    semantics: crate::builtins::semantics::with_argument_lowering(
+        crate::builtins::semantics::eir_runtime_semantics(crate::ir::RuntimeFnId::StrGetcsv, lower),
+        crate::builtins::semantics::BuiltinArgumentLowering::PreserveOmitted,
     ),
 }
 
-/// Returns the parsed record type: an indexed `array<string>`.
-fn check(_cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
+/// Refuses an array at a `string` parameter, then returns the parsed record type: an indexed
+/// `array<string>`.
+fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
+    crate::types::checker::builtins::reject_hooked_array_args_at_string_params(cx)?;
     Ok(PhpType::Array(Box::new(PhpType::Str)))
 }
 

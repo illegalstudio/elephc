@@ -435,11 +435,7 @@ fn spl_file_object_methods() -> Vec<ClassMethod> {
         method_with_body("getCsvControl", Vec::new(), Some(array_type()), spl_file_object_get_csv_control_body()),
         method_with_body(
             "fgetcsv",
-            vec![
-                param_default("separator", TypeExpr::Str, string_expr(",")),
-                param_default("enclosure", TypeExpr::Str, string_expr("\"")),
-                param_default("escape", TypeExpr::Str, string_expr("\\")),
-            ],
+            spl_file_object_csv_control_params(),
             Some(mixed_type()),
             spl_file_object_fgetcsv_body(),
         ),
@@ -447,10 +443,10 @@ fn spl_file_object_methods() -> Vec<ClassMethod> {
             "fputcsv",
             vec![
                 param("fields", string_array_type()),
-                param_default("separator", TypeExpr::Str, string_expr(",")),
-                param_default("enclosure", TypeExpr::Str, string_expr("\"")),
-                param_default("escape", TypeExpr::Str, string_expr("\\")),
-                param_default("eol", TypeExpr::Str, string_expr("\n")),
+                spl_file_object_csv_control_param("separator"),
+                spl_file_object_csv_control_param("enclosure"),
+                spl_file_object_csv_control_param("escape"),
+                spl_file_object_csv_control_param("eol"),
             ],
             Some(TypeExpr::Int),
             spl_file_object_fputcsv_body(),
@@ -1266,16 +1262,22 @@ fn spl_temp_file_object_reload_lines_from_buffer_body() -> Vec<Stmt> {
     ]
 }
 
-/// Builds SplFileObject current() with lightweight READ_CSV support.
+/// Builds SplFileObject current() with READ_CSV support.
+///
+/// A READ_CSV line goes through the shared CSV parser with the object's own controls, so
+/// enclosures, doubled enclosures and escapes follow php-src instead of a bare split on the
+/// separator. The line is parsed alone: a quoted field spanning lines is not joined.
 fn spl_file_object_current_body() -> Vec<Stmt> {
     vec![
         if_stmt(
             flag_enabled_expr(file_object_flags_expr(), SPL_FILE_READ_CSV),
             return_body(function_call(
-                "explode",
+                "str_getcsv",
                 vec![
-                    string_copy_expr(property_access(this_expr(), "delimiter")),
                     string_copy_expr(file_current_line_expr()),
+                    string_copy_expr(property_access(this_expr(), "delimiter")),
+                    string_copy_expr(property_access(this_expr(), "enclosure")),
+                    string_copy_expr(property_access(this_expr(), "escape")),
                 ],
             )),
             None,
@@ -1379,6 +1381,60 @@ fn spl_file_object_get_csv_control_body() -> Vec<Stmt> {
 /// (`SplFileObject::fputcsv(): Argument #2 ($separator)`), so the controls are validated
 /// here first, in php-src's order: separator, enclosure, then escape.
 fn spl_file_object_csv_control_checks(method: &str, first_argument: i64) -> Vec<Stmt> {
+    spl_file_object_csv_control_checks_on(method, first_argument, ["separator", "enclosure", "escape"])
+}
+
+/// The `fgetcsv()`/`fputcsv()` method parameters for the three controls.
+///
+/// php-src can read an omitted control from the object (`setCsvControl()`) rather than from a
+/// literal default, so the parameters default to `null` and the body resolves them through
+/// [`spl_file_object_resolved_csv_controls`].
+fn spl_file_object_csv_control_params() -> Vec<(String, Option<TypeExpr>, Option<Expr>, bool)> {
+    ["separator", "enclosure", "escape"].into_iter().map(spl_file_object_csv_control_param).collect()
+}
+
+/// One `?string $name = null` parameter; see [`spl_file_object_csv_control_params`].
+fn spl_file_object_csv_control_param(name: &str) -> (String, Option<TypeExpr>, Option<Expr>, bool) {
+    param_default(name, TypeExpr::Nullable(Box::new(TypeExpr::Str)), null_expr())
+}
+
+/// Resolves the three controls into `$csvSeparator`, `$csvEnclosure` and `$csvEscape`.
+///
+/// php-src fills the controls by a fall-through switch on the argument count: every control up
+/// to the last one passed takes the argument or its literal default (`","`, `"\""`, `"\\"`),
+/// and every control after it takes the object's own (`setCsvControl()`). So
+/// `fgetcsv(enclosure: "'")` reads with `","`, not the object's separator. `trailing_passed`
+/// is true when a later parameter (`fputcsv()`'s `$eol`) was passed.
+fn spl_file_object_resolved_csv_controls(trailing_passed: Expr) -> Vec<Stmt> {
+    let mut body = vec![
+        assign_stmt("csvSeparator", string_copy_expr(property_access(this_expr(), "delimiter"))),
+        assign_stmt("csvEnclosure", string_copy_expr(property_access(this_expr(), "enclosure"))),
+        assign_stmt("csvEscape", string_copy_expr(property_access(this_expr(), "escape"))),
+        assign_stmt("csvLaterPassed", trailing_passed),
+    ];
+    for (local, param, default) in [
+        ("csvEscape", "escape", "\\"),
+        ("csvEnclosure", "enclosure", "\""),
+        ("csvSeparator", "separator", ","),
+    ] {
+        body.push(if_stmt(
+            binary_expr(
+                binary_expr(var_expr(param), BinOp::StrictNotEq, null_expr()),
+                BinOp::Or,
+                var_expr("csvLaterPassed"),
+            ),
+            vec![
+                assign_stmt(local, null_coalesce_expr(var_expr(param), string_expr(default))),
+                assign_stmt("csvLaterPassed", bool_expr(true)),
+            ],
+            None,
+        ));
+    }
+    body
+}
+
+/// [`spl_file_object_csv_control_checks`] over the locals holding the controls.
+fn spl_file_object_csv_control_checks_on(method: &str, first_argument: i64, locals: [&str; 3]) -> Vec<Stmt> {
     let check = |name: &str, position: i64, rejected: Expr, requirement: &str| {
         if_stmt(
             rejected,
@@ -1396,19 +1452,19 @@ fn spl_file_object_csv_control_checks(method: &str, first_argument: i64) -> Vec<
         check(
             "separator",
             first_argument,
-            binary_expr(length("separator"), BinOp::StrictNotEq, int_expr(1)),
+            binary_expr(length(locals[0]), BinOp::StrictNotEq, int_expr(1)),
             "a single character",
         ),
         check(
             "enclosure",
             first_argument + 1,
-            binary_expr(length("enclosure"), BinOp::StrictNotEq, int_expr(1)),
+            binary_expr(length(locals[1]), BinOp::StrictNotEq, int_expr(1)),
             "a single character",
         ),
         check(
             "escape",
             first_argument + 2,
-            binary_expr(length("escape"), BinOp::Gt, int_expr(1)),
+            binary_expr(length(locals[2]), BinOp::Gt, int_expr(1)),
             "empty or a single character",
         ),
     ]
@@ -1416,7 +1472,8 @@ fn spl_file_object_csv_control_checks(method: &str, first_argument: i64) -> Vec<
 
 /// Builds SplFileObject fgetcsv().
 fn spl_file_object_fgetcsv_body() -> Vec<Stmt> {
-    let mut body = spl_file_object_csv_control_checks("fgetcsv", 1);
+    let mut body = spl_file_object_resolved_csv_controls(bool_expr(false));
+    body.extend(spl_file_object_csv_control_checks_on("fgetcsv", 1, ["csvSeparator", "csvEnclosure", "csvEscape"]));
     body.extend(vec![
         assign_stmt(
             "row",
@@ -1425,9 +1482,9 @@ fn spl_file_object_fgetcsv_body() -> Vec<Stmt> {
                 vec![
                     file_stream_expr(),
                     null_expr(),
-                    var_expr("separator"),
-                    var_expr("enclosure"),
-                    var_expr("escape"),
+                    var_expr("csvSeparator"),
+                    var_expr("csvEnclosure"),
+                    var_expr("csvEscape"),
                 ],
             ),
         ),
@@ -1443,7 +1500,12 @@ fn spl_file_object_fgetcsv_body() -> Vec<Stmt> {
 
 /// Builds SplFileObject fputcsv().
 fn spl_file_object_fputcsv_body() -> Vec<Stmt> {
-    let mut body = spl_file_object_csv_control_checks("fputcsv", 2);
+    let mut body = spl_file_object_resolved_csv_controls(binary_expr(
+        var_expr("eol"),
+        BinOp::StrictNotEq,
+        null_expr(),
+    ));
+    body.extend(spl_file_object_csv_control_checks_on("fputcsv", 2, ["csvSeparator", "csvEnclosure", "csvEscape"]));
     body.extend(vec![
         assign_stmt(
             "bytes",
@@ -1452,10 +1514,10 @@ fn spl_file_object_fputcsv_body() -> Vec<Stmt> {
                 vec![
                     file_stream_expr(),
                     var_expr("fields"),
-                    var_expr("separator"),
-                    var_expr("enclosure"),
-                    var_expr("escape"),
-                    var_expr("eol"),
+                    var_expr("csvSeparator"),
+                    var_expr("csvEnclosure"),
+                    var_expr("csvEscape"),
+                    null_coalesce_expr(var_expr("eol"), string_expr("\n")),
                 ],
             ),
         ),

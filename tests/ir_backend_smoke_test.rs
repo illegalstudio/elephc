@@ -3824,6 +3824,9 @@ unlink("a.txt");
 }
 
 /// Verifies `SplFileObject` can expose simple CSV rows through `current()`.
+///
+/// The row goes through the CSV parser, which drops the line's trailing `\n` from the last
+/// field as PHP 8.5 does (`o:e`); the former `explode()` split kept it.
 #[test]
 fn ir_backend_handles_spl_file_object_csv_current() {
     let source = r#"<?php
@@ -3841,7 +3844,7 @@ unlink("a.txt");
 "#;
     assert_eq!(
         compile_and_run_ir_backend("spl_file_object_csv_current", source),
-        "o:e\n"
+        "o:e"
     );
 }
 
