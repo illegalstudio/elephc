@@ -9,11 +9,13 @@
 //!
 //! Key details:
 //! - Each table symbol names a 40-byte `.data` descriptor, not the entries:
-//!   `[0] ptr`, `[8] capacity in fds`, `[16..32) zero entry`, `[32] entry stride in bytes`.
-//!   The block behind `ptr` is libc `realloc` memory (process-lifetime metadata outside the
-//!   PHP heap, like the GC candidate queue), zero-filled, with a power-of-two capacity. A table
-//!   with an inline block (`FdTable::inline_capacity`) starts on the zeroed bytes that follow
-//!   its descriptor and moves to libc memory only once an fd outgrows them.
+//!   `[0] ptr`, `[8] capacity in fds`, `[16..32) zero entry`, `[32] entry stride in bytes`,
+//!   optionally followed by an inline entry block (`FdTable::inline_capacity`, at `[40]`).
+//!   `ptr` starts at that inline block (or NULL without one). The inline block is part of the
+//!   runtime data, not libc memory: it is never passed to `realloc` or `free`. Once an fd
+//!   outgrows the current capacity, `ptr` moves to libc `realloc` memory (process-lifetime
+//!   metadata outside the PHP heap, like the GC candidate queue), zero-filled, with a
+//!   power-of-two capacity.
 //! - Reads never grow: an fd at or above the capacity (or negative, compared unsigned) resolves
 //!   to the descriptor's zero entry, so it reads as "no EOF, no filter, no handle". Clearing
 //!   writes use the same address; storing zero into the zero entry is harmless.

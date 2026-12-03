@@ -18,31 +18,6 @@ use super::*;
 /// Descriptors every fixture needs: 300 padding handles plus the streams under test.
 const NEEDED_FDS: u64 = 512;
 
-/// Raises this process's soft `RLIMIT_NOFILE` towards 1024 so spawned fixtures inherit room
-/// for fds above 300. Returns false (after logging why) when the hard limit is too low.
-fn ensure_fd_headroom(test: &str) -> bool {
-    // SAFETY: getrlimit/setrlimit only read and write the local `rlimit` value.
-    let soft = unsafe {
-        let mut limit: libc::rlimit = std::mem::zeroed();
-        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
-            eprintln!("skipping {test}: getrlimit(RLIMIT_NOFILE) failed");
-            return false;
-        }
-        let wanted = 1024 as libc::rlim_t;
-        if limit.rlim_cur < wanted {
-            limit.rlim_cur = wanted.min(limit.rlim_max);
-            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
-            libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit);
-        }
-        limit.rlim_cur as u64
-    };
-    if soft < NEEDED_FDS {
-        eprintln!("skipping {test}: RLIMIT_NOFILE soft limit {soft} < {NEEDED_FDS}");
-        return false;
-    }
-    true
-}
-
 /// PHP prologue shared by the fixtures: occupy 300 descriptors so later opens land above 300.
 const PAD_FDS: &str = r#"<?php
 $pad = [];
@@ -56,7 +31,7 @@ for ($i = 0; $i < 300; $i++) {
 /// Opening more than 256 streams used to zero bytes past `_eof_flags` and segfault (rc 139).
 #[test]
 fn test_fopen_beyond_256_descriptors_does_not_crash() {
-    if !ensure_fd_headroom("test_fopen_beyond_256_descriptors_does_not_crash") {
+    if !ensure_fd_headroom("test_fopen_beyond_256_descriptors_does_not_crash", NEEDED_FDS) {
         return;
     }
     let (out, dir) = compile_and_run_in_dir(
@@ -79,7 +54,7 @@ echo "closed\n";
 /// directions, descriptor reuse, tmpfile, popen, opendir and a socket pair all above fd 300.
 #[test]
 fn test_high_fd_stream_builtins_match_php() {
-    if !ensure_fd_headroom("test_high_fd_stream_builtins_match_php") {
+    if !ensure_fd_headroom("test_high_fd_stream_builtins_match_php", NEEDED_FDS) {
         return;
     }
     let source = format!(
@@ -184,7 +159,7 @@ echo "done\n";
 /// fd, previously refused above 255) and the zlib write filter's per-fd stream above fd 300.
 #[test]
 fn test_high_fd_user_filter_glob_and_zlib_match_php() {
-    if !ensure_fd_headroom("test_high_fd_user_filter_glob_and_zlib_match_php") {
+    if !ensure_fd_headroom("test_high_fd_user_filter_glob_and_zlib_match_php", NEEDED_FDS) {
         return;
     }
     let source = format!(
@@ -259,7 +234,7 @@ echo "done\n";
 /// The grown tables live outside the PHP heap, so a high-fd program stays heap-debug clean.
 #[test]
 fn test_high_fd_tables_are_heap_debug_clean() {
-    if !ensure_fd_headroom("test_high_fd_tables_are_heap_debug_clean") {
+    if !ensure_fd_headroom("test_high_fd_tables_are_heap_debug_clean", NEEDED_FDS) {
         return;
     }
     let source = format!(
@@ -289,7 +264,7 @@ foreach ($pad as $p) { fclose($p); }
 /// PHP's 8192); at any fd an exhausted file's EOF leaked into the next popen().
 #[test]
 fn test_fclose_retires_chunk_size_and_eof_for_reused_fd() {
-    if !ensure_fd_headroom("test_fclose_retires_chunk_size_and_eof_for_reused_fd") {
+    if !ensure_fd_headroom("test_fclose_retires_chunk_size_and_eof_for_reused_fd", NEEDED_FDS) {
         return;
     }
     let source = format!(
@@ -378,7 +353,7 @@ fclose($h);
 /// a TLS handshake record (0x16) rather than the plaintext payload.
 #[test]
 fn test_high_fd_fsockopen_tls_routes_writes_through_the_session() {
-    if !ensure_fd_headroom("test_high_fd_fsockopen_tls_routes_writes_through_the_session") {
+    if !ensure_fd_headroom("test_high_fd_fsockopen_tls_routes_writes_through_the_session", NEEDED_FDS) {
         return;
     }
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback port");

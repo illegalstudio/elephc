@@ -176,6 +176,10 @@ $t = tmpfile(); fwrite($t, "abc"); rewind($t); $r = fread($t, 100); echo "after 
 /// `php://memory` stream reusing those descriptors afterwards is greedy again.
 #[test]
 fn test_fread_php_stream_marks_survive_table_growth_past_the_inline_block() {
+    // 300 duplicates plus the standard streams and the harness's own descriptors.
+    if !ensure_fd_headroom("test_fread_php_stream_marks_survive_table_growth_past_the_inline_block", 512) {
+        return;
+    }
     let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 function b($v) { return $v ? "T" : "F"; }
