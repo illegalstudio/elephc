@@ -944,6 +944,7 @@ pub(super) fn lower_backend_gap_builtin_shape(
             materialized_expr_type_for_merge(ctx, &args[0]).codegen_repr(),
             PhpType::AssocArray { key, value }
                 if key.codegen_repr() != PhpType::Int
+                    || !matches!(builtin.as_str(), "asort" | "usort")
                     || !matches!(
                         value.codegen_repr(),
                         PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str

@@ -136,7 +136,7 @@ echo $n;
 
 /// `asort`/`arsort` promote a packed float list and keep each value on its original key.
 ///
-/// Natural-order sorts still have no float comparator, so they keep refusing the list.
+/// Natural-order sorts of a float list take the gradual helper and keep the keys, as php does.
 #[test]
 fn key_preserving_float_sorts_keep_keys_or_refuse() {
     let out = compile_and_run(
@@ -157,15 +157,14 @@ echo pairs($b), "\n";
 "#,
     );
     assert_eq!(out, "1=0.5 0=1.5 2=2.5 \n2=2.5 0=1.5 1=0.5 \n");
-    for name in ["natsort", "natcasesort"] {
-        let error = compile_source_expect_backend_error(&format!(
-            "<?php $a = [2.5, 1.5]; {name}($a);"
-        ));
-        assert!(
-            error.contains(&format!("{name} indexed-array element PHP type Float")),
-            "{name} must refuse a float array by name, got: {error}"
-        );
-    }
+    // php natural-sorts floats by their string form, keys kept; the output below is php's own.
+    let out = compile_and_run(
+        r#"<?php
+$a = [2.5, 1.5, 10.5, 9.5]; natsort($a); echo json_encode($a), "\n";
+$b = [2.5, 1.5, 10.5, 9.5]; natcasesort($b); echo json_encode($b), "\n";
+"#,
+    );
+    assert_eq!(out, "{\"1\":1.5,\"0\":2.5,\"3\":9.5,\"2\":10.5}\n{\"1\":1.5,\"0\":2.5,\"3\":9.5,\"2\":10.5}\n");
 }
 
 /// Verifies `sort` and `rsort` renumber a float list after a key-preserving sort promoted it.
