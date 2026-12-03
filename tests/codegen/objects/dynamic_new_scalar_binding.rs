@@ -245,3 +245,60 @@ foreach (['P', 'T'] as $c) {
         output.stderr
     );
 }
+
+/// A constructor the calling scope may not call is never bound through an arm: a private one
+/// from global scope and a protected one from an unrelated class or global scope throw PHP's
+/// `Error`, while the declaring class and a subclass construct (and bind) normally.
+#[test]
+fn test_dynamic_new_scalar_binding_keeps_constructor_visibility() {
+    let out = compile_and_run(
+        r##"<?php
+class S { private function __construct(public int $n) {} static function own(mixed $v) { $c = "S"; return new $c($v); } }
+class Base {
+    protected function __construct(public int $n) {}
+    static function make(mixed $c, mixed $v) { return new $c($v); }
+}
+class Kid extends Base {
+    static function viaKid(mixed $c, mixed $v) { return new $c($v); }
+}
+class Other { static function viaOther(mixed $c, mixed $v) { return new $c($v); } }
+class P { function __construct(public int $n) {} }
+$in = ["S", "Base", "5"];
+$s = $in[0]; $b = $in[1];
+try { new $s("5"); echo "constructed\n"; } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+var_dump(S::own($in[2])->n);
+var_dump(Base::make($b, $in[2])->n, Kid::viaKid($b, $in[2])->n);
+try { Other::viaOther($b, $in[2]); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { new $b("8"); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { S::own("x"); } catch (TypeError $e) { echo str_replace(__FILE__, "F", $e->getMessage()), "\n"; }
+"##,
+    );
+    assert_eq!(
+        out,
+        "Error: Call to private S::__construct() from global scope\nint(5)\nint(5)\nint(5)\nError: Call to protected Base::__construct() from scope Other\nError: Call to protected Base::__construct() from global scope\nS::__construct(): Argument #1 ($n) must be of type int, string given, called in F on line 2\n"
+    );
+}
+
+/// The constructed object stays rooted while the staged arguments are released, so a staged
+/// argument whose destructor throws neither leaks the new object nor the argument cells.
+#[test]
+fn test_dynamic_new_scalar_binding_roots_the_result_across_a_throwing_argument_destructor() {
+    let output = compile_and_run_with_heap_debug(
+        r##"<?php
+class Foo { function __destruct() { throw new Exception("dtor"); } }
+class Q { function __construct(public string $n, $o) {} }
+$c = "Q";
+for ($i = 0; $i < 2; $i++) {
+    try { $r = new $c(5, new Foo); echo "ok\n"; } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+}
+echo isset($r) ? "set" : "unset", "\n";
+"##,
+    );
+    assert!(output.success, "program failed: {}", output.stderr);
+    assert_eq!(output.stdout, "dtor\ndtor\nunset\n");
+    assert!(
+        output.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "expected the dynamic-new result to be released, got: {}",
+        output.stderr
+    );
+}
