@@ -345,6 +345,75 @@ const EXPECT_J: &str = "[\";\",\"'\",\"\"]\n\
 e,'f g'\n\
 ";
 
+/// PHP 8.5 fixture K.
+const SRC_K: &str = r##"<?php
+$z = ["x"]; if ($argc < 5) { array_pop($z); }
+try { echo json_encode(str_getcsv(...$z)), "\n"; } catch (ArgumentCountError $e) { echo get_class($e), "\n"; }
+$y = ["a;b", ";", "\"", ""]; if ($argc < 5) { $y[] = "extra"; }
+try { echo json_encode(str_getcsv(...$y)), "\n"; } catch (ArgumentCountError $e) { echo get_class($e), "\n"; }
+$h = fopen("php://memory", "w+");
+$c = [",", "\"", "", "\n"]; if ($argc < 5) { $c[] = "x"; }
+try { echo fputcsv($h, ["a"], ...$c), "\n"; } catch (ArgumentCountError $e) { echo get_class($e), "\n"; }
+$d = [0, ",", "\"", ""]; if ($argc < 5) { $d[] = "x"; }
+try { echo json_encode(fgetcsv($h, ...$d)), "\n"; } catch (ArgumentCountError $e) { echo get_class($e), "\n"; }
+$ok = ["p|q", "|", "'", ""]; if ($argc > 5) { array_pop($ok); }
+echo json_encode(str_getcsv(...$ok)), "\n";
+$w = [";", "\"", ""]; if ($argc > 5) { array_pop($w); }
+echo fputcsv($h, ["m n", "o"], ...$w), "\n";
+rewind($h);
+echo json_encode(fgetcsv($h, "5", escape: "")), "\n";
+rewind($h);
+echo json_encode(fgetcsv($h, null, escape: "")), "\n";
+rewind($h);
+echo json_encode(fgetcsv($h, " 20 ", escape: "")), "\n";
+echo "end\n";
+"##;
+
+/// PHP 8.5 stdout for fixture K.
+const EXPECT_K: &str = "ArgumentCountError\n\
+ArgumentCountError\n\
+ArgumentCountError\n\
+ArgumentCountError\n\
+[\"p\",\"q\"]\n\
+8\n\
+[\"m n\"]\n\
+[\"m n;o\"]\n\
+[\"m n;o\"]\n\
+end\n\
+";
+
+/// PHP 8.5 fixture L.
+const SRC_L: &str = r##"<?php
+$f = tempnam(sys_get_temp_dir(), "csv");
+file_put_contents($f, "a,b\n");
+$o = new SplFileObject($f, "r+");
+try { var_dump($o->fgetcsv(separator: null)); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { var_dump($o->fgetcsv(enclosure: null)); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+echo json_encode($o->fgetcsv(escape: null)), "\n";
+$o->rewind();
+try { var_dump($o->fgetcsv(null)); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { var_dump($o->fputcsv(["x"], null)); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { var_dump($o->fputcsv(["x"], ",", null)); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+var_dump($o->fputcsv(["x y"], ",", "\"", null));
+var_dump($o->fputcsv(["x"], eol: null));
+var_dump($o->fputcsv(["z"], ";", eol: "\r\n"));
+echo json_encode(file_get_contents($f)), "\n";
+unlink($f);
+"##;
+
+/// PHP 8.5 stdout for fixture L.
+const EXPECT_L: &str = "SplFileObject::fgetcsv(): Argument #1 ($separator) must be a single character\n\
+SplFileObject::fgetcsv(): Argument #2 ($enclosure) must be a single character\n\
+[\"a\",\"b\"]\n\
+SplFileObject::fgetcsv(): Argument #1 ($separator) must be a single character\n\
+SplFileObject::fputcsv(): Argument #2 ($separator) must be a single character\n\
+SplFileObject::fputcsv(): Argument #3 ($enclosure) must be a single character\n\
+int(6)\n\
+int(1)\n\
+int(3)\n\
+\"\\\"x y\\\"\\nxz\\r\\n\"\n\
+";
+
 /// Verifies `str_getcsv()` follows php-src's parser: doubled and escaped enclosures, bytes
 /// after a closing enclosure, whitespace before an enclosure, embedded and trailing line ends,
 /// unterminated enclosures, custom controls, and named arguments.
@@ -503,4 +572,47 @@ fn test_csv_named_and_spread_calls_raise_escape_deprecation() {
 #[test]
 fn test_spl_file_object_csv_controls_and_read_csv() {
     assert_eq!(compile_and_run(SRC_J), EXPECT_J);
+}
+
+/// Verifies a run-time spread into the CSV builtins checks its length: too few or too many
+/// elements throw a catchable `ArgumentCountError`. The omitted-default lowering used to skip
+/// that check, so too short a spread was an uncatchable fatal error and too long a spread was
+/// accepted. Also checks the `$length` forms php binds to `?int` (numeric strings, `null`).
+#[test]
+fn test_csv_runtime_spread_arity_and_length_forms() {
+    assert_eq!(compile_and_run(SRC_K), EXPECT_K);
+}
+
+/// Verifies an explicit `null` control passed to `SplFileObject::fgetcsv()`/`fputcsv()` is not
+/// taken as omitted: php deprecates it, coerces it to `""`, then validates (a `ValueError` for
+/// a separator or enclosure; an empty escape or eol is accepted). The methods used to read
+/// `null` as "use the object's control".
+#[test]
+fn test_spl_file_object_csv_explicit_null_controls() {
+    let output = compile_and_run_capture(SRC_L);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, EXPECT_L);
+    let deprecations: Vec<&str> = output
+        .stderr
+        .lines()
+        .filter(|line| line.starts_with("Deprecated: "))
+        .collect();
+    let expected = [
+        ("fgetcsv", 1, "separator", 5),
+        ("fgetcsv", 2, "enclosure", 6),
+        ("fgetcsv", 3, "escape", 7),
+        ("fgetcsv", 1, "separator", 9),
+        ("fputcsv", 2, "separator", 10),
+        ("fputcsv", 3, "enclosure", 11),
+        ("fputcsv", 4, "escape", 12),
+        ("fputcsv", 5, "eol", 13),
+    ];
+    assert_eq!(deprecations.len(), expected.len(), "{}", output.stderr);
+    for (line, (method, position, param, source_line)) in deprecations.iter().zip(expected) {
+        let prefix = format!(
+            "Deprecated: SplFileObject::{method}(): Passing null to parameter #{position} (${param}) of type string is deprecated in "
+        );
+        assert!(line.starts_with(&prefix), "{line}");
+        assert!(line.ends_with(&format!(" on line {source_line}")), "{line}");
+    }
 }

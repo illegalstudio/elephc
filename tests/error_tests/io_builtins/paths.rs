@@ -127,6 +127,34 @@ fn test_error_csv_builtins_argument_types() {
     );
 }
 
+/// Verifies `fputcsv()`'s `$fields` names a literal `true`/`false`/`null` as php does ("true
+/// given", not "bool given"; `null` used to reach an EIR backend error), keeps "bool" for a
+/// non-literal bool, and that `fgetcsv()`'s `$length` refuses a string literal php cannot bind
+/// to `?int`, positional or named, including a leading-numeric one.
+#[test]
+fn test_error_csv_builtins_literal_argument_names() {
+    for (fields, given) in [("true", "true"), ("false", "false"), ("null", "null"), ("$argc > 3", "bool")] {
+        expect_error(
+            &format!(r#"<?php $f = fopen("php://memory", "w+"); fputcsv($f, {fields}, escape: "");"#),
+            &format!("fputcsv(): Argument #2 ($fields) must be of type array, {given} given"),
+        );
+    }
+    expect_error(
+        r#"<?php $f = fopen("php://memory", "w+"); fputcsv(fields: null, stream: $f, escape: "");"#,
+        "fputcsv(): Argument #2 ($fields) must be of type array, null given",
+    );
+    for length in [r#""abc""#, r#""5x""#, r#""""#] {
+        expect_error(
+            &format!("<?php print_r(fgetcsv(STDIN, {length}, escape: \"\"));"),
+            "fgetcsv(): Argument #2 ($length) must be of type ?int, string given",
+        );
+    }
+    expect_error(
+        r#"<?php print_r(fgetcsv(STDIN, escape: "", length: "abc"));"#,
+        "fgetcsv(): Argument #2 ($length) must be of type ?int, string given",
+    );
+}
+
 /// Verifies the error diagnostic for dirname wrong args.
 #[test]
 fn test_error_dirname_wrong_args() {

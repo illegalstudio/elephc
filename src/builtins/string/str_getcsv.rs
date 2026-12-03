@@ -11,8 +11,9 @@
 //! - The result is a fresh `array<string>`; php-src's `[null]` for an empty string becomes
 //!   `[""]` (documented incompatibility).
 //! - `PreserveOmitted` argument lowering keeps omitted trailing defaults absent, also for
-//!   named and spread calls, so an omitted `$escape` (operand 3) stays absent: the codegen
-//!   lowering raises PHP 8.4+'s deprecation from that operand count.
+//!   named and literal-spread calls, so an omitted `$escape` (operand 3) stays absent: the
+//!   codegen lowering raises PHP 8.4+'s deprecation from that operand count. A run-time
+//!   spread binds as a standard call (length-checked, defaults materialized), without it.
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;

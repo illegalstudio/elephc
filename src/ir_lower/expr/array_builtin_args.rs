@@ -450,6 +450,22 @@ fn lower_planned_builtin_call_args(
     let argument_lowering = crate::builtins::registry::lookup(&canonical)
         .map(|def| def.spec.semantics.argument_lowering)
         .unwrap_or(crate::builtins::semantics::BuiltinArgumentLowering::Standard);
+    // A spread of a run-time array cannot tell which trailing defaults it omits, so it binds
+    // like a standard call: its length is checked (a catchable ArgumentCountError) and the
+    // defaults it does not reach are materialized. A literal (keyed) spread still names the
+    // omitted ones, and a by-reference PCNTL output keeps its own path.
+    let argument_lowering = if matches!(argument_lowering,
+        crate::builtins::semantics::BuiltinArgumentLowering::PreserveOmitted
+        | crate::builtins::semantics::BuiltinArgumentLowering::PcntlPreserveOmitted)
+        && args.iter().any(|arg| matches!(&arg.kind, ExprKind::Spread(source)
+            if !matches!(source.kind, ExprKind::ArrayLiteral(_)
+                | ExprKind::ArrayLiteralAssoc(_) | ExprKind::ArrayLiteralMixed(_))))
+        && !sig.is_some_and(|sig| sig.ref_params.iter().any(|by_ref| *by_ref))
+    {
+        crate::builtins::semantics::BuiltinArgumentLowering::Standard
+    } else {
+        argument_lowering
+    };
     let output_locals = prepare_write_only_output_locals(ctx, &canonical, sig, args);
     let capture_regex_output = (canonical == "preg_match" || canonical == "preg_match_all")
         && !output_locals.is_empty();
