@@ -10,6 +10,9 @@ inputs:
   run-id:
     description: Original build run
     default: ${{ github.run_id }}
+  download-deadline-seconds:
+    description: Per-attempt downloader deadline for the shared test archive
+    default: '300'
 runs:
   using: composite
   steps:
@@ -19,6 +22,7 @@ runs:
         name: nextest-archive-${{ inputs.target }}
         attempt: ${{ inputs.attempt }}
         run-id: ${{ inputs.run-id }}
+        deadline-seconds: ${{ inputs.download-deadline-seconds }}
         path: ${{ runner.temp }}/shared-tests
     - name: Extract test binaries and metadata
       shell: bash

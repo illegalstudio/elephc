@@ -867,6 +867,8 @@ pub enum CoreBuiltinOp {
     BuiltinWarningAt = 24,
     /// An internal prelude deprecation reported at an explicit source line.
     BuiltinDeprecatedAt = 25,
+    /// Wipes a uniquely owned PHP string payload before `sodium_memzero` resets it.
+    StrZero = 26,
 }
 
 impl CoreBuiltinOp {
@@ -897,7 +899,8 @@ impl CoreBuiltinOp {
             | Self::DiagnosticCallerFile
             | Self::DeprecatedOnceBegin
             | Self::BuiltinWarningAt
-            | Self::BuiltinDeprecatedAt => BuiltinResultOwnership::NonHeap,
+            | Self::BuiltinDeprecatedAt
+            | Self::StrZero => BuiltinResultOwnership::NonHeap,
         }
     }
 
@@ -935,6 +938,7 @@ impl CoreBuiltinOp {
             23 => Some(Self::DeprecatedOnceBegin),
             24 => Some(Self::BuiltinWarningAt),
             25 => Some(Self::BuiltinDeprecatedAt),
+            26 => Some(Self::StrZero),
             _ => None,
         }
     }
@@ -947,7 +951,8 @@ impl CoreBuiltinOp {
             | Self::GetDefinedConstants
             | Self::GetExtensionFuncs
             | Self::GetMangledObjectVars
-            | Self::GetResources => 1,
+            | Self::GetResources
+            | Self::StrZero => 1,
             Self::SetErrorHandler => 3,
             Self::SetExceptionHandler => 2,
             Self::TriggerError
@@ -974,6 +979,9 @@ impl CoreBuiltinOp {
     pub const fn effects(self) -> Effects {
         use Effects as E;
         match self {
+            Self::StrZero => Effects::from_bits_retain(
+                E::READS_HEAP.bits() | E::WRITES_HEAP.bits(),
+            ),
             Self::DiagnosticCallerLine => Effects::from_bits_retain(
                 E::READS_GLOBAL.bits() | E::READS_HEAP.bits(),
             ),

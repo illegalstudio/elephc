@@ -31,6 +31,8 @@ const BRIDGE_NATIVE_PACKAGES: &[(&str, &[&str])] = &[
     ("elephc_tidy", &["libtidy"]),
     // The bridge is a thin adapter over libgmp.
     ("elephc_gmp", &["gmp"]),
+    // The bridge is a thin adapter over libsodium.
+    ("elephc_sodium", &["libsodium"]),
     // The bridge is a thin adapter over libmagic; libmagic's regex backend is the managed
     // PCRE2 build, linked through the recipe's shim.
     ("elephc_fileinfo", &["libmagic", "pcre2"]),

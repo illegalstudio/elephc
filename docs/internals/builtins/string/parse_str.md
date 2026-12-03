@@ -27,7 +27,7 @@ _Implemented by an injected elephc-PHP prelude._
 ## Signature summary
 
 ```php
-function parse_str(string $string, array $result): void
+function parse_str(string $string, array &$result): void
 ```
 
 ## What the type checker enforces

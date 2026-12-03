@@ -60,6 +60,8 @@ const PROBED_GROUPS: &[(&str, fn(&[Stmt]) -> bool)] = &[
     ("random", crate::random_prelude::program_uses_random),
     ("bcmath", crate::bcmath_prelude::program_uses_bcmath),
     ("gmp", crate::gmp_prelude::program_uses_gmp),
+    ("sodium", crate::sodium_prelude::program_uses_sodium),
+    ("password", crate::password_prelude::program_uses_password),
     ("list_id", crate::list_id_prelude::program_uses_list_identifiers),
     ("weak_map", crate::core_prelude::program_uses_weak_map),
     ("weak_reference", crate::core_prelude::program_uses_weak_reference),

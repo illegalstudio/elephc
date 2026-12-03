@@ -27,7 +27,9 @@ mod catalog_locale;
 mod catalog_filter;
 mod catalog_gmp;
 mod catalog_mbstring;
+mod catalog_password;
 mod catalog_pcntl;
+mod catalog_sodium;
 mod catalog_tidy;
 mod catalog_xml;
 mod catalog_zip;
@@ -86,6 +88,8 @@ pub use object_operators::{
     ObjectShift, BCMATH_NUMBER_OPERATORS, GMP_CASTS, GMP_OPERATORS, TIDY_CASTS, TIDY_OPERATORS,
 };
 pub use catalog_gmp::{FUNCTIONS as GMP_FUNCTIONS, GMP_VERSION};
+pub use catalog_password::FUNCTIONS as PASSWORD_FUNCTIONS;
+pub use catalog_sodium::FUNCTIONS as SODIUM_FUNCTIONS;
 pub use path_arguments::{path_nul_message, PathArgument, PathNulPolicy};
 pub use php_version::PhpVersion;
 pub use registry::{contracts, lookup, lookup_id};

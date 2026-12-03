@@ -66,6 +66,8 @@ mod codegen {
     mod preg_match_window;
     mod serialize;
     mod random;
+    mod sodium;
+    mod sodium_php_src;
     mod dom_html;
     mod zval;
     mod fileinfo;

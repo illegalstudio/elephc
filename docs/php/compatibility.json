@@ -1,10 +1,10 @@
 {
   "baseline": {
     "classes": 329,
-    "constants": 3181,
+    "constants": 3189,
     "extensions": 68,
-    "functions": 2169,
-    "generated_at": "2026-09-04",
+    "functions": 2175,
+    "generated_at": "2026-12-02",
     "php_version": "8.5.10"
   },
   "beyond_php": {
@@ -187,16 +187,16 @@
   ],
   "coverage": {
     "classes": {
-      "have": 205,
+      "have": 206,
       "total": 329
     },
     "constants": {
-      "have": 1673,
-      "total": 3181
+      "have": 1784,
+      "total": 3189
     },
     "functions": {
-      "have": 1143,
-      "total": 2169
+      "have": 1258,
+      "total": 2175
     }
   },
   "dynamic_constants": [
@@ -381,7 +381,7 @@
       "docs": "docs/php/zip.md",
       "feature": "Zip",
       "modules": null,
-      "notes": "ZipArchive and the deprecated procedural zip_* API on libzip 1.11.4, built from the managed `libzip` catalog package (with bzip2, XZ/LZMA, zlib, and OpenSSL): stored/deflate/bzip2/LZMA/XZ reads, PPMd entry metadata, AES and ZipCrypto reads/writes, ZIP64, comments, mtimes, external attributes, glob/pattern adds, extraction, and callbacks. The project declares the package with `elephc native add libzip`; there is no system `-lzip` fallback. --with-zip forces the surface for opaque eval. The zip:// wrapper, PHP-shaped stream metadata, CRC-on-read, stream-context passwords, archive-close invalidation, AES and ZipCrypto writes are implemented. The module coverage table counts the ten procedural zip_* functions as shared `PreludeProvided` contracts (10/10 compiled) and ZipArchive as a prelude class (1/1 compiled); with the prelude injected (`--with-zip` or static zip use), both surfaces are also callable from `eval()`. Every runnable php-src fixture except gh17319 is migrated; gh17319 expects false from PHP's own freed archive resource. bug51353 carries an unconditional php-src SKIPIF for its 100,000-entry stress run.",
+      "notes": "ZipArchive and the deprecated procedural zip_* API on libzip 1.11.4, built from the managed `libzip` catalog package (with bzip2, XZ/LZMA, zlib, and OpenSSL): stored/deflate/bzip2/LZMA/XZ reads, PPMd entry metadata, AES and ZipCrypto reads/writes, ZIP64, comments, mtimes, external attributes, glob/pattern adds, extraction, and callbacks. The project declares the package with `elephc native add libzip`; there is no system `-lzip` fallback. --with-zip forces the surface for opaque eval. The zip:// wrapper, PHP-shaped stream metadata, CRC-on-read, stream-context passwords, archive-close invalidation, AES and ZipCrypto writes are implemented. The module coverage table counts the ten procedural zip_* functions as shared `PreludeProvided` contracts (10/10 compiled) and ZipArchive as a prelude class (1/1 compiled); with the prelude injected (`--with-zip` or static zip use), both surfaces are also callable from `eval()`. All php-src ext/zip fixtures are ported; bug51353 is generated as an ignored test because upstream skips its 100,000-entry stress run.",
       "php": "https://www.php.net/manual/en/book.zip.php",
       "status": "supported"
     }
@@ -1451,21 +1451,21 @@
     },
     {
       "classes": {
-        "eval": 0,
-        "have": 0,
+        "eval": 1,
+        "have": 1,
         "total": 1
       },
       "constants": {
         "eval": 0,
-        "have": 0,
-        "total": 94
+        "have": 102,
+        "total": 102
       },
       "docs": null,
       "extension": "sodium",
       "functions": {
-        "eval": 0,
-        "have": 0,
-        "total": 104
+        "eval": 110,
+        "have": 110,
+        "total": 110
       },
       "name": "sodium",
       "tier": "optional"
@@ -1512,14 +1512,14 @@
       },
       "constants": {
         "eval": 153,
-        "have": 174,
+        "have": 183,
         "total": 400
       },
       "docs": null,
       "extension": "standard",
       "functions": {
         "eval": 355,
-        "have": 396,
+        "have": 401,
         "total": 545
       },
       "name": "standard",
