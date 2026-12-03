@@ -113,7 +113,7 @@ fn branch_if_fetch_sentinel(emitter: &mut Emitter, sentinel: usize, label: &str)
 /// Branches after a typed physical-identity comparison.
 fn branch_if_equal(emitter: &mut Emitter, label: &str) {
     match emitter.target.arch {
-        Arch::AArch64 => emitter.instruction(&format!("b.eq {label}")),        // dispatch to the matching local label
+        Arch::AArch64 => emitter.instruction(&format!("b.eq {label}")),         // dispatch to the matching local label
         Arch::X86_64 => emitter.instruction(&format!("je {label}")),            // dispatch to the matching local label
     }
 }
@@ -299,7 +299,7 @@ fn emit_guard_push(emitter: &mut Emitter) {
     abi::store_at_offset(emitter, result, PREV_PAD);
     abi::emit_load_symbol_to_reg(emitter, scratch, "_debuginfo_guard", 0);
     abi::store_at_offset(emitter, scratch, PREV_GUARD);
-    abi::emit_load_symbol_to_reg(emitter, scratch, "_exc_handler_top", 0);
+    elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(emitter, scratch);
     match emitter.target.arch {
         Arch::AArch64 => emitter.instruction(&format!("orr {scratch}, {scratch}, #1")), // tag the top so an empty handler stack is still non-zero
         Arch::X86_64 => emitter.instruction(&format!("or {scratch}, 1")),       // tag the top so an empty handler stack is still non-zero
@@ -586,8 +586,8 @@ mod tests {
             assert!(fetch.contains("__rt_debuginfo_fatal"), "{name}");
             assert!(!fetch.contains("__rt_throw_current"), "{name}");
             assert!(fetch.contains("_debuginfo_null_prefix") && fetch.contains("_debuginfo_null_suffix"), "{name}");
-            assert!(fetch.contains("_debuginfo_guard") && fetch.contains("_exc_handler_top"), "{name}");
-            assert!(!fetch.contains("_exc_call_frame_top"), "{name}");
+            assert!(fetch.contains("_debuginfo_guard") && fetch.contains(elephc_memoir::exception_state::HANDLER_CHAIN.symbol()), "{name}");
+            assert!(!fetch.contains(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()), "{name}");
             assert!(fetch.contains("_print_r_mode") && fetch.contains("_print_r_ptr"), "{name}");
             assert!(renderers.contains("__rt_var_dump_open_object_n"), "{name}");
             assert!(renderers.contains("__rt_print_r_hash"), "{name}");

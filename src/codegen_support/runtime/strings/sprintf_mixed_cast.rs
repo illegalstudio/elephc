@@ -270,7 +270,7 @@ fn emit_sprintf_mixed_to_string_aarch64(emitter: &mut Emitter, eval_bridge: bool
         emitter.label("__rt_sprintf_mixed_string_eval_throw");
         emitter.instruction("ldr x0, [sp, #80]");                               // boxed Throwable
         emitter.instruction("bl __rt_mixed_unbox");                             // raw object pointer in x1
-        abi::emit_store_reg_to_symbol(emitter, "x1", "_exc_value", 0);
+        elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x1");
         emitter.instruction("mov x0, x1");                                      // retain the raw Throwable before releasing its bridge-owned box
         emitter.instruction("bl __rt_incref");                                  // transfer one object owner to the native pending exception slot
         emitter.instruction("ldr x0, [sp, #80]");                               // recover the owned eval Throwable result cell
@@ -554,7 +554,7 @@ fn emit_sprintf_mixed_to_string_linux_x86_64(emitter: &mut Emitter, eval_bridge:
         emitter.label("__rt_sprintf_mixed_string_eval_throw_x64");
         emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                   // boxed Throwable
         emitter.instruction("call __rt_mixed_unbox");                           // raw object pointer in rdi
-        abi::emit_store_reg_to_symbol(emitter, "rdi", "_exc_value", 0);
+        elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rdi");
         emitter.instruction("mov rax, rdi");                                    // retain the raw Throwable before releasing its bridge-owned box
         emitter.instruction("call __rt_incref");                                // transfer one object owner to the native pending exception slot
         emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                   // recover the eval-owned Throwable result cell
@@ -797,7 +797,7 @@ fn emit_sprintf_string_error_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldp x10, x11, [sp, #16]");                             // recover the persisted message pair
     emitter.instruction(&format!("stp x10, x11, [x0, #{}]", throwable_storage::MESSAGE_POINTER)); // store Error message pointer and length
     throwable_storage::emit_default_fields(emitter, "x0");
-    abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame linkage before unwinding
     emitter.instruction("add sp, sp, #64");                                     // release Error-construction state
     emitter.instruction("b __rt_throw_current");                                // enter the standard catchable exception path
@@ -856,7 +856,7 @@ fn emit_sprintf_string_error_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // recover persisted message byte length
     abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_LENGTH);
     throwable_storage::emit_default_fields(emitter, "rax");
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
     emitter.instruction("leave");                                               // restore the caller frame before unwinding
     emitter.instruction("jmp __rt_throw_current");                              // enter the standard catchable exception path
 }

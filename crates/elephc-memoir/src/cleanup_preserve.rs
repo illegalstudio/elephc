@@ -10,16 +10,11 @@
 //! - The integer result reports whether this cleanup caught a new throw.
 
 use crate::{abi, Arch, Emitter, FrameOffset, TargetAbi};
-
-/// Global owner of the Throwable currently published by the runtime.
-pub const EXCEPTION_STORAGE: crate::data::StaticStorage = crate::data::StaticStorage {
-    symbol: "_exc_value",
-    bytes: 8,
-};
+use crate::exception_state::ACTIVE_EXCEPTION;
 
 /// Declares the runtime's pending-exception owner slot.
 pub fn append_storage(out: &mut String, target: &impl crate::data::DataTarget) {
-    EXCEPTION_STORAGE.append(out, target);
+    crate::exception_state::append_active_storage(out, target);
 }
 
 /// Consumes an owned Mixed Throwable box and publishes one independent object owner.
@@ -27,7 +22,7 @@ pub fn emit_publish_owned_mixed_exception(emitter: &mut impl Emitter) {
     abi::emit_frame_prologue(emitter, 32);
     crate::values::mixed_transfer::emit_detach_owned_refcounted_payload(emitter);
     let result = emitter.int_result_reg();
-    emitter.emit_store_reg_to_symbol(result, EXCEPTION_STORAGE.symbol, 0);
+    ACTIVE_EXCEPTION.emit_publish(emitter, result);
     abi::emit_frame_restore(emitter, 32);
 }
 
@@ -69,24 +64,18 @@ pub fn emit_unary_cleanup_preserving_exception(emitter: &mut impl TargetAbi, ent
 
 /// Transfers the current exception owner into the frame slot used by guarded releases.
 pub fn emit_take_exception(emitter: &mut impl TargetAbi, pending: FrameOffset) {
-    let result = emitter.int_result_reg();
-    emitter.emit_load_symbol_to_reg(result, "_exc_value", 0);
-    emitter.store_at_offset(result, pending.bytes());
-    emitter.emit_store_zero_to_symbol("_exc_value", 0);
+    crate::exception_state::emit_take_to_frame(emitter, pending);
 }
 
 /// Republishes the accumulated exception from the retiring cleanup frame.
 pub fn emit_restore_exception(emitter: &mut impl TargetAbi, pending: FrameOffset) {
-    let result = emitter.int_result_reg();
-    emitter.load_at_offset(result, pending.bytes());
-    emitter.emit_store_reg_to_symbol(result, "_exc_value", 0);
+    crate::exception_state::emit_restore_from_frame(emitter, pending);
 }
 
 /// Takes and clears the intercepted exception before conditionally releasing its owner.
 pub fn emit_discard_caught_exception(emitter: &mut impl Emitter, released: &str) {
     let result = emitter.int_result_reg();
-    emitter.emit_load_symbol_to_reg(result, "_exc_value", 0);
-    emitter.emit_store_zero_to_symbol("_exc_value", 0);
+    ACTIVE_EXCEPTION.emit_take(emitter, result);
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction(&format!("cbz x0, {released}"));                // skip release when there is no intercepted owner

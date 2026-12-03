@@ -1369,7 +1369,7 @@ fn emit_magic_set_exception_handler(ctx: &mut FunctionContext<'_>, caught_label:
     let scratch = abi::temp_int_reg(ctx.emitter.target);
     elephc_memoir::activation_records::emit_save_sp_try_prefix(ctx.emitter, scratch, MAGIC_SET_GUARD_HANDLER_OFFSET);
     abi::emit_temporary_stack_address(ctx.emitter, scratch, MAGIC_SET_GUARD_HANDLER_OFFSET);
-    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_exc_handler_top", 0);
+    elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(ctx.emitter, scratch);
     abi::emit_temporary_stack_address(
         ctx.emitter,
         abi::int_arg_reg_name(ctx.emitter.target, 0),
@@ -1383,7 +1383,10 @@ fn emit_magic_set_exception_handler(ctx: &mut FunctionContext<'_>, caught_label:
 fn emit_magic_set_exception_handler_pop(ctx: &mut FunctionContext<'_>) {
     let scratch = abi::temp_int_reg(ctx.emitter.target);
     for (symbol, offset) in [
-        ("_exc_handler_top", MAGIC_SET_GUARD_HANDLER_OFFSET),
+        (
+            elephc_memoir::exception_state::HANDLER_CHAIN.symbol(),
+            MAGIC_SET_GUARD_HANDLER_OFFSET,
+        ),
         (
             "_rt_diag_suppression",
             MAGIC_SET_GUARD_HANDLER_OFFSET + TRY_HANDLER_DIAG_DEPTH_OFFSET,
@@ -1926,13 +1929,14 @@ fn emit_runtime_property_set_for_stacked_name_after_eval_probe(
     abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
     abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, WriteWords::THROWABLE);
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    match target.arch {
-        Arch::AArch64 => abi::emit_store_reg_to_symbol(ctx.emitter, "x1", "_exc_value", 0),
-        Arch::X86_64 => abi::emit_store_reg_to_symbol(ctx.emitter, "rdi", "_exc_value", 0),
-    }
+    let throwable = match target.arch {
+        Arch::AArch64 => "x1",
+        Arch::X86_64 => "rdi",
+    };
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, throwable);
     // The bridge transfers an owned box. Keep its Throwable payload for native unwinding,
     // then retire the box before abandoning the stack block that held its only pointer.
-    abi::emit_load_symbol_to_reg(ctx.emitter, result_reg, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(ctx.emitter, result_reg);
     abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Object("Throwable".into()));
     abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, WriteWords::THROWABLE);
     abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");

@@ -185,7 +185,7 @@ mod tests {
             } else { "lea rax, [rsp + 48]" };
             assert!(assembly.contains(data), "{name}: an extended inventory cannot use the compact guard marker");
             assert!(assembly.contains("invoker_owners_probe_cleanup"), "{name}: {assembly}");
-            assert!(assembly.contains("_exc_call_frame_top"), "{name}: {assembly}");
+            assert!(assembly.contains(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()), "{name}: {assembly}");
         }
     }
 

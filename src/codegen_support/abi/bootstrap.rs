@@ -149,7 +149,7 @@ pub fn emit_cdylib_exit_escape(emitter: &mut Emitter) {
                 0,
                 crate::codegen_support::cdylib::STATUS_RUNTIME_FAILURE as i64,
             );
-            super::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
             emitter.instruction("b __rt_throw_current");                        // unwind the fatal path into the active host boundary
             emitter.label("991");
         }
@@ -168,7 +168,7 @@ pub fn emit_cdylib_exit_escape(emitter: &mut Emitter) {
                 0,
                 crate::codegen_support::cdylib::STATUS_RUNTIME_FAILURE as i64,
             );
-            super::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
             emitter.instruction("jmp __rt_throw_current");                      // unwind the fatal path into the active host boundary
             emitter.label("991");
         }

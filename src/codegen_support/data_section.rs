@@ -233,6 +233,14 @@ impl DataSection {
         label
     }
 
+    /// Adds one fixed native storage shape declared by Memoir.
+    pub fn add_static_storage(
+        &mut self,
+        storage: elephc_memoir::data::StaticStorage,
+    ) -> String {
+        self.add_comm(storage.symbol.to_owned(), storage.bytes)
+    }
+
     /// Adds one program-dependent native storage shape owned by Memoir.
     pub fn add_dynamic_storage(
         &mut self,

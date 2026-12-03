@@ -21,9 +21,7 @@ use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::arrays::hash_layout;
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
-};
+use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 use elephc_memoir::buffers::native_words;
 
 /// Mode word selecting an ascending key sort (`ksort`).
@@ -135,9 +133,9 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     let table = abi::int_arg_reg_name(emitter.target, 0);
     let mode_reg = abi::int_arg_reg_name(emitter.target, 1);
     let buffer = abi::int_arg_reg_name(emitter.target, 2);
-    let (callback_reg, environment_reg, older) = match emitter.target.arch {
-        Arch::X86_64 => ("r12", "r13", "rdi"),
-        Arch::AArch64 => ("x19", "x20", "x1"),
+    let (callback_reg, environment_reg) = match emitter.target.arch {
+        Arch::X86_64 => ("r12", "r13"),
+        Arch::AArch64 => ("x19", "x20"),
     };
     let null_scratch = if emitter.target.arch == Arch::X86_64 { "r10" } else { "x9" };
     let caught = format!("{label}_caught");
@@ -190,27 +188,21 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     emitter.label(&buffer_ready);
     abi::emit_load_int_immediate(emitter, result, 0);
     abi::store_at_offset(emitter, result, USER_PENDING);
-    for (symbol, offset) in [
-        ("_exc_value", USER_PREVIOUS),
-        ("_exc_handler_top", USER_HANDLER),
-        ("_exc_call_frame_top", USER_HANDLER - 8),
-        ("_rt_diag_suppression", USER_HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET),
-    ] {
-        abi::emit_load_symbol_to_reg(emitter, result, symbol, 0);
-        abi::store_at_offset(emitter, result, offset);
-    }
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
-    abi::emit_frame_slot_address(emitter, result, USER_HANDLER);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_handler_top", 0);
-    abi::emit_frame_slot_address(emitter, table, USER_HANDLER - TRY_HANDLER_JMP_BUF_OFFSET);
-    emitter.save_exception_handler();                                           // a throwing comparator resumes here with a nonzero result
-    abi::emit_branch_if_int_result_nonzero(emitter, &caught);
+    elephc_memoir::cleanup::boundary::CleanupBoundary::new(
+        elephc_memoir::FrameOffset::new(USER_HANDLER),
+    )
+        .emit_install_with_previous(
+            emitter,
+            elephc_memoir::FrameOffset::new(USER_PREVIOUS),
+            &caught,
+        );
     abi::load_at_offset(emitter, table, USER_TABLE);
     abi::emit_load_int_immediate(emitter, mode_reg, mode);
     abi::load_at_offset(emitter, buffer, USER_BUFFER);
     abi::emit_call_label(emitter, "__rt_hash_sort_links");
-    abi::load_at_offset(emitter, result, USER_PREVIOUS);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::emit_restore_from_frame(
+        emitter, elephc_memoir::FrameOffset::new(USER_PREVIOUS),
+    );
     restore_user_boundary(emitter);
     native_words::emit_release_frame_vector(emitter, USER_BUFFER);
     abi::load_at_offset(emitter, callback_reg, USER_SAVED_CALLBACK);
@@ -220,15 +212,15 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     abi::emit_return(emitter);
 
     emitter.label(&caught);
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
-    abi::store_at_offset(emitter, result, USER_PENDING);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::emit_take_to_frame(
+        emitter, elephc_memoir::FrameOffset::new(USER_PENDING),
+    );
     native_words::emit_release_frame_vector(emitter, USER_BUFFER);
-    abi::load_at_offset(emitter, result, USER_PENDING);
-    abi::load_at_offset(emitter, older, USER_PREVIOUS);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
-    abi::load_at_offset(emitter, result, USER_PENDING);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::emit_chain_frame_pending(
+        emitter,
+        elephc_memoir::FrameOffset::new(USER_PENDING),
+        elephc_memoir::FrameOffset::new(USER_PREVIOUS),
+    );
     restore_user_boundary(emitter);
     abi::load_at_offset(emitter, callback_reg, USER_SAVED_CALLBACK);
     abi::load_at_offset(emitter, environment_reg, USER_SAVED_ENVIRONMENT);
@@ -238,14 +230,10 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
 
 /// Restores the enclosing try handler and warning-suppression depth saved by a user-sort entry.
 fn restore_user_boundary(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    for (symbol, offset) in [
-        ("_exc_handler_top", USER_HANDLER),
-        ("_rt_diag_suppression", USER_HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET),
-    ] {
-        abi::load_at_offset(emitter, result, offset);
-        abi::emit_store_reg_to_symbol(emitter, result, symbol, 0);
-    }
+    elephc_memoir::cleanup::boundary::CleanupBoundary::new(
+        elephc_memoir::FrameOffset::new(USER_HANDLER),
+    )
+    .emit_restore(emitter);
 }
 
 #[cfg(test)]
@@ -304,9 +292,17 @@ mod tests {
                 assert!(normal_free < caught, "{what}: the normal exit frees the buffer");
                 let unwind = &entry[caught..];
                 let free = line_of(unwind, &call_free, &what);
+                let previous_load = match target.arch {
+                    Arch::AArch64 => "ldur x1, [x29, #-24]",
+                    Arch::X86_64 => "mov rdi, QWORD PTR [rbp - 24]",
+                };
+                let previous = line_of(unwind, previous_load, &what);
                 let chain = line_of(unwind, &format!("{call} __rt_exception_chain"), &what);
                 let rethrow = line_of(unwind, &format!("{jump} __rt_throw_current"), &what);
-                assert!(free < chain && chain < rethrow, "{what}: free before chaining and rethrowing");
+                assert!(
+                    free < previous && previous < chain && chain < rethrow,
+                    "{what}: free and load the parked predecessor before chaining and rethrowing",
+                );
             }
         }
     }

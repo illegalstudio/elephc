@@ -257,7 +257,7 @@ fn emit_eval_clone_bridge(
     ctx.emitter.label(&threw);
     abi::emit_load_temporary_stack_slot(ctx.emitter, &result_reg, EVAL_CLONE_THROWABLE_OFFSET);
     abi::emit_call_label(ctx.emitter, "__rt_throwable_take_boxed");
-    abi::emit_store_reg_to_symbol(ctx.emitter, &result_reg, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, &result_reg);
     // The frame is balanced before unwinding, and the throw happens outside the Rust callback.
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_CLONE_FRAME_BYTES);
     abi::emit_call_label(ctx.emitter, "__rt_throw_current");

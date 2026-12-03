@@ -292,10 +292,10 @@ fn emit_print_r_capture_reset(emitter: &mut Emitter) {
 fn emit_transient_pointer_reset(emitter: &mut Emitter) {
     emitter.comment("clear transient request-owned pointers abandoned by the previous request");
     elephc_memoir::buffers::stream_context_owners::emit_clear_ambient_slots(emitter);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
+    elephc_memoir::exception_state::HANDLER_CHAIN.emit_clear(emitter);
+    elephc_memoir::exception_state::CALL_FRAME_CHAIN.emit_clear(emitter);
     for symbol in [
-        "_exc_value",
-        "_exc_handler_top",
-        "_exc_call_frame_top",
         "_hash_write_guard_top",
         "_php_backtrace_next_line",
         "_json_active_flags",

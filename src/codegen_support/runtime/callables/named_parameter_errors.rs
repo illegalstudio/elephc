@@ -170,7 +170,7 @@ fn emit_named_parameter_error_aarch64(
     emitter.instruction("ldp x10, x11, [sp]");                                  // recover the persisted message pair
     throwable_storage::emit_message_pair(emitter, "x10", "x11");
     throwable_storage::emit_default_fields(emitter, "x0");
-    abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);              // publish the Throwable for the unwinder
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");              // publish the Throwable for the unwinder
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release the local frame
     emitter.instruction("b __rt_throw_current");                                // unwind, or report it uncaught and exit like PHP
@@ -231,7 +231,7 @@ fn emit_named_parameter_error_x86_64(
     emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                       // recover the message byte length
     throwable_storage::emit_message_pair(emitter, "r10", "r11");
     throwable_storage::emit_default_fields(emitter, "rax");
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);             // publish the Throwable for the unwinder
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");             // publish the Throwable for the unwinder
     emitter.instruction("mov rsp, rbp");                                        // release the local frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("jmp __rt_throw_current");                              // unwind, or report it uncaught and exit like PHP

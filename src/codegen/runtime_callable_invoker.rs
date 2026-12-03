@@ -3286,7 +3286,7 @@ fn emit_restore_invoker_php_frame_head(emitter: &mut Emitter) {
     emitter.comment("republish descriptor invoker PHP caller frame");
     let scratch = abi::temp_int_reg(emitter.target);
     abi::load_at_offset(emitter, scratch, INVOKER_BOUNDARY_BASE_OFFSET - 8);
-    abi::emit_store_reg_to_symbol(emitter, scratch, "_exc_call_frame_top", 0);
+    elephc_memoir::exception_state::CALL_FRAME_CHAIN.emit_publish(emitter, scratch);
 }
 
 /// Selects the target-specific spill for the concat cursor across a callable invocation.
@@ -3826,7 +3826,7 @@ fn emit_invoker_throwable(
             abi::emit_load_int_immediate(emitter, "x9", message_len as i64);
             abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::MESSAGE_LENGTH);
             throwable_storage::emit_default_fields(emitter, "x0");
-            abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
             emitter.instruction("b __rt_throw_current");                        // release argument guards and enter PHP exception handling
         }
         Arch::X86_64 => {
@@ -3847,7 +3847,7 @@ fn emit_invoker_throwable(
             abi::emit_load_int_immediate(emitter, "r10", message_len as i64);
             abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_LENGTH);
             throwable_storage::emit_default_fields(emitter, "rax");
-            abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
             emitter.instruction("jmp __rt_throw_current");                      // release argument guards and enter PHP exception handling
         }
     }
@@ -4489,11 +4489,11 @@ mod tests {
                 .find(marker)
                 .unwrap_or_else(|| panic!("{name}: missing frame restore after target\n{asm}"));
             assert!(
-                before[before_restore..].contains("_exc_call_frame_top"),
+                before[before_restore..].contains(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()),
                 "{name}: pre-call restore does not publish the PHP frame head\n{asm}",
             );
             assert!(
-                after[after_restore..].contains("_exc_call_frame_top"),
+                after[after_restore..].contains(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()),
                 "{name}: post-call restore does not publish the PHP frame head\n{asm}",
             );
         }

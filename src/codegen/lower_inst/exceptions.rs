@@ -414,7 +414,7 @@ fn emit_static_exception_at(
     }
 
     emit_static_throwable_owner(ctx, class_id_symbol, message, creation_line);
-    abi::emit_store_reg_to_symbol(ctx.emitter, abi::int_result_reg(ctx.emitter), "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, abi::int_result_reg(ctx.emitter));
     // This is an inline PHP-frame guard, so the runtime entry needs an ordinary call.
     // On x86_64 its prologue relies on the return address for SysV stack alignment.
     abi::emit_call_label(ctx.emitter, "__rt_throw_current");
@@ -490,11 +490,11 @@ fn emit_uncaught_profile_publish_if_no_handler(ctx: &mut FunctionContext<'_>) {
     let throw_label = ctx.next_label("uncaught_profile_throw");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(ctx.emitter, "x9");
             ctx.emitter.instruction(&format!("cbnz x9, {}", throw_label));      // a catch handler may still receive the error: keep profiling
         }
         Arch::X86_64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(ctx.emitter, "r10");
             ctx.emitter.instruction("test r10, r10");                           // check whether a catch handler is active
             ctx.emitter.instruction(&format!("jnz {}", throw_label));           // a catch handler may still receive the error: keep profiling
         }
@@ -516,7 +516,7 @@ fn emit_uncaught_exception_fatal_if_no_handler(
     let throw_label = ctx.next_label("static_exception_throw");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(ctx.emitter, "x9");
             ctx.emitter.instruction(&format!("cbnz x9, {}", throw_label));      // use the standard unwinder when a catch handler is active
             // Drain buffered output first: PHP emits it before the report, and this path used to
             // exit without flushing, discarding everything a program had buffered. `bl` leaves sp
@@ -529,7 +529,7 @@ fn emit_uncaught_exception_fatal_if_no_handler(
             emit_uncaught_exit(ctx);
         }
         Arch::X86_64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(ctx.emitter, "r10");
             ctx.emitter.instruction("test r10, r10");                           // check whether a catch handler is active
             ctx.emitter.instruction(&format!("jnz {}", throw_label));           // use the standard unwinder when a handler can receive the error
             // See the ARM64 path. rsp is SAVED and restored rather than simply aligned: the
@@ -571,7 +571,7 @@ fn emit_uncaught_dynamic_throwable_fatal_if_no_handler(
     let (suffix_label, suffix_len) = ctx.data.add_string(b"\n");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(ctx.emitter, "x9");
             ctx.emitter.instruction(&format!("cbnz x9, {}", throw_label));      // use the standard unwinder when a catch handler is active
             // Drain buffered output first: PHP emits it before the report, and this path used to
             // exit without flushing, discarding everything a program had buffered. `bl` leaves sp
@@ -592,7 +592,7 @@ fn emit_uncaught_dynamic_throwable_fatal_if_no_handler(
             emit_uncaught_exit(ctx);
         }
         Arch::X86_64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(ctx.emitter, "r10");
             ctx.emitter.instruction("test r10, r10");                           // check whether a catch handler is active
             ctx.emitter.instruction(&format!("jnz {}", throw_label));           // use the standard unwinder when a handler can receive the error
             // See the ARM64 path. rsp is SAVED and restored rather than simply aligned: the
@@ -651,7 +651,7 @@ fn emit_dynamic_throwable_object(ctx: &mut FunctionContext<'_>, class_id_symbol:
             abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::MESSAGE_LENGTH);
             throwable_storage::emit_default_fields(ctx.emitter, "x0");
             abi::emit_release_temporary_stack(ctx.emitter, 16);
-            abi::emit_store_reg_to_symbol(ctx.emitter, "x0", "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "x0");
             abi::emit_call_label(ctx.emitter, "__rt_throw_current");
         }
         Arch::X86_64 => {
@@ -668,7 +668,7 @@ fn emit_dynamic_throwable_object(ctx: &mut FunctionContext<'_>, class_id_symbol:
             abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::MESSAGE_LENGTH);
             throwable_storage::emit_default_fields(ctx.emitter, "rax");
             abi::emit_release_temporary_stack(ctx.emitter, 16);
-            abi::emit_store_reg_to_symbol(ctx.emitter, "rax", "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "rax");
             abi::emit_call_label(ctx.emitter, "__rt_throw_current");
         }
     }

@@ -1166,7 +1166,7 @@ mod tests {
             let allocation = asm.find("__rt_array_new").unwrap();
             let publish = asm.find("__rt_cleanup_call_operand_owner").unwrap();
             let call = asm.find("_test_physical_method").unwrap();
-            let detach = asm.rfind("_exc_call_frame_top").unwrap();
+            let detach = asm.rfind(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()).unwrap();
             let release = asm.find("__rt_decref_any").unwrap();
             assert!(spill < allocation, "{target}: inputs must be spilled before allocation");
             assert!(allocation < publish, "{target}: allocation must precede publication");

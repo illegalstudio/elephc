@@ -677,7 +677,7 @@ fn emit_exception_activation_push(ctx: &mut FunctionContext<'_>, entry_label: &s
         ctx.emitter,
         elephc_memoir::FrameOffset::new(offset),
         elephc_memoir::activation_records::FrameActivation {
-            head: "_exc_call_frame_top",
+            head: elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol(),
             cleanup: cleanup.as_deref(),
             reader: reader.as_deref(),
             caller_line,
@@ -692,7 +692,9 @@ fn emit_exception_activation_pop(ctx: &mut FunctionContext<'_>) {
         return;
     };
     elephc_memoir::activation_records::emit_pop_frame(
-        ctx.emitter, elephc_memoir::FrameOffset::new(offset), "_exc_call_frame_top",
+        ctx.emitter,
+        elephc_memoir::FrameOffset::new(offset),
+        elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol(),
     );
 }
 
@@ -971,7 +973,7 @@ fn emit_main_static_property_cleanup(ctx: &mut FunctionContext<'_>, properties: 
 
 /// Propagates cleanup exceptions only after the static-root pass has completed.
 fn emit_pending_shutdown_exception(emitter: &mut Emitter) {
-    abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, abi::int_result_reg(emitter));
     abi::emit_branch_if_int_result_nonzero(emitter, "__rt_throw_current");
 }
 
