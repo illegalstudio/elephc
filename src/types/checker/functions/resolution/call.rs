@@ -128,6 +128,10 @@ impl Checker {
         span: crate::span::Span,
         caller_env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
+        // Taken before any branch, the unresolved and extern ones included: only the call
+        // checked right after its expression statement is set can match, so the span never
+        // reaches a later call.
+        let discarded = self.discarded_call_span.take() == Some(span);
         if !self.can_name_function(name) {
             return Err(self.unresolved_function_call_error(name, span));
         }
@@ -142,10 +146,6 @@ impl Checker {
         // typed from its provisional signature, whose return type is only the `Int` placeholder
         // (see `provisional_return_type`). The walk that sees this folds its returns coercively,
         // unless the call is a statement of its own whose result nothing reads.
-        let discarded = self.discarded_call_span == Some(span);
-        if discarded {
-            self.discarded_call_span = None;
-        }
         let in_flight = self.resolving_functions.contains(name)
             || self.function_variant_groups.get(name).is_some_and(|variants| {
                 variants.iter().any(|variant| self.resolving_functions.contains(variant))

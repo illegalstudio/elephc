@@ -520,6 +520,40 @@ pub const fn with_argument_lowering(
     semantics
 }
 
+/// Widens a typed array builtin's effects at call sites whose array can hold boxed elements.
+///
+/// `array_unique()`, `array_search()`, `array_fill_keys()` and `array_combine()` compare or key
+/// boxed elements by value: an array element warns "Array to string conversion", an object runs
+/// its `__toString()`, and a loose comparison can raise a conversion diagnostic. Such a call must
+/// survive dead-code elimination and keep its source line, so it takes `array_flip()`'s effect
+/// class there. Typed elements keep the target's own (pure) summary, so the scalar paths are
+/// still removable and reorderable.
+pub const fn with_boxed_element_effects(mut semantics: BuiltinSemantics) -> BuiltinSemantics {
+    semantics.effects = BuiltinEffects::Shared(boxed_element_effects);
+    semantics
+}
+
+/// Resolves the effects selected by [`with_boxed_element_effects`].
+fn boxed_element_effects(input: &BuiltinSemanticInput<'_>) -> Effects {
+    let target = match input.name {
+        "array_unique" => RuntimeFnId::ArrayUnique,
+        "array_search" => RuntimeFnId::ArraySearch,
+        "array_fill_keys" => RuntimeFnId::ArrayFillKeys,
+        "array_combine" => RuntimeFnId::ArrayCombine,
+        _ => return RuntimeFnId::ArrayFlip.effects(),
+    };
+    let may_hold_boxed = input.arg_types.iter().any(|ty| match ty.codegen_repr() {
+        PhpType::Mixed | PhpType::Union(_) => true,
+        PhpType::Array(elem) => matches!(elem.codegen_repr(), PhpType::Mixed | PhpType::Union(_)),
+        _ => false,
+    });
+    if may_hold_boxed {
+        target.effects() | RuntimeFnId::ArrayFlip.effects()
+    } else {
+        target.effects()
+    }
+}
+
 /// Builds the complete semantic descriptor for a fresh `Str -> Str` runtime transform.
 pub const fn unary_string_runtime(
     target: RuntimeCallTarget,

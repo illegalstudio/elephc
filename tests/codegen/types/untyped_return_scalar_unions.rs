@@ -425,3 +425,92 @@ array(2) {
         out.stderr
     );
 }
+
+/// Strips the script path from `... in <path> on line N` diagnostics.
+fn without_script_path(output: &str) -> String {
+    output
+        .lines()
+        .map(|line| match (line.find(" in "), line.rfind(" on line ")) {
+            (Some(start), Some(end)) if start < end => format!("{}{}", &line[..start], &line[end..]),
+            _ => line.to_string(),
+        })
+        .map(|line| line + "\n")
+        .collect()
+}
+
+/// A DISCARDED `array_unique()`, `array_fill_keys()`, `array_combine()` or `array_search()`
+/// over boxed elements still runs: each renders or compares the elements, which warns for an
+/// array element and calls an object's `__toString()`, so the call is not dead code. The
+/// diagnostics carry the call's own line. Expected output copied from `php` 8.5, except that
+/// the loose-compare conversion diagnostic is a `Warning` where PHP prints a `Notice` (the
+/// shared boxed scan behind `in_array()` reports it that way on main too).
+#[test]
+fn test_discarded_array_builtins_over_boxed_elements_keep_their_effects() {
+    let out = crate::support::compile_and_run_capture_merged(
+        r#"<?php
+class S { public function __toString(): string { echo "toString called\n"; return "obj"; } }
+function mk($n) { return $n ? [1, [2], new S()] : ["a"]; }
+$m = mk(1);
+echo "unique\n";
+array_unique($m);
+echo "fill\n";
+array_fill_keys($m, 0);
+echo "combine\n";
+array_combine($m, [1, 2, 3]);
+echo "search\n";
+array_search(1.5, $m);
+echo "end\n";
+"#,
+    );
+    assert_eq!(without_script_path(&out.stdout), r#"unique
+
+Warning: Array to string conversion on line 6
+toString called
+fill
+
+Warning: Array to string conversion on line 8
+toString called
+combine
+
+Warning: Array to string conversion on line 10
+toString called
+search
+
+Warning: Object of class S could not be converted to float on line 12
+end
+"#);
+}
+
+/// An arrow fn or closure whose ternary or `match` arms are an `int` and a `float` returns a
+/// boxed `mixed`, the type the checker gives those arms: `strlen()` of the call compiles and
+/// converts at run time, and `array_map()` keeps each element's own type. (Separate `return`
+/// statements fold `int` + `float` to `float` instead.) Expected output copied from `php` 8.5.
+#[test]
+fn test_closure_int_and_float_arms_stay_mixed_like_the_checker() {
+    let out = compile_and_run(
+        r#"<?php
+$f = fn($x) => $x ? 2 : 3.5;
+var_dump($f(true), $f(false));
+echo strlen($f(false)), "\n";
+$m = fn($x) => match ($x) { 1 => 2, default => 3.5 };
+var_dump($m(1), $m(0));
+var_dump(array_map(fn($x) => $x > 1 ? 2 : 3.5, [1, 2]));
+$g = function ($x) { return $x ? 2 : 3.5; };
+var_dump($g(true));
+"#,
+    );
+    assert_eq!(out, r#"int(2)
+float(3.5)
+3
+int(2)
+float(3.5)
+array(2) {
+  [0]=>
+  float(3.5)
+  [1]=>
+  int(2)
+}
+int(2)
+"#);
+}
+

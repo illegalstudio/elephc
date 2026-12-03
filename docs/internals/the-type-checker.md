@@ -777,7 +777,9 @@ at such a sink at compile time. Unhinted closures fold their returns the same wa
 lowering types a closure or arrow function that directly returns a ternary, `?:` or `match`
 with differently typed scalar arms (or a scalar beside a container or boxed arm) as `mixed`
 (`direct_closure_return_branch_type` in `src/ir_lower/function.rs`), as the checker's branch
-join does; arms that are only `int` and `float` keep the syntactic `float`.
+join does, `int` beside `float` included: the checker's `merge_match_arm_result_type` makes
+those arms `mixed` as well, and only separate `return` statements fold `int` + `float` to
+`float`.
 
 Conditionally included variants of one unhinted function (`include 'left.php'` or
 `'right.php'`, each declaring `pick()`) may infer different returns. Only one is ever loaded and
