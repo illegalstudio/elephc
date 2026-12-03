@@ -35,6 +35,15 @@ pub fn emit_stream_copy_to_stream(emitter: &mut Emitter) {
     // -- copy 2048-byte chunks until the source reports EOF --
     emitter.label("__rt_stream_copy_to_stream_loop");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the source file descriptor
+    emitter.instruction("bl __rt_ra_active");                                   // filtered or buffered source?
+    emitter.instruction("cbz x0, __rt_stream_copy_to_stream_raw");              // plain source: read the descriptor directly
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the source file descriptor
+    emitter.instruction("add x1, sp, #48");                                     // point at the stack copy buffer
+    emitter.instruction("mov x2, #2048");                                       // read up to 2048 bytes per chunk
+    emitter.instruction("bl __rt_ra_read_into");                                // x0 = filtered bytes copied (0 at EOF)
+    emitter.instruction("b __rt_stream_copy_to_stream_read_ok");                // copy them like a raw chunk
+    emitter.label("__rt_stream_copy_to_stream_raw");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the source file descriptor
     emitter.instruction("add x1, sp, #48");                                     // point at the stack copy buffer
     emitter.instruction("mov x2, #2048");                                       // read up to 2048 bytes per chunk
     emitter.syscall(3);
@@ -87,9 +96,17 @@ fn emit_stream_copy_to_stream_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_stream_copy_to_stream_loop_x86");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the source file descriptor
+    emitter.instruction("call __rt_ra_active");                                 // filtered or buffered source?
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the source file descriptor
     emitter.instruction("lea rsi, [rbp - 2080]");                               // point at the stack copy buffer
     emitter.instruction("mov rdx, 2048");                                       // read up to 2048 bytes per chunk
+    emitter.instruction("test rax, rax");                                       // plain source?
+    emitter.instruction("jz __rt_stream_copy_to_stream_raw_x86");               // read the descriptor directly
+    emitter.instruction("call __rt_ra_read_into");                              // rax = filtered bytes copied (0 at EOF)
+    emitter.instruction("jmp __rt_stream_copy_to_stream_got_x86");              // copy them like a raw chunk
+    emitter.label("__rt_stream_copy_to_stream_raw_x86");
     emitter.instruction("call read");                                           // read one chunk through libc read()
+    emitter.label("__rt_stream_copy_to_stream_got_x86");
     emitter.instruction("cmp rax, 0");                                          // did read() return any bytes?
     emitter.instruction("jle __rt_stream_copy_to_stream_done_x86");             // stop on EOF (0) or failure (negative)
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the number of bytes read this chunk

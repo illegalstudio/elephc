@@ -31,6 +31,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_simplexml_wrapper_failure(emitter);
     io::emit_fileinfo_streams(emitter);
     io::emit_fgets(emitter);
+    io::emit_read_ahead(emitter);
     io::emit_feof(emitter);
     io::emit_stream_isatty(emitter);
     io::emit_stream_select(emitter);

@@ -119,9 +119,13 @@ pub(crate) fn lower_ftell(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
             ctx.emitter.instruction("lsl w9, w9, #16");                         // form the synthetic wrapper fd base 0x40000000
             ctx.emitter.instruction("cmp x0, x9");                              // test whether this stream is a userspace-wrapper handle
             ctx.emitter.instruction(&format!("b.ge {}", wrapper_label));        // dispatch synthetic handles to stream_tell
+            abi::emit_push_reg(ctx.emitter, "x0");
             ctx.emitter.instruction("mov x1, #0");                              // use offset 0 for the ftell lseek probe
             ctx.emitter.instruction("mov x2, #1");                              // use SEEK_CUR for the ftell lseek probe
             ctx.emitter.syscall(199);
+            ctx.emitter.instruction("mov x1, x0");                              // pass the raw descriptor position to the read-ahead adjustment
+            abi::emit_pop_reg(ctx.emitter, "x0");
+            abi::emit_call_label(ctx.emitter, "__rt_ra_tell_adjust");           // subtract filtered bytes read ahead but not yet consumed
             ctx.emitter.instruction(&format!("b {}", after_dispatch_label));    // skip wrapper stream_tell after the native probe
             ctx.emitter.label(&wrapper_label);
             abi::emit_call_label(ctx.emitter, "__rt_user_wrapper_ftell");
@@ -134,7 +138,11 @@ pub(crate) fn lower_ftell(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
             ctx.emitter.instruction("mov rdi, rax");                            // pass the stream fd to libc lseek()
             ctx.emitter.instruction("xor esi, esi");                            // use offset 0 for the ftell lseek probe
             ctx.emitter.instruction("mov edx, 1");                              // use SEEK_CUR for the ftell lseek probe
+            abi::emit_push_reg(ctx.emitter, "rdi");
             ctx.emitter.instruction("call lseek");                              // query the current stream position
+            ctx.emitter.instruction("mov rsi, rax");                            // pass the raw descriptor position to the read-ahead adjustment
+            abi::emit_pop_reg(ctx.emitter, "rdi");
+            abi::emit_call_label(ctx.emitter, "__rt_ra_tell_adjust");           // subtract filtered bytes read ahead but not yet consumed
             ctx.emitter.instruction(&format!("jmp {}", after_dispatch_label));  // skip wrapper stream_tell after the native probe
             ctx.emitter.label(&wrapper_label);
             ctx.emitter.instruction("mov rdi, rax");                            // pass the synthetic wrapper descriptor to the tell helper
