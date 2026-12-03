@@ -48,6 +48,13 @@ impl WritePlan {
 
 /// Selects only already evaluated literal writes with a supported borrowed argument ABI.
 fn literal_site(function: &Function, inst: &Instruction) -> Option<(DataId, ValueId)> {
+    // A body that carries its scope at RUN time (a closure `Closure::bind` rebinds, an erased
+    // write) names the class whose visibility applies in a hidden local, and a shared helper
+    // keyed by the LEXICAL class would write under the wrong one: two closures writing the same
+    // property shared one helper, and the bound scope never reached the write.
+    if function.params.iter().any(|param| {
+        param.name == crate::names::CLOSURE_SCOPE_LOCAL || param.name == crate::names::ERASED_WRITE_SCOPE_LOCAL
+    }) { return None; }
     if function.name.starts_with(PREFIX)
         || function.name.contains("::__propget_") || function.name.contains("::__propset_")
         || !function.value(*inst.operands.first()?).is_some_and(|value| value.php_type == PhpType::Mixed)
