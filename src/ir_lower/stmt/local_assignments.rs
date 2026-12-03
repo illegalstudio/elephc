@@ -216,11 +216,14 @@ fn detach_copied_mixed_cell(
     if !reads_a_place || lowered.ir_type != IrType::Heap(crate::ir::IrHeapKind::Mixed) {
         return lowered;
     }
+    // The copy holds the same value, so it keeps the source's type: a `?Closure` read stays
+    // `callable|null` (invoked without a candidate selector) instead of decaying to `mixed`.
+    let source_ty = ctx.builder.value_php_type(lowered.value);
     let detached = ctx.emit_value(
         Op::MixedClone,
         vec![lowered.value],
         None,
-        PhpType::Mixed,
+        source_ty,
         Op::MixedClone.default_effects(),
         Some(span),
     );
