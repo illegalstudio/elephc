@@ -657,6 +657,10 @@ fn lower_array_assign_from_value(
                 | IrType::F64
         )
         && !matches!(value.kind, ExprKind::ArrayReference(_))
+        // An operand that rebinds the receiver (`$a = null; $a[0] = count($a = [10, 20])`) changes
+        // the container kind before the write, so the typed writer below picks it afterwards.
+        && !crate::ir_lower::expr::expr_writes_local(value, array)
+        && !crate::ir_lower::expr::expr_writes_local(index, array)
     {
         lower_boxed_array_set(ctx, array, index, value, span, key_already_diagnosed);
         return;
