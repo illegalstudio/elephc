@@ -184,7 +184,7 @@ mod tests {
             let unbox = asm.find("__rt_mixed_unbox").unwrap();
             let retain = asm.find("__rt_incref").unwrap();
             let retire = asm.find("__rt_decref_mixed").unwrap();
-            let publish = asm.find("_exc_value").unwrap();
+            let publish = asm.find(elephc_memoir::exception_state::ACTIVE_EXCEPTION.symbol()).unwrap();
             let propagate = asm.find("__rt_throw_current").unwrap();
             assert!(unbox < retain && retain < retire, "{name}");
             assert!(retire < publish && publish < propagate, "{name}");

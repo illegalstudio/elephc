@@ -37,9 +37,9 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("add x29, sp, #{link}"));                      // establish the protected native frame
     emitter.instruction(&format!("str x0, [sp, #{output}]"));                   // preserve the Rust-owned Throwable output slot across setjmp
     emitter.instruction("str xzr, [x0]");                                       // successful collection returns no Throwable
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x10");
     emitter.instruction(&format!("str x10, [sp, #{previous}]"));                // park an enclosing native exception owner without releasing it
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     elephc_memoir::activation_records::emit_save_sp_try_prefix(emitter, "x10", 0);
     emitter.instruction("mov x10, sp");                                         // address the complete native handler record
     elephc_memoir::activation_records::emit_publish_try_handler(emitter, "x10");
@@ -52,7 +52,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("str xzr, [sp, #{throwable}]"));               // the normal return transfers no exception
     emitter.instruction("b __elephc_eval_gc_finish");                           // share state restoration with the catch path
     emitter.label("__elephc_eval_gc_caught");
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x10");
     emitter.instruction(&format!("str x10, [sp, #{throwable}]"));               // take ownership of the escaping raw Throwable
     emitter.instruction(&format!("str xzr, [sp, #{count}]"));                   // the caller ignores the count when an exception escaped
     emitter.label("__elephc_eval_gc_finish");
@@ -61,7 +61,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
         abi::emit_load_from_address(emitter, register, "sp", field);
     });
     emitter.instruction(&format!("ldr x10, [sp, #{previous}]"));                // return the parked exception owner to its enclosing scope
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x10");
     emitter.instruction(&format!("ldr x1, [sp, #{throwable}]"));                // inspect the raw Throwable transferred by the catch path
     emitter.instruction("cbz x1, __elephc_eval_gc_return");                     // normal collection needs no boxing or ownership adjustment
     // -- transfer the raw exception owner into the caller's owned Mixed output --
@@ -88,9 +88,9 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("sub rsp, {frame}"));                          // reserve a complete handler and four owner/result slots
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the Rust-owned Throwable output slot
     emitter.instruction("mov QWORD PTR [rdi], 0");                              // successful collection returns no Throwable
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "r10");
     emitter.instruction("mov QWORD PTR [rbp - 16], r10");                       // park an enclosing native exception owner
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "r10", frame);
     emitter.instruction(&format!("lea r10, [rbp - {frame}]"));                  // address this invocation's handler record
     elephc_memoir::activation_records::emit_publish_try_handler(emitter, "r10");
@@ -104,14 +104,14 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // no exception owner leaves the normal path
     emitter.instruction("jmp __elephc_eval_gc_finish");                         // share boundary restoration between both outcomes
     emitter.label("__elephc_eval_gc_caught");
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "r10");
     emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // take the escaping raw Throwable owner
     emitter.instruction("mov QWORD PTR [rbp - 24], 0");                         // the count is unused when an exception escapes
     emitter.label("__elephc_eval_gc_finish");
     // -- restore surrounding exception and diagnostic state before publishing the result --
     elephc_memoir::activation_records::emit_restore_frame_try_handler(emitter, "r10", frame);
     emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // recover the enclosing exception owner parked at entry
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "r10");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // inspect the raw Throwable returned through the catch boundary
     emitter.instruction("test rdi, rdi");                                       // does the caller need an owned Throwable box?
     emitter.instruction("jz __elephc_eval_gc_return");                          // successful collection needs no box or additional owner
@@ -151,9 +151,9 @@ mod tests {
             assert!(setjmp < collect && collect < catch && catch < boxed, "{name}: {asm}");
             assert!(!asm.contains("__rt_mixed_from_value"), "{name}: {asm}");
             assert!(!asm.contains("__rt_decref_any"), "{name}: {asm}");
-            assert!(asm.contains("_exc_call_frame_top") && asm.contains("_rt_diag_suppression"), "{name}");
-            assert!(asm.matches("_exc_handler_top").count() >= 3, "{name}");
-            assert!(asm.matches("_exc_value").count() >= 4, "{name}");
+            assert!(asm.contains(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()) && asm.contains("_rt_diag_suppression"), "{name}");
+            assert!(asm.matches(elephc_memoir::exception_state::HANDLER_CHAIN.symbol()).count() >= 3, "{name}");
+            assert!(asm.matches(elephc_memoir::exception_state::ACTIVE_EXCEPTION.symbol()).count() >= 4, "{name}");
         }
     }
 }

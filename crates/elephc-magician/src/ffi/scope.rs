@@ -17,6 +17,7 @@ use crate::abi::{ElephcEvalScope, SCOPE_FLAG_NATIVE_DETACHED, SCOPE_FLAG_NATIVE_
 use crate::errors::EvalStatus;
 use crate::scope::ScopeCellOwnership;
 use crate::value::{RuntimeCell, RuntimeCellHandle};
+use elephc_memoir::runtime_owner_out::RuntimeOwnerOut;
 
 /// Installs or clears the type of a native reference snapshot before interpreted assignments.
 ///
@@ -78,8 +79,9 @@ pub unsafe extern "C" fn __elephc_eval_scope_set(
     flags: u32,
     throwable: *mut *mut RuntimeCell,
 ) -> i32 {
-    if throwable.is_null() { return EvalStatus::RuntimeFatal.code(); }
-    *throwable = std::ptr::null_mut();
+    let Some(throwable) = (unsafe { RuntimeOwnerOut::prepare(throwable) }) else {
+        return EvalStatus::RuntimeFatal.code();
+    };
     let Some(scope) = scope.as_mut() else {
         return EvalStatus::RuntimeFatal.code();
     };
@@ -98,7 +100,7 @@ pub unsafe extern "C" fn __elephc_eval_scope_set(
     }
     if let Some(replaced) = replaced {
         if let Some(thrown) = release_scope_cell(replaced) {
-            *throwable = thrown.as_ptr();
+            throwable.publish(thrown);
             return EvalStatus::UncaughtThrowable.code();
         }
     }
@@ -151,8 +153,9 @@ pub unsafe extern "C" fn __elephc_eval_scope_unset(
     name_len: u64,
     throwable: *mut *mut RuntimeCell,
 ) -> i32 {
-    if throwable.is_null() { return EvalStatus::RuntimeFatal.code(); }
-    *throwable = std::ptr::null_mut();
+    let Some(throwable) = (unsafe { RuntimeOwnerOut::prepare(throwable) }) else {
+        return EvalStatus::RuntimeFatal.code();
+    };
     let Some(scope) = scope.as_mut() else {
         return EvalStatus::RuntimeFatal.code();
     };
@@ -161,7 +164,7 @@ pub unsafe extern "C" fn __elephc_eval_scope_unset(
     };
     if let Some(replaced) = scope.unset(name) {
         if let Some(thrown) = release_scope_cell(replaced) {
-            *throwable = thrown.as_ptr();
+            throwable.publish(thrown);
             return EvalStatus::UncaughtThrowable.code();
         }
     }

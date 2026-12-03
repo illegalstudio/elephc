@@ -120,9 +120,13 @@ fn body(emitter: &mut Emitter) {
 /// Reloads the request address retained across setjmp and arbitrary PHP callbacks.
 fn request(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::AArch64 {
-        emitter.instruction("ldr x9, [sp, #224]");                              // recover the caller-owned request pointer
+        elephc_memoir::protected_callback::ProtectedCallbackFrame::emit_load_argument(
+            emitter, 0, "x9",
+        );
     } else {
-        emitter.instruction("mov r11, QWORD PTR [rsp + 224]");                  // recover request storage after native calls clobber volatile registers
+        elephc_memoir::protected_callback::ProtectedCallbackFrame::emit_load_argument(
+            emitter, 0, "r11",
+        );
     }
 }
 

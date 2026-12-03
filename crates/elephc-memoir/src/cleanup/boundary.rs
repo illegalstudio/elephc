@@ -31,9 +31,9 @@ impl CleanupBoundary {
         previous: FrameOffset,
     ) {
         let result = abi::int_result_reg(emitter);
-        abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
+        crate::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
         abi::store_at_offset(emitter, result, previous.bytes());
-        abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+        crate::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     }
 
     /// Saves and publishes the handler record, then branches when native unwinding returns here.

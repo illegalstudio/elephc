@@ -149,7 +149,7 @@ pub(crate) fn emit_reference_escape_error(emitter: &mut Emitter, entry: &str, me
     emitter.label_global(entry);
     abi::emit_frame_prologue(emitter, 16);
     abi::emit_call_label(emitter, &format!("{entry}_new"));
-    abi::emit_store_reg_to_symbol(emitter, abi::int_result_reg(emitter), "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, abi::int_result_reg(emitter));
     abi::emit_frame_restore(emitter, 16);
     abi::emit_jump(emitter, "__rt_throw_current");
 }

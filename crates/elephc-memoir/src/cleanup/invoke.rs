@@ -37,13 +37,13 @@ pub fn emit_cleanup_invoke(emitter: &mut impl Emitter, scalar_tags: &[ValueTag])
     for (index, offset) in [ENTRY, PAYLOAD, OUTPUT].into_iter().enumerate() {
         abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter, index), offset);
     }
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
+    crate::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
     abi::store_at_offset(emitter, result, PREVIOUS);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    crate::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     abi::emit_store_zero_to_local_slot(emitter, CAUGHT);
     crate::activation_records::emit_save_frame_try_prefix(emitter, result, HANDLER);
     abi::emit_frame_slot_address(emitter, result, HANDLER);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_handler_top", 0);
+    crate::exception_state::HANDLER_CHAIN.emit_publish(emitter, result);
     abi::emit_frame_slot_address(emitter, arg0, HANDLER - TRY_HANDLER_JMP_BUF_OFFSET);
     emitter.save_exception_handler();                                           // retain cleanup control when the unary callback throws
     abi::emit_branch_if_int_result_nonzero(emitter, "__rt_cleanup_invoke_caught");
@@ -59,17 +59,17 @@ pub fn emit_cleanup_invoke(emitter: &mut impl Emitter, scalar_tags: &[ValueTag])
     emitter.label("__rt_cleanup_invoke_caught");
     abi::emit_load_int_immediate(emitter, result, 1);
     abi::store_at_offset(emitter, result, CAUGHT);
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    crate::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
+    crate::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     abi::load_at_offset(emitter, scratch, OUTPUT);
     abi::emit_load_from_address(emitter, older, scratch, 0);
     abi::emit_store_to_address(emitter, result, scratch, 0);
     abi::emit_call_label(emitter, "__rt_exception_chain");
     emitter.label("__rt_cleanup_invoke_return");
     for (symbol, offset) in [
-        ("_exc_handler_top", HANDLER),
+        (crate::exception_state::HANDLER_CHAIN.symbol(), HANDLER),
         ("_rt_diag_suppression", HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET),
-        ("_exc_value", PREVIOUS),
+        (crate::exception_state::ACTIVE_EXCEPTION.symbol(), PREVIOUS),
     ] {
         abi::load_at_offset(emitter, result, offset);
         abi::emit_store_reg_to_symbol(emitter, result, symbol, 0);

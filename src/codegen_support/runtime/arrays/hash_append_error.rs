@@ -23,7 +23,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     throwable_storage::emit_default_code(emitter, payload);
     throwable_storage::emit_empty_previous(emitter, payload);
     throwable_storage::emit_throwable_creation_line_unknown(emitter, payload);
-    abi::emit_store_reg_to_symbol(emitter, if arm { "x0" } else { "rax" }, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, if arm { "x0" } else { "rax" });
     emitter.instruction(if arm { "ldp x29, x30, [sp], #16" } else { "add rsp, 8" }); // retire local linkage before entering the unwinder
     emitter.instruction(if arm { "b __rt_throw_current" } else { "jmp __rt_throw_current" }); // propagate Error to the nearest PHP handler
 }

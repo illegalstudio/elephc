@@ -321,7 +321,7 @@ fn emit_cleanup(emitter: &mut Emitter, prefix: &str) {
     clear_slot(emitter, PREVIOUS);
     abi::emit_call_label(emitter, "__rt_exception_chain");
     abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
     restore_boundary(emitter);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_jump(emitter, "__rt_throw_current");
@@ -338,14 +338,14 @@ fn emit_cleanup(emitter: &mut Emitter, prefix: &str) {
     abi::emit_jump(emitter, "__rt_throw_current");
     emitter.label(&format!("{prefix}_return"));
     abi::load_at_offset(emitter, result, PREVIOUS);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
     restore_boundary(emitter);
     abi::load_at_offset(emitter, result, CARRY);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_return(emitter);
     emitter.label(&format!("{prefix}_caught"));
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     let caught_object = format!("{prefix}_caught_object");
     abi::emit_branch_if_int_result_nonzero(emitter, &caught_object);
     abi::emit_load_int_immediate(emitter, result, 1);

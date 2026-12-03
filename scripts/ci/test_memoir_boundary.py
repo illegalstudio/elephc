@@ -9,10 +9,12 @@ from scripts.audit_memoir_boundary import (
     audit_class_name_table_access,
     audit_canonical_value_tags,
     audit_centralized_memory_access,
+    audit_exception_abi_symbols,
     audit_mutable_storage_declarations,
     audit_metadata,
     audit_migrated_owner_fields,
     audit_migrated_source_contract,
+    audit_protected_callback_geometry,
     audit_raw_runtime_identities,
     audit_source,
     discover_centralized_memory_symbols,
@@ -386,6 +388,12 @@ class MigratedSourceContractTests(unittest.TestCase):
         symbols = discover_centralized_memory_symbols([memoir])
         self.assertIn("_named_owner_slot", symbols)
 
+    def test_static_record_head_symbols_are_discovered(self):
+        """Treat borrowed activation heads as centralized physical storage too."""
+        memoir = 'pub const HEAD: StaticRecordHead = StaticRecordHead::new("_record_head");'
+        symbols = discover_centralized_memory_symbols([memoir])
+        self.assertIn("_record_head", symbols)
+
     def test_program_storage_cannot_return_to_raw_common_declarations(self):
         """Require compiler-selected mutable owner storage to use Memoir shapes."""
         source = 'out.push_str(&comm_directive("_gvar_x", 16, target));'
@@ -402,6 +410,47 @@ class MigratedSourceContractTests(unittest.TestCase):
         findings = audit_mutable_storage_declarations("src/codegen/helper.rs", source)
         self.assertEqual([finding.code for finding in findings],
                          ["untyped-memory-storage"])
+
+    def test_variable_sized_common_storage_requires_a_memoir_shape(self):
+        """Reject non-scalar buffers even when their size is not a PHP stack size."""
+        source = 'data.add_comm(storage.symbol.to_owned(), storage.bytes);'
+        findings = audit_mutable_storage_declarations("src/codegen/helper.rs", source)
+        self.assertEqual([finding.code for finding in findings],
+                         ["untyped-memory-storage"])
+
+    def test_scalar_common_storage_remains_allowed(self):
+        """Keep ordinary one-word flags outside the shape gate."""
+        source = 'data.add_comm("_flag".to_owned(), 8);'
+        self.assertEqual(
+            audit_mutable_storage_declarations("src/codegen/helper.rs", source),
+            [],
+        )
+
+    def test_exception_abi_names_are_private_to_memoir(self):
+        """Reject even non-primitive raw mentions so tests cannot normalize duplication."""
+        for symbol in ("_exc_value", "_exc_handler_top", "_exc_call_frame_top"):
+            with self.subTest(symbol=symbol):
+                findings = audit_exception_abi_symbols(
+                    "src/codegen/helper.rs",
+                    f'assert!(assembly.contains("{symbol}"));',
+                )
+                self.assertEqual([finding.code for finding in findings], ["exception-abi"])
+
+    def test_protected_callback_offsets_are_owned_by_memoir(self):
+        """Reject physical protected-frame spill offsets in migrated callback bodies."""
+        location = "src/codegen_support/runtime/eval_bridge/output.rs"
+        source = 'emitter.instruction("ldr x0, [sp, #224]");'
+        findings = audit_protected_callback_geometry(location, source)
+        self.assertEqual(
+            [finding.code for finding in findings],
+            ["protected-callback-layout"],
+        )
+
+    def test_protected_callback_test_expectations_may_inspect_assembly(self):
+        """Allow target assembly expectations after production geometry has delegated."""
+        location = "src/codegen_support/runtime/eval_bridge/output.rs"
+        source = '#[cfg(test)]\nmod tests { const EXPECTED: &str = "ldr x0, [sp, #224]"; }'
+        self.assertEqual(audit_protected_callback_geometry(location, source), [])
 
     def test_direct_heap_control_access_is_rejected(self):
         """Keep allocator validation switches behind Memoir's typed controls."""
@@ -490,6 +539,23 @@ class MigratedSourceContractTests(unittest.TestCase):
             "src/codegen/lower_inst/builtins/output_buffering.rs",
             "src/codegen_support/runtime/arrays/usort_str.rs",
             "src/codegen_support/mbstring_query.rs",
+        }
+        self.assertTrue(witnesses <= locations)
+
+    def test_repository_contracts_cover_final_exception_and_owner_boundaries(self):
+        """Guard exception state, protected callbacks, library diagnostics and runtime outputs."""
+        locations = set(MIGRATED_SOURCE_CONTRACTS)
+        witnesses = {
+            "crates/elephc-memoir/src/exception_state.rs",
+            "src/codegen_support/runtime/exceptions/protected.rs",
+            "src/codegen_support/runtime/eval_bridge/output.rs",
+            "src/codegen_support/cdylib.rs",
+            "src/codegen_support/cdylib/lifecycle.rs",
+            "crates/elephc-magician/src/ffi/scope.rs",
+            "crates/elephc-magician/src/ffi/dynamic_destructors.rs",
+            "crates/elephc-magician/src/ffi/ob_handlers.rs",
+            "crates/elephc-magician/src/ffi/scope_owners.rs",
+            "src/codegen_support/runtime/arrays/hash_sort.rs",
         }
         self.assertTrue(witnesses <= locations)
 

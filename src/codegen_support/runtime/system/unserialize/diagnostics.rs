@@ -149,12 +149,7 @@ pub(super) fn emit_unserialize_type_error_helper(emitter: &mut Emitter) {
             emitter.instruction("ldr x9, [sp, #64]");                           // recover the dynamic message byte length
             abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::MESSAGE_LENGTH);
             throwable_storage::emit_default_fields(emitter, "x0");
-            crate::codegen_support::abi::emit_store_reg_to_symbol(
-                emitter,
-                "x0",
-                "_exc_value",
-                0,
-            );
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
             emitter.instruction("ldp x29, x30, [sp, #80]");                     // restore the frame before unwinding
             emitter.instruction("add sp, sp, #96");                             // release error-construction state
             emitter.instruction("b __rt_throw_current");                        // propagate through the standard catchable exception path
@@ -291,12 +286,7 @@ pub(super) fn emit_unserialize_type_error_helper(emitter: &mut Emitter) {
             emitter.instruction("mov r10, QWORD PTR [rbp - 48]");               // dynamic TypeError message byte length
             abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_LENGTH);
             throwable_storage::emit_default_fields(emitter, "rax");
-            crate::codegen_support::abi::emit_store_reg_to_symbol(
-                emitter,
-                "rax",
-                "_exc_value",
-                0,
-            );
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
             emitter.instruction("mov rsp, rbp");                                // release the construction frame before unwinding
             emitter.instruction("pop rbp");                                     // restore the caller frame before unwinding
             emitter.instruction("jmp __rt_throw_current");                      // propagate through the standard catchable exception path
@@ -348,7 +338,7 @@ pub(super) fn emit_unserialize_object_string_error_helper(emitter: &mut Emitter)
             emitter.instruction("ldp x10, x11, [sp, #16]");                     // recover the persisted message pair
             emitter.instruction(&format!("stp x10, x11, [x0, #{}]", throwable_storage::MESSAGE_POINTER)); // store Error message pointer and length
             throwable_storage::emit_default_fields(emitter, "x0");
-            crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
             emitter.instruction("ldp x29, x30, [sp, #48]");                     // restore the caller frame before unwinding
             emitter.instruction("add sp, sp, #64");                             // release Error-construction state
             emitter.instruction("b __rt_throw_current");                        // propagate through the catchable Throwable path
@@ -397,7 +387,7 @@ pub(super) fn emit_unserialize_object_string_error_helper(emitter: &mut Emitter)
             emitter.instruction("mov r10, QWORD PTR [rbp - 32]");               // recover persisted Error message length
             abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::MESSAGE_LENGTH);
             throwable_storage::emit_default_fields(emitter, "rax");
-            crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
             emitter.instruction("leave");                                       // restore the caller frame before unwinding
             emitter.instruction("jmp __rt_throw_current");                      // propagate through the catchable Throwable path
         }
@@ -426,7 +416,7 @@ pub(super) fn emit_unserialize_object_to_string_helper(emitter: &mut Emitter) {
             emitter.instruction(&format!("str x0, [sp, #{}]", object_offset));  // preserve the borrowed receiver across setjmp
             elephc_memoir::activation_records::emit_save_sp_try_prefix(emitter, "x10", 0);
             emitter.instruction("mov x10, sp");                                 // compute this invocation's handler record address
-            crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "x10");
             emitter.instruction(&format!("add x0, sp, #{}", TRY_HANDLER_JMP_BUF_OFFSET)); // pass this boundary's opaque jmp_buf to setjmp
             emitter.save_exception_handler();                                   // catch Throwable control flow escaping __toString
             emitter.instruction("cbnz x0, __rt_unser_allowed_tostring_throw");  // longjmp resumes here for exact context cleanup
@@ -447,7 +437,7 @@ pub(super) fn emit_unserialize_object_to_string_helper(emitter: &mut Emitter) {
             emitter.instruction(&format!("str xzr, [sp, #{}]", string_len_offset)); // missing conversion has no string length
             emitter.label("__rt_unser_allowed_tostring_finish");
             emitter.instruction("ldr x10, [sp]");                               // reload the previous exception-handler head
-            crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "x10");
             emitter.instruction(&format!("ldr x10, [sp, #{}]", TRY_HANDLER_DIAG_DEPTH_OFFSET)); // restore diagnostic suppression after the call
             crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_rt_diag_suppression", 0);
             emitter.instruction(&format!("ldp x1, x2, [sp, #{}]", object_offset)); // recover the conversion string pair
@@ -456,7 +446,7 @@ pub(super) fn emit_unserialize_object_to_string_helper(emitter: &mut Emitter) {
             emitter.instruction("ret");                                         // return the string pair or a null pointer
             emitter.label("__rt_unser_allowed_tostring_throw");
             emitter.instruction("ldr x10, [sp]");                               // reload the handler preceding this internal boundary
-            crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "x10");
             emitter.instruction(&format!("ldr x10, [sp, #{}]", TRY_HANDLER_DIAG_DEPTH_OFFSET)); // restore diagnostic suppression skipped by longjmp
             crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_rt_diag_suppression", 0);
             emitter.instruction("mov x0, #0");                                  // cleanup ignores the placeholder result on throw
@@ -476,7 +466,7 @@ pub(super) fn emit_unserialize_object_to_string_helper(emitter: &mut Emitter) {
             emitter.instruction("mov QWORD PTR [rbp - 8], rax");                // preserve borrowed receiver across setjmp
             elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "r10", previous_handler_offset);
             emitter.instruction(&format!("lea r10, [rbp - {}]", previous_handler_offset)); // compute this handler record address
-            crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "r10");
             emitter.instruction(&format!("lea rdi, [rbp - {}]", boundary_bytes - TRY_HANDLER_JMP_BUF_OFFSET)); // pass opaque jmp_buf to setjmp
             emitter.save_exception_handler();                                   // catch Throwable control flow escaping __toString
             emitter.instruction("test eax, eax");                               // did control return through longjmp?
@@ -500,7 +490,7 @@ pub(super) fn emit_unserialize_object_to_string_helper(emitter: &mut Emitter) {
             emitter.instruction("mov QWORD PTR [rbp - 16], 0");                 // missing conversion has no string length
             emitter.label("__rt_unser_allowed_tostring_finish_x");
             emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {}]", previous_handler_offset)); // reload previous exception-handler head
-            crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "r10");
             emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {}]", boundary_bytes - TRY_HANDLER_DIAG_DEPTH_OFFSET)); // restore diagnostic suppression
             crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_rt_diag_suppression", 0);
             emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                // recover conversion string pointer
@@ -509,7 +499,7 @@ pub(super) fn emit_unserialize_object_to_string_helper(emitter: &mut Emitter) {
             emitter.instruction("ret");                                         // return string pair or null pointer
             emitter.label("__rt_unser_allowed_tostring_throw_x");
             emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {}]", previous_handler_offset)); // reload handler preceding this boundary
-            crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_publish(emitter, "r10");
             emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {}]", boundary_bytes - TRY_HANDLER_DIAG_DEPTH_OFFSET)); // restore diagnostic suppression skipped by longjmp
             crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_rt_diag_suppression", 0);
             emitter.instruction("xor eax, eax");                                // cleanup ignores placeholder result on throw

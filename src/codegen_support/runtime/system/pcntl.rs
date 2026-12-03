@@ -360,7 +360,7 @@ fn emit_pcntl_dispatch_pending_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x10, #1");                                         // mark callback dispatch active
     emitter.instruction("str x10, [x9]");                                       // publish the guard before masking signals
     emitter.instruction("str x10, [sp, #96]");                                  // default the returned success value to true
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_exc_handler_top", 0);
+    elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(emitter, "x10");
     abi::emit_store_reg_to_symbol(emitter, "x10", "__rt_pcntl_dispatch_handler", 0);
     elephc_memoir::pcntl_handlers::emit_dispatch_mask_address(emitter, "x0");
     abi::emit_symbol_address(emitter, "x9", "__rt_pcntl_dispatch_begin_fn");
@@ -432,7 +432,7 @@ fn emit_pcntl_dispatch_pending_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_pcntl_dispatch_reentrant_x86");               // nested dispatch is a successful no-op
     emitter.instruction("mov QWORD PTR [r9], 1");                               // publish active dispatch state
     emitter.instruction("mov QWORD PTR [rsp + 96], 1");                         // default the returned success value to true
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_exc_handler_top", 0);
+    elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(emitter, "r10");
     abi::emit_store_reg_to_symbol(emitter, "r10", "__rt_pcntl_dispatch_handler", 0);
     elephc_memoir::pcntl_handlers::emit_dispatch_mask_address(emitter, "rdi");
     abi::emit_symbol_address(emitter, "r9", "__rt_pcntl_dispatch_begin_fn");
@@ -505,7 +505,7 @@ fn emit_pcntl_abort_dispatch_aarch64(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #96]");                             // preserve frame pointer and return address
     emitter.instruction("add x29, sp, #96");                                    // establish the cleanup frame
     // -- only the AOT marker can identify an unwind outside this dispatch --
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_exc_handler_top", 0);
+    elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(emitter, "x10");
     abi::emit_load_symbol_to_reg(emitter, "x11", "__rt_pcntl_dispatch_handler", 0);
     emitter.instruction("cmp x10, x11");                                        // distinguish an escaping throw from a handler's inner catch
     emitter.instruction("b.ne __rt_pcntl_abort_dispatch_done");                 // inner boundaries keep the masked dispatch snapshot active
@@ -544,7 +544,7 @@ fn emit_pcntl_abort_dispatch_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish stable cleanup offsets
     emitter.instruction("sub rsp, 96");                                         // reserve one stable siginfo discard record
     // -- eval can change the shared guard, so the saved AOT handler owns restoration --
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_exc_handler_top", 0);
+    elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(emitter, "r10");
     abi::emit_load_symbol_to_reg(emitter, "r11", "__rt_pcntl_dispatch_handler", 0);
     emitter.instruction("cmp r10, r11");                                        // distinguish an escaping throw from a handler's inner catch
     emitter.instruction("jne __rt_pcntl_abort_dispatch_done_x86");              // inner boundaries keep the masked dispatch snapshot active

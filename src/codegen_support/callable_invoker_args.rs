@@ -25,7 +25,7 @@ pub(crate) fn emit_tagged_scalar_ref_assignment_pending_error(emitter: &mut Emit
     let result = abi::int_result_reg(emitter);
     abi::emit_push_reg(emitter, value);
     abi::emit_call_label(emitter, "__rt_tagged_reference_assignment_error_new");
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
     abi::emit_pop_reg(emitter, result);
     abi::emit_unary_cleanup_preserving_exception(emitter, "__rt_decref_mixed", result);
 }

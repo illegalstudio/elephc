@@ -131,7 +131,7 @@ fn memoir_external_records_use_host_context() {
             assert!(assembly.find(&visitor_store).unwrap() < published, "{name}, mode={mode}");
             assert!(assembly.find(&data_store).unwrap() < published, "{name}, mode={mode}");
             assert!(assembly.find(cleanup).unwrap() < published, "{name}, mode={mode}");
-            assert!(!assembly.contains("_exc_call_frame_top"), "{name}");
+            assert!(!assembly.contains(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()), "{name}");
             assert!(!assembly.contains("__rt_eval_owner_frame_noop"), "{name}");
             assert!(!assembly.lines().any(|line| line.trim_start().starts_with("bl ")
                 || line.trim_start().starts_with("call ")), "{name}: publication cannot run PHP");

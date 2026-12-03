@@ -69,6 +69,8 @@ pub use value_features::ValueFeatures;
 pub mod data;
 pub mod callables;
 pub mod cleanup_preserve;
+pub mod exception_state;
+pub mod protected_callback;
 
 pub mod temporary_owners;
 pub mod terminal_cleanup;
