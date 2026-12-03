@@ -26,7 +26,7 @@ use super::*;
 /// some candidate constructor must bind an argument to a declared scalar at run time.
 ///
 /// Returns the constructed object as `mixed`, or `None` (nothing emitted) when no candidate
-/// needs that binding, the call unpacks arguments, or a candidate takes one by reference.
+/// needs that binding, the call unpacks arguments, or any constructor takes one by reference.
 pub(super) fn lower(
     ctx: &mut LoweringContext<'_, '_>,
     name_value: LoweredValue,
@@ -42,14 +42,18 @@ pub(super) fn lower(
     if internal_scope || args.is_empty() || args.iter().any(is_spread_arg) {
         return None;
     }
-    let eligible = eligible_constructors(ctx, args, family);
-    let by_reference = eligible.iter().any(|(_, sig)| {
-        args.iter().enumerate().any(|(index, arg)| param_index(sig, index, arg)
-            .is_some_and(|param| sig.ref_params.get(param).copied().unwrap_or(false)))
+    // Any constructor the site may reach, not only the arm candidates: the generic opcode
+    // would hand a by-reference parameter the staged copy instead of the caller's variable.
+    let by_reference = ctx.classes.keys().any(|class| {
+        constructor_signature(ctx, &Name::from(class.clone())).is_some_and(|sig| {
+            args.iter().enumerate().any(|(index, arg)| param_index(sig, index, arg)
+                .is_some_and(|param| sig.ref_params.get(param).copied().unwrap_or(false)))
+        })
     });
     if by_reference {
         return None;
     }
+    let eligible = eligible_constructors(ctx, args, family);
     let predicted = args.iter()
         .map(|arg| materialized_expr_type_for_merge(ctx, argument_value(arg)))
         .collect::<Vec<_>>();
@@ -71,7 +75,15 @@ pub(super) fn lower(
         candidates.sort();
     }
     let result = lower_new_dynamic_planned_value(ctx, name_value, &candidates, &evaluated, expr, true);
+    // Releasing a staged argument can run a throwing destructor: root the new object first.
+    let guard_result = ctx.value_is_owning_temporary(result) && !ctx.has_call_argument_guard(result.value);
+    if guard_result {
+        guard_descriptor_container(ctx, result, expr.span);
+    }
     release_evaluated_arguments(ctx, &evaluated, args, expr.span);
+    if guard_result {
+        ctx.unguard_call_argument(result.value, expr.span);
+    }
     Some(result)
 }
 
@@ -198,7 +210,8 @@ fn evaluate_arguments_first(
     (evaluated, types, boxed)
 }
 
-/// The PHP type of a scalar or `null` literal argument.
+/// The PHP type of a scalar literal argument (a `null` literal is lowered and staged like any
+/// other value).
 fn literal_type(expr: &Expr) -> Option<PhpType> {
     Some(match &expr.kind {
         ExprKind::IntLiteral(_) => PhpType::Int,
