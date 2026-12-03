@@ -5,6 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
+//! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
 //! - `check` returns `Union(Str, Bool)` reflecting PHP behaviour where the read
 //!   returns the file contents or `false` on failure.
 //! - The typed runtime target marks both result branches as caller-owned: successful

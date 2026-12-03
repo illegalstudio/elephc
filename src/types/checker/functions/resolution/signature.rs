@@ -38,9 +38,20 @@ impl Checker {
         decl: &FnDecl,
         param_types: Vec<(String, PhpType)>,
     ) -> Result<PhpType, CompileError> {
+        let mut param_types = param_types;
         loop {
             let denials = self.promotable_view_denials_within(name);
+            self.recursive_param_widenings.remove(name);
             let result = self.resolve_function_signature_walk(name, decl, param_types.clone());
+            // The body called the function itself with argument types its parameters do not
+            // hold: they join those types and the body is walked against the wider contract.
+            // The join only grows, so the repetition ends.
+            if let Some(widened) = self.recursive_param_widenings.remove(name) {
+                if result.is_ok() && widened.len() == param_types.len() && widened != param_types {
+                    param_types = widened;
+                    continue;
+                }
+            }
             if self.promotable_view_denials_within(name) == denials {
                 return result;
             }
@@ -119,6 +130,7 @@ impl Checker {
             if let Some(sig) = self
                 .callable_param_sigs
                 .get(&(function_key.clone(), pname.clone()))
+                .filter(|sig| !sig.is_opaque_callable())
                 .cloned()
             {
                 self.closure_return_types
@@ -227,9 +239,16 @@ impl Checker {
         self.callable_array_target_versions = saved_callable_array_target_versions;
         body_check_result?;
         for pname in &callable_param_names {
-            if let Some(sig) = self.callable_sigs.get(pname).cloned() {
-                self.callable_param_sigs
-                    .insert((function_key.clone(), pname.clone()), sig);
+            // Only a parameter no caller has described yet takes the body's own view (the
+            // declared `callable(...)` contract). A recorded entry is the merge of every
+            // caller's callback and the body, which can have reassigned the parameter, must
+            // not overwrite it; the first call site replaces a seeded entry.
+            let key = (function_key.clone(), pname.clone());
+            if !self.callable_param_sigs.contains_key(&key) {
+                if let Some(sig) = self.callable_sigs.get(pname).cloned() {
+                    self.callable_param_sigs.insert(key.clone(), sig);
+                    self.callable_param_declared_origin.insert(key);
+                }
             }
         }
         for (pname, saved_sig, saved_return) in saved_callable_metadata {

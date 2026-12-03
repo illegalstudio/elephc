@@ -5,6 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
+//! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
 //! - `check` returns `normalize_union_type([Str, Bool])` reflecting PHP behaviour
 //!   where `readlink` returns the symlink target or `false` on failure. A check hook
 //!   is required because the union return cannot be expressed through the scalar

@@ -41,6 +41,8 @@ mod loop_flow;
 mod finally_flow;
 mod function_names;
 mod loop_backedges;
+mod dispatch_returns;
+mod redeclared_slots;
 mod method_pass;
 mod member_receivers;
 mod local_values;
@@ -137,6 +139,20 @@ pub(crate) struct Checker {
     /// Tracks callable signatures inferred for user-function callable parameters,
     /// keyed by (function_name, param_name).
     pub callable_param_sigs: HashMap<(String, String), FunctionSig>,
+    /// Free-function names (PHP case-folded keys) spelled outside a direct call: string
+    /// literals, literal callable arguments and first-class callables. Such a function can be
+    /// invoked by a path the call-site scan does not see, so the callbacks it receives are
+    /// not exhaustively known (see `Checker::record_callable_param_sig`).
+    pub indirect_function_names: HashSet<String>,
+    /// Set when interpreted code (`eval`, a runtime `include`, Reflection) can call any
+    /// function with any callback.
+    pub callbacks_reach_from_unseen_code: bool,
+    /// Callable-parameter records seeded from a declared `callable(...)` contract rather than
+    /// from a call site; the first call site replaces them.
+    pub callable_param_declared_origin: HashSet<(String, String)>,
+    /// Counts the callable-parameter records written, so a binding step can tell whether
+    /// it recorded anything.
+    pub callable_param_record_events: u64,
     /// Function names written as string literals where a declared `callable` keeps the
     /// string. Runtime string dispatch must reach each of them, including builtins it would
     /// not resolve from an arbitrary runtime name.
@@ -165,6 +181,24 @@ pub(crate) struct Checker {
     /// widen the parameter to `Mixed` (so e.g. a parameter called with both an int
     /// and a string is `Mixed`, not collapsed to one type).
     pub param_specialization_seen: HashSet<(String, usize)>,
+    /// The parameter types a function's calls to ITSELF need, recorded while its body is walked
+    /// (a call inside the body does not re-specialize the function being resolved) and applied
+    /// by `resolve_function_signature` before it walks the body again.
+    pub recursive_param_widenings: HashMap<String, Vec<(String, PhpType)>>,
+    /// Whether a constructor can run with arguments no `new Class(...)` site shows: a class named
+    /// at run time (`new $class`, `new static`), a reflective `newInstance`, interpreted code. The
+    /// types of an untyped constructor parameter are `mixed` from the start then.
+    pub constructors_reach_from_unseen_code: bool,
+    /// Constructor parameters (`(impl class::__construct, index)`) whose call sites disagreed in
+    /// an earlier pass of the whole check: they start `mixed`, so every body is walked against
+    /// the type the last call settled on instead of the one the first call had.
+    pub ctor_param_seed: HashSet<(String, usize)>,
+    /// Constructor parameters a later call widened after an earlier call fixed their type; the
+    /// driver re-runs the check with them in `ctor_param_seed`.
+    pub ctor_param_widened: HashSet<(String, usize)>,
+    /// The type an untyped constructor parameter had before the first `new` site replaced it,
+    /// which for a parameter with a default is the type of that default.
+    pub ctor_param_placeholders: HashMap<(String, usize), PhpType>,
     /// Direct subclasses of every class, keyed by parent name, plus the `classes.len()` it was
     /// built for. Rebuilt whenever a class is registered, so it never answers for a stale table.
     ///
@@ -179,6 +213,13 @@ pub(crate) struct Checker {
     /// classes per pass). Implementation maps are only written while classes are registered,
     /// which also changes the table's size, so the length is a sound staleness check.
     pub method_impl_users_index: Option<(usize, HashMap<(String, String, bool), Vec<String>>)>,
+    /// The return type each method body was inferred to have, keyed by `(declaring class, method
+    /// key, is_static)`; `Never` marks a body that cannot return. The dispatch groups read it so
+    /// every body a virtual call can reach agrees with the signature the call is typed by.
+    pub method_body_returns: HashMap<(String, String, bool), PhpType>,
+    /// The classes sharing each overridable method, built lazily and rebuilt when a class is
+    /// registered (see `dispatch_returns`).
+    pub(crate) dispatch_group_index: Option<dispatch_returns::DispatchIndex>,
     /// The classes sharing each `(property, declaring class)` slot, plus the `classes.len()` it
     /// was built for; the same staleness rule as `method_impl_users_index`. A constructor
     /// argument retypes that slot in every class sharing it, which used to scan the whole class

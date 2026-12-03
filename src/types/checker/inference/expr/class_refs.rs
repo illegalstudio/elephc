@@ -83,7 +83,60 @@ impl Checker {
     /// Searches the class/interface hierarchy for the named constant, preferring enum cases
     /// when the receiver is an enum. Falls back to interface constants and finally returns
     /// an error if the constant is not found.
+    ///
+    /// `static::NAME` names the constant of the class the call was made on, which can be any
+    /// descendant of the lexical class: it keeps the lexical class's type only when every
+    /// descendant that resolves the constant gives it the same type, and is `mixed` otherwise
+    /// (a child's string constant was read back as the parent's integer). Lowering already
+    /// dispatches such a read on the called class and boxes the result.
     pub(crate) fn infer_scoped_constant_access(
+        &mut self,
+        receiver: &StaticReceiver,
+        name: &str,
+        expr: &Expr,
+    ) -> Result<PhpType, CompileError> {
+        let lexical_type = self.infer_scoped_constant_access_in_receiver_class(receiver, name, expr)?;
+        if !matches!(receiver, StaticReceiver::Static) || lexical_type == PhpType::Mixed {
+            return Ok(lexical_type);
+        }
+        let class_name = self.resolve_static_receiver_class(receiver, expr.span)?;
+        for descendant in self.class_and_descendants(&class_name) {
+            if descendant == class_name {
+                continue;
+            }
+            if self
+                .descendant_constant_type(&descendant, name, expr.span)
+                .is_some_and(|ty| ty != lexical_type)
+            {
+                return Ok(PhpType::Mixed);
+            }
+        }
+        Ok(lexical_type)
+    }
+
+    /// Returns the type of the constant `name` as `start` resolves it through its own parent
+    /// chain, or `None` when `start` does not resolve it. Quiet: it records no diagnostics.
+    fn descendant_constant_type(&mut self, start: &str, name: &str, span: Span) -> Option<PhpType> {
+        let mut current = Some(start.to_string());
+        for _ in 0..256 {
+            let class_name = current.take()?;
+            let info = self.classes.get(&class_name)?;
+            if let Some(type_expr) = info.constant_types.get(name).cloned() {
+                let previous = self.current_class.replace(class_name);
+                let result = self.resolve_type_expr(&type_expr, span).ok();
+                self.current_class = previous;
+                return result;
+            }
+            if let Some(value_expr) = info.constants.get(name).cloned() {
+                return self.infer_constant_initializer_type(&class_name, &value_expr).ok();
+            }
+            current = info.parent.clone();
+        }
+        None
+    }
+
+    /// Infers the constant for the class `receiver` names (the lexical class for `static::`).
+    fn infer_scoped_constant_access_in_receiver_class(
         &mut self,
         receiver: &StaticReceiver,
         name: &str,

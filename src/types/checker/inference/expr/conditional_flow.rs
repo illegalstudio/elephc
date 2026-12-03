@@ -657,7 +657,7 @@ impl Checker {
 /// hash is PHP's unrestricted array contract (`PhpType::php_array`), whose boxed ABI a declared
 /// `array` return publishes. Collapsing it made `SimpleXMLElement::__elephc_namespaces` return
 /// a concrete hash that `getNamespaces`, which also returns `[]`, could not convert.
-fn join_list_with_hash(left: &PhpType, right: &PhpType) -> Option<PhpType> {
+pub(super) fn join_list_with_hash(left: &PhpType, right: &PhpType) -> Option<PhpType> {
     let (element, key, value) = match (left, right) {
         (PhpType::Array(element), PhpType::AssocArray { key, value })
         | (PhpType::AssocArray { key, value }, PhpType::Array(element)) => (element, key, value),

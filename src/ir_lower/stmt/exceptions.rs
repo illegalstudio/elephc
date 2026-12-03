@@ -8,6 +8,7 @@
 //! - Preserves statement ordering, CFG shape, EIR effects, and ownership contracts.
 
 use super::*;
+use crate::ir_lower::context::IfArmExit;
 
 /// Lowers a throwing statement into a terminator.
 pub(super) fn lower_throw(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) {
@@ -59,6 +60,8 @@ pub(super) fn lower_try_catch(
     let after_block = ctx.builder.create_named_block("try.after", Vec::new());
     let handler_token = handler_block.as_raw() as i64;
     let mut after_reachable = false;
+    // The body and every catch reach `try.after` with the local types their own path left.
+    let mut arms: Vec<IfArmExit> = Vec::new();
 
     ctx.emit_void(
         Op::TryPushHandler,
@@ -81,16 +84,26 @@ pub(super) fn lower_try_catch(
     lower_block(ctx, try_body);
     ctx.pop_try_loop_depth();
     pop_finally_frame_if_active(ctx, depth);
+    // The handler-side blocks start from the facts the body ended with, whichever way the join
+    // below converts the body's own edge.
+    let handler_types = ctx.local_types_snapshot();
+    let handler_initialized = ctx.initialized_slots_snapshot();
     if !ctx.builder.insertion_block_is_terminated() {
         emit_try_pop_handler(ctx, handler_token, span);
-        branch_to(ctx, after_block);
+        record_if_arm_exit(ctx, &mut arms);
         after_reachable = true;
     }
 
     ctx.builder.position_at_end(handler_block);
+    ctx.restore_local_types(handler_types);
+    ctx.restore_initialized_slots(handler_initialized);
     ctx.clear_static_callable_locals();
     emit_try_pop_handler(ctx, handler_token, span);
-    after_reachable |= lower_catch_dispatch(ctx, catches, after_block, span);
+    after_reachable |= lower_catch_dispatch(ctx, catches, &mut arms, span);
+    // Joined like the arms of an `if`: a local the paths disagree on is boxed on the edges that
+    // need it, and reads after the statement use the joined type instead of the type of the
+    // last path lowered.
+    join_try_paths(ctx, arms, catches, after_block, span);
     ctx.builder.position_at_end(after_block);
     if !after_reachable {
         ctx.builder.terminate(Terminator::Unreachable);
@@ -137,6 +150,8 @@ pub(super) fn lower_try_catch_finally(
     let after_block = ctx.builder.create_named_block("try.after", Vec::new());
     let handler_token = handler_block.as_raw() as i64;
     let mut after_reachable = false;
+    // See the twin in `lower_try_catch`: every path reaching `try.after` is joined like an `if`.
+    let mut arms: Vec<IfArmExit> = Vec::new();
 
     ctx.emit_void(
         Op::TryPushHandler,
@@ -165,7 +180,7 @@ pub(super) fn lower_try_catch_finally(
         emit_try_pop_handler(ctx, handler_token, span);
         lower_block(ctx, finally_body);
         if !ctx.builder.insertion_block_is_terminated() {
-            branch_to(ctx, after_block);
+            record_if_arm_exit(ctx, &mut arms);
             after_reachable = true;
         }
     }
@@ -176,12 +191,91 @@ pub(super) fn lower_try_catch_finally(
     ctx.clear_static_callable_locals();
     emit_try_pop_handler(ctx, handler_token, span);
     after_reachable |=
-        lower_catch_dispatch_with_finally(ctx, catches, after_block, finally_body, span);
+        lower_catch_dispatch_with_finally(ctx, catches, &mut arms, finally_body, span);
+    join_try_paths(ctx, arms, catches, after_block, span);
     ctx.builder.position_at_end(after_block);
     if !after_reachable {
         ctx.builder.terminate(Terminator::Unreachable);
     }
     ctx.clear_static_callable_locals();
+}
+
+/// Joins the paths that reach the end of a try statement like the arms of an `if`.
+///
+/// The checker joins the facts of the body and of every catch (`A|B` after two catches that bind
+/// the variable to different classes, `string|RuntimeException` beside a prior string), so a
+/// read after the statement has to see one representation of the slot whichever path ran. The
+/// join of an `if` cannot give it for a catch variable in two cases, which are settled here
+/// before it runs:
+///
+/// - A path that leaves the slot unset (a body that never bound the variable) holds no value,
+///   but its fact is the declared type of the whole function, a boxed union once two catches
+///   bind the variable to different classes. Joined as a fact it claimed `mixed` for a slot that
+///   only holds raw objects. Such a path takes the fact of the paths that do hold a value.
+/// - Two catches binding different classes agree on the representation kind (an object), so
+///   the `if` join keeps the fact of the last path and a read after the statement dispatched on
+///   that class for an object of the other. The paths that hold an object are boxed into the
+///   `mixed` cell of the union instead, each on its own edge.
+fn join_try_paths(
+    ctx: &mut LoweringContext<'_, '_>,
+    mut arms: Vec<IfArmExit>,
+    catches: &[CatchClause],
+    after_block: BlockId,
+    span: Span,
+) {
+    let mut variables: Vec<&String> = Vec::new();
+    for variable in catches.iter().filter_map(|catch| catch.variable.as_ref()) {
+        if !variables.contains(&variable) {
+            variables.push(variable);
+        }
+    }
+    let saved_types = ctx.local_types_snapshot();
+    let mut settled: Vec<(String, PhpType)> = Vec::new();
+    for variable in variables {
+        let Some(slot) = ctx.local_slots.get(variable).copied() else {
+            continue;
+        };
+        let holding: Vec<usize> = (0..arms.len())
+            .filter(|&index| arms[index].initialized.contains(&slot))
+            .collect();
+        let Some(first_fact) = holding
+            .first()
+            .and_then(|&index| arms[index].types.get(variable))
+            .cloned()
+        else {
+            continue;
+        };
+        for arm in arms.iter_mut().filter(|arm| !arm.initialized.contains(&slot)) {
+            arm.types.insert(variable.clone(), first_fact.clone());
+        }
+        let facts: Vec<PhpType> = holding
+            .iter()
+            .filter_map(|&index| arms[index].types.get(variable).cloned())
+            .collect();
+        if facts.windows(2).all(|pair| pair[0] == pair[1]) {
+            settled.push((variable.clone(), first_fact));
+            continue;
+        }
+        let all_objects = facts.iter().all(|fact| matches!(fact, PhpType::Object(_)));
+        if !all_objects || !ctx.local_is_plain_frame_slot(variable) {
+            continue;
+        }
+        for &index in &holding {
+            ctx.restore_local_types(arms[index].types.clone());
+            ctx.builder.position_at_end(arms[index].tail);
+            super::conditionals::box_arm_locals_as_mixed(ctx, std::slice::from_ref(variable), span);
+            arms[index].types = ctx.local_types_snapshot();
+        }
+        for arm in arms.iter_mut().filter(|arm| !arm.initialized.contains(&slot)) {
+            arm.types.insert(variable.clone(), PhpType::Mixed);
+        }
+        settled.push((variable.clone(), PhpType::Mixed));
+    }
+    ctx.restore_local_types(saved_types);
+    finish_if_type_join(ctx, arms, after_block, span);
+    for (variable, ty) in settled {
+        ctx.set_local_type(&variable, ty);
+    }
 }
 
 /// Emits the runtime cleanup for a pushed try/catch handler.
@@ -199,7 +293,7 @@ pub(super) fn emit_try_pop_handler(ctx: &mut LoweringContext<'_, '_>, handler_to
 pub(super) fn lower_catch_dispatch(
     ctx: &mut LoweringContext<'_, '_>,
     catches: &[CatchClause],
-    after_block: BlockId,
+    arms: &mut Vec<IfArmExit>,
     span: Span,
 ) -> bool {
     let mut after_reachable = false;
@@ -215,7 +309,7 @@ pub(super) fn lower_catch_dispatch(
         lower_catch_bind(ctx, catch, span);
         lower_block(ctx, &catch.body);
         if !ctx.builder.insertion_block_is_terminated() {
-            branch_to(ctx, after_block);
+            record_if_arm_exit(ctx, arms);
             after_reachable = true;
         }
         ctx.clear_static_callable_locals();
@@ -234,7 +328,7 @@ pub(super) fn lower_catch_dispatch(
 pub(super) fn lower_catch_dispatch_with_finally(
     ctx: &mut LoweringContext<'_, '_>,
     catches: &[CatchClause],
-    after_block: BlockId,
+    arms: &mut Vec<IfArmExit>,
     finally_body: &[Stmt],
     span: Span,
 ) -> bool {
@@ -283,7 +377,7 @@ pub(super) fn lower_catch_dispatch_with_finally(
             emit_try_pop_handler(ctx, body_token, span);
             lower_block(ctx, finally_body);
             if !ctx.builder.insertion_block_is_terminated() {
-                branch_to(ctx, after_block);
+                record_if_arm_exit(ctx, arms);
                 after_reachable = true;
             }
         }

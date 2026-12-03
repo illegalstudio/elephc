@@ -2693,6 +2693,7 @@ fn decl_class_domdocument() -> Stmt {
                 .param_default("options", TypeExpr::Int, e_int(0))
                 .returns(TypeExpr::Bool)
                 .body(vec![
+                    s_reject_nul_byte("filename", "ValueError", "DOMDocument::load(): Argument #1 ($filename) must not contain any null bytes"),
                     s_assign("source", e_error_suppress(e_call("file_get_contents", vec![e_var("filename")]))),
                     s_if(
                         e_binop(e_var("source"), BinOp::StrictEq, e_bool(false)),

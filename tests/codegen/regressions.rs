@@ -39,6 +39,8 @@ mod mixed_method_dispatch;
 mod switch_and_float_params;
 #[path = "regressions/loose_comparison_batch.rs"]
 mod loose_comparison_batch;
+#[path = "regressions/deep_comparison.rs"]
+mod deep_comparison;
 #[path = "regressions/loose_comparison_ref_cells.rs"]
 mod loose_comparison_ref_cells;
 #[path = "regressions/loose_comparison_callable_values.rs"]
@@ -55,3 +57,21 @@ mod fixed_issue_behaviour;
 mod fixed_issue_leaks;
 #[path = "regressions/large_runtime_outputs.rs"]
 mod large_runtime_outputs;
+#[path = "regressions/closure_suppressed_returns.rs"]
+mod closure_suppressed_returns;
+#[path = "regressions/soundness_constructor_args.rs"]
+mod soundness_constructor_args;
+#[path = "regressions/soundness_declared_returns.rs"]
+mod soundness_declared_returns;
+#[path = "regressions/soundness_dispatch_returns.rs"]
+mod soundness_dispatch_returns;
+#[path = "regressions/soundness_recursive_params.rs"]
+mod soundness_recursive_params;
+#[path = "regressions/soundness_redeclared_slots.rs"]
+mod soundness_redeclared_slots;
+#[path = "regressions/soundness_return_joins.rs"]
+mod soundness_return_joins;
+#[path = "regressions/soundness_try_catch_join.rs"]
+mod soundness_try_catch_join;
+#[path = "regressions/soundness_variadic_elements.rs"]
+mod soundness_variadic_elements;

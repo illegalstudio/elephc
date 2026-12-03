@@ -366,6 +366,11 @@ impl Checker {
         {
             return Some(PhpType::Union(vec![PhpType::Int, PhpType::Float]));
         }
+        // A union local is boxed storage whatever its members, so storing `null` into it only
+        // adds the null member: `int|bool|float` becomes `int|bool|float|null`.
+        if *new_ty == PhpType::Void && matches!(existing, PhpType::Union(_)) {
+            return Some(self.normalize_union_type(vec![existing.clone(), PhpType::Void]));
+        }
         if matches!(existing, PhpType::Union(_)) {
             return None;
         }

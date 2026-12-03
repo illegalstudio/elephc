@@ -860,7 +860,7 @@ fn arm_mixed_conversions(arm: &IfArmExit, edge_boxed: &HashSet<String>) -> Vec<S
 /// slot is `Mixed`, which is not yet true for the first arm boxed, so that arm's descriptor
 /// leaked once per pass through its edge. The release is added here instead, and builder
 /// finalization prunes it should the slot ever stay `callable`.
-fn box_arm_locals_as_mixed(ctx: &mut LoweringContext<'_, '_>, names: &[String], span: Span) {
+pub(super) fn box_arm_locals_as_mixed(ctx: &mut LoweringContext<'_, '_>, names: &[String], span: Span) {
     for name in names {
         let source = ctx.load_local(name, Some(span));
         let release_callable_view = !ctx.value_is_owning_temporary(source)

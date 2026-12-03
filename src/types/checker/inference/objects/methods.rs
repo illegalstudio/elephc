@@ -1691,9 +1691,17 @@ impl Checker {
                             widen_method_variadic_element(existing_elem_ty.as_ref(), &elem_ty);
                     }
                 }
-                return Ok(late_static_instance_return_type
+                let result_ty = late_static_instance_return_type
                     .clone()
-                    .unwrap_or_else(|| sig.return_type.clone()));
+                    .unwrap_or_else(|| sig.return_type.clone());
+                if method_key == "__construct" {
+                    // `parent::__construct($x)` binds the promoted parameters like a `new` site.
+                    self.sync_promoted_slots_with_constructor_params(
+                        &direct_impl_class_name,
+                        arg_types.len(),
+                    );
+                }
+                return Ok(result_ty);
             }
         }
         Ok(PhpType::Int)

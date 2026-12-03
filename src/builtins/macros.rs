@@ -51,8 +51,10 @@ macro_rules! eir_runtime_lowering {
 /// Registers a PHP builtin descriptor into the `inventory`-based registry.
 ///
 /// Production fields are `contract`, optional `check`, optional `lazy_check`,
-/// `semantics`, and optional source-dependent `requirements`, in that order.
-/// Surface metadata comes from `elephc-builtin-contract`.
+/// `semantics`, and optional source-dependent `requirements`, in that order. Surface
+/// metadata comes from `elephc-builtin-contract`, including the string arguments that must
+/// not contain a NUL byte (`BuiltinContract::path_arguments`), which the shared registry
+/// lowering guards.
 ///
 /// `lazy_check` (optional `bool`, default `false`) skips the registry's standard pre-inference
 /// loop before calling the `check` hook. Use when the check hook must control argument

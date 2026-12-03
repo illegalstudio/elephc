@@ -372,7 +372,10 @@ var_dump(call_user_func($callback, "probe", 9));   // string(5) "probe"
 ```
 
 A body that computes its own result keeps its inferred type (`function add($a, $b) { return $a
-+ $b; }` still returns `int`), and a declared return type always wins.
++ $b; }` still returns `int`), and a declared return type always wins. When the returns of an
+un-hinted function disagree, each value keeps its own type instead of being converted to a
+sibling's: `int` and `float` give `int|float`, and any other mix (`return 1;` beside
+`return "no";`) gives `mixed`, so `var_dump()` prints exactly what PHP prints.
 
 ### `Closure::fromCallable()`
 

@@ -125,6 +125,12 @@ impl Scanner<'_> {
             ExprKind::MethodCall { object, method, args }
             | ExprKind::NullsafeMethodCall { object, method, args } => {
                 let classes = self.expr_classes(object);
+                if ["invoke", "invokeargs", "getclosure"]
+                    .iter()
+                    .any(|name| method.eq_ignore_ascii_case(name))
+                {
+                    self.usage.hazards.reflection_invoke_name = true;
+                }
                 self.record_instance_method(object, method);
                 self.scan_method_signature_arguments(&classes, method, false, args);
                 self.scan_expr(object);
@@ -260,6 +266,7 @@ impl Scanner<'_> {
                         .methods
                         .insert((class, php_symbol_key(method), true));
                 } else {
+                    self.record_indirect_function_name(name);
                     // Named ::class constants have already folded to strings. Keep the
                     // class edge even when a runtime call obscures the resulting value.
                     // Text alone does not perform Reflection discovery. Strings without
@@ -647,7 +654,22 @@ impl Scanner<'_> {
     pub(super) fn literal_function_or_hazard(&mut self, expr: Option<&Expr>) {
         if let Some(Expr { kind: ExprKind::StringLiteral(name), .. }) = expr {
             self.record_callable(name);
+            self.record_indirect_function_name(name);
         } else { self.usage.hazards.dynamic_function = true; }
+    }
+
+    /// Records a function name that is spelled where it is not a direct call: a string
+    /// literal, a literal callable argument or a first-class callable. The callee can then be
+    /// reached by a path the call-site scan cannot see, so its callers are not exhaustive.
+    pub(super) fn record_indirect_function_name(&mut self, name: &str) {
+        let name = name.trim_start_matches('\\');
+        if name.is_empty()
+            || name.len() > 192
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'\\' || b >= 0x80)
+        {
+            return;
+        }
+        self.usage.indirect_functions.insert(php_symbol_key(name));
     }
 
     /// Scans a literal `eval` source as inline code, or widens every dynamic hazard when the
@@ -678,6 +700,7 @@ impl Scanner<'_> {
     /// Widens the function, method and class hazards together, as a runtime-named lookup of
     /// unknown shape requires.
     pub(super) fn widen_dynamic_hazards(&mut self) {
+        self.usage.hazards.unseen_callers = true;
         self.usage.hazards.dynamic_function = true;
         self.usage.hazards.dynamic_method = true;
         self.usage.hazards.dynamic_class = true;
@@ -707,7 +730,10 @@ impl Scanner<'_> {
                     self.record_named_callable_method(class, method);
                 }
             }
-            Some(ExprKind::StringLiteral(name)) => { self.record_callable(name); }
+            Some(ExprKind::StringLiteral(name)) => {
+                self.record_callable(name);
+                self.record_indirect_function_name(name);
+            }
             Some(ExprKind::ArrayLiteral(values)) if values.len() == 2 => self.scan_array_callable(values),
             _ => self.unresolved_callable_hazard(),
         }
@@ -788,7 +814,10 @@ impl Scanner<'_> {
     /// Scans one first-class callable target.
     pub(super) fn scan_callable_target(&mut self, target: &CallableTarget) {
         match target {
-            CallableTarget::Function(name) => { self.record_callable(name.as_str()); }
+            CallableTarget::Function(name) => {
+                self.record_callable(name.as_str());
+                self.record_indirect_function_name(name.as_str());
+            }
             CallableTarget::StaticMethod { receiver, method } => self.record_static_method(receiver, method),
             CallableTarget::Method { object, method } => { self.record_instance_method(object, method); self.scan_expr(object); }
         }
@@ -1246,6 +1275,10 @@ impl Scanner<'_> {
     /// Records a free-function/extern callable key.
     pub(super) fn record_callable(&mut self, name: &str) -> String {
         let key = php_symbol_key(name.trim_start_matches('\\'));
+        if self.in_eval_fragment {
+            // A fragment's call is made by the interpreter, with arguments built there.
+            self.usage.indirect_functions.insert(key.clone());
+        }
         self.usage.functions.insert(key.clone()); self.usage.externs.insert(key.clone()); key
     }
 
@@ -1288,6 +1321,9 @@ impl Scanner<'_> {
                     self.usage.methods.insert((key.clone(), php_symbol_key(method), false));
                 }
             }
+        }
+        if matches!(key.rsplit('\\').next(), Some("reflectionfunction" | "reflectionmethod")) {
+            self.usage.hazards.reflection_callable_class = true;
         }
         if key
             .rsplit('\\')

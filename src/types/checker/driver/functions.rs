@@ -8,12 +8,12 @@
 //! Key details:
 //! - Phase order controls diagnostics, available declarations, required libraries, and function-local environments.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::errors::CompileError;
 use crate::names::php_symbol_key;
 use crate::parser::ast::{Expr, Program, StmtKind, TypeExpr};
-use crate::types::FunctionSig;
+use crate::types::{FunctionSig, PhpType};
 
 use super::super::{Checker, FnDecl};
 
@@ -206,6 +206,75 @@ impl Checker {
         if let Err(error) = self.flush_promotable_reresolutions() {
             errors.extend(error.flatten());
         }
+    }
+
+    /// Returns the return type of every method that has none declared, keyed by class, method
+    /// key and staticness: what the method bodies have inferred so far.
+    pub(super) fn method_return_snapshot(&self) -> HashMap<(String, String, bool), PhpType> {
+        let mut snapshot = HashMap::new();
+        for (class_name, info) in &self.classes {
+            for (key, sig) in &info.methods {
+                if !sig.declared_return {
+                    snapshot.insert((class_name.clone(), key.clone(), false), sig.return_type.clone());
+                }
+            }
+            for (key, sig) in &info.static_methods {
+                if !sig.declared_return {
+                    snapshot.insert((class_name.clone(), key.clone(), true), sig.return_type.clone());
+                }
+            }
+        }
+        snapshot
+    }
+
+    /// Walks again every resolved function with no declared return type, and returns whether
+    /// any of their return types changed.
+    ///
+    /// A function is resolved before the method bodies are checked, from the return type each
+    /// method carried then: a syntactic estimate. A call such as `return $b->m();` therefore
+    /// kept the estimate as the function's return type even after the method pass settled the
+    /// real one (a float property read back as an integer, a child's override joined to
+    /// `mixed`). The driver calls this once the method pass moved a return type, and checks the
+    /// methods again when a function's return type moved in turn.
+    pub(super) fn refresh_inferred_function_returns(&mut self) -> bool {
+        let variant_members: HashSet<String> =
+            self.function_variant_groups.values().flatten().cloned().collect();
+        let mut names: Vec<String> = self
+            .functions
+            .iter()
+            .filter(|(name, sig)| {
+                !sig.declared_return
+                    && !variant_members.contains(*name)
+                    && !self.rewalk_failed_body_at_next_call.contains(*name)
+                    && self.completed_function_signatures.contains(*name)
+                    && self.fn_decls.get(*name).is_some_and(|decl| {
+                        decl.type_params.is_empty() && decl.return_type.is_none()
+                    })
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.sort();
+        let mut before: Vec<(String, PhpType)> = Vec::new();
+        for name in names {
+            let (Some(decl), Some(sig)) =
+                (self.fn_decls.get(&name).cloned(), self.functions.get(&name).cloned())
+            else {
+                continue;
+            };
+            before.push((name.clone(), sig.return_type.clone()));
+            if self.resolve_function_signature(&name, &decl, sig.params.clone()).is_err() {
+                // A walk that fails here is not a new error: the function checked before.
+                self.failed_function_body_errors.remove(&name);
+                self.publish_function_signature(name.clone(), sig);
+                self.completed_function_signatures.insert(name);
+            }
+        }
+        // The walk above recomputes the return of a function no call ever passed arguments to
+        // from its placeholder parameters; the driver widened those to `mixed` once already.
+        self.widen_dynamic_only_passthrough_returns();
+        before.iter().any(|(name, return_type)| {
+            self.functions.get(name).is_some_and(|sig| sig.return_type != *return_type)
+        })
     }
 
     /// Walks again, once method bodies have refined property and return types, every function

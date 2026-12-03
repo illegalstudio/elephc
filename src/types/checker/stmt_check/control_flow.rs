@@ -1068,8 +1068,25 @@ impl Checker {
                     normal_exits.push(self.snapshot_flow_exit(env));
                 }
                 self.enter_finally_catches();
+                // A local first bound inside the statement keeps ONE frame slot whichever body
+                // binds it, so a handler that assigns it again assigns the slot an earlier body
+                // already stored. The handler's own entry state may not hold the name (no
+                // exception edge crossed its binding), which made the handler's store a fresh
+                // binding of another type in the same slot: the join read the slot with the type
+                // of the last store. Names the earlier bodies bound are carried into each handler
+                // (not as definitely bound), so its stores merge against them like the arms of an
+                // `if`.
+                let catch_variables: Vec<&String> =
+                    catches.iter().filter_map(|clause| clause.variable.as_ref()).collect();
+                let mut sibling_bindings = try_tail.views.clone();
+                sibling_bindings.retain(|name, _| {
+                    !try_entry.views.contains_key(name) && !catch_variables.contains(&name)
+                });
                 for (index, (catch_clause, resolved_types)) in catches.iter().zip(resolved_catches).enumerate() {
                     let reachable = self.enter_catch_flow(index, &try_tail, &try_entry, env);
+                    for (name, ty) in &sibling_bindings {
+                        env.entry(name.clone()).or_insert_with(|| ty.clone());
+                    }
                     self.boxed_ref_aliased_locals = branch_entry_boxed_refs.clone();
                     if let Some(variable) = &catch_clause.variable {
                         let retired = self.binding_retirement_type(variable, env);
@@ -1087,6 +1104,11 @@ impl Checker {
                     let (catch_errors, catch_falls_through) = self.check_body_flow(&catch_clause.body, env);
                     errors.extend(catch_errors);
                     let catch_exit_proofs = self.body_exit_proofs.take();
+                    for (name, ty) in env.iter() {
+                        if !try_entry.views.contains_key(name) && !catch_variables.contains(&name) {
+                            sibling_bindings.entry(name.clone()).or_insert_with(|| ty.clone());
+                        }
+                    }
                     if reachable {
                         normal_exit_proofs.extend(catch_exit_proofs);
                     }

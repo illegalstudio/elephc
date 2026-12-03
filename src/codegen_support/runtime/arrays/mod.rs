@@ -135,6 +135,7 @@ mod decref_array;
 mod decref_hash;
 mod decref_mixed;
 mod decref_object;
+pub(super) mod deferred_free;
 mod eval_array_references;
 pub(crate) mod gc_candidates;
 mod gc_collect_cycles;
@@ -153,6 +154,7 @@ mod gc_frame_children;
 mod gc_frame_slots;
 pub(crate) use gc_frame_slots::emit_native_frame_owners;
 mod gc_mark_reachable;
+mod gc_mark_stack;
 mod gc_note_child_ref;
 mod hash_count;
 mod hash_append;
@@ -248,6 +250,7 @@ mod sort_str;
 mod undefined_array_key_warning;
 mod float_compare_slots;
 mod float_sort;
+mod merge_sort;
 mod php_compare_slots;
 mod usort;
 mod usort_str;
@@ -472,6 +475,8 @@ pub use decref_any::emit_decref_any;
 /// Emit generic reference decrement helper.
 pub use decref_mixed::emit_decref_mixed;
 /// Emit Mixed reference decrement helper.
+pub use deferred_free::emit_deferred_free;
+/// Emit the stack-bounded deferred release helpers.
 pub use hash_count::emit_hash_count;
 /// Emit hash count helper.
 pub use hash_append::emit_hash_append;
@@ -492,6 +497,7 @@ pub use gc_callable_children::emit_gc_callable_children;
 pub use gc_object_children::emit_gc_object_children;
 /// Emit garbage collection control and status helpers.
 pub use gc_mark_reachable::emit_gc_mark_reachable;
+pub use gc_mark_stack::emit_gc_mark_stack;
 /// Emit GC mark reachable helper.
 pub use gc_note_child_ref::emit_gc_note_child_ref;
 /// Emit GC note child reference helper.
@@ -638,6 +644,8 @@ pub use float_key_to_int::emit_float_key_to_int;
 pub use float_compare_slots::emit_float_compare_slots;
 /// Emit PHP-compatible sorting for raw float arrays.
 pub use float_sort::emit_float_sort;
+/// Emit the shared stable merge sort behind `sort()`, `rsort()` and `usort()`.
+pub use merge_sort::emit_merge_sort;
 /// Emit user-defined sort helper.
 pub use php_compare_slots::{emit_hash_sort_require_scalars, emit_php_compare_slots};
 pub use usort::emit_usort;

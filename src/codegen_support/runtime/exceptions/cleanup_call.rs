@@ -35,6 +35,21 @@ pub fn emit_cleanup_invoke(emitter: &mut Emitter) {
     let scratch = abi::secondary_scratch_reg(emitter);
     emitter.blank();
     emitter.label_global("__rt_cleanup_invoke");
+    // -- every nested release passes through here: stop a runaway chain with the controlled fatal --
+    //    Containers are parked before they get this deep (see `arrays::deferred_free`); what is
+    //    left are the shapes that cannot be parked, such as a closure capturing a closure.
+    let stack_pointer = match emitter.target.arch { Arch::AArch64 => "sp", Arch::X86_64 => "rsp" };
+    abi::emit_cmp_reg_to_symbol(emitter, stack_pointer, crate::codegen_support::runtime::STACK_LIMIT_SYMBOL);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("b.hs __rt_cleanup_invoke_stack_ok");           // still above the published floor (or no floor was published)
+            emitter.instruction("b __rt_stack_overflow");                       // out of stack — report the controlled fatal instead of faulting
+            emitter.label("__rt_cleanup_invoke_stack_ok");
+        }
+        Arch::X86_64 => {
+            emitter.instruction("jb __rt_stack_overflow");                      // out of stack — report the controlled fatal instead of faulting
+        }
+    }
     scalar_mixed::emit_fast_path(emitter);
     // -- save the callback and install a handler whose lifetime ends before returning --
     abi::emit_frame_prologue(emitter, FRAME);

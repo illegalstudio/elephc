@@ -14,7 +14,11 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
     // An int-keyed hash read positionally (`...$a`, `vsprintf($f, $a)`) passes its values.
     let rewritten = super::int_keyed_hash_adapters::rewrite_function_call_args(ctx, name.as_str(), args);
     let args = rewritten.as_deref().unwrap_or(args);
+    let unshifted = empty_array_unshift_target(ctx, name, args);
     let value = lower_function_call_unviewed(ctx, name, args, expr);
+    if let Some((local, element)) = unshifted {
+        ctx.set_local_type(&local, PhpType::Array(Box::new(element)));
+    }
     // A call returning a promotable `array<int>` may hand back hash storage; where the checker
     // typed the result as a whole value, it takes the kind-aware `array<mixed>` view. The result
     // is a fresh owner, so the conversion consumes it directly.
@@ -35,6 +39,47 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
         );
     }
     value
+}
+
+/// Returns the local and element type a still-empty array takes from `array_unshift($a, ...)`.
+///
+/// A local typed `array<never>` holds no element, yet the prepend writes eight-byte integer or
+/// boolean slots into it. Without retyping it afterwards, a copy handed to a function or a
+/// by-reference `foreach` read those raw slots as boxed cells and saw `NULL`. Only integer and
+/// boolean values qualify: the unshift emitter refuses every other element kind.
+fn empty_array_unshift_target(
+    ctx: &LoweringContext<'_, '_>,
+    name: &Name,
+    args: &[Expr],
+) -> Option<(String, PhpType)> {
+    if php_symbol_key(name.as_str().trim_start_matches('\\')) != "array_unshift"
+        || args.len() < 2
+        || crate::types::call_args::has_named_args(args)
+        || args.iter().any(is_spread_arg)
+    {
+        return None;
+    }
+    let ExprKind::Variable(local) = &args[0].kind else {
+        return None;
+    };
+    if !ctx.local_slots.contains_key(local.as_str()) {
+        return None;
+    }
+    match ctx.local_type(local).codegen_repr() {
+        PhpType::Array(element) if matches!(element.codegen_repr(), PhpType::Never | PhpType::Void) => {}
+        _ => return None,
+    }
+    let mut stored: Option<PhpType> = None;
+    for value in &args[1..] {
+        let value_ty = indexed_array_literals::array_literal_element_type_for_ir(ctx, value).codegen_repr();
+        if !matches!(value_ty, PhpType::Int | PhpType::Bool)
+            || stored.as_ref().is_some_and(|ty| *ty != value_ty)
+        {
+            return None;
+        }
+        stored = Some(value_ty);
+    }
+    Some((local.clone(), stored?))
 }
 
 /// Lowers a function call without the promotable-result view `lower_function_call` applies.

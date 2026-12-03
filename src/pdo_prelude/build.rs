@@ -2582,21 +2582,17 @@ fn pdo_quote() -> MethodBuilder {
             s_if(
                 e_binop(e_var("_driver"), BinOp::StrictEq, e_str("mysql")),
                 vec![
+                    // One charset-aware escape shared with mysqli: the connection's live
+                    // charset and NO_BACKSLASH_ESCAPES decide how bytes are escaped.
+                    s_assign("_len", e_call("elephc_pdo_real_escape_string", vec![e_this_prop("conn"), e_var("string"), e_call("strlen", vec![e_var("string")])])),
+                    s_assign("_s", e_str("")),
                     s_if(
-                        e_binop(e_call("elephc_pdo_no_backslash_escapes", vec![e_this_prop("conn")]), BinOp::NotEq, e_int(0)),
+                        e_binop(e_var("_len"), BinOp::Gt, e_int(0)),
                         vec![
-                            s_assign("_s", e_call("str_replace", vec![e_str("'"), e_str("''"), e_var("string")])),
+                            s_assign("_s", e_call("__elephc_ptr_read_string", vec![e_call("elephc_pdo_blob_data_ptr", vec![]), e_var("_len")])),
                         ],
                         vec![],
-                        Some(vec![
-                        s_assign("_s", e_call("str_replace", vec![e_str("\\"), e_str("\\\\"), e_var("string")])),
-                        s_assign("_s", e_call("str_replace", vec![e_str("'"), e_str("\\'"), e_var("_s")])),
-                        s_assign("_s", e_call("str_replace", vec![e_str("\""), e_str("\\\""), e_var("_s")])),
-                        s_assign("_s", e_call("str_replace", vec![e_call("chr", vec![e_int(0)]), e_str("\\0"), e_var("_s")])),
-                        s_assign("_s", e_call("str_replace", vec![e_call("chr", vec![e_int(10)]), e_str("\\n"), e_var("_s")])),
-                        s_assign("_s", e_call("str_replace", vec![e_call("chr", vec![e_int(13)]), e_str("\\r"), e_var("_s")])),
-                        s_assign("_s", e_call("str_replace", vec![e_call("chr", vec![e_int(26)]), e_str("\\Z"), e_var("_s")])),
-                    ]),
+                        None,
                     ),
                     s_assign("_quoted", e_binop(e_binop(e_str("'"), BinOp::Concat, e_var("_s")), BinOp::Concat, e_str("'"))),
                     s_if(
@@ -7386,6 +7382,17 @@ fn decl_extern_elephc_pdo_stmt_readonly() -> Stmt {
 fn decl_extern_elephc_pdo_no_backslash_escapes() -> Stmt {
     extern_fn("elephc_pdo_no_backslash_escapes", "elephc_pdo")
         .param("conn", CType::Int)
+        .returns(CType::Int)
+        .build()
+}
+
+/// `elephc_pdo_real_escape_string` — the charset-aware MySQL string escape that
+/// `PDO::quote()` shares with mysqli.
+fn decl_extern_elephc_pdo_real_escape_string() -> Stmt {
+    extern_fn("elephc_pdo_real_escape_string", "elephc_pdo")
+        .param("conn", CType::Int)
+        .param("data", CType::Str)
+        .param("len", CType::Int)
         .returns(CType::Int)
         .build()
 }
@@ -13150,6 +13157,7 @@ pub(crate) fn pdo_declarations(php_version: PhpVersion, drivers: OptionalDrivers
             decl_extern_elephc_pdo_get_notice(),
             decl_extern_elephc_pdo_stmt_readonly(),
             decl_extern_elephc_pdo_no_backslash_escapes(),
+            decl_extern_elephc_pdo_real_escape_string(),
             decl_extern_elephc_pdo_in_transaction(),
             decl_extern_elephc_pdo_set_autocommit(),
             decl_extern_elephc_pdo_autocommit(),

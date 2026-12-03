@@ -334,6 +334,10 @@ impl Checker {
                 }
             }
 
+            // Writes refined the slots during the pass; a redeclaration that now disagrees with
+            // the slot it shares is joined before the stability check, which then sees the change.
+            self.unify_redeclared_property_slots();
+
             // A pass that denied a view is never the kept one, and it does not spend the class
             // stability budget: denials only grow, so these extra passes are bounded.
             if self.promotable_view_denied.len() != view_denials_before_pass {
@@ -576,6 +580,21 @@ impl Checker {
                 sig.return_type = effective_return.clone();
             }
         }
+        // A call through an ancestor reads the ancestor's signature but can run any overriding
+        // body, so every body of the method has to agree with it (see `dispatch_returns`). A
+        // body that always throws or exits never returns a value and does not vote.
+        let never_returns = return_infos.is_empty()
+            && crate::termination::block_guarantees_function_exit_with_divergence(
+                &method.body,
+                &|_| false,
+            );
+        self.record_method_body_return(
+            &class.name,
+            &method_key,
+            method.is_static,
+            if never_returns { PhpType::Never } else { effective_return.clone() },
+        );
+        self.unify_dispatch_return(&class.name, &method_key, method.is_static);
         self.update_method_callable_return_metadata(
             &class.name,
             &method_key,
@@ -588,7 +607,7 @@ impl Checker {
 
     /// The classes whose `method_key` dispatches to `impl_class`'s body (see
     /// `Checker::method_impl_users_index`).
-    fn method_impl_users(
+    pub(crate) fn method_impl_users(
         &mut self,
         impl_class: &str,
         method_key: &str,

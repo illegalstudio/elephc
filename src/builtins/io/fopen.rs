@@ -5,6 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
+//! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
 //! - `check` detects the URL scheme from a string-literal first argument and links
 //!   the appropriate runtime libraries (`elephc_tls`, `z`, `bz2`, `elephc_phar`,
 //!   `elephc_crypto`) at compile time. Non-literal paths conservatively link all

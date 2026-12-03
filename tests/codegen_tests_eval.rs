@@ -43,4 +43,5 @@ mod codegen {
     mod eval_property_name_lifetimes;
     mod eval_reference_returns;
     mod eval_static_targets;
+    mod eval_nul_byte_paths;
 }

@@ -287,3 +287,71 @@ for ($i = 0; $i < 3; $i++) { try { array_first(make()); } catch (TypeError $e) {
     );
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+// --- a list that becomes a hash through string keys ---
+
+/// A list promoted to a hash by `unset` keeps no int-only key type once a string key is written.
+///
+/// `unset($a['x'])` promoted the list to `array<int, int>`; the later `$a['c'] = ...` write kept
+/// that key type, so `array_keys()` read the string key back as a raw integer (`int(4511723832)`
+/// instead of `"c"`). Every reader of the array's key type is exercised: `array_keys`,
+/// `array_key_first/last`, `key()`, `foreach`, `array_flip`, `array_search`, `var_export` and a
+/// list that becomes a hash inside a callee. Expected output comes from php 8.5.10; the values
+/// derive from `$argc` so no constant folder can hide the shapes.
+#[test]
+fn test_list_promoted_by_unset_then_written_with_string_keys_reads_keys_back() {
+    let out = compile_and_run(
+        r#"<?php
+function f(int $n) { $a = [1, 2, $n]; unset($a['x']); $a['c'] = true; echo json_encode(array_keys($a)), "\n"; }
+f($argc);
+$a = []; isset($a[5]); $a['b'] = -17; $a[] = 'v'; echo json_encode(array_keys($a)), "\n";
+function g(int $n) {
+    $a = [1, 2, $n]; unset($a['x']); $a['c'] = 5; $a['d'] = 6;
+    echo json_encode(array_keys($a)), json_encode(array_key_first($a)), json_encode(array_key_last($a)), json_encode(key($a)), "\n";
+    foreach ($a as $k => $v) { echo $k, '=', $v, ' '; }
+    echo "\n";
+    echo json_encode(array_flip($a)), json_encode(array_search(5, $a)), json_encode(array_search(6, $a)), "\n";
+    var_export($a); echo "\n";
+    echo json_encode($a), "\n";
+}
+g($argc);
+function mod(array $x) { $x['z'] = 1; return $x; }
+function h(int $n) { $a = [$n, 2]; $b = mod($a); echo json_encode(array_keys($b)), json_encode(array_key_last($b)), json_encode(array_keys($a)), "\n"; }
+h($argc);
+function m2(int $n) {
+    $a = [$n]; $a[] = 2; $a["k$n"] = 3;
+    foreach ($a as $k => $v) { echo json_encode($k), ' '; }
+    echo json_encode(array_keys($a));
+    end($a);
+    echo json_encode(key($a)), "\n";
+}
+m2($argc);
+function m3(int $n) {
+    $a = [1, 2, $n]; unset($a['x']); $a['c'] = 5;
+    $a[] = 9; $a[7] = 1;
+    echo json_encode(array_keys($a)), json_encode($a), "\n";
+}
+m3($argc);
+function m4(int $n) {
+    $a = ['x' => $n]; $a[] = 2; $a[5] = 3;
+    foreach ($a as $k => $v) { echo json_encode($k), ' '; }
+    echo json_encode(array_keys($a)), "\n";
+}
+m4($argc);
+"#,
+    );
+    assert_eq!(
+        out,
+        "[0,1,2,\"c\"]\n\
+         [\"b\",0]\n\
+         [0,1,2,\"c\",\"d\"]0\"d\"0\n\
+         0=1 1=2 2=1 c=5 d=6 \n\
+         {\"1\":2,\"2\":1,\"5\":\"c\",\"6\":\"d\"}\"c\"\"d\"\n\
+         array (\n  0 => 1,\n  1 => 2,\n  2 => 1,\n  'c' => 5,\n  'd' => 6,\n)\n\
+         {\"0\":1,\"1\":2,\"2\":1,\"c\":5,\"d\":6}\n\
+         [0,1,\"z\"]\"z\"[0,1]\n\
+         0 1 \"k1\" [0,1,\"k1\"]\"k1\"\n\
+         [0,1,2,\"c\",3,7]{\"0\":1,\"1\":2,\"2\":1,\"c\":5,\"3\":9,\"7\":1}\n\
+         \"x\" 0 5 [\"x\",0,5]\n"
+    );
+}

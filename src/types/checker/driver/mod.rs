@@ -103,16 +103,29 @@ pub(super) fn check_types_impl(
     generics: &crate::generics::GenericContext,
 ) -> Result<(Checker, TypeEnv), CompileError> {
     let mut seed: HashSet<crate::span::Span> = HashSet::new();
+    // The constructor parameters whose `new` sites disagreed in an earlier pass. A constructor's
+    // untyped parameters take the join of every call, but a body walked before the disagreeing
+    // call saw the type the first call had; the next pass starts them `mixed` instead.
+    let mut ctor_seed: HashSet<(String, usize)> = HashSet::new();
     loop {
         // Held across the pass: the summaries are built under it, and the checker also
         // evaluates directly invoked closure bodies through it while it walks a `try`.
         let _installed = crate::optimize::install_scalar_guard_arg_sites(seed.clone());
         let mut checker = Checker::new(target);
+        checker.ctor_param_seed = ctor_seed.clone();
         let result = check_types_pass(&mut checker, program, options, generics);
+        let mut again = false;
         if checker.entered_exception_region
             && !checker.summary_scalar_guard_arg_sites.is_subset(&seed)
         {
             seed.extend(checker.summary_scalar_guard_arg_sites.iter().copied());
+            again = true;
+        }
+        if !checker.ctor_param_widened.is_subset(&ctor_seed) {
+            ctor_seed.extend(checker.ctor_param_widened.iter().cloned());
+            again = true;
+        }
+        if again {
             continue;
         }
         return result.map(|global_env| (checker, global_env));
@@ -139,6 +152,32 @@ fn check_types_pass(
     // drift — see `crate::global_decls`, whose preamble also records the measured reason the veto
     // must NOT see further than lowering does.
     checker.program_global_names = crate::global_decls::collect_global_var_names(program);
+    // Which functions a callback can reach without a visible call, known before any body is
+    // walked for the same reason: a callable parameter's record must account for every
+    // caller, and a caller can sit textually after the body it feeds.
+    let reach_usage = crate::optimize::reachability::usage::scan_program(program);
+    // Interpreted code reaches a compiled function only by name, and a literal fragment that
+    // parses names what it calls (`indirect_functions` holds those). What stays global is code
+    // whose names are unreadable (an eval of a runtime string) and Reflection that can run a
+    // function with an argument list nothing visible built; merely using Reflection to
+    // inspect does not count.
+    checker.callbacks_reach_from_unseen_code = reach_usage.hazards.unseen_callers
+        || (reach_usage.hazards.reflection_callable_class
+            && reach_usage.hazards.reflection_invoke_name);
+    checker.indirect_function_names = reach_usage.indirect_functions;
+    // A constructor runs with arguments no visible `new Class(...)` shows when a class is named at
+    // run time (`new $class`, `new static`) or Reflection builds an instance from an argument
+    // list; the same interpreted-code hazard as for functions applies.
+    checker.constructors_reach_from_unseen_code = reach_usage.hazards.dynamic_class
+        || reach_usage.hazards.unseen_callers
+        || reach_usage
+            .methods
+            .iter()
+            .any(|(_, method, _)| matches!(method.as_str(), "newinstance" | "newinstanceargs"))
+        || reach_usage
+            .wildcard_methods
+            .iter()
+            .any(|(method, _)| matches!(method.as_str(), "newinstance" | "newinstanceargs"));
     let mut errors = Vec::new();
 
     errors.extend(validate_yield_contexts(program));
@@ -583,6 +622,10 @@ fn check_types_pass(
     // the attribute still compiles, just without reflectable arguments.
     drop_unresolvable_attribute_arg_refs(&mut checker);
 
+    // Every class is registered and no body has been checked: the redeclarations of one
+    // untyped property get one storage type before any code is typed against the slot.
+    checker.unify_redeclared_property_slots();
+
     patch_builtin_exception_signatures(&mut checker);
     patch_builtin_fiber_signatures(&mut checker);
     patch_builtin_json_signatures(&mut checker);
@@ -624,7 +667,26 @@ fn check_types_pass(
     // into method-checkable units here — their signatures already live in `checker.classes`.
     let mut methods_to_check = flattened_classes.clone();
     methods_to_check.extend(flatten_enum_methods(program, &flattened_enums));
-    checker.type_check_methods_until_stable(&methods_to_check, &mut errors)?;
+    let mut method_returns_seen = checker.method_return_snapshot();
+    let mut method_errors = Vec::new();
+    checker.type_check_methods_until_stable(&methods_to_check, &mut method_errors)?;
+    // Functions were resolved from the methods' syntactic return estimates. When the method
+    // pass moved a return type, a function that returns a method's result is walked again, and
+    // the methods follow when a function's return type moved in turn. The rounds are bounded:
+    // a return type only ever settles toward the type every body agrees on.
+    for _ in 0..3 {
+        let method_returns_now = checker.method_return_snapshot();
+        if method_returns_now == method_returns_seen {
+            break;
+        }
+        method_returns_seen = method_returns_now;
+        if !checker.refresh_inferred_function_returns() {
+            break;
+        }
+        method_errors.clear();
+        checker.type_check_methods_until_stable(&methods_to_check, &mut method_errors)?;
+    }
+    errors.extend(method_errors);
     patch_builtin_spl_storage_signatures(&mut checker);
     apply_implicit_stringable_interfaces(&mut checker.classes);
     let failed_body_errors = checker.recheck_failed_function_bodies(&initial_top_level_errors);

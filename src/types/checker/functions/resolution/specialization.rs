@@ -16,6 +16,28 @@ use std::collections::HashSet;
 use super::super::super::{Checker, FnDecl};
 
 impl Checker {
+    /// Walks an already resolved function again after the record of one of its callable
+    /// parameters changed (a second caller's callback made it opaque).
+    ///
+    /// The body and the return type were inferred from the previous record, so
+    /// `return $f($s)` would keep the first callback's result type for every caller. A function
+    /// still being resolved, or a variant group, is left to its own walk.
+    pub(crate) fn reresolve_after_callable_record_change(
+        &mut self,
+        name: &str,
+    ) -> Result<(), CompileError> {
+        if self.resolving_functions.contains(name) {
+            return Ok(());
+        }
+        let (Some(stored_sig), Some(decl)) =
+            (self.functions.get(name).cloned(), self.fn_decls.get(name).cloned())
+        else {
+            return Ok(());
+        };
+        self.resolve_function_signature(name, &decl, stored_sig.params.clone())?;
+        Ok(())
+    }
+
     /// Re-specializes a previously resolved function's signature when call-site type
     /// information allows more precise parameter types than the original declaration.
     ///
@@ -44,6 +66,11 @@ impl Checker {
                     .any(|variant| self.resolving_functions.contains(variant))
             });
         if self.resolving_functions.contains(name) || resolving_variant_group {
+            // A call to the function from inside its own body binds its parameters too: what it
+            // passes is recorded and joined into the parameters before the body is walked again.
+            if self.resolving_functions.contains(name) {
+                self.record_recursive_call_widening(name, &stored_sig, args, caller_env)?;
+            }
             return Ok(false);
         }
 
@@ -120,6 +147,62 @@ impl Checker {
         Ok(true)
     }
 
+    /// Records the parameter types a call to the function being resolved needs.
+    ///
+    /// The call sits inside the body, so it cannot re-specialize the signature the body is being
+    /// walked against; it used to be ignored, which left a parameter typed by the outer caller
+    /// alone (`function f($a) { foreach ($a as $v) f($v); }` called with a list of ints kept
+    /// `array<int>` while the recursive call passes an int, and the call read the int back as an
+    /// array). Every undeclared parameter joins the type of the argument it receives; a spread
+    /// makes the parameters it can bind `mixed`.
+    /// `resolve_function_signature` applies the record and walks the body again.
+    fn record_recursive_call_widening(
+        &mut self,
+        name: &str,
+        stored_sig: &FunctionSig,
+        args: &[Expr],
+        caller_env: &TypeEnv,
+    ) -> Result<(), CompileError> {
+        let regular_param_count = crate::types::call_args::regular_param_count(stored_sig);
+        let mut widened = self
+            .recursive_param_widenings
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| stored_sig.params.clone());
+        let mut bound = 0usize;
+        for arg in args {
+            let is_spread = matches!(arg.kind, ExprKind::Spread(_));
+            let actual_ty = if is_spread {
+                PhpType::Mixed
+            } else {
+                self.infer_type(arg, caller_env)?
+            };
+            let first = bound;
+            // A spread binds every remaining regular parameter; any other argument binds one.
+            let last = if is_spread { regular_param_count } else { bound + 1 };
+            for index in first..last.min(regular_param_count) {
+                let declared = stored_sig.declared_params.get(index).copied().unwrap_or(false);
+                // A declared type is a contract the argument is checked against (a declared
+                // `array` is then kept at the layout the outer callers gave it), not a guess.
+                if declared {
+                    continue;
+                }
+                if matches!(actual_ty, PhpType::Never)
+                    || (matches!(actual_ty, PhpType::Void)
+                        && !crate::codegen::sentinels::null_repr_is_tagged())
+                {
+                    continue;
+                }
+                if let Some((_, param_ty)) = widened.get_mut(index) {
+                    *param_ty = Self::union_param_type(param_ty, &actual_ty);
+                }
+            }
+            bound = last;
+        }
+        self.recursive_param_widenings.insert(name.to_string(), widened);
+        Ok(())
+    }
+
     /// Specializes an untyped user-defined function's signature from the actual argument
     /// types at a specific call site.
     ///
@@ -158,6 +241,13 @@ impl Checker {
                 }
             })
             .collect::<Result<Vec<_>, CompileError>>()?;
+        let variadic_key = (name.to_string(), regular_count);
+        let first_variadic_call = !self.param_specialization_seen.contains(&variadic_key);
+        let variadic_has_unseen_callers = self.callable_param_has_unseen_callers(name);
+        let variadic_is_declared = stored.as_ref().is_some_and(|sig| {
+            sig.variadic.is_some() && sig.declared_params.last().copied().unwrap_or(false)
+        });
+        let variadic_tail_supplied = args.len() > regular_count;
         if let Some(stored_sig) = self.functions.get_mut(name) {
             let regular_param_count = crate::types::call_args::regular_param_count(stored_sig);
             let mut seen_idx = 0usize;
@@ -191,19 +281,62 @@ impl Checker {
                     if let Some((_, variadic_ty)) = stored_sig.params.last_mut() {
                         *variadic_ty = PhpType::Iterable;
                     }
-                } else {
-                    let mut elem_ty = actual_arg_types[regular_param_count].clone();
-                    for actual_ty in actual_arg_types.iter().skip(regular_param_count + 1) {
-                        elem_ty = Self::wider_type(&elem_ty, actual_ty);
-                    }
-                    elem_ty = Self::variadic_container_elem_ty(elem_ty);
+                } else if !variadic_is_declared {
                     if let Some((_, PhpType::Array(existing_elem_ty))) = stored_sig.params.last_mut() {
-                        **existing_elem_ty = Self::wider_type(existing_elem_ty.as_ref(), &elem_ty);
+                        **existing_elem_ty = Self::variadic_element_after_call(
+                            existing_elem_ty.as_ref(),
+                            &actual_arg_types[regular_param_count..],
+                            first_variadic_call,
+                            variadic_has_unseen_callers,
+                        );
                     }
                 }
             }
         }
+        if variadic_tail_supplied {
+            self.param_specialization_seen.insert(variadic_key);
+        }
         Ok(())
+    }
+
+    /// Computes the element type of an untyped variadic parameter after one more call.
+    ///
+    /// The collected tail is one array whose element type every call site shares, so the
+    /// element is the join of every argument of every call: a call that mixes types, or two
+    /// calls that disagree, give `mixed` (the first call's type used to stand for all of
+    /// them, and a later call's string or float was read back as the first call's integer).
+    /// The first call that supplies a tail replaces the placeholder instead of joining with
+    /// it. A function a caller the checker cannot see can reach (`unseen_callers`) is `mixed`
+    /// whatever the visible calls pass.
+    pub(crate) fn variadic_element_after_call(
+        existing: &PhpType,
+        call_tail: &[PhpType],
+        first_call: bool,
+        unseen_callers: bool,
+    ) -> PhpType {
+        if unseen_callers {
+            return PhpType::Mixed;
+        }
+        let mut joined = if first_call { PhpType::Never } else { existing.clone() };
+        for ty in call_tail {
+            joined = Self::join_variadic_element_types(&joined, ty);
+        }
+        if first_call && call_tail.is_empty() {
+            return existing.clone();
+        }
+        Self::variadic_container_elem_ty(joined)
+    }
+
+    /// Joins two element types of one variadic tail: equal types stay, an element that never
+    /// materializes (`Never`) defers to the other, and any other disagreement is `mixed`.
+    fn join_variadic_element_types(a: &PhpType, b: &PhpType) -> PhpType {
+        if a == b || matches!(b, PhpType::Never) {
+            a.clone()
+        } else if matches!(a, PhpType::Never) {
+            b.clone()
+        } else {
+            PhpType::Mixed
+        }
     }
 
     /// Infers concrete parameter types from actual argument types at a call site and
@@ -227,6 +360,7 @@ impl Checker {
         let mut param_types = stored_sig.params.clone();
         let mut changed = false;
         let mut seen_idx = 0usize;
+        let mut variadic_tail_types: Vec<PhpType> = Vec::new();
 
         for arg in args {
             let supplied_reference = seen_idx < regular_param_count
@@ -246,29 +380,31 @@ impl Checker {
                 }
                 Err(error) => return Err(error),
             };
+            // A spread can feed the variadic tail, and so can every argument past the regular
+            // parameters: their types join into the tail's element below.
+            if matches!(arg.kind, ExprKind::Spread(_)) || seen_idx >= regular_param_count {
+                variadic_tail_types.push(actual_ty.clone());
+            }
             if matches!(arg.kind, ExprKind::Spread(_)) {
                 continue;
             }
             if seen_idx < regular_param_count && actual_ty == PhpType::Callable {
                 if let Some((param_name, _)) = param_types.get(seen_idx) {
-                    if let Some(sig) = self.resolve_expr_callable_sig(arg, caller_env)? {
-                        let key = (name.to_string(), param_name.clone());
-                        if self.callable_param_sigs.get(&key) != Some(&sig) {
-                            self.callable_param_sigs.insert(key, sig);
-                            changed = true;
-                        }
-                    }
+                    let key = (name.to_string(), param_name.clone());
+                    changed |= match self.resolve_expr_callable_sig(arg, caller_env)? {
+                        Some(sig) => self.record_callable_param_sig(key, sig),
+                        // No known signature: the record must stop promising one.
+                        None => self.poison_callable_param_sig(key),
+                    };
                 }
             }
             if seen_idx < regular_param_count && is_callable_array_type(&actual_ty) {
                 if let Some((param_name, _)) = param_types.get(seen_idx) {
-                    if let Some(sig) = self.resolve_expr_callable_array_sig(arg, caller_env)? {
-                        let key = (name.to_string(), param_name.clone());
-                        if self.callable_param_sigs.get(&key) != Some(&sig) {
-                            self.callable_param_sigs.insert(key, sig);
-                            changed = true;
-                        }
-                    }
+                    let key = (name.to_string(), param_name.clone());
+                    changed |= match self.resolve_expr_callable_array_sig(arg, caller_env)? {
+                        Some(sig) => self.record_callable_param_sig(key, sig),
+                        None => self.poison_callable_param_sig(key),
+                    };
                 }
             }
             let undeclared_ref_param = seen_idx < regular_param_count
@@ -374,16 +510,46 @@ impl Checker {
             seen_idx += 1;
         }
 
-        if !variadic_param_is_by_ref(stored_sig)
-            && function_variadic_tail_needs_iterable(
+        let tail_needs_iterable = function_variadic_tail_needs_iterable(
             args,
             stored_sig,
             regular_param_count,
             caller_env,
             &self.reference_entry_locals,
             &self.active_external_ref_bindings,
-        )
+        );
+        // The element type of an untyped variadic is shared by every call site: it joins what
+        // each call passes instead of keeping what the first call passed.
+        let variadic_is_declared = stored_sig.declared_params.last().copied().unwrap_or(false);
+        if stored_sig.variadic.is_some()
+            && !variadic_param_is_by_ref(stored_sig)
+            && !variadic_is_declared
+            && !tail_needs_iterable
         {
+            if let Some(variadic_index) = stored_sig.variadic.as_deref().and_then(|variadic_name| {
+                param_types.iter().position(|(param_name, _)| param_name == variadic_name)
+            }) {
+                if let PhpType::Array(existing_elem) = param_types[variadic_index].1.clone() {
+                    let key = (name.to_string(), regular_param_count);
+                    let first_call = !self.param_specialization_seen.contains(&key);
+                    let unseen_callers = self.callable_param_has_unseen_callers(name);
+                    let updated = Self::variadic_element_after_call(
+                        existing_elem.as_ref(),
+                        &variadic_tail_types,
+                        first_call,
+                        unseen_callers,
+                    );
+                    if !variadic_tail_types.is_empty() {
+                        self.param_specialization_seen.insert(key);
+                    }
+                    if updated != *existing_elem {
+                        param_types[variadic_index].1 = PhpType::Array(Box::new(updated));
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !variadic_param_is_by_ref(stored_sig) && tail_needs_iterable {
             if let Some(variadic_name) = stored_sig.variadic.as_deref() {
                 if let Some(variadic_index) = param_types
                     .iter()
