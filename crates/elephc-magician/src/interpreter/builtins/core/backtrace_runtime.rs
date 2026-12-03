@@ -120,7 +120,7 @@ fn native_frame_field(frame: RuntimeCellHandle, name: &str, values: &mut impl Ru
 }
 
 /// Copies an optional native string field, treating absent class/type markers as empty.
-fn native_frame_text(frame: RuntimeCellHandle, name: &str, values: &mut impl RuntimeValueOps) -> Result<String, EvalStatus> {
+pub(in crate::interpreter) fn native_frame_text(frame: RuntimeCellHandle, name: &str, values: &mut impl RuntimeValueOps) -> Result<String, EvalStatus> {
     let value = native_frame_field(frame, name, values)?;
     let text = if values.is_null(value)? { String::new() } else {
         String::from_utf8_lossy(&values.string_bytes(value)?).into_owned()
