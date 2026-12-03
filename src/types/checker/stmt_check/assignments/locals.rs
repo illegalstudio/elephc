@@ -486,26 +486,16 @@ pub(super) fn check_ref_assign(
     env: &mut TypeEnv,
 ) -> Result<(), CompileError> {
     if crate::globals_array::is_alias(target) {
-        // `$GLOBALS['k'] = &$v` rebinds the global's own reference cell to `$v`'s, which needs
-        // `$v` to live in global storage too: a top-level variable, or one a `global`
-        // declaration imported. Nothing else of the checker's state changes: both names keep
-        // their storage and read through the shared cell.
+        // `$GLOBALS['k'] = &$v` rebinds the global's own reference cell to `$v`'s: a global-storage
+        // variable shares its durable cell, a frame local is promoted to a reference cell the
+        // global then holds. Either way `$v` is now a reference, so its flow facts are dropped.
         let ExprKind::Variable(source_name) = &source.kind else {
             return Err(CompileError::new(
                 span,
                 "Reference assignment to a $GLOBALS element is not supported",
             ));
         };
-        let source_is_global = crate::globals_array::is_alias(source_name)
-            || checker.active_globals.contains(source_name)
-            || (checker.current_function.is_none() && checker.current_method.is_none());
-        if !source_is_global {
-            return Err(CompileError::new(
-                span,
-                "Reference assignment to a $GLOBALS element from a function-local variable is not supported; \
-                 import the variable with `global` first",
-            ));
-        }
+        checker.invalidate_local_flow_narrowing(source_name, env);
         checker.infer_type(source, env)?;
         return Ok(());
     }

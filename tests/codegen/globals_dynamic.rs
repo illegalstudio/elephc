@@ -103,6 +103,47 @@ show();
     assert_eq!(out, "1 1 1 1\n2 2 2\n3 3\n4 4 4\n5 5\nunset 5 null\nw!\nz\nz\n");
 }
 
+/// `$GLOBALS[$name] = &$v` with a run-time key, and `$GLOBALS['k'] = &$local` from a function
+/// frame whose local outlives the call through the global. Expected output from `php -n`.
+#[test]
+fn test_globals_reference_assignment_with_a_runtime_key_and_a_local_source_matches_php() {
+    let out = compile_and_run(
+        r#"<?php
+$v = 1;
+$name = 'k';
+$GLOBALS[$name] = &$v;
+function read_k() { global $k; return $k; }
+echo read_k(), " ", $k, " ", $v, "\n";
+$v = 2;
+echo read_k(), " ", $k, "\n";
+$k = 3;
+echo $v, " ", read_k(), "\n";
+function local_source() {
+    $x = 'q';
+    $GLOBALS['loc'] = &$x;
+    $x .= '!';
+    return $x;
+}
+echo local_source(), "\n";
+echo $loc, "\n";
+$loc = 'changed';
+function read_loc() { return $GLOBALS['loc']; }
+echo read_loc(), "\n";
+function dynamic_local($n) {
+    $y = 10;
+    $GLOBALS[$n] = &$y;
+    $y++;
+}
+dynamic_local('dyn');
+echo $dyn, "\n";
+$dyn = 50;
+function read_dyn() { global $dyn; return $dyn; }
+echo read_dyn(), "\n";
+"#,
+    );
+    assert_eq!(out, "1 1 1\n2 2\n3 3\nq!\nq!\nchanged\n11\n50\n");
+}
+
 /// A reference to an undefined variable stored into a property creates it quietly (no
 /// `Undefined variable` warning), and `var_dump` marks an array element or property that is a
 /// reference with `&`. Expected output produced by `php -n`.

@@ -482,11 +482,31 @@ pub(in crate::ir_lower) fn lower_ref_assign(ctx: &mut LoweringContext<'_, '_>, t
     // acquired and handed to `k`'s symbol, which releases the cell it held.
     if crate::globals_array::is_alias(target) {
         if let ExprKind::Variable(source_name) = &source.kind {
-            let source_global = ctx.intern_global_storage_name(source_name);
-            let cell = ctx.emit_value(
-                Op::GlobalRefCell, Vec::new(), Some(Immediate::GlobalName(source_global)),
-                PhpType::Int, Op::GlobalRefCell.default_effects(), Some(span),
-            );
+            let source_is_global = crate::globals_array::is_alias(source_name)
+                || ctx.local_uses_global_storage(source_name);
+            let cell = if source_is_global {
+                let source_global = ctx.intern_global_storage_name(source_name);
+                ctx.emit_value(
+                    Op::GlobalRefCell, Vec::new(), Some(Immediate::GlobalName(source_global)),
+                    PhpType::Int, Op::GlobalRefCell.default_effects(), Some(span),
+                )
+            } else {
+                // A frame local: promote it to a boxed-Mixed reference cell and give the global
+                // a share of it. The cell outlives the frame (the global holds it), as php's
+                // reference to a local does.
+                ctx.promote_local_mixed_ref_cell(source_name, Some(span));
+                // The local's own slot holds the cell pointer once it is reference-bound (the
+                // owner slot is null for an incoming by-reference parameter).
+                let Some(slot) = ctx.local_slots.get(source_name).copied() else { return };
+                let borrowed = ctx.emit_value(
+                    Op::LoadLocalRefCellPtr, Vec::new(), Some(Immediate::LocalSlot(slot)),
+                    PhpType::Pointer(None), Op::LoadLocalRefCellPtr.default_effects(), Some(span),
+                );
+                ctx.emit_value(
+                    Op::RetainRefCellShare, vec![borrowed.value], None,
+                    PhpType::Pointer(None), Op::RetainRefCellShare.default_effects(), Some(span),
+                )
+            };
             let target_global = ctx.intern_global_storage_name(target);
             ctx.emit_void(
                 Op::RebindGlobalRefCell, vec![cell.value], Some(Immediate::GlobalName(target_global)),

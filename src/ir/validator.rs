@@ -1209,7 +1209,7 @@ fn validate_opcode_rules(
             }
             Ok(())
         }
-        StoreLocal | StoreGlobal | StoreStaticLocal | InitStaticLocal | RebindGlobalRefCell
+        StoreLocal | StoreGlobal | StoreStaticLocal | InitStaticLocal | RebindGlobalRefCell | RetainRefCellShare
         | ExternGlobalStore | BindRefCellPtr | AdoptRefCellPtr
         | Acquire | Release | Move | Borrow | EnsureOwned | EchoValue | PrintValue | WriteStdout
         | WriteStrStdout | VarDump | PrintR | ThrowException | GeneratorReturn

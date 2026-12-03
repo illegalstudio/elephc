@@ -551,6 +551,17 @@ fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredVa
                     expr.span,
                     name.to_string(),
                 ));
+                // A top-level read of a name some function writes through `global $x` or
+                // `$GLOBALS['x']` (or binds by reference) reads the program-global storage that
+                // write created, whether or not this frame ever stored it.
+                if ctx.in_main
+                    && !ctx.has_local_slot(name)
+                    && ctx.all_global_var_names.contains(name)
+                    && !crate::superglobals::is_superglobal(name)
+                {
+                    ctx.declare_local(name, PhpType::Mixed);
+                    ctx.mark_local_initialized(name);
+                }
                 if ctx.has_local_slot(name)
                     || ctx.reads_from_eval_scope(name)
                     || ctx.has_eval_barrier()

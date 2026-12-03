@@ -138,6 +138,14 @@ pub(super) fn lower_rebind_global_ref_cell(ctx: &mut FunctionContext<'_>, inst: 
     Ok(())
 }
 
+/// Retains one more ownership share of a reference cell and yields the same pointer.
+pub(super) fn lower_retain_ref_cell_share(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let cell = expect_operand(inst, 0)?;
+    ctx.load_value_to_result(cell)?;
+    abi::emit_call_label(ctx.emitter, "__rt_global_ref_cell_incref");
+    store_if_result(ctx, inst)
+}
+
 /// Removes the symbol's owner before invoking any payload destructor.
 pub(in crate::codegen) fn unset_global_name(ctx: &mut FunctionContext<'_>, name: &str) {
     let symbol = ir_global_symbol(name);

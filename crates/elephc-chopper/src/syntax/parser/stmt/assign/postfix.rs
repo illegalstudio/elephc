@@ -536,6 +536,13 @@ fn complex_ref_store(
             ));
         }
     }
+    if !is_append {
+        if let (ExprKind::ArrayAccess { array, index }, ExprKind::Variable(_)) = (&target.kind, &source.kind) {
+            if matches!(&array.kind, ExprKind::Variable(name) if name == "GLOBALS") {
+                return Ok(globals_bind_call(index, source.clone(), span));
+            }
+        }
+    }
     let element_target = is_append || matches!(&target.kind, ExprKind::ArrayAccess { .. });
     let source_is_variable = matches!(&source.kind, ExprKind::Variable(_));
     // `$this->data['forms'][$n] = &$this->build(...)` (Symfony's `FormDataCollector`),
@@ -1537,6 +1544,23 @@ fn can_replay_instanceof_target(target: &InstanceOfTarget) -> bool {
     }
 }
 
+/// `__elephc_globals_bind($key, $source)`: the statement `$GLOBALS[$key] = &$source` becomes.
+fn globals_bind_call(key: &Expr, source: Expr, span: Span) -> Stmt {
+    Stmt::new(
+        StmtKind::ExprStmt(Expr::new(
+            ExprKind::FunctionCall {
+                name: crate::syntax::names::Name::from_parts(
+                    crate::syntax::names::NameKind::FullyQualified,
+                    vec!["__elephc_globals_bind".to_string()],
+                ),
+                args: vec![key.clone(), source],
+            },
+            span,
+        )),
+        span,
+    )
+}
+
 /// Lowers `$place = &$source` for the one supported target: a plain local array element.
 ///
 /// PHP makes the written slot itself the source variable's reference. The array writer
@@ -1550,6 +1574,14 @@ fn lower_postfix_reference_assignment(
     source: Expr,
     span: Span,
 ) -> Result<Stmt, CompileError> {
+    // `$GLOBALS[$name] = &$v` with a run-time key: one call to `__elephc_globals_bind($name, $v)`
+    // (a by-reference parameter), which `crate::globals_snapshot_prelude` declares as a dispatch
+    // over the global names, each arm a literal-key `$GLOBALS['name'] = &$v`.
+    if let (ExprKind::ArrayAccess { array, index }, ExprKind::Variable(_)) = (&target.kind, &source.kind) {
+        if matches!(&array.kind, ExprKind::Variable(name) if name == "GLOBALS") {
+            return Ok(globals_bind_call(index, source, span));
+        }
+    }
     if let Some(message) = unsupported_reference_assignment_target(&target) {
         return Err(CompileError::new(span, message));
     }

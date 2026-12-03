@@ -1217,6 +1217,9 @@ pub enum Op {
     /// cell share (a `GlobalRefCell` result) the global's symbol takes over, and the cell the
     /// symbol held is released; its other aliases keep it. Immediate: the global name.
     RebindGlobalRefCell,
+    /// Retains one more ownership share of the reference cell the operand points to and returns
+    /// the same pointer (`$GLOBALS['k'] = &$local` hands the global a share of the local's cell).
+    RetainRefCellShare,
     /// Removes the global name while existing reference-cell owners stay live.
     UnsetGlobal,
     LoadStaticLocal,
@@ -1961,6 +1964,7 @@ impl Op {
                 | E::REFCOUNT_OP | E::MAY_FATAL,
             RebindGlobalRefCell => E::READS_GLOBAL | E::WRITES_GLOBAL | E::WRITES_HEAP
                 | E::REFCOUNT_OP | E::MAY_FATAL,
+            RetainRefCellShare => E::READS_HEAP | E::WRITES_HEAP | E::REFCOUNT_OP,
             LoadGlobal | LoadGlobalRefCell
             | LoadStaticProperty
             | StaticPropInitialized
@@ -2403,6 +2407,7 @@ impl Op {
             GlobalRefCell => "global_ref_cell",
             UnsetGlobal => "unset_global",
             RebindGlobalRefCell => "rebind_global_ref_cell",
+            RetainRefCellShare => "retain_ref_cell_share",
             LoadStaticLocal => "load_static_local",
             StoreStaticLocal => "store_static_local",
             InitStaticLocal => "init_static_local",
