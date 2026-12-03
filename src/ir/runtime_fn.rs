@@ -4693,6 +4693,7 @@ mod tests {
             RuntimeFnId::Fwrite,
             RuntimeFnId::StreamFilterAppend,
             RuntimeFnId::StreamFilterPrepend,
+            RuntimeFnId::ArraySearch,
         ] {
             assert_eq!(target.result_ownership(), BuiltinResultOwnership::Fresh);
         }
