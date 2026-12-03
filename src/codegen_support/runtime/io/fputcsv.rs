@@ -11,8 +11,9 @@
 //! - Inside an enclosed field an enclosure byte is doubled unless the escape byte directly
 //!   precedes it; the escape byte itself is written verbatim.
 //! - The record (fields, separators, and the caller's `$eol`) is assembled in one heap block
-//!   sized for the worst case, written through `__rt_fd_write` (wrapper-aware) in one call,
-//!   and freed. The written byte count is returned.
+//!   sized for the worst case, written through `__rt_fd_write` in one call, and freed. The
+//!   written byte count is returned. `__rt_fd_write` takes the `fwrite()` dispatch: userspace
+//!   wrappers, write filters, TLS, and the logical position of filtered read-ahead.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
