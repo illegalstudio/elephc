@@ -412,6 +412,7 @@ pub(super) fn emit_module(
         let data_base = data.base();
         let (mut kept, mut deferred_bytes) = (0usize, 0usize);
         let mut postponed_helpers = Vec::new();
+        let mut postponed_selectors = Vec::new();
         let mut deferred_functions: Vec<(usize, Function)> = Vec::new();
         serial_bodies.clear();
         // Chunks arrive in any order and are merged in chunk order, each as soon as every earlier
@@ -435,6 +436,7 @@ pub(super) fn emit_module(
                     deferred_functions.push((index, function));
                 }
                 postponed_helpers.extend(chunk.postponed_helpers);
+                postponed_selectors.extend(chunk.postponed_selectors);
                 // A helper reached by two chunks was emitted twice, spelling the same symbols
                 // both times. Keep the first copy and drop the rest, or the assembler sees a
                 // duplicate definition; every reference resolves to the survivor either way.
@@ -454,6 +456,9 @@ pub(super) fn emit_module(
         )?;
         for (index, function) in deferred_functions {
             store.put(&bodies[index], function);
+        }
+        for (key, _) in postponed_selectors {
+            shared.request_callable_selector(&key);
         }
         for helper in postponed_helpers {
             shared.request_dynamic_prop_helper(
@@ -943,6 +948,7 @@ const CODEGEN_CHUNKS: usize = 256;
 struct ChunkOutput {
     /// Shared helpers its bodies call and the compiling thread has to emit.
     postponed_helpers: Vec<super::shared_state::PendingDynamicPropHelper>,
+    postponed_selectors: Vec<(super::lower_inst::callables::SharedCallableSelectorKey, String)>,
     /// The kept bodies' assembly, in module order.
     text: String,
     /// The out-of-line functions (invokers, wrappers, keyed helpers) those bodies requested.
@@ -1115,6 +1121,7 @@ fn emit_chunk<'a>(
     }
     Ok(ChunkOutput {
         postponed_helpers: shared.take_postponed_helpers(),
+        postponed_selectors: shared.take_postponed_selectors(),
         text: emitter.text_from(0).to_string(),
         out_of_line: emitter.out_of_line_from(0).to_string(),
         deferred_bytes,
