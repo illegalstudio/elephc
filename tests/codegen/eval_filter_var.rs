@@ -21,6 +21,25 @@ echo ($bool ? "Y" : "?") . ":" . $int . ":" . $float . ":" . (function_exists("f
     assert_eq!(out, "Y:42:150:F");
 }
 
+/// Eval's scalar validation filters keep php's exact result types and false answers.
+///
+/// php -n 8.5 prints `YFBILT`: `yes` is true, `off` and `invalid` are false, `42` is the int 42,
+/// `1.5e2` is the float 150.0, and `filter_var` is callable by name.
+#[test]
+fn test_eval_filter_var_scalar_filters_keep_strict_result_types() {
+    let out = compile_and_run(
+        r#"<?php
+eval('echo filter_var("yes", FILTER_VALIDATE_BOOL) ? "Y" : "?";
+echo filter_var("off", FILTER_VALIDATE_BOOL) === false ? "F" : "?";
+echo filter_var("invalid", FILTER_VALIDATE_BOOL) === false ? "B" : "?";
+echo filter_var("42", FILTER_VALIDATE_INT) === 42 ? "I" : "?";
+echo filter_var("1.5e2", FILTER_VALIDATE_FLOAT) === 150.0 ? "L" : "?";
+echo function_exists("filter_var") ? "T" : "?";');
+"#,
+    );
+    assert_eq!(out, "YFBILT");
+}
+
 /// Eval's `filter_var()` reads the options array, defaults, range limits and the IP range flags.
 ///
 /// php -n 8.5 prints `false,3,false,'8.8.8.8',12,NULL` for these six calls. This is the end to
