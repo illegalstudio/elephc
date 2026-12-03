@@ -25,6 +25,7 @@ mod catalog_constants_curl;
 mod catalog_data;
 mod catalog_locale;
 mod catalog_filter;
+mod catalog_ftp;
 mod catalog_gmp;
 mod catalog_mbstring;
 mod catalog_password;

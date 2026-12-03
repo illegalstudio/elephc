@@ -70,10 +70,10 @@ fn non_registry_surfaces_have_complete_backend_contracts() {
     // Five language constructs, one dedicated-syntax surface, three compiler transforms,
     // the prelude-provided functions outside `ext/curl` (including XML, SimpleXML,
     // fileinfo, tidy, the tokenizer surface, the random surface, the full mysqli
-    // procedural surface, `pack`, `preg_grep`, the filter surface, and the ten deprecated
-    // procedural zip functions), and the 54 date/calendar functions the name resolver
-    // rewrites.
-    assert_eq!(exceptional.len(), 509);
+    // procedural surface, `pack`, `preg_grep`, the filter surface, the ten deprecated
+    // procedural zip functions, and the 36 ftp functions), and the 54 date/calendar
+    // functions the name resolver rewrites.
+    assert_eq!(exceptional.len(), 545);
 
     let mut language_constructs = 0;
     let mut dedicated_syntax = 0;
@@ -115,7 +115,7 @@ fn non_registry_surfaces_have_complete_backend_contracts() {
         BTreeSet::from(["func_get_arg", "func_get_args", "func_num_args"])
     );
     assert_eq!(rewrites, 54);
-    assert_eq!(preludes.len(), 446);
+    assert_eq!(preludes.len(), 482);
     for name in [
         "hash_copy",
         "hash_final",

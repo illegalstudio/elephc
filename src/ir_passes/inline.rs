@@ -325,6 +325,10 @@ fn is_eligible_callee(callee: &Function, recursive: &HashSet<String>, receiver: 
     if callee.flags.is_generator || callee.flags.is_fiber_wrapper || callee.flags.by_ref_return {
         return false;
     }
+    // FTP prelude property accesses rely on the trusted origin of their own frame.
+    if callee.flags.is_internal && crate::ftp_prelude::is_prelude_function(&callee.name) {
+        return false;
+    }
     // A by-value container parameter is privatized on entry into an owning shadow slot
     // (`ir_lower::context::privatize_container_param`), which is what gives PHP its by-value array
     // semantics. That shadow's `StoreLocal` was lowered at FUNCTION ENTRY, where the loop stack is

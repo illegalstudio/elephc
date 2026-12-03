@@ -58,6 +58,7 @@ env:
     -p elephc-tidy
     -p elephc-zip
     -p elephc-fileinfo
+    -p elephc-ftp
     -p elephc-tokenizer
     -p elephc-filter
     -p elephc-magician

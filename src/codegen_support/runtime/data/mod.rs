@@ -264,6 +264,7 @@ pub(crate) const NOT_SERIALIZABLE_BUILTIN_CLASSES: &[&str] = &[
     "DirectoryIterator",
     "Fiber",
     "FilesystemIterator",
+    "FTP\\Connection",
     "GdImage",
     "finfo",
     "Generator",

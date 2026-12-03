@@ -388,15 +388,15 @@ fn decl(stmt: &Stmt, depth: usize) -> String {
             return_type,
             library,
         } => {
-            let library = library
-                .as_ref()
-                .expect("an extern without a library is not modelled");
-            let mut out = format!(
-                "{}extern_fn({}, {})",
-                pad(depth),
-                lit(name),
-                lit(library)
-            );
+            let mut out = match library {
+                Some(library) => format!(
+                    "{}extern_fn({}, {})",
+                    pad(depth),
+                    lit(name),
+                    lit(library)
+                ),
+                None => format!("{}extern_fn_unbound({})", pad(depth), lit(name)),
+            };
             for param in params {
                 out.push_str(&format!(
                     "\n{}.param({}, {})",
@@ -1557,6 +1557,7 @@ mod tests {
 extern "elephc_demo" {
     function elephc_demo_open(string $dsn): int;
 }
+extern function elephc_demo_probe(string $dsn): int;
 class Demo implements Iterator {
     const MODE = 2;
     private int $handle;
@@ -1614,6 +1615,7 @@ function demo_match($value) {
 
         for needle in [
             "extern_fn(\"elephc_demo_open\", \"elephc_demo\")",
+            "extern_fn_unbound(\"elephc_demo_probe\")",
             ".implements(\"Iterator\")",
             ".constant(\"MODE\"",
             ".private_prop(\"handle\"",

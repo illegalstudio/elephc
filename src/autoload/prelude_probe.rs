@@ -54,6 +54,7 @@ const PROBED_GROUPS: &[(&str, fn(&[Stmt]) -> bool)] = &[
     ("tidy", crate::tidy_prelude::program_uses_surface),
     ("zip", crate::zip_prelude::program_uses_surface),
     ("fileinfo", crate::fileinfo_prelude::program_uses_surface),
+    ("ftp", crate::ftp_prelude::program_uses_surface),
     ("var_export", crate::var_export_prelude::program_uses_surface),
     ("web_environment", crate::web_prelude::program_observes_environment),
     ("web_request", crate::web_prelude::program_observes_request),

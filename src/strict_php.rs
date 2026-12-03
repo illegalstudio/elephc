@@ -45,6 +45,11 @@ pub fn is_enabled() -> bool {
     SOURCE_MODE.with(|mode| mode.get().strict_php_is_effective(is_requested()))
 }
 
+/// Returns whether the active statement belongs to compiler-injected source.
+pub(crate) fn is_internal_source() -> bool {
+    SOURCE_MODE.with(|mode| mode.get() == crate::source::SourceMode::Internal)
+}
+
 /// RAII guard restoring the previous physical-source mode on drop.
 struct SourceModeGuard {
     previous: crate::source::SourceMode,

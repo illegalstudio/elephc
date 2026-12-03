@@ -647,6 +647,16 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "zip",
         "crates/elephc-builtin-contract/src/catalog_zip.rs",
     ),
+    # The ftp surface is built AST; the single-command functions and the transfer
+    # functions live in two generated modules.
+    "ftp": (
+        (
+            "ftp_prelude/build/functions.rs",
+            "ftp_prelude/build/transfer_functions.rs",
+        ),
+        "ftp",
+        "crates/elephc-builtin-contract/src/catalog_ftp.rs",
+    ),
 }
 
 # PHP-visible functions whose injected prelude is not keyed by the contract ``Module`` or

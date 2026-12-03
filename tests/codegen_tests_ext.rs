@@ -22,6 +22,10 @@ mod support;
 #[path = "support/locals_retype_fixtures.rs"]
 mod locals_retype_fixtures;
 
+#[allow(dead_code)]
+#[path = "codegen/support/ftp_server.rs"]
+mod ftp_server;
+
 mod codegen {
     mod include_paths;
     mod curl;
@@ -77,6 +81,9 @@ mod codegen {
     mod fileinfo_stream_diagnostics;
     mod fileinfo_wrapper_stat;
     mod fileinfo_stream_magic;
+    mod ftp_harness;
+    mod ftp;
+    mod ftp_php_src;
     mod gmp_phpt;
     mod gmp_eval;
     mod gmp_class;

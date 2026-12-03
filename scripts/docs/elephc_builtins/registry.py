@@ -100,6 +100,10 @@ REGISTRY_AREA_DEFAULTS: Dict[str, Tuple[str, str]] = {
     "sodium": ("Sodium", "Sodium"),
     # The core `password` extension's Argon2 provider on top of the sodium bridge.
     "password": ("Password", "Password"),
+    # `Area::Ftp`: the 36 `ftp_*` prelude functions over the pure-Rust `elephc_ftp`
+    # bridge. They join the "Network" docs area beside curl; the narrative page is
+    # docs/php/ftp.md.
+    "ftp": ("Network", "FTP"),
 }
 
 

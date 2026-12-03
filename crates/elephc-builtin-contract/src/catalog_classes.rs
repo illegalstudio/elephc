@@ -238,6 +238,7 @@ pub(crate) static CLASSES: &[ClassContract] = &[
     class!("Phar", "phar", Class, Phar, CheckerInjected),
     class!("PharData", "phardata", Class, Phar, CheckerInjected),
     class!("finfo", "finfo", Class, Fileinfo, Prelude, cloneable: false),
+    class!("FTP\\Connection", "ftp\\connection", Class, Ftp, Prelude, since: Php81, cloneable: false, hidden_properties: &["__elephc_session", "__elephc_minting"], visible_methods: &[]),
     class!("PharFileInfo", "pharfileinfo", Class, Phar, CheckerInjected),
     class!("php_user_filter", "php_user_filter", Class, Standard, CheckerInjected),
     class!("PhpToken", "phptoken", Class, Tokenizer, Prelude),
