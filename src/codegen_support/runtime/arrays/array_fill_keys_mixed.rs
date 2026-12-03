@@ -15,7 +15,8 @@
 //! - A refcounted fill payload is retained once per insert, as `__rt_array_fill_keys_refcounted`
 //!   does, because every entry of the result owns it.
 //! - In combine mode the payload argument is a values array of 8-byte slots, read at the key's
-//!   index; like `__rt_array_combine`, both arrays must have the same length.
+//!   index without a bound check: `lower_array_combine()` throws PHP's `ValueError` on a
+//!   length mismatch before the call.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
