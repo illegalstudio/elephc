@@ -188,6 +188,11 @@ fn emit_close_fd_guard(emitter: &mut Emitter) {
         emitter.instruction(if arm { "strb wzr, [x9]" } else { "mov BYTE PTR [r9], 0" }); // prevent filter IDs surviving descriptor reuse
     }
     if arm {
+        fd_tables::emit_clear_fd_slots(emitter, &fd_tables::CLOSE_RETIRED_TABLES, "x0", "x9", "x10");
+    } else {
+        fd_tables::emit_clear_fd_slots(emitter, &fd_tables::CLOSE_RETIRED_TABLES, "rdi", "r9", "r10");
+    }
+    if arm {
         emitter.syscall(6);
     } else {
         emitter.instruction("mov eax, 3");                                      // Linux x86_64 close consumes the descriptor in rdi

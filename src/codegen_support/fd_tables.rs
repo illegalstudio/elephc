@@ -224,6 +224,38 @@ pub(crate) fn emit_fd_slot_address(emitter: &mut Emitter, table: FdTable, fd: &s
     }
 }
 
+/// Per-descriptor state a raw `close()` must retire so a reused fd number starts clean:
+/// EOF flag, chunk size, and the recorded `fopen()` mode.
+pub(crate) const CLOSE_RETIRED_TABLES: [FdTable; 3] =
+    [FdTable::EofFlags, FdTable::ChunkSize, FdTable::StreamMode];
+
+/// Zeroes the whole entry of each table in `tables` for the fd in `fd`, never growing.
+///
+/// Entries past a table's capacity resolve to its zero entry, where the store is harmless.
+/// `fd`, `base` and `scratch` must be distinct 64-bit general registers; `fd` is preserved,
+/// `base`/`scratch` and the flags are clobbered.
+pub(crate) fn emit_clear_fd_slots(emitter: &mut Emitter, tables: &[FdTable], fd: &str, base: &str, scratch: &str) {
+    for &table in tables {
+        emit_fd_slot_address(emitter, table, fd, base, scratch);
+        let bytes = 1usize << table.shift();
+        match emitter.target.arch {
+            Arch::AArch64 => match bytes {
+                1 => emitter.instruction(&format!("strb wzr, [{base}]")),       // retire this descriptor's one-byte entry
+                8 => emitter.instruction(&format!("str xzr, [{base}]")),        // retire this descriptor's eight-byte entry
+                _ => emitter.instruction(&format!("stp xzr, xzr, [{base}]")),   // retire this descriptor's sixteen-byte entry
+            },
+            Arch::X86_64 => match bytes {
+                1 => emitter.instruction(&format!("mov BYTE PTR [{base}], 0")), // retire this descriptor's one-byte entry
+                8 => emitter.instruction(&format!("mov QWORD PTR [{base}], 0")), // retire this descriptor's eight-byte entry
+                _ => {
+                    emitter.instruction(&format!("mov QWORD PTR [{base}], 0")); // retire the low half of this descriptor's entry
+                    emitter.instruction(&format!("mov QWORD PTR [{base} + 8], 0")); // retire the high half of this descriptor's entry
+                }
+            },
+        }
+    }
+}
+
 /// Loads into `dest` a writable address for `table`'s entry of the fd in `fd`, growing first.
 ///
 /// Calls `__rt_fd_slot_grow`; every register other than `dest` is preserved (the sequence
