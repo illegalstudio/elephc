@@ -1,5 +1,6 @@
 //! Purpose:
-//! Heap-debug coverage for the value a refused declared `int` return releases.
+//! Heap-debug coverage for the value a refused declared `int` return releases, and for the
+//! eval class-name copy every refused scalar return names an eval-declared object with.
 //!
 //! Called from:
 //! - The runtime GC codegen integration suite.
@@ -103,5 +104,29 @@ for ($r = 0; $r < 3; $r++) {
     );
     assert!(output.success, "{}", output.stderr);
     assert_eq!(output.stdout, "a(): Return value must be of type int, float returned\nc(): Return value must be of type int, float returned\nb(): Return value must be of type int, float returned\nint(12)\nint(9)\nint(9)\na(): Return value must be of type int, float returned\nc(): Return value must be of type int, float returned\nb(): Return value must be of type int, float returned\nint(12)\nint(9)\nint(9)\na(): Return value must be of type int, float returned\nc(): Return value must be of type int, float returned\nb(): Return value must be of type int, float returned\nint(12)\nint(9)\nint(9)\n");
+    assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
+}
+
+/// A refused scalar return names an eval-declared object by a class-name copy the eval bridge
+/// makes; the refusal frees that copy once the message is built, for `int` and for the shared
+/// `string`/`float` guard alike.
+#[test]
+fn test_refused_scalar_return_of_an_eval_class_object_frees_its_class_name() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+eval('class EvalBox { public function __destruct() { echo "dtor\n"; } }');
+function gi(): int { return eval("return new EvalBox();"); }
+function gs(): string { return eval("return new EvalBox();"); }
+function gf(): float { return eval("return new EvalBox();"); }
+for ($i = 0; $i < 3; $i++) {
+    try { gi(); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { gs(); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { gf(); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+echo "end\n";
+"#,
+    );
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "dtor\ngi(): Return value must be of type int, EvalBox returned\ndtor\ngs(): Return value must be of type string, EvalBox returned\ndtor\ngf(): Return value must be of type float, EvalBox returned\ndtor\ngi(): Return value must be of type int, EvalBox returned\ndtor\ngs(): Return value must be of type string, EvalBox returned\ndtor\ngf(): Return value must be of type float, EvalBox returned\ndtor\ngi(): Return value must be of type int, EvalBox returned\ndtor\ngs(): Return value must be of type string, EvalBox returned\ndtor\ngf(): Return value must be of type float, EvalBox returned\nend\n");
     assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
 }

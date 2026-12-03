@@ -125,8 +125,16 @@ echo owned($argc), borrowed($argc), arith($argc);
     let prefix = |name: &str| {
         let f = function(&module, name);
         let index = f.instructions.iter().position(|inst| inst.op == Op::ReturnBoundaryMixedToInt).unwrap();
-        // No owner is published around the check itself: only a refusal publishes one.
-        assert!(!matches!(f.instructions.get(index + 1).map(|inst| inst.op), Some(Op::PopCallOperandOwner)), "{name}");
+        // No owner is published for the checked value anywhere in the function: only the
+        // refusal tail links one, at run time.
+        let operand = f.instructions[index].operands[0];
+        assert!(
+            !f.instructions.iter().any(|inst| {
+                matches!(inst.op, Op::PushCallOperandOwner | Op::PopCallOperandOwner)
+                    && inst.operands.contains(&operand)
+            }),
+            "{name}"
+        );
         let Some(Immediate::Data(data)) = f.instructions[index].immediate else { panic!("boundary message") };
         module.data.strings[data.as_raw() as usize].clone()
     };

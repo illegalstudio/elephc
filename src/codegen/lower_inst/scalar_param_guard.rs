@@ -750,7 +750,8 @@ fn emit_word(ctx: &mut FunctionContext<'_>, word: &[u8]) {
 /// throws, and that exception must not escape while an owned message sits on the native stack,
 /// where nothing releases it. The type name does not depend on the operands (a type word, a
 /// class-table name, or the bridge's own copy for an eval-declared class), so it survives the
-/// release.
+/// release. Once the message is concatenated the name is freed: `__rt_heap_free_safe` frees
+/// the bridge copy and ignores the static type words and class-table names.
 pub(in crate::codegen::lower_inst) fn emit_throw_with_name(
     ctx: &mut FunctionContext<'_>,
     prefix: &str,
@@ -778,9 +779,16 @@ pub(in crate::codegen::lower_inst) fn emit_throw_with_name(
     let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
     abi::emit_symbol_address(ctx.emitter, ptr_reg, &prefix_label);
     abi::emit_load_int_immediate(ctx.emitter, len_reg, prefix_len as i64);
-    abi::emit_pop_reg_pair(ctx.emitter, second_ptr, second_len);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, second_ptr, 0);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, second_len, 8);
     abi::emit_call_label(ctx.emitter, "__rt_concat");
     super::enums::emit_concat_current_string_with_static_suffix(ctx, suffix);
+    // -- the message no longer needs the name: free an eval bridge copy of it --
+    abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 16);
+    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+    abi::emit_pop_reg_pair(ctx.emitter, ptr_reg, len_reg);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
     abi::emit_call_label(ctx.emitter, "__rt_str_persist");
     super::enums::emit_throw_type_error_from_string_result(ctx);
     Ok(())

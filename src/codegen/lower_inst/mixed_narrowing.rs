@@ -75,7 +75,6 @@ pub(in crate::codegen::lower_inst) fn lower_return_boundary_mixed_to_int(
         ),
         None => (encoded, false),
     };
-    let (prefix_label, prefix_len) = ctx.data.add_string(&crate::string_bytes::literal_bytes(&prefix));
     let done = ctx.next_label("ret_boundary_int_done");
     let l_float_fail = ctx.next_label("ret_boundary_int_float_fail");
     let loaded_ty = ctx.load_value_to_result(input)?.codegen_repr();
@@ -95,6 +94,8 @@ pub(in crate::codegen::lower_inst) fn lower_return_boundary_mixed_to_int(
         emit_float_result_fits_i64_or_jump(ctx, &l_float_fail);
         abi::emit_jump(ctx.emitter, &done);
         ctx.emitter.label(&l_float_fail);
+        // The same bytes the boxed refusal tail concatenates (`emit_throw_with_name`).
+        let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
         emit_throw_int_arg_type_error(ctx, &prefix_label, prefix_len, "float returned");
         ctx.emitter.label(&done);
         return store_if_result(ctx, inst);
