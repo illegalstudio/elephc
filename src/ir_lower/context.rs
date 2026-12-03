@@ -994,6 +994,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     capture_bound_locals: HashSet<String>,
     /// The local whose `unset` null store is being emitted; see `store_unset_local`.
     pending_unset_store: Option<String>,
+    /// The source each local was last aliased to by `$target = &$source`, so widening the payload
+    /// of one alias widens every alias of the same cell (see `promote_local_mixed_ref_cell`).
+    ref_alias_sources: HashMap<String, String>,
     pending_ref_bridges: Vec<(crate::ir::ValueId, String, String)>,
     /// Array locals that may contain invoker reference markers, including copies of a
     /// by-reference variadic collector. Their string-key writes must use the storage-aware
@@ -1303,6 +1306,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             fiber_start_sigs: HashMap::default(),
             ref_bound_locals: HashSet::default(),
             pending_unset_store: None,
+            ref_alias_sources: HashMap::default(),
             interior_ref_locals: HashMap::default(),
             capture_bound_locals: HashSet::default(),
             pending_ref_bridges: Vec::new(),
@@ -5929,6 +5933,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             span,
         );
         self.mark_ref_bound_local(target);
+        self.ref_alias_sources.insert(target.to_string(), source.to_string());
         // An alias of a borrowed interior address is itself borrowed; a managed source clears
         // any interior marker a previous binding of this name left behind.
         if self.is_borrowed_element_ref_local(source) {
@@ -6138,6 +6143,15 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         let previous_pending = self.pending_unset_store.replace(name.to_string());
         self.release_stored_local_value_before_overwrite(name, slot, &self.builder.local_php_type(slot), span);
         self.pending_unset_store = previous_pending;
+    }
+
+    /// Returns whether `name` is typed storage aliased to another local's reference cell
+    /// (`$name = &$source`). Such a cell keeps the payload representation its first promotion
+    /// gave it, so it cannot back an array reference element, which needs a boxed `mixed` cell.
+    pub(crate) fn is_typed_local_alias_of_cell(&self, name: &str) -> bool {
+        self.is_ref_bound_local(name)
+            && self.local_type(name).codegen_repr() != PhpType::Mixed
+            && self.ref_alias_sources.contains_key(name)
     }
 
     /// Releases a promoted fallback ref-cell owner if the variable still owns one.

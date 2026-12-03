@@ -225,6 +225,19 @@ pub(in crate::ir_lower) fn lower_array_reference_or_value(
     // of the source variable's current value. Promote through Mixed before emitting the marker:
     // the marker records its referenced storage tag once, so preserving an initial null tag would
     // make a later closure/callable assignment read back as null.
+    if ctx.is_typed_local_alias_of_cell(name) {
+        // Promoting the shared cell to a box here would store a box into storage its other
+        // alias still reads raw: the same refusal the literal element gives a typed reference.
+        crate::ir_lower::diagnostics::refuse(
+            value.span,
+            &format!(
+                "A typed by-reference variable cannot back an array reference element: \
+                 ${name} aliases another variable's typed reference cell, but the array entry \
+                 needs a managed `mixed` reference cell. Use an untyped (`mixed`) reference for \
+                 the array element."
+            ),
+        );
+    }
     ctx.promote_local_mixed_ref_cell(name, Some(value.span));
     local_ref_cell_marker(ctx, name, value.span)
 }
