@@ -1138,6 +1138,11 @@ impl SharedCodegenState {
         &mut self,
         key: &crate::codegen::lower_inst::callables::SharedCallableSelectorKey,
     ) -> String {
+        // The queue and its `_eir_callable_selector_<n>` labels are module state, not a keyed
+        // helper: a body emitted by a codegen worker would queue the selector on the worker's own
+        // copy and the module would call a label nobody emits. Counting it as an unkeyed touch
+        // sends such a body to the serial pass.
+        self.touch_cache();
         // A selector expands the module's runtime-callable inventory, which can include the
         // `addcslashes()` builtin wrapper even when no direct EIR call names it.
         self.generated_runtime_features.addcslashes = true;
