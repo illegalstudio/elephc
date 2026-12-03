@@ -78,9 +78,9 @@ pub(super) fn lower_class(scope: &Scope<'_>, stmt: Stmt) -> Option<EvalClass> {
 
 /// Converts an ordinary class constant and preserves visibility and finality.
 pub(super) fn lower_constant(scope: &Scope<'_>, constant: ClassConst) -> Option<EvalClassConstant> {
-    if constant.type_expr.is_some() {
-        return None;
-    }
+    // A PHP 8.3 constant type (`const array MAP = [...]`) is accepted and not enforced: the value
+    // is a constant expression, so a mismatch is a compile-time error php reports before the
+    // class exists, and no later read can observe the declared type.
     Some(EvalClassConstant::with_visibility_and_final(
         constant.name,
         lower_visibility(constant.visibility),
