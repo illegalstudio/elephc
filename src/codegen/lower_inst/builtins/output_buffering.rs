@@ -627,8 +627,10 @@ pub(crate) fn lower_headers_sent(
         Arch::X86_64 => ("r9", "r10"),
     };
     if let Some(slot) = file_slot {
-        abi::emit_load_symbol_to_reg(ctx.emitter, pointer_reg, "_output_start_file", 0);
+        // The length first: a symbol load borrows a scratch register for the address, and
+        // x9/r9 (the pointer) is one of them.
         abi::emit_load_symbol_to_reg(ctx.emitter, length_reg, "_output_start_file_len", 0);
+        abi::emit_load_symbol_to_reg(ctx.emitter, pointer_reg, "_output_start_file", 0);
         super::by_ref_outputs::store_string_output(ctx, slot, pointer_reg, length_reg, &[])?;
     }
     if let Some(slot) = line_slot {

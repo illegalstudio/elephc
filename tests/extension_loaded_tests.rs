@@ -425,7 +425,37 @@ echo session_status(), ':', $_SESSION['answer'];
 session_destroy();
 "#;
     let bin = compile_with_flags(&dir, src, "app", &[]);
-    assert_eq!(run_binary(&bin), "1:2:42");
+    // The program echoes before `session_start()`, so php (CLI, `php -n`) refuses to start the
+    // session and to change its id, naming where the output started; `$_SESSION` keeps the value
+    // the program assigned. Expected text produced by `php -n` on this source.
+    let file = fs::canonicalize(dir.join("app.php")).expect("canonical source path");
+    let file = file.display();
+    let start = format!(
+        "\nWarning: session_start(): Session cannot be started after headers have already been sent (sent from {file} on line 4) in {file} on line"
+    );
+    let id = format!(
+        "\nWarning: session_id(): Session ID cannot be changed after headers have already been sent (sent from {file} on line 4) in {file} on line 8\n"
+    );
+    let expected = format!(
+        "1:{start} 5\n{id}{start} 9\n1:42\nWarning: session_destroy(): Trying to destroy uninitialized session in {file} on line 11\n"
+    );
+    assert_eq!(run_binary(&bin), expected);
+}
+
+/// `session_start()` after output answers `false` with php's warning, in the CLI as in php.
+#[test]
+fn cli_session_start_after_output_warns_and_answers_false() {
+    let dir = make_test_dir("session_cli_late");
+    let src = "<?php\necho \"x\";\nvar_dump(session_start());\nvar_dump(session_status());\nvar_dump(session_id());\n";
+    let bin = compile_with_flags(&dir, src, "app", &[]);
+    let file = fs::canonicalize(dir.join("app.php")).expect("canonical source path");
+    let file = file.display();
+    assert_eq!(
+        run_binary(&bin),
+        format!(
+            "x\nWarning: session_start(): Session cannot be started after headers have already been sent (sent from {file} on line 2) in {file} on line 3\nbool(false)\nint(1)\nstring(0) \"\"\n"
+        )
+    );
 }
 
 /// Verifies a NON-LITERAL argument resolves against the same effective extension set as a
