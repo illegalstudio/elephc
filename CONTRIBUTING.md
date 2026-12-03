@@ -258,9 +258,10 @@ The source SHA, producer run and attempt, partition, worker limits and Linux ima
 digest stay fixed. Setup and tests are shared by both executions.
 
 A recoverable download returns `retryable-transfer` without running tests; a setup or
-test run that stalls before its first test returns `retryable-stall` (described below).
-The shard verdict accepts only `passed` from the original execution, or `passed` from
-its one recovery after either of those two results, neither of which has run a test.
+test run that stalls before its first test, or that goes silent with no failure in its
+output, returns `retryable-stall` (described below). The shard verdict accepts only
+`passed` from the original execution, or `passed` from its one recovery after either of
+those two results.
 Unknown, cancelled, skipped and exhausted recovery states fail. `Build & Test` waits for this verdict under its
 existing required-check name. The workflow remains active until recovery and the
 verdict finish, so the existing retention policy preserves its inputs. Other
@@ -275,8 +276,20 @@ libtest's `running N tests` line (the eval helper prints its own line once its p
 A stall is reported
 as `stalled=<step>` in the step's output with exit code 0, and the attempt status becomes
 `retryable-stall`, never `passed`. The verdict treats it exactly like `retryable-transfer`:
-only a recovery that passes is accepted, and a stall in the recovery runner fails. Once a
-test has started nothing here limits or retries it; nextest's own slow-timeout applies.
+only a recovery that passes is accepted, and a stall in the recovery runner fails.
+
+Once tests have started, a test is still limited only by nextest's slow-timeout. The
+families that run nextest directly (non-codegen, cli, web, codegen) all run with
+`--status-level pass`, so every finished test prints a status line and a running one prints
+`SLOW` at the end of each slow-timeout period; the longest period in `.config/nextest.toml`
+is 300 seconds. A run that prints nothing for twice that (10 minutes) is therefore stuck in
+the runner, not in a test, and is reported as `stalled=nextest silent`. It is handed to the
+recovery runner only if the output so far holds no failure evidence: a `FAIL`, `TIMEOUT`,
+`LEAK-FAIL`, `EXECFAIL`, `FLAKY` or signal status line (also as `TRY n ...`) or a
+`Cancelling due to` line, matched as whole status tokens at the start of a line. With
+failure evidence the run is killed and the shard fails with a line saying why, so a real
+failure is never retried into a pass by the recovery runner. The pdo, curl and eval helpers
+get no silence watch: libtest prints nothing while a test runs, and eval compiles take minutes.
 
 Artifact API calls made through `fetch` participate in the same transport-failure
 classification as the archive transfer. Explicit transient HTTP responses and

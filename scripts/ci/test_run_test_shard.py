@@ -3,6 +3,7 @@
 import io
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -302,6 +303,155 @@ class PreTestStalls(unittest.TestCase):
     def test_exit_code_after_the_header_is_propagated(self):
         with self.assertRaises(subprocess.CalledProcessError):
             self.watched(self.MARKER + "sys.exit(3)", limit=5)
+
+
+class SilenceAfterTheHeader(unittest.TestCase):
+    """A nextest run that goes silent is handed over unless its output already shows a failure."""
+
+    HEADER = "import sys, time; sys.stderr.write('\\x1b[32;1m Nextest run\\x1b[0m ID abc\\n'); sys.stderr.flush();"
+
+    def silent(self, code, silence=0.6, out=None):
+        """Run a python child under the header and silence watch with short limits."""
+        execute([sys.executable, "-c", code], os.environ, limit=5, watch=True, step="nextest startup",
+                silence=silence, grace=0.2, out=out or io.BytesIO(), err=io.BytesIO())
+
+    def test_silence_with_clean_output_is_handed_over(self):
+        started = time.monotonic()
+        with patch("builtins.print") as printed, self.assertRaises(SetupStall) as caught:
+            self.silent(self.HEADER + "time.sleep(30)")
+        self.assertEqual(caught.exception.step, "nextest silent")
+        self.assertIn("handing the shard to the recovery runner", printed.call_args[0][0])
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_a_passing_test_whose_name_contains_fail_is_not_failure_evidence(self):
+        code = (self.HEADER + "sys.stdout.write('\\x1b[32;1m        PASS\\x1b[0m [   0.123s] "
+                "elephc::codegen test_fail_closed\\n'); sys.stdout.flush(); time.sleep(30)")
+        with patch("builtins.print"), self.assertRaises(SetupStall) as caught:
+            self.silent(code)
+        self.assertEqual(caught.exception.step, "nextest silent")
+
+    def test_a_real_failure_line_means_the_shard_fails_and_is_not_handed_over(self):
+        for line in ("\\x1b[31;1m        FAIL\\x1b[0m [   0.4s] bin test_one", "        FAIL [   0.4s] bin test_one",
+                     "     TRY 1 FAIL [   0.4s] bin test_one", "     TIMEOUT [ 180.0s] bin test_one"):
+            with self.subTest(line=line):
+                code = self.HEADER + f"sys.stdout.write('{line}\\n'); sys.stdout.flush(); time.sleep(30)"
+                with patch("builtins.print") as printed, self.assertRaises(subprocess.CalledProcessError):
+                    self.silent(code)
+                self.assertIn("not handing it to the recovery runner", printed.call_args[0][0])
+
+    def test_a_runner_that_keeps_printing_slow_lines_is_not_silent(self):
+        code = (self.HEADER + "[ (sys.stdout.write('        SLOW [> 60.000s] bin test_slow\\n'), sys.stdout.flush(),"
+                " time.sleep(0.2)) for _ in range(8) ]")
+        self.silent(code, silence=0.7)
+
+    def test_a_header_split_across_writes_then_silence_is_handed_over(self):
+        code = ("import sys, time; sys.stderr.write('Nextest '); sys.stderr.flush(); time.sleep(0.2);"
+                "sys.stderr.write('run ID x\\n'); sys.stderr.flush(); time.sleep(30)")
+        with patch("builtins.print"), self.assertRaises(SetupStall) as caught:
+            self.silent(code)
+        self.assertEqual(caught.exception.step, "nextest silent")
+
+    def test_a_failure_line_split_across_writes_still_counts(self):
+        code = (self.HEADER + "sys.stdout.write('   FA'); sys.stdout.flush(); time.sleep(0.1);"
+                "sys.stdout.write('IL [ 0.4s] bin t\\n'); sys.stdout.flush(); time.sleep(30)")
+        with patch("builtins.print"), self.assertRaises(subprocess.CalledProcessError):
+            self.silent(code)
+
+    def test_cancelling_during_the_silence_wait_terminates_the_child_group(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp) / "pid"
+            inner = ("import sys, time; sys.stderr.write('Nextest run ID x\\\\n'); sys.stderr.flush();"
+                     "import subprocess; p = subprocess.Popen(['sleep', '30']);"
+                     f"open({str(pidfile)!r}, 'w').write(str(p.pid)); time.sleep(30)")
+            script = ("import sys, os; sys.path.insert(0, os.path.join(%r, 'scripts/ci'));"
+                      "import run_test_shard as r; r.install_cancellation_handlers();"
+                      "r.execute([sys.executable, '-c', %r], os.environ, limit=60, watch=True, silence=60)"
+                      % (str(ROOT), inner))
+            process = subprocess.Popen([sys.executable, "-c", script])
+            try:
+                for _ in range(300):
+                    if pidfile.exists() and pidfile.read_text().strip():
+                        break
+                    time.sleep(0.02)
+                grandchild = int(pidfile.read_text())
+                process.send_signal(signal.SIGTERM)
+                status = process.wait(timeout=10)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+            for _ in range(100):
+                try:
+                    os.kill(grandchild, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.05)
+            else:
+                os.kill(grandchild, signal.SIGKILL)
+                self.fail("the child group survived the cancellation")
+            self.assertEqual(status, 128 + signal.SIGTERM)
+
+    def test_failure_evidence_matches_whole_status_tokens_only(self):
+        for line in (b"        FAIL [   0.4s] bin test", b"\x1b[31;1m     TRY 2 FAIL\x1b[0m [   0.4s] bin test",
+                     b"   LEAK-FAIL [   0.4s] bin test", b"     SIGSEGV [   0.4s] bin test",
+                     b"     SIGABRT [   0.4s] bin test", b"       FLAKY 2/2 [   0.4s] bin test",
+                     b"     TIMEOUT [ 180.0s] bin test", b"        Cancelling due to test failure: 1 test still running"):
+            with self.subTest(line=line):
+                self.assertTrue(run_test_shard.FAILURE_STATUS.search(run_test_shard.ANSI.sub(b"", line)))
+        for line in (b"        PASS [   0.4s] bin test_fail_closed", b"        PASS [   0.4s] bin timeout_test",
+                     b"        SLOW [> 60.000s] bin test_fail", b"        LEAK [   0.4s] bin test",
+                     b"     TRY 2 PASS [   0.4s] bin test", b"error: test failed, FAIL in text",
+                     b"test result: FAILED. 0 passed"):
+            with self.subTest(line=line):
+                self.assertIsNone(run_test_shard.FAILURE_STATUS.search(run_test_shard.ANSI.sub(b"", line)))
+
+    def test_every_nextest_family_is_run_with_pass_lines_and_the_silence_watch_but_the_helpers_are_not(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as root:
+            for family in ("non-codegen", "cli", "web", "codegen"):
+                seen = []
+                with self.subTest(family=family), patch("run_test_shard.shutil.which", return_value="/t"), \
+                     patch("run_test_shard.execute", side_effect=lambda a, e, **k: seen.append(([str(x) for x in a], k))):
+                    run(family, "linux-x86_64", "1", "4", root, {})
+                args, kwargs = seen[-1]
+                self.assertEqual(args[args.index("--status-level") + 1], "pass")
+                self.assertEqual(kwargs["silence"], run_test_shard.SILENCE_LIMIT_SECS)
+            for family in ("pdo", "curl", "eval"):
+                deps = Path(root, "nextest/target/debug/deps")
+                deps.mkdir(parents=True, exist_ok=True)
+                binary = deps / ("codegen_tests_eval-x" if family == "eval" else "codegen_tests_ext-x")
+                binary.write_text("#!/bin/sh\n")
+                binary.chmod(0o755)
+                seen = []
+                with self.subTest(family=family), patch("run_test_shard.execute", side_effect=lambda a, e, **k: seen.append(k)):
+                    run(family, "linux-x86_64", "1", "4", root, {})
+                self.assertNotIn("silence", seen[-1])
+
+    def test_nextest_periods_stay_within_the_silence_limit(self):
+        """The limit assumes no slow-timeout period beyond MAX_SLOW_PERIOD_SECS and no status level hiding SLOW."""
+        text = (ROOT / ".config/nextest.toml").read_text()
+        periods = [int(value) for value in re.findall(r'period\s*=\s*"(\d+)s"', text)]
+        self.assertTrue(periods)
+        self.assertLessEqual(max(periods), run_test_shard.MAX_SLOW_PERIOD_SECS)
+        self.assertEqual(run_test_shard.SILENCE_LIMIT_SECS, 2 * run_test_shard.MAX_SLOW_PERIOD_SECS)
+        levels = re.findall(r'^\s*(?:final-)?status-level\s*=\s*"(\w+)"', text, re.M)
+        self.assertTrue(set(levels) <= {"slow", "leak", "pass", "skip", "all"}, levels)
+
+    def test_a_silence_stall_reaches_github_output_and_the_script_exits_normally(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+            output = Path(tmp) / "github-output"
+            real = execute
+
+            def selective(args, env, **kwargs):
+                """Replace the nextest run with a fake that prints its header and goes silent."""
+                if kwargs.get("watch"):
+                    code = self.HEADER + "time.sleep(30)"
+                    return real([sys.executable, "-c", code], env, grace=0.2, **{**kwargs, "silence": 0.5})
+
+            environment = {"FAMILY": "web", "TARGET": "linux-x86_64", "SHARD": "1", "SHARDS": "4",
+                           "RUNNER_TEMP": tmp, "GITHUB_OUTPUT": str(output)}
+            with patch.dict(os.environ, environment), patch("run_test_shard.execute", side_effect=selective), \
+                 patch("run_test_shard.install_cancellation_handlers"), patch("builtins.print"):
+                main()
+            self.assertEqual(output.read_text(), "stalled=nextest silent\n")
 
 
 class HelperStartupWatch(unittest.TestCase):
