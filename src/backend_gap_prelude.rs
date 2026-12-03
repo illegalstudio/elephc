@@ -202,6 +202,9 @@ pub(crate) const USORT_MIXED_NAME: &str = "__elephc_usort_mixed";
 /// Reserved helper used for key-callback sorting while preserving associations.
 pub(crate) const UKSORT_MIXED_NAME: &str = "__elephc_uksort_mixed";
 
+/// Reserved helper that shuffles an associative array: php renumbers it into a list.
+pub(crate) const SHUFFLE_MIXED_NAME: &str = "__elephc_shuffle_mixed";
+
 /// Reserved helper used for ordinary ascending sorting while preserving keys.
 pub(crate) const ASORT_MIXED_NAME: &str = "__elephc_asort_mixed";
 
@@ -798,6 +801,11 @@ function __elephc_uksort_mixed(array &$values, callable $callback): bool {
 function __elephc_asort_mixed(array &$values): bool {
     return __elephc_uasort_mixed($values, static fn(mixed $left, mixed $right): int => $left <=> $right);
 }
+
+function __elephc_shuffle_mixed(array &$values): bool {
+    $values = array_values($values);
+    return shuffle($values);
+}
 "#;
 
 /// Parses one CSV record while preserving separators and doubled enclosures inside quoted fields.
@@ -949,7 +957,7 @@ pub fn inject_if_used(
     // `natsort()`/`natcasesort()` over a gradual array sort through `uasort()` in
     // `crate::natsort_gradual_prelude`, so they need its gradual helper as well.
     if usage.references("uasort") || usage.references("usort") || usage.references("uksort") || usage.references("asort")
-        || usage.references("natsort") || usage.references("natcasesort")
+        || usage.references("natsort") || usage.references("natcasesort") || usage.references("shuffle")
     {
         sources.push(CALLBACK_SORT_MIXED_SRC);
     }

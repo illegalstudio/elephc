@@ -967,6 +967,14 @@ pub(super) fn lower_backend_gap_builtin_shape(
         ("uksort", 2) if gradual_sort_operand() => {
             Some(crate::backend_gap_prelude::UKSORT_MIXED_NAME)
         }
+        ("shuffle", 1)
+            if matches!(
+                materialized_expr_type_for_merge(ctx, &args[0]).codegen_repr(),
+                PhpType::AssocArray { .. }
+            ) =>
+        {
+            Some(crate::backend_gap_prelude::SHUFFLE_MIXED_NAME)
+        }
         ("asort", 1) if gradual_sort_operand() => {
             Some(crate::backend_gap_prelude::ASORT_MIXED_NAME)
         }
